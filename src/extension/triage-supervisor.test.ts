@@ -1,7 +1,11 @@
 import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from '../tracker/db/engine.ts';
-import { insertMessage, listUnprocessedMessages, markMessageProcessed } from '../tracker/db/messages.ts';
+import {
+  insertMessage,
+  listUnprocessedMessages,
+  markMessageProcessed,
+} from '../tracker/db/messages.ts';
 import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-supervisor.ts';
 
 /**
@@ -12,12 +16,10 @@ import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-super
  * watches the one-at-a-time invariant, because a supervisor that spawns correctly but twice is the
  * same bug in a different costume.
  *
- * `recheckMs` is set far beyond any case's runtime on purpose: with the safety tick effectively
- * disabled, a spawn can only have come from the SELECT at start or from the live subscription, so
- * a passing case cannot be a poll in disguise.
+ * There is no tick to disable any more (task e8psvvpneuj8kpyyx6bx): the supervisor holds no timer
+ * at all, so a spawn can only have come from the plain SELECT at start or from the live
+ * subscription — a passing case cannot be a poll in disguise, because there is nothing to poll.
  */
-
-const NEVER_TICK_MS = 600_000;
 
 /** Live notifications arrive on the connection's own turn; give them a bounded moment to land. */
 function settle(ms = 400): Promise<void> {
@@ -80,7 +82,6 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -100,7 +101,6 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TriageState.idle);
@@ -122,7 +122,6 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -147,7 +146,6 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
       maxAttemptsPerMessage: 2,
     });
     sup.start();
@@ -169,7 +167,6 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
         calls += 1;
         return Promise.resolve(TriageSpawn.skipped);
       },
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -186,13 +183,12 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     const seen: string[] = [];
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: async (message) => {
+      spawn: async message => {
         seen.push(String(message.id));
         if (!workable) return TriageSpawn.skipped;
         await markMessageProcessed(db, message.id as never);
         return TriageSpawn.worked;
       },
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TriageState.held);
@@ -212,7 +208,6 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TriageState.idle);

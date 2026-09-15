@@ -21,12 +21,15 @@
  *   - ONE message per worker. `drain()` takes the OLDEST eligible message, hands that single row to
  *     `spawn`, and does not look at the queue again until that worker has returned.
  *
- * Deliberately NOT a poll loop. Nothing here spawns on a timer, and the optional `recheckMs` tick
- * never spawns by itself: it re-asks whether the live subscription is still attached to the current
- * connection (the runtime can be swapped under us when the project root changes) and, only if the
- * supervisor is idle, re-runs the same backlog SELECT the events would have triggered. A tick that
- * finds no message does nothing at all — which is why turning it up or down cannot make a worker
- * blink in and out of the Board.
+ * NO POLL LOOP AND NO TIMED RE-CHECK — the lane reacts, or it sleeps (task e8psvvpneuj8kpyyx6bx).
+ * There used to be a `recheckMs` safety tick here: it re-asked whether the subscription was still
+ * attached and re-ran the backlog SELECT every 5s. It never spawned by itself, but it was still a
+ * timer deciding when the lane looks at the tracker, and the user's ruling is that supervision is
+ * the two SELECTs and nothing else. Re-attaching after a runtime swap is now driven by the events
+ * that actually cause one: the extension host stops and restarts both supervisors when the project
+ * root or the start/pause switch changes, and `retry()` is the "look again" for a lane that went
+ * `held`. If the tracker is not up when the supervisor starts, the lane reports that and waits for
+ * one of those events rather than burning a tick a second on it.
  */
 import type { Surreal } from 'surrealdb';
 import type { MessageRecord } from '../tracker/db/schema.ts';
@@ -61,8 +64,6 @@ export interface TriageSupervisorDeps {
   spawn: (message: MessageRecord) => Promise<TriageSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: TriageState, detail: string) => void;
-  /** Re-attach + idle-backlog re-check tick. Never spawns on its own; see the header. */
-  recheckMs?: number;
   /**
    * How many times the SAME message may be handed to a worker before the supervisor gives up on
    * it. A worker that returns without marking its message processed would otherwise be respawned
@@ -88,11 +89,9 @@ export interface TriageSupervisor {
   state: () => TriageState;
 }
 
-const DEFAULT_RECHECK_MS = 5_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 
 export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSupervisor {
-  const recheckMs = deps.recheckMs ?? DEFAULT_RECHECK_MS;
   const maxAttempts = deps.maxAttemptsPerMessage ?? DEFAULT_MAX_ATTEMPTS;
 
   let started = false;
@@ -101,13 +100,25 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
   let attached: { db: Surreal; watch: TableWatch } | null = null;
   let attaching = false;
   let draining: Promise<void> | null = null;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  /**
+   * THE ONE VARIABLE THIS LANE REACTS TO: the messages waiting to be triaged right now.
+   *
+   * Two writers and one reader, which is the whole supervision model. The writers are the two
+   * selects the ask names — the plain SELECT (`listUnprocessedMessages`) that `start()` runs so a
+   * queue that existed before this window opened is not invisible, and the LIVE SELECT on
+   * `message`, whose callback re-runs that same SELECT so an arrival and a start-up are
+   * indistinguishable downstream. The reader is `drainOnce`. Empty means nothing is spawned and
+   * nothing waits; non-empty means one worker for one row; and the same variable is re-read after
+   * the worker returns, which is how "more work → a FRESH agent, otherwise idle" falls out without
+   * anybody scheduling it.
+   */
+  let queue: MessageRecord[] = [];
   /** Attempts per message id — the anti-spin cap, see `maxAttemptsPerMessage`. */
   const attempts = new Map<string, number>();
 
-  // Only (state, detail) transitions reach `onState`. The recheck tick re-runs the same SELECT
-  // and lands on the same annotation every 5s; replaying idle/held would spam the log AND re-push a
-  // snapshot the Board already has. A NEW task line (`triage worker on <id>`) still emits, because
+  // Only (state, detail) transitions reach `onState`. A burst of live events re-runs the same
+  // SELECT and lands on the same annotation repeatedly; replaying idle/held would spam the log AND
+  // re-push a snapshot the Board already has. A NEW task line (`triage worker on <id>`) still emits, because
   // its detail differs.
   let last: { state: TriageState; detail: string } = { state: TriageState.stopped, detail: '' };
   const setState = (next: TriageState, detail: string): void => {
@@ -159,11 +170,15 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
 
-      const waiting = await listUnprocessedMessages(db);
+      queue = await listUnprocessedMessages(db);
+      const waiting = queue;
       const next = waiting.find(m => (attempts.get(String(m.id)) ?? 0) < maxAttempts);
       if (!next) {
         if (waiting.length > 0) {
-          setState(TriageState.held, `${waiting.length} message(s) waiting, all past the ${maxAttempts}-attempt cap`);
+          setState(
+            TriageState.held,
+            `${waiting.length} message(s) waiting, all past the ${maxAttempts}-attempt cap`,
+          );
         } else {
           setState(TriageState.idle, 'no unprocessed messages — waiting on the live subscription');
         }
@@ -181,15 +196,18 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     }
   };
 
-  const tick = (): void => {
+  /**
+   * Attach the live subscription, then run the plain SELECT once through `drain`. Both halves feed
+   * `queue`; a failure here is reported, not retried on a timer (see the header).
+   */
+  const attachAndSelect = (): void => {
     void ensureAttached()
       .then(() => {
-        // Only a re-check, never a spawn decision of its own: `drain` returns immediately when a
-        // worker is in flight, and does nothing when the backlog SELECT comes back empty.
         if (!stopped) void drain();
       })
-      .catch(() => {
-        // Tracker not up yet (or the daemon went away): the next tick tries again.
+      .catch((err: unknown) => {
+        const why = err instanceof Error ? err.message : String(err);
+        setState(TriageState.held, `cannot watch the tracker: ${why}`);
       });
   };
 
@@ -199,18 +217,18 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       started = true;
       stopped = false;
       setState(TriageState.idle, 'triage supervisor started');
-      tick();
-      timer = setInterval(tick, recheckMs);
+      attachAndSelect();
     },
     retry: () => {
       attempts.clear();
-      if (!stopped) void drain();
+      // Also the recovery path for a lane that never managed to attach: `ensureAttached` runs
+      // again here, which is what the deleted tick used to be for.
+      if (!stopped) attachAndSelect();
     },
     stop: async () => {
       stopped = true;
       started = false;
-      clearInterval(timer);
-      timer = undefined;
+      queue = [];
       const stale = attached;
       attached = null;
       setState(TriageState.stopped, 'triage supervisor stopped');

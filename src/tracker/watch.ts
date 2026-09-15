@@ -15,67 +15,57 @@ export const WatchRole = {
 export type WatchRole = (typeof WatchRole)[keyof typeof WatchRole];
 
 /**
- * How the caller got (or did not get) its one item. Every outcome here is DISTINCT on purpose: a
- * timeout must never be reported as an empty hit, because "nothing appeared within the bound"
- * (respawn me, or stop) and "there was nothing to do" are the same VALUE but different
- * instructions, and a `null` row alone cannot tell them apart from a failed read. `conflict` and
- * `error` extend that same principle to the two ways a wait can fail to happen at all — see their
- * own comments for why THEY are not one outcome either.
+ * How the caller got (or did not get) its one item.
+ *
+ * NOTHING HERE BLOCKS ANY MORE (task e8psvvpneuj8kpyyx6bx). This used to open a `LIVE SELECT` and
+ * sit on it for a bound, so an idle lane spent minutes per wake doing nothing — observed three
+ * consecutive 240s empty waits, reported by the user as "if there's nothing to triage, the agent
+ * must die, not wait!". The subscription half of the design did not disappear, it MOVED to the
+ * side that can act on it: the supervisor (`src/extension/{task,triage}-supervisor.ts`) holds one
+ * LIVE SELECT per lane for the whole session, feeds it into the lane's one reactive variable, and
+ * SPAWNS a worker on the event. A worker therefore only ever asks one question — "is there an item
+ * for me right now?" — and an empty answer is a reason to return, never a reason to wait.
  */
 export const WatchOutcome = {
-  /** An eligible row was already there — returned without ever opening a live query. */
+  /** An eligible row was there. */
   hit: 'hit',
-  /** Nothing was there; a row was CREATEd during the wait and woke us. */
-  woken: 'woken',
-  /** The bound elapsed with nothing eligible. Not an error. */
-  timeout: 'timeout',
   /**
-   * A RETRYABLE transaction conflict outlived every retry (db/conflict.ts), so this wait never
-   * ran. Distinct from `timeout` for the same reason `timeout` is distinct from an empty `hit`:
-   * both carry a null row, but they instruct the caller differently. `timeout` says the tracker is
-   * healthy and had nothing — go idle if you like. `conflict` says the tracker is FINE but busy
-   * and this lane learned nothing — respawn, because a message that landed in this window was
-   * handed to nobody. Reporting one as the other is the exact failure this outcome exists to stop:
-   * the conflict escaped raw, the caller's `--json` parse died, and a lenient caller read the
-   * non-hit as a satisfied wait and moved on.
+   * Nothing eligible. Distinct from a `hit` carrying a null row so a caller can never read a
+   * failed read as "there was nothing to do": this outcome means the tracker answered, and the
+   * answer was empty. The instruction it carries is RETURN — the lane is idle and an idle lane
+   * dies; the supervisor's live subscription is what starts the next one.
+   */
+  empty: 'empty',
+  /**
+   * A RETRYABLE transaction conflict outlived every retry (db/conflict.ts), so this check never
+   * ran. Distinct from `empty` for the reason `empty` is distinct from a null `hit`: both carry a
+   * null row, but they instruct the caller differently. `empty` says the tracker is healthy and
+   * had nothing. `conflict` says the tracker is FINE but busy and this lane learned nothing —
+   * respawn. Reporting one as the other is the exact failure this outcome exists to stop: the
+   * conflict escaped raw, the caller's `--json` parse died, and a lenient caller read the non-hit
+   * as a satisfied check and moved on.
    */
   conflict: 'conflict',
   /**
-   * Anything else the wait could not survive — a tracker that is actually down. Separate from
+   * Anything else the check could not survive — a tracker that is actually down. Separate from
    * `conflict` because the instruction is the opposite one: STOP and report, do not respawn. It
    * exists so `--json` is parseable even here (a caller that gets no envelope at all cannot tell a
-   * dead tracker from a satisfied wait), and it never replaces the raw diagnostics: the engine's
-   * own message still goes to stderr and the exit code is still non-zero.
+   * dead tracker from an empty queue), and it never replaces the raw diagnostics: the engine's own
+   * message still goes to stderr and the exit code is still non-zero.
    */
   error: 'error',
 } as const;
 export type WatchOutcome = (typeof WatchOutcome)[keyof typeof WatchOutcome];
 
-/** The table each role watches — a live query needs a table name, and only these two exist. */
-const ROLE_TABLE = {
-  [WatchRole.triage]: 'message',
-  [WatchRole.task]: 'task',
-} as const;
-
-/** The default bound: tens of seconds, never unbounded. A subagent that blocks forever is
- * indistinguishable from a hung one, and the spawning main thread needs its worker to come back
- * (with `timeout`) so it can decide whether to respawn or go idle. */
-export const WATCH_TIMEOUT_MS = 30000;
-
 export interface WatchResult {
   outcome: WatchOutcome;
   role: WatchRole;
-  /** The single item to work, or `null` on `timeout`/`conflict`/`error`. A `message` row for
+  /** The single item to work, or `null` on `empty`/`conflict`/`error`. A `message` row for
    * `triage`, a `task` row for `task` — the role the caller passed says which. */
   row: MessageRecord | null | TaskRecord;
   /** Only on `conflict`/`error`: the engine's own message, so the envelope never has LESS
    * information than the bare string it replaced. */
   error?: string;
-}
-
-export interface WatchOptions {
-  /** Override the bound (tests use a few hundred ms). */
-  timeoutMs?: number;
 }
 
 /**
@@ -95,85 +85,20 @@ export async function eligibleRow(
 }
 
 /**
- * Check, then (only if empty) WAIT — the primitive the LIVE-SELECT orchestration is built on.
- *
- * 1. Ask for an eligible row. If there is one, return it as `hit` and never open a live query:
- *    the common case must cost one SELECT, not a subscription and a teardown.
- * 2. Otherwise open a `LIVE SELECT` on this role's table over the caller's EXISTING connection
- *    (the daemon socket from `db/daemon.ts`; no second connection, no second server) and block for
- *    at most `timeoutMs`. Every CREATE re-asks the eligibility question rather than trusting the
- *    reported row — a live query sees rows the lane must ignore (a `claude` note is a `message`
- *    row but never triage work), and the answer is authoritative where the raw event is not.
- * 3. If the bound elapses first, return `timeout` with `row: null`.
- *
- * Waking on CREATE only is deliberate and sufficient: an existing row that becomes eligible by
- * UPDATE (a question answered, a blocker cleared) is caught by the next check after the bound —
- * which is what the bound is for.
+ * ASK ONCE, ANSWER AT ONCE. One SELECT, no subscription, no bound, no timer: `hit` with the row,
+ * or `empty`. There is no third, slower path — see `WatchOutcome` for where the live query went.
  */
-export async function watchLane(
-  db: Surreal,
-  role: WatchRole,
-  options: WatchOptions = {},
-): Promise<WatchResult> {
-  const timeoutMs = options.timeoutMs ?? WATCH_TIMEOUT_MS;
-
+export async function watchLane(db: Surreal, role: WatchRole): Promise<WatchResult> {
   const existing = await eligibleRow(db, role);
-  if (existing) return { outcome: WatchOutcome.hit, role, row: existing };
-
-  const [queryId] = await db.query<[Uuid]>(`LIVE SELECT * FROM ${ROLE_TABLE[role]}`);
-  const subscription = await db.liveOf(queryId);
-  try {
-    // Re-check now that the subscription exists: a row created between the check above and this
-    // point would be reported by nobody, and waiting out the whole bound for work that is already
-    // sitting there is the one failure this primitive exists to prevent. Still a `hit` — no wake
-    // happened.
-    const raced = await eligibleRow(db, role);
-    if (raced) return { outcome: WatchOutcome.hit, role, row: raced };
-
-    const row = await new Promise<MessageRecord | null | TaskRecord>(resolve => {
-      let settled = false;
-      // `timer`/`unsubscribe` are declared below and only ever read from an async callback, so
-      // they are assigned long before `finish` can run.
-      const finish = (result: MessageRecord | null | TaskRecord): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        unsubscribe();
-        resolve(result);
-      };
-      const timer = setTimeout(() => {
-        finish(null);
-      }, timeoutMs);
-      const unsubscribe = subscription.subscribe(message => {
-        if (message.action !== 'CREATE' || settled) return;
-        void eligibleRow(db, role)
-          .then(candidate => {
-            if (candidate) finish(candidate);
-          })
-          .catch(() => {
-            // A read that failed mid-wait is not a reason to report work: keep waiting, and let
-            // the bound end the wait as a clean timeout.
-          });
-      });
-    });
-
-    return row
-      ? { outcome: WatchOutcome.woken, role, row }
-      : { outcome: WatchOutcome.timeout, role, row: null };
-  } finally {
-    // Never leave a live query on the shared daemon behind — one per spawned subagent would
-    // accumulate for the daemon's whole lifetime.
-    await subscription.kill().catch(() => {
-      // Already dead (connection closed under us) — nothing to clean up.
-    });
-  }
+  return existing
+    ? { outcome: WatchOutcome.hit, role, row: existing }
+    : { outcome: WatchOutcome.empty, role, row: null };
 }
 
 /**
- * The envelope for a wait that never happened. Callers of `guide watch --json` parse stdout, so
+ * The envelope for a check that never happened. Callers of `guide watch --json` parse stdout, so
  * every exit has to leave a well-formed result there — a bare engine string on stderr and an empty
- * stdout is indistinguishable, to a lenient caller, from a satisfied wait, and that is precisely
- * how a collapsed 1-second "wait" got read as a served 240-second one.
+ * stdout is indistinguishable, to a lenient caller, from an answered check.
  *
  * The two failure outcomes are NOT merged: `conflict` means the tracker is healthy and merely
  * busy (respawn me), `error` means it is not (stop). See `WatchOutcome`.

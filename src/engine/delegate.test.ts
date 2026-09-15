@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
 import {
   type Capability,
   CLAUDE_CAPABILITY,
@@ -16,9 +16,6 @@ import {
   onSubagentAskAttempt,
   onSubagentStop,
   recordedLaneFromLive,
-  RESIDENT_WAIT_MAX_EMPTY_QUEUE,
-  RESIDENT_WAIT_MAX_UNVERIFIED,
-  RESIDENT_WAIT_MAX_VERIFIED,
   type SubagentStopInput,
 } from './delegate.ts';
 import { onStop } from './engine.ts';
@@ -96,7 +93,7 @@ describe('chooseWorkers', () => {
   // UserPromptSubmit for a message typed meanwhile (Claude Code queues it), and no hooks (none fire
   // inside a subagent). So a triage worker has to already be waiting when the parent blocks, or the
   // message is captured by nobody until the turn ends — the regression this pair pins.
-  it('spawns a resident triage worker with the task lane it dispatches, even with an empty queue', () => {
+  it('spawns a triage worker with the task lane it dispatches, even with an empty queue', () => {
     expect(chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: { ...done, open: 1 } })).toEqual([
       'triage',
       'task',
@@ -188,13 +185,13 @@ describe('onSubagentStop', () => {
     });
   });
 
-  // THE REGRESSION THIS FIX EXISTS FOR ("triage doesn't happen right as I send messages"): the
-  // triage lane's one-item contract ends in a return because the PARENT respawns it — and a
-  // foreground task worker takes that away, holding the parent inside its Task call for the whole
-  // run. A triage worker released there leaves the lane empty for the rest of the run, with nothing
-  // able to capture (no UserPromptSubmit for a queued message, no hooks inside a subagent) let alone
-  // triage. So while a task worker is observed live, the empty wait is blocked back into another
-  // wait instead.
+  // THE RULING THIS BLOCK NOW GUARDS (task e8psvvpneuj8kpyyx6bx, user verbatim: "If there's nothing
+  // to triage, the agent must die, not wait!"). A residency HOLD used to live here: a triage worker
+  // reaching a returning decision while a task worker held the parent was blocked back into a
+  // bounded `watch --role triage --timeout-ms 240000`, counted by `RESIDENT_WAIT_MAX_*`. It is
+  // gone. These cases pin the removal from BOTH sides — no hold, and no bounded-wait wording
+  // anywhere in what the gate emits — because leaving the text in re-creates the behaviour in the
+  // next worker even with the branch deleted.
   const residentStop = (taskLaneLive: boolean | undefined, active = 0) =>
     onSubagentStop({
       counts: { ...done, open: 5, active },
@@ -207,49 +204,40 @@ describe('onSubagentStop', () => {
       ...(taskLaneLive === undefined ? {} : { taskLaneLive }),
     });
 
-  it('holds a TRIAGE worker in its own wait while a task worker holds the parent', () => {
-    const r = residentStop(true);
-    expect(r.action === 'block' && r.message).toContain('--timeout-ms 240000');
-    // The OUTER timeout is pinned too, and to the tool max: at 300000 this exact pairing was
-    // observed getting moved to the background (task bqkdhefyh3640w6t0eem), which strands the
-    // result in a scratchpad output file no instruction names. The wait's own measured overhead is
-    // under a second, so the 360s margin is slack against tool-side accounting, not a fitted fudge.
-    expect(r.action === 'block' && r.message).toContain('Bash timeout 600000');
-    expect(r).toMatchObject({ action: 'block', reason: 'residency' });
-    // The budget is NOT spent: an idle wait is not a stagnant turn, and the loop is bounded by the
-    // task worker's life, not by a counter.
-    expect(r.action === 'block' && r.nextContinues).toBe(4);
-    expect(r.action === 'block' && r.message).toContain('watch --role triage');
-  });
-
-  it('releases the TRIAGE worker as soon as no task worker is holding the parent', () => {
+  it('lets a TRIAGE worker with nothing to triage RETURN, even while a task worker holds the parent', () => {
+    expect(residentStop(true)).toEqual({ action: 'allow' });
     expect(residentStop(false)).toEqual({ action: 'allow' });
     expect(residentStop(undefined)).toEqual({ action: 'allow' });
   });
 
-  // The sentinel read is genuinely absent in some windows (the commit gate has been bitten by that
-  // three times), so the tracker's own checkout holds the lane too — a task is in progress exactly
-  // while the parent is blocked on the worker it dispatched for it.
-  it('holds the TRIAGE worker on the tracker checkout alone, with no sentinel to read', () => {
-    expect(residentStop(undefined, 1)).toMatchObject({ action: 'block', reason: 'residency' });
-    expect(residentStop(false, 1)).toMatchObject({ action: 'block', reason: 'residency' });
+  // The tracker's own checkout used to hold the lane too, as a second signal when the liveness
+  // sentinel was missing. Neither signal holds anything now.
+  it('does not hold a TRIAGE worker on the tracker checkout either', () => {
+    expect(residentStop(undefined, 1)).toEqual({ action: 'allow' });
+    expect(residentStop(false, 1)).toEqual({ action: 'allow' });
+    expect(residentStop(true, 1)).toEqual({ action: 'allow' });
   });
 
-  // Measured on the LIVE tracker while this fix was being written: questions:4 sat parked, so the
-  // triage worker's gate reached 'questions' (defer to the parent, which alone can ask) BEFORE it
-  // ever reached 'done' — and released, exactly as before the fix. But a parent held inside a Task
-  // call cannot ask either, and the parked questions are still parked when the task worker returns.
-  it('holds the TRIAGE worker resident even when parked questions would defer it to the parent', () => {
-    const r = onSubagentStop({
-      counts: { ...done, open: 2, active: 1, blocked: 1, questions: 4 },
-      countsExit: 0,
-      countsOutput: '',
-      continues: 0,
-      stepOut: 'Triage clear',
-      channel,
-      role: 'triage',
+  // Parked questions used to route the same stop into the hold via the 'questions' branch. It must
+  // now DEFER to the parent — the release path that carries the reason the parent needs to see —
+  // and never block.
+  it('defers a TRIAGE worker on parked questions instead of holding it, task lane live or not', () => {
+    const questionStop = (over: Record<string, unknown>) =>
+      onSubagentStop({
+        counts: { ...done, open: 2, active: 1, blocked: 1, questions: 4 },
+        countsExit: 0,
+        countsOutput: '',
+        continues: 0,
+        stepOut: 'Triage clear',
+        channel,
+        role: 'triage',
+        ...over,
+      });
+    expect(questionStop({ taskLaneLive: true })).toMatchObject({
+      action: 'release',
+      reason: 'defer-questions',
     });
-    expect(r).toMatchObject({ action: 'block', reason: 'residency' });
+    expect(questionStop({})).toMatchObject({ action: 'release', reason: 'defer-questions' });
   });
 
   it('still defers a TRIAGE worker on questions when no task worker holds the parent', () => {
@@ -266,192 +254,32 @@ describe('onSubagentStop', () => {
     ).toMatchObject({ action: 'release', reason: 'defer-questions' });
   });
 
-  // THE DAY-LONG SPIN (user, verbatim: "It has been happening for over a day"): residency spent no
-  // budget and had no cap, so a triage worker blocked into a 240s wait, timed out, stopped, and was
-  // blocked again — forever. `active > 0` is the TRACKER's checkout, not a liveness probe: a task
-  // abandoned mid-dispatch leaves it set with no worker alive to ever clear it, so the "bounded by
-  // the task worker's life" premise was false and nothing else bounded the loop.
-  const waitStop = (
-    residentWaits: number,
-    taskLaneLive: boolean | undefined,
-    active = 0,
-    unprocessed = 0,
-  ) =>
-    onSubagentStop({
-      counts: { ...done, open: 5, active, unprocessed },
-      countsExit: 0,
-      countsOutput: '',
-      continues: 4,
-      residentWaits,
-      stepOut: 'Triage clear',
-      channel,
-      role: 'triage',
-      ...(taskLaneLive === undefined ? {} : { taskLaneLive }),
-    });
-
-  it('counts each resident wait so the loop can end', () => {
-    expect(waitStop(0, true)).toMatchObject({
-      action: 'block',
-      reason: 'residency',
-      nextResidentWaits: 1,
-    });
-    expect(waitStop(6, true, 0, 2)).toMatchObject({
-      action: 'block',
-      reason: 'residency',
-      nextResidentWaits: 7,
-    });
-  });
-
-  // WHAT THE COUNT IS SPENT BY — the STOP, never an executed `watch`. The gate is given no wait
-  // history at all (`SubagentStopInput` has no such field), so the increment above is per FIRING:
-  // a worker that declines the wait entirely, as a zero-wait budget orders, still burns the hold
-  // down. That property is what makes the hold text's own escape hatch ("say so plainly, stop, and
-  // let the count run out") reachable, and it was reported as broken (task a3rakbbunnw75qr502y4,
-  // ~37 minutes of idle lane across eight runs) because the REMAINING COUNT was invisible: two
-  // byte-identical firings look like no progress when neither names which of the three it is.
-  // Pinned by name here so a future change cannot make the counter conditional on a wait.
-  it('spends the count on a stop with NO wait run, and names what is left', () => {
-    const first = waitStop(0, true);
-    expect(first).toMatchObject({ action: 'block', reason: 'residency', nextResidentWaits: 1 });
-    // The escape hatch, walked: stop, stop, stop — nothing but stops — and the hold is over.
-    let waits = 0;
-    for (let turn = 1; turn <= RESIDENT_WAIT_MAX_EMPTY_QUEUE; turn += 1) {
-      const r = waitStop(waits, true);
-      expect(r).toMatchObject({ action: 'block', reason: 'residency', nextResidentWaits: turn });
-      waits = turn;
-    }
-    expect(waitStop(waits, true)).toEqual({ action: 'allow' });
-    // …and the worker can SEE where it is, which is the information the decision needs.
-    expect((first as { message: string }).message).toContain(
-      `HOLD 1 of ${RESIDENT_WAIT_MAX_EMPTY_QUEUE}`,
-    );
-    expect((first as { message: string }).message).toContain('spent by this STOP');
-    const last = waitStop(RESIDENT_WAIT_MAX_EMPTY_QUEUE - 1, true) as { message: string };
-    expect(last.message).toContain(
-      `HOLD ${RESIDENT_WAIT_MAX_EMPTY_QUEUE} of ${RESIDENT_WAIT_MAX_EMPTY_QUEUE}`,
-    );
-    // The cap that is shown is the one that BINDS — combined by minimum, so a queued hold under a
-    // verified sentinel must not advertise the short speculative number.
-    expect((waitStop(0, true, 0, 2) as { message: string }).message).toContain(
-      `HOLD 1 of ${RESIDENT_WAIT_MAX_VERIFIED}`,
-    );
-  });
-
-  // THE RELEASE PROMISE, WALKED AGAINST THE RELEASE ITSELF. Reported live (empty queue, drained
-  // probe): a worker read `HOLD 3 of 3 … 0 more stop(s) release you`, stopped exactly as that
-  // promises, and was held AGAIN — so the report it handed its parent misstated whether the lane
-  // was free. The two halves of that sentence were each pinned above in isolation (the position
-  // ascends, the cap binds, `waitStop(MAX)` allows) but NOTHING read the printed `M more stop(s)`
-  // back against the stop where the gate actually lets go, which is the only claim the worker acts
-  // on. So the whole trajectory is driven here from the gate's own `nextResidentWaits` — never a
-  // hand-counted `waits` — and both numbers are parsed out of the message the worker really sees.
-  it('prints a countdown that agrees with the stop the gate actually releases on', () => {
-    const holds: { position: number; cap: number; remaining: number }[] = [];
-    let waits = 0;
-    for (let stop = 1; stop <= RESIDENT_WAIT_MAX_EMPTY_QUEUE + 2; stop += 1) {
-      const r = waitStop(waits, true) as {
-        action: string;
-        reason?: string;
-        nextResidentWaits?: number;
-        message?: string;
-      };
-      if (r.action === 'allow') break;
-      expect(r).toMatchObject({ action: 'block', reason: 'residency' });
-      const shown = /HOLD (\d+) of (\d+)[\s\S]*?(\d+) more stop\(s\) release you/.exec(
-        r.message ?? '',
-      );
-      if (shown === null) throw new Error(`hold ${stop} printed no countdown: ${r.message}`);
-      holds.push({
-        position: Number(shown[1]),
-        cap: Number(shown[2]),
-        remaining: Number(shown[3]),
-      });
-      waits = r.nextResidentWaits ?? waits;
-    }
-    // ASCENDING, and toward the cap that was named — not a countdown wearing 'n of N' clothes.
-    expect(holds.map(h => h.position)).toEqual(
-      Array.from({ length: RESIDENT_WAIT_MAX_EMPTY_QUEUE }, (_, i) => i + 1),
-    );
-    for (const h of holds) expect(h.cap).toBe(RESIDENT_WAIT_MAX_EMPTY_QUEUE);
-    // Every promise is exact: 'M more stop(s)' is the number of holds that really follow this one.
-    for (const [i, h] of holds.entries()) expect(h.remaining).toBe(holds.length - 1 - i);
-    // …so the hold that promises none is the LAST one, and the very next stop is not a hold.
-    const last = holds[holds.length - 1];
-    expect(last).toMatchObject({ position: RESIDENT_WAIT_MAX_EMPTY_QUEUE, remaining: 0 });
-    expect(waitStop(waits, true)).toEqual({ action: 'allow' });
-  });
-
-  it('releases a resident TRIAGE worker once the verified-liveness cap is spent', () => {
-    expect(waitStop(RESIDENT_WAIT_MAX_VERIFIED - 1, true, 0, 2)).toMatchObject({ action: 'block' });
-    expect(waitStop(RESIDENT_WAIT_MAX_VERIFIED, true, 0, 2)).toEqual({ action: 'allow' });
-  });
-
-  // THE HOUR-LONG SPECULATIVE HOLD. 15 waits x 240s is one hour, and the docblock justified it with
-  // "real tasks legitimately run for the best part of an hour" — a fact about TASKS, while the only
-  // thing a triage worker can act on is a MESSAGE ARRIVING. Measured this session: eight
-  // consecutive waits, every one timed out with the queue EMPTY (~28 min idle) with a task worker
-  // genuinely live throughout, and every recent triage brief opening with "DO NOT OPEN A RESIDENCY
-  // WAIT THIS RUN — NOT ONE". The gate had the queue in `counts.unprocessed` and never looked.
-  it('caps a SPECULATIVE hold — empty queue — in minutes, whatever the task lane is doing', () => {
-    expect(waitStop(RESIDENT_WAIT_MAX_EMPTY_QUEUE - 1, true)).toMatchObject({
-      action: 'block',
-      reason: 'residency',
-    });
-    expect(waitStop(RESIDENT_WAIT_MAX_EMPTY_QUEUE, true)).toEqual({ action: 'allow' });
-    // The verified sentinel does not lend the speculative hold its length: caps combine by MINIMUM.
-    expect(RESIDENT_WAIT_MAX_EMPTY_QUEUE).toBeLessThan(RESIDENT_WAIT_MAX_VERIFIED);
-  });
-
-  // ...and the hold that is NOT speculative keeps its length: with messages queued the next
-  // `watch` returns a `hit` without opening a live query at all (guide-cli watch.ts `eligibleRow`),
-  // so the worker is being held over WORK, not over a bet.
-  it('keeps the long hold while messages are actually queued', () => {
-    expect(waitStop(RESIDENT_WAIT_MAX_EMPTY_QUEUE, true, 0, 1)).toMatchObject({
-      action: 'block',
-      reason: 'residency',
-    });
-  });
-
-  // Every hold stays FINITE — the property the counter was introduced for (the uncapped version
-  // span for over a day). Whatever the queue and whatever the sentinel says, some number of waits
-  // ends it.
-  it('bounds EVERY hold, queued or not, verified or not', () => {
-    for (const live of [true, undefined, false] as const) {
-      for (const queued of [0, 3]) {
-        const r = waitStop(RESIDENT_WAIT_MAX_VERIFIED, live, 1, queued);
-        expect(r).toEqual({ action: 'allow' });
-      }
-    }
-  });
-
-  // The tracker checkout ALONE is a guess, and it is the guess that span for a day. It buys a few
-  // waits, not an hour of them: if the parent really is held, its worker's own return re-arms the
-  // lane; if the task was abandoned, the parent gets its turn back and can resume it.
-  it('caps a checkout-only hold far shorter than a verified one', () => {
-    expect(waitStop(RESIDENT_WAIT_MAX_UNVERIFIED - 1, undefined, 1)).toMatchObject({
-      action: 'block',
-      reason: 'residency',
-    });
-    expect(waitStop(RESIDENT_WAIT_MAX_UNVERIFIED, undefined, 1)).toEqual({ action: 'allow' });
-    expect(waitStop(RESIDENT_WAIT_MAX_UNVERIFIED, false, 1)).toEqual({ action: 'allow' });
-    expect(RESIDENT_WAIT_MAX_UNVERIFIED).toBeLessThan(RESIDENT_WAIT_MAX_VERIFIED);
-  });
-
-  // An exhausted hold must still DEFER rather than silently allow when the parent is the only one
-  // who can act — the release path carries the reason the parent needs to see.
-  it('defers to the parent when an exhausted hold still has parked questions', () => {
-    expect(
+  // THE TEXT IS HALF THE DEFECT. The worker that produced the report read the hold's own words and
+  // ran the recipe in them; a gate that still printed a `watch --timeout-ms` line would re-create
+  // the behaviour with the branch deleted. So nothing this gate emits, on ANY decision, may hand a
+  // worker a wait.
+  it('never emits a bounded-wait instruction on any decision', () => {
+    const emitted = [
+      residentStop(true),
+      residentStop(undefined, 1),
+      laneStop({ ...done, unprocessed: 3 }, 'triage', 'Triage clear'),
+      laneStop({ ...done, open: 5, active: 1 }, 'task', 'work page'),
       onSubagentStop({
-        counts: { ...done, open: 2, active: 1, questions: 4 },
+        counts: { ...done, questions: 4 },
         countsExit: 0,
         countsOutput: '',
         continues: 0,
-        residentWaits: RESIDENT_WAIT_MAX_UNVERIFIED,
         stepOut: 'Triage clear',
         channel,
         role: 'triage',
       }),
-    ).toMatchObject({ action: 'release', reason: 'defer-questions' });
+    ]
+      .map(r => ('message' in r ? r.message : ''))
+      .join('\n');
+    expect(emitted).not.toContain('--timeout-ms');
+    expect(emitted).not.toContain('HOLD ');
+    expect(emitted).not.toContain('RESIDENT_WAIT_MAX');
+    expect(emitted.toLowerCase()).not.toContain('bounded wait');
   });
 
   it('never holds a TASK worker resident — the parent is free the moment it returns', () => {
@@ -598,36 +426,15 @@ describe('onSubagentStop', () => {
       ...over,
     });
 
-  it('holds a TRIAGE worker resident on a fulfillment page while a task worker holds the parent', () => {
-    const verified = fulfillmentStop({ taskLaneLive: true });
-    expect(verified).toMatchObject({ action: 'block', reason: 'residency', nextResidentWaits: 1 });
-    // The WAIT, not the page: re-serving the fulfillment page is the drain 234a9e1d removed. A held
-    // worker is handed a bounded watch and the one-item rule, never the item on screen.
-    expect(verified.action === 'block' && verified.message).toContain('watch --role triage');
-    expect(verified.action === 'block' && verified.message).not.toContain(fulfillmentPage);
-    // The tracker checkout alone holds it too — the sentinel read is absent in some windows.
-    expect(fulfillmentStop({ counts: { ...done, active: 1 } })).toMatchObject({
-      action: 'block',
-      reason: 'residency',
-    });
-  });
-
-  it('is the FULFILLMENT branch doing that, not parked questions masking it', () => {
-    // Same stop, parent free: allowed. So the hold above is the live task lane, and the decision
-    // reaching residency is 'fulfillment' — a 'questions' decision needs questions > 0, and there
-    // are none in either reading.
+  it('lets a TRIAGE worker return from a fulfillment page, task worker live or not', () => {
+    // This used to be the last surviving hold: a queued fulfillment item is what `decideGate`
+    // returns for the triage lane (its own counts are zeroed by `laneCounts`), so it was the common
+    // door into residency. The item is not lost by returning — the PARENT's own gate blocks on it,
+    // and the next triage worker is spawned for it.
+    expect(fulfillmentStop({ taskLaneLive: true })).toEqual({ action: 'allow' });
+    expect(fulfillmentStop({ counts: { ...done, active: 1 } })).toEqual({ action: 'allow' });
     expect(fulfillmentStop({ taskLaneLive: false })).toEqual({ action: 'allow' });
     expect(fulfillmentStop()).toEqual({ action: 'allow' });
-    // And the hold is still COUNTED: the drain was unbounded within a turn, this is not.
-    expect(
-      fulfillmentStop({ taskLaneLive: true, residentWaits: RESIDENT_WAIT_MAX_VERIFIED }),
-    ).toEqual({ action: 'allow' });
-    expect(
-      fulfillmentStop({
-        counts: { ...done, active: 1 },
-        residentWaits: RESIDENT_WAIT_MAX_UNVERIFIED,
-      }),
-    ).toEqual({ action: 'allow' });
   });
 
   // Regression (observed live: 11+ identical repeats in one session): a genuinely drained
@@ -649,11 +456,12 @@ describe('onSubagentStop', () => {
     });
   });
 
-  it('tells each worker to stay in its lane on every step call', () => {
-    // The triage lane's only remaining block is the residency wait, so that is where its lane
-    // instruction has to be legible (`--role triage`); the task lane's is the step block.
-    const t = laneStop({ ...done, unprocessed: 1, triaging: 1, active: 1 }, 'triage');
-    expect(t.action === 'block' && t.message).toContain('--role triage');
+  it('tells a blocked worker to stay in its lane on every step call', () => {
+    // Only the TASK lane can still be blocked — the triage lane's last block (the residency wait)
+    // is gone, so it is always allowed to return and has no message to carry a lane instruction in.
+    expect(laneStop({ ...done, unprocessed: 1, triaging: 1, active: 1 }, 'triage')).toEqual({
+      action: 'allow',
+    });
     const r = laneStop({ ...done, open: 2, active: 1 }, 'task');
     expect(r.action === 'block' && r.message).toContain('"role":"task"');
   });
@@ -955,12 +763,11 @@ describe('the triage lane returns one message at a time', () => {
     expect(triageStop({ ...done, open: 7 }, 'Triage clear')).toEqual({ action: 'allow' });
   });
 
-  // The ONE block a triage worker can still get is the residency hold, and it hands over a bounded
-  // watch rather than the page on screen — so the rule the held worker is told is the wait's own
-  // ("hit/woken = ONE message"), and `TRIAGE_ONE_ITEM_RULE`'s step-block wording is unreachable
-  // for this lane by construction. Both statements are asserted, so a step block coming back to
-  // the triage lane fails here.
-  it('has only the WAIT left as a triage block, never a page to work', () => {
+  // There is NO block left for the triage lane at all (task e8psvvpneuj8kpyyx6bx): the residency
+  // hold that used to be the last one is gone, and a step block was never legal here — a page on
+  // screen is the gate's pick, not this worker's unit. So the assertion is total: whatever the
+  // queue and the task lane look like, this worker is ALLOWED to return.
+  it('has no block left for the triage lane — not a page to work, and not a wait', () => {
     const r = onSubagentStop({
       counts: { ...done, unprocessed: 3, triaging: 1, active: 1 },
       countsExit: 0,
@@ -970,10 +777,7 @@ describe('the triage lane returns one message at a time', () => {
       channel,
       role: 'triage',
     });
-    expect(r).toMatchObject({ action: 'block', reason: 'residency' });
-    expect(r.action === 'block' && r.message).toContain('watch --role triage');
-    expect(r.action === 'block' && r.message).not.toContain('ms197gnfrw1l0gxwcf6m');
-    expect(r.action === 'block' && r.message.includes(TRIAGE_ONE_ITEM_RULE)).toBe(false);
+    expect(r).toEqual({ action: 'allow' });
   });
 
   it('never states it to a TASK worker — that lane returns after one task', () => {
@@ -990,7 +794,7 @@ describe('the triage lane returns one message at a time', () => {
     expect(r.action === 'block' && r.message.includes(TRIAGE_ONE_ITEM_RULE)).toBe(false);
   });
 
-  // The docs describe the same check-then-watch, one-item, die contract this gate now enforces —
+  // The docs describe the same check-then-die contract this gate now enforces —
   // asserted by ABSENCE of the retired drain-rule wording, so a doc that regresses back to
   // quoting it gets caught, same as presence would catch a doc that silently dropped a
   // still-current rule.
@@ -1003,12 +807,19 @@ describe('the triage lane returns one message at a time', () => {
     }
   });
 
-  it('describes the check-then-watch, one-item, die contract in the triage agent doc and the README', () => {
+  it('describes the check-then-DIE contract in the triage agent doc and the README, with no wait in it', () => {
     for (const rel of ['../agents/guide-triage-worker.md', '../README.md']) {
       const text = docText(rel);
-      expect(text).toContain('LIVE SELECT wait');
-      expect(text.toLowerCase()).toContain('respawn');
+      // PRESENCE: an empty table ends the worker.
+      expect(text.toLowerCase()).toContain('one item per wake');
     }
+    // ABSENCE, in the doc a worker actually READS: the recipe one read and ran. A brief that
+    // regresses to handing one out is the whole defect coming back, branch deleted or not. The
+    // README is exempt — it is the changelog, and it names the removed constants to say they are
+    // removed (and separately quotes `RESIDENT_WAIT_MAX_*` as the identifier oxfmt corrupted).
+    const brief = docText('../agents/guide-triage-worker.md');
+    expect(brief).not.toContain('--timeout-ms');
+    expect(brief).not.toContain('RESIDENT_WAIT_MAX');
   });
 
   // Order and enrich-before-filing are untouched by the contract change — asserted by PRESENCE, in

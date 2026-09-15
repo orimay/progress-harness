@@ -762,40 +762,23 @@ const WAIT_RECORD_COMMAND = (agent: string, task: string): string =>
  * one-line reminder still costs one visible parent turn per fire, and what the user actually reads
  * is the parent's own stack of near-identical holding messages ("I now have quite some spam").
  *
- * An earlier version of this hold baselined `counts --json` and re-ran it in a `while`/`sleep 10`
- * shell loop until it changed. That IS polling — a fixed-interval re-read dressed up as a single
- * Bash call — and it is exactly what a worker holding on another worker's in-progress task must
- * never be told to do: it is either that poll loop or being permanently blind, and neither is
- * acceptable. The harness has a REAL event-driven primitive instead: `guide watch --role
- * <lane>` opens a SurrealDB `LIVE SELECT` on the lane's own table (`packages/guide-cli/src/watch.ts`,
- * the same primitive the triage/task lanes use to idle without polling at the START of their own
- * turn) and blocks NATIVELY — no client-side re-read loop — until a matching row is CREATEd or the
- * bound elapses. So the block hands over ONE such call instead: it watches the TRIAGE lane's table,
- * which is exactly what the text above already asks the parent to spend the wait on ("the moment
- * one lands, spawn the TRIAGE lane for it"), and it returns the moment a message lands (`woken`),
- * one was already there (`hit`), or the bound elapses (`timeout`) — never a sleep-and-poll loop.
- * Bounded well inside the harness's own 10-minute tool ceiling so it can never hang the session;
- * when it times out the gate simply fires again and re-issues the hold.
+ * TWO THINGS HAVE BEEN TRIED HERE AND BOTH WERE WRONG. A `while`/`sleep 10` re-read loop is
+ * polling dressed up as one Bash call. A blocking `guide watch --role triage --timeout-ms 480000`
+ * is not polling, but it is the same mistake one level up: it spends real wall-clock sitting on a
+ * bound, and it is what taught every worker in the session that an empty queue is something you
+ * WAIT on — the behaviour task e8psvvpneuj8kpyyx6bx exists to remove ("if there's nothing to
+ * triage, the agent must die, not wait!").
  *
- * WHY 480000 AND NOT 570000 (task bqkdhefyh3640w6t0eem): the bound has to clear the Bash timeout
- * printed beside it (600000, the tool max) by more than the wall-clock overhead the wait adds on
- * top of its own bound. Measured on this machine, 10 runs of the real `watch` CLI against a live
- * daemon, bounds from 5s to the full 240s: 494-905ms of overhead (startup to bound-open ~230-700ms; teardown is ~0 because the CLI
- * calls `process.exit`). So under a second is the honest cost — yet the field report saw a
- * `--timeout-ms 240000` wait blow through a 300000 Bash timeout and get BACKGROUNDED, i.e. ~60s
- * went somewhere guide-cli does not spend it (tool-side accounting, or machine load). The margin is
- * therefore sized for that unexplained worst case with slack, not for the measured mean: 120s here,
- * ~130x the worst overhead ever observed. 570000 left only 30s — thinner than the gap that already
- * failed once.
+ * SO THE HOLD IS NOW: END THE TURN. Idle is free and it is not spam — it is the one state that
+ * costs nothing and blocks nobody. The things the parent was waiting FOR all arrive as events it
+ * cannot miss: the foreground task worker's return resumes it, and a message the user types is
+ * swept and lands in the queue, which the gate reads on the very next fire. `guide watch` itself no
+ * longer blocks either, so there is no bound left to hand out.
  */
-function holdCommand(guideCmd: string): string {
-  return `${guideCmd} watch --role triage --timeout-ms 480000`;
-}
-
-const HOLD_INSTRUCTION = (guideCmd: string): string =>
-  'HOLD, do not re-announce — "still waiting" is spam you pay for. Use event-driven wait, not polling: ' +
-  `ONE blocking Bash call (fg, timeout 600000): \`${holdCommand(guideCmd)}\` opens LIVE SELECT on message table, ` +
-  "returns when message lands ('woken'/'hit') or bound elapses ('timeout') — no sleep loop. Landed message: spawn TRIAGE lane. 'timeout': gate re-fires, re-issues hold.";
+const HOLD_INSTRUCTION = (_guideCmd: string): string =>
+  'HOLD — end your turn, idle. Do NOT re-announce ("still waiting" is spam you pay for), do NOT poll, ' +
+  'do NOT open a bounded wait: an idle turn costs nothing and loses nothing. ' +
+  "The task worker's return wakes you; a message the user types is swept into the queue and this gate reads it on the next fire.";
 
 /**
  * The REPEAT wait: the previous stop already rendered the wait block and the tracker has not moved
@@ -861,25 +844,22 @@ const TRIAGE_SPAWN_BACKGROUND =
   'in the BACKGROUND (run_in_background: true) — do NOT wait for it, so you stay free for the FOREGROUND task lane while queue converts.';
 
 const TRIAGE_LANE_BACKGROUND_RULE =
-  '  Both lanes therefore go out in ONE message and run side by side: task worker watched, triage not waited on. Triage checks table once, works AT MOST one message (or one bounded wait wakes for), returns — writes only to tracker; push channel tells running task worker if triage changes its task.';
+  '  Both lanes therefore go out in ONE message and run side by side: task worker watched, triage not waited on. Triage checks table once, works AT MOST one message, returns — an empty table means it returns at once, it never waits — writes only to tracker; push channel tells running task worker if triage changes its task.';
 
 /**
  * ONE ITEM PER WAKE — the triage lane's contract, in the words the worker itself reads.
  *
- * It ends with the residency clause on purpose. The gate CAN keep a triage worker past its item
- * (`triageResidentWait`), and for a while the surfaces did not say so: the agent prompt, this rule
- * and the worker briefs all promised an unconditional return while the gate held the lane, so
- * whichever an agent believed, something was lying to it. The rule is one item PER WAKE, not one
- * item per process: a held worker still never reaches into the queue itself, which is the property
- * the whole contract exists to protect.
+ * It used to end with a residency clause, because the gate COULD keep a triage worker past its item
+ * and for a while the surfaces did not say so. The gate cannot any more (task e8psvvpneuj8kpyyx6bx,
+ * shared/delegate.ts): there is no exception left to state, and the rule is finally the whole
+ * truth — one item, then return, and an empty table means return at once.
  */
 export const TRIAGE_ONE_ITEM_RULE =
-  'TRIAGE lane = one item per wake: check table once, work AT MOST one message (or one a bounded wait wakes for), ' +
-  'return the moment it resolves. Never reach into queue for second message. Being SHOWN next page = not a reason to work it. ' +
-  'Parent respawns fresh worker for next item, incl. after empty timeout. ONE EXCEPTION (gates call, never yours): while ' +
-  'FOREGROUND task worker holds parent, gate blocks you into bounded wait instead (counted, finite) — still one item per wake, ' +
-  'work the wait-handed message only. That applies whatever page shows, queued FULFILLMENT included: gate answers with the wait, ' +
-  'never the item; parent picks it up when task worker returns.';
+  'TRIAGE lane = one item per wake: check table once, work AT MOST one message, ' +
+  'return the moment it resolves. Nothing in the table = return IMMEDIATELY; never wait for one to arrive, ' +
+  'not on a timer, not on a bounded watch, not on anything. Never reach into queue for second message. ' +
+  'Being SHOWN next page = not a reason to work it — queued FULFILLMENT included: leave it, it is picked up next wake. ' +
+  'A fresh worker is spawned for the next item the moment one exists.';
 
 /**
  * THE TASK LANE'S HALF OF ONE-ITEM-ONE-WORKER, in the words the held worker reads.
@@ -950,48 +930,6 @@ export function workerDeferStagnant(opts: {
   ].join('\n');
 }
 
-/**
- * THE HELD WORKER'S ONLY VIEW OF THE COUNTER, and the reason it now has one.
- *
- * The count was always spent per FIRING of the gate — `onSubagentStop` is handed no wait history at
- * all, so `nextResidentWaits` advances on the stop whether or not the worker ran the `watch`. This
- * text did not say so and did not show the position, and that omission read as the counter being
- * broken: two byte-identical blocks look like no progress toward release when neither names which
- * of the three it is (task a3rakbbunnw75qr502y4, reported after ~37 minutes of idle lane across
- * eight runs, every wait timing out on an empty queue). A worker under a zero-wait budget then has
- * no way to tell a hold with one stop left from one with four — which is exactly the fact needed to
- * decide whether stopping again is cheaper than arguing with the gate.
- *
- * So the remaining count is printed, and the sentence that promises the escape hatch names what
- * spends it. `waits`/`cap` are the values the decision actually used, `cap` being the MINIMUM-
- * combined one that binds — advertising the long verified number on a speculative hold would
- * restate the same lie in numbers.
- *
- * THE TWO TIMEOUTS PRINTED BELOW (task bqkdhefyh3640w6t0eem): the Bash timeout is now the tool max
- * 600000 against a 240000 bound — 360s of margin. It used to say 300000, i.e. 60s, and that gap
- * lost in the field: the wait was moved to the background and its result survived only in a
- * scratchpad task-output file no instruction names. Measured, the wait's own overhead is under a
- * second (10 real CLI runs, incl. one at the full 240000 bound: 494-905ms), so the 60s went somewhere guide-cli does not spend it —
- * which is exactly why the margin is generous rather than fitted. The 240000 bound itself is
- * unchanged on purpose: it is the residency unit the counter above is reasoned about in.
- */
-export function triageResidentWait(opts: { guideCmd: string; waits: number; cap: number }): string {
-  const spent = opts.waits + 1;
-  return [
-    'STAY IN TRIAGE LANE — task worker running. Returning empties lane for rest of run (parent blocked, cannot respawn you).',
-    '',
-    `  ${opts.guideCmd} watch --role triage --timeout-ms 240000`,
-    '  (Bash timeout 600000 — idle wait costs nothing until message lands.)',
-    '',
-    'hit/woken = ONE message, triage it exactly as fresh worker. timeout = nothing arrived, say so and stop. Released when task worker returns.',
-    'A landed message wakes the wait immediately (measured: stdout ~50ms after the row, ~0.8s before that bound would have expired), so the row is always in-band. If the call is backgrounded anyway, nothing is checked out to you — the message stays eligible for the next watch/step — and the result is readable at the Bash tool output file it names.',
-    'Held = not handed. Fulfillment check on screen = leave queued, parent picks up when task worker returns.',
-    `HOLD ${spent} of ${Number.isFinite(opts.cap) ? opts.cap : 'unbounded'} (RESIDENT_WAIT_MAX_*; empty queue = short cap). ` +
-      'The count is spent by this STOP, not by the wait — declining the watch still burns it down. ' +
-      `So if the inference looks wrong: say so plainly, stop, and ${Number.isFinite(opts.cap) ? `${Math.max(opts.cap - spent, 0)} more stop(s)` : 'further stops'} release you. File before returning.`,
-  ].join('\n');
-}
-
 /** Worker block: a subagent attempted to ask the user — it must park instead and return. */
 export function workerAskAttemptBlock(opts: { guideCmd: string }): string {
   return [
@@ -1031,7 +969,7 @@ export function workerFoldContext(opts: {
     `Stay in lane: "role":"${opts.role}" in every step call (${opts.guideCmd} step '{"role":"${opts.role}"}').`,
     laneRule,
     '',
-    "Cannot ask the user. Park decisions as embedded questions (step '{\"page\":\"question\",...}'); return to the parent when your lane is done or the tracker is broken.",
+    'Cannot ask the user. Park decisions as embedded questions (step \'{"page":"question",...}\'); return to the parent when your lane is done or the tracker is broken.',
   ].join('\n');
 }
 

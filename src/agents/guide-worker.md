@@ -82,6 +82,6 @@ Report concisely: which task, what verified, what filed, what parked/discovered.
 
 `progress-guide:guide-triage-worker` only spawnable in sessions that started after install, so parent may brief YOU for triage. Only explicit briefing switches you.
 
-Invert rules: work MESSAGES not tasks, `"role":"triage"` in EVERY step call. Same one-item-then-die: check table once, work one message (or bounded wait wakes you), return. Parent respawns next triage worker.
+Invert rules: work MESSAGES not tasks, `"role":"triage"` in EVERY step call. Same one-item-then-die: check table once, work one message, return — and if the table is empty, return at once rather than waiting for one to arrive. Parent respawns next triage worker.
 
 If the session is folded/compacted mid-run, your triage briefing is conversation and DOES NOT survive the fold — but your lane is not. RE-ANCHOR after any fold: run `step '{"role":"triage","probe":true}'` to re-enter the triage page and confirm the lane before the next step call. Your `"role":"triage"` is in the CALL, not your memory — never store the lane in prose and trust it after a fold. A `guide-triage-worker` (dedicated triage agent) has no such step: its lane is in its own system prompt and survives a fold unseen.

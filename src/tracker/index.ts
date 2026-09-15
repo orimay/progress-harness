@@ -1,4 +1,4 @@
-import { readFileSync, watch as watchFile } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
@@ -54,7 +54,7 @@ import {
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
 import { printObstaclePrompt, routedAllClear, runStep } from './step.ts';
-import { WATCH_TIMEOUT_MS, watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
+import { watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
 
 interface SeedTask {
   title: string;
@@ -913,62 +913,40 @@ async function main(): Promise<void> {
     throw new ExitSignal(hasWork ? 1 : 0);
   }
 
-  // The spawn-side primitive of the LIVE-SELECT orchestration (src/watch.ts): a freshly spawned
-  // subagent asks for its ONE item, and if none exists yet it blocks on a live query for a bounded
-  // while instead of the main thread polling on its behalf. Always exits 0 — `timeout` is an
-  // ANSWER ("nothing yet"), not a failure, and the caller reads the outcome, not the exit code.
+  // A lane worker's FIRST question and, when the answer is empty, its last: "is there an item for
+  // me right now?" One SELECT, answered at once. It used to open a bounded `LIVE SELECT` here and
+  // block on it, which is the defect task e8psvvpneuj8kpyyx6bx removed — an idle lane must DIE, not
+  // wait. The subscription lives in the extension's lane supervisors now, which are the only side
+  // that can act on an event by SPAWNING. Always exits 0 except on a dead tracker: `empty` is an
+  // ANSWER ("nothing for you — return"), not a failure, and the caller reads the outcome, not the
+  // code.
   if (cmd === 'watch') {
     const roleArg = argValue('--role');
     if (roleArg !== WatchRole.triage && roleArg !== WatchRole.task) {
       console.error(`watch needs --role ${WatchRole.triage}|${WatchRole.task}`);
       throw new ExitSignal(1);
     }
-    const timeoutArg = Number(argValue('--timeout-ms'));
-    const timeoutMs = Number.isFinite(timeoutArg) && timeoutArg > 0 ? timeoutArg : WATCH_TIMEOUT_MS;
-    const boundStartedAt = Date.now();
     let db: Surreal | undefined;
-    // EVERYTHING that can throw before the wait reports itself lives in here, because the thing
-    // that actually threw in the field was `connectForCli` — NOT the live query. `connectDb` runs
+    // EVERYTHING that can throw before the check reports itself lives in here, because the thing
+    // that actually threw in the field was `connectForCli` — NOT the query. `connectDb` runs
     // `applySchema` on every connect, and that batch USED TO END with unconditional table-wide
     // `UPDATE task` repair passes (db/schema.ts), so a `watch` racing another lane died on a write
-    // transaction it never asked for, before `watchLane` was entered. That is why the failure
-    // printed no envelope at all and why the bound was never started. Those passes are now gated
-    // on a read-only probe (task 4g2oqoz24wng44nwrlax) and db/conflict.ts retries what remains;
-    // this catch is the backstop for a conflict that outlives the retries.
+    // transaction it never asked for, before `watchLane` was entered. Those passes are now gated on
+    // a read-only probe (task 4g2oqoz24wng44nwrlax) and db/conflict.ts retries what remains; this
+    // catch is the backstop for a conflict that outlives the retries.
     const result: WatchResult = await (async (): Promise<WatchResult> => {
       try {
         const conn = await connectForCli();
         db = conn;
-        // CAPTURE IS PART OF THE WAIT — otherwise the triage lane waits for a row nothing will ever
-        // insert. A message typed while a foreground task worker runs never reaches UserPromptSubmit
-        // (Claude Code records it as a `queued_command` transcript entry and submits it only when the
-        // turn ends) and never reaches a hook either (none fire inside a subagent, and the blocked
-        // parent makes no tool calls), so during that window the ONLY code still running is a worker's
-        // guide-cli calls. Sweeping here, and again whenever the transcript grows during the wait, is
-        // what turns the user's words into the `message` row the live query below is waiting for —
-        // which then wakes this same worker. Measured before this: 3m24s to 31m48s from typing to
-        // capture; after: the sweep runs within one filesystem event of the transcript being written.
+        // CAPTURE IS PART OF THE CHECK — otherwise the triage lane reports an empty queue for a
+        // message the user has already typed. A message typed while a foreground task worker runs
+        // never reaches UserPromptSubmit (Claude Code records it as a `queued_command` transcript
+        // entry and submits it only when the turn ends) and never reaches a hook either (none fire
+        // inside a subagent, and the blocked parent makes no tool calls), so during that window the
+        // ONLY code still running is a worker's guide-cli calls. Sweeping here is what turns the
+        // user's words into the `message` row this check is about to look for.
         await sweepBeforeStep(conn);
-        const watchedTranscript = readRememberedTranscript(
-          process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot(),
-        );
-        let sweeping = false;
-        const transcriptWatcher =
-          watchedTranscript === ''
-            ? undefined
-            : watchFile(watchedTranscript, () => {
-                // One sweep at a time: the transcript is appended to in bursts, and a re-entrant sweep
-                // would race its own dedupe set. A skipped burst is harmless — the next event (or the
-                // wait's own timeout, which respawns another wait) sweeps it.
-                if (sweeping) return;
-                sweeping = true;
-                void sweepBeforeStep(conn).finally(() => {
-                  sweeping = false;
-                });
-              });
-        return await watchLane(conn, roleArg, { timeoutMs }).finally(() =>
-          transcriptWatcher?.close(),
-        );
+        return await watchLane(conn, roleArg);
       } catch (error) {
         const failure = watchFailure(error, roleArg);
         // The raw diagnostics are never swallowed — only ADDED to. stdout becomes parseable;
@@ -976,16 +954,6 @@ async function main(): Promise<void> {
         console.error(
           `${failure.error} (${failure.outcome === WatchOutcome.conflict ? 'retryable — reported as outcome "conflict"' : 'reported as outcome "error"'})`,
         );
-        // HOLD THE BOUND on a transient conflict. Returning at ~3s from a 240s wait is the whole
-        // defect: a resident worker that respawns on each return burns its entire counted
-        // residency in seconds while never actually waiting, and any message landing in that
-        // collapsed window is handed to nobody. A real `error` (tracker down) deliberately does
-        // NOT wait — failing fast is the correct signal there, and sitting out four minutes on a
-        // dead tracker is the hung worker the bound exists to prevent.
-        if (failure.outcome === WatchOutcome.conflict) {
-          const remaining = timeoutMs - (Date.now() - boundStartedAt);
-          if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
-        }
         return failure;
       }
     })();
@@ -994,26 +962,29 @@ async function main(): Promise<void> {
     const payload = { ...result, row: result.row ? row : null };
     if (CLI.argv.includes('--json')) {
       console.log(JSON.stringify(payload));
-    } else if (result.outcome === WatchOutcome.timeout) {
-      console.log(`${result.outcome}: nothing for the ${result.role} lane yet`);
-      // The OTHER surface a returning triage worker reads last: it never reaches `complete`, and
-      // an empty timeout is a legitimate return, so the obstacle prompt has to live here too or
-      // that whole exit path never sees it. Human output only — `--json` above must stay parseable.
+    } else if (result.outcome === WatchOutcome.empty) {
+      console.log(
+        `${result.outcome}: nothing for the ${result.role} lane — return now, do not wait. ` +
+          'Nothing is checked out to you and nothing will be lost: the next item spawns a fresh worker.',
+      );
+      // The OTHER surface a returning worker reads last: it never reaches `complete`, and an empty
+      // answer is a legitimate return, so the obstacle prompt has to live here too or that whole
+      // exit path never sees it. Human output only — `--json` above must stay parseable.
       printObstaclePrompt();
     } else if (result.outcome === WatchOutcome.conflict) {
       console.log(
-        `${result.outcome}: the tracker was too busy to open this wait — nothing was watched. ` +
+        `${result.outcome}: the tracker was too busy to answer — nothing was read. ` +
           'Respawn this lane; it is transient, not a tracker that is down.',
       );
     } else if (result.outcome === WatchOutcome.error) {
-      console.log(`${result.outcome}: ${result.error ?? 'the wait could not be opened'}`);
+      console.log(`${result.outcome}: ${result.error ?? 'the check could not be made'}`);
     } else {
       console.log(`${result.outcome}: ${JSON.stringify(payload.row)}`);
     }
     await db?.close().catch(() => {
       // The connection is the very thing that may have failed — closing it is best-effort.
     });
-    // `conflict` exits 0 like `timeout`: both are ANSWERS the caller acts on, and the caller reads
+    // `conflict` exits 0 like `empty`: both are ANSWERS the caller acts on, and the caller reads
     // the outcome rather than the exit code. `error` is the one case that is NOT an answer — the
     // tracker is down — so it keeps a non-zero exit for anything that only checks rc.
     throw new ExitSignal(result.outcome === WatchOutcome.error ? 1 : 0);

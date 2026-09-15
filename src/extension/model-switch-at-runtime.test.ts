@@ -23,7 +23,6 @@ import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
  * inside every lane's spawn callback) and `workerCommand` (the exact argv `planWorker` spawns).
  */
 
-const NEVER_TICK_MS = 600_000;
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 const ALL_ROLES: WorkerRole[] = ['triage', 'task', 'validate'];
 
@@ -112,7 +111,6 @@ describe('model + effort changed while a worker runs', () => {
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: lane.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => lane.workers.length === 1);
@@ -163,7 +161,6 @@ describe('model + effort changed while a worker runs', () => {
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: lane.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => lane.workers.length === 1);

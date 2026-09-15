@@ -17,7 +17,6 @@ import type { Channel } from './messages.ts';
 import { type Capability, canDealWithSubagents } from './capability.ts';
 import { decideGate, type GuideCounts, type WorkerRole } from './core.ts';
 import {
-  triageResidentWait,
   workerAskAttemptBlock,
   workerDeferFailClosed,
   workerDeferQuestions,
@@ -82,8 +81,9 @@ export function chooseWorkers(input: WorkModeInput): WorkerRole[] {
   // It is tied to the DISPATCH moment rather than to "a task worker exists", because that is the
   // last moment the parent is free: once the foreground worker is running, the parent's own gate is
   // a quiet wait it can do nothing about, and asking it to spawn there would only add noise to a
-  // stop it cannot act on. The resident worker itself is then kept alive by `onSubagentStop`
-  // (`triageResidentWait`) for as long as the task worker holds the parent.
+  // stop it cannot act on. That worker then works its one item and RETURNS — it is never kept
+  // resident (task e8psvvpneuj8kpyyx6bx); whatever arrives after it is the supervisor's live
+  // subscription to notice, not an idle agent's to sit and wait for.
   if (input.counts.unprocessed > 0 || taskLaneDispatch) roles.push('triage');
   if (taskWork) roles.push('task');
   return roles;
@@ -234,22 +234,12 @@ export interface SubagentStopInput {
   /** Which pool this worker owns; omitted for the single serial worker (gated by everything). */
   role?: WorkerRole;
   /**
-   * Is a TASK-lane worker observed live right now (hooks/subagent.sh `other_lane_live`)? Only the
-   * triage lane reads it, and only to decide whether returning is safe. What is OBSERVED is the
-   * sentinel; that the parent is therefore held inside its Task call and cannot respawn this lane
-   * is an INFERENCE drawn from it — a good one, and still not something this process can check, so
-   * every hold built on it is capped (`RESIDENT_WAIT_MAX_*`) and the worker is told it is an
-   * inference (`triageResidentWait`). `undefined` = the harness did not look, which is never read
-   * as "nobody is there".
+   * Is a TASK-lane worker observed live right now (hooks/subagent.sh `other_lane_live`)? Kept as
+   * an input because the harness already looks and the answer is worth reporting, but NOTHING in
+   * this gate holds a worker on it any more: an idle lane dies (task e8psvvpneuj8kpyyx6bx).
+   * `undefined` = the harness did not look, which is never read as "nobody is there".
    */
   taskLaneLive?: boolean;
-  /**
-   * How many resident waits this worker has already been held through (hooks/subagent.sh keeps the
-   * counter, keyed per session+agent like `continues`). Residency needs its OWN counter because it
-   * deliberately does not spend the continue budget, and a hold with no counter at all is what ran
-   * for a day.
-   */
-  residentWaits?: number;
 }
 
 /**
@@ -304,10 +294,8 @@ export type SubagentStopResult =
   | { action: 'allow' }
   | {
       action: 'block';
-      reason: 'step' | 'fulfillment' | 'residency';
+      reason: 'step' | 'fulfillment';
       nextContinues: number;
-      /** Present on `residency` only — the residency counter the harness must persist. */
-      nextResidentWaits?: number;
       message: string;
     }
   | {
@@ -317,55 +305,33 @@ export type SubagentStopResult =
     };
 
 /**
- * HOW MANY resident waits a held triage worker gets before it is let go anyway. Residency exists
- * because a returning triage worker cannot be respawned while a task worker holds the parent — but
- * "held" is only ever INFERRED, so the hold must be finite in every case, or a wrong inference
- * never ends. It did not end: shipped uncapped and spending no budget, this loop ran for over a
- * day (240s wait -> timeout -> stop -> blocked again), because `active > 0` stayed set on a task
- * abandoned mid-dispatch with no worker alive to clear it. EVERY cap below therefore stays finite;
- * that property is the one thing this constant exists for and nothing here weakens it.
+ * WHY THERE IS NO RESIDENCY HOLD HERE ANY MORE — task e8psvvpneuj8kpyyx6bx, the user's own ruling:
+ * "If there's nothing to triage, the agent must die, not wait!"
  *
- * WHAT THE CAP IS SIZED AGAINST — and it is NOT how long a task runs. The 15-wait cap was justified
- * in this docblock's own earlier words as "real tasks legitimately run for the best part of an
- * hour", which is a fact about TASKS. A triage worker cannot act on a task; the only thing it can
- * act on is a MESSAGE ARRIVING, and nothing about task duration predicts that. 15 × 240s is exactly
- * one hour of held triage lane bought with evidence about the wrong subject.
+ * What used to stand here: a triage worker that reached a returning decision while a foreground
+ * task worker held the parent was BLOCKED back into a bounded `guide watch --role triage
+ * --timeout-ms 240000`, counted by `RESIDENT_WAIT_MAX_{VERIFIED,UNVERIFIED,EMPTY_QUEUE}`. The
+ * premise was that the parent is the only thing that can respawn the lane, so letting the worker go
+ * empties triage for the rest of the run.
  *
- * MEASURED, this session, not inferred: eight consecutive resident waits, every one timed out with
- * the message queue EMPTY — ~28 minutes of idle lane — with a task worker genuinely live the whole
- * time, so `taskLaneVerified` was right and this was not the abandoned-checkout case the cap was
- * introduced for. The strongest evidence is that the gate was already being overridden by hand:
- * every recent triage brief opened with "DO NOT OPEN A RESIDENCY WAIT THIS RUN — NOT ONE". A gate
- * an operator has to disable in prose on every spawn has the wrong default, and the prose override
- * only works while someone remembers to write it.
+ * IT FAILED IN BOTH DIRECTIONS, both OBSERVED:
+ *   - IDLE. Eight consecutive holds, every one timing out on an EMPTY queue — ~28 minutes of lane
+ *     doing nothing — and separately three consecutive 240s empty waits in the run that produced
+ *     this fix. Every recent triage brief had to open with "DO NOT OPEN A RESIDENCY WAIT THIS RUN".
+ *     A gate an operator disables in prose on every spawn has the wrong default.
+ *   - WRONG. A hold fired while the triage page printed "4 other message(s) still in queue",
+ *     justified in its own text as "empty queue = short cap". The hold-vs-work decision was not
+ *     reading the state the page reads, so it waited for work it was already holding.
  *
- * SO THE HOLD ASKS THE QUEUE FIRST. The decision below used to condition on `taskLaneRunning` and
- * the wait count alone and never consulted message state, though the state was right there in
- * `counts.unprocessed` (the same tally the triage page reads with no wait at all). Two situations,
- * and they are not equally good reasons to hold:
- *   QUEUED (`counts.unprocessed > 0`) — messages are waiting that the blocked parent cannot
- *     dispatch anyone for. The very next `watch` returns them as a `hit` without ever opening a
- *     live query (`eligibleRow`, packages/guide-cli/src/watch.ts), so the hold is not idle at all:
- *     it is work. That is what a long cap is for.
- *   EMPTY — nothing is waiting and the hold is a BET that something will arrive. Minutes, not an
- *     hour: the same order as the unverified cap, because the evidence is the same order too.
- * The applicable caps are combined by MINIMUM, so a speculative hold cannot inherit the queued
- * cap's length from a verified sentinel.
+ * AND THE PREMISE IS GONE. "Only the parent can respawn this lane" was true of a design where the
+ * parent is the supervisor. It is not the supervisor: `vscode-ext/progress-harness/src/extension/
+ * {task,triage}-supervisor.ts` holds one LIVE SELECT per lane for the whole session and spawns a
+ * FRESH worker on the write. A message landing while a task worker runs wakes THAT, which is a
+ * thing that can act, rather than an agent sitting in a bound hoping to be the one who sees it.
  *
- * The verified/unverified split stays, for the reason it was added: a sentinel read that OBSERVED a
- * live task-lane process (`taskLaneLive`) is evidence about a process someone looked for, while the
- * tracker's own checkout ALONE is a guess about one nobody did — and that guess is what span for a
- * day, so it buys minutes.
+ * So every decision below either hands the worker its one item or lets it return. Nothing counts,
+ * nothing is capped, nothing waits.
  */
-export const RESIDENT_WAIT_MAX_VERIFIED = 15;
-export const RESIDENT_WAIT_MAX_UNVERIFIED = 3;
-/**
- * The cap on a SPECULATIVE hold — the queue is empty, so nothing is being held FOR anything except
- * the chance a message lands. ~12 minutes, then the lane is released whatever the task lane is
- * doing. Deliberately the same order as `RESIDENT_WAIT_MAX_UNVERIFIED`: both size a hold whose
- * justification is a guess rather than an observation.
- */
-export const RESIDENT_WAIT_MAX_EMPTY_QUEUE = 3;
 
 /**
  * THE CLAIM INVARIANT — stated ONCE, here, because there is more than one door into breaking it.
@@ -424,77 +390,11 @@ export function onSubagentStop(input: SubagentStopInput): SubagentStopResult {
     askMode: false,
   });
 
-  // TRIAGE RESIDENCY. Every decision below that ends in the worker RETURNING assumes the parent is
-  // free to act on that return — respawn the lane ('done'), ask the user ('questions'), or respawn
-  // a fresh worker for the next item ('fulfillment'). While a foreground task worker holds the
-  // parent inside its Task call, all three premises are false: nothing respawns the lane and nobody
-  // asks, so the return simply empties the triage lane for the rest of the run (the reported bug: a
-  // message typed at 21:18 was triaged 51 minutes later). The parked questions are still parked, and
-  // the queued fulfillment item is still queued, when the task worker returns and the parent gets
-  // its turn back — the parent's own gate blocks on that item (engine.ts `fulfillmentBlock`).
-  // 'stagnant' is deliberately NOT covered: that release is the budget safety valve.
-  //
-  // WHY 'fulfillment' IS COVERED, and why covering it is not the drain 234a9e1d removed. The drain
-  // was `block:fulfillment`, which re-serves the fulfillment PAGE via `workerStepBlock` and tells
-  // the worker to work it — that is what drove one worker through three messages and then SIX
-  // consecutive fulfillment checks in a single unbroken turn. Residency serves no page at all: it
-  // returns `triageResidentWait`, which hands the worker a bounded `watch` and the one-item rule,
-  // so a held worker still works AT MOST the one message a wait wakes it for and never the item on
-  // screen. It is also COUNTED (`nextResidentWaits`, capped by RESIDENT_WAIT_MAX_*), where the drain
-  // was unbounded within the turn. So the six-checks behaviour cannot come back: each wake can only
-  // ever hand over a message, and the number of wakes is finite.
-  //
-  // Without this, the release was conditional on nothing but luck: for role 'triage', `laneCounts`
-  // zeroes the whole lane, so `isActionable` is false and any
-  // queued fulfillment item makes 'fulfillment' the decision — which fell past residency into the
-  // switch and returned {action:'allow'}. It looked healthy only because `hasPendingDecision` is
-  // evaluated FIRST in `decideGate` and reads counts.questions TRACKER-WIDE (laneCounts rewrites
-  // only open/active/unprocessed), so parked questions masked it into the 'questions' branch that
-  // residency already covered. The moment the user answers those questions, the lane starts
-  // releasing mid-run again.
-  // WHAT COUNTS AS "a task worker holds the parent". Two signals, OR'd, because neither alone is
-  // reliable: the sentinel read (`taskLaneLive`) is the harness's own liveness record and is
-  // genuinely absent in windows the commit gate has already been bitten by three times, while
-  // `active` is the TRACKER's checkout — written by the start page the parent runs before it
-  // dispatches, so it is present for exactly the span the parent is blocked. Erring toward "held"
-  // costs an idle worker in a wait that consumes nothing until a message lands; erring the other
-  // way empties the lane for the rest of the run, which is the bug.
-  const taskLaneVerified = input.taskLaneLive === true;
-  const taskLaneRunning = taskLaneVerified || input.counts.active > 0;
-  // EVERY hold is bounded. The continue budget is still not spent (an idle wait is not a stagnant
-  // turn), but residency now counts its own waits: without that the loop had nothing to end it and
-  // the lane spun for a day against a checkout no live worker owned.
-  const waits = input.residentWaits ?? 0;
-  // ASK THE QUEUE BEFORE RE-ARMING (see RESIDENT_WAIT_MAX_* above). `counts.unprocessed` is the
-  // TRACKER-wide queue — `laneCounts` rewrote only the lane's copy — and it is the same read the
-  // triage page does with no wait at all, so this costs one field, not a probe. An empty queue makes
-  // the hold speculative and caps it in minutes; a non-empty one means the next `watch` returns a
-  // `hit` immediately, so the hold is work and keeps the long cap. MINIMUM, never max: a
-  // speculative hold must not inherit its length from a verified sentinel.
-  const queueEmpty = (input.counts.unprocessed ?? 0) === 0;
-  const waitCap = Math.min(
-    taskLaneVerified ? RESIDENT_WAIT_MAX_VERIFIED : RESIDENT_WAIT_MAX_UNVERIFIED,
-    queueEmpty ? RESIDENT_WAIT_MAX_EMPTY_QUEUE : Number.POSITIVE_INFINITY,
-  );
-  if (
-    input.role === 'triage' &&
-    taskLaneRunning &&
-    waits < waitCap &&
-    (decision.action === 'done' ||
-      decision.action === 'questions' ||
-      decision.action === 'fulfillment')
-  ) {
-    return {
-      action: 'block',
-      reason: 'residency',
-      nextContinues: input.continues,
-      nextResidentWaits: waits + 1,
-      // The BINDING cap travels with the message: a held worker that cannot see how many stops are
-      // left cannot tell this hold from an endless one, and the count is spent by the STOP (this
-      // function is handed no wait history), so saying so is the whole escape hatch.
-      message: triageResidentWait({ guideCmd: input.channel.guideCmd, waits, cap: waitCap }),
-    };
-  }
+  // NO RESIDENCY HOLD. A triage worker that reaches a returning decision RETURNS, whatever the task
+  // lane is doing — see the docblock above `isDispatchPage` for the two observed failures that
+  // removed it and for the supervisor that replaces its premise. `input.taskLaneLive` is still
+  // reported by the harness and is deliberately not consulted here: there is no decision left for
+  // it to change.
 
   switch (decision.action) {
     case 'done':

@@ -1,4 +1,5 @@
 import type { Surreal } from 'surrealdb';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask, nextLeaf, updateTaskFields } from '../tracker/db/tasks.ts';
@@ -17,12 +18,10 @@ import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts
  * serve, so a task that is checked out, blocked or parked on an unanswered question is never
  * handed to a worker.
  *
- * `recheckMs` is set far beyond any case's runtime on purpose: with the safety tick effectively
- * disabled, a spawn can only have come from the SELECT at start or from the live subscription, so
- * a passing case cannot be a poll in disguise.
+ * There is no tick to disable any more (task e8psvvpneuj8kpyyx6bx): the supervisor holds no timer
+ * at all, so a spawn can only have come from the plain SELECT at start or from the live
+ * subscription — a passing case cannot be a poll in disguise, because there is nothing to poll.
  */
-
-const NEVER_TICK_MS = 600_000;
 
 /** Fixed zero vector on the schema's 384 dimensions — keeps these cases off the real embedder. */
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
@@ -89,7 +88,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -109,7 +107,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TaskState.idle);
@@ -144,7 +141,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TaskState.idle);
@@ -166,7 +162,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -191,7 +186,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
       maxAttemptsPerTask: 2,
     });
     sup.start();
@@ -237,7 +231,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         return TaskSpawn.worked;
       },
       onState: state => states.push(state),
-      recheckMs: NEVER_TICK_MS,
       maxAttemptsPerTask: 2,
     });
     sup.start();
@@ -267,7 +260,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       onState: (state, detail) => {
         if (state === TaskState.held) details.push(detail);
       },
-      recheckMs: NEVER_TICK_MS,
       maxAttemptsPerTask: 2,
     });
     sup.start();
@@ -290,7 +282,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       onState: (state, detail) => {
         if (state === TaskState.held) details.push(detail);
       },
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -314,7 +305,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         calls += 1;
         return Promise.resolve(TaskSpawn.skipped);
       },
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
 
@@ -338,7 +328,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         await updateTaskFields(db, task.id, { state: 'done' }, NO_EMBED);
         return TaskSpawn.worked;
       },
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TaskState.held);
@@ -353,12 +342,32 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
+  // NEITHER LANE MAY OWN A TIMER (task e8psvvpneuj8kpyyx6bx). The behavioural cases above all pass
+  // with a 5s recheck tick present — that is precisely why they cannot catch its return. The user's
+  // ruling is that supervision IS the two selects: "If nothing is there, no wait, nothing runs."
+  // A timer re-introduced anywhere in either supervisor is a timed re-check whatever it is called,
+  // so this is asserted on the source, the only place the absence of a scheduler is visible.
+  it('has no timer in either lane — the two selects are the whole supervision model', () => {
+    for (const file of ['task-supervisor.ts', 'triage-supervisor.ts']) {
+      const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+      // Only the prose explaining the removal may name them; code lines may not.
+      const code = src
+        .split('\n')
+        .filter(line => !/^\s*(\*|\/\/|\/\*)/.test(line))
+        .join('\n');
+      expect(code, `${file} must not schedule anything`).not.toMatch(
+        /setInterval|setTimeout|recheckMs/,
+      );
+      // And both writers of the one reactive variable must still be there.
+      expect(code, `${file} must keep its LIVE SELECT`).toContain('watchTables(');
+    }
+  });
+
   it('stops spawning once stopped', async () => {
     const rec = recorder();
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TaskState.idle);
@@ -394,7 +403,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         finished = true;
         return TaskSpawn.worked;
       },
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => seen.length === 1);
@@ -445,7 +453,6 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      recheckMs: NEVER_TICK_MS,
     });
     sup.start();
     await until(() => sup.state() === TaskState.idle);

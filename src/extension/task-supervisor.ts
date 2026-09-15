@@ -36,11 +36,15 @@
  *     subprocess is alive at any instant, and the next task cannot start until validation is done.
  *     Written down because leaving it implicit is exactly how a second concurrent worker sneaks in.
  *
- * Deliberately NOT a poll loop. Nothing here spawns on a timer, and the optional `recheckMs` tick
- * never spawns by itself: it re-asks whether the live subscription is still attached to the current
- * connection (the runtime can be swapped under us when the project root changes) and, only if the
- * supervisor is idle, re-runs the same backlog SELECT the events would have triggered. A tick that
- * finds no servable task does nothing at all.
+ * NO POLL LOOP AND NO TIMED RE-CHECK — the lane reacts, or it sleeps (task e8psvvpneuj8kpyyx6bx).
+ * There used to be a `recheckMs` safety tick here: it re-asked whether the subscription was still
+ * attached and re-ran the backlog SELECT every 5s. It never spawned by itself, but it was still a
+ * timer deciding when the lane looks at the tracker, and the user's ruling is that supervision is
+ * the two SELECTs and nothing else. Re-attaching after a runtime swap is now driven by the events
+ * that actually cause one: the extension host stops and restarts both supervisors when the project
+ * root or the start/pause switch changes, and `retry()` is the "look again" for a lane that went
+ * `held`. If the tracker is not up when the supervisor starts, the lane reports that and waits for
+ * one of those events rather than burning a tick a second on it.
  */
 import type { Surreal } from 'surrealdb';
 import type { TaskRecord } from '../tracker/db/schema.ts';
@@ -75,8 +79,6 @@ export interface TaskSupervisorDeps {
   spawn: (task: TaskRecord) => Promise<TaskSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: TaskState, detail: string) => void;
-  /** Re-attach + idle-backlog re-check tick. Never spawns on its own; see the header. */
-  recheckMs?: number;
   /**
    * How many times IN A ROW the SAME task may be handed to a worker before the supervisor gives up
    * on it. A worker that returns without moving its task out of `open` (no completion, no question
@@ -109,11 +111,9 @@ export interface TaskSupervisor {
   state: () => TaskState;
 }
 
-const DEFAULT_RECHECK_MS = 5_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 
 export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
-  const recheckMs = deps.recheckMs ?? DEFAULT_RECHECK_MS;
   const maxAttempts = deps.maxAttemptsPerTask ?? DEFAULT_MAX_ATTEMPTS;
 
   let started = false;
@@ -122,16 +122,27 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let attached: { db: Surreal; watch: TableWatch } | null = null;
   let attaching = false;
   let draining: Promise<void> | null = null;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  /**
+   * THE ONE VARIABLE THIS LANE REACTS TO: the task it would serve right now, or null for "nothing".
+   *
+   * Two writers and one reader, which is the whole supervision model. The writers are the two
+   * selects the ask names — the plain SELECT (`nextLeaf`) that `start()` runs so a pool that
+   * existed before this window opened is not invisible, and the LIVE SELECT on `task`, whose
+   * callback re-runs that same SELECT so an event and a start-up are indistinguishable downstream.
+   * The reader is `drainOnce`. Empty means nothing is spawned and nothing waits; non-empty means
+   * one worker for that one row; and the same variable is re-read after the worker returns, which
+   * is how "more work → a FRESH agent, otherwise idle" falls out without anybody scheduling it.
+   */
+  let servable: TaskRecord | null = null;
   /**
    * The CONSECUTIVE attempt streak on one task — the anti-spin cap, see `maxAttemptsPerTask`.
    * Reset the moment a different task is served, so only a true back-to-back spin can reach it.
    */
   let streak: { count: number; key: string } = { count: 0, key: '' };
 
-  // Only (state, detail) transitions reach `onState`. The recheck tick re-runs the same SELECT
-  // and lands on the same annotation every 5s; replaying idle/held would spam the log AND re-push a
-  // snapshot the Board already has. A NEW task line (`task worker on <id>`) still emits, because
+  // Only (state, detail) transitions reach `onState`. A burst of live events re-runs the same
+  // SELECT and lands on the same annotation repeatedly; replaying idle/held would spam the log AND
+  // re-push a snapshot the Board already has. A NEW task line (`task worker on <id>`) still emits, because
   // its detail differs.
   let last: { state: TaskState; detail: string } = { state: TaskState.stopped, detail: '' };
   const setState = (next: TaskState, detail: string): void => {
@@ -184,7 +195,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
 
-      const next = await nextLeaf(db);
+      servable = await nextLeaf(db);
+      const next = servable;
       if (!next) {
         setState(TaskState.idle, 'no servable task — waiting on the live subscription');
         return;
@@ -222,15 +234,18 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     }
   };
 
-  const tick = (): void => {
+  /**
+   * Attach the live subscription, then run the plain SELECT once through `drain`. Both halves feed
+   * `servable`; a failure here is reported, not retried on a timer (see the header).
+   */
+  const attachAndSelect = (): void => {
     void ensureAttached()
       .then(() => {
-        // Only a re-check, never a spawn decision of its own: `drain` returns immediately when a
-        // worker is in flight, and does nothing when `nextLeaf` comes back empty.
         if (!stopped) void drain();
       })
-      .catch(() => {
-        // Tracker not up yet (or the daemon went away): the next tick tries again.
+      .catch((err: unknown) => {
+        const why = err instanceof Error ? err.message : String(err);
+        setState(TaskState.held, `cannot watch the tracker: ${why}`);
       });
   };
 
@@ -240,18 +255,18 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       started = true;
       stopped = false;
       setState(TaskState.idle, 'task supervisor started');
-      tick();
-      timer = setInterval(tick, recheckMs);
+      attachAndSelect();
     },
     retry: () => {
       streak = { count: 0, key: '' };
-      if (!stopped) void drain();
+      // Also the recovery path for a lane that never managed to attach: `ensureAttached` runs
+      // again here, which is what the deleted tick used to be for.
+      if (!stopped) attachAndSelect();
     },
     stop: async () => {
       stopped = true;
       started = false;
-      clearInterval(timer);
-      timer = undefined;
+      servable = null;
       const stale = attached;
       attached = null;
       setState(TaskState.stopped, 'task supervisor stopped');
