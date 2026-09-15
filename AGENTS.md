@@ -1,5 +1,14 @@
 # progress-harness — verification
 
+## `src/tracker/` is a SECOND COPY — fix shared behaviour in `packages/guide-cli` too
+
+`src/tracker/` is a vendored copy of the tracker whose original lives at `/Users/dmitriibaranov/Projects/private/packages/guide-cli/src/`. **Both are maintained in parallel; neither is frozen.** User decision, 2026-09-15 (answer to tracker question `q7obqk8` on task `6hbnlaush4oqseke1tqu`), verbatim: *"Support BOTH in parallel. The harness is where the user wants to end up, but it does not work yet and they keep using the plugin right now, so the plugin and guide-cli are NOT frozen and NOT off-limits. A change that applies to both places lands in both."*
+
+- **A harness-only fix to shared tracker behaviour is INCOMPLETE work, not done work.** Nothing at runtime loads `src/tracker/` today: every hook in `plugins/progress-guide/hooks/` and every agent brief — including this repo's own `src/agents/guide-worker.md` and `src/agents/guide-triage-worker.md` — invokes `packages/guide-cli/src/index.ts`. Five tasks landed here, green and verified, with zero effect on any running lane. If your change alters tracker behaviour, land it in `packages/guide-cli` as well (that one is a **jj** repo — commit with `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`), and say in your evidence that both landed.
+- **A change with no counterpart in the other tree lands where it exists**, plus a note on the task naming which tree got it and why there is no twin. Host-only code — `src/extension/`, `src/webview/`, and `src/tracker/{cli-main,cli-env,runtime}.ts` — has no twin by construction; a change to those is complete here.
+- **The two copies are a drifted fork in BOTH directions — read both before porting, never `cp`.** Measured 2026-09-15 with `diff -rq packages/guide-cli/src vscode-ext/progress-harness/src/tracker` from the monorepo root: nine shared files differ (`step.ts` 719 differing lines, `index.ts` 160, `db/messages.ts` 149, `db/guide-dir.ts` 73, `db/engine.ts` and `embed.ts` 63 each, `watch.ts` 55, `db/transcript.ts` 47, `db/schema.ts` 29). Only here: the triage `covered_by` exit and `message.verdict_by` with a required zero-work reason. Only there: the stale-lane `complete` guard. The two test suites share no files at all.
+- This repo is plain **git**, and its tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a`.
+
 ## Watching the Board during development
 
 To observe the harness UI (Board repaint, triage spawning, task views), launch a VS Code development host with the extension and read its webview over Chrome DevTools Protocol.
