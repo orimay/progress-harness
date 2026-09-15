@@ -9,6 +9,7 @@
     WorkerRole,
   } from '../../shared/protocol.ts';
   import {
+    backendLabel,
     bindingFor,
     defaultModelFor,
     effortFor,
@@ -38,6 +39,18 @@
   ];
 
   const profiles = computed(() => props.dev?.profiles ?? []);
+
+  /** Where each picker's roster came from, said on screen: a list read from the CLI just now, or
+   *  the built-in sample shown because the CLI could not be profiled. Without this the two look
+   *  identical and a stale sample reads as this machine's real roster. */
+  const rosterSources = computed(() =>
+    (props.dev?.modelChoices ?? []).map(c => ({
+      backend: c.backend,
+      live: c.source === 'cli',
+      note: c.sourceNote,
+      count: c.models.length,
+    })),
+  );
 
   const backendOf = (role: WorkerRole): ProfileBackend | undefined =>
     profiles.value.find(p => p.name === bindingFor(props.dev, role)?.profile)?.backend;
@@ -107,6 +120,9 @@
         'px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       body: 'space-y-3',
+      sources: 'space-y-1',
+      sourceRow: 'flex items-start gap-2 flex-wrap',
+      sourceText: 'text-[11px] text-zinc-500 min-w-0',
       loader:
         'fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 ' +
         'bg-zinc-950/75 backdrop-blur-[2px] text-xs text-zinc-300',
@@ -145,6 +161,8 @@
         <span :class="ui.locateText()">auto-lookup missed it — point us at the binary:</span>
         <button
           :class="ui.button()"
+          aria-label="Locate opencode — choose the CLI binary yourself"
+          title="Open a file picker to choose the opencode binary on this machine. The path is remembered in this workspace's settings, and opencode accounts become usable once it is set."
           @click="locateOpencode"
         >
           Locate opencode…
@@ -177,14 +195,37 @@
         @effort="(eff: { model: string; effort: string }) => onEffort(m.role, eff)"
       />
 
-      <div :class="ui.footer()">
-        Model options come straight from your installed CLIs (<span :class="ui.code()"
-          >claude models list</span
+      <div
+        v-if="rosterSources.length"
+        :class="ui.sources()"
+      >
+        <div
+          v-for="s in rosterSources"
+          :key="s.backend"
+          :class="ui.sourceRow()"
         >
-        / <span :class="ui.code()">opencode models</span>) — every entry lists its capabilities
-        (tool use, vision, extended thinking…) and limits (context, max output, pricing per 1M
-        tokens), so you pick on facts, not typed ids. The effort picker appears only for models
-        whose CLI reports effort levels, and offers exactly the ones it reported — passed through as
+          <span
+            :class="ui.pill({ tone: s.live ? 'ok' : 'warn' })"
+            :title="
+              s.live
+                ? `The ${backendLabel(s.backend)} models listed above were read from that CLI on this machine just now — this is its live roster.`
+                : `The ${backendLabel(s.backend)} CLI could not be profiled, so the models listed above are a built-in SAMPLE, not this machine's live roster.`
+            "
+          >
+            {{ backendLabel(s.backend) }}:
+            {{ s.live ? 'live roster' : 'fallback sample — not your real list' }}
+          </span>
+          <span :class="ui.sourceText()">{{ s.count }} models · {{ s.note }}</span>
+        </div>
+      </div>
+
+      <div :class="ui.footer()">
+        Model options come straight from your installed CLIs — the badges just above say, per CLI,
+        whether you are looking at its live roster or at the built-in sample. Every entry lists its
+        capabilities (tool use, vision, extended thinking…) and limits (context, max output, pricing
+        per 1M tokens), so you pick on facts, not typed ids. The effort picker appears only for
+        models whose CLI reports effort levels, and offers exactly the ones it reported — passed
+        through as
         <span :class="ui.code()">claude --effort &lt;level&gt;</span> /
         <span :class="ui.code()">opencode run --variant &lt;level&gt;</span>;
         <span :class="ui.code()">cli default</span> leaves it to the CLI. Workers run through your

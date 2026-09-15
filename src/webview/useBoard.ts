@@ -98,25 +98,29 @@ export const NAV_TABS: NavTab[] = [
   {
     name: 'board',
     label: 'Board',
-    title: 'What is happening right now: which folder is being worked on, what is waiting, and the one button that starts or stops the workers.',
+    title:
+      'What is happening right now: which folder is being worked on, what is waiting, and the one button that starts or stops the workers.',
     badgeTitle: '',
   },
   {
     name: 'tasks',
     label: 'Tasks',
-    title: 'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one at the top.',
+    title:
+      'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one at the top.',
     badgeTitle: '',
   },
   {
     name: 'questions',
     label: 'Questions',
-    title: 'Decisions a worker parked for you. Each one has a task waiting on it — answering here lets that task continue.',
+    title:
+      'Decisions a worker parked for you. Each one has a task waiting on it — answering here lets that task continue.',
     badgeTitle: 'How many questions are waiting for your answer right now',
   },
   {
     name: 'profiles',
     label: 'Profiles',
-    title: 'Which account and which model does each kind of work, and which CLIs this machine can run workers through.',
+    title:
+      'Which account and which model does each kind of work, and which CLIs this machine can run workers through.',
     badgeTitle: 'How many worker profiles are configured',
   },
 ];
@@ -153,28 +157,32 @@ export const COUNT_GROUPS: CountGroup[] = [
         key: 'open',
         label: 'Ready to work',
         hint: 'nothing blocking them',
-        title: 'Tasks that are ready to be picked up: not finished, not waiting on an answer, and not already held by a worker.',
+        title:
+          'Tasks that are ready to be picked up: not finished, not waiting on an answer, and not already held by a worker.',
         tone: 'open',
       },
       {
         key: 'active',
         label: 'Being worked on',
         hint: 'a worker holds them',
-        title: 'Tasks a worker is holding right now. One task at a time per lane, so this is 0 or 1 in normal running.',
+        title:
+          'Tasks a worker is holding right now. One task at a time per lane, so this is 0 or 1 in normal running.',
         tone: 'active',
       },
       {
         key: 'parked',
         label: 'Waiting on you',
         hint: 'blocked by a question',
-        title: 'Tasks that cannot continue until a question on them is answered. Answer them on the Questions tab and they become ready to work again.',
+        title:
+          'Tasks that cannot continue until a question on them is answered. Answer them on the Questions tab and they become ready to work again.',
         tone: 'question',
       },
       {
         key: 'doneToday',
         label: 'Finished today',
         hint: 'completed since midnight',
-        title: 'Tasks marked complete today, in this folder’s tracker. It resets at midnight — it is a sign of progress, not a total.',
+        title:
+          'Tasks marked complete today, in this folder’s tracker. It resets at midnight — it is a sign of progress, not a total.',
         tone: 'done',
       },
     ],
@@ -182,27 +190,31 @@ export const COUNT_GROUPS: CountGroup[] = [
   {
     key: 'inbox',
     label: 'Waiting for attention',
-    title: 'The two queues that are not tasks: questions waiting on you, and messages waiting on a triage worker.',
+    title:
+      'The two queues that are not tasks: questions waiting on you, and messages waiting on a triage worker.',
     items: [
       {
         key: 'questions',
         label: 'Questions for you',
         hint: 'answer on the Questions tab',
-        title: 'Decisions a worker could not make on its own and parked for you. Each one holds its task still until it is answered.',
+        title:
+          'Decisions a worker could not make on its own and parked for you. Each one holds its task still until it is answered.',
         tone: 'question',
       },
       {
         key: 'unprocessed',
         label: 'Messages to triage',
         hint: 'not yet turned into tasks',
-        title: 'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first.',
+        title:
+          'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first.',
         tone: 'open',
       },
       {
         key: 'triaging',
         label: 'Being triaged',
         hint: 'a triage worker holds them',
-        title: 'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1 in normal running.',
+        title:
+          'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1 in normal running.',
         tone: 'active',
       },
     ],
@@ -222,13 +234,15 @@ export const LANE_COPY: LaneCopy[] = [
     role: 'task',
     label: 'Task lane',
     does: 'picks up the next ready task and works it to done',
-    title: 'The lane that does the actual work: it takes one ready task, works it, records what it verified, and returns. One worker at a time.',
+    title:
+      'The lane that does the actual work: it takes one ready task, works it, records what it verified, and returns. One worker at a time.',
   },
   {
     role: 'triage',
     label: 'Triage lane',
     does: 'reads your messages and files them as tasks and questions',
-    title: 'The lane that reads your inbox: it takes the oldest unprocessed message and turns it into tasks and questions. One message at a time.',
+    title:
+      'The lane that reads your inbox: it takes the oldest unprocessed message and turns it into tasks and questions. One message at a time.',
   },
 ];
 
@@ -643,4 +657,67 @@ export function createdAtLabel(ts?: string): string {
   return Number.isNaN(d.getTime())
     ? ts
     : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+/**
+ * CONTROLS THAT SHOW A VALUE STILL HAVE TO NAME THEMSELVES.
+ *
+ * A dropdown whose face reads “Claude Sonnet 4.5” and a button whose face reads “high” both paint
+ * a VALUE, not a purpose: read aloud, or read for the first time, neither says what pressing it
+ * would change or which of the two worker lanes it belongs to. Every one of these takes the lane
+ * it governs, because the same control is painted twice on one screen (task lane and triage lane)
+ * and a name that cannot tell them apart is not a name.
+ *
+ * They live here, beside the rest of the board's vocabulary, so `board-labels.test.ts` can walk
+ * them one at a time — and so the same words serve as the control's accessible name and as its
+ * hover sentence without being written twice in a template.
+ */
+
+/** Accessible name for a model dropdown: which lane's model this is. */
+export function modelSelectLabel(lane: string): string {
+  return `Model for the ${lane}`;
+}
+
+export function modelSelectTitle(lane: string): string {
+  return `Pick which model the next ${lane} runs on — one click opens the list, one more chooses. The worker already running keeps the model it started with.`;
+}
+
+/** Accessible name for the segmented effort row. */
+export function effortGroupLabel(lane: string): string {
+  return `Effort level for the next ${lane}`;
+}
+
+/** `level` is '' for the CLI's own default. */
+export function effortLevelLabel(lane: string, level: string): string {
+  return level
+    ? `Run the next ${lane} at effort ${level}`
+    : `Let the CLI choose the effort for the next ${lane}`;
+}
+
+export function effortLevelTitle(lane: string, level: string): string {
+  return level
+    ? `Run the next ${lane} at effort “${level}” — passed to the CLI as --effort ${level} (opencode: --variant ${level}). The worker already running is not retargeted.`
+    : `Pass no effort flag at all: the CLI picks how hard the model thinks for the next ${lane}.`;
+}
+
+/** The account/profile dropdown on a role row. `role` is the painted role label, e.g. "Triage". */
+export function profileSelectLabel(role: string): string {
+  return `Account that runs ${role} work`;
+}
+
+export function profileSelectTitle(role: string): string {
+  return `Which signed-in account runs ${role} work — or “off”, to leave ${role} work unrun. Accounts are detected from the CLIs on this machine and listed below.`;
+}
+
+/**
+ * An acceptance criterion is NUMBERED, not ticked. The list used to paint a bare `☐` in front of
+ * every line, which reads as a checkbox that ought to be clickable and is not: ACs are closed by
+ * a worker from the command line, one at a time, by this number.
+ */
+export function acLabel(index: number): string {
+  return `AC ${index + 1}`;
+}
+
+export function acTitle(index: number, total: number): string {
+  return `Acceptance criterion ${index + 1} of ${total}. Each one is closed on its own, with its own evidence — this number is how a worker closes it.`;
 }

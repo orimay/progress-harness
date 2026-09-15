@@ -49,6 +49,14 @@
   import { tv } from 'tailwind-variants';
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
+  /**
+   * A `title` written by a caller has to land ON THE CONTROL, not on the box around it: the
+   * wrapper is only a positioning anchor, and an explanation attached to it is an explanation of
+   * nothing. Without this, every caller's sentence sat on the wrapper div while the button itself
+   * carried no purpose at all.
+   */
+  defineOptions({ inheritAttrs: false });
+
   type Emit = {
     change: [value: string];
     /** A nested child was picked: { group: the parent option's value, value: the child's value }. */
@@ -386,6 +394,7 @@
   >
     <button
       ref="triggerEl"
+      v-bind="$attrs"
       type="button"
       :class="[ui.button(), 'hs-trigger-anch']"
       :style="{ '--hs-trig': A_TRIG }"
@@ -465,6 +474,7 @@
       :class="[ui.panel(), 'hs-panel', 'hs-panel-anch']"
       :style="{ '--hs-trig': A_TRIG, '--hs-panel-anch': A_PANEL }"
       role="listbox"
+      :aria-label="ariaLabel ? `${ariaLabel} — pick one` : undefined"
       @keydown="onPanelKey"
     >
       <button
@@ -558,6 +568,7 @@
       :class="[ui.sub(), 'hs-sub']"
       :style="subAnchorStyle"
       role="listbox"
+      :aria-label="subTitle ? `${subTitle} for ${hoverSubOption?.label}` : undefined"
       @keydown="onSubKey"
       @mouseenter="clearSubTimer"
       @mouseleave="scheduleHideSub"

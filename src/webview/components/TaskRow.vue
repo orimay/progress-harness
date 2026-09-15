@@ -4,6 +4,8 @@
   import type { BoardTask } from '../../shared/protocol.ts';
   import { renderMarkdown } from '../md';
   import {
+    acLabel,
+    acTitle,
     createdAtLabel,
     filesTitle,
     linkedTitle,
@@ -52,14 +54,18 @@
     slots: {
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden',
-      header: 'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
+      header:
+        'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
       chevron: 'text-[10px] text-zinc-500 w-3 text-center shrink-0',
       title: 'flex-1 min-w-0 line-clamp-2 text-[13px] font-medium text-zinc-100',
       id: 'shrink-0 text-[10px] text-zinc-600 font-mono',
       inspector: 'px-3 pb-3 pt-1 space-y-3 border-t border-zinc-800/60',
       sectionLabel: 'text-[10px] font-semibold text-zinc-500 uppercase tracking-wide mb-1',
       prose: 'md text-[13px] leading-relaxed',
-      checkboxes: 'md md-checklist text-[13px]',
+      acList: 'space-y-1.5',
+      acItem: 'flex items-start gap-2 min-w-0',
+      acIndex:
+        'shrink-0 mt-px rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-zinc-400 bg-zinc-800 border border-zinc-700',
       meta: 'flex items-center gap-2 flex-wrap text-[11px] text-zinc-500',
       tag: 'px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300',
       footer: 'flex items-center gap-2',
@@ -162,12 +168,25 @@
           >
             Acceptance criteria ({{ props.task.acsTotal ?? props.task.acs.length }})
           </div>
-          <ul :class="ui.checkboxes()">
+          <!-- NUMBERED, not ticked. This list used to paint a bare ☐ in front of every line: a
+               checkbox nobody can click, and no word anywhere saying what an unticked one meant.
+               The number is the real handle — it is how a worker closes one criterion. -->
+          <ul :class="ui.acList()">
             <li
               v-for="(ac, i) in props.task.acs"
               :key="i"
-              v-html="renderMarkdown(ac)"
-            />
+              :class="ui.acItem()"
+            >
+              <span
+                :class="ui.acIndex()"
+                :title="acTitle(i, props.task.acsTotal ?? props.task.acs.length)"
+                >{{ acLabel(i) }}</span
+              >
+              <span
+                :class="ui.prose()"
+                v-html="renderMarkdown(ac)"
+              />
+            </li>
           </ul>
         </div>
       </template>

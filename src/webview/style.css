@@ -62,9 +62,5 @@ body {
 }
 .md a { color: rgb(125 211 252); }
 
-.md-checklist { list-style: none; margin-left: 0.25em; }
-.md-checklist li::before {
-  content: "☐ ";
-  color: rgb(113 113 122);
-  font-size: 0.8em;
-}
+/* The acceptance-criteria list used to be `.md-checklist`, whose ::before painted a ☐ that looked
+   clickable and was not. Criteria are numbered in TaskRow.vue now, so the rule has no users. */

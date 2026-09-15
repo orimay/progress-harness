@@ -59,9 +59,12 @@
 
 <template>
   <article :class="ui.card()">
+    <!-- Decoration: it is the first letter of the account name printed right beside it, and its
+         colour is the CLI's. Hidden from readers so the account is announced once, not twice. -->
     <span
       :class="ui.avatar()"
-      :title="`An account of the ${backendLabel}`"
+      aria-hidden="true"
+      :title="`The initial of “${row.account.label}”, tinted for the ${backendLabel}. The account name is beside it.`"
       >{{ initial }}</span
     >
 

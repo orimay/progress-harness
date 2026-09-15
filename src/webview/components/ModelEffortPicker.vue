@@ -2,17 +2,34 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import type { ModelInfo } from '../../shared/protocol.ts';
-  import { modelBadges, modelTitle } from '../useBoard';
+  import {
+    effortGroupLabel,
+    effortLevelLabel,
+    effortLevelTitle,
+    modelBadges,
+    modelSelectLabel,
+    modelSelectTitle,
+    modelTitle,
+  } from '../useBoard';
   import HSelect from './HSelect.vue';
 
-  const props = defineProps<{
-    models: ModelInfo[];
-    /** Currently bound model id. */
-    value?: string;
-    /** Currently bound effort level (null/'' = the CLI's own default). */
-    effort?: null | string;
-    disabled?: boolean;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      models: ModelInfo[];
+      /** Currently bound model id. */
+      value?: string;
+      /** Currently bound effort level (null/'' = the CLI's own default). */
+      effort?: null | string;
+      disabled?: boolean;
+      /**
+       * WHICH LANE these controls govern, in the words the screen uses for it ("Task worker",
+       * "Triage worker"). The board paints this picker twice on one tab, so every name below is
+       * built from it: a control called just "Model" cannot say which of the two it sets.
+       */
+      lane?: string;
+    }>(),
+    { lane: 'next worker' },
+  );
 
   const emit = defineEmits<{
     model: [model: string];
@@ -51,18 +68,15 @@
    *  setting that would do nothing. */
   const levels = computed(() => selected.value?.effortLevels ?? []);
 
-  const levelButtons = computed(() => [
-    {
-      value: '',
-      label: 'cli default',
-      title: 'Pass no effort flag at all — the CLI picks how hard this model thinks.',
-    },
-    ...levels.value.map(l => ({
+  const levelButtons = computed(() =>
+    ['', ...levels.value].map(l => ({
       value: l,
-      label: l,
-      title: `Run the next worker at effort “${l}” — passed to the CLI as --effort ${l} (opencode: --variant ${l}).`,
+      label: l || 'cli default',
+      /** The face of the button is a bare level word, so the name has to say what it does. */
+      name: effortLevelLabel(props.lane, l),
+      title: effortLevelTitle(props.lane, l),
     })),
-  ]);
+  );
 
   const current = computed(() => props.effort ?? '');
 
@@ -110,7 +124,8 @@
         :options="options"
         :disabled="disabled || !models.length"
         :placeholder="value ? 'loading…' : 'select a model…'"
-        title="Pick the model for this lane — one click to open the list, one to choose."
+        :aria-label="modelSelectLabel(lane)"
+        :title="modelSelectTitle(lane)"
         @change="(v: string) => emit('model', v)"
       />
     </div>
@@ -125,7 +140,7 @@
         v-if="levels.length"
         :class="ui.segmented()"
         role="group"
-        aria-label="Effort level for the next worker in this lane"
+        :aria-label="effortGroupLabel(lane)"
       >
         <button
           v-for="l in levelButtons"
@@ -134,6 +149,7 @@
           :class="ui.level({ on: current === l.value, off: !!disabled })"
           :aria-pressed="current === l.value"
           :disabled="disabled"
+          :aria-label="l.name"
           :title="l.title"
           @click="pickEffort(l.value)"
         >

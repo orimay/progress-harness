@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import type { ModelInfo, Profile, RoleBinding, WorkerRole } from '../../shared/protocol.ts';
-  import { backendLabel, profileLabel } from '../useBoard';
+  import { backendLabel, profileLabel, profileSelectLabel, profileSelectTitle } from '../useBoard';
   import HSelect from './HSelect.vue';
   import ModelEffortPicker from './ModelEffortPicker.vue';
 
@@ -101,11 +101,13 @@
           width="grow"
           :value="profileValue"
           :options="profileOptions"
-          title="Which profile runs this role — or off, to leave the role unrun"
+          :aria-label="profileSelectLabel(label)"
+          :title="profileSelectTitle(label)"
           @change="onProfile"
         />
       </div>
       <ModelEffortPicker
+        :lane="`${label.toLowerCase()} worker`"
         :models="models"
         :value="binding.model"
         :effort="effort"

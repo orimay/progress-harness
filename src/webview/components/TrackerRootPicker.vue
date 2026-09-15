@@ -103,6 +103,7 @@
         :options="options"
         placeholder="no folder resolved yet…"
         aria-label="Tracker folder this board is showing"
+        title="Switch which folder's tracker this whole board reads: this folder, a folder above it that has one, or a folder inside it that has one. Every count, task and question on screen changes with it."
         @change="pick"
       />
       <span

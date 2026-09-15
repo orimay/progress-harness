@@ -153,6 +153,7 @@
         <div :class="ui.does()">{{ r.does }}</div>
         <ModelEffortPicker
           v-if="r.bound"
+          :lane="r.label.toLowerCase()"
           :models="r.models"
           :value="r.model"
           :effort="r.effort"

@@ -57,6 +57,7 @@
       textarea:
         'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-sm resize-none overflow-y-auto',
       button: 'shrink-0 px-3 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-xs font-medium',
+      captureHint: '-mt-2 text-[11px] text-zinc-500',
       empty: 'text-xs text-zinc-600 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
     },
   });
@@ -65,14 +66,17 @@
 </script>
 
 <template>
+  <!-- The box is one line tall, so a placeholder carrying the keys was CLIPPED mid-sentence
+       ("Shift+Enter for new line" was painted off the bottom edge). The keys are a caption under
+       the box now, where they stay readable while typing too. -->
   <div :class="ui.capture()">
     <textarea
       ref="textareaRef"
       v-model="newAsk"
       :class="ui.textarea()"
-      placeholder="Capture a new task… (Enter to submit, Shift+Enter for new line)"
+      placeholder="Describe a new task…"
       rows="1"
-      style="min-height: 38px; max-height: 200px;"
+      style="min-height: 38px; max-height: 200px"
       aria-label="New task — describe the work in your own words"
       title="Type what you want done, in your own words. It is filed as a new task in the folder named on the Board tab; a triage worker turns it into a proper task with acceptance criteria. Enter files it, Shift+Enter starts a new line."
       @input="autoResize"
@@ -86,6 +90,13 @@
     >
       Capture
     </button>
+  </div>
+
+  <div
+    :class="ui.captureHint()"
+    title="Enter files the task straight away; Shift+Enter adds a line so a longer description can be typed first."
+  >
+    <b>Enter</b> files it · <b>Shift+Enter</b> starts a new line
   </div>
 
   <div

@@ -20,7 +20,8 @@
       title: 'text-xs font-semibold mb-0.5',
       text: 'text-[13px] break-words',
       note: 'text-[11px]',
-      button: 'shrink-0 rounded-lg text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 transition-colors',
+      button:
+        'shrink-0 rounded-lg text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 transition-colors',
     },
     variants: {
       tone: {
@@ -66,6 +67,8 @@
       <div :class="ui.corner()">
         <button
           :class="ui.button()"
+          aria-label="Retry — ask the tracker again"
+          title="Ask the extension host to reconnect to this folder's tracker and send the board again. Nothing is lost by pressing it, and it can be pressed repeatedly."
           @click="emit('retry')"
         >
           Retry
@@ -73,6 +76,8 @@
         <button
           v-if="message && !sticky"
           :class="ui.button()"
+          aria-label="Dismiss — hide this message"
+          title="Hide this message. It does not fix anything: the same message comes back if the problem happens again."
           @click="emit('dismiss')"
         >
           Dismiss
