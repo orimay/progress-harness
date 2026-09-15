@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { COUNT_GROUPS, LANE_COPY, NAV_TABS, workerAliveTitle } from './useBoard';
+import { COUNT_GROUPS, heldTitle, LANE_COPY, NAV_TABS, workerAliveTitle } from './useBoard';
 import {
   filesTitle,
   linkedTitle,
@@ -45,7 +45,7 @@ describe('navigation tabs', () => {
     });
   }
 
-  for (const tab of NAV_TABS.filter((t) => t.badgeTitle)) {
+  for (const tab of NAV_TABS.filter(t => t.badgeTitle)) {
     it(`the number beside "${tab.label}" says what it counts`, () => {
       explains(tab.label, tab.badgeTitle);
     });
@@ -90,7 +90,7 @@ describe('the lanes', () => {
   }
 
   it('covers every lane the board paints a row for', () => {
-    expect(LANE_COPY.map((l) => l.role)).toEqual(['task', 'triage']);
+    expect(LANE_COPY.map(l => l.role)).toEqual(['task', 'triage']);
   });
 });
 
@@ -130,6 +130,31 @@ describe('the small things that used to be bare', () => {
   }
 });
 
+describe('a held lane is explained by the reason it was actually held for', () => {
+  // The board had ONE sentence for `held` ("bind it to a profile"), so the observed hold — the
+  // supervisor's own "task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts",
+  // on a lane whose profile WAS bound — was painted with a cause that had not happened.
+  const reason = 'task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts';
+
+  it("repeats the supervisor's own words when the host sends them", () => {
+    const title = heldTitle(reason);
+    expect(title).toContain(reason);
+    expect(title).not.toContain('bind it to a profile');
+    explains('cannot start', title);
+  });
+
+  it('falls back to the generic sentence only when no reason was sent', () => {
+    explains('cannot start', heldTitle());
+    expect(heldTitle()).toContain('Profiles tab');
+  });
+
+  it('the source-guarded panel passes the reason through instead of hardcoding one', () => {
+    const src = readFileSync(resolve(import.meta.dirname, 'components/RightNowPanel.vue'), 'utf8');
+    expect(src).toContain('heldTitle(reason)');
+    expect(src).toContain('heldReason');
+  });
+});
+
 /**
  * A SOURCE GUARD, and only a guard: every pill the components paint has to get its explanation
  * from somewhere. This catches a pill added with a bare class and no `title`/`aria-label` binding
@@ -137,7 +162,7 @@ describe('the small things that used to be bare', () => {
  */
 describe('no pill is painted without an explanation attached to it', () => {
   const dir = resolve(import.meta.dirname, 'components');
-  const files = readdirSync(dir).filter((f) => f.endsWith('.vue'));
+  const files = readdirSync(dir).filter(f => f.endsWith('.vue'));
 
   for (const file of files) {
     it(`${file} binds a title or aria-label on every pill/tag element`, () => {
@@ -145,15 +170,17 @@ describe('no pill is painted without an explanation attached to it', () => {
       const template = src.slice(src.indexOf('<template>'));
       // Every opening tag that paints a pill or tag slot, with its whole attribute list.
       const tags = [...template.matchAll(/<(\w+)\b[^>]*ui\.(pill|tag)\([^>]*>/g)];
-      expect(tags.length, `${file}: no pills found — the matcher may have gone stale`).toBeGreaterThanOrEqual(
-        0,
-      );
+      expect(
+        tags.length,
+        `${file}: no pills found — the matcher may have gone stale`,
+      ).toBeGreaterThanOrEqual(0);
       const bare = tags
-        .map((m) => m[0])
-        .filter((tag) => !/\btitle=|:title=|aria-label=|:aria-label=/.test(tag));
-      expect(bare, `${file} paints ${bare.length} pill(s) with no tooltip: ${bare.join(' | ')}`).toEqual(
-        [],
-      );
+        .map(m => m[0])
+        .filter(tag => !/\btitle=|:title=|aria-label=|:aria-label=/.test(tag));
+      expect(
+        bare,
+        `${file} paints ${bare.length} pill(s) with no tooltip: ${bare.join(' | ')}`,
+      ).toEqual([]);
     });
   }
 });

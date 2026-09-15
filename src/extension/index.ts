@@ -431,6 +431,13 @@ function buildHarnessContext(context: vscode.ExtensionContext): HarnessContext |
  * new arrivals from a LIVE SELECT — see `triage-supervisor.ts`. Started at activation unless the
  * user's start/pause switch is off, and toggled by it thereafter (see `applyPaused`).
  */
+/**
+ * Why each lane is HELD, in the supervisor's own words — the same string its `onState` logged.
+ * Kept so the board can say what actually stopped the lane instead of guessing; cleared the
+ * moment that lane leaves `held`.
+ */
+const heldReasons: { task?: string; triage?: string } = {};
+
 let triageSupervisor: TriageSupervisor | undefined;
 
 function startTriageSupervisor(context: vscode.ExtensionContext): void {
@@ -451,6 +458,7 @@ function startTriageSupervisor(context: vscode.ExtensionContext): void {
       return TriageSpawn.worked;
     },
     onState: (state, detail) => {
+      heldReasons.triage = state === 'held' ? detail : undefined;
       log(`triage supervisor: ${state} — ${detail}`);
       void pushSnapshot(context);
     },
@@ -496,6 +504,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
       return TaskSpawn.worked;
     },
     onState: (state, detail) => {
+      heldReasons.task = state === 'held' ? detail : undefined;
       log(`task supervisor: ${state} — ${detail}`);
       void pushSnapshot(context);
     },
@@ -793,11 +802,18 @@ function laneState(waitingAgent: null | string, nextUp?: LaneState['nextUp']): L
     // `stopped` here means "not up yet" (activation still in flight), which reads as idle.
     return LanePhase.idle;
   };
+  const task = phase(taskSupervisor?.state());
+  const triage = phase(triageSupervisor?.state());
   return {
     paused,
     finishing: paused && liveAgents().some(a => a.alive),
-    task: phase(taskSupervisor?.state()),
-    triage: phase(triageSupervisor?.state()),
+    task,
+    triage,
+    // Only for a lane that IS held: a stale reason next to a running lane would be worse than none.
+    heldReason: {
+      ...(task === LanePhase.held && heldReasons.task ? { task: heldReasons.task } : {}),
+      ...(triage === LanePhase.held && heldReasons.triage ? { triage: heldReasons.triage } : {}),
+    },
     waitingAgent,
     nextUp,
   };

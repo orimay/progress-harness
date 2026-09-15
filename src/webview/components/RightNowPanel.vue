@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import { LanePhase, type BoardAgent, type LaneState } from '../../shared/protocol.ts';
-  import { LANE_COPY, ROLE_TITLE, workerAliveTitle } from '../useBoard';
+  import { heldTitle, LANE_COPY, ROLE_TITLE, workerAliveTitle } from '../useBoard';
 
   /**
    * "IS ANYTHING HAPPENING RIGHT NOW?" — the first question anyone opening this panel has, and
@@ -31,6 +31,7 @@
       button: 'rounded-lg text-xs font-medium shrink-0 px-3 py-1.5',
       hint: 'text-[11px] text-zinc-500',
       finishing: 'text-[11px] text-amber-300',
+      reason: 'text-[11px] text-rose-300',
       lanes: 'space-y-2',
       lane: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-3 py-2 space-y-1 min-w-0',
       laneHead: 'flex items-center gap-2 flex-wrap',
@@ -76,7 +77,7 @@
     idle: 'Attached and watching — this lane is running, there is just nothing for it to pick up right now.',
     working:
       'A worker is running in this lane right now. It finishes its task before the lane takes another.',
-    held: 'This lane cannot start a worker — bind it to a profile on the Profiles tab, then press Refresh board.',
+    held: heldTitle(),
     paused:
       'Automatic spawning is switched off for this lane — press the Continue work button above to start it.',
   };
@@ -162,11 +163,19 @@
 
   /** One row per lane, carrying what the lane is for, what it is doing, and who is doing it. */
   const lanes = computed(() =>
-    LANE_COPY.map(copy => ({
-      ...copy,
-      phase: props.lane[copy.role === 'task' ? 'task' : 'triage'],
-      agents: props.agents.filter(a => a.role === copy.role),
-    })),
+    LANE_COPY.map(copy => {
+      const role = copy.role === 'task' ? 'task' : 'triage';
+      const phase = props.lane[role];
+      // The supervisor's own sentence, only while this lane is the one that is held.
+      const reason = phase === LanePhase.held ? props.lane.heldReason?.[role] : undefined;
+      return {
+        ...copy,
+        phase,
+        reason,
+        phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
+        agents: props.agents.filter(a => a.role === copy.role),
+      };
+    }),
   );
 
   /** Workers in a role no lane row shows (today: `validate`), so none is ever silently dropped. */
@@ -259,11 +268,18 @@
           >
           <span
             :class="ui.pill({ tone: l.phase })"
-            :title="PHASE_TITLE[l.phase]"
+            :title="l.phaseTitle"
             >{{ PHASE_LABEL[l.phase] }}</span
           >
         </div>
         <div :class="ui.does()">{{ l.does }}</div>
+        <div
+          v-if="l.reason"
+          :class="ui.reason()"
+          :title="l.phaseTitle"
+        >
+          {{ l.reason }}
+        </div>
         <div
           v-for="a in l.agents"
           :key="a.name"

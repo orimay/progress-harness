@@ -64,7 +64,8 @@ function recorder(opts: { work?: boolean; delayMs?: number } = {}) {
       await settle(opts.delayMs ?? 60);
       // A real task worker completes (or parks) its one task through the tracker; do the same, or
       // the task stays servable and the supervisor would rightly keep offering the same row.
-      if (opts.work !== false) await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+      if (opts.work !== false)
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
       return TaskSpawn.worked;
     } finally {
       inFlight -= 1;
@@ -115,7 +116,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     expect(rec.seen).toEqual([]);
 
     // Written by "somebody else" on the tracker — nothing calls the supervisor.
-    const arrived = await insertTask(db, { title: 'a task filed later', summary: 'later' }, NO_EMBED);
+    const arrived = await insertTask(
+      db,
+      { title: 'a task filed later', summary: 'later' },
+      NO_EMBED,
+    );
 
     await until(() => rec.seen.length === 1);
     expect(rec.seen).toEqual([String(arrived.id)]);
@@ -125,7 +130,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('spawns when an existing task becomes servable by an UPDATE (a blocker finishing)', async () => {
-    const blocker = await insertTask(db, { title: 'the blocker', summary: 'blocker', state: 'in_progress' }, NO_EMBED);
+    const blocker = await insertTask(
+      db,
+      { title: 'the blocker', summary: 'blocker', state: 'in_progress' },
+      NO_EMBED,
+    );
     const waiting = await insertTask(
       db,
       { title: 'waiting on the blocker', summary: 'waiting', blocked_by: [blocker.id] },
@@ -195,8 +204,109 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
+  it('does NOT give up on a task that was served with other tasks in between (the observed hold)', async () => {
+    // THE REGRESSION. Observed 2026-09-15 in the extension log:
+    //   task supervisor: held — task:jt19978c7ddrw7ji82qk is still servable after 3 attempts
+    // reached with TWO OTHER tasks served in between, on a lane whose workers were running fine.
+    // The cap counted every offer of a task for the whole session, so a task that keeps coming
+    // back (checked out by a worker, reopened later) eventually killed the lane even though the
+    // lane was serving work the entire time — the board then painted "cannot start" on a full
+    // backlog. Only a BACK-TO-BACK streak is a spin.
+    const comesBack = await insertTask(
+      db,
+      { title: 'served, checked out, reopened', summary: 'comes back' },
+      NO_EMBED,
+    );
+    const second = await insertTask(db, { title: 'second real task', summary: 'second' }, NO_EMBED);
+    const third = await insertTask(db, { title: 'third real task', summary: 'third' }, NO_EMBED);
+    const seen: string[] = [];
+    const states: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        const id = String(task.id);
+        seen.push(id);
+        if (id === String(comesBack.id)) {
+          // A worker checked it out and returned without finishing: not servable for now.
+          await updateTaskFields(db, task.id as never, { state: 'in_progress' }, NO_EMBED);
+        } else {
+          await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+          // ...and something reopens the first one, which is why it is offered again.
+          await updateTaskFields(db, comesBack.id as never, { state: 'open' }, NO_EMBED);
+        }
+        return TaskSpawn.worked;
+      },
+      onState: state => states.push(state),
+      recheckMs: NEVER_TICK_MS,
+      maxAttemptsPerTask: 2,
+    });
+    sup.start();
+
+    // Every one of the five offers is served — the cumulative cap stopped at four.
+    await until(() => seen.length === 5);
+    expect(seen).toEqual([
+      String(comesBack.id),
+      String(second.id),
+      String(comesBack.id),
+      String(third.id),
+      String(comesBack.id),
+    ]);
+    await until(() => sup.state() === TaskState.idle);
+    expect(states).not.toContain(TaskState.held);
+
+    await sup.stop();
+  });
+
+  it('still gives up on a task offered back-to-back, and says how it gave up', async () => {
+    await insertTask(db, { title: 'a task nobody manages to finish', summary: 'stuck' }, NO_EMBED);
+    const rec = recorder({ work: false, delayMs: 10 });
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      onState: (state, detail) => {
+        if (state === TaskState.held) details.push(detail);
+      },
+      recheckMs: NEVER_TICK_MS,
+      maxAttemptsPerTask: 2,
+    });
+    sup.start();
+
+    await until(() => sup.state() === TaskState.held);
+    expect(rec.seen).toHaveLength(2);
+    expect(details[0]).toContain('back-to-back');
+
+    await sup.stop();
+  });
+
+  it('says a spawn CRASHED rather than blaming an unconfigured lane', async () => {
+    // `.catch(() => TaskSpawn.skipped)` used to fold every spawn failure into the "lane
+    // unconfigured?" hold, so the board explained a crash with a cause that had not happened.
+    await insertTask(db, { title: 'open while the spawn throws', summary: 'crash' }, NO_EMBED);
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: () => Promise.reject(new Error('claude CLI is not on PATH')),
+      onState: (state, detail) => {
+        if (state === TaskState.held) details.push(detail);
+      },
+      recheckMs: NEVER_TICK_MS,
+    });
+    sup.start();
+
+    await until(() => sup.state() === TaskState.held);
+    expect(details[0]).toContain('claude CLI is not on PATH');
+    expect(details[0]).not.toContain('no profile bound');
+
+    await sup.stop();
+  });
+
   it('holds (rather than spins) when no worker can be started at all', async () => {
-    await insertTask(db, { title: 'open while the lane is unconfigured', summary: 'unconfigured' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'open while the lane is unconfigured', summary: 'unconfigured' },
+      NO_EMBED,
+    );
     let calls = 0;
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -211,6 +321,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => sup.state() === TaskState.held);
     await settle(300);
     expect(calls).toBe(1);
+    expect(sup.state()).toBe(TaskState.held);
 
     await sup.stop();
   });
@@ -263,7 +374,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     // The pause the board offers is `stop()`. It must stop the NEXT worker and never the running
     // one: killing a worker mid-edit leaves a half-written tree and a task checked out with nobody
     // on it. Asserted with a spawn that only returns when this test lets it.
-    const running = await insertTask(db, { title: 'worker already running on this', summary: 'running' }, NO_EMBED);
+    const running = await insertTask(
+      db,
+      { title: 'worker already running on this', summary: 'running' },
+      NO_EMBED,
+    );
     let release: () => void = () => undefined;
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -309,7 +424,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       { title: 'already checked out', summary: 'in progress', state: 'in_progress' },
       NO_EMBED,
     );
-    await insertTask(db, { title: 'blocked on the checked-out one', summary: 'blocked', blocked_by: [checkedOut.id] }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'blocked on the checked-out one', summary: 'blocked', blocked_by: [checkedOut.id] },
+      NO_EMBED,
+    );
     await insertTask(
       db,
       {

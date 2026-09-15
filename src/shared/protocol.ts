@@ -314,6 +314,16 @@ export interface LaneState {
   finishing: boolean;
   task: LanePhase;
   triage: LanePhase;
+  /**
+   * THE SUPERVISOR'S OWN REASON for a `held` lane, per lane, as it was logged — e.g. "no task
+   * worker could be started for task:x — the task lane has no profile bound" or "<id> is still
+   * servable after 3 back-to-back attempts". Absent when the lane is not held.
+   *
+   * It is sent because the board otherwise had ONE hardcoded sentence for `held` ("bind it to a
+   * profile"), which explained a held lane with a cause that had not happened: the observed hold
+   * was the attempt cap, on a lane whose profile was bound and whose workers had been running.
+   */
+  heldReason?: { task?: string; triage?: string };
   waitingAgent: null | string;
   /**
    * What pressing "Continue work" would pick up FIRST, so the action can say what it will do

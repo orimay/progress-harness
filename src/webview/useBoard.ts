@@ -246,6 +246,22 @@ export const LANE_COPY: LaneCopy[] = [
   },
 ];
 
+/**
+ * WHY A HELD LANE IS HELD, in the supervisor's own words.
+ *
+ * The board used to explain every `held` lane with one hardcoded sentence ("bind it to a profile
+ * on the Profiles tab") — so the observed hold, which was the per-task attempt cap on a lane whose
+ * profile WAS bound, was painted with a cause that had not happened. The supervisor already knows
+ * why it held and logs it; `LaneState.heldReason` carries that same string to the board, and this
+ * is where it becomes the explanation. The generic sentence survives only as the fallback for a
+ * snapshot that carries no reason (an older host).
+ */
+export function heldTitle(reason?: string): string {
+  return reason
+    ? `This lane cannot start a worker: ${reason}. Fix that, then press Refresh board.`
+    : 'This lane cannot start a worker — bind it to a profile on the Profiles tab, then press Refresh board.';
+}
+
 /** The alive/dead dot next to a worker name is a colour and nothing else — this is what it means. */
 export function workerAliveTitle(alive: boolean): string {
   return alive

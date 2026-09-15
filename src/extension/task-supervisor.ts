@@ -78,10 +78,17 @@ export interface TaskSupervisorDeps {
   /** Re-attach + idle-backlog re-check tick. Never spawns on its own; see the header. */
   recheckMs?: number;
   /**
-   * How many times the SAME task may be handed to a worker before the supervisor gives up on it. A
-   * worker that returns without moving its task out of `open` (no completion, no question parked,
-   * no checkout that stuck) would otherwise be respawned on that task forever — the exact spin
-   * this cap exists to stop. The task is not touched: it stays servable for a human or a later run.
+   * How many times IN A ROW the SAME task may be handed to a worker before the supervisor gives up
+   * on it. A worker that returns without moving its task out of `open` (no completion, no question
+   * parked, no checkout that stuck) would otherwise be respawned on that task forever — the exact
+   * spin this cap exists to stop. The task is not touched: it stays servable for a human or a
+   * later run.
+   *
+   * BACK-TO-BACK, not cumulative-for-the-session: serving another task in between is progress, and
+   * a lane that IS serving work is not spinning. Counting every offer of a task across a whole
+   * session is what silently killed the task lane in a busy window — the observed failure was
+   * `task:jt19978c7ddrw7ji82qk is still servable after 3 attempts`, reached with two OTHER tasks
+   * served in between, after which the lane painted "cannot start" with a full backlog.
    */
   maxAttemptsPerTask?: number;
 }
@@ -116,8 +123,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let attaching = false;
   let draining: Promise<void> | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
-  /** Attempts per task id — the anti-spin cap, see `maxAttemptsPerTask`. */
-  const attempts = new Map<string, number>();
+  /**
+   * The CONSECUTIVE attempt streak on one task — the anti-spin cap, see `maxAttemptsPerTask`.
+   * Reset the moment a different task is served, so only a true back-to-back spin can reach it.
+   */
+  let streak: { count: number; key: string } = { count: 0, key: '' };
 
   // Only (state, detail) transitions reach `onState`. The recheck tick re-runs the same SELECT
   // and lands on the same annotation every 5s; replaying idle/held would spam the log AND re-push a
@@ -180,16 +190,33 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         return;
       }
       const key = String(next.id);
-      if ((attempts.get(key) ?? 0) >= maxAttempts) {
-        setState(TaskState.held, `${key} is still servable after ${maxAttempts} attempts — not respawning`);
+      if (streak.key !== key) streak = { count: 0, key };
+      if (streak.count >= maxAttempts) {
+        setState(
+          TaskState.held,
+          `${key} is still servable after ${maxAttempts} back-to-back attempts — not respawning`,
+        );
         return;
       }
 
-      attempts.set(key, (attempts.get(key) ?? 0) + 1);
+      streak = { count: streak.count + 1, key };
       setState(TaskState.working, `task worker on ${key}`);
-      const outcome = await deps.spawn(next).catch(() => TaskSpawn.skipped);
+      // A spawn that THREW is not a spawn that declined: folding both into `skipped` made every
+      // crash read as "lane unconfigured?" on the board, an explanation for a cause that did not
+      // happen. Each holds, and each says which one it was.
+      let outcome: TaskSpawn;
+      try {
+        outcome = await deps.spawn(next);
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        setState(TaskState.held, `the task worker for ${key} failed to start: ${why}`);
+        return;
+      }
       if (outcome === TaskSpawn.skipped) {
-        setState(TaskState.held, 'no task worker could be started (lane unconfigured?)');
+        setState(
+          TaskState.held,
+          `no task worker could be started for ${key} — the task lane has no profile bound (Profiles tab)`,
+        );
         return;
       }
     }
@@ -217,7 +244,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       timer = setInterval(tick, recheckMs);
     },
     retry: () => {
-      attempts.clear();
+      streak = { count: 0, key: '' };
       if (!stopped) void drain();
     },
     stop: async () => {
