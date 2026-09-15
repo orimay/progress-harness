@@ -419,7 +419,7 @@ function buildHarnessContext(context: vscode.ExtensionContext): HarnessContext |
     guideCliBin: join(context.extensionUri.fsPath, 'dist', 'guide-cli.cjs'),
     nodeBin: process.execPath,
     projectRoot,
-    workerTimeoutMs: cfg.get<number>('workerTimeoutMs', 180_000),
+    workerTimeoutMs: cfg.get<number>('workerTimeoutMs', 1_800_000),
     onUpdate: upd => {
       applyWorkerUpdate(upd);
       void pushSnapshot(context);

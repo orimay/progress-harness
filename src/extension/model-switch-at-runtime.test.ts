@@ -142,7 +142,7 @@ describe('model + effort changed while a worker runs', () => {
       '--output-format',
       'text',
       '--max-turns',
-      '40',
+      '200',
     ]);
     await sup.stop();
   });

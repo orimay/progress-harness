@@ -93,8 +93,8 @@
         },
         "progressHarness.workerTimeoutMs": {
           "type": "number",
-          "markdownDescription": "Per-worker subprocess ceiling in milliseconds.",
-          "default": 180000
+          "markdownDescription": "Per-worker subprocess ceiling in milliseconds. A task worker needs tens of minutes; at 180000 every one of them was killed mid-work.",
+          "default": 1800000
         },
         "progressHarness.model": {
           "type": "string",

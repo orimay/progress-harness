@@ -4215,8 +4215,14 @@ async function precedenceRefusal(
   if (!outranked) return null;
   const osid = shortId(outranked.id);
   const laneArg = typeof lane.role === 'string' ? `,"role":"${lane.role}"` : '';
+  // The echo names the task the CALLER asked for, never `osid`. Every worker brief says to copy
+  // the STEP line verbatim, so echoing the OUTRANKING task here silently re-targeted a worker
+  // onto a second task it was never dispatched to — observed 2026-09-15, a worker briefed for
+  // jt19978c7ddrw7ji82qk walked away holding kcuqddl50xvkwpxtawxa. The way to the other task is
+  // the `Fix:` line below, which a reader decides to follow; the machine-readable echo is the
+  // call that was made, exactly as it is on every other refusal on this page.
   return promptError(
-    { page, task: osid, ...lane },
+    { page, task: shortId(task.id), ...lane },
     clampVerdict(
       `${shortId(task.id)} is outranked — ${osid} "${orderText(outranked)}" is prioritized work, and it is unfinished.`,
     ),

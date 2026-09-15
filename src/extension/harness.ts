@@ -1,3 +1,9 @@
+import type { Channel } from '../engine/messages.ts';
+import type { EffortLevel, Profile, WorkerRole } from '../shared/protocol.ts';
+import { VSCODE_CAPABILITY, type Capability } from '../engine/capability.ts';
+import { normalizeCounts, type GuideCounts } from '../engine/core.ts';
+import { onStop, type StopInput } from '../engine/engine.ts';
+import { planWorker } from './agent-runtime.ts';
 /**
  * The harness parent loop. Structure mirrors the two-runtime design: a PARENT that runs the shared
  * Stop gate (`engine.onStop`) and WORKERS that do guide steps, one unit at a time. Workers are now
@@ -22,12 +28,6 @@
  * spawn/hold/release across lanes. Residency caps and budgets all live in the shared gate.
  */
 import { runGuide } from './guide.ts';
-import { planWorker } from './agent-runtime.ts';
-import type { EffortLevel, Profile, WorkerRole } from '../shared/protocol.ts';
-import { onStop, type StopInput } from '../engine/engine.ts';
-import { VSCODE_CAPABILITY, type Capability } from '../engine/capability.ts';
-import type { Channel } from '../engine/messages.ts';
-import { normalizeCounts, type GuideCounts } from '../engine/core.ts';
 
 /** Live progress callback the extension host uses to push snapshots to the webview. */
 export type WorkerReporter = (update: WorkerUpdate) => void;
@@ -85,7 +85,9 @@ async function readCounts(): Promise<{ counts: GuideCounts | null; exit: number;
 /** Read the tracker's "next" page so the first worker gets a real starting brief. */
 async function readNext(): Promise<string> {
   try {
-    return await runGuide(['step', JSON.stringify({ page: 'next', probe: true })], { timeoutMs: 30_000 });
+    return await runGuide(['step', JSON.stringify({ page: 'next', probe: true })], {
+      timeoutMs: 30_000,
+    });
   } catch {
     return '';
   }
@@ -103,7 +105,9 @@ async function readNext(): Promise<string> {
  * the Claude hooks and OpenCode plugin run) is exercised end-to-end; wiring the gate back in as a
  * *veto* the supervisors consult is a live option. Do not re-wire it as a spawner.
  */
-export async function runHarness(ctx: HarnessContext): Promise<{ action: 'allow' | 'release'; reason?: string }> {
+export async function runHarness(
+  ctx: HarnessContext,
+): Promise<{ action: 'allow' | 'release'; reason?: string }> {
   let continues = 0;
   let stepOut = '';
   let repeatWait = false;
@@ -121,7 +125,11 @@ export async function runHarness(ctx: HarnessContext): Promise<{ action: 'allow'
       capability: VSCODE_CAPABILITY satisfies Capability,
     };
 
-    ctx.onUpdate?.({ agent: 'parent', state: 'waiting', message: `gate → ${countsActionLabel(counts)}` });
+    ctx.onUpdate?.({
+      agent: 'parent',
+      state: 'waiting',
+      message: `gate → ${countsActionLabel(counts)}`,
+    });
 
     const res = onStop(input);
     if (res.action === 'allow') {
@@ -152,7 +160,11 @@ export async function runHarness(ctx: HarnessContext): Promise<{ action: 'allow'
     for (const role of roles) {
       const asg = ctx.assignments[role];
       if (!asg) {
-        ctx.onUpdate?.({ agent: 'parent', state: 'working', message: `lane ${role} unconfigured — skipping` });
+        ctx.onUpdate?.({
+          agent: 'parent',
+          state: 'working',
+          message: `lane ${role} unconfigured — skipping`,
+        });
         continue;
       }
       const workerRes = await runWorker(ctx, asg, { role, taskId: undefined });
@@ -162,7 +174,10 @@ export async function runHarness(ctx: HarnessContext): Promise<{ action: 'allow'
       // Independent validation pass against the task the worker just finished.
       const validate = ctx.assignments.validate;
       if (role === 'task' && workerRes.workedTaskId && validate) {
-        const v = await runWorker(ctx, validate, { role: 'validate', taskId: workerRes.workedTaskId });
+        const v = await runWorker(ctx, validate, {
+          role: 'validate',
+          taskId: workerRes.workedTaskId,
+        });
         if (v.lastStepOut) stepOut = v.lastStepOut;
       }
 
@@ -188,7 +203,11 @@ interface RunWorkerOpts {
 }
 
 /** Run ONE worker to completion: a `claude -p` / `opencode run` subprocess doing one unit of work. */
-export async function runWorker(ctx: HarnessContext, asg: WorkerAssignment, opts: RunWorkerOpts): Promise<WorkerResult> {
+export async function runWorker(
+  ctx: HarnessContext,
+  asg: WorkerAssignment,
+  opts: RunWorkerOpts,
+): Promise<WorkerResult> {
   const { role, taskId, messageId } = opts;
   ctx.onUpdate?.({
     agent: `worker-${taskId && role === 'validate' ? 'validate' : role}`,
@@ -257,7 +276,7 @@ async function briefText(
           'Read the task with {"page":"start","task":"<id>"}. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs). Do NOT trust the task worker.',
           'If every criterion is genuinely met: re-send the completion check ({"page":"complete","task":"<id>",...}) with evidence so the task stays done.',
           'If ANY criterion is not met: park an actionable review decision on the task with {"page":"question","task":"<id>","ask":"...","verify":"...","summary":"..."} naming exactly what is missing.',
-          'Never edit the task\'s prose. Never ask the user directly. Return when you have a verdict.',
+          "Never edit the task's prose. Never ask the user directly. Return when you have a verdict.",
         ].join('\n')
       : [
           `Start from this page:\n${next}`,
@@ -268,6 +287,16 @@ async function briefText(
     '[progress-guide harness brief]',
     roleLine,
     'Drive the tracker with the `guide` shell command (step/watch/counts), each JSON payload as ONE single-quoted argument, e.g. {"page":"start","task":"<id>"} -> guide step \'{"page":"start","task":"<id>"}\'.',
+    // The single-quoted form is unusable the moment prose holds an apostrophe: `'` closes the
+    // shell quote, the call dies with `unmatched '` before guide-cli runs, and the payload has to
+    // be re-composed from scratch (measured on rd6mo0a7yoig0sbac5ag, a ~1.5KB completion). So
+    // prose-carrying pages are taught the stdin form HERE, where the worker reads the rule before
+    // it writes its first evidence field — not only in the refusal it gets after losing one.
+    'ANY payload whose prose (evidence/result/ask/note/answer) may contain an apostrophe or a backtick goes on STDIN instead — no shell quoting applies there, and nothing needs escaping:\n' +
+      "  guide step - <<'JSON'\n" +
+      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met"}\n' +
+      '  JSON\n' +
+      "  The quoted <<'JSON' is required (it stops the shell expanding $ and backticks), and the payload is still ONE JSON object.",
     'Send {"page":"start","task":"<id>"} first to read the task.',
     tail,
   ].join('\n');
@@ -279,9 +308,23 @@ function countsActionLabel(counts: GuideCounts | null): string {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 const HARD_GATE_BOUND = 50;
 const HARNESS_POLL_MS = 5_000;
-const DEFAULT_WORKER_TIMEOUT_MS = 180_000;
+/**
+ * Per-worker subprocess ceiling. NOT a tuning knob — it is what makes the task lane livable.
+ *
+ * MEASURED 2026-09-15 (task kcuqddl50xvkwpxtawxa): at the old 180_000 this killed EVERY task
+ * worker mid-work. Six consecutive harness task/validate sessions that day ran 118s, 148s, 172s,
+ * 173s, 176s, 177s — all pinned against the 3-minute wall, none of them able to reach a
+ * completion. The task therefore never left `open`, so the supervisor re-served the same row,
+ * hit its back-to-back attempt cap and painted `held` — which is exactly the "I don't see task
+ * workers doing anything" the user reported. A real task worker reads a tracker page, the code,
+ * runs a check and commits: tens of minutes, not three.
+ *
+ * The ceiling still exists, because a hung subprocess must not own the lane forever — it is just
+ * set where only a genuinely stuck worker can reach it.
+ */
+const DEFAULT_WORKER_TIMEOUT_MS = 1_800_000;

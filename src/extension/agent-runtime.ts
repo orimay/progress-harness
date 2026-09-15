@@ -67,7 +67,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       '#!/bin/sh',
       'if [ "$1" = "step" ]; then',
       '  out="$("$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@" 2>&1)"; code=$?',
-      "  printf '# req %s\\n' \"$2\" | base64 >> \"$GUIDE_STEP_LOG\"",
+      '  printf \'# req %s\\n\' "$2" | base64 >> "$GUIDE_STEP_LOG"',
       '  printf "%s\\n" "$out" >> "$GUIDE_STEP_LOG"',
       "  printf '%s\\n' '--end--' >> \"$GUIDE_STEP_LOG\"",
       '  printf "%s\\n" "$out"',
@@ -92,7 +92,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   const { cmd, args } = workerCommand(brief);
 
   return () =>
-    new Promise<WorkerOutcome>((resolve) => {
+    new Promise<WorkerOutcome>(resolve => {
       const started = Date.now();
       const log: string[] = [];
       let stdoutBuf = '';
@@ -134,11 +134,11 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
         const s = d.toString();
         log.push('stderr: ' + s.split('\n').slice(0, 4).join('\n'));
       });
-      child.on('error', (err) => {
+      child.on('error', err => {
         log.push(`worker error: ${err.message}`);
         finish({ code: null, canceled: true });
       });
-      child.on('close', (code) => {
+      child.on('close', code => {
         finish({ code, canceled: false });
       });
     });
@@ -159,7 +159,11 @@ export function workerCommand(brief: WorkerBrief): { cmd: string; args: string[]
   if (brief.profile.claudeProfile) args.push('--profile', brief.profile.claudeProfile);
   args.push('--model', brief.model);
   if (brief.effort) args.push('--effort', brief.effort);
-  args.push('--dangerously-skip-permissions', '--output-format', 'text', '--max-turns', '40');
+  // --max-turns is the second ceiling on the same run, and it has to leave the same headroom as
+  // the subprocess timeout (see DEFAULT_WORKER_TIMEOUT_MS in harness.ts): a task worker spends
+  // turns reading the tracker, the code and its checks long before it writes anything, so 40 cut
+  // real work off mid-flight just as the 3-minute wall did.
+  args.push('--dangerously-skip-permissions', '--output-format', 'text', '--max-turns', '200');
   return { cmd: 'claude', args };
 }
 
