@@ -1,48 +1,38 @@
 /**
- * The start/pause switch's DEFAULT, kept out of `index.ts` so it can be tested without `vscode`.
+ * What the start/pause switch is at ACTIVATION, kept out of `index.ts` so it can be tested
+ * without `vscode`.
  *
- * WHY THE DEFAULT IS PAUSED: opening the board is a read. The user opens the panel to look at the
+ * WHY IT IS ALWAYS PAUSED: opening the board is a read. The user opens the panel to look at the
  * backlog, to answer a parked question, or to continue work they left — none of which should hand
  * their working tree to a worker subprocess they never asked for. Work starts on an explicit
  * press of the board's "Continue work" action, and nothing else.
  *
- * NEVER-SET vs STORED-FALSE: `workspaceState.get(KEY, false)` cannot tell them apart, which is why
- * this function takes `boolean | undefined` and the caller must read the key WITHOUT a default.
- * `undefined` means this workspace has never had the switch touched -> PAUSED (the new default).
- * A stored `true`/`false` is the user's own past press in THIS workspace and is honoured as-is, so
- * flipping the default never overrides a choice somebody already made.
+ * WHY NOTHING IS REMEMBERED (the user's answer to question 49izvw2ae79j5s64wg6t / qn5ddje):
+ * "Continue work" is valid for THIS session only. An earlier build persisted the switch per
+ * workspace, so a workspace the user had once resumed began spawning as soon as the extension
+ * activated — the one remaining way that merely opening the panel could start work. The user
+ * chose "every session starts stopped" and explicitly accepted the extra press each time. So
+ * there is no stored preference to resolve any more: activation is unconditionally paused, and
+ * `applyPaused` keeps the switch in memory only.
  */
 
-/** Persisted in `workspaceState` — per workspace, not global. See the scope note in `index.ts`. */
-export const PAUSED_KEY = 'progressHarness.paused';
+/**
+ * The key an earlier build persisted the switch under, kept ONLY so activation can delete a value
+ * left behind in an existing workspace. Nothing reads it as a preference — a stored `false` must
+ * never look like a resume signal somebody forgot to honour.
+ */
+export const LEGACY_PAUSED_KEY = 'progressHarness.paused';
 
-export interface PausedDefault {
-  /** True = no worker will be spawned until the user presses "Continue work". */
+export interface PausedAtActivation {
+  /** True = no worker will be spawned until the user presses "Continue work" in this session. */
   paused: boolean;
-  /** True when the value came from this workspace's stored preference rather than the default. */
-  restored: boolean;
-  /** Log-ready explanation of which of the three cases this was. */
+  /** Log-ready explanation of why, written for someone reading the output channel. */
   reason: string;
 }
 
-/**
- * Resolve the switch at activation from the RAW stored value (read with no fallback).
- * `undefined` -> paused by default; a stored boolean wins over the default either way.
- */
-export function resolvePaused(stored: boolean | undefined): PausedDefault {
-  if (stored === undefined) {
-    return {
-      paused: true,
-      restored: false,
-      reason:
-        'no stored preference in this workspace — opening the board never starts a worker by itself',
-    };
-  }
-  return {
-    paused: stored,
-    restored: true,
-    reason: stored
-      ? 'restored from this workspace — you paused the lanes here'
-      : 'restored from this workspace — you pressed Continue work here',
-  };
-}
+/** The switch every window opens with. Not a lookup: there is nothing to look up. */
+export const PAUSED_AT_ACTIVATION: PausedAtActivation = {
+  paused: true,
+  reason:
+    'every window opens stopped and nothing is remembered — press Continue work on the board to start this session',
+};

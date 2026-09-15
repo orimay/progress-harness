@@ -31,7 +31,7 @@ import {
 } from './guide.ts';
 import { type WorkerAssignment, type HarnessContext } from './harness.ts';
 import { runWorker } from './harness.ts';
-import { PAUSED_KEY, resolvePaused } from './paused-default.ts';
+import { LEGACY_PAUSED_KEY, PAUSED_AT_ACTIVATION } from './paused-default.ts';
 import {
   discoverAccounts,
   deleteProfile,
@@ -83,10 +83,10 @@ function reportBoardIssue(message: string): void {
 /**
  * The user's start/pause switch for automatic spawning.
  *
- * SCOPE: `workspaceState`, not `globalState`. A pause is about THIS workspace's harness — its
- * tracker, its backlog, its workers. Pausing the harness while reviewing one project must not
- * silently stop the lanes in another window working on another project, and coming back to a
- * project should restore the switch you left it on.
+ * SCOPE: this window's session, and nothing wider. The switch is per extension host, so pausing
+ * the harness while reviewing one project cannot stop the lanes in another window working on
+ * another project. It is NOT persisted: coming back to a project always opens stopped — see
+ * `paused-default.ts` for the user's decision behind that.
  *
  * WHAT PAUSE DOES: it stops the NEXT worker, never the one already running. Pause is
  * `supervisor.stop()`, which detaches the live subscription and clears the recheck timer; a worker
@@ -95,19 +95,18 @@ function reportBoardIssue(message: string): void {
  * (`lane.finishing`), because a worker row still visible after pressing pause otherwise reads as a
  * button that did nothing.
  *
- * WHAT THE DEFAULT IS: paused. Opening the board must not spawn anything — see
- * `paused-default.ts` for the reasoning and for how never-set is told apart from stored-false.
+ * WHAT EVERY WINDOW OPENS AS: paused. Opening the board must not spawn anything — see
+ * `paused-default.ts` for the reasoning and for why no choice is remembered.
  */
 
-/** Mirror of `workspaceState[PAUSED_KEY]`, read once at activation. Paused until proven otherwise:
- *  a module that has not run `activate()` yet must never let a supervisor start. */
+/** In-memory only, for this session. Paused until proven otherwise: a module that has not run
+ *  `activate()` yet must never let a supervisor start. */
 let paused = true;
 
-/** Apply the switch: persist it, stop or restart both supervisors, repaint every board. */
+/** Apply the switch: stop or restart both supervisors, repaint every board. Not persisted. */
 async function applyPaused(context: vscode.ExtensionContext, next: boolean): Promise<void> {
   paused = next;
-  await context.workspaceState.update(PAUSED_KEY, next);
-  log(`spawning ${next ? 'paused' : 'resumed'} by the user`);
+  log(`spawning ${next ? 'paused' : 'resumed'} by the user — for this session only`);
   if (next) {
     // Detach both lanes. Neither call touches a worker that is already running.
     await triageSupervisor?.stop();
@@ -135,12 +134,17 @@ export function activate(context: vscode.ExtensionContext): void {
       ? `tracker root restored from this workspace: ${chosenRoot}`
       : 'no tracker root picked in this workspace yet — using the workspace folder; pick another on the board',
   );
-  // Read with NO fallback on purpose: `get(KEY, false)` would make a workspace that has never
-  // touched the switch indistinguishable from one where the user resumed it, and the first case
-  // must default to PAUSED while the second must be honoured.
-  const pausedPref = resolvePaused(context.workspaceState.get<boolean>(PAUSED_KEY));
-  paused = pausedPref.paused;
-  log(`automatic spawning is ${paused ? 'PAUSED' : 'RUNNING'} — ${pausedPref.reason}`);
+  // Nothing is read here on purpose: every window opens stopped, so there is no stored preference
+  // to honour. Drop a value an earlier build persisted, so no key survives looking like a resume
+  // signal that is silently ignored.
+  paused = PAUSED_AT_ACTIVATION.paused;
+  log(`automatic spawning is ${paused ? 'PAUSED' : 'RUNNING'} — ${PAUSED_AT_ACTIVATION.reason}`);
+  if (context.workspaceState.get<boolean>(LEGACY_PAUSED_KEY) !== undefined) {
+    void context.workspaceState.update(LEGACY_PAUSED_KEY, undefined);
+    log(
+      `cleared the switch this workspace had stored under ${LEGACY_PAUSED_KEY} — it is no longer remembered`,
+    );
+  }
   // Register surfaces FIRST so a half-broken runtime (missing daemon, bad config) still leaves the
   // board usable and able to SHOW the error instead of silently failing to open.
   try {

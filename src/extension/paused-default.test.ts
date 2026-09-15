@@ -1,40 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { PAUSED_KEY, resolvePaused } from './paused-default.ts';
+import { LEGACY_PAUSED_KEY, PAUSED_AT_ACTIVATION } from './paused-default.ts';
 
 /**
- * What these cases pin is the user's ask: opening the panel must not autorun workers. The switch
- * that decides that is resolved from `workspaceState`, and the whole difficulty is that
- * `get(KEY, false)` collapses "this workspace has never touched the switch" into "the user
- * resumed here". `resolvePaused` takes the RAW value so the two can be told apart, and these
- * cases assert all three inputs — including that a stored `false` is still honoured, which is the
- * one case flipping the default could silently break.
+ * What these cases pin is the user's answer to question qn5ddje on task 49izvw2ae79j5s64wg6t:
+ * every window opens STOPPED and the press is not remembered. An earlier revision of this spec
+ * asserted the opposite for one input — that a stored `false` is honoured, so a workspace the
+ * user had once resumed kept running on the next open. That was the behaviour the user then
+ * rejected, so the case is gone rather than adapted: there is no stored preference any more, and
+ * a spec that still described one would be describing a feature that was removed on purpose.
+ *
+ * These cases cannot prove what ACTIVATION does with them — that takes a probe of the built
+ * bundle on a workspace where "Continue work" was pressed in a previous run. They only pin the
+ * two things `index.ts` reads from here.
  */
-describe('the start/pause default', () => {
-  it('defaults to PAUSED when the workspace has never stored a preference', () => {
-    const resolved = resolvePaused(undefined);
-    expect(resolved.paused).toBe(true);
-    // Not a restore: the board should not claim the user chose this.
-    expect(resolved.restored).toBe(false);
-    expect(resolved.reason).toContain('no stored preference');
+describe('the start/pause switch at activation', () => {
+  it('is PAUSED, unconditionally — there is no input that can make a window open running', () => {
+    expect(PAUSED_AT_ACTIVATION.paused).toBe(true);
   });
 
-  it('honours a stored FALSE — a workspace the user resumed keeps running', () => {
-    const resolved = resolvePaused(false);
-    expect(resolved.paused).toBe(false);
-    expect(resolved.restored).toBe(true);
+  it('explains itself in the activation log without promising to remember the press', () => {
+    expect(PAUSED_AT_ACTIVATION.reason).toContain('every window opens stopped');
+    expect(PAUSED_AT_ACTIVATION.reason).toContain('nothing is remembered');
+    expect(PAUSED_AT_ACTIVATION.reason).toContain('Continue work');
   });
 
-  it('honours a stored TRUE — a workspace the user paused stays paused', () => {
-    const resolved = resolvePaused(true);
-    expect(resolved.paused).toBe(true);
-    expect(resolved.restored).toBe(true);
-  });
-
-  it('never-set and stored-false disagree, which is the whole point', () => {
-    expect(resolvePaused(undefined).paused).not.toBe(resolvePaused(false).paused);
-  });
-
-  it('reads the per-workspace key the extension persists', () => {
-    expect(PAUSED_KEY).toBe('progressHarness.paused');
+  it('still names the key an older build persisted, so activation can delete it', () => {
+    expect(LEGACY_PAUSED_KEY).toBe('progressHarness.paused');
   });
 });
