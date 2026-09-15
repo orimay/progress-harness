@@ -633,7 +633,19 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS template    ON task TYPE option<string>;         -- JSON array of PartDraft for batch
   DEFINE FIELD IF NOT EXISTS targets     ON task TYPE option<array<string>>;  -- batch target names
   DEFINE FIELD IF NOT EXISTS legacy_id   ON task TYPE option<string>;         -- old PROGRESS.md id (migration) — keeps text mentions of old ids resolvable
-  DEFINE FIELD IF NOT EXISTS archive_counter ON task TYPE option<int>;        -- expiry countdown; NONE = active
+  DEFINE FIELD OVERWRITE     archive_counter ON task TYPE option<int>         -- expiry countdown; NONE = active
+    VALUE IF $value != NONE AND $value < 0 { 0 } ELSE { $value };
+    -- FLOOR AT ZERO IN THE SCHEMA, so a negative countdown is UNREPRESENTABLE rather than
+    -- repaired afterwards (task vnjzl3hphwm0kuxruz5f). The completion decrement in db/tasks.ts
+    -- already skips rows at or below zero, but it was un-floored until 2026-08-30 and drove 163
+    -- live rows down to -11, which display.ts stateMarker then rendered as "[archived|-11]".
+    -- This VALUE clause is the second line of defence for EVERY writer of the field, not just
+    -- that loop. MEASURED on a throwaway db: "SET archive_counter = -5" stores 0, "= NONE" still
+    -- unsets, and a write that does not mention the field keeps its value untouched.
+    -- OVERWRITE, not IF NOT EXISTS: every tracker on disk already HAS this field, and IF NOT
+    -- EXISTS would skip exactly those — i.e. all of them — leaving the floor defined nowhere.
+    -- Re-stating it on each start is a no-op; it does NOT backfill, so rows already negative
+    -- need a one-time UPDATE (done once against the live tracker for the 163).
 
   -- Relationships: REFERENCE arrays — deleting a referenced record auto-removes it here
   -- (verified: spike/references.ts test 1). Unblock-on-DONE is still app-layer (done ≠ delete).
