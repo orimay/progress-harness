@@ -14,7 +14,7 @@
     open: 1,
     blocked: 2,
     questions: 3,
-    clarify: 3,
+    feedback: 3,
     done: 4,
     archived: 4,
   };

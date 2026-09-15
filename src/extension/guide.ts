@@ -10,13 +10,14 @@
  * `packages/guide-cli` in the monorepo stays untouched as a separate product.
  */
 import type { Surreal } from 'surrealdb';
+import type { GuideCounts } from '../engine/core.ts';
+import type { BoardNote, BoardQuestion, BoardTask } from '../shared/protocol.ts';
+import type { TaskRecord } from '../tracker/db/schema.ts';
+import { listAnsweredUnacknowledgedNotes } from '../tracker/db/notes.ts';
+import { shortId } from '../tracker/db/schema.ts';
+import { listOpenQuestions, listActiveTasks, nextLeaf } from '../tracker/db/tasks.ts';
 import { TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, watchTables, type TableWatch } from '../tracker/watch.ts';
-import { listOpenQuestions, listActiveTasks, nextLeaf } from '../tracker/db/tasks.ts';
-import { shortId } from '../tracker/db/schema.ts';
-import type { TaskRecord } from '../tracker/db/schema.ts';
-import type { GuideCounts } from '../engine/core.ts';
-import type { BoardQuestion, BoardTask } from '../shared/protocol.ts';
 
 export class GuideError extends Error {
   constructor(
@@ -68,6 +69,8 @@ export interface BoardData {
   counts: GuideCounts | null;
   tasks: BoardTask[];
   questions: BoardQuestion[];
+  /** Answered-but-unacknowledged Mechanism B notes — what the user still has to clear. */
+  notes: BoardNote[];
   liveLane: string | null;
   /** The ONE task the task lane would serve next — the tracker's own `nextLeaf` walk, so the
    *  board's "Continue work" action names exactly the row a worker would be spawned on. */
@@ -76,13 +79,13 @@ export interface BoardData {
   error?: null | string;
 }
 
-/** Map a tracker task state onto the board's compact domain. `questions`/`clarify` park a task. */
+/** Map a tracker task state onto the board's compact domain. `questions`/`feedback` park a task. */
 function boardState(state: TaskRecord['state']): BoardTask['state'] {
   switch (state) {
     case 'in_progress':
       return 'in_progress';
     case 'questions':
-    case 'clarify':
+    case 'feedback':
       return 'blocked';
     case 'done':
     case 'archived':
@@ -110,12 +113,15 @@ function sortTasks(a: BoardTask, b: BoardTask): number {
  * a worker: `runGuide` and `getBoardData` are separate paths on the same tracker connection.
  */
 export async function getBoardData(): Promise<BoardData> {
-  if (!runtime) return { counts: null, tasks: [], questions: [], liveLane: null, nextTask: null };
+  if (!runtime)
+    return { counts: null, tasks: [], questions: [], notes: [], liveLane: null, nextTask: null };
   try {
     const db = await runtime.connect();
     const counts = await runtime.boardCounts(db);
-    if (!counts) return { counts: null, tasks: [], questions: [], liveLane: null, nextTask: null };
+    if (!counts)
+      return { counts: null, tasks: [], questions: [], notes: [], liveLane: null, nextTask: null };
     const open = await listOpenQuestions(db);
+    const owed = await listAnsweredUnacknowledgedNotes(db);
     const active = await listActiveTasks(db);
     const next = await nextLeaf(db);
     return {
@@ -123,7 +129,7 @@ export async function getBoardData(): Promise<BoardData> {
       liveLane: counts.liveLane,
       nextTask: next ? { id: shortId(next.id), summary: next.summary || next.title } : null,
       tasks: active
-        .map((t) => ({
+        .map(t => ({
           id: shortId(t.id),
           ask: t.title,
           state: boardState(t.state),
@@ -140,17 +146,32 @@ export async function getBoardData(): Promise<BoardData> {
           createdAt: t.created_at?.toString(),
         }))
         .sort(sortTasks),
-      questions: open.map((q) => ({
+      questions: open.map(q => ({
         id: q.question.id,
         taskId: shortId(q.task.id),
         ask: q.question.ask,
         verify: q.question.verify,
         askedAt: q.question.asked_at?.toString(),
       })),
+      notes: owed.map(n => ({
+        id: shortId(n.id),
+        ask: n.ask,
+        // Non-null by the query: `listAnsweredUnacknowledgedNotes` selects `answer != NONE`.
+        answer: n.answer ?? '',
+        answeredAt: n.answered_at?.toString(),
+      })),
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    return { counts: null, tasks: [], questions: [], liveLane: null, nextTask: null, error: reason };
+    return {
+      counts: null,
+      tasks: [],
+      questions: [],
+      notes: [],
+      liveLane: null,
+      nextTask: null,
+      error: reason,
+    };
   }
 }
 
@@ -168,13 +189,11 @@ export function runGuide(
     setTimeout(() => reject(new GuideError('guide-cli timed out', 124, '')), timeoutMs);
   });
   return Promise.race([
-    runtime
-      .call(args)
-      .then((res) => {
-        const out = (res.stdout + (res.stdout && res.stderr ? `\n${res.stderr}` : res.stderr)).trim();
-        if (res.code !== 0) throw new GuideError(`guide-cli exited ${res.code}`, res.code, out);
-        return res.stdout.trim();
-      }),
+    runtime.call(args).then(res => {
+      const out = (res.stdout + (res.stdout && res.stderr ? `\n${res.stderr}` : res.stderr)).trim();
+      if (res.code !== 0) throw new GuideError(`guide-cli exited ${res.code}`, res.code, out);
+      return res.stdout.trim();
+    }),
     timedOut,
   ]);
 }

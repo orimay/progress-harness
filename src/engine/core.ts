@@ -11,7 +11,7 @@ export interface GuideCounts {
   active: number;
   blocked: number;
   questions: number;
-  clarify: number;
+  feedback: number;
   unprocessed: number;
   /**
    * The TRIAGE lane's occupancy: unprocessed messages a triage run has checked out. `active`
@@ -70,7 +70,12 @@ export function normalizeCounts(raw: unknown): GuideCounts | null {
     active: num(c.active),
     blocked: num(c.blocked),
     questions: num(c.questions),
-    clarify: num(c.clarify),
+    // `feedback ?? clarify`: the state was RENAMED from `clarify` to `feedback` in guide-cli, and
+    // the plugin and the CLI are installed separately, so a machine can run a new plugin against
+    // an older CLI (or the reverse) for a while. Reading only the new key would make a parked
+    // decision silently count as 0 during that window — exactly the failure `unprocessed_messages`
+    // above documents. The legacy key is READ here and printed nowhere.
+    feedback: num(c.feedback ?? c.clarify),
     unprocessed: num(c.unprocessed_messages ?? c.unprocessed),
     triaging: num(c.triaging),
     remaining: num(c.remaining),
@@ -90,7 +95,7 @@ export function isActionable(counts: GuideCounts): boolean {
  * "mid question-batch" means, or the gate forces an ask the guard then blocks.
  */
 export function hasPendingDecision(counts: GuideCounts): boolean {
-  return counts.questions > 0 || counts.clarify > 0;
+  return counts.questions > 0 || counts.feedback > 0;
 }
 
 /**

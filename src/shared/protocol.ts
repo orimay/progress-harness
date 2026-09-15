@@ -156,6 +156,7 @@ export type WebviewIntent =
   | { type: 'boot' }
   | { type: 'createTask'; ask: string; verify?: string; summary?: string }
   | { type: 'deleteProfile'; name: string }
+  | { type: 'acknowledgeNote'; noteId: string }
   | { type: 'parkAnswer'; taskId: string; questionId: string; answer: string }
   | { type: 'pickOpencode' }
   | { type: 'refreshAccounts' }
@@ -206,6 +207,10 @@ export interface BoardSnapshot {
   counts: BoardCounts;
   tasks: BoardTask[];
   questions: BoardQuestion[];
+  /** Answers CLAUDE owes the USER (Mechanism B, the `claude_note` table) that the user has not
+   *  acknowledged yet — the INVERSE direction from `questions`. Acknowledging one takes it off
+   *  this list without deleting the row. */
+  notes: BoardNote[];
   agents: BoardAgent[];
   lane: LaneState;
   dev?: {
@@ -250,8 +255,8 @@ export interface BoardTask {
   id: string;
   ask: string;
   state: 'blocked' | 'done' | 'in_progress' | 'open';
-  /** The tracker's own state, kept for precise labels (e.g. `questions`, `clarify`). */
-  stateRaw?: 'archived' | 'clarify' | 'done' | 'in_progress' | 'open' | 'questions';
+  /** The tracker's own state, kept for precise labels (e.g. `questions`, `feedback`). */
+  stateRaw?: 'archived' | 'feedback' | 'done' | 'in_progress' | 'open' | 'questions';
   summary?: string;
   verify?: string;
   why?: string;
@@ -274,6 +279,16 @@ export interface BoardQuestion {
   verify?: string;
   /** ISO timestamp string of when the question was parked (for ordering oldest-first). */
   askedAt?: string;
+}
+
+/** One thing the USER asked CLAUDE, already answered and still waiting to be acknowledged. */
+export interface BoardNote {
+  /** The `ClaudeNoteRecord` short id — `n` + 6 chars, the selector the note page accepts. */
+  id: string;
+  ask: string;
+  answer: string;
+  /** ISO timestamp string of when Claude answered it (for ordering oldest-first). */
+  answeredAt?: string;
 }
 
 export interface BoardAgent {

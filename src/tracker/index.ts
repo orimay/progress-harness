@@ -874,7 +874,7 @@ async function main(): Promise<void> {
     if (c.remaining > c.open) {
       console.log(
         `${c.remaining} not done (${c.open} open · ${c.active} in-progress · ${c.blocked} blocked · ` +
-          `${c.parked} parked · ${c.clarify} clarify)`,
+          `${c.parked} parked · ${c.feedback} feedback)`,
       );
     }
     await db.close();
@@ -995,7 +995,7 @@ async function main(): Promise<void> {
     const c = await counts(db);
     const active = await activeTask(db);
     console.log(
-      `Report: done: ${c.done}, questions: ${c.questions}, clarifications: ${c.clarify}, archived: ${c.archived}`,
+      `Report: done: ${c.done}, questions: ${c.questions}, feedback: ${c.feedback}, archived: ${c.archived}`,
     );
     console.log('');
     if (c.done > 0) {
@@ -1018,9 +1018,9 @@ async function main(): Promise<void> {
       }
       console.log('');
     }
-    if (c.clarify > 0) {
-      const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE state = "clarify"');
-      console.log('Pending clarifications:');
+    if (c.feedback > 0) {
+      const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE state = "feedback"');
+      console.log('Pending feedback:');
       for (const task of rows ?? []) {
         console.log(`  ${shortId(task.id)}  "${task.title}"`);
       }

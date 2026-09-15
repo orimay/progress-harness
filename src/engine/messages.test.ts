@@ -27,7 +27,7 @@ const done: GuideCounts = {
   active: 0,
   blocked: 0,
   questions: 0,
-  clarify: 0,
+  feedback: 0,
   unprocessed: 0,
 };
 
@@ -38,7 +38,7 @@ const pool35: GuideCounts = {
   open: 20,
   active: 1,
   blocked: 0,
-  clarify: 3,
+  feedback: 3,
   remaining: 35,
   parked: 12,
 };
@@ -125,7 +125,7 @@ describe('workerAskGuardBlock reason text tracks only the actionable fields', ()
         active: 1,
         blocked: 2,
         questions: 13,
-        clarify: 1,
+        feedback: 1,
         parked: 8,
         unprocessed: 0,
       },

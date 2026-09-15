@@ -31,7 +31,7 @@ const done: GuideCounts = {
   active: 0,
   blocked: 0,
   questions: 0,
-  clarify: 0,
+  feedback: 0,
   unprocessed: 0,
 };
 const openWork: GuideCounts = { ...done, open: 2, active: 1 };
@@ -408,7 +408,7 @@ describe('onSubagentStop', () => {
   // are routine (six consecutive checks observed in one turn), so this was the common path, not an
   // exotic one.
   //
-  // questions:0 / clarify:0 IS THE POINT. `decideGate` tests `hasPendingDecision` FIRST and reads
+  // questions:0 / feedback:0 IS THE POINT. `decideGate` tests `hasPendingDecision` FIRST and reads
   // counts.questions TRACKER-WIDE (laneCounts rewrites only open/active/unprocessed), so parked
   // questions route the same stop down the 'questions' branch residency already covered — which is
   // exactly why this was invisible in a live session with questions parked. With none parked the
@@ -416,7 +416,7 @@ describe('onSubagentStop', () => {
   const fulfillmentPage = 'STEP {"page":"fulfillment","message":"bgzviu863o7n996v67gr"}';
   const fulfillmentStop = (over: Partial<SubagentStopInput> = {}) =>
     onSubagentStop({
-      counts: { ...done, questions: 0, clarify: 0 },
+      counts: { ...done, questions: 0, feedback: 0 },
       countsExit: 0,
       countsOutput: '',
       continues: 0,

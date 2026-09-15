@@ -41,8 +41,8 @@ function stateMarker(task: TaskRecord): string {
   if (blockedBy.length > 0) return `[blocked-by|${blockedBy.map(shortId).join(',')}] `;
 
   switch (task.state) {
-    case 'clarify':
-      return '[clarify] ';
+    case 'feedback':
+      return '[feedback] ';
     case 'done':
       return '[done] ';
     case 'in_progress':
@@ -396,7 +396,7 @@ export function unaddressedMessagesList(items: UnaddressedMessage[]): string {
 export function statusLine(counts: TaskCounts, active?: TaskRecord): string {
   const summary =
     `[in-progress] ${counts.remaining} not done (${counts.open} open · ${counts.active} in-progress · ` +
-    `${counts.blocked} blocked · ${counts.parked} parked · ${counts.clarify} clarify) · ` +
+    `${counts.blocked} blocked · ${counts.parked} parked · ${counts.feedback} feedback) · ` +
     `${counts.questions} questions · ${counts.done} done`;
   if (!active) return summary;
   return `${summary}\nActive: ${shortId(active.id)} "${active.title}"${progressSince(active)}`;
@@ -445,7 +445,7 @@ export function orchestrationState(counts: OrchestrationCounts): OrchestrationSt
   if (counts.triaging > 0) return 'TRIAGING';
   if (counts.liveLane === 'triage') return 'TRIAGING';
   if (counts.open > 0 || counts.unprocessed > 0) return 'DISPATCHING';
-  if (counts.questions > 0 || counts.clarify > 0) return 'AWAITING-USER';
+  if (counts.questions > 0 || counts.feedback > 0) return 'AWAITING-USER';
   return 'IDLE';
 }
 
@@ -472,7 +472,7 @@ export function countsStatusLine(counts: OrchestrationCounts): string {
     // `not-done` leads the tallies for the same reason the state leads the line: `open` counts
     // only what is dispatchable now, and on its own it read as "that is all that is left".
     `not-done: ${counts.remaining} (open: ${counts.open}, active: ${counts.active}, ` +
-    `blocked: ${counts.blocked}, parked: ${counts.parked}, clarify: ${counts.clarify}), ` +
+    `blocked: ${counts.blocked}, parked: ${counts.parked}, feedback: ${counts.feedback}), ` +
     `triaging: ${counts.triaging}, questions: ${counts.questions}, ` +
     `done: ${counts.done}, archived: ${counts.archived}, unprocessed: ${counts.unprocessed}`
   );

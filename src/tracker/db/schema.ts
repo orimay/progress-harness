@@ -43,7 +43,7 @@ export function dateOf(value: Timestamp): Date {
  * maintained assignment — the old design here explicitly had NO such state (an unanswered question
  * was non-actionable by derivation only); the user demanded the visible state flip instead, so the
  * derivation now also drives this field, through the event, and nothing else. */
-export type TaskState = 'archived' | 'clarify' | 'done' | 'in_progress' | 'open' | 'questions';
+export type TaskState = 'archived' | 'done' | 'feedback' | 'in_progress' | 'open' | 'questions';
 
 /** A decision the task needs resolved before it is worked again. LIVES ON the task it is about —
  * never a separate task row — so the answer can never be detached from the work (the legacy
@@ -188,8 +188,9 @@ export function newNoteId(): string {
  * report`) surfaces every answered-but-unreported one and marks it reported.
  *
  * Deliberately its OWN table, never a task and never a task state: the bug this replaces was the
- * `clarify` task state, whose `answer` step silently marked the task `done` the moment a
- * clarification was recorded — with no implementation ever happening, because a "note to self"
+ * legacy `clarify` task state (renamed `feedback` since), whose `answer` step silently marked the
+ * task `done` the moment a clarification was recorded — with no implementation ever happening,
+ * because a "note to self"
  * and "the task is finished" got conflated into the same state flip. A `claude_note` can never be
  * mistaken for completed work because it has no `state` to flip and no bearing on any task's
  * done-when.
@@ -206,6 +207,17 @@ export interface ClaudeNoteRecord {
   /** Absent = not yet surfaced in an end-of-session report. Set the moment `guide report` (or the
    * `note` step page's report surface) lists it — every note is reported AT MOST once. */
   reported_at?: Timestamp;
+  /** Absent = the USER has not acknowledged the answer yet, so it still belongs on the board.
+   *
+   * Set by the USER (never by Claude): "I have read this, take it off my screen." Deliberately a
+   * SEPARATE field from `reported_at`, which records that CLAUDE surfaced the note once — the two
+   * answer different questions ("has it been told?" vs "is the user done with it?") and collapsing
+   * them would make Claude's own report clear the user's board.
+   *
+   * Acknowledging never DELETES: the row stays, and the acknowledged set is readable on demand
+   * (`listAcknowledgedNotes`, and the `note` page's `"acknowledge": true`). The requirement was
+   * that an acknowledged item leave the view, not that it stop existing. */
+  acknowledged_at?: Timestamp;
   /** Optional task this note was captured alongside, for context only — never gates it. */
   task?: RecordId<'task'>;
   created_at: Timestamp;
@@ -243,7 +255,7 @@ export interface TaskRecord {
    * does not rewrite them automatically.
    */
   dx_notes?: string;
-  answer?: string; // resolved [<] clarify answer only — questions live in `questions[]`
+  answer?: string; // resolved [<] feedback answer only — questions live in `questions[]`
   template?: string; // JSON array of {title, verify, summary}
   targets?: string[]; // discovered target names
   legacy_id?: string;
@@ -500,13 +512,15 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
     const [taskRepairs, linkedBackfill, creatorBackfill] = await db.query<
       [boolean, boolean, boolean]
     >(
-      `-- One scan, five conditions: the legacy 'question' state, the legacy 'flagged' state, the
-       -- started_at invariant, a question missing its id, and the task_questions_state sweep. Each
-       -- disjunct is the WHERE of the pass that would fix it, so "matches nothing" means "nothing
-       -- to write" by construction rather than by a claim kept in a second place.
+      `-- One scan, six conditions: the legacy 'question' state, the legacy 'flagged' state, the
+       -- legacy 'clarify' state (renamed 'feedback'), the started_at invariant, a question missing
+       -- its id, and the task_questions_state sweep. Each disjunct is the WHERE of the pass that
+       -- would fix it, so "matches nothing" means "nothing to write" by construction rather than
+       -- by a claim kept in a second place.
        RETURN array::len((SELECT VALUE id FROM task
          WHERE state = 'question'
             OR state = 'flagged'
+            OR state = 'clarify'
             OR (state != 'in_progress' AND started_at != NONE)
             OR array::len((questions ?? []).filter(|$q| $q.id = NONE OR $q.id = '')) > 0
             OR (state != 'questions' AND state != 'done' AND state != 'archived'
@@ -539,7 +553,12 @@ const SCHEMA_DDL = `
 
   DEFINE FIELD IF NOT EXISTS title       ON task TYPE string;
   DEFINE FIELD OVERWRITE     state       ON task TYPE string
-    ASSERT $value IN ['open','in_progress','done','clarify','archived','questions'];
+    ASSERT $value IN ['open','in_progress','done','feedback','archived','questions'];
+    -- 'clarify' was RENAMED to 'feedback' (the old word read as an instruction — "go clarify
+    -- this" — so agents filed user-facing decisions into it). It is GONE from this list on
+    -- purpose: a row left behind in the old state would fail its next write instead of silently
+    -- persisting a value the code no longer knows. The repair that moves those rows across is at
+    -- the bottom of this file, with the other unguarded idempotent repairs.
     -- OVERWRITE, not IF NOT EXISTS: every OTHER field here only ever GAINED values, so skipping
     -- the re-definition on a DB that already has it is harmless. This one TIGHTENED — 'question'
     -- was removed — and IF NOT EXISTS skips exactly the databases that need it, so every
@@ -568,7 +587,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS why         ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS files       ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS dx_notes    ON task TYPE option<string>;
-  DEFINE FIELD IF NOT EXISTS answer      ON task TYPE option<string>;         -- resolved [<] clarify answer only
+  DEFINE FIELD IF NOT EXISTS answer      ON task TYPE option<string>;         -- resolved [<] feedback answer only
   DEFINE FIELD IF NOT EXISTS priority_why ON task TYPE option<string>;  -- why this rank was given (see TaskRecord.priority_why); NONE on every row marked before the field existed — DEFINE FIELD does not backfill
   DEFINE FIELD OVERWRITE     priority    ON task TYPE option<float>;          -- precedence rank, lowest first; NONE = unprioritized (see TaskRecord.priority)
     -- OVERWRITE, not IF NOT EXISTS: this field was TYPE option<int>, and IF NOT EXISTS skips
@@ -738,7 +757,8 @@ const SCHEMA_DDL = `
   -- claude_note table (see ClaudeNoteRecord) — Mechanism B: something the USER asked CLAUDE,
   -- accumulated and answered whenever convenient, surfaced ONCE in an end-of-session report.
   -- Never a task, never a task state: it cannot gate a task's completion or be mistaken for
-  -- completed work, which is exactly how the old 'clarify' task state's answer path went wrong.
+  -- completed work, which is exactly how the old 'clarify' (now 'feedback') task state's answer
+  -- path went wrong.
   -- =====================================================================
 
   DEFINE TABLE IF NOT EXISTS claude_note SCHEMAFULL;
@@ -747,6 +767,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS answer      ON claude_note TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS answered_at ON claude_note TYPE option<datetime>;
   DEFINE FIELD IF NOT EXISTS reported_at ON claude_note TYPE option<datetime>;
+  DEFINE FIELD IF NOT EXISTS acknowledged_at ON claude_note TYPE option<datetime>;  -- USER read it; absent = still on the board (see ClaudeNoteRecord.acknowledged_at)
   DEFINE FIELD IF NOT EXISTS task        ON claude_note TYPE option<record<task>>
     REFERENCE ON DELETE UNSET;
   DEFINE FIELD IF NOT EXISTS created_at  ON claude_note TYPE datetime VALUE $before OR time::now();
@@ -993,7 +1014,7 @@ const SCHEMA_REPAIRS = `
   -- Repair pass for started_at, declared above as "start of the CURRENT in-progress run": a row
   -- that is not in_progress must not carry one. setTaskState has always cleared it on the way
   -- out, but SIX writers moved a row out of in_progress by writing state alone -- the event and
-  -- the sweep just above, answerTask's clarify branch, unarchive, archiveAllDone and the
+  -- the sweep just above, answerTask's feedback branch, unarchive, archiveAllDone and the
   -- flagged migration. All six now clear it; every tracker already on disk still holds the rows
   -- they stamped, and no live path would ever revisit them.
   --
@@ -1002,6 +1023,17 @@ const SCHEMA_REPAIRS = `
   -- invariant, so a second run matches nothing. Cheap for the same reason -- state is indexed,
   -- and this is strictly less work than the per-row questions filter above.
   UPDATE task SET started_at = NONE WHERE state != 'in_progress' AND started_at != NONE;
+
+  -- Rename repair for the state formerly called 'clarify', now 'feedback' (see the state field
+  -- ASSERT above for why the old word was dropped rather than kept as an accepted alias). The
+  -- ASSERT no longer admits 'clarify', so a row left in it would fail its NEXT write rather than
+  -- silently persisting -- and, worse, would be invisible to every listing that enumerates the
+  -- known states. This moves them across.
+  --
+  -- UNGUARDED and markerless for the same reason as the two sweeps above: idempotent BY
+  -- CONSTRUCTION, because after the first run no row matches state = 'clarify' ever again --
+  -- nothing in the code can write that value back.
+  UPDATE task SET state = 'feedback' WHERE state = 'clarify';
 `;
 
 /**

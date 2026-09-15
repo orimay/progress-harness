@@ -659,7 +659,7 @@ export function hasOpenQuestion(task: TaskRecord): boolean {
 /**
  * Children that still gate their parent's completion (the `complete` page's "open subitems"
  * refusal): real
- * pending work (`open`/`in_progress`) or an unresolved decision (`clarify` state, or a child
+ * pending work (`open`/`in_progress`) or an unresolved decision (`feedback` state, or a child
  * carrying an unanswered embedded question — a question-parked child is not closed, whatever its
  * stored state). `done` and `archived` (closed in a prior cycle) never gate.
  * A single predicate shared by every completion/redirect gate: when the sites disagreed
@@ -672,7 +672,7 @@ export function pendingChildren(children: TaskRecord[]): TaskRecord[] {
     c =>
       c.state === 'open' ||
       c.state === 'in_progress' ||
-      c.state === 'clarify' ||
+      c.state === 'feedback' ||
       hasOpenQuestion(c),
   );
 }
@@ -702,7 +702,7 @@ export type EffectiveTaskState = 'blocked' | 'questions' | TaskState;
  *    "Parent tasks are blocked by children, always" — a parent whose children are unfinished is
  *    not dispatchable, and reporting it as plain `open` is what made the dispatch gate say
  *    "0 waiting on unfinished work" on a board full of parents with open children.
- * 4. Otherwise the raw state (`open`, `in_progress`, `clarify`).
+ * 4. Otherwise the raw state (`open`, `in_progress`, `feedback`).
  *
  * Derivation only — this function NEVER writes. `setTaskState` still stores just the four writable
  * states; every reader that wants the truth calls this.
@@ -774,7 +774,7 @@ function prunesSubtree(task: TaskRecord, byId?: Map<string, TaskRecord>): boolea
  * is non-empty OR which carries an unanswered embedded question — in both cases its entire
  * subtree is un-startable until the dependency/decision resolves), and only consider a task
  * itself once none of its children yielded a leaf. A task qualifies as the leaf iff its own
- * state is `open` AND none of its direct children are `open`/`in_progress`/`clarify` or
+ * state is `open` AND none of its direct children are `open`/`in_progress`/`feedback` or
  * question-parked (a non-open parent never qualifies itself, but its open children are still
  * visited — DFS still recurses into a non-open parent's children).
  */
@@ -1167,7 +1167,7 @@ export interface TaskCounts {
   active: number;
   blocked: number;
   questions: number;
-  clarify: number;
+  feedback: number;
   done: number;
   archived: number;
   /** Every task that is neither `done` nor `archived` — the honest size of the pool, counted
@@ -1187,7 +1187,7 @@ export interface TaskCounts {
 const EFFECTIVE_COUNT_KEY: Record<EffectiveTaskState, keyof TaskCounts> = {
   open: 'open',
   in_progress: 'active',
-  clarify: 'clarify',
+  feedback: 'feedback',
   blocked: 'blocked',
   questions: 'parked',
   done: 'done',
@@ -1231,7 +1231,7 @@ export async function counts(db: Surreal): Promise<TaskCounts> {
     active: 0,
     blocked: 0,
     questions: 0,
-    clarify: 0,
+    feedback: 0,
     done: 0,
     archived: 0,
     remaining: 0,
@@ -1903,13 +1903,13 @@ export async function parkMergeCandidate(
  * is answered it simply re-enters the actionable pool (actionability is derived, not a state
  * flip), so no state write and no unblock strip here.
  *
- * Clarify tasks (state `clarify`) REOPEN the same way answering a question does — never close.
+ * Feedback tasks (state `feedback`) REOPEN the same way answering a question does — never close.
  * Answering used to jump straight to `state=done`, closing the task with zero implementation ever
  * happening: recording an answer is not evidence that the work is finished, and only `completeTask`
  * (a real check command, exit 0) may set `done`. Reopening puts it back in the actionable pool —
  * genuine user-facing decisions belong on the `questions[]` mechanism instead (see `runQuestion` /
  * `runAnswer` in step.ts), whose answer path already reopens correctly; this branch only exists so
- * a still-live legacy `clarify` row is never trapped non-actionable by an answer that used to look
+ * a still-live legacy `feedback` row is never trapped non-actionable by an answer that used to look
  * like it finished the work.
  *
  * Addressed BY ID, never by position: the surfaces the user reads list only the UNANSWERED
@@ -1952,9 +1952,9 @@ export async function answerTask(
   const self = selfRows?.[0];
   if (!self) throw new Error(`answerTask: task ${id.toString()} not found`);
 
-  if (self.state === 'clarify') {
+  if (self.state === 'feedback') {
     // `started_at = NONE` explicitly: this is a raw state write, not a `setTaskState` call, so
-    // the clear-on-leaving-in-progress rule that helper owns does not apply here. A clarify row
+    // the clear-on-leaving-in-progress rule that helper owns does not apply here. A feedback row
     // can still be carrying a stamp (the paths that put it there write `state` alone), and
     // `started_at` means "start of the CURRENT in-progress run" — reopening is not one.
     await db.query('UPDATE $id SET state = $state, answer = $answer, started_at = NONE', {
@@ -2273,7 +2273,7 @@ export async function reviseQuestion(
 }
 
 /**
- * Shared tail of `answerTask`'s two non-merge-answer paths (clarify reopen, normal question
+ * Shared tail of `answerTask`'s two non-merge-answer paths (feedback reopen, normal question
  * answer): runs `findMergeCandidates` against the just-answered task's current content + the
  * fresh answer text, and — per the safer-default design decision — PARKS a merge-candidate
  * question rather than merging outright when it finds one. Reloads the task afterward so the
@@ -2796,7 +2796,7 @@ export interface SetTaskStateResult {
  *
  * A `priority` mark is lifted the moment a task lands on `done`: a finished task holding rank 0
  * would otherwise sit at the head of the standing order forever — dead weight every future
- * insertion has to be placed around. Every completion path (`complete`, the clarify short-circuit
+ * insertion has to be placed around. Every completion path (`complete`, the feedback short-circuit
  * in `answer`, a manual `state` toggle) shares this one write, so none of them can leave a corpse
  * behind. Any other state stores the mark untouched — a task pulled back to `open` keeps its
  * place in the queue, since that is not a completion.

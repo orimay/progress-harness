@@ -43,7 +43,7 @@ const done: GuideCounts = {
   active: 0,
   blocked: 0,
   questions: 0,
-  clarify: 0,
+  feedback: 0,
   unprocessed: 0,
 };
 const channel = { guideCmd: 'vpx bun packages/guide-cli/src/index.ts', askTool: 'AskUserQuestion' };
@@ -57,9 +57,9 @@ describe('isActionable', () => {
     expect(isActionable({ ...done, active: 1 })).toBe(true);
     expect(isActionable({ ...done, unprocessed: 1 })).toBe(true);
   });
-  it('ignores questions/clarify/blocked for actionability', () => {
+  it('ignores questions/feedback/blocked for actionability', () => {
     expect(isActionable({ ...done, questions: 3 })).toBe(false);
-    expect(isActionable({ ...done, clarify: 3 })).toBe(false);
+    expect(isActionable({ ...done, feedback: 3 })).toBe(false);
     expect(isActionable({ ...done, blocked: 3 })).toBe(false);
   });
 
@@ -82,7 +82,7 @@ describe('isActionable', () => {
         active: 0,
         blocked: 2,
         questions: 13,
-        clarify: 1,
+        feedback: 1,
         parked: 8,
         unprocessed: 0,
       }),
@@ -135,7 +135,7 @@ describe('decideGate', () => {
       action: 'questions',
       nextContinues: 1,
     });
-    expect(decideGate({ counts: { ...done, clarify: 1 }, continues: 0, stepOut: '' })).toEqual({
+    expect(decideGate({ counts: { ...done, feedback: 1 }, continues: 0, stepOut: '' })).toEqual({
       action: 'questions',
       nextContinues: 1,
     });
@@ -300,7 +300,7 @@ describe('onStop', () => {
   });
 
   it('enters ask-mode from the exit sequence, and exits it once questions are gone', () => {
-    expect(stop({ ...done, clarify: 1 }, 0)).toMatchObject({
+    expect(stop({ ...done, feedback: 1 }, 0)).toMatchObject({
       action: 'block',
       reason: 'questions',
       askMode: true,
@@ -613,7 +613,7 @@ describe('onAskGuard', () => {
   // gated behind it forever — see the drained case below.
   it('denies even with 28 questions parked, while the board still has work', () => {
     expect(
-      guard({ open: 49, active: 1, blocked: 0, questions: 28, clarify: 0, unprocessed: 6 }),
+      guard({ open: 49, active: 1, blocked: 0, questions: 28, feedback: 0, unprocessed: 6 }),
     ).toMatchObject({
       action: 'block',
     });
@@ -621,9 +621,9 @@ describe('onAskGuard', () => {
 
   // The reported incident, verbatim: a main-session AskUserQuestion went through at exactly this
   // state. `open` was 2, and the 34 parked questions are what released it.
-  it('denies the reported incident state (open 2, questions 34, clarify 3)', () => {
+  it('denies the reported incident state (open 2, questions 34, feedback 3)', () => {
     expect(
-      guard({ open: 2, active: 0, blocked: 0, questions: 34, clarify: 3, unprocessed: 0 }),
+      guard({ open: 2, active: 0, blocked: 0, questions: 34, feedback: 3, unprocessed: 0 }),
     ).toMatchObject({
       action: 'block',
     });
@@ -631,7 +631,7 @@ describe('onAskGuard', () => {
 
   it('denies over a pending clarification the same way', () => {
     expect(
-      guard({ open: 49, active: 1, blocked: 0, questions: 0, clarify: 2, unprocessed: 6 }),
+      guard({ open: 49, active: 1, blocked: 0, questions: 0, feedback: 2, unprocessed: 6 }),
     ).toMatchObject({
       action: 'block',
     });
@@ -641,7 +641,7 @@ describe('onAskGuard', () => {
   // board -> every parked decision is askable at once. If this flipped, they would be
   // unanswerable forever.
   it('lets the whole parked batch through once the board is drained', () => {
-    expect(guard({ ...done, questions: 28, clarify: 3 })).toEqual({ action: 'allow' });
+    expect(guard({ ...done, questions: 28, feedback: 3 })).toEqual({ action: 'allow' });
   });
 
   // The exact incident this task closes: the parent needed to ask about ~48 open tasks, but every
@@ -657,7 +657,7 @@ describe('onAskGuard', () => {
         active: 0,
         blocked: 2,
         questions: 13,
-        clarify: 1,
+        feedback: 1,
         parked: 8,
         unprocessed: 0,
       }),
@@ -671,7 +671,7 @@ describe('onAskGuard', () => {
         active: 0,
         blocked: 2,
         questions: 13,
-        clarify: 1,
+        feedback: 1,
         parked: 8,
         unprocessed: 0,
       },
@@ -913,7 +913,7 @@ describe('questionAskBlock', () => {
         active: 0,
         blocked: 0,
         questions: 30,
-        clarify: 0,
+        feedback: 0,
         unprocessed: 0,
       },
     });
@@ -978,7 +978,7 @@ describe('normalizeCounts', () => {
         active: 0,
         blocked: 0,
         questions: 0,
-        clarify: 0,
+        feedback: 0,
         unprocessed_messages: 2,
       }),
     ).toEqual({ ...done, unprocessed: 2, triaging: 0, remaining: 0, parked: 0 });
@@ -990,7 +990,7 @@ describe('normalizeCounts', () => {
       active: 0,
       blocked: 0,
       questions: 0,
-      clarify: 0,
+      feedback: 0,
       unprocessed_messages: 1,
     };
     expect(isActionable(normalizeCounts(raw) as GuideCounts)).toBe(true);
@@ -2318,7 +2318,7 @@ describe('cli round-trip — in-process (vendored cli.ts replaces the upstream b
       active: 0,
       blocked: 0,
       questions: 0,
-      clarify: 0,
+      feedback: 0,
       unprocessed_messages: 1,
     };
     const out = JSON.parse(

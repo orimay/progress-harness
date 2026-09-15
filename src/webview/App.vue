@@ -38,6 +38,7 @@
     },
     tasks: [],
     questions: [],
+    notes: [],
     agents: [],
     lane: { paused: false, finishing: false, task: 'idle', triage: 'idle', waitingAgent: null },
   };

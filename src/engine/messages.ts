@@ -117,7 +117,7 @@ export function messageCapturedBlock(opts: { guideCmd: string; ids: string[] }):
 /**
  * The honest not-done pool, appended beside `open` wherever a plugin surface prints it — the
  * other half of the fix that shipped in guide-cli alone (`display.ts`'s `not-done: N (open: O,
- * active: A, blocked: B, parked: P, clarify: C)`). `remaining`/`parked` are optional on
+ * active: A, blocked: B, parked: P, feedback: C)`). `remaining`/`parked` are optional on
  * `GuideCounts` (absent = a pre-`06fdf1af` guide-cli build, defaulting to 0 by `normalizeCounts`),
  * so this suppresses itself — same as guide-cli's own `index.ts`/`step.ts` (`c.remaining >
  * c.open`) — whenever the pool is unknown or matches `open` exactly, rather than print a
@@ -129,7 +129,7 @@ function notDoneSuffix(counts: GuideCounts): string {
   const parked = counts.parked ?? 0;
   return (
     ` — not-done: ${remaining} (open: ${counts.open}, active: ${counts.active}, ` +
-    `blocked: ${counts.blocked}, parked: ${parked}, clarify: ${counts.clarify})`
+    `blocked: ${counts.blocked}, parked: ${parked}, feedback: ${counts.feedback})`
   );
 }
 
@@ -184,8 +184,8 @@ export function agentStatusLine(opts: { counts: GuideCounts | null; live?: LiveA
     counts.unprocessed > 0
       ? `${counts.unprocessed} unprocessed message${counts.unprocessed === 1 ? '' : 's'}`
       : '',
-    counts.questions + counts.clarify > 0
-      ? `${counts.questions + counts.clarify} question${counts.questions + counts.clarify === 1 ? '' : 's'} waiting on you`
+    counts.questions + counts.feedback > 0
+      ? `${counts.questions + counts.feedback} question${counts.questions + counts.feedback === 1 ? '' : 's'} waiting on you`
       : '',
   ].filter(part => part !== '');
   const held = `${counts.active} task${counts.active === 1 ? '' : 's'} in progress`;
@@ -393,9 +393,9 @@ export function questionAskBlock(opts: {
   askTool: string;
   counts: GuideCounts;
 }): string {
-  const { questions, clarify } = opts.counts;
+  const { questions, feedback } = opts.counts;
   return [
-    `SESSION NOT COMPLETE — ${questions} question(s), ${clarify} clarification(s) await the USER. Exit sequence.`,
+    `SESSION NOT COMPLETE — ${questions} question(s), ${feedback} feedback item(s) await the USER. Exit sequence.`,
     '',
     `Ask EVERY parked question before any other work: back-to-back ${opts.askTool} calls of at most 4 questions each (the tool's per-call cap), issued one after another with NO work in between, until zero questions remain parked — no answer is acted on until the queue is empty. Each must be answerable by someone who has never worked on this project — write standalone:`,
     "  · Lead with context: what task is, what's known, why user's call needed now.",

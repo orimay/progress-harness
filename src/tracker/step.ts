@@ -1,5 +1,5 @@
-import { DateTime, type RecordId, type Surreal } from 'surrealdb';
 import { createHash } from 'node:crypto';
+import { DateTime, type RecordId, type Surreal } from 'surrealdb';
 import { type Static, Type } from 'typebox';
 import { Value } from 'typebox/value';
 import type {
@@ -53,9 +53,12 @@ import {
   saveMessageAcs,
 } from './db/messages.ts';
 import {
+  acknowledgeNote,
   answerNote,
   findNoteById,
   insertNote,
+  listAcknowledgedNotes,
+  listAnsweredUnacknowledgedNotes,
   listPendingNotes,
   listUnreportedAnsweredNotes,
   markNotesReported,
@@ -290,7 +293,7 @@ interface StepState {
   ask?: string;
   verify?: string;
   summary?: string;
-  type?: 'clarify' | 'task';
+  type?: 'feedback' | 'task';
   tags?: string | string[];
   tag?: string;
   constraints?: string;
@@ -385,6 +388,11 @@ interface StepState {
   /** `ClaudeNoteRecord.id` — the ONLY selector the `note` page accepts to answer a previously
    * pending note (mirrors `question`'s id-not-position rule). */
   noteId?: string;
+  /** `note` only. WITH `noteId`: the USER acknowledges that answered note — it leaves the board
+   * and stays readable (see `ClaudeNoteRecord.acknowledged_at`). WITHOUT `noteId`: list what has
+   * already been acknowledged, which is the read-back route that keeps acknowledging from being a
+   * delete. One field rather than two because the page already keys every branch on `noteId`. */
+  acknowledge?: boolean;
   to?: string;
   query?: string;
   move_children?: boolean;
@@ -491,7 +499,7 @@ const StepSchema = Type.Object(
     ask: Type.Optional(Type.String()),
     verify: Type.Optional(Type.String()),
     summary: Type.Optional(Type.String()),
-    type: Type.Optional(Type.Enum({ clarify: 'clarify', task: 'task' })),
+    type: Type.Optional(Type.Enum({ feedback: 'feedback', task: 'task' })),
     tags: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     tag: Type.Optional(Type.String()),
     constraints: Type.Optional(Type.String()),
@@ -526,6 +534,7 @@ const StepSchema = Type.Object(
     text: Type.Optional(Type.String()),
     note: Type.Optional(Type.String()),
     noteId: Type.Optional(Type.String()),
+    acknowledge: Type.Optional(Type.Boolean()),
     to: Type.Optional(Type.String()),
     query: Type.Optional(Type.String()),
     move_children: Type.Optional(Type.Boolean()),
@@ -915,7 +924,7 @@ const PAGE_FIELDS = {
   ],
   'answer': ['task', 'question', 'answer'],
   'question': ['task', 'ask', 'verify', 'summary', 'question', 'move_to', 'settled', 'evidence'],
-  'note': ['task', 'ask', 'answer', 'noteId'],
+  'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge'],
   'discovery': ['task', 'text'],
   'state': ['task', 'to'],
   'session-status': [],
@@ -1126,7 +1135,7 @@ const TRIAGE_VALUES = new Set(['done', 'extract', 'link']);
 const SEMANTIC_DUPLICATE_THRESHOLD = 0.68;
 const TYPE_TO_STATE: Record<string, TaskState> = {
   task: 'open',
-  clarify: 'clarify',
+  feedback: 'feedback',
 };
 /** Semantic state words for the `state` page's `to` field — never internal enum spellings.
  * No 'question' — questions are embedded (`{"page":"question",...}`); a task with an unanswered
@@ -1135,7 +1144,7 @@ const TO_STATE: Record<string, TaskState> = {
   'open': 'open',
   'in-progress': 'in_progress',
   'done': 'done',
-  'clarify': 'clarify',
+  'feedback': 'feedback',
   'archive': 'archived',
 };
 /** The words `state` will actually SET. `done` stays a KEY of `TO_STATE` above — dropping it
@@ -2473,10 +2482,10 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
 
-  // Unreachable through the CLI: `type` is a Type.Enum(clarify|task) in StepSchema, so
+  // Unreachable through the CLI: `type` is a Type.Enum(feedback|task) in StepSchema, so
   // validateStepRequest rejects anything else at runStep's entry with the shared enum renderer.
   // Measured 2026-09-06: {"page":"capture","type":"bug"} prints `"type": "bug" is not valid. /
-  // Use one of: clarify, task.` — this branch never runs. Kept as the drift backstop: the schema
+  // Use one of: feedback, task.` — this branch never runs. Kept as the drift backstop: the schema
   // enum and TYPE_TO_STATE are two independent copies of the same value list, and a value added
   // to the schema alone would make TYPE_TO_STATE[type] undefined, silently writing a task with
   // no state instead of erroring here.
@@ -2484,7 +2493,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       carried,
       `"type": "${state.type}" is not valid.`,
-      'Use "task" or "clarify" (default "task").',
+      'Use "task" or "feedback" (default "task").',
       '{"help":"extract"} = per-AC fields.',
     );
   }
@@ -2513,7 +2522,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit. Zero OK.');
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
-        'Optional: "type" ("task"|"clarify"), "tags" (["tag-a", "tag-b"]), "constraints" — then "confirm": true.',
+        'Optional: "type" ("task"|"feedback"), "tags" (["tag-a", "tag-b"]), "constraints" — then "confirm": true.',
       );
       return 0;
     }
@@ -3622,10 +3631,10 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'constraints'] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
   }
-  // Unreachable through the CLI: `type` is a Type.Enum(clarify|task) in StepSchema, so
+  // Unreachable through the CLI: `type` is a Type.Enum(feedback|task) in StepSchema, so
   // validateStepRequest rejects anything else at runStep's entry with the shared enum renderer.
   // Measured 2026-09-06: {"page":"capture","type":"bug"} prints `"type": "bug" is not valid. /
-  // Use one of: clarify, task.` — this branch never runs. Kept as the drift backstop: the schema
+  // Use one of: feedback, task.` — this branch never runs. Kept as the drift backstop: the schema
   // enum and TYPE_TO_STATE are two independent copies of the same value list, and a value added
   // to the schema alone would make TYPE_TO_STATE[type] undefined, silently writing a task with
   // no state instead of erroring here.
@@ -3633,7 +3642,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       carried,
       `"type": "${state.type}" is not valid.`,
-      'Use "task" or "clarify".',
+      'Use "task" or "feedback".',
       '{"help":"capture"} = free-form task creation.',
     );
   }
@@ -4076,6 +4085,27 @@ function checkCwdNote(): string {
 /** Substituted into HELP_TOPICS at print time — the topics are static strings, the root is not. */
 const CHECK_CWD_TOKEN = '{{checkCwd}}';
 
+/**
+ * The completion payload this brief hands the worker — the SAME shape `complete` accepts, with one
+ * `acChecks` entry per criterion already laid out and numbered.
+ *
+ * It used to quote `evidence` + `check` alone. That payload is REFUSED: `runComplete`'s per-AC gate
+ * answers it with "is not verified: no \"checked\"" and then teaches the real entry shape, so every
+ * worker paid one full round-trip (and one re-composition of a long evidence string) to learn that
+ * the brief it was handed omitted `acChecks` entirely — and that `evidence` is prose, never a
+ * per-AC field name. The count comes from `taskCriteria`, the one definition the gate indexes with,
+ * so the entries printed here and the entries demanded there cannot drift.
+ */
+function completionPayloadLine(sid: string, task: TaskRecord): string {
+  const entries = taskCriteria(task)
+    .map(
+      (_, i) =>
+        `{"ac":${i + 1},"checked":"<command run / file+lines read>","result":"<what it showed>"}`,
+    )
+    .join(',');
+  return `{"page":"complete","task":"${sid}","evidence":"<what it verified>","check":"<cmd>","acChecks":[${entries}]}`;
+}
+
 function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[] = []): string {
   return [
     '',
@@ -4084,7 +4114,8 @@ function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[
     ...taskContractLines(sid, task, inherited),
     '    context:   the acceptance criteria, answered decisions and linked user messages above, plus the ancestry, subtasks and prior notes',
     '  When it reports back, record ITS evidence here:',
-    `    {"page":"complete","task":"${sid}","evidence":"<what it verified>","check":"<cmd>"}`,
+    `    ${completionPayloadLine(sid, task)}`,
+    '    one acChecks entry per criterion — "checked" is what you actually ran/read, "result" is what it showed.',
     `    ${checkCwdNote()}`,
   ].join('\n');
 }
@@ -4572,7 +4603,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
   }
   // Parent gate: split is documented as all-or-nothing (see {"help":"split"}) — a task with
-  // subtasks cannot reach done while any child is still open/in-progress/clarify. Measured
+  // subtasks cannot reach done while any child is still open/in-progress/feedback. Measured
   // recurrence: task 0hd9evcp6frxk16wrro5's parent was marked done via a check that only started
   // ONE of its 5 audit subtasks, proving nothing — 4 stayed open and 1 in-progress at the moment
   // the parent closed.
@@ -5056,7 +5087,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
-/** `answer` — record the USER's answer on an embedded question (or resolve a `clarify` task),
+/** `answer` — record the USER's answer on an embedded question (or resolve a `feedback` task),
  * recorded on the task itself so it re-enters the actionable pool. */
 async function runAnswer(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
@@ -5080,18 +5111,18 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
-  // Clarify tasks: record the answer and REOPEN — never close. Recording an answer is not
+  // Feedback tasks: record the answer and REOPEN — never close. Recording an answer is not
   // evidence the work is finished; only {"page":"complete"} (a real check, exit 0) may mark a
   // task done. This used to jump straight to done with zero implementation ever happening — the
   // exact bug this reopen replaces. A genuine user-facing decision belongs on the questions[]
   // mechanism instead ({"page":"question"}), whose answer path already reopens correctly.
-  if (task.state === 'clarify') {
+  if (task.state === 'feedback') {
     const reopened = await updateTaskFields(db, task.id, { answer: state.answer });
     await setTaskState(db, task.id, 'open');
     console.log(
       `✓ answer recorded on ${sid} — reopened (open), not done. Finish the actual work, then {"page":"complete"}.`,
     );
-    // Discovery point: a clarify answer's new content can reveal overlap with another task too
+    // Discovery point: a feedback answer's new content can reveal overlap with another task too
     // — same detection, same flag-not-auto-merge treatment as the embedded-question path above.
     const candidates = await findMergeCandidates(db, reopened, state.answer);
     const top = candidates[0];
@@ -5229,7 +5260,13 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   const questionId = newQuestionId();
   const questions = [
     ...(task.questions ?? []),
-    { ask: state.ask, asked_at: new DateTime(), id: questionId, summary: state.summary, verify: state.verify },
+    {
+      ask: state.ask,
+      asked_at: new DateTime(),
+      id: questionId,
+      summary: state.summary,
+      verify: state.verify,
+    },
   ];
   await updateTaskFields(db, task.id, { questions });
   // No state write of our own. The questions[] write above already moved the task to 'questions'
@@ -5607,6 +5644,25 @@ async function runQuestionMove(
  * bearing on any task's state at all.
  */
 async function runNote(db: Surreal, state: StepState): Promise<number> {
+  // `"acknowledge":true` with NO noteId: read back what the user has already acknowledged. This
+  // exists so acknowledging is visibly not a delete — the requirement was that an acknowledged
+  // item leave the board, not that it stop existing.
+  if (state.acknowledge === true && !state.noteId) {
+    const acked = await listAcknowledgedNotes(db);
+    console.log(stepLine({ page: 'note', acknowledge: true }));
+    console.log('');
+    if (acked.length === 0) {
+      console.log('Step: note — nothing acknowledged yet.');
+      return 0;
+    }
+    console.log(`Step: note — ${acked.length} acknowledged (off the board, still readable):`);
+    for (const n of acked) {
+      console.log(`  [${shortId(n.id)}] ${n.ask}`);
+      if (n.answer !== undefined) console.log(`      → ${n.answer}`);
+    }
+    return 0;
+  }
+
   // Answering a previously-pending note.
   if (state.noteId) {
     const note = await findNoteById(db, state.noteId);
@@ -5617,6 +5673,28 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
         'Check the id — it is printed when the note is first parked.',
         '{"help":"note"} = accumulate-and-report Claude-owed answers.',
       );
+    // The USER acknowledging an answer: it leaves the board, the row stays.
+    if (state.acknowledge === true) {
+      if (note.answer === undefined)
+        return promptError(
+          { page: 'note', noteId: state.noteId },
+          `note "${state.noteId}" has no answer yet — nothing to acknowledge.`,
+          `Answer it first: {"page":"note","noteId":"${state.noteId}","answer":"..."}`,
+          '{"help":"note"} = accumulate-and-report Claude-owed answers.',
+        );
+      if (note.acknowledged_at !== undefined)
+        return promptError(
+          { page: 'note', noteId: state.noteId },
+          `note "${state.noteId}" is already acknowledged.`,
+          'Read it back any time: {"page":"note","acknowledge":true}.',
+          '{"help":"note"} = accumulate-and-report Claude-owed answers.',
+        );
+      await acknowledgeNote(db, note.id);
+      console.log(
+        `✓ note ${state.noteId} acknowledged — off the board, still readable: {"page":"note","acknowledge":true}.`,
+      );
+      return 0;
+    }
     if (!state.answer || state.answer.trim() === '') {
       console.log(stepLine({ page: 'note', noteId: state.noteId }));
       console.log('');
@@ -5651,6 +5729,14 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
       console.log('');
       console.log('Pending (unanswered) notes:');
       for (const n of pending) console.log(`  [${shortId(n.id)}] ${n.ask}`);
+    }
+    // Answered but not yet acknowledged = still on the user's board. Shown here so the page tells
+    // the whole truth about what is outstanding, not only Claude's half of it.
+    const onBoard = await listAnsweredUnacknowledgedNotes(db);
+    if (onBoard.length > 0) {
+      console.log('');
+      console.log("Answered, awaiting the USER's acknowledgement (still on their board):");
+      for (const n of onBoard) console.log(`  [${shortId(n.id)}] ${n.ask}`);
     }
     console.log('');
     console.log(
@@ -9213,11 +9299,11 @@ async function runThoughts(db: Surreal, state: StepState): Promise<number> {
 
 /**
  * Dispatch preference over EFFECTIVE states, in the user's own words: "in_progress, open,
- * questions, clarify". `questions` is deliberately absent from the DISPATCHABLE half of that
+ * questions, feedback". `questions` is deliberately absent from the DISPATCHABLE half of that
  * list — a question-parked task is waiting on the USER and nobody can execute it — so it reports
  * as `parked` on the none-line instead of being served as work.
  */
-const NEXT_DISPATCHABLE: EffectiveTaskState[] = ['in_progress', 'open', 'clarify'];
+const NEXT_DISPATCHABLE: EffectiveTaskState[] = ['in_progress', 'open', 'feedback'];
 
 /**
  * `next` — ONE dispatchable task, or one none-line. The whole point (user: "the LLM seems to
@@ -9580,7 +9666,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
   if (c.remaining > 0) {
     console.log(
       `Not done: ${c.remaining} task(s) — ${c.open} open · ${c.active} in-progress · ` +
-        `${c.blocked} blocked · ${c.parked} parked on a question · ${c.clarify} clarify.`,
+        `${c.blocked} blocked · ${c.parked} parked on a question · ${c.feedback} feedback.`,
     );
   }
   if (c.questions > 0) {
@@ -9605,7 +9691,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
       'For each answer, record it: {"page":"answer","task":"<id>","question":"<the [qid] shown above>","answer":"<their words>"}.',
     );
   }
-  if (c.clarify > 0) console.log(`Clarifications: ${c.clarify} — answer or action needed.`);
+  if (c.feedback > 0) console.log(`Feedback: ${c.feedback} — answer or action needed.`);
   // Mechanism B surfaces HERE, at the actual end of a session's actionable work — never blocking
   // (all-clear renders regardless), never gating anything: just listed once and marked reported.
   const unreportedNotes = await listUnreportedAnsweredNotes(db);
@@ -9619,7 +9705,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
       unreportedNotes.map(n => n.id),
     );
   }
-  if (c.questions > 0 || c.clarify > 0 || c.done > 0) {
+  if (c.questions > 0 || c.feedback > 0 || c.done > 0) {
     console.log('');
     console.log('Summary: guide report');
   }
@@ -9642,7 +9728,7 @@ const HELP_TOPICS: Record<string, string> = {
   'all-clear':
     "Not a page you send — the router's own echo when nothing is dispatchable and nothing is\n" +
     'unprocessed. It prints what is still NOT done (open · in-progress · blocked · parked ·\n' +
-    'clarify) so "all clear" is never read as "the tracker is empty". Sending it is accepted and\n' +
+    'feedback) so "all clear" is never read as "the tracker is empty". Sending it is accepted and\n' +
     'behaves as {"page":"entry"} — see {"help":"entry"}.',
 
   'triage':
@@ -9682,7 +9768,7 @@ const HELP_TOPICS: Record<string, string> = {
   'extract':
     'Create a new task for one AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
     '(done-when: NAME the exact target artifact + evidence — story id/URL/file+command),\n' +
-    '"summary" (~10 words). Optional: "type" ("task"|"clarify"),\n' +
+    '"summary" (~10 words). Optional: "type" ("task"|"feedback"),\n' +
     '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip the task\n' +
     'and claim zero-work at triage ({"acs":[],"no_work":true}) instead.\n' +
     '"confirm":true is NOT always the last step: if a LIVE task is already contracted to this\n' +
@@ -9692,11 +9778,11 @@ const HELP_TOPICS: Record<string, string> = {
     'task as asked anyway. Merging resolves ONLY that one AC; the message stays in the queue.\n' +
     'The AC being extracted must itself be a verifiable demand, not context or a finding — those\n' +
     'go on the task via {"page":"enrich"} / {"page":"discovery"} once it exists, never into acs[].\n' +
-    '"type":"clarify" is still WORK the USER needs from Claude (a real decision/investigation),\n' +
+    '"type":"feedback" is still WORK the USER needs from Claude (a real decision/investigation),\n' +
     'not merely a question — it still needs a real "verify" and only closes via {"page":"complete"}\n' +
     'with a passing check, same as "task". If instead the USER asked Claude something (wants\n' +
     'context/explanation) and Claude should just answer it and report once at the end without any\n' +
-    'task ever gating on it, use {"page":"note"} — never "type":"clarify" for that.\n' +
+    'task ever gating on it, use {"page":"note"} — never "type":"feedback" for that.\n' +
     'Unclear? Create the task ANYWAY, then attach the question(s) to it — never stall for lack\n' +
     'of a task to hang a question on:\n' +
     '{"page":"question","task":"<the id extract just printed>","ask":"<one sentence>",\n' +
@@ -9725,7 +9811,7 @@ const HELP_TOPICS: Record<string, string> = {
 
   'capture':
     'Create a task without a triggering message — discovery-grade ask. Same fields as extract\n' +
-    '("ask", "verify", "summary", optional "type" ("task"|"clarify" — those two values only,\n' +
+    '("ask", "verify", "summary", optional "type" ("task"|"feedback" — those two values only,\n' +
     'nothing else is accepted; a bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
     "Use when you spot work that the user didn't directly ask for, or when splitting a large task.\n" +
     '"confirm":true is NOT always the last step: if the duplicate check surfaces a candidate, a\n' +
@@ -9878,7 +9964,7 @@ const HELP_TOPICS: Record<string, string> = {
     '"task": "<short-id>", "question": "<question id, as printed in the questions block>",\n' +
     '"answer": "<their words, verbatim>". Never a position: the lists you read are filtered to the\n' +
     'unanswered, so a position addresses a different question than the one you meant.\n' +
-    'Clarify-state tasks answer directly (no index) and REOPEN too — recording an answer never\n' +
+    'Feedback-state tasks answer directly (no index) and REOPEN too — recording an answer never\n' +
     'closes a task; only {"page":"complete"} with a passing check does. The task is actionable\n' +
     'again once ALL its questions are resolved.\n' +
     'THIS PAGE IS THE USER\'S VOICE AND NOTHING ELSE: "answer" is their words, verbatim. Never put\n' +
@@ -9898,7 +9984,10 @@ const HELP_TOPICS: Record<string, string> = {
     "Never blocks, never gates any task's completion — every answered note is simply listed ONCE\n" +
     'in the end-of-session report ("guide report") and then marked reported.\n' +
     'NEVER use this for a genuine user-facing product/architecture decision — use {"page":"question"}\n' +
-    'instead, whose answer path reopens the task for real implementation.',
+    'instead, whose answer path reopens the task for real implementation.\n' +
+    'The USER clears one when they are done with it: {"page":"note","noteId":"<id>",\n' +
+    '"acknowledge":true} takes it off the Progress Harness board WITHOUT deleting it, and\n' +
+    '{"page":"note","acknowledge":true} (no id) reads the acknowledged ones back.',
 
   'discovery':
     'Log a finding onto a task\'s dx_notes or the shared context table. "text": "<the finding>"\n' +
@@ -9908,7 +9997,7 @@ const HELP_TOPICS: Record<string, string> = {
     '"context":"<that id>"} takes it back out.',
 
   'state':
-    'Set a task\'s state. "to": one of: open, in-progress, clarify, archive.\n' +
+    'Set a task\'s state. "to": one of: open, in-progress, feedback, archive.\n' +
     'NOT "done" — closing a task goes through {"page":"complete"}, which demands evidence, a\n' +
     'command it RUNS, and a stated check+result per acceptance criterion. This page verifies\n' +
     'nothing, so it refuses that word and points there. A task that turns out not to be worth\n' +

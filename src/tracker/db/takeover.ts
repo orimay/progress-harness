@@ -119,7 +119,7 @@ export function discoverChildRoots(parentRoot: string): string[] {
 /**
  * Child-tracker counts as seen by a takeover probe. Deliberately narrower than the honest
  * `TaskCounts.remaining` pool: this offer lists work an agent sitting in the PARENT could take
- * over right now, and a child's parked/clarify tasks are not takeable by anyone but that child's
+ * over right now, and a child's parked/feedback tasks are not takeable by anyone but that child's
  * own user — so `open`/`active`/`unprocessed_messages` is the right total for `takeableChildWork`
  * to gate on, and is left unwidened (same reasoning as `shared/delegate.ts`'s gates in the plugin
  * half of this fix). `remaining` is carried alongside purely for display, so
@@ -242,7 +242,7 @@ export async function printChildTakeovers(
     ].filter(Boolean);
     // `bits` names what is takeable (the `takeableChildWork` gate, deliberately unwidened — see
     // `ChildCounts`'s doc comment). When the child's honest not-done pool is bigger than that —
-    // parked/clarify tasks only its own user can unblock — say so too, so this line does not read
+    // parked/feedback tasks only its own user can unblock — say so too, so this line does not read
     // as the child's whole backlog the way the plugin's bare `open` used to.
     const takeable = counts.open + counts.active + counts.unprocessed_messages;
     const remaining = counts.remaining ?? 0;

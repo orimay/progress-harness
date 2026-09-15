@@ -89,3 +89,53 @@ export async function markNotesReported(
     await db.query('UPDATE $id SET reported_at = $now', { id, now });
   }
 }
+
+/**
+ * The USER acknowledges an answered note: "I have read it, take it off my board." Refuses an
+ * UNANSWERED note (there is nothing to have read yet) and refuses a second acknowledgement, the
+ * same never-silently-overwrite rule `answerNote` and `answerTask` apply.
+ *
+ * Non-destructive by design — the row keeps its ask, answer and timestamps, and
+ * `listAcknowledgedNotes` reads them back.
+ */
+export async function acknowledgeNote(
+  db: Surreal,
+  id: RecordId<'claude_note'>,
+): Promise<ClaudeNoteRecord> {
+  const [selfRows] = await db.query<[ClaudeNoteRecord[]]>('SELECT * FROM $id', { id });
+  const self = selfRows?.[0];
+  if (!self) throw new Error(`acknowledgeNote: note ${id.toString()} not found`);
+  if (self.answer === undefined) {
+    throw new Error(`acknowledgeNote: note ${id.toString()} has no answer yet`);
+  }
+  if (self.acknowledged_at !== undefined) {
+    throw new Error(`acknowledgeNote: note ${id.toString()} is already acknowledged`);
+  }
+  const [rows] = await db.query<[ClaudeNoteRecord[]]>('UPDATE $id SET acknowledged_at = $now', {
+    id,
+    now: new Date(),
+  });
+  const updated = rows?.[0];
+  if (!updated) throw new Error(`acknowledgeNote: note ${id.toString()} update returned no row`);
+  return updated;
+}
+
+/**
+ * Answered but NOT yet acknowledged — exactly what the Progress Harness board shows the user, and
+ * exactly what an acknowledgement removes from it. Independent of `reported_at`: a note Claude
+ * already reported is still on the user's board until the USER acknowledges it.
+ */
+export async function listAnsweredUnacknowledgedNotes(db: Surreal): Promise<ClaudeNoteRecord[]> {
+  const [rows] = await db.query<[ClaudeNoteRecord[]]>(
+    'SELECT * FROM claude_note WHERE answer != NONE AND acknowledged_at = NONE ORDER BY created_at, id',
+  );
+  return rows ?? [];
+}
+
+/** Everything the user has already acknowledged — off the board, still readable. */
+export async function listAcknowledgedNotes(db: Surreal): Promise<ClaudeNoteRecord[]> {
+  const [rows] = await db.query<[ClaudeNoteRecord[]]>(
+    'SELECT * FROM claude_note WHERE acknowledged_at != NONE ORDER BY acknowledged_at, id',
+  );
+  return rows ?? [];
+}

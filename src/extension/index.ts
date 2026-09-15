@@ -343,6 +343,8 @@ async function handleIntent(
     }
     case 'parkAnswer':
       return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(() => pushSnapshot(context));
+    case 'acknowledgeNote':
+      return acknowledgeNote(msg.noteId).then(() => pushSnapshot(context));
     case 'useAccount':
       // The one act that creates a profile: bind one DISCOVERED account. The stored shape is
       // derived from that account by the host — the webview never names or invents one.
@@ -519,6 +521,17 @@ async function parkAnswer(taskId: string, questionId: string, answer: string): P
 }
 
 /**
+ * The USER clears an answered Mechanism B note off the board. Routed through the SAME `step` page
+ * an agent would use rather than writing the row here, so the page's refusals (unanswered note,
+ * already acknowledged) hold for the dashboard too. Never a delete — see
+ * `ClaudeNoteRecord.acknowledged_at`.
+ */
+async function acknowledgeNote(noteId: string): Promise<void> {
+  const payload = JSON.stringify({ page: 'note', noteId, acknowledge: true });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+}
+
+/**
  * THE TRACKER ROOT IS A CHOICE — persisted per workspace, like the pause switch.
  *
  * `workspaceState`, not `globalState`: which folder's board you are looking at belongs to the
@@ -674,6 +687,7 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
     counts,
     tasks,
     questions,
+    notes,
     liveLane,
     nextTask,
     error: boardError,
@@ -683,6 +697,7 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
         counts: null,
         tasks: [],
         questions: [],
+        notes: [],
         liveLane: null,
         nextTask: null,
         error: null,
@@ -716,6 +731,7 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
     },
     tasks,
     questions,
+    notes,
     // The workers list is painted from the host's own worker registry, NOT rebuilt empty here: a
     // running worker has to survive every repaint this snapshot competes with (the live tracker
     // subscription pushes one on every write), or its row blinks in and out while it runs.
@@ -780,6 +796,7 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
       counts: emptyCounts(),
       tasks: [],
       questions: [],
+      notes: [],
       agents: liveAgents(),
       lane: laneState(null),
     };

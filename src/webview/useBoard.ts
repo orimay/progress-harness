@@ -41,7 +41,7 @@ export function backendOk(dev: BoardSnapshot['dev'] | undefined, profile: string
 export const STATE_LABEL: Record<string, string> = {
   in_progress: 'running',
   questions: 'parked',
-  clarify: 'clarify',
+  feedback: 'feedback',
 };
 
 /** Plain-language explanations for task states, shown on hover. */
@@ -51,7 +51,7 @@ export const STATE_TITLE: Record<string, string> = {
   done: 'Task completed and verified',
   archived: 'Task completed and archived from the active list',
   questions: 'Task paused waiting for a decision — answer the question to resume work',
-  clarify: 'Task needs clarification before it can proceed',
+  feedback: 'Parked for the user — feedback (a decision or an answer) is owed before it proceeds',
   blocked:
     'Task cannot proceed right now — needs another task to complete or a condition to be met',
 };
@@ -301,7 +301,7 @@ export function stateTitle(raw?: string): string {
 export function stateTone(raw?: string): Tone {
   if (raw === 'in_progress') return 'active';
   if (raw === 'done' || raw === 'archived') return 'done';
-  if (raw === 'questions' || raw === 'clarify' || raw === 'blocked') return 'blocked';
+  if (raw === 'questions' || raw === 'feedback' || raw === 'blocked') return 'blocked';
   return 'open';
 }
 

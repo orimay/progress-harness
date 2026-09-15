@@ -145,7 +145,7 @@ export class TrackerRuntime {
         active: c.active,
         blocked: c.blocked,
         questions: c.questions,
-        clarify: c.clarify,
+        feedback: c.feedback,
         unprocessed,
         triaging,
         remaining: c.remaining,
