@@ -131,14 +131,86 @@
       : [
           {
             id: 'wgsyhjqw4cnguul50x51',
-            ask: 'Model and effort must be one-click and switchable while workers run',
+            // A REAL tracker body: several paragraphs of context before anything scannable. The
+            // preview needs one of these or a task view can be judged on a one-line fixture that
+            // never exercises the problem.
+            ask:
+              'The board must let the model and the effort level be chosen for the work about to be done, ' +
+              'without opening another tab first.\n\n' +
+              'OBSERVED: a worker is a subprocess whose model is fixed on its command line when it starts, so a ' +
+              'change made mid-run cannot reach the worker already running. Without saying so on screen, a change ' +
+              'made while a worker is alive reads as a control that did nothing.\n\n' +
+              'TRAP — PRESENCE IS NOT EXECUTION: a value in the settings file is not proof that a worker was ' +
+              'started with it. Prove it from a spawned command line.',
             state: running ? 'in_progress' : 'open',
             stateRaw: running ? 'in_progress' : 'open',
             summary: 'Model and effort must be one-click and switchable while workers run',
+            verify:
+              'A model picked on the board is the model on the next spawned worker command line, shown in a ' +
+              'real spawn log.',
+            why: 'Changing model per lane is the most frequent adjustment, and today it costs a tab switch.',
+            acs: [
+              'Model and effort are readable and changeable from the board itself',
+              'The running worker is never stopped or retargeted by the change',
+              'The wording on screen says which worker the change reaches',
+            ],
+            acsTotal: 3,
+            tags: ['ui', 'workers'],
             priority: '-1.10',
+            linked: 2,
+            files: 4,
+            createdAt: '2026-09-12T09:14:00.000Z',
+          },
+          {
+            id: 'av16v05lkh9s53os690h',
+            ask: 'The expanded task view opens with a wall of body text before anything scannable.',
+            state: 'blocked',
+            stateRaw: 'questions',
+            summary: 'Task view leads with the long description; rework the layout',
+            verify: 'The first thing in an expanded task is the short summary, not the body.',
+            tags: ['ui'],
+            priority: '-0.40',
+            linked: 1,
+            createdAt: '2026-09-09T11:02:00.000Z',
+          },
+          {
+            id: '1pqhc8zwiaocwgdbujw4',
+            ask: 'The Lane section on the board is unreadable; make it say something.',
+            state: 'open',
+            stateRaw: 'open',
+            summary: 'Lane section is unreadable',
+            tags: ['ui'],
+            createdAt: '2026-09-10T08:30:00.000Z',
+          },
+          {
+            id: '8rm49o5jc37i33k66ovq',
+            ask: 'The board must name which folder it is showing, and let it be switched.',
+            state: 'done',
+            stateRaw: 'done',
+            summary: 'Board names the tracker folder and can switch it',
+            createdAt: '2026-09-14T16:45:00.000Z',
           },
         ],
-    questions: [],
+    questions: noroot
+      ? []
+      : [
+          {
+            id: 'qbyhb1i',
+            taskId: 'efdqt9dqt65l5vsxd9ot',
+            ask:
+              'You asked for a rethink of the Progress Harness UI. Two ways to do it: (a) redesign the board ' +
+              'wholesale — new layout, new information hierarchy; or (b) fix the current layout in place, ' +
+              'control by control. Which do you want?',
+            verify: 'The user names (a) or (b), and the redesign follows it.',
+            askedAt: '2026-09-15T09:40:00.000Z',
+          },
+          {
+            id: 'qn5ddje',
+            taskId: '49izvw2ae79j5s64wg6t',
+            ask: 'Should a workspace where you pressed Continue work resume running the next time you open it?',
+            askedAt: '2026-09-15T10:05:00.000Z',
+          },
+        ],
     agents: running
       ? [{ name: 'guide-worker', role: 'task', alive: true, briefed: 'wgsyhjqw4cnguul50x51' }]
       : [],

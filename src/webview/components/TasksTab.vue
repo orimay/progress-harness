@@ -73,11 +73,15 @@
       placeholder="Capture a new task… (Enter to submit, Shift+Enter for new line)"
       rows="1"
       style="min-height: 38px; max-height: 200px;"
+      aria-label="New task — describe the work in your own words"
+      title="Type what you want done, in your own words. It is filed as a new task in the folder named on the Board tab; a triage worker turns it into a proper task with acceptance criteria. Enter files it, Shift+Enter starts a new line."
       @input="autoResize"
       @keydown="handleKeydown"
     />
     <button
       :class="ui.button()"
+      title="File what you typed as a new task in this folder's tracker."
+      aria-label="Capture — file this text as a new task"
       @click="createTask"
     >
       Capture
@@ -87,6 +91,7 @@
   <div
     v-if="snapshot.tasks.length === 0"
     :class="ui.empty()"
+    title="This folder's tracker holds no tasks yet. Type one above, or point the board at another folder on the Board tab."
   >
     No tasks yet.
   </div>

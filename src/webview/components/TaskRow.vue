@@ -1,10 +1,33 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { ref } from 'vue';
+  import { computed, ref } from 'vue';
   import type { BoardTask } from '../../shared/protocol.ts';
   import { renderMarkdown } from '../md';
-  import { createdAtLabel, stateLabel, stateTitle, stateTone } from '../useBoard';
+  import {
+    createdAtLabel,
+    filesTitle,
+    linkedTitle,
+    priorityTitle,
+    stateLabel,
+    stateTitle,
+    stateTone,
+    tagTitle,
+    TASK_ID_TITLE,
+  } from '../useBoard';
 
+  /**
+   * ONE TASK, COLLAPSED AND EXPANDED.
+   *
+   * Expanded, it is ordered by what a reader needs first and NOT by what the tracker stores first:
+   * the one-line summary, then what would make it done, then the acceptance criteria, then why it
+   * exists — and only then the full body, behind a disclosure that says how long it is. Tracker
+   * bodies routinely run to several thousand characters, so leading with them (which this view
+   * used to do) pushed everything scannable far below the fold.
+   *
+   * NOTHING IS DROPPED by that reordering: body, summary, done-when, ACs, why, tags, priority,
+   * linked and files counts, the created stamp and the full id are all still here, each behind a
+   * label that names it.
+   */
   const props = defineProps<{ task: BoardTask }>();
 
   const open = ref(false);
@@ -14,13 +37,22 @@
   const titleText = (props.task.summary?.trim() || props.task.ask).trim();
   /** Show the summary as a block only when it is genuinely different from the ask — the tracker
    *  derives `summary` from `title` (`state.ask`), so they are often the same text. */
-  const hasDistinctSummary = !!props.task.summary?.trim() && props.task.summary.trim() !== props.task.ask.trim();
+  const hasDistinctSummary =
+    !!props.task.summary?.trim() && props.task.summary.trim() !== props.task.ask.trim();
+
+  /** How much text is behind the disclosure, said before it is opened. */
+  const bodyLength = computed(() => props.task.ask.trim().length);
+  const bodyLabel = computed(() =>
+    bodyLength.value > 600
+      ? `Full task text (${Math.round(bodyLength.value / 100) * 100}+ characters)`
+      : 'Full task text',
+  );
 
   const uiFn = tv({
     slots: {
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden',
-      header: 'flex items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none',
+      header: 'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
       chevron: 'text-[10px] text-zinc-500 w-3 text-center shrink-0',
       title: 'flex-1 min-w-0 line-clamp-2 text-[13px] font-medium text-zinc-100',
       id: 'shrink-0 text-[10px] text-zinc-600 font-mono',
@@ -32,6 +64,9 @@
       tag: 'px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300',
       footer: 'flex items-center gap-2',
       stamp: 'text-[10px] text-zinc-600',
+      disclosure: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5',
+      summary:
+        'text-[10px] font-semibold text-zinc-400 uppercase tracking-wide cursor-pointer select-none',
     },
     variants: {
       tone: {
@@ -50,12 +85,25 @@
 
 <template>
   <article :class="ui.card()">
-    <div
+    <!-- A real <button>, not a clickable div: it has a name, a pressed state and a keyboard. -->
+    <button
+      type="button"
       :class="ui.header()"
+      :aria-expanded="open"
+      :title="
+        open
+          ? `Collapse this task — hide its body, acceptance criteria and done-when. (${titleText})`
+          : `Expand this task — read its summary, done-when, acceptance criteria and full body. (${titleText})`
+      "
+      :aria-label="`${open ? 'Collapse' : 'Expand'} task: ${titleText}`"
       @click="toggle"
     >
-      <span :class="ui.chevron()">{{ open ? '▾' : '▸' }}</span>
-<span
+      <span
+        :class="ui.chevron()"
+        aria-hidden="true"
+        >{{ open ? '▾' : '▸' }}</span
+      >
+      <span
         :class="ui.pill({ tone: stateTone(props.task.stateRaw ?? props.task.state) })"
         :title="stateTitle(props.task.stateRaw ?? props.task.state)"
         >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
@@ -63,18 +111,27 @@
       <span
         :class="ui.title()"
         :title="titleText"
-      >{{ titleText }}</span>
-      <span :class="ui.id()">{{ props.task.id?.slice(0, 6) }}</span>
-    </div>
+        >{{ titleText }}</span
+      >
+      <span
+        :class="ui.id()"
+        :title="TASK_ID_TITLE"
+        >{{ props.task.id?.slice(0, 6) }}</span
+      >
+    </button>
 
     <div
       v-if="open"
       :class="ui.inspector()"
-      @click.stop
     >
       <template v-if="hasDistinctSummary">
         <div>
-          <div :class="ui.sectionLabel()">Summary</div>
+          <div
+            :class="ui.sectionLabel()"
+            title="The one-line version of this task — what it is, before any of the detail."
+          >
+            Summary
+          </div>
           <div
             :class="ui.prose()"
             v-html="renderMarkdown(props.task.summary)"
@@ -82,17 +139,27 @@
         </div>
       </template>
 
-      <div>
-        <div :class="ui.sectionLabel()">Task</div>
-        <div
-          :class="ui.prose()"
-          v-html="renderMarkdown(props.task.ask)"
-        />
-      </div>
+      <template v-if="props.task.verify">
+        <div>
+          <div
+            :class="ui.sectionLabel()"
+            title="What has to be true for this task to count as finished — the check a worker has to be able to show."
+          >
+            Done when
+          </div>
+          <div
+            :class="ui.prose()"
+            v-html="renderMarkdown(props.task.verify)"
+          />
+        </div>
+      </template>
 
       <template v-if="props.task.acs?.length">
         <div>
-          <div :class="ui.sectionLabel()">
+          <div
+            :class="ui.sectionLabel()"
+            title="The separately-checked criteria this task is completed against. Each one is closed on its own, with its own evidence."
+          >
             Acceptance criteria ({{ props.task.acsTotal ?? props.task.acs.length }})
           </div>
           <ul :class="ui.checkboxes()">
@@ -105,25 +172,35 @@
         </div>
       </template>
 
-      <template v-if="props.task.verify">
-        <div>
-          <div :class="ui.sectionLabel()">Done when</div>
-          <div
-            :class="ui.prose()"
-            v-html="renderMarkdown(props.task.verify)"
-          />
-        </div>
-      </template>
-
       <template v-if="props.task.why">
         <div>
-          <div :class="ui.sectionLabel()">Why</div>
+          <div
+            :class="ui.sectionLabel()"
+            title="Why this task exists — the reason it was filed, kept so the work can be judged against its purpose."
+          >
+            Why
+          </div>
           <div
             :class="ui.prose()"
             v-html="renderMarkdown(props.task.why)"
           />
         </div>
       </template>
+
+      <!-- LAST, and folded: the full body. It is the longest thing here and the least scannable,
+           so it is available without being in the way of everything above it. -->
+      <details :class="ui.disclosure()">
+        <summary
+          :class="ui.summary()"
+          title="The task's full text as it was filed, including every observation, trap and constraint a worker is briefed with. Folded because it is usually the longest thing on this card."
+        >
+          {{ bodyLabel }}
+        </summary>
+        <div
+          :class="ui.prose()"
+          v-html="renderMarkdown(props.task.ask)"
+        />
+      </details>
 
       <div
         v-if="
@@ -138,27 +215,33 @@
           v-for="tag in props.task.tags"
           :key="tag"
           :class="ui.tag()"
+          :title="tagTitle(tag)"
           >{{ tag }}</span
         >
         <span
           v-if="props.task.priority"
           :class="ui.pill({ tone: 'open' })"
-          >prio {{ props.task.priority }}</span
+          :title="priorityTitle(props.task.priority)"
+          >priority {{ props.task.priority }}</span
         >
         <span
           v-if="props.task.linked"
           :class="ui.pill({ tone: 'neutral' })"
-          >linked {{ props.task.linked }}</span
+          :title="linkedTitle(props.task.linked)"
+          >{{ props.task.linked }} linked</span
         >
         <span
           v-if="props.task.files"
           :class="ui.pill({ tone: 'neutral' })"
+          :title="filesTitle(props.task.files)"
           >{{ props.task.files }} files</span
         >
       </div>
 
       <div :class="ui.footer()">
-        <span :class="ui.stamp()"
+        <span
+          :class="ui.stamp()"
+          :title="`Filed ${createdAtLabel(props.task.createdAt) || 'at an unrecorded time'}. Full tracker id: ${props.task.id} — this is what a worker is briefed with.`"
           >{{ createdAtLabel(props.task.createdAt) }} · {{ props.task.id }}</span
         >
       </div>

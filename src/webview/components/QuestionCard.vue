@@ -53,12 +53,18 @@
         title="Embedded question awaiting an answer — task is paused until answered"
         >question</span
       >
-      <span :class="ui.meta()">{{ question.taskId.slice(0, 8) }} · {{ question.id }}</span>
+      <span
+        :class="ui.meta()"
+        :title="`Parked on task ${question.taskId} as question ${question.id}. That task stays still until this is answered.`"
+        >{{ question.taskId.slice(0, 8) }} · {{ question.id }}</span
+      >
     </div>
 
     <button
       v-if="!expanded"
       :class="ui.stem()"
+      title="Show the whole question. It is shortened here so several questions fit on screen at once."
+      aria-label="Read the full question"
       @click="expanded = true"
     >
       {{ previewOf(question.ask, 240) }}
@@ -76,7 +82,12 @@
       v-if="question.verify"
       :class="ui.verifyBlock()"
     >
-      <div :class="ui.verifyLabel()">Done when</div>
+      <div
+        :class="ui.verifyLabel()"
+        title="What your answer has to settle for the worker to be able to continue."
+      >
+        Done when
+      </div>
       <div
         :class="ui.verify()"
         v-html="renderMarkdown(question.verify)"
@@ -88,10 +99,14 @@
         v-model="answer"
         :class="ui.input()"
         placeholder="Answer…"
+        aria-label="Your answer to this question"
+        title="Answer in your own words — a sentence is enough. It is recorded on the question and the task it holds becomes workable again."
         @keyup.enter="submit"
       />
       <button
         :class="ui.button()"
+        title="Record this answer on the question and let the task it was parked on continue."
+        aria-label="Answer — record this answer and unblock the task"
         @click="submit"
       >
         Answer

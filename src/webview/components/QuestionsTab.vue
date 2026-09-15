@@ -41,6 +41,7 @@
   <div
     v-if="snapshot.questions.length === 0"
     :class="ui.empty()"
+    title="No worker is waiting on a decision from you right now. When one parks a question, it appears here and its task stops until you answer."
   >
     No open questions.
   </div>

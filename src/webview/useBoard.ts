@@ -4,6 +4,7 @@
  */
 import {
   TrackerRootKind,
+  type BoardCounts,
   type BoardSnapshot,
   type DiscoveredAccount,
   type EffortLevel,
@@ -71,6 +72,193 @@ export const HEADER_PILL_TITLE: Record<string, string> = {
   watch: 'Automatic gate watcher active — workers spawn as work becomes available',
   question: 'Embedded question awaiting an answer',
 };
+
+/* ------------------------------------------------------------- redesign vocabulary (labels) ---
+ *
+ * EVERY on-screen word the board paints lives in this block, as data, with the sentence that
+ * explains it sitting next to it. It is here rather than inline in the templates for one reason
+ * that decided the whole redesign: a label and its explanation can then be enumerated ONE BY ONE
+ * by a test (see `board-labels.test.ts`), so "every pill has a tooltip" is a checked property of
+ * the vocabulary instead of a claim about markup nobody re-reads.
+ *
+ * A rendered run is still what proves the user SEES them — a `title` in source is not a tooltip.
+ */
+
+/** One tab in the top navigation: what it is called, and what is on it. */
+export interface NavTab {
+  name: string;
+  /** Sentence-case label. Never a bare lowercase key — the tabs used to render as `board`. */
+  label: string;
+  title: string;
+  /** What the number next to the label counts, when one is shown. */
+  badgeTitle: string;
+}
+
+export const NAV_TABS: NavTab[] = [
+  {
+    name: 'board',
+    label: 'Board',
+    title: 'What is happening right now: which folder is being worked on, what is waiting, and the one button that starts or stops the workers.',
+    badgeTitle: '',
+  },
+  {
+    name: 'tasks',
+    label: 'Tasks',
+    title: 'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one at the top.',
+    badgeTitle: '',
+  },
+  {
+    name: 'questions',
+    label: 'Questions',
+    title: 'Decisions a worker parked for you. Each one has a task waiting on it — answering here lets that task continue.',
+    badgeTitle: 'How many questions are waiting for your answer right now',
+  },
+  {
+    name: 'profiles',
+    label: 'Profiles',
+    title: 'Which account and which model does each kind of work, and which CLIs this machine can run workers through.',
+    badgeTitle: 'How many worker profiles are configured',
+  },
+];
+
+/**
+ * THE COUNTS, REGROUPED AND SPELLED OUT. The old grid was six bare numbers under one-word labels
+ * (`Parked`, `Triaging`, `Unprocessed`) with no explanation anywhere on screen, and it dropped
+ * `doneToday` entirely even though the host sends it. Each figure now carries the plain-language
+ * label, a one-line `hint` under the number, and a full sentence on hover.
+ */
+export interface CountItem {
+  key: keyof BoardCounts;
+  label: string;
+  hint: string;
+  title: string;
+  tone: 'active' | 'done' | 'neutral' | 'open' | 'question';
+}
+
+export interface CountGroup {
+  key: string;
+  /** What this group of numbers is about, in the user's words. */
+  label: string;
+  title: string;
+  items: CountItem[];
+}
+
+export const COUNT_GROUPS: CountGroup[] = [
+  {
+    key: 'work',
+    label: 'Tasks in this folder',
+    title: 'How the tasks in the tracker this board is pointed at are currently split up.',
+    items: [
+      {
+        key: 'open',
+        label: 'Ready to work',
+        hint: 'nothing blocking them',
+        title: 'Tasks that are ready to be picked up: not finished, not waiting on an answer, and not already held by a worker.',
+        tone: 'open',
+      },
+      {
+        key: 'active',
+        label: 'Being worked on',
+        hint: 'a worker holds them',
+        title: 'Tasks a worker is holding right now. One task at a time per lane, so this is 0 or 1 in normal running.',
+        tone: 'active',
+      },
+      {
+        key: 'parked',
+        label: 'Waiting on you',
+        hint: 'blocked by a question',
+        title: 'Tasks that cannot continue until a question on them is answered. Answer them on the Questions tab and they become ready to work again.',
+        tone: 'question',
+      },
+      {
+        key: 'doneToday',
+        label: 'Finished today',
+        hint: 'completed since midnight',
+        title: 'Tasks marked complete today, in this folder’s tracker. It resets at midnight — it is a sign of progress, not a total.',
+        tone: 'done',
+      },
+    ],
+  },
+  {
+    key: 'inbox',
+    label: 'Waiting for attention',
+    title: 'The two queues that are not tasks: questions waiting on you, and messages waiting on a triage worker.',
+    items: [
+      {
+        key: 'questions',
+        label: 'Questions for you',
+        hint: 'answer on the Questions tab',
+        title: 'Decisions a worker could not make on its own and parked for you. Each one holds its task still until it is answered.',
+        tone: 'question',
+      },
+      {
+        key: 'unprocessed',
+        label: 'Messages to triage',
+        hint: 'not yet turned into tasks',
+        title: 'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first.',
+        tone: 'open',
+      },
+      {
+        key: 'triaging',
+        label: 'Being triaged',
+        hint: 'a triage worker holds them',
+        title: 'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1 in normal running.',
+        tone: 'active',
+      },
+    ],
+  },
+];
+
+/** What each lane is for, in the user's words — the sentence a lane row carries under its name. */
+export interface LaneCopy {
+  role: WorkerRole;
+  label: string;
+  does: string;
+  title: string;
+}
+
+export const LANE_COPY: LaneCopy[] = [
+  {
+    role: 'task',
+    label: 'Task lane',
+    does: 'picks up the next ready task and works it to done',
+    title: 'The lane that does the actual work: it takes one ready task, works it, records what it verified, and returns. One worker at a time.',
+  },
+  {
+    role: 'triage',
+    label: 'Triage lane',
+    does: 'reads your messages and files them as tasks and questions',
+    title: 'The lane that reads your inbox: it takes the oldest unprocessed message and turns it into tasks and questions. One message at a time.',
+  },
+];
+
+/** The alive/dead dot next to a worker name is a colour and nothing else — this is what it means. */
+export function workerAliveTitle(alive: boolean): string {
+  return alive
+    ? 'This worker process is alive and working right now.'
+    : 'This worker process has exited — the row is still shown until the lane reports it gone.';
+}
+
+/** What the short id badge on a task row is. Raw ids are unreadable without being named. */
+export const TASK_ID_TITLE =
+  'The first characters of this task’s tracker id. The full id is at the bottom of the expanded task, and is what a worker is briefed with.';
+
+/** Hover sentence for each meta pill on an expanded task. They were bare words before. */
+export function tagTitle(tag: string): string {
+  return `Tag “${tag}” — a label filed on this task by whoever captured it, used to group related work.`;
+}
+
+export function priorityTitle(priority: string): string {
+  return `Priority rank ${priority}. It is the tracker's own ordering score: the LOWER the number, the sooner this task is served.`;
+}
+
+export function linkedTitle(linked: number): string {
+  return `${linked} linked item${linked === 1 ? '' : 's'} — messages or other tasks this one was filed from or refers to.`;
+}
+
+export function filesTitle(files: number): string {
+  return `${files} file${files === 1 ? '' : 's'} recorded as touched by this task's work.`;
+}
 
 export function stateLabel(raw?: string): string {
   return STATE_LABEL[raw ?? ''] ?? raw ?? '';

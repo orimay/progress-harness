@@ -10,7 +10,7 @@ import { applyWorkerUpdate, liveAgents, resetAgents } from './agents.ts';
  * snapshots are pushed constantly (the board's live subscription pushes one on every tracker
  * write).
  *
- * "Visible" is defined here exactly as the Board defines it: `WorkersList.vue` renders one row per
+ * "Visible" is defined here exactly as the Board defines it: `RightNowPanel.vue` renders one row per
  * entry of `BoardSnapshot.agents`, so a worker is on screen if and only if it is in that array.
  * The last case is a source guard, because the wiring it protects lives in `index.ts`, which
  * imports `vscode` and cannot be loaded here: a green unit test beside a snapshot builder that

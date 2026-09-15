@@ -15,7 +15,7 @@
  * else triggers a repaint.
  *
  * `alive` here means exactly what the Board counts as visible-and-running: the row is present in
- * `BoardSnapshot.agents` (WorkersList renders every entry) and its dot is green while `alive` is
+ * `BoardSnapshot.agents` (RightNowPanel renders every entry) and its dot is green while `alive` is
  * true. A finished worker is NOT deleted — it stays with `alive: false` carrying its last message,
  * until the next worker of the same name replaces it. That keeps the last outcome readable without
  * a timer that would make rows vanish on their own again.

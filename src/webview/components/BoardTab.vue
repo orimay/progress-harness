@@ -3,18 +3,28 @@
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { isReady } from '../useBoard';
   import CountsGrid from './CountsGrid.vue';
-  import LanePanel from './LanePanel.vue';
   import NextWorkModel from './NextWorkModel.vue';
+  import RightNowPanel from './RightNowPanel.vue';
   import TrackerRootPicker from './TrackerRootPicker.vue';
-  import WorkersList from './WorkersList.vue';
 
+  /**
+   * THE BOARD, in the order the questions actually get asked:
+   *
+   *   1. WHERE am I?        — which folder's tracker this is (every number below is read in it)
+   *   2. WHAT is happening? — is a worker running, and the one control that starts or stops it
+   *   3. WHAT is waiting?   — the tracker's counts, each one saying what it counts
+   *   4. WHAT will run?     — the model and effort the NEXT worker of each lane starts with
+   *
+   * The old order put the six bare counts second and split "what is happening" across a `Lane`
+   * row near the top and a `Workers` list at the very bottom, so the answer to the first thing
+   * anyone wants to know was in two places with unrelated content between them.
+   */
   defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
   const uiFn = tv({
     slots: {
       section: 'space-y-4',
       hint: 'rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[13px] text-amber-200',
-      heading: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide mb-2',
     },
   });
 
@@ -33,26 +43,25 @@
     <section
       v-if="!isReady(snapshot.dev)"
       :class="ui.hint()"
+      title="Workers run through an account on a CLI installed on this machine. Until the triage and task lanes are bound to one, this board can show work but cannot start any."
     >
-      No worker profiles are bound yet. Open the <b>profiles</b> tab, add a Claude Code / opencode
+      No worker profiles are bound yet. Open the <b>Profiles</b> tab, add a Claude Code / opencode
       account, and bind the <b>triage</b> and <b>task</b> lanes.
     </section>
 
-    <CountsGrid :counts="snapshot.counts" />
-    <LanePanel
+    <RightNowPanel
       :lane="snapshot.lane"
+      :agents="snapshot.agents"
       @resubscribe="send({ type: 'resubscribe' })"
       @set-paused="send({ type: 'setPaused', paused: $event })"
     />
+
+    <CountsGrid :counts="snapshot.counts" />
+
     <NextWorkModel
       :dev="snapshot.dev"
       :lane="snapshot.lane"
       :send="send"
     />
-
-    <section>
-      <h2 :class="ui.heading()">Workers</h2>
-      <WorkersList :agents="snapshot.agents" />
-    </section>
   </div>
 </template>

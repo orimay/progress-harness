@@ -2,16 +2,20 @@
   import { tv } from 'tailwind-variants';
   import { computed, onMounted, ref } from 'vue';
   import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
+  import { send } from './bridge';
   import BoardTab from './components/BoardTab.vue';
   import ErrorBanner from './components/ErrorBanner.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import TasksTab from './components/TasksTab.vue';
-  import { HEADER_PILL_TITLE, isReady, tabBadge, type Tone } from './useBoard';
-  import { send } from './bridge';
+  import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
 
   const TAB_NAMES = ['board', 'tasks', 'questions', 'profiles'] as const;
   type TabName = (typeof TAB_NAMES)[number];
+
+  /** The tabs as they are PAINTED: sentence-case label plus the sentence that says what is on the
+   *  tab. They used to render as bare lowercase keys (`board`, `tasks`) with no hover text at all. */
+  const tabs = NAV_TABS as { name: TabName; label: string; title: string; badgeTitle: string }[];
 
   const TAB_COMPONENTS: Record<TabName, unknown> = {
     board: BoardTab,
@@ -78,7 +82,8 @@
     const out: { key: string; text: string; tone: Tone; title: string }[] = [];
     if (snapshot.value.connected)
       out.push({ key: 'tracker', text: 'tracker', tone: 'ok', title: HEADER_PILL_TITLE.tracker });
-    else out.push({ key: 'offline', text: 'offline', tone: 'warn', title: HEADER_PILL_TITLE.offline });
+    else
+      out.push({ key: 'offline', text: 'offline', tone: 'warn', title: HEADER_PILL_TITLE.offline });
     out.push({
       key: 'profiles',
       text: profiles.value.length
@@ -104,10 +109,15 @@
         tone: 'open',
         title: snapshot.value.lane.finishing
           ? 'No new worker will start; the one already running is finishing first.'
-          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab.',
+          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab, and every window opens stopped — the press is never remembered.',
       });
     if (dev.value?.validateEnabled)
-      out.push({ key: 'validate', text: 'validate', tone: 'question', title: HEADER_PILL_TITLE.validate });
+      out.push({
+        key: 'validate',
+        text: 'validate',
+        tone: 'question',
+        title: HEADER_PILL_TITLE.validate,
+      });
     if (dev.value?.watchEnabled)
       out.push({ key: 'watch', text: 'watch', tone: 'active', title: HEADER_PILL_TITLE.watch });
     return out;
@@ -121,7 +131,8 @@
       tab: 'px-3 py-1.5 rounded-lg text-[13px] font-medium capitalize transition-colors shrink-0',
       tabBadgeClass: 'ml-1 text-[10px]',
       page: 'min-h-screen bg-zinc-950 text-zinc-100 font-sans',
-      header: 'sticky top-0 z-10 bg-zinc-950/95 backdrop-blur border-b border-zinc-800/70 px-4 py-3',
+      header:
+        'sticky top-0 z-10 bg-zinc-950/95 backdrop-blur border-b border-zinc-800/70 px-4 py-3',
       headerRow: 'flex items-center justify-between gap-2 flex-wrap',
       brand: 'flex items-center gap-2 min-w-0',
       title: 'text-base font-bold tracking-tight whitespace-nowrap',
@@ -161,11 +172,17 @@
     <header :class="ui.header()">
       <div :class="ui.headerRow()">
         <div :class="ui.brand()">
-          <h1 :class="ui.title()">Progress Harness</h1>
+          <h1
+            :class="ui.title()"
+            title="Progress Harness — runs agent workers against the task tracker of one folder on this machine, and shows what they are doing."
+          >
+            Progress Harness
+          </h1>
           <span
-        :class="ui.subtitle()"
-        :title="snapshot.projectDir ?? ''"
-      >{{ snapshot.projectDir }}</span>
+            :class="ui.subtitle()"
+            :title="snapshot.projectDir ?? ''"
+            >{{ snapshot.projectDir }}</span
+          >
         </div>
         <div :class="ui.pills()">
           <span
@@ -180,18 +197,27 @@
       </div>
     </header>
 
-    <nav :class="ui.nav()">
+    <nav
+      :class="ui.nav()"
+      aria-label="Sections of the Progress Harness panel"
+    >
       <button
-        v-for="t in TAB_NAMES"
-        :key="t"
-        :class="ui.tab({ active: activeTab === t })"
-        @click="activeTab = t"
+        v-for="t in tabs"
+        :key="t.name"
+        :class="ui.tab({ active: activeTab === t.name })"
+        :title="t.title"
+        :aria-label="
+          badge(t.name).show ? `${t.label} — ${badge(t.name).count}: ${t.badgeTitle}` : t.label
+        "
+        :aria-current="activeTab === t.name ? 'page' : undefined"
+        @click="activeTab = t.name"
       >
-        {{ t }}
+        {{ t.label }}
         <span
-          v-if="badge(t).show"
-          :class="ui.tabBadgeClass({ kind: badge(t).tone })"
-          >{{ badge(t).count }}</span
+          v-if="badge(t.name).show"
+          :class="ui.tabBadgeClass({ kind: badge(t.name).tone })"
+          :title="t.badgeTitle"
+          >{{ badge(t.name).count }}</span
         >
       </button>
     </nav>
