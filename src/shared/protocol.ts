@@ -89,6 +89,38 @@ export interface ModelChoice {
   models: ModelInfo[];
 }
 
+/**
+ * Where a selectable tracker root sits relative to the folder the window is open on. The three
+ * groups the picker shows, and the only three it shows: the current folder itself, an ancestor
+ * that holds a tracker, a descendant that holds one.
+ */
+export const TrackerRootKind = {
+  /** The folder this window is open on. Offered whether or not it holds a `.guide/`. */
+  current: 'current',
+  /** An ancestor folder that already holds a `.guide/`. */
+  parent: 'parent',
+  /** A descendant folder that already holds a `.guide/`. */
+  child: 'child',
+} as const;
+export type TrackerRootKind = (typeof TrackerRootKind)[keyof typeof TrackerRootKind];
+
+/** One folder the board can be pointed at. Enumerated by the host; picked in the webview. */
+export interface TrackerRootOption {
+  /** Absolute path of the folder. This is the value the `setTrackerRoot` intent carries. */
+  dir: string;
+  kind: TrackerRootKind;
+  /** Levels between this folder and the current one (0 for the current folder). Sort key. */
+  distance: number;
+  /** Whether the folder already holds a `.guide/`. False is a legal, selectable state: the board
+   *  is then simply empty, and a tracker appears only when the user adds a task there. */
+  hasTracker: boolean;
+  /** The folder's own name, for the row's title. */
+  label: string;
+  /** Path relative to the current folder (`.` for it), so a row says WHERE it is, not just what
+   *  it is called — two `packages/x/.guide` siblings are otherwise indistinguishable. */
+  rel: string;
+}
+
 /** Webview -> host intents (user actions from the dashboard). */
 export type WebviewIntent =
   | { type: 'boot' }
@@ -107,6 +139,7 @@ export type WebviewIntent =
       model?: string;
       effort?: EffortLevel;
     }
+  | { type: 'setTrackerRoot'; dir: string }
   | { type: 'stopWorker'; agent: string }
   | { type: 'upsertProfile'; profile: Profile }
   | { type: 'webviewError'; message: string; stack?: string }
@@ -125,6 +158,15 @@ export type HostMessage =
 export interface BoardSnapshot {
   connected: boolean;
   projectDir: null | string;
+  /** The folder the board is CURRENTLY pointed at — the user's pick, or the default resolution.
+   *  Null before activation has resolved one. */
+  root?: null | string;
+  /** True when `root` already holds a `.guide/`. False is normal and not an error: the board shows
+   *  empty counts, and a tracker is created only if the user adds a task in that folder. */
+  rootHasTracker?: boolean;
+  /** Every folder the board can be switched to, already in picker order (current, then parents
+   *  with a tracker nearest-first, then children with one nearest-first). */
+  roots?: TrackerRootOption[];
   /** Sticky host-side health message (e.g. missing SurrealDB binary, daemon timeout). Null when healthy. */
   error?: null | string;
   counts: BoardCounts;

@@ -34,16 +34,20 @@
 
   const BADGE_ICONS: Record<string, string> = {
     zap: '<polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
-    database: '<ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>',
-    arrowUp: '<line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline>',
-    dollar: '<line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>',
-    sliders: '<line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>',
+    database:
+      '<ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>',
+    arrowUp:
+      '<line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline>',
+    dollar:
+      '<line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>',
+    sliders:
+      '<line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line>',
   };
 </script>
 
 <script setup lang="ts">
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import { tv } from 'tailwind-variants';
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 
   type Emit = {
     change: [value: string];
@@ -61,6 +65,9 @@
       subTitle?: string;
       placeholder?: string;
       disabled?: boolean;
+      /** Accessible name for the trigger button. The control is a `button`, so without one a
+       *  screen reader announces only the selected value with no word for WHAT is being selected. */
+      ariaLabel?: string;
       /** How many of the selected option's badges to show on the closed control (0 = all). */
       badgeLimit?: number;
       size?: 'sm' | 'md' | 'lg';
@@ -87,16 +94,16 @@
   const panelEl = ref<HTMLDivElement | null>(null);
   const subEl = ref<HTMLDivElement | null>(null);
 
-  const selected = computed(() => props.options.find((o) => o.value === props.value));
+  const selected = computed(() => props.options.find(o => o.value === props.value));
   const hoverSubOption = computed(() =>
-    hoverSub.value ? props.options.find((o) => o.value === hoverSub.value) : undefined,
+    hoverSub.value ? props.options.find(o => o.value === hoverSub.value) : undefined,
   );
 
   /** Tells the anchored fly-out which row it belongs to (its `position-anchor`), plus the panel's
    *  anchor name for the custom flip fallback. */
   const subAnchorStyle = computed((): Record<string, string> | undefined => {
     if (!hoverSub.value) return undefined;
-    const idx = props.options.findIndex((o) => o.value === hoverSub.value);
+    const idx = props.options.findIndex(o => o.value === hoverSub.value);
     if (idx < 0) return undefined;
     return { '--hs-sub-anch': rowAnchor(idx), '--hs-panel-ref': A_PANEL };
   });
@@ -190,13 +197,14 @@
   // ---------- Keyboard ----------
   const focusInPanel = (container: HTMLElement | null, delta: number) => {
     if (!container) return;
-    const items = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]')).filter(
-      (el) => !el.disabled,
-    );
+    const items = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    ).filter(el => !el.disabled);
     if (!items.length) return;
     const cur = document.activeElement;
     const i = items.indexOf(cur as HTMLButtonElement);
-    const j = i === -1 ? (delta > 0 ? 0 : items.length - 1) : (i + delta + items.length) % items.length;
+    const j =
+      i === -1 ? (delta > 0 ? 0 : items.length - 1) : (i + delta + items.length) % items.length;
     items[j].focus();
   };
 
@@ -217,7 +225,7 @@
   const collapseSub = (): boolean => {
     const was = hoverSub.value;
     if (!was) return false;
-    const idx = props.options.findIndex((o) => o.value === was);
+    const idx = props.options.findIndex(o => o.value === was);
     hideSubNow();
     const headers = panelEl.value?.querySelectorAll<HTMLButtonElement>('[role="option"]');
     headers?.[idx]?.focus();
@@ -292,13 +300,16 @@
       optionLabel: 'block text-[13px] text-zinc-100',
       optionDetail: 'block text-[11px] text-zinc-500',
       badges: 'flex flex-wrap gap-1',
-      badge: 'inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] leading-4 text-zinc-300 bg-zinc-900 border border-zinc-800 whitespace-nowrap',
+      badge:
+        'inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] leading-4 text-zinc-300 bg-zinc-900 border border-zinc-800 whitespace-nowrap',
       badgeIcon: 'shrink-0 size-3',
       arrow: 'shrink-0 text-zinc-500 transition-colors',
       sub: 'z-50 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-[0_12px_32px_rgb(0_0_0/0.5)]',
-      subTitle: 'px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400',
+      subTitle:
+        'px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400',
       subSep: 'mx-1 mb-1 border-t border-zinc-800',
-      subOption: 'flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer hover:bg-zinc-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500',
+      subOption:
+        'flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer hover:bg-zinc-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500',
       subLabel: 'block text-[13px] text-zinc-100',
       subDetail: 'block text-[11px] text-zinc-500',
     },
@@ -352,7 +363,15 @@
         false: {},
       },
     },
-    defaultVariants: { size: 'md', width: 'auto', disabled: false, state: 'plain', interactive: 'pointer', openSub: false, open: false },
+    defaultVariants: {
+      size: 'md',
+      width: 'auto',
+      disabled: false,
+      state: 'plain',
+      interactive: 'pointer',
+      openSub: false,
+      open: false,
+    },
   });
 
   const ui = computed(() =>
@@ -373,6 +392,7 @@
       :disabled="disabled"
       aria-haspopup="listbox"
       :aria-expanded="open"
+      :aria-label="ariaLabel"
       @click="toggle"
       @keydown="onButtonKey"
     >
@@ -412,12 +432,14 @@
           <span
             v-else-if="selected.detail"
             :class="ui.detail()"
-          >{{ selected.detail }}</span>
+            >{{ selected.detail }}</span
+          >
         </template>
         <span
           v-else
           :class="ui.placeholder()"
-        >{{ placeholder }}</span>
+          >{{ placeholder }}</span
+        >
       </span>
       <svg
         :class="ui.chevron()"
@@ -450,11 +472,14 @@
         :key="o.value"
         type="button"
         role="option"
-        :class="[ui.option({
-          state: o.value === value ? 'selected' : o.disabled ? 'disabled' : 'plain',
-          interactive: o.children?.length ? 'none' : 'pointer',
-          openSub: o.children?.length ? hoverSub === o.value : false,
-        }), 'hs-row-anch']"
+        :class="[
+          ui.option({
+            state: o.value === value ? 'selected' : o.disabled ? 'disabled' : 'plain',
+            interactive: o.children?.length ? 'none' : 'pointer',
+            openSub: o.children?.length ? hoverSub === o.value : false,
+          }),
+          'hs-row-anch',
+        ]"
         :style="{ '--hs-row-anch': rowAnchor(i) }"
         :aria-selected="o.value === value"
         :aria-haspopup="o.children?.length ? 'listbox' : undefined"
@@ -465,9 +490,14 @@
         @mouseleave="scheduleHideSub"
       >
         <span :class="ui.optionText()">
-          <span :class="ui.optionLabel({ state: o.value === value ? 'selected' : o.disabled ? 'disabled' : 'plain' })">{{
-            o.label
-          }}</span>
+          <span
+            :class="
+              ui.optionLabel({
+                state: o.value === value ? 'selected' : o.disabled ? 'disabled' : 'plain',
+              })
+            "
+            >{{ o.label }}</span
+          >
           <span
             v-if="o.badges?.length"
             :class="ui.badges()"
@@ -496,7 +526,8 @@
           <span
             v-else-if="o.detail"
             :class="ui.optionDetail()"
-          >{{ o.detail }}</span>
+            >{{ o.detail }}</span
+          >
         </span>
         <span
           v-if="o.children?.length"
@@ -534,7 +565,9 @@
       <div
         v-if="subTitle"
         :class="ui.subTitle()"
-      >{{ subTitle }}</div>
+      >
+        {{ subTitle }}
+      </div>
       <div
         v-if="subTitle"
         :class="ui.subSep()"
@@ -546,16 +579,26 @@
         role="option"
         :aria-selected="c.value === subSelected"
         :disabled="c.disabled"
-        :class="ui.subOption({ state: c.value === subSelected ? 'selected' : c.disabled ? 'disabled' : 'plain' })"
+        :class="
+          ui.subOption({
+            state: c.value === subSelected ? 'selected' : c.disabled ? 'disabled' : 'plain',
+          })
+        "
         @click="pickSub(c)"
       >
-        <span :class="ui.subLabel({ state: c.value === subSelected ? 'selected' : c.disabled ? 'disabled' : 'plain' })">{{
-          c.label
-        }}</span>
+        <span
+          :class="
+            ui.subLabel({
+              state: c.value === subSelected ? 'selected' : c.disabled ? 'disabled' : 'plain',
+            })
+          "
+          >{{ c.label }}</span
+        >
         <span
           v-if="c.detail"
           :class="ui.subDetail()"
-        >{{ c.detail }}</span>
+          >{{ c.detail }}</span
+        >
       </button>
     </div>
   </div>
@@ -569,9 +612,15 @@
 
   /* Anchor registrations: each element names itself via a per-instance css var so multiple
      dropdowns on the board never share/collide anchor names. */
-  .hs-trigger-anch { anchor-name: var(--hs-trig); }
-  .hs-panel-anch { anchor-name: var(--hs-panel-anch); }
-  .hs-row-anch { anchor-name: var(--hs-row-anch); }
+  .hs-trigger-anch {
+    anchor-name: var(--hs-trig);
+  }
+  .hs-panel-anch {
+    anchor-name: var(--hs-panel-anch);
+  }
+  .hs-row-anch {
+    anchor-name: var(--hs-row-anch);
+  }
 
   /* The list opens below its trigger, stretched to the trigger's width; falls back above. */
   .hs-panel {

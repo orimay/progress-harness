@@ -2,14 +2,16 @@
  * Pure board vocabulary: everything every component needs to derive from a snapshot. Kept here so
  * components stay presentational — each maps these predicates into its own local `tv` variants.
  */
-import type {
-  BoardSnapshot,
-  EffortLevel,
-  ModelInfo,
-  Profile,
-  ProfileBackend,
-  WebviewIntent,
-  WorkerRole,
+import {
+  TrackerRootKind,
+  type BoardSnapshot,
+  type EffortLevel,
+  type ModelInfo,
+  type Profile,
+  type ProfileBackend,
+  type TrackerRootOption,
+  type WebviewIntent,
+  type WorkerRole,
 } from '../shared/protocol.ts';
 
 /** The tones components paint with; each component maps these into its own tv variants. */
@@ -294,6 +296,93 @@ export function effortIntent(
     model: pick.model,
     ...(pick.effort ? { effort: pick.effort as EffortLevel } : {}),
   };
+}
+
+/* ------------------------------------------------------------------ tracker root picker ------ */
+
+/**
+ * The root picker's vocabulary, kept here (and not in the component) for two reasons: it is what a
+ * test can assert without mounting anything, and a wholesale UI redesign of the board can restyle
+ * the rows without re-deriving what a row MEANS.
+ */
+
+/** Where a candidate sits, in words: the label a row's relation chip carries. */
+export function rootWhere(o: TrackerRootOption): string {
+  if (o.kind === TrackerRootKind.current) return 'this folder';
+  const levels = `${o.distance} level${o.distance === 1 ? '' : 's'}`;
+  return o.kind === TrackerRootKind.parent ? `${levels} up` : `${levels} down`;
+}
+
+/** Hover text for the relation chip — says what the group means, not just its name. */
+export function rootWhereTitle(o: TrackerRootOption): string {
+  if (o.kind === TrackerRootKind.current)
+    return `The folder this window is open on (${o.dir}). It is offered whether or not it holds a tracker.`;
+  return o.kind === TrackerRootKind.parent
+    ? `An ancestor of this folder, ${o.distance} level${o.distance === 1 ? '' : 's'} up at ${o.dir}. It holds a tracker of its own.`
+    : `A folder inside this one, ${o.distance} level${o.distance === 1 ? '' : 's'} down at ${o.dir}. It holds a tracker of its own.`;
+}
+
+/** The tracker chip: present-and-what-it-is, or absent-and-what-that-means. Never bare words. */
+export function rootTrackerChip(o: TrackerRootOption): { label: string; title: string } {
+  return o.hasTracker
+    ? {
+        label: 'has a tracker',
+        title: `${o.dir}/.guide/ already exists — picking this folder opens THAT tracker and its tasks.`,
+      }
+    : {
+        label: 'no tracker yet',
+        title: `${o.dir}/.guide/ does not exist. Picking this folder shows an empty board; nothing is created until you add a task here, and then it is created in this folder.`,
+      };
+}
+
+/** Full hover text for a row: absolute path first, because that is the thing being chosen. */
+export function rootTitle(o: TrackerRootOption): string {
+  return `${o.dir}\n${rootWhereTitle(o)}\n${rootTrackerChip(o).title}`;
+}
+
+/** The dropdown's options, in the order the host enumerated them (current, parents up, children
+ *  down). Each row names the folder, where it is, and whether it has a tracker. */
+export function rootOptions(snapshot: BoardSnapshot): {
+  value: string;
+  label: string;
+  detail: string;
+  badges: { label: string; title: string; chipClass: string }[];
+}[] {
+  return (snapshot.roots ?? []).map(o => {
+    const chip = rootTrackerChip(o);
+    return {
+      value: o.dir,
+      label: o.label,
+      detail: o.rel === '.' ? o.dir : `${o.rel} — ${o.dir}`,
+      badges: [
+        {
+          label: rootWhere(o),
+          title: rootWhereTitle(o),
+          chipClass:
+            o.kind === TrackerRootKind.current
+              ? 'text-sky-300 border-sky-500/40'
+              : 'text-zinc-300 border-zinc-700',
+        },
+        {
+          label: chip.label,
+          title: chip.title,
+          chipClass: o.hasTracker
+            ? 'text-emerald-300 border-emerald-500/40'
+            : 'text-amber-300 border-amber-500/40',
+        },
+      ],
+    };
+  });
+}
+
+/**
+ * The `setTrackerRoot` frame, or null when there is nothing to do. Re-picking the folder the board
+ * is already on is null on purpose: the host would tear the live subscription down and rebuild it
+ * against the same folder, which reads as the board blinking for no reason.
+ */
+export function rootIntent(snapshot: BoardSnapshot, dir: string): WebviewIntent | null {
+  if (!dir || dir === snapshot.root) return null;
+  return { type: 'setTrackerRoot', dir };
 }
 
 export function createdAtLabel(ts?: string): string {

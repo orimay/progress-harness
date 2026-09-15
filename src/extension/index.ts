@@ -9,9 +9,17 @@ import {
   type BoardCounts,
   type ModelChoice,
   type LaneState,
+  type TrackerRootOption,
 } from '../shared/protocol.ts';
+import {
+  createGuideDir,
+  guideDirPath,
+  hasGuideDir,
+  setGuideDirCreation,
+} from '../tracker/db/guide-dir.ts';
 import { applyWorkerUpdate, liveAgents, resetAgents } from './agents.ts';
 import { resolveAssignments } from './assignments.ts';
+import { captureWords } from './capture-intent.ts';
 import {
   getBoardData,
   disposeGuide,
@@ -41,8 +49,8 @@ import {
   modelsLoading,
   ensureModelsDiscovery,
 } from './profiles.ts';
-import { captureWords } from './capture-intent.ts';
 import { createTaskSupervisor, TaskSpawn, type TaskSupervisor } from './task-supervisor.ts';
+import { enumerateRoots, fsScanIo, relationOf, resolveRootChoice } from './tracker-roots.ts';
 import { createTriageSupervisor, TriageSpawn, type TriageSupervisor } from './triage-supervisor.ts';
 
 /** The single webview board. Only one at a time; reusing a panel avoids a fresh Vue boot each open. */
@@ -117,6 +125,16 @@ async function applyPaused(context: vscode.ExtensionContext, next: boolean): Pro
 
 export function activate(context: vscode.ExtensionContext): void {
   log('activating');
+  // CLOSE THE CREATION GATE BEFORE ANYTHING ELSE RUNS. Opening a board is a read; from here on,
+  // no code path may create a `.guide/` as a side effect of connecting (see guide-dir.ts). The one
+  // permitted creation is `createTrackerForWrite`, reached only by the user adding a task.
+  setGuideDirCreation(false);
+  chosenRoot = context.workspaceState.get<string>(TRACKER_ROOT_KEY);
+  log(
+    chosenRoot
+      ? `tracker root restored from this workspace: ${chosenRoot}`
+      : 'no tracker root picked in this workspace yet — using the workspace folder; pick another on the board',
+  );
   // Read with NO fallback on purpose: `get(KEY, false)` would make a workspace that has never
   // touched the switch indistinguishable from one where the user resumed it, and the first case
   // must default to PAUSED while the second must be honoured.
@@ -194,7 +212,13 @@ export function activate(context: vscode.ExtensionContext): void {
   try {
     const root = projectRootDir();
     setGuideRuntime(root);
-    log(`runtime root: ${root}`);
+    log(
+      `runtime root: ${root} — ${
+        hasGuideDir(root)
+          ? `tracker at ${guideDirPath(root)}`
+          : 'NO tracker in this folder; the board stays empty and nothing is created until you add a task or pick another root'
+      }`,
+    );
   } catch (err) {
     reportBoardIssue(
       `tracker runtime init failed (root=${projectRootDir()}): ${err instanceof Error ? err.message : String(err)}`,
@@ -205,13 +229,19 @@ export function activate(context: vscode.ExtensionContext): void {
   // pushes a fresh snapshot to every open surface, so a `step` call made anywhere else (another
   // terminal, a worker agent, another window) shows up here on its own. Coalesced, because one
   // tracker write is often several row writes and the board only needs the settled result.
-  try {
-    boardWatch = watchBoard(() => scheduleLivePush(context));
-    context.subscriptions.push({ dispose: () => stopBoardWatch() });
-  } catch (err) {
-    reportBoardIssue(
-      `live tracker subscription failed: ${err instanceof Error ? err.message : String(err)}`,
-    );
+  // A folder with no tracker is subscribed to NOTHING: opening the connection is what used to
+  // create `.guide/` there. The subscription attaches the moment a root that has one is picked.
+  context.subscriptions.push({ dispose: () => stopBoardWatch() });
+  if (rootHasTracker()) {
+    try {
+      boardWatch = watchBoard(() => scheduleLivePush(context));
+    } catch (err) {
+      reportBoardIssue(
+        `live tracker subscription failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  } else {
+    log('live tracker subscription skipped — no .guide/ in the current root, nothing to watch');
   }
 
   // Triage is not a button any more: as soon as an unprocessed message exists (backlog SELECT) or
@@ -300,7 +330,11 @@ async function handleIntent(
       // anything else as "not user words" — a JSON payload here filed NOTHING. See capture-intent.
       const words = captureWords(msg);
       if (words === '') return;
+      // Adding a task in a folder with no tracker is the one thing that may create one — and the
+      // only one. See `createTrackerForWrite`.
+      createTrackerForWrite();
       await runGuide(['capture-message', words]);
+      attachToRoot(context);
       return pushSnapshot(context);
     }
     case 'parkAnswer':
@@ -319,6 +353,8 @@ async function handleIntent(
       return pushSnapshot(context);
     case 'setPaused':
       return applyPaused(context, msg.paused);
+    case 'setTrackerRoot':
+      return selectTrackerRoot(context, msg.dir);
     case 'setRoleBinding':
       await setRoleBinding(msg.role, msg.profile, msg.model, msg.effort);
       return pushSnapshot(context);
@@ -393,10 +429,7 @@ let triageSupervisor: TriageSupervisor | undefined;
 
 function startTriageSupervisor(context: vscode.ExtensionContext): void {
   triageSupervisor = createTriageSupervisor({
-    connect: () => {
-      setGuideRuntime(projectRootDir());
-      return connectGuide();
-    },
+    connect: connectToRoot,
     spawn: async message => {
       const harness = buildHarnessContext(context);
       const triage = harness?.assignments.triage;
@@ -431,10 +464,7 @@ let taskSupervisor: TaskSupervisor | undefined;
 
 function startTaskSupervisor(context: vscode.ExtensionContext): void {
   taskSupervisor = createTaskSupervisor({
-    connect: () => {
-      setGuideRuntime(projectRootDir());
-      return connectGuide();
-    },
+    connect: connectToRoot,
     spawn: async task => {
       const harness = buildHarnessContext(context);
       const assignment = harness?.assignments.task;
@@ -473,20 +503,175 @@ async function parkAnswer(taskId: string, questionId: string, answer: string): P
   await runGuide(['step', payload], { timeoutMs: 30_000 });
 }
 
-/** Resolve the tracker project root: explicit setting → first workspace folder → cwd. */
+/**
+ * THE TRACKER ROOT IS A CHOICE — persisted per workspace, like the pause switch.
+ *
+ * `workspaceState`, not `globalState`: which folder's board you are looking at belongs to the
+ * window you picked it in. Two windows on two checkouts must not fight over one value.
+ */
+const TRACKER_ROOT_KEY = 'progressHarness.trackerRoot';
+
+/** The user's picked root for this workspace, read once at activation and updated on every pick. */
+let chosenRoot: string | undefined;
+
+/**
+ * Resolve the tracker root: the user's own pick → explicit setting → first workspace folder → cwd.
+ *
+ * The pick is FIRST. Before it existed this function started at `workspaceFolders[0]`, and because
+ * the connect path created `.guide/` on its way in, opening the panel on a subdirectory silently
+ * minted an empty tracker there — the "all my tasks are gone" report. Nothing is resolved by
+ * searching upward either: adopting an ancestor's tracker without being asked is the same class of
+ * surprise in the other direction. The user picks; this reports what they picked.
+ */
 function projectRootDir(): string {
-  const configured = vscode.workspace
-    .getConfiguration('progressHarness')
-    .get<string>('projectRoot');
-  if (configured) return configured;
-  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  return resolveRootChoice({
+    chosen: chosenRoot,
+    configured: vscode.workspace.getConfiguration('progressHarness').get<string>('projectRoot'),
+    workspaceFolder: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+    cwd: process.cwd(),
+  });
+}
+
+/** Whether the folder the board is pointed at holds a tracker. A read: it never creates one. */
+function rootHasTracker(): boolean {
+  return hasGuideDir(projectRootDir());
+}
+
+/**
+ * The shared tracker connection for whatever root is current — the single `connect` both lanes
+ * use, so a switch reaches them without either supervisor knowing roots exist.
+ *
+ * A root with no `.guide/` REJECTS rather than connects. Connecting is what created the folder, so
+ * "connect and see" is not available here; the supervisors already treat a failed connect as "not
+ * up yet" and retry on their own tick, which is exactly right for a root the user may be about to
+ * put a task into.
+ */
+function connectToRoot(): ReturnType<typeof connectGuide> {
+  const root = projectRootDir();
+  if (!hasGuideDir(root))
+    return Promise.reject(
+      new Error(
+        `no tracker in ${root} — nothing to attach to (add a task here, or pick a root that has one)`,
+      ),
+    );
+  setGuideRuntime(root);
+  return connectGuide();
+}
+
+/** The picker's list, enumerated from the current folder each snapshot so a folder created or
+ *  removed on disk shows up without a reload. Never throws: a failed scan offers the current
+ *  folder alone rather than losing the board. */
+function trackerRoots(): TrackerRootOption[] {
+  const root = projectRootDir();
+  try {
+    return enumerateRoots(root, fsScanIo(hasGuideDir));
+  } catch (err) {
+    log(`root scan failed under ${root}: ${err instanceof Error ? err.message : String(err)}`);
+    return [
+      {
+        dir: root,
+        kind: 'current',
+        distance: 0,
+        hasTracker: hasGuideDir(root),
+        label: root,
+        rel: '.',
+      },
+    ];
+  }
+}
+
+/**
+ * Point the board at another folder: persist the pick, tear the old connection down, and re-attach
+ * against the new one. Every consumer reads the root back through `projectRootDir()`, so this one
+ * assignment is what re-points the tracker — `setGuideRuntime` disposes the previous runtime and
+ * the supervisors pick the new connection up on their next attach.
+ */
+async function selectTrackerRoot(context: vscode.ExtensionContext, dir: string): Promise<void> {
+  const previous = projectRootDir();
+  const relation = relationOf(previous, dir);
+  chosenRoot = dir;
+  await context.workspaceState.update(TRACKER_ROOT_KEY, dir);
+  // Detach everything bound to the OLD root first: a live query and a supervisor left attached
+  // there would keep repainting this board from the folder the user just navigated away from.
+  stopBoardWatch();
+  await triageSupervisor?.stop();
+  await taskSupervisor?.stop();
+  setGuideRuntime(dir);
+  log(
+    `tracker root switched to ${dir} (${relation ?? 'unrelated'} of ${previous}) — ` +
+      (hasGuideDir(dir)
+        ? `tracker at ${guideDirPath(dir)}`
+        : 'no tracker here yet; the board stays empty until you add a task'),
+  );
+  lastSnapshot = undefined;
+  attachToRoot(context);
+  await pushSnapshot(context);
+}
+
+/** (Re)attach the live subscription and the two lanes to whatever root is current. A folder with
+ *  no tracker gets neither: there is nothing to subscribe to, and opening one would create it. */
+function attachToRoot(context: vscode.ExtensionContext): void {
+  if (!rootHasTracker()) return;
+  try {
+    // One subscription at a time: re-attaching over a live one would orphan its live query.
+    if (!boardWatch) boardWatch = watchBoard(() => scheduleLivePush(context));
+  } catch (err) {
+    reportBoardIssue(
+      `live tracker subscription failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!paused) {
+    triageSupervisor?.start();
+    taskSupervisor?.start();
+  }
+}
+
+/**
+ * The ONE place a tracker is brought into existence by this extension: the user added a task in a
+ * folder that has none. Creating it is the direct consequence of that action, so it is done
+ * without a second prompt — and said out loud, in the output channel and on screen, because a
+ * folder quietly gaining a tracker is precisely the failure this whole task is about.
+ */
+function createTrackerForWrite(): void {
+  const root = projectRootDir();
+  if (hasGuideDir(root)) return;
+  const dir = createGuideDir(root);
+  log(`created a new tracker at ${dir} — asked for by adding a task in this folder`);
+  vscode.window.showInformationMessage(
+    `Progress Harness: started a new tracker in ${root} (${dir}) — your first task goes here.`,
+  );
+  // Re-point the bridge at the folder that now has a tracker; the runtime built before it existed
+  // was never connected (the board was empty by design).
+  setGuideRuntime(root);
 }
 
 /** Build the full dashboard snapshot by querying the vendored tracker in-process. */
 async function buildSnapshot(): Promise<BoardSnapshot> {
-  setGuideRuntime(projectRootDir());
+  const root = projectRootDir();
+  setGuideRuntime(root);
   const projectDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
-  const { counts, tasks, questions, liveLane, nextTask, error: boardError } = await getBoardData();
+  const roots = trackerRoots();
+  const hasTracker = hasGuideDir(root);
+  // A root with no tracker is NOT read: `getBoardData` connects, and connecting is what used to
+  // mint `.guide/` in whatever folder the panel happened to open on. An empty board with the
+  // picker on it is the honest answer — and the counts are empty by default, as asked.
+  const {
+    counts,
+    tasks,
+    questions,
+    liveLane,
+    nextTask,
+    error: boardError,
+  } = hasTracker
+    ? await getBoardData()
+    : {
+        counts: null,
+        tasks: [],
+        questions: [],
+        liveLane: null,
+        nextTask: null,
+        error: null,
+      };
   const assignments = buildAssignments();
   const profiles = loadProfiles();
   // Discover which models each in-use backend (claude/opencode CLI) offers, so the dashboard can
@@ -501,6 +686,9 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
   const snapshot: BoardSnapshot = {
     connected: counts !== null,
     projectDir,
+    root,
+    rootHasTracker: hasTracker,
+    roots,
     error: stickyError,
     counts: {
       open: counts?.open ?? 0,
@@ -568,6 +756,11 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
     return {
       connected: false,
       projectDir: null,
+      // The picker survives a failed read on purpose: pointing the board at another root is often
+      // the FIX for whatever the read failed on, and a blank board with no picker offers no way out.
+      root: projectRootDir(),
+      rootHasTracker: rootHasTracker(),
+      roots: trackerRoots(),
       error: message,
       counts: emptyCounts(),
       tasks: [],

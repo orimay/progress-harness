@@ -1,10 +1,72 @@
 // A realistic BoardSnapshot posted the way the host posts it.
 //   ?paused=0  -> the running board (lanes not paused)
 //   ?running=1 -> a task worker is alive in the task lane (exercises the runtime-switch wording)
+//   ?noroot=1  -> the board is pointed at a nested folder that has NO tracker (empty counts, and
+//                 the root picker offering the ancestors/descendants that do have one)
 (function () {
   const q = new URLSearchParams(location.search);
   const paused = q.get('paused') !== '0';
   const running = q.get('running') === '1';
+  // The root picker's list, in the order the host enumerates it: the current folder, then parents
+  // that hold a .guide (nearest first), then children that hold one (nearest first).
+  const noroot = q.get('noroot') === '1';
+  const repo = '/Users/dmitriibaranov/Projects/private';
+  const here = noroot ? `${repo}/vscode-ext/progress-harness/src` : repo;
+  const roots = noroot
+    ? [
+        { dir: here, kind: 'current', distance: 0, hasTracker: false, label: 'src', rel: '.' },
+        {
+          dir: `${repo}/vscode-ext/progress-harness`,
+          kind: 'parent',
+          distance: 1,
+          hasTracker: true,
+          label: 'progress-harness',
+          rel: '..',
+        },
+        {
+          dir: repo,
+          kind: 'parent',
+          distance: 3,
+          hasTracker: true,
+          label: 'private',
+          rel: '../../..',
+        },
+        {
+          dir: `${here}/tracker`,
+          kind: 'child',
+          distance: 1,
+          hasTracker: true,
+          label: 'tracker',
+          rel: 'tracker',
+        },
+      ]
+    : [
+        { dir: repo, kind: 'current', distance: 0, hasTracker: true, label: 'private', rel: '.' },
+        {
+          dir: `${repo}/plugins/progress-guide`,
+          kind: 'child',
+          distance: 2,
+          hasTracker: true,
+          label: 'progress-guide',
+          rel: 'plugins/progress-guide',
+        },
+        {
+          dir: `${repo}/packages/guide-cli`,
+          kind: 'child',
+          distance: 2,
+          hasTracker: true,
+          label: 'guide-cli',
+          rel: 'packages/guide-cli',
+        },
+        {
+          dir: `${repo}/packages/memory-cli`,
+          kind: 'child',
+          distance: 2,
+          hasTracker: true,
+          label: 'memory-cli',
+          rel: 'packages/memory-cli',
+        },
+      ];
   const claudeModels = [
     {
       id: 'claude-sonnet-4-5',
@@ -47,20 +109,35 @@
     },
   ];
   const payload = {
-    connected: true,
-    projectDir: '/Users/dmitriibaranov/Projects/private',
+    connected: !noroot,
+    projectDir: repo,
+    root: here,
+    rootHasTracker: !noroot,
+    roots,
     error: null,
-    counts: { open: 12, active: running ? 1 : 0, parked: 3, questions: 3, doneToday: 4, triaging: 0, unprocessed: 2 },
-    tasks: [
-      {
-        id: 'wgsyhjqw4cnguul50x51',
-        ask: 'Model and effort must be one-click and switchable while workers run',
-        state: running ? 'in_progress' : 'open',
-        stateRaw: running ? 'in_progress' : 'open',
-        summary: 'Model and effort must be one-click and switchable while workers run',
-        priority: '-1.10',
-      },
-    ],
+    counts: noroot
+      ? { open: 0, active: 0, parked: 0, questions: 0, doneToday: 0, triaging: 0, unprocessed: 0 }
+      : {
+          open: 12,
+          active: running ? 1 : 0,
+          parked: 3,
+          questions: 3,
+          doneToday: 4,
+          triaging: 0,
+          unprocessed: 2,
+        },
+    tasks: noroot
+      ? []
+      : [
+          {
+            id: 'wgsyhjqw4cnguul50x51',
+            ask: 'Model and effort must be one-click and switchable while workers run',
+            state: running ? 'in_progress' : 'open',
+            stateRaw: running ? 'in_progress' : 'open',
+            summary: 'Model and effort must be one-click and switchable while workers run',
+            priority: '-1.10',
+          },
+        ],
     questions: [],
     agents: running
       ? [{ name: 'guide-worker', role: 'task', alive: true, briefed: 'wgsyhjqw4cnguul50x51' }]
@@ -71,16 +148,22 @@
       task: running ? 'working' : paused ? 'paused' : 'idle',
       triage: paused ? 'paused' : 'idle',
       waitingAgent: running ? 'guide-worker' : null,
-      nextUp: {
-        taskId: 'wgsyhjqw4cnguul50x51',
-        taskSummary: 'Model and effort must be one-click and switchable while workers run',
-        messages: 2,
-      },
+      // A root with no tracker has nothing to continue: the board must not offer a task it
+      // cannot have read.
+      nextUp: noroot
+        ? { taskId: null, taskSummary: null, messages: 0 }
+        : {
+            taskId: 'wgsyhjqw4cnguul50x51',
+            taskSummary: 'Model and effort must be one-click and switchable while workers run',
+            messages: 2,
+          },
     },
     dev: {
       guideCmd: 'in-process tracker',
       model: 'claude-sonnet-4-5',
-      profiles: [{ name: 'default', backend: 'claude', models: [], account: 'dmitrii@provablemarkets.com' }],
+      profiles: [
+        { name: 'default', backend: 'claude', models: [], account: 'dmitrii@provablemarkets.com' },
+      ],
       roles: [
         { role: 'triage', profile: 'default', model: 'claude-haiku-4-5' },
         { role: 'task', profile: 'default', model: 'claude-sonnet-4-5', effort: 'high' },
@@ -88,7 +171,12 @@
       activeProfile: 'default',
       claudeAccounts: [{ name: '' }],
       modelChoices: [
-        { backend: 'claude', source: 'cli', sourceNote: 'read from the installed claude CLI', models: claudeModels },
+        {
+          backend: 'claude',
+          source: 'cli',
+          sourceNote: 'read from the installed claude CLI',
+          models: claudeModels,
+        },
       ],
       modelsLoading: false,
       opencodeAvailable: false,

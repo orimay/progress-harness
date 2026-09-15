@@ -5,6 +5,7 @@
   import CountsGrid from './CountsGrid.vue';
   import LanePanel from './LanePanel.vue';
   import NextWorkModel from './NextWorkModel.vue';
+  import TrackerRootPicker from './TrackerRootPicker.vue';
   import WorkersList from './WorkersList.vue';
 
   defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
@@ -22,6 +23,13 @@
 
 <template>
   <div :class="ui.section()">
+    <!-- FIRST on the tab: every count below it is only meaningful once the folder it counts is
+         named, and picking the folder is how the user moves between projects. -->
+    <TrackerRootPicker
+      :snapshot="snapshot"
+      :send="send"
+    />
+
     <section
       v-if="!isReady(snapshot.dev)"
       :class="ui.hint()"

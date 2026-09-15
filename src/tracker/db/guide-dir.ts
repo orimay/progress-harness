@@ -14,7 +14,78 @@ import { join } from 'node:path';
  * every connect. Idempotent: an ignore file that is already there is left alone.
  */
 export function ensureGuideDir(root: string): string {
-  const dir = join(root, '.guide');
+  const dir = guideDirPath(root);
+  if (!existsSync(dir)) {
+    if (!creationAllowed)
+      throw new GuideDirMissingError(
+        `no tracker in ${root} — .guide/ is created only when you explicitly ask for one ` +
+          `(pick a different root, or add a task here)`,
+        root,
+      );
+    mkdirSync(dir, { recursive: true });
+  }
+  const ignorePath = join(dir, '.gitignore');
+  if (!existsSync(ignorePath)) writeFileSync(ignorePath, '*\n');
+  return dir;
+}
+
+/** Where a folder's tracker WOULD live. Pure path arithmetic — reads nothing, creates nothing. */
+export function guideDirPath(root: string): string {
+  return join(root, '.guide');
+}
+
+/** Whether this folder already holds a tracker. The read every open/enumerate path uses instead of
+ *  calling `ensureGuideDir` and finding out by having created one. */
+export function hasGuideDir(root: string): boolean {
+  return existsSync(guideDirPath(root));
+}
+
+/**
+ * Thrown by `ensureGuideDir` when the folder has no tracker AND implicit creation is switched off.
+ * Carries the folder so a caller can say WHICH one in a message the user can act on.
+ */
+export class GuideDirMissingError extends Error {
+  constructor(
+    message: string,
+    readonly root: string,
+  ) {
+    super(message);
+    this.name = 'GuideDirMissingError';
+  }
+}
+
+/**
+ * THE INTERLOCK behind "opening the board never mints a tracker".
+ *
+ * Creation used to be a side effect of connecting: `ensureGuideDir` is reached from the daemon
+ * open, the namespace/port registry, the presence stamp and the transcript sweep, so merely
+ * pointing the runtime at a folder created `.guide/` there. For the CLI that is right — you ran a
+ * command in that folder, you meant it. For a GUI it is not: the panel opens on whatever folder
+ * VSCode happens to have open, and that is a read, not a request for a new tracker.
+ *
+ * So the gate defaults to OPEN (the CLI keeps behaving exactly as before) and the extension host
+ * closes it at activation. With it closed, any path that would have created a tracker as a side
+ * effect fails loudly with `GuideDirMissingError` instead of succeeding quietly in the wrong
+ * folder — and the one path that is allowed to create goes through `createGuideDir`.
+ */
+let creationAllowed = true;
+
+export function setGuideDirCreation(allowed: boolean): void {
+  creationAllowed = allowed;
+}
+
+/** Whether implicit creation is currently permitted. For tests and diagnostics. */
+export function guideDirCreationAllowed(): boolean {
+  return creationAllowed;
+}
+
+/**
+ * Create a tracker in `root` BECAUSE THE USER ASKED — the only path that may do so while the gate
+ * is closed. Idempotent, and returns the folder either way, so the caller can log the exact path
+ * it just brought into existence.
+ */
+export function createGuideDir(root: string): string {
+  const dir = guideDirPath(root);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const ignorePath = join(dir, '.gitignore');
   if (!existsSync(ignorePath)) writeFileSync(ignorePath, '*\n');
