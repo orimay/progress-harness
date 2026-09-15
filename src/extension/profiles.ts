@@ -1,3 +1,8 @@
+import { execFile, spawn } from 'node:child_process';
+import { accessSync, constants, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 /**
  * Worker-profile configuration: which engine/account each kind of work runs as, and which models
  * it offers. Everything lives in VS Code settings (`progressHarness.profiles`, `roles`,
@@ -15,12 +20,22 @@
  * for a minute and shared across concurrent snapshot builds. Parsing lives in `model-catalog.ts`.
  */
 import * as vscode from 'vscode';
-import { execFile, spawn } from 'node:child_process';
-import { accessSync, constants, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { promisify } from 'node:util';
-import type { EffortLevel, ModelChoice, ModelInfo, Profile, ProfileBackend, RoleBinding, WorkerRole } from '../shared/protocol.ts';
+import type {
+  DiscoveredAccount,
+  EffortLevel,
+  ModelChoice,
+  ModelInfo,
+  Profile,
+  ProfileBackend,
+  RoleBinding,
+  WorkerRole,
+} from '../shared/protocol.ts';
+import {
+  adoptStoredProfile,
+  enumerateAccounts,
+  storedProfile,
+  type AccountScanIo,
+} from './accounts.ts';
 import { resolveExecutable } from './exec.ts';
 import {
   FALLBACK_MODELS,
@@ -39,7 +54,7 @@ const execFileAsync = promisify(execFile);
 export const ALL_ROLES: WorkerRole[] = ['triage', 'task', 'validate'];
 
 /** Back-compat default model ids (claude backend). */
-export const DEFAULT_MODELS: string[] = FALLBACK_MODELS.claude.map((m) => m.id);
+export const DEFAULT_MODELS: string[] = FALLBACK_MODELS.claude.map(m => m.id);
 
 const MODEL_TIMEOUT_MS = 8_000;
 /** opencode's model listing spins up its auth/config on first run and is slow to answer on a cold
@@ -59,7 +74,9 @@ export function invalidateModelCache(): void {
 /** Explicit path to the opencode binary, set via the dashboard's Locate picker (or settings).
  *  Empty = rely on automatic lookup (PATH + conventional install dirs). */
 export function configuredOpencodeBin(): string | null {
-  return vscode.workspace.getConfiguration('progressHarness').get<string>('opencodeBin')?.trim() || null;
+  return (
+    vscode.workspace.getConfiguration('progressHarness').get<string>('opencodeBin')?.trim() || null
+  );
 }
 
 /** Persist a user-picked opencode binary path; pass `null` to clear back to automatic lookup. */
@@ -72,7 +89,13 @@ export async function setOpencodeBin(path: string | null): Promise<void> {
 
 /** Non-blocking read: the cached roster right now (or the fallback before discovery has landed). */
 export function modelsFor(backend: ProfileBackend): Discovered {
-  return modelCache?.[backend] ?? { source: 'fallback', models: FALLBACK_MODELS[backend], sourceNote: fallbackNote(backend) };
+  return (
+    modelCache?.[backend] ?? {
+      source: 'fallback',
+      models: FALLBACK_MODELS[backend],
+      sourceNote: fallbackNote(backend),
+    }
+  );
 }
 
 /** True until the FIRST discovery has landed — the pickers would still be showing the sample, so
@@ -96,7 +119,10 @@ function cacheStale(): boolean {
 /** Run (or join) one shared background discovery; resolves when the roster is settled. */
 export function ensureModelsDiscovery(): Promise<void> {
   if (!cacheStale()) return Promise.resolve();
-  if (!modelPromise) modelPromise = discoverAll().finally(() => { modelPromise = null; });
+  if (!modelPromise)
+    modelPromise = discoverAll().finally(() => {
+      modelPromise = null;
+    });
   return modelPromise;
 }
 
@@ -113,18 +139,40 @@ async function discoverAll(): Promise<void> {
     const claudeEffort = effort.status === 'fulfilled' ? effort.value : new Map<string, string[]>();
     modelCache = {
       at: Date.now(),
-      claude: claude.status === 'fulfilled' && claude.value.length
-        ? { source: 'cli', models: withEffortLevels(claude.value, claudeEffort), sourceNote: 'Live list from claude models list' }
-        : { source: 'fallback', models: withEffortLevels(FALLBACK_MODELS.claude, claudeEffort), sourceNote: fallbackNote('claude') },
-      opencode: opencode.status === 'fulfilled' && opencode.value.length
-        ? { source: 'cli', models: opencode.value, sourceNote: 'Live list from opencode models' }
-        : { source: 'fallback', models: FALLBACK_MODELS.opencode, sourceNote: fallbackNote('opencode') },
+      claude:
+        claude.status === 'fulfilled' && claude.value.length
+          ? {
+              source: 'cli',
+              models: withEffortLevels(claude.value, claudeEffort),
+              sourceNote: 'Live list from claude models list',
+            }
+          : {
+              source: 'fallback',
+              models: withEffortLevels(FALLBACK_MODELS.claude, claudeEffort),
+              sourceNote: fallbackNote('claude'),
+            },
+      opencode:
+        opencode.status === 'fulfilled' && opencode.value.length
+          ? { source: 'cli', models: opencode.value, sourceNote: 'Live list from opencode models' }
+          : {
+              source: 'fallback',
+              models: FALLBACK_MODELS.opencode,
+              sourceNote: fallbackNote('opencode'),
+            },
     };
   } catch {
     modelCache = {
       at: Date.now(),
-      claude: { source: 'fallback', models: FALLBACK_MODELS.claude, sourceNote: fallbackNote('claude') },
-      opencode: { source: 'fallback', models: FALLBACK_MODELS.opencode, sourceNote: fallbackNote('opencode') },
+      claude: {
+        source: 'fallback',
+        models: FALLBACK_MODELS.claude,
+        sourceNote: fallbackNote('claude'),
+      },
+      opencode: {
+        source: 'fallback',
+        models: FALLBACK_MODELS.opencode,
+        sourceNote: fallbackNote('opencode'),
+      },
     };
   }
 }
@@ -140,7 +188,10 @@ async function probeClaudeModels(): Promise<ModelInfo[]> {
     ['models'],
   ]) {
     try {
-      const { stdout } = await execFileAsync(exe, args, { timeout: MODEL_TIMEOUT_MS, encoding: 'utf8' });
+      const { stdout } = await execFileAsync(exe, args, {
+        timeout: MODEL_TIMEOUT_MS,
+        encoding: 'utf8',
+      });
       const models = parseModels(stdout, 'claude');
       if (models.length) return models;
     } catch {
@@ -160,8 +211,15 @@ async function probeClaudeModels(): Promise<ModelInfo[]> {
 async function probeClaudeEffortLevels(): Promise<Map<string, EffortLevel[]>> {
   const exe = resolveExecutable('claude');
   if (!exe) return new Map();
-  const args = ['-p', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json'];
-  return new Promise((resolve) => {
+  const args = [
+    '-p',
+    '--verbose',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+  ];
+  return new Promise(resolve => {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(exe, args, { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -185,7 +243,9 @@ async function probeClaudeEffortLevels(): Promise<Map<string, EffortLevel[]>> {
     });
     child.on('error', done);
     child.on('close', done);
-    child.stdin?.write(`${JSON.stringify({ type: 'control_request', request_id: 'ph-effort', request: { subtype: 'initialize' } })}\n`);
+    child.stdin?.write(
+      `${JSON.stringify({ type: 'control_request', request_id: 'ph-effort', request: { subtype: 'initialize' } })}\n`,
+    );
   });
 }
 
@@ -195,19 +255,22 @@ async function probeOpencodeModels(): Promise<ModelInfo[]> {
   // `--verbose` first: it is the only shape that reports each model's own `variants` (its effort
   // levels) along with the capabilities and limits opencode knows.
   try {
-    const { stdout } = await execFileAsync(exe, ['models', '--verbose'], { timeout: OPENCODE_PROBE_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await execFileAsync(exe, ['models', '--verbose'], {
+      timeout: OPENCODE_PROBE_TIMEOUT_MS,
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+    });
     const models = parseOpencodeVerbose(stdout);
     if (models.length) return models;
   } catch {
     /* fall through to the plainer listing shapes */
   }
-  for (const args of [
-    ['models', 'list'],
-    ['models'],
-    ['model', 'list'],
-  ]) {
+  for (const args of [['models', 'list'], ['models'], ['model', 'list']]) {
     try {
-      const { stdout } = await execFileAsync(exe, args, { timeout: OPENCODE_PROBE_TIMEOUT_MS, encoding: 'utf8' });
+      const { stdout } = await execFileAsync(exe, args, {
+        timeout: OPENCODE_PROBE_TIMEOUT_MS,
+        encoding: 'utf8',
+      });
       const models = parseModels(stdout, 'opencode');
       if (models.length) return models;
     } catch {
@@ -222,9 +285,7 @@ const LEGACY_KEY = 'apiKey';
 export function loadProfiles(): Profile[] {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const raw = cfg.get<unknown>('profiles');
-  const profiles = Array.isArray(raw)
-    ? (raw.filter(isProfile) as Profile[])
-    : [];
+  const profiles = Array.isArray(raw) ? (raw.filter(isProfile) as Profile[]) : [];
   if (profiles.length === 0) {
     // Back-compat: turn a legacy single key into a default profile so existing users aren't empty.
     const legacy = cfg.get<string>(LEGACY_KEY) ?? process.env.ANTHROPIC_API_KEY;
@@ -233,7 +294,11 @@ export function loadProfiles(): Profile[] {
       profiles.push(p);
     }
   }
-  return profiles;
+  // Profiles stored in the tool-first era have no account on them. They are adopted onto their
+  // CLI's default account — the one they were already running as — keeping their stored name, which
+  // is the key every role binding points at. Nothing is renamed and nothing is dropped.
+  const accounts = discoverAccounts();
+  return profiles.map(p => adoptStoredProfile(p, accounts));
 }
 
 export function loadRoles(): RoleBinding[] {
@@ -243,7 +308,7 @@ export function loadRoles(): RoleBinding[] {
   // Default: everything through the first profile (or the migrated default), Sonnet.
   if (roles.length === 0 && loadProfiles()[0]) {
     const def = loadProfiles()[0]!.name;
-    return ALL_ROLES.map((role) => ({ role, profile: def, model: DEFAULT_MODELS[0] }));
+    return ALL_ROLES.map(role => ({ role, profile: def, model: DEFAULT_MODELS[0] }));
   }
   return roles;
 }
@@ -258,39 +323,43 @@ export async function setActiveProfile(name: string): Promise<void> {
     .update('activeProfile', name, vscode.ConfigurationTarget.Global);
 }
 
-export async function upsertProfile(profile: Profile): Promise<void> {
+/**
+ * "Use this account" — the only way a profile is created now. The webview names a DISCOVERED
+ * account by id; everything persisted is derived from that account by `storedProfile`, so there is
+ * no path left through which a user-typed slot name or a hand-declared backend can reach settings.
+ * An unknown id is ignored rather than stored: it would be a profile bound to nothing.
+ */
+export async function useAccount(accountId: string): Promise<void> {
+  const acc = discoverAccounts().find(a => a.id === accountId);
+  if (!acc) return;
+  const stored = storedProfile(acc);
   const next = loadProfiles();
-  const i = next.findIndex((p) => p.name === profile.name);
-  const stored: Profile = { ...profile };
-  if (stored.backend === 'claude') {
-    // Attach the CLI-reported account email (if any) so the dashboard can label the slot clearly.
-    stored.claudeProfile = stored.claudeProfile ?? '';
-    const acc = claudeAccounts().find((a) => a.name === stored.claudeProfile);
-    stored.account = acc?.account;
-  } else {
-    delete stored.claudeProfile;
-    delete stored.account;
-  }
+  const i = next.findIndex(p => p.name === stored.name);
   if (i >= 0) next[i] = stored;
   else next.push(stored);
   await vscode.workspace
     .getConfiguration('progressHarness')
     .update('profiles', next, vscode.ConfigurationTarget.Global);
   // Make the first profile active by default.
-  if (!activeProfile()) await setActiveProfile(profile.name);
+  if (!activeProfile()) await setActiveProfile(stored.name);
 }
 
 export async function deleteProfile(name: string): Promise<void> {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
-  const next = loadProfiles().filter((p) => p.name !== name);
+  const next = loadProfiles().filter(p => p.name !== name);
   await cfg.update('profiles', next, vscode.ConfigurationTarget.Global);
-  const roles = loadRoles().filter((r) => r.profile !== name);
+  const roles = loadRoles().filter(r => r.profile !== name);
   await cfg.update('roles', roles, vscode.ConfigurationTarget.Global);
   if (activeProfile() === name) await setActiveProfile(next[0]?.name ?? '');
 }
 
-export async function setRoleBinding(role: WorkerRole, profile: string, model?: string, effort?: EffortLevel): Promise<void> {
-  const next = loadRoles().filter((r) => r.role !== role);
+export async function setRoleBinding(
+  role: WorkerRole,
+  profile: string,
+  model?: string,
+  effort?: EffortLevel,
+): Promise<void> {
+  const next = loadRoles().filter(r => r.role !== role);
   next.push({ role, profile, model, effort });
   await vscode.workspace
     .getConfiguration('progressHarness')
@@ -317,34 +386,83 @@ export function opencodeCmd(): string | null {
   }
 }
 
-/** Claude Code credential profiles, discovered from `~/.claude/profiles/*` + the default sign-in. */
-export function claudeAccounts(): { name: string; account?: string }[] {
-  const list: { name: string; account?: string }[] = [{ name: '' }];
+/** Claude Code credential profiles, discovered from `~/.claude/profiles/*` (identity fields only). */
+export function claudeProfileAccounts(): { name: string; email?: string }[] {
+  const list: { name: string; email?: string }[] = [];
   try {
-    const fs = require('fs') as typeof import('fs');
-    const os = require('os') as typeof import('os');
-    const base = require('path').join(os.homedir(), '.claude', 'profiles');
-    if (fs.existsSync(base)) {
-      for (const dir of fs.readdirSync(base)) {
-        const cred = require('path').join(base, dir, 'credentials.json');
-        if (fs.existsSync(cred)) {
-          try {
-            const d = JSON.parse(fs.readFileSync(cred, 'utf8')) as {
-              claudeAiOauth?: { displayName?: string; emailAddress?: string };
-              installedPlugins?: unknown;
-            };
-            const acct = (d.claudeAiOauth as { emailAddress?: string } | undefined)?.emailAddress ?? dir;
-            list.push({ name: dir, account: acct });
-          } catch {
-            list.push({ name: dir });
-          }
-        }
-      }
+    const base = join(homedir(), '.claude', 'profiles');
+    for (const dir of readdirSyncSafe(base)) {
+      const cred = join(base, dir, 'credentials.json');
+      const d = readJson<{ claudeAiOauth?: { emailAddress?: string } }>(cred);
+      if (!d) continue;
+      // ONE field is read out of a file that also holds live tokens: the email that identifies the
+      // account. Nothing else from this file is kept, logged, or put on the wire.
+      list.push({ name: dir, email: d.claudeAiOauth?.emailAddress });
     }
   } catch {
     /* reading profiles is best-effort */
   }
   return list;
+}
+
+/**
+ * The account the claude CLI is signed in as RIGHT NOW, read from `~/.claude.json`'s `oauthAccount`
+ * — the same identity `claude auth status` prints. Read from the file rather than by running the
+ * CLI because a snapshot is built on every tracker write and must not spawn a process to paint a
+ * label. Returns null when signed out.
+ */
+export function claudeSignIn(): { email?: string; org?: string } | null {
+  const d = readJson<{ oauthAccount?: { emailAddress?: string; organizationName?: string } }>(
+    join(homedir(), '.claude.json'),
+  );
+  const acc = d?.oauthAccount;
+  if (!acc) return null;
+  return { email: acc.emailAddress, org: acc.organizationName };
+}
+
+/**
+ * The providers opencode holds credentials for — the KEYS of its `auth.json`, never the values
+ * (each value is a live API key). This is as close to an "account" as opencode gets: its auth store
+ * has no user identity in it at all, which is why the panel shows opencode as a single sign-in row
+ * that says so.
+ */
+export function opencodeProviders(): string[] {
+  const d = readJson<Record<string, unknown>>(
+    join(homedir(), '.local', 'share', 'opencode', 'auth.json'),
+  );
+  return d ? Object.keys(d) : [];
+}
+
+/** How `enumerateAccounts` looks at THIS machine. */
+export function fsAccountIo(): AccountScanIo {
+  return {
+    detected: backend =>
+      backend === 'opencode' ? opencodeCmd() !== null : resolveExecutable('claude') !== null,
+    claudeSignIn,
+    claudeProfiles: claudeProfileAccounts,
+    opencodeProviders,
+  };
+}
+
+/** Every account this machine can run workers as, in panel order. */
+export function discoverAccounts(): DiscoveredAccount[] {
+  return enumerateAccounts(fsAccountIo());
+}
+
+function readdirSyncSafe(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function readJson<T>(file: string): T | null {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as T;
+  } catch {
+    return null;
+  }
 }
 
 function isProfile(v: unknown): v is Profile {

@@ -1,0 +1,134 @@
+<script setup lang="ts">
+  import { tv } from 'tailwind-variants';
+  /**
+   * ONE ACCOUNT this machine can run workers as, and the one direct action on it: use it.
+   *
+   * Purely presentational — every decision (which accounts exist, which is already in use, which is
+   * the default for unbound roles) is made in `accountGroups` and arrives as an `AccountRow`. There
+   * is nothing here to type and no backend to declare: the row already IS a (CLI, account) pair, so
+   * "Use this account" is the whole of creating a profile.
+   */
+  import { computed } from 'vue';
+  import type { AccountRow } from '../useBoard';
+
+  const props = defineProps<{ row: AccountRow; backendLabel: string; backendOk: boolean }>();
+
+  defineEmits<{ use: []; setActive: []; remove: [] }>();
+
+  const initial = computed(() => (props.row.account.label.trim().charAt(0) || '?').toUpperCase());
+
+  const uiFn = tv({
+    slots: {
+      card: 'flex gap-3 rounded-xl border p-3 transition-colors',
+      avatar:
+        'w-9 h-9 shrink-0 rounded-lg flex items-center justify-center text-sm font-bold select-none',
+      body: 'min-w-0 flex-1 space-y-1.5',
+      head: 'flex items-center gap-2 flex-wrap',
+      name: 'text-sm font-semibold break-all',
+      pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
+      actions: 'flex items-center gap-1.5 ml-auto',
+      button: 'rounded-md text-[11px] font-medium px-2 py-1 transition-colors',
+      detail: 'text-[11px] text-zinc-500',
+    },
+    variants: {
+      inUse: {
+        true: { card: 'border-sky-500/40 bg-sky-500/5' },
+        false: { card: 'border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700' },
+      },
+      backend: {
+        claude: { avatar: 'bg-violet-500/15 text-violet-300 border border-violet-500/25' },
+        opencode: { avatar: 'bg-sky-500/15 text-sky-300 border border-sky-500/25' },
+      },
+      tone: {
+        ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
+        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
+      },
+      intent: {
+        primary: { button: 'bg-sky-600 hover:bg-sky-500 text-white' },
+        secondary: { button: 'bg-zinc-700 hover:bg-zinc-600' },
+        danger: { button: 'bg-rose-900/50 hover:bg-rose-800/60 text-rose-200' },
+      },
+    },
+    defaultVariants: { inUse: false, tone: 'neutral', intent: 'secondary' },
+  });
+
+  const ui = uiFn({ inUse: props.row.inUse, backend: props.row.account.backend });
+</script>
+
+<template>
+  <article :class="ui.card()">
+    <span
+      :class="ui.avatar()"
+      :title="`An account of the ${backendLabel}`"
+      >{{ initial }}</span
+    >
+
+    <div :class="ui.body()">
+      <div :class="ui.head()">
+        <span
+          :class="ui.name()"
+          :title="`Workers run as this account (${row.account.label}) through the ${backendLabel}`"
+          >{{ row.account.label }}</span
+        >
+        <span
+          :class="ui.pill({ tone: backendOk ? 'ok' : 'warn' })"
+          :title="
+            backendOk
+              ? `${backendLabel} is installed and reachable — workers can run through it as this account`
+              : `${backendLabel} is not reachable from the extension right now, so this account cannot run workers`
+          "
+          >{{ backendLabel }}</span
+        >
+        <span
+          v-if="row.inUse"
+          :class="ui.pill({ tone: 'ok' })"
+          title="A worker profile is stored for this account — the roles below can be pointed at it"
+          >in use</span
+        >
+        <span
+          v-if="row.active"
+          :class="ui.pill({ tone: 'active' })"
+          title="Roles with no binding of their own run as this account"
+          >default for unbound roles</span
+        >
+        <span
+          v-if="row.adopted"
+          :class="ui.pill({ tone: 'neutral' })"
+          :title="`Stored before profiles were bound to accounts, under the name “${row.profile?.name}”. It still loads and still runs as this account — its name is kept so the role bindings that point at it keep working.`"
+          >kept from an older setup</span
+        >
+
+        <span :class="ui.actions()">
+          <button
+            v-if="!row.inUse"
+            :class="ui.button({ intent: 'primary' })"
+            :title="`Create a worker profile bound to this exact account (${row.account.label}) on the ${backendLabel}. Nothing to name — the model and effort are picked per lane on the Board.`"
+            @click="$emit('use')"
+          >
+            Use this account
+          </button>
+          <button
+            v-if="row.inUse && !row.active"
+            :class="ui.button({ intent: 'primary' })"
+            title="Make this the account that roles with no binding of their own run as"
+            @click="$emit('setActive')"
+          >
+            Make default
+          </button>
+          <button
+            v-if="row.inUse"
+            :class="ui.button({ intent: 'danger' })"
+            title="Stop using this account for workers. The account itself is untouched — it stays signed in to its CLI and can be used again with one click."
+            @click="$emit('remove')"
+          >
+            Stop using
+          </button>
+        </span>
+      </div>
+
+      <div :class="ui.detail()">{{ row.account.detail }}</div>
+    </div>
+  </article>
+</template>

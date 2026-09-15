@@ -5,6 +5,7 @@
 import {
   TrackerRootKind,
   type BoardSnapshot,
+  type DiscoveredAccount,
   type EffortLevel,
   type ModelInfo,
   type Profile,
@@ -116,10 +117,73 @@ export function backendLabel(backend: ProfileBackend): string {
   return backend === 'claude' ? 'Claude Code CLI' : 'opencode CLI';
 }
 
-/** Human label for a claude credential slot: the primary sign-in vs a named profile. */
-export function accountLabel(acc: { name: string; account?: string } | undefined): string {
-  if (!acc || acc.name === '') return 'Default sign-in';
-  return acc.account && acc.account !== acc.name ? acc.account : acc.name;
+/** What a profile is called ON SCREEN. Never its stored key: a profile IS an account, so it reads
+ *  as the account's own identity (the email), with the key only as a last resort for a profile
+ *  stored before profiles were account-bound and whose CLI is not installed to report a label. */
+export function profileLabel(p: Profile | undefined): string {
+  return p?.account || p?.name || '';
+}
+
+/**
+ * THE PROFILES SURFACE, as data: one group per DETECTED CLI, and inside it one row per discovered
+ * account. Pure so the rendering has no decisions left in it — the panel only paints these rows.
+ *
+ * Grouping is derived from the wire, never re-discovered: `dev.accounts` already holds only the
+ * CLIs that are installed (see `enumerateAccounts`), so an absent group means an absent tool rather
+ * than a UI branch. A row is `inUse` when a stored profile resolves to that account, matched BOTH
+ * by the stored key and by (backend, claudeProfile) — the second clause is what makes a profile
+ * from the tool-first era (a typed name, no account) show up on the row of the account it has
+ * always actually run as, instead of appearing to have vanished.
+ */
+export interface AccountRow {
+  account: DiscoveredAccount;
+  /** The stored profile bound to this account, when there is one. */
+  profile?: Profile;
+  inUse: boolean;
+  /** This account's profile is the one roles fall back to when they have no binding of their own. */
+  active: boolean;
+  /** True when the stored profile predates account-bound profiles (its key is not an account id). */
+  adopted: boolean;
+}
+
+export interface AccountGroup {
+  backend: ProfileBackend;
+  /** The CLI's name, e.g. "Claude Code CLI". */
+  label: string;
+  rows: AccountRow[];
+}
+
+export function accountGroups(dev: BoardSnapshot['dev'] | undefined): AccountGroup[] {
+  const accounts = dev?.accounts ?? [];
+  const profiles = dev?.profiles ?? [];
+  const active = dev?.activeProfile ?? '';
+  const groups: AccountGroup[] = [];
+  for (const account of accounts) {
+    const profile = profiles.find(
+      p =>
+        p.name === account.id ||
+        (p.backend === account.backend &&
+          (p.claudeProfile ?? '') === (account.claudeProfile ?? '')),
+    );
+    const row: AccountRow = {
+      account,
+      profile,
+      inUse: !!profile,
+      active: !!profile && profile.name === active,
+      adopted: !!profile && profile.name !== account.id,
+    };
+    const group = groups.find(g => g.backend === account.backend);
+    if (group) group.rows.push(row);
+    else
+      groups.push({ backend: account.backend, label: backendLabel(account.backend), rows: [row] });
+  }
+  return groups;
+}
+
+/** "Use this account" — the only frame that creates a profile. Carries an account id and nothing
+ *  else, because a profile IS the account: no name to type, no backend to declare. */
+export function useAccountIntent(account: DiscoveredAccount): WebviewIntent {
+  return { type: 'useAccount', accountId: account.id };
 }
 
 export function fmtTokens(n?: number): string {

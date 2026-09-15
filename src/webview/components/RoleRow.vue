@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import type { ModelInfo, Profile, RoleBinding, WorkerRole } from '../../shared/protocol.ts';
-  import { backendLabel } from '../useBoard';
+  import { backendLabel, profileLabel } from '../useBoard';
   import HSelect from './HSelect.vue';
   import ModelEffortPicker from './ModelEffortPicker.vue';
 
@@ -32,11 +32,15 @@
     {
       value: '',
       label: 'off',
-      detail: props.profiles.length ? 'leave this role unrun' : 'no profiles yet — add one below',
+      detail: props.profiles.length
+        ? 'leave this role unrun'
+        : 'no account picked yet — choose one below',
     },
+    // A profile IS an account, so the option reads as the account it runs as — never the stored
+    // key, which is derived and means nothing to the user.
     ...props.profiles.map(p => ({
       value: p.name,
-      label: p.name,
+      label: profileLabel(p),
       detail: backendLabel(p.backend),
     })),
   ]);

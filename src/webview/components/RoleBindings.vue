@@ -127,12 +127,12 @@
   <section :class="ui.section()">
     <div :class="ui.head()">
       <span :class="ui.title()">Who does each kind of work</span>
-<span
-          v-if="dev?.opencodePath"
-          :class="ui.locatePath()"
-          :title="dev.opencodePath"
-          >{{ dev.opencodePath }}</span
-        >
+      <span
+        v-if="dev?.opencodePath"
+        :class="ui.locatePath()"
+        :title="dev.opencodePath"
+        >{{ dev.opencodePath }}</span
+      >
       <div
         v-else
         :class="ui.locate()"
@@ -157,7 +157,8 @@
         v-if="profiles.length === 0"
         :class="ui.none()"
       >
-        No profiles yet — add one below, then bind it to the triage and task lanes.
+        No account is in use yet — pick one below with “Use this account”, then bind it to the
+        triage and task lanes.
       </div>
 
       <RoleRow
@@ -180,10 +181,10 @@
         Model options come straight from your installed CLIs (<span :class="ui.code()"
           >claude models list</span
         >
-        / <span :class="ui.code()">opencode models</span>) — every entry lists its capabilities (tool
-        use, vision, extended thinking…) and limits (context, max output, pricing per 1M tokens), so
-        you pick on facts, not typed ids. The effort picker appears only for models whose CLI reports
-        effort levels, and offers exactly the ones it reported — passed through as
+        / <span :class="ui.code()">opencode models</span>) — every entry lists its capabilities
+        (tool use, vision, extended thinking…) and limits (context, max output, pricing per 1M
+        tokens), so you pick on facts, not typed ids. The effort picker appears only for models
+        whose CLI reports effort levels, and offers exactly the ones it reported — passed through as
         <span :class="ui.code()">claude --effort &lt;level&gt;</span> /
         <span :class="ui.code()">opencode run --variant &lt;level&gt;</span>;
         <span :class="ui.code()">cli default</span> leaves it to the CLI. Workers run through your

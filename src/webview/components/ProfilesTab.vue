@@ -1,54 +1,27 @@
 <script setup lang="ts">
-  import { computed, reactive, ref } from 'vue';
   import { tv } from 'tailwind-variants';
-  import type { BoardSnapshot, Profile, WebviewIntent } from '../../shared/protocol.ts';
-  import ProfileEditor from './ProfileEditor.vue';
-  import ProfileList from './ProfileList.vue';
+  /**
+   * The Profiles tab: who the workers run AS.
+   *
+   * It used to be tool-first — an "Add a profile" bar opened a form with a free-text name and a
+   * backend dropdown, so the user was made to invent a slot and re-declare a CLI the extension had
+   * already found. It is account-first now: the panel lists the detected CLIs and their signed-in
+   * accounts, and the only action is "use this account". A profile IS a (CLI, account) pair; model
+   * and effort are not part of it and are chosen per lane on the Board, right where the work starts.
+   */
+  import { computed } from 'vue';
+  import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { profileLabel } from '../useBoard';
+  import AccountGroups from './AccountGroups.vue';
   import RoleBindings from './RoleBindings.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
   const dev = computed(() => props.snapshot.dev);
   const activeProfile = computed(() => dev.value?.activeProfile ?? '');
-
-  const editingName = ref<null | string>(null);
-  const adding = ref(false);
-  const draft = reactive<Profile>({ name: '', backend: 'claude', claudeProfile: '', models: [] });
-
-  const startNew = () => {
-    editingName.value = null;
-    adding.value = false;
-    draft.name = '';
-    draft.backend = 'claude';
-    draft.claudeProfile = '';
-    draft.models = [];
-  };
-
-  const startEdit = (p: Profile) => {
-    adding.value = false;
-    editingName.value = p.name;
-    draft.name = p.name;
-    draft.backend = p.backend;
-    draft.claudeProfile = p.claudeProfile ?? '';
-    draft.models = [];
-  };
-
-  const saveProfile = () => {
-    const name = draft.name.trim();
-    if (!name) return;
-    props.send({
-      type: 'upsertProfile',
-      profile: {
-        name,
-        backend: draft.backend,
-        claudeProfile: draft.backend === 'claude' ? (draft.claudeProfile ?? '') : undefined,
-        models: [],
-      },
-    });
-    startNew();
-  };
-
-  const showForm = computed(() => adding.value || editingName.value !== null);
+  const activeLabel = computed(() =>
+    profileLabel(dev.value?.profiles.find(p => p.name === activeProfile.value)),
+  );
 
   const uiFn = tv({
     slots: {
@@ -57,8 +30,9 @@
       title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       muted: 'text-[11px] text-zinc-600',
-      addBar:
-        'w-full flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-700 hover:border-zinc-600 hover:bg-zinc-800/40 text-[13px] text-zinc-400 hover:text-zinc-200 px-3 py-3 transition-colors cursor-pointer',
+      helper: 'text-[11px] text-zinc-600',
+      button:
+        'rounded-lg text-xs font-medium px-3 py-1.5 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300',
     },
     variants: {
       tone: {
@@ -78,42 +52,45 @@
 
   <section :class="ui.library()">
     <div :class="ui.head()">
-      <span :class="ui.title()">Profiles</span>
       <span
-        v-if="activeProfile"
+        :class="ui.title()"
+        title="Every account this machine can run workers as, grouped by the CLI that has it signed in"
+        >Accounts workers can run as</span
+      >
+      <span
+        v-if="activeLabel"
         :class="ui.pill({ tone: 'active' })"
-        :title="`Workers default to ${activeProfile}; roles with their own binding use that profile instead`"
-        >active · {{ activeProfile }}</span
+        :title="`Roles with no binding of their own run as ${activeLabel}`"
+        >default · {{ activeLabel }}</span
       >
       <span
         v-else
         :class="ui.muted()"
-      >no active profile</span>
+        title="No account is picked yet, so roles with no binding of their own have nothing to run as"
+        >no default account yet</span
+      >
     </div>
 
-    <button
-      v-if="!showForm"
-      :class="ui.addBar()"
-      @click="adding = true"
-    >
-      + Add a profile — pick a CLI &amp; account, then bind it to the roles above
-    </button>
-
-    <ProfileEditor
-      v-else
-      :draft="draft"
-      :edit-name="editingName"
-      :accounts="dev?.claudeAccounts ?? []"
-      @save="saveProfile"
-      @cancel="startNew"
-      @refresh="send({ type: 'refreshAccounts' })"
-    />
-
-    <ProfileList
+    <AccountGroups
       :dev="dev"
+      @use="(accountId: string) => send({ type: 'useAccount', accountId })"
       @set-active="(name: string) => send({ type: 'setActiveProfile', name })"
-      @edit="startEdit"
-      @delete="(name: string) => send({ type: 'deleteProfile', name })"
+      @remove="(name: string) => send({ type: 'deleteProfile', name })"
     />
+
+    <div :class="ui.head()">
+      <span :class="ui.helper()">
+        Accounts are discovered, never typed: the CLIs are looked up on this machine and each one's
+        signed-in accounts are read from its own config. Sign in or out with the CLI itself and this
+        list follows.
+      </span>
+      <button
+        :class="ui.button()"
+        title="Re-read the installed CLIs and their signed-in accounts — use this right after signing in or out with one of them"
+        @click="send({ type: 'refreshAccounts' })"
+      >
+        Re-check accounts
+      </button>
+    </div>
   </section>
 </template>

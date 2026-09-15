@@ -33,13 +33,13 @@ import { type WorkerAssignment, type HarnessContext } from './harness.ts';
 import { runWorker } from './harness.ts';
 import { PAUSED_KEY, resolvePaused } from './paused-default.ts';
 import {
-  claudeAccounts,
+  discoverAccounts,
   deleteProfile,
   opencodeCmd,
   setActiveProfile,
   setOpencodeBin,
   setRoleBinding,
-  upsertProfile,
+  useAccount,
   loadProfiles,
   loadRoles,
   activeProfile,
@@ -339,8 +339,10 @@ async function handleIntent(
     }
     case 'parkAnswer':
       return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(() => pushSnapshot(context));
-    case 'upsertProfile':
-      await upsertProfile(msg.profile);
+    case 'useAccount':
+      // The one act that creates a profile: bind one DISCOVERED account. The stored shape is
+      // derived from that account by the host — the webview never names or invents one.
+      await useAccount(msg.accountId);
       return pushSnapshot(context);
     case 'deleteProfile':
       await deleteProfile(msg.name);
@@ -716,7 +718,7 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
       profiles,
       roles: loadRoles(),
       activeProfile: activeProfile(),
-      claudeAccounts: claudeAccounts(),
+      accounts: discoverAccounts(),
       opencodeAvailable: opencodeCmd() !== null,
       opencodePath: opencodeCmd(),
       validateEnabled: !!assignments.validate,

@@ -32,15 +32,45 @@ export type ProfileBackend = 'claude' | 'opencode';
  * auth (`opencode run`).
  */
 export interface Profile {
-  /** Slot name shown in the dashboard. */
+  /**
+   * The account's stable id (`claude:default`, `claude:<credential-profile>`, `opencode`), DERIVED
+   * from the account — never typed by the user. It stays the join key for `RoleBinding.profile` and
+   * `progressHarness.activeProfile`, which is exactly why it is the id and not the email: an email
+   * is a label that can change, and a binding pointing at a renamed key would stop resolving.
+   * Profiles stored before profiles were account-bound keep whatever name they were given (see
+   * `adoptStoredProfile`).
+   */
   name: string;
   backend: ProfileBackend;
-  /** Claude Code credential profile to run as (`''` = the CLI's default sign-in). Only for `claude`. */
+  /** Claude Code credential profile to run as (`''` = the CLI's current sign-in). Only for `claude`. */
   claudeProfile?: string;
-  /** Model ids this profile offers to the per-role pickers. Editable in the dashboard. */
+  /** Model ids this profile offers to the per-role pickers. Empty = the CLI's live roster, which is
+   *  the normal case now: model and effort are per-lane settings, not part of profile identity. */
   models: string[];
-  /** Best-effort account label (email/org) reported by the CLI, for display only. */
+  /** The account identity this profile runs as, as the CLI reports it (email, or the opencode
+   *  sign-in's label). Display only — `name`/`claudeProfile` are what resolve and run. */
   account?: string;
+}
+
+/**
+ * One account this machine can run workers as, discovered — not configured. The Profiles surface is
+ * built entirely out of these: one group per DETECTED CLI, one row per account inside it.
+ *
+ * The two backends report different things and this type does not flatten the difference: `claude`
+ * rows carry a real user identity (email) and a `claudeProfile` to run with, while `opencode` has
+ * exactly one row because its auth store holds provider credentials and no user account at all.
+ * `detail` is where the row came from, in plain words, and it is what the row's tooltip says.
+ */
+export interface DiscoveredAccount {
+  backend: ProfileBackend;
+  /** Stable id; also the `Profile.name` a profile made from this account is stored under. */
+  id: string;
+  /** The account's own identity as the CLI reports it (an email for claude). */
+  label: string;
+  /** Where this account came from, in the user's words — shown as the row's tooltip. */
+  detail: string;
+  /** Claude Code credential profile to run as (`''` = the CLI's current sign-in). claude only. */
+  claudeProfile?: string;
 }
 
 /** Which profile (+ which of its models) does a given kind of work. */
@@ -141,7 +171,11 @@ export type WebviewIntent =
     }
   | { type: 'setTrackerRoot'; dir: string }
   | { type: 'stopWorker'; agent: string }
-  | { type: 'upsertProfile'; profile: Profile }
+  /** "Use this account": the one act that creates a profile. It names a DISCOVERED account by id
+   *  and nothing else — no typed name, no backend to declare — and the host derives the whole
+   *  stored shape from that account (see `storedProfile`). Replaces the old `upsertProfile`, which
+   *  carried a hand-built `Profile` and was how a typed slot name got in. */
+  | { type: 'useAccount'; accountId: string }
   | { type: 'webviewError'; message: string; stack?: string }
   | { type: 'webviewEcho' };
 
@@ -182,8 +216,10 @@ export interface BoardSnapshot {
     /** Who does which kind of work. */
     roles: RoleBinding[];
     activeProfile: string;
-    /** Claude Code credential profiles discovered on this machine ('' = default sign-in). */
-    claudeAccounts: { name: string; account?: string }[];
+    /** Every account this machine can run workers as, already in panel order (see
+     *  `enumerateAccounts`). A CLI that is not installed contributes no rows, so "one group per
+     *  detected CLI" falls out of this list rather than being decided in the webview. */
+    accounts: DiscoveredAccount[];
     /** Models each in-use backend's CLI truly offers (with capabilities/limits), for role pickers. */
     modelChoices: ModelChoice[];
     /** True until discovery has landed — the model pickers are disabled (and show a placeholder)

@@ -161,15 +161,48 @@
     dev: {
       guideCmd: 'in-process tracker',
       model: 'claude-sonnet-4-5',
+      // A profile from the tool-first era: a typed slot name, no account of its own, adopted by the
+      // host onto the account it was already running as (the current claude sign-in).
       profiles: [
-        { name: 'default', backend: 'claude', models: [], account: 'dmitrii@provablemarkets.com' },
+        {
+          name: 'default',
+          backend: 'claude',
+          claudeProfile: '',
+          models: [],
+          account: 'personal@example.com',
+        },
       ],
       roles: [
         { role: 'triage', profile: 'default', model: 'claude-haiku-4-5' },
         { role: 'task', profile: 'default', model: 'claude-sonnet-4-5', effort: 'high' },
       ],
       activeProfile: 'default',
-      claudeAccounts: [{ name: '' }],
+      // TWO claude accounts plus opencode — the real shape this machine can have, and the only
+      // fixture that can tell an account-first list from the old tool-first one (with one CLI and
+      // one account, both render exactly one row).
+      accounts: [
+        {
+          backend: 'claude',
+          id: 'claude:default',
+          label: 'personal@example.com',
+          detail: 'the account Claude Code is signed in as right now',
+          claudeProfile: '',
+        },
+        {
+          backend: 'claude',
+          id: 'claude:work',
+          label: 'work@example-team.com',
+          detail: 'Claude Code credential profile \u201cwork\u201d in ~/.claude/profiles',
+          claudeProfile: 'work',
+        },
+        {
+          backend: 'opencode',
+          id: 'opencode',
+          label: 'opencode CLI sign-in',
+          detail:
+            'opencode reports no user account, only the providers it is signed in to: opencode-go',
+        },
+      ],
       modelChoices: [
         {
           backend: 'claude',
@@ -179,8 +212,8 @@
         },
       ],
       modelsLoading: false,
-      opencodeAvailable: false,
-      opencodePath: null,
+      opencodeAvailable: true,
+      opencodePath: '/opt/homebrew/bin/opencode',
       validateEnabled: false,
       watchEnabled: true,
     },

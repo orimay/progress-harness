@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import type { DiscoveredAccount, Profile } from '../shared/protocol.ts';
+import {
+  CLAUDE_DEFAULT_ID,
+  OPENCODE_ID,
+  adoptStoredProfile,
+  claudeAccountId,
+  enumerateAccounts,
+  storedProfile,
+  type AccountScanIo,
+} from './accounts.ts';
+
+/**
+ * ACCOUNT-FIRST PROFILES — what a profile IS now, asserted where it is decided.
+ *
+ * The surface used to be tool-first: the user typed a slot name and declared a backend, so nothing
+ * tied a profile to an account that actually exists. A profile is a (CLI, account) pair now, and
+ * these cases pin the three things that made that true: which accounts a machine reports, what
+ * gets PERSISTED when one is used, and what happens to the profiles stored before any of this.
+ *
+ * The fixture is deliberately the user's real situation — TWO claude accounts plus opencode —
+ * because one CLI with one account cannot tell an account-first list from the old tool-first one:
+ * both render exactly one row either way.
+ */
+
+const PERSONAL = 'personal@example.com';
+const WORK = 'dmitrii@example-work.com';
+
+/** A machine with claude signed in as one account and holding a second as a credential profile,
+ *  plus an installed opencode authenticated to one provider. */
+const bothClis = (): AccountScanIo => ({
+  detected: () => true,
+  claudeSignIn: () => ({ email: PERSONAL, org: 'Personal' }),
+  claudeProfiles: () => [{ name: 'work', email: WORK }],
+  opencodeProviders: () => ['opencode-go'],
+});
+
+describe('enumerateAccounts', () => {
+  it('reports every claude account — the current sign-in AND each credential profile', () => {
+    const accounts = enumerateAccounts(bothClis());
+    const claude = accounts.filter(a => a.backend === 'claude');
+    expect(claude.map(a => a.label)).toEqual([PERSONAL, WORK]);
+    // Two accounts under ONE CLI is the whole point: the ids differ, so each gets its own profile.
+    expect(claude.map(a => a.id)).toEqual([CLAUDE_DEFAULT_ID, 'claude:work']);
+    expect(claude.map(a => a.claudeProfile)).toEqual(['', 'work']);
+    // Each row says where it came from, in words — that text is the row's tooltip.
+    expect(claude[0]!.detail).toContain('signed in as right now');
+    expect(claude[1]!.detail).toContain('~/.claude/profiles');
+  });
+
+  it('gives opencode exactly one row and says it reports no user account', () => {
+    const accounts = enumerateAccounts(bothClis());
+    const opencode = accounts.filter(a => a.backend === 'opencode');
+    expect(opencode).toHaveLength(1);
+    expect(opencode[0]!.id).toBe(OPENCODE_ID);
+    // No invented person-shaped account: the row's own words name the providers instead.
+    expect(opencode[0]!.detail).toContain('no user account');
+    expect(opencode[0]!.detail).toContain('opencode-go');
+    expect(opencode[0]!.claudeProfile).toBeUndefined();
+  });
+
+  it('offers nothing for a CLI that is not installed', () => {
+    const io: AccountScanIo = { ...bothClis(), detected: b => b === 'claude' };
+    expect(enumerateAccounts(io).map(a => a.backend)).toEqual(['claude', 'claude']);
+  });
+
+  it('offers no claude row at all when the CLI is installed but signed out', () => {
+    const io: AccountScanIo = {
+      detected: b => b === 'claude',
+      claudeSignIn: () => null,
+      claudeProfiles: () => [],
+      opencodeProviders: () => [],
+    };
+    expect(enumerateAccounts(io)).toEqual([]);
+  });
+});
+
+describe('storedProfile — the value that is persisted', () => {
+  it('carries the account identity, and derives the key from the account rather than a typed name', () => {
+    const [, work] = enumerateAccounts(bothClis()).filter(a => a.backend === 'claude');
+    // This object IS what `useAccount` writes into `progressHarness.profiles`.
+    expect(storedProfile(work!)).toEqual({
+      name: 'claude:work',
+      backend: 'claude',
+      claudeProfile: 'work',
+      account: WORK,
+      models: [],
+    });
+  });
+
+  it('stores the opencode sign-in without a claude credential profile', () => {
+    const opencode = enumerateAccounts(bothClis()).find(a => a.backend === 'opencode')!;
+    const stored = storedProfile(opencode);
+    expect(stored).toEqual({
+      name: OPENCODE_ID,
+      backend: 'opencode',
+      account: opencode.label,
+      models: [],
+    });
+    expect('claudeProfile' in stored).toBe(false);
+  });
+
+  it('gives the user all three of their accounts, each as its own profile', () => {
+    const stored = enumerateAccounts(bothClis()).map(storedProfile);
+    expect(stored.map(p => p.name)).toEqual([CLAUDE_DEFAULT_ID, 'claude:work', OPENCODE_ID]);
+    // Model and effort are per-lane settings, not identity: a profile stores no model list, so the
+    // same account used with two models stays ONE profile.
+    expect(stored.every(p => p.models.length === 0)).toBe(true);
+  });
+});
+
+describe('adoptStoredProfile — profiles stored before profiles were account-bound', () => {
+  const accounts = (): DiscoveredAccount[] => enumerateAccounts(bothClis());
+
+  it('still loads an account-less profile, keeps its name, and binds it to the CLI it ran as', () => {
+    const legacy: Profile = { name: 'default', backend: 'claude', models: ['claude-sonnet-4-5'] };
+    const adopted = adoptStoredProfile(legacy, accounts());
+    // The name is the join key every RoleBinding/activeProfile points at — renaming it would
+    // silently unbind the user's roles, so it is kept exactly.
+    expect(adopted.name).toBe('default');
+    // It is bound to the account it was ALREADY running as: no `--profile` flag = the current
+    // sign-in (see `workerCommand`).
+    expect(adopted.claudeProfile).toBe('');
+    expect(adopted.account).toBe(PERSONAL);
+    expect(adopted.models).toEqual(['claude-sonnet-4-5']);
+  });
+
+  it('adopts a legacy opencode profile onto the single opencode sign-in', () => {
+    const legacy: Profile = { name: 'cheap', backend: 'opencode', models: [] };
+    expect(adoptStoredProfile(legacy, accounts()).account).toBe('opencode CLI sign-in');
+  });
+
+  it('refreshes the label of an account-bound profile without changing its key', () => {
+    const stored = storedProfile(accounts()[1]!);
+    const renamedEmail: DiscoveredAccount[] = accounts().map(a =>
+      a.id === 'claude:work' ? { ...a, label: 'new-address@example-work.com' } : a,
+    );
+    const adopted = adoptStoredProfile(stored, renamedEmail);
+    expect(adopted.name).toBe('claude:work');
+    expect(adopted.account).toBe('new-address@example-work.com');
+  });
+
+  it('leaves a profile whose CLI reports nothing exactly as stored', () => {
+    const orphan: Profile = { name: 'gone', backend: 'claude', models: [] };
+    expect(adoptStoredProfile(orphan, [])).toEqual(orphan);
+  });
+});
+
+describe('claudeAccountId', () => {
+  it('names the current sign-in without pretending it is a credential profile', () => {
+    expect(claudeAccountId('')).toBe(CLAUDE_DEFAULT_ID);
+    expect(claudeAccountId('work')).toBe('claude:work');
+  });
+});
