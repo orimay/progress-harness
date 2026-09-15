@@ -1152,3 +1152,47 @@ describe('the commit protocol lives in the doc the task worker reads, not in spa
     expect(text).toContain('half-written tree');
   });
 });
+
+// The tracker lives in TWO trees — `packages/guide-cli` + `plugins/progress-guide` (what every
+// hook, every `step` call and the `~/.local/bin/guide` shim actually exec) and the vendored copy
+// under `vscode-ext/progress-harness/src/{tracker,agents,engine}` (built separately into
+// `dist/guide-cli.cjs`). The user's ruling on question q7obqk8 is BOTH in parallel: a change that
+// applies to both places lands in both, and a harness-only fix is NOT done work. Measured cost of
+// the rule living only in spawn prose (task 6hbnlaush4oqseke1tqu): FIVE tasks landed verified,
+// green, tsc-clean fixes in the vendored copy that the running CLI never loads — `covered_by` on
+// the triage page and `message.verdict_by` among them — so the behaviour each set out to fix is
+// still reproducible against the real tracker. Asserted by PRESENCE in the task-lane doc, which is
+// the file Claude Code loads as the worker's own system prompt.
+describe('the both-trees landing rule lives in the doc the task worker reads', () => {
+  const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+  it('names both trees and says neither is frozen', () => {
+    const text = laneDoc('../agents/guide-worker.md');
+    expect(text).toContain('packages/guide-cli');
+    expect(text).toContain('vscode-ext/progress-harness');
+    expect(text).toContain('Neither is frozen');
+  });
+
+  it('says a change applying to both places lands in BOTH', () => {
+    const text = laneDoc('../agents/guide-worker.md');
+    expect(text).toContain('LANDS IN BOTH');
+  });
+
+  it('says a harness-only fix is not done work, and why: the running CLI never loads it', () => {
+    const text = laneDoc('../agents/guide-worker.md');
+    expect(text).toContain('harness-only fix is NOT done work');
+    expect(text).toContain('Nothing on that path ever loads the harness');
+  });
+
+  it('says what to do when the harness has no counterpart', () => {
+    const text = laneDoc('../agents/guide-worker.md');
+    expect(text).toContain('NO counterpart in the harness');
+    expect(text).toContain('do not invent a counterpart');
+  });
+
+  it('warns the vendored copy is a drifted fork, so neither side is a superset', () => {
+    const text = laneDoc('../agents/guide-worker.md');
+    expect(text).toContain('DRIFTED FORK');
+    expect(text).toContain('Neither side is a superset');
+  });
+});

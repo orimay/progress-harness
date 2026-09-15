@@ -27,10 +27,22 @@ Evidence must be real — never fabricate a check. `check` is executed, not desc
 - Never Edit/Write task state directly.
 - Any redirect you will read back gets a UNIQUE path — `mktemp -t <purpose>`, or a filename carrying the task id. The scratchpad is SHARED by every worker in the session, so a conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from an earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so a failed `cd` cannot reach the read. `bin/vp-test` is the pattern: `mktemp` + `trap rm` + prove the run happened by grepping for the runner's own summary.
 
+## Where a tracker or plugin change lands
+
+The tracker exists in TWO trees and BOTH are live targets. Neither is frozen, neither is off-limits.
+
+- `packages/guide-cli` + `plugins/progress-guide` — the RUNNING system. Your own `step` calls, every hook, and the machine-level `~/.local/bin/guide` shim all exec `packages/guide-cli/src/index.ts`. Nothing on that path ever loads the harness.
+- `vscode-ext/progress-harness/src/{tracker,agents,engine}` — a vendored copy behind the VSCode extension, built separately into `dist/guide-cli.cjs` from `src/tracker/cli-main.ts`. This is where the user wants to end up; it does not work yet and the user keeps using the plugin today.
+
+USER RULING, question q7obqk8: support BOTH in parallel — a change that applies to both places LANDS IN BOTH. **A harness-only fix is NOT done work**: five tasks landed verified-but-not-live fixes in the vendored copy that the running CLI never loads, and each looked green while changing nothing a worker executes. When a needed change has NO counterpart in the harness, make it in the live package, say so in your report, and do not invent a counterpart.
+
+The vendored copy is a DRIFTED FORK, measured 2026-09-15: 10 shared modules differ (`step.ts` alone has 394 guide-only lines against 325 harness-only), `db/scratch-daemons.ts` exists only in guide-cli, and the harness carries 8 test files against guide-cli's 38. Neither side is a superset — diff the two files before porting anything between them.
+
 ## Commit
 
-Only if the task asks for it, and only through `bin/jj-commit` — invoke it by ABSOLUTE path, from inside the repo that owns the files:
-`cd /Users/dmitriibaranov/Projects/private/plugins/progress-guide && /Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit -m "<msg>" agents/guide-worker.md`
+Only if the task asks for it, and only through `bin/jj-commit`. There is exactly ONE copy of it and it lives in THIS plugin, at `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`, whatever package you are working in. No sibling repo has a `bin/` of its own, so `<repo>/bin/jj-commit` dies as exit 127 `no such file or directory` — which reads like the helper is missing rather than like a wrong path, and two workers lost a commit to it. So: `cd` to the repo that OWNS the files, then invoke the helper by that one absolute path, with fileset paths relative to the repo you are in:
+`cd /Users/dmitriibaranov/Projects/private/packages/guide-cli && /Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit -m "<msg>" src/step.ts`
+Its siblings `jj-show` (read back) and `vp-test` live in that same one directory and are reached the same way.
 Never a mutating `git` command — these are jujutsu repos and git corrupts them (and `jj git init` COLOCATES by default in 0.44, so a throwaway repo needs `--no-colocate` or plain git lands at a workspace root).
 
 - REPOS ARE PER-PACKAGE. The monorepo root `/Users/dmitriibaranov/Projects/private` is in NO repo, permanently and by the user's own decision (jj has no submodules); `packages/guide-cli`, `plugins/progress-guide`, `apps/focus-assistant`, `packages/memory-cli` and `packages/config-vp` are each their own. So `cd` to the package that OWNS the files, confirm with `jj root`, and write fileset paths RELATIVE to that directory. Two consequences: root-file drift (`pnpm-lock.yaml` after a package dep change) is EXPECTED and not a defect to chase, and a fix whose load-bearing half is a root config CANNOT be committed at all — that needs a different home, and saying so is the honest report.
