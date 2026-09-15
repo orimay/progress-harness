@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+/* Markdown-rendered blocks (escaped by md.ts before this layer sees them) */
+.md {
+  word-wrap: break-word;
+}
+.md p {
+  margin: 0.25em 0;
+}
+.md h1, .md-h1 { font-size: 1.1rem; font-weight: 700; margin: 0.6em 0 0.35em; }
+.md h2, .md-h2 { font-size: 1.05rem; font-weight: 600; margin: 0.6em 0 0.35em; }
+.md h3, .md-h3 { font-size: 0.95rem; font-weight: 600; margin: 0.5em 0 0.3em; }
+.md h4, .md-h4 { font-size: 0.9rem; font-weight: 600; margin: 0.5em 0 0.3em; }
+.md ul { list-style: disc; margin: 0.25em 0 0.25em 1.4em; }
+.md ol { list-style: decimal; margin: 0.25em 0 0.25em 1.4em; }
+.md li { margin: 0.15em 0; }
+.md blockquote {
+  margin: 0.4em 0;
+  padding-left: 0.8em;
+  border-left: 3px solid rgb(63 63 70);
+  color: rgb(161 161 170);
+}
+.md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  background: rgb(24 24 27);
+  border: 1px solid rgb(39 39 42);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+.md pre {
+  margin: 0.5em 0;
+  padding: 0.6em 0.8em;
+  background: rgb(24 24 27);
+  border: 1px solid rgb(39 39 42);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+.md pre code {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: block;
+}
+.md a { color: rgb(125 211 252); }
+
+.md-checklist { list-style: none; margin-left: 0.25em; }
+.md-checklist li::before {
+  content: "☐ ";
+  color: rgb(113 113 122);
+  font-size: 0.8em;
+}

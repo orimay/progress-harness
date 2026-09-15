@@ -1,0 +1,279 @@
+#!/usr/bin/env node
+/**
+ * Launch a throwaway VS Code development host with the progress-harness extension loaded,
+ * open the Board view, and print its current content via Chrome DevTools Protocol.
+ *
+ * Usage:
+ *     node scripts/watch-board.mjs [--workspace /tmp/ph-workspace] [--port 9345]
+ *
+ * Exits 0 with the Board's text content printed to stdout when successful.
+ * Exits 1 on any error (port already taken, VS Code launch failure, Board not found, etc).
+ *
+ * This script encapsulates the working recipe discovered through thirteen documented traps:
+ * see vscode-ext/progress-harness/AGENTS.md § "Watching the Board live" for the full story.
+ */
+import { execSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const arg = (name, dflt) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : dflt;
+};
+
+const WORKSPACE = arg('workspace', mkdtempSync(resolve(tmpdir(), 'ph-ws-')));
+const DEBUG_PORT = Number(arg('port', '9345'));
+const USER_DATA = mkdtempSync(resolve(tmpdir(), 'ph-ud-')); // SHORT path required (<103 chars)
+
+// Trap 10: Check port is free before launching
+try {
+  execSync(`curl -s -m 1 http://127.0.0.1:${DEBUG_PORT}/json/version`, { stdio: 'ignore' });
+  console.error(`FAIL: port ${DEBUG_PORT} already in use`);
+  process.exit(1);
+} catch {
+  // Port is free, continue
+}
+
+// Trap 11+12: Seed workspace with fake profile to avoid real agent spawns
+const settingsDir = resolve(WORKSPACE, '.vscode');
+execSync(`mkdir -p "${settingsDir}"`);
+const settings = {
+  'progressHarness.profiles': [{ name: 'fake', backend: 'opencode', models: ['fake-model'] }],
+  'progressHarness.roles': [
+    { role: 'task', profile: 'fake' },
+    { role: 'triage', profile: 'fake' },
+  ],
+  'progressHarness.opencodeBin': '/usr/bin/false',
+};
+writeFileSync(resolve(settingsDir, 'settings.json'), JSON.stringify(settings, null, 2));
+
+// Trap 9: The binary is named `Code`, not `Electron`
+// Trap 2: Must unset ELECTRON_RUN_AS_NODE or VS Code complains about --user-data-dir
+// Trap 3: Launch the binary directly, not via the `code` CLI
+// Trap 4: --user-data-dir must be a SHORT path (<103 chars)
+const CODE_BIN = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+const args = [
+  '--user-data-dir=' + USER_DATA,
+  '--remote-debugging-port=' + DEBUG_PORT,
+  '--extensionDevelopmentPath=' + HERE,
+  WORKSPACE,
+];
+
+console.error('[watch-board] launching VS Code...');
+const vscode = spawn(CODE_BIN, args, {
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
+  stdio: 'ignore',
+  detached: false,
+});
+
+let cleanup = () => {};
+const onexit = () => {
+  cleanup();
+  process.exit(1);
+};
+process.on('SIGINT', onexit);
+process.on('SIGTERM', onexit);
+
+// Wait for VS Code to be ready (~25s in practice, allow 40s)
+const LAUNCH_TIMEOUT = 40_000;
+const launchDeadline = Date.now() + LAUNCH_TIMEOUT;
+
+async function waitForReady() {
+  while (Date.now() < launchDeadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/version`);
+      if (res.ok) {
+        const data = await res.json();
+        // Trap 10: Verify this is the Extension Development Host, not some other process
+        const list = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then(r => r.json());
+        const host = list.find(t => t.title?.includes('[Extension Development Host]'));
+        if (host) {
+          console.error('[watch-board] VS Code ready');
+          return list;
+        }
+      }
+    } catch {
+      // Not ready yet
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  console.error('FAIL: VS Code did not become ready within timeout');
+  process.exit(1);
+}
+
+const targetList = await waitForReady();
+
+// Open the Board: activation is lazy, so manually click the activity bar item
+// Trap 6: Must call Page.bringToFront on the workbench target before clicks work
+const workbench = targetList.find(t => t.type === 'page' && t.title?.includes('[Extension Development Host]'));
+if (!workbench) {
+  console.error('FAIL: no workbench target found');
+  process.exit(1);
+}
+
+console.error('[watch-board] opening Board via CDP...');
+
+// Simple CDP client using Node 22's global WebSocket
+async function cdpEval(wsUrl, expression) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let msgId = 1;
+    const pending = new Map();
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve: res, reject: rej } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) {
+          rej(new Error(msg.error.message));
+        } else {
+          res(msg.result);
+        }
+      }
+    };
+
+    ws.onerror = (err) => reject(err);
+
+    ws.onopen = () => {
+      const send = (method, params = {}) => {
+        const id = msgId++;
+        return new Promise((res, rej) => {
+          pending.set(id, { resolve: res, reject: rej });
+          ws.send(JSON.stringify({ id, method, params }));
+        });
+      };
+
+      // Trap 6: Page.bringToFront required before clicks work
+      send('Page.bringToFront')
+        .then(() => send('Runtime.enable'))
+        // Trap 13: Use `var` or IIFE to avoid global scope pollution across calls
+        .then(() => send('Runtime.evaluate', {
+          expression: `(function() { ${expression} })()`,
+          returnByValue: true,
+        }))
+        .then((result) => {
+          ws.close();
+          resolve(result);
+        })
+        .catch(reject);
+    };
+  });
+}
+
+// Click the Progress activity bar item to open the Board view
+// Wait a bit for the extension to register the activity bar item
+await new Promise(r => setTimeout(r, 3000));
+
+const clickScript = `
+  const items = [...document.querySelectorAll('.activitybar .action-item a, .activitybar .action-item .action-label')];
+  const progressItem = items.find(e => {
+    const label = e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent;
+    return label && label.includes('Progress');
+  });
+  if (progressItem) {
+    progressItem.click();
+    return 'clicked';
+  }
+  return 'not found: ' + items.map(e => e.getAttribute('aria-label') || e.textContent).join(', ');
+`;
+
+try {
+  const clickResult = await cdpEval(workbench.webSocketDebuggerUrl, clickScript);
+  if (clickResult.value !== 'clicked') {
+    console.error('FAIL: Progress activity bar item not found:', clickResult.value);
+    process.exit(1);
+  }
+} catch (err) {
+  console.error('FAIL: could not click Progress item:', err.message);
+  process.exit(1);
+}
+
+// Trap 7: The Board webview shows up as its own target AFTER the view is opened
+// Wait for it to appear (usually <5s, allow 15s)
+console.error('[watch-board] waiting for Board webview...');
+const BOARD_TIMEOUT = 15_000;
+const boardDeadline = Date.now() + BOARD_TIMEOUT;
+let boardTarget = null;
+
+while (Date.now() < boardDeadline) {
+  try {
+    const list = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then(r => r.json());
+    boardTarget = list.find(t => t.url?.startsWith('vscode-webview://'));
+    if (boardTarget) break;
+  } catch {
+    // Not ready yet
+  }
+  await new Promise(r => setTimeout(r, 500));
+}
+
+if (!boardTarget) {
+  console.error('FAIL: Board webview did not appear within timeout');
+  process.exit(1);
+}
+
+// Note 1: The Board may show "offline / no profiles" for the first few seconds while the daemon starts.
+// Wait a bit to let it stabilize.
+console.error('[watch-board] waiting for daemon to initialize...');
+await new Promise(r => setTimeout(r, 10_000));
+
+// Trap 7: The Board's content sits in a nested same-origin iframe
+// Trap 1: screencapture won't work (no Screen Recording permission), use DOM read instead
+const readBoardScript = `
+  const iframe = document.querySelector('iframe');
+  if (!iframe || !iframe.contentDocument) {
+    return 'no iframe or contentDocument';
+  }
+  return iframe.contentDocument.body.innerText;
+`;
+
+console.error('[watch-board] reading Board content...');
+let boardText;
+try {
+  const result = await cdpEval(boardTarget.webSocketDebuggerUrl, readBoardScript);
+  boardText = result.value;
+} catch (err) {
+  console.error('FAIL: could not read Board content:', err.message);
+  process.exit(1);
+}
+
+// Print the Board content
+console.log('\n=== BOARD CONTENT ===');
+console.log(boardText);
+console.log('=== END BOARD CONTENT ===\n');
+
+// Cleanup: SIGTERM VS Code, then SIGTERM the leftover surreal daemon
+cleanup = () => {
+  console.error('[watch-board] cleaning up...');
+  try {
+    if (vscode.pid) {
+      process.kill(vscode.pid, 'SIGTERM');
+    }
+  } catch {}
+
+  // Find and kill the surreal daemon for this workspace
+  try {
+    const portFile = resolve(WORKSPACE, '.guide', 'port');
+    const surrealProcs = execSync(`lsof -ti :$(cat "${portFile}" 2>/dev/null || echo 0)`, { encoding: 'utf8' }).trim();
+    if (surrealProcs) {
+      for (const pid of surrealProcs.split('\n')) {
+        try {
+          process.kill(Number(pid), 'SIGTERM');
+        } catch {}
+      }
+    }
+  } catch {
+    // No daemon or port file doesn't exist
+  }
+
+  // Clean up temp directories
+  try {
+    rmSync(USER_DATA, { recursive: true, force: true });
+  } catch {}
+};
+
+cleanup();
+process.exit(0);

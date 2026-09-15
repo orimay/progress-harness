@@ -1,0 +1,8 @@
+# Runtime deps are staged into .vsix/node_modules by scripts/package-vsix.mjs; never ship the
+# pnpm store or build-time deps from the repo root.
+media/*
+!media/harness.svg
+src/
+**/*.map
+.gitignore
+docs/

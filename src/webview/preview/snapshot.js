@@ -1,0 +1,101 @@
+// A realistic BoardSnapshot posted the way the host posts it.
+//   ?paused=0  -> the running board (lanes not paused)
+//   ?running=1 -> a task worker is alive in the task lane (exercises the runtime-switch wording)
+(function () {
+  const q = new URLSearchParams(location.search);
+  const paused = q.get('paused') !== '0';
+  const running = q.get('running') === '1';
+  const claudeModels = [
+    {
+      id: 'claude-sonnet-4-5',
+      label: 'Claude Sonnet 4.5',
+      provider: 'anthropic',
+      capabilities: ['tool use', 'vision', 'extended thinking'],
+      contextWindow: 200000,
+      maxOutput: 64000,
+      pricing: { input: 3, output: 15 },
+      effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      id: 'claude-opus-5',
+      label: 'Claude Opus 5',
+      provider: 'anthropic',
+      capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+      contextWindow: 200000,
+      maxOutput: 64000,
+      pricing: { input: 15, output: 75 },
+      effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      id: 'claude-haiku-4-5',
+      label: 'Claude Haiku 4.5',
+      provider: 'anthropic',
+      capabilities: ['tool use'],
+      contextWindow: 200000,
+      maxOutput: 32000,
+      pricing: { input: 1, output: 5 },
+    },
+    {
+      id: 'claude-fable-5',
+      label: 'Fable 5.1',
+      provider: 'anthropic',
+      available: false,
+      note: 'Update to 2.1.255+ to use Fable 5.1',
+      contextWindow: 1000000,
+      pricing: { input: 6, output: 30 },
+      effortLevels: ['low', 'high', 'max'],
+    },
+  ];
+  const payload = {
+    connected: true,
+    projectDir: '/Users/dmitriibaranov/Projects/private',
+    error: null,
+    counts: { open: 12, active: running ? 1 : 0, parked: 3, questions: 3, doneToday: 4, triaging: 0, unprocessed: 2 },
+    tasks: [
+      {
+        id: 'wgsyhjqw4cnguul50x51',
+        ask: 'Model and effort must be one-click and switchable while workers run',
+        state: running ? 'in_progress' : 'open',
+        stateRaw: running ? 'in_progress' : 'open',
+        summary: 'Model and effort must be one-click and switchable while workers run',
+        priority: '-1.10',
+      },
+    ],
+    questions: [],
+    agents: running
+      ? [{ name: 'guide-worker', role: 'task', alive: true, briefed: 'wgsyhjqw4cnguul50x51' }]
+      : [],
+    lane: {
+      paused,
+      finishing: false,
+      task: running ? 'working' : paused ? 'paused' : 'idle',
+      triage: paused ? 'paused' : 'idle',
+      waitingAgent: running ? 'guide-worker' : null,
+      nextUp: {
+        taskId: 'wgsyhjqw4cnguul50x51',
+        taskSummary: 'Model and effort must be one-click and switchable while workers run',
+        messages: 2,
+      },
+    },
+    dev: {
+      guideCmd: 'in-process tracker',
+      model: 'claude-sonnet-4-5',
+      profiles: [{ name: 'default', backend: 'claude', models: [], account: 'dmitrii@provablemarkets.com' }],
+      roles: [
+        { role: 'triage', profile: 'default', model: 'claude-haiku-4-5' },
+        { role: 'task', profile: 'default', model: 'claude-sonnet-4-5', effort: 'high' },
+      ],
+      activeProfile: 'default',
+      claudeAccounts: [{ name: '' }],
+      modelChoices: [
+        { backend: 'claude', source: 'cli', sourceNote: 'read from the installed claude CLI', models: claudeModels },
+      ],
+      modelsLoading: false,
+      opencodeAvailable: false,
+      opencodePath: null,
+      validateEnabled: false,
+      watchEnabled: true,
+    },
+  };
+  window.postMessage({ type: 'snapshot', payload }, '*');
+})();

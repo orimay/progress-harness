@@ -1,0 +1,305 @@
+/**
+ * Pure board vocabulary: everything every component needs to derive from a snapshot. Kept here so
+ * components stay presentational — each maps these predicates into its own local `tv` variants.
+ */
+import type {
+  BoardSnapshot,
+  EffortLevel,
+  ModelInfo,
+  Profile,
+  ProfileBackend,
+  WebviewIntent,
+  WorkerRole,
+} from '../shared/protocol.ts';
+
+/** The tones components paint with; each component maps these into its own tv variants. */
+export type Tone = 'open' | 'active' | 'done' | 'blocked' | 'question' | 'ok' | 'warn' | 'neutral';
+
+const NEEDED: WorkerRole[] = ['triage', 'task'];
+
+/** All lanes ready: triage + task bound to a known, runnable profile. */
+export function isReady(dev: BoardSnapshot['dev'] | undefined): boolean {
+  const roles = dev?.roles ?? [];
+  const names = new Set((dev?.profiles ?? []).map(p => p.name));
+  return NEEDED.every(r => {
+    const b = roles.find(x => x.role === r);
+    return b && b.profile !== 'off' && names.has(b.profile) && backendOk(dev, b.profile);
+  });
+}
+
+/** Whether a profile's backend can actually run on this machine. */
+export function backendOk(dev: BoardSnapshot['dev'] | undefined, profile: string): boolean {
+  const p = dev?.profiles.find(x => x.name === profile);
+  if (!p) return false;
+  return p.backend === 'claude' || (dev?.opencodeAvailable ?? false);
+}
+
+export const STATE_LABEL: Record<string, string> = {
+  in_progress: 'running',
+  questions: 'parked',
+  clarify: 'clarify',
+};
+
+/** Plain-language explanations for task states, shown on hover. */
+export const STATE_TITLE: Record<string, string> = {
+  open: 'Task ready to work, not yet picked up by a worker',
+  in_progress: 'Task currently being worked on by a worker',
+  done: 'Task completed and verified',
+  archived: 'Task completed and archived from the active list',
+  questions: 'Task paused waiting for a decision — answer the question to resume work',
+  clarify: 'Task needs clarification before it can proceed',
+  blocked:
+    'Task cannot proceed right now — needs another task to complete or a condition to be met',
+};
+
+/** Plain-language explanations for worker roles, shown on hover. */
+export const ROLE_TITLE: Record<string, string> = {
+  task: 'Works on tasks from the task queue — reads acceptance criteria, makes edits, runs verification checks',
+  triage:
+    'Processes unprocessed messages — turns user requests into tasks and questions, one message at a time',
+  validate: 'Reviews completed work to verify it meets the requirements before marking as done',
+};
+
+/** Plain-language explanations for header/status pills, shown on hover. */
+export const HEADER_PILL_TITLE: Record<string, string> = {
+  tracker: 'Connected to the guide-cli tracker database',
+  offline: 'Cannot reach the tracker — check that guide-cli is running',
+  validate: 'Validation stage enabled — completed work will be reviewed before marking as done',
+  watch: 'Automatic gate watcher active — workers spawn as work becomes available',
+  question: 'Embedded question awaiting an answer',
+};
+
+export function stateLabel(raw?: string): string {
+  return STATE_LABEL[raw ?? ''] ?? raw ?? '';
+}
+
+export function stateTitle(raw?: string): string {
+  return STATE_TITLE[raw ?? ''] ?? '';
+}
+
+export function stateTone(raw?: string): Tone {
+  if (raw === 'in_progress') return 'active';
+  if (raw === 'done' || raw === 'archived') return 'done';
+  if (raw === 'questions' || raw === 'clarify' || raw === 'blocked') return 'blocked';
+  return 'open';
+}
+
+/** Profile count / open-question count shown next to the tab labels. */
+export function tabBadge(
+  activeTab: string,
+  snapshot: BoardSnapshot,
+): { show: boolean; count: number; tone: 'prompt' | 'count' } {
+  if (activeTab === 'questions')
+    return {
+      show: snapshot.questions.length > 0,
+      count: snapshot.questions.length,
+      tone: 'prompt',
+    };
+  if (activeTab === 'profiles')
+    return {
+      show: (snapshot.dev?.profiles.length ?? 0) > 0,
+      count: snapshot.dev?.profiles.length ?? 0,
+      tone: 'count',
+    };
+  return { show: false, count: 0, tone: 'count' };
+}
+
+// ---------- Profiles / roles vocabulary ----------
+
+export function bindingFor(dev: BoardSnapshot['dev'] | undefined, role: WorkerRole) {
+  return dev?.roles.find(r => r.role === role);
+}
+
+export function backendLabel(backend: ProfileBackend): string {
+  return backend === 'claude' ? 'Claude Code CLI' : 'opencode CLI';
+}
+
+/** Human label for a claude credential slot: the primary sign-in vs a named profile. */
+export function accountLabel(acc: { name: string; account?: string } | undefined): string {
+  if (!acc || acc.name === '') return 'Default sign-in';
+  return acc.account && acc.account !== acc.name ? acc.account : acc.name;
+}
+
+export function fmtTokens(n?: number): string {
+  if (!n) return '';
+  return n >= 1_000_000
+    ? `${(n / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 })}M`
+    : `${(n / 1000).toLocaleString(undefined, { maximumFractionDigits: 0 })}K`;
+}
+
+export function fmtPrice(n?: number): string {
+  return n === undefined ? '' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+}
+
+/** Price line for a model, ALWAYS present: `$0.15/$0.60`, `free` for 0/0, `price n/a` when the CLI
+ *  reported none. The dropdown never skips the price, so choices read on cost. */
+export function priceLabel(m: ModelInfo | undefined): string {
+  const p = m?.pricing;
+  if (!p || (p.input == null && p.output == null)) return 'price n/a';
+  if ((p.input ?? 0) === 0 && (p.output ?? 0) === 0) return 'free';
+  return `${fmtPrice(p.input ?? 0)}/${fmtPrice(p.output ?? 0)}`;
+}
+
+/** Models a backend's CLI actually offers (with specs); falls back to stored profile models. */
+export function modelChoicesFor(
+  dev: BoardSnapshot['dev'] | undefined,
+  backend: ProfileBackend,
+): ModelInfo[] {
+  return dev?.modelChoices.find(m => m.backend === backend)?.models ?? [];
+}
+
+/** True until the first roster discovery has landed (see `dev.modelsLoading`). While true, the
+ *  model pickers are disabled so nobody can pick against the not-yet-profiled sample. */
+export function modelsLoading(dev: BoardSnapshot['dev'] | undefined): boolean {
+  return !!dev?.modelsLoading;
+}
+
+export function defaultModelFor(
+  dev: BoardSnapshot['dev'] | undefined,
+  profile?: Profile,
+): string | undefined {
+  return profile ? modelChoicesFor(dev, profile.backend)[0]?.id : undefined;
+}
+
+/** Same-model id normalisation as the extension's `normalizeModelId`: `claude-fable-5[1m]` and
+ *  `claude-fable-5-20251001` are the same model as `claude-fable-5`. */
+function sameModelId(id: string): string {
+  return id.replace(/\[\d+m\]$/, '').replace(/-\d{8}$/, '');
+}
+
+/** Dropdown options for a role's bound profile — the live CLI roster, plus the current binding even
+ *  if the CLI no longer lists it, so the selection never silently vanishes. When the binding's id
+ *  is only an alias of a listed model (dated / suffixed id), the REAL row is used — never a bare id
+ *  that would drop the model's capabilities and effort levels. */
+export function optionsFor(dev: BoardSnapshot['dev'] | undefined, role: WorkerRole): ModelInfo[] {
+  const b = bindingFor(dev, role);
+  const p = b ? dev?.profiles.find(x => x.name === b.profile) : undefined;
+  const list = p ? modelChoicesFor(dev, p.backend) : [];
+  const model = b?.model;
+  if (!model) return list;
+  const linedUp = list.find(m => m.id === model || sameModelId(m.id) === sameModelId(model));
+  if (linedUp) return list;
+  return [{ id: model }, ...list];
+}
+
+/** Human name for a model, readable on its own: `label (id)` when a label is known. */
+export function modelTitle(m: ModelInfo): string {
+  return m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id;
+}
+
+/** Small scannable fact chips for a model — capabilities, limits, price, and (when set) the bound
+ *  effort. Long prose lines are hard to read, so each fact is a colour- and icon-coded chip: one
+ *  glance tells what kind of fact it is (capability vs limit vs pricing vs effort) before reading
+ *  the words. */
+export function modelBadges(
+  m: ModelInfo,
+  effort?: string | null,
+): { label: string; title?: string; icon?: string; chipClass?: string }[] {
+  const chips: { label: string; title?: string; icon?: string; chipClass?: string }[] = [];
+  const cap = (icon: string, chipClass: string) => ({ icon, chipClass });
+  for (const c of (m.capabilities ?? []).slice(0, 4)) {
+    chips.push({
+      label: c,
+      title: 'capability',
+      ...cap('zap', 'text-emerald-300 border-emerald-500/30'),
+    });
+  }
+  if (m.contextWindow)
+    chips.push({
+      label: `${fmtTokens(m.contextWindow)} ctx`,
+      title: 'context window',
+      ...cap('database', 'text-sky-300 border-sky-500/30'),
+    });
+  if (m.maxOutput)
+    chips.push({
+      label: `${fmtTokens(m.maxOutput)} out`,
+      title: 'max output tokens',
+      ...cap('arrowUp', 'text-teal-300 border-teal-500/30'),
+    });
+  chips.push({
+    label: priceLabel(m),
+    title: 'USD per 1M tokens — input / output',
+    ...cap('dollar', 'text-amber-300 border-amber-500/30'),
+  });
+  if (effort)
+    chips.push({
+      label: `effort ${effort}`,
+      title: 'CLI effort / thinking level for this model',
+      ...cap('sliders', 'text-violet-300 border-violet-500/30'),
+    });
+  return chips;
+}
+
+/** The effort a role's binding is set to, or null when unset (CLI default). */
+export function effortFor(
+  dev: BoardSnapshot['dev'] | undefined,
+  role: WorkerRole,
+): EffortLevel | null {
+  const b = bindingFor(dev, role);
+  return b?.effort ?? null;
+}
+
+/** True when a backend's roster came from the fallback (CLI unreachable) rather than the live CLI. */
+export function fallbackChoice(
+  dev: BoardSnapshot['dev'] | undefined,
+  backend: ProfileBackend,
+): boolean {
+  return dev?.modelChoices.find(m => m.backend === backend)?.source === 'fallback';
+}
+
+// ---------- Changing a role's model / effort ----------
+
+/**
+ * The `setRoleBinding` intent for pointing a role at another MODEL, or null when the role has no
+ * profile bound (nothing to retarget). It lives here because two places change the same binding
+ * now — the Profiles tab and the Board's next-worker control — and they must build the identical
+ * frame: the new model has its OWN effort levels, so the currently bound level is carried over
+ * only when the new model offers it, never left set to a level that model would reject.
+ */
+export function modelIntent(
+  dev: BoardSnapshot['dev'] | undefined,
+  role: WorkerRole,
+  model: string,
+): WebviewIntent | null {
+  const b = bindingFor(dev, role);
+  if (!b || b.profile === 'off') return null;
+  const levels = optionsFor(dev, role).find(m => m.id === model)?.effortLevels ?? [];
+  const keep = b.effort && levels.includes(b.effort) ? b.effort : undefined;
+  return {
+    type: 'setRoleBinding',
+    role,
+    profile: b.profile,
+    model,
+    ...(keep ? { effort: keep } : {}),
+  };
+}
+
+/**
+ * The `setRoleBinding` intent for picking an EFFORT level, or null when the role is unbound. The
+ * model rides along so the write stays atomic right after a model change (the snapshot has not
+ * come back yet when the level is clicked). `''` is the "cli default" choice: the frame then
+ * carries no effort at all, so the CLI decides.
+ */
+export function effortIntent(
+  dev: BoardSnapshot['dev'] | undefined,
+  role: WorkerRole,
+  pick: { model: string; effort: string },
+): WebviewIntent | null {
+  const b = bindingFor(dev, role);
+  if (!b || b.profile === 'off') return null;
+  return {
+    type: 'setRoleBinding',
+    role,
+    profile: b.profile,
+    model: pick.model,
+    ...(pick.effort ? { effort: pick.effort as EffortLevel } : {}),
+  };
+}
+
+export function createdAtLabel(ts?: string): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime())
+    ? ts
+    : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}

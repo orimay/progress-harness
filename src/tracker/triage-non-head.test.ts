@@ -1,0 +1,283 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * The NON-HEAD message paths of the triage page, and capture-time duplicate collapsing
+ * (task xd0zgmz4bs20yd4nnght).
+ *
+ * The settled design is option B — one triage at a time, one agent per triage — so a non-head
+ * message is never CHECKED OUT here. What it gets instead is a non-error page that names the head
+ * and offers a RECORDING exit (`covered_by`), so a worker that can see its message is already
+ * covered can say so instead of idling on an exit 1.
+ *
+ * WHY THE ASSERTIONS READ DB FIELDS, not just wording: a spec that asserted only the refusal
+ * TEXT passed throughout the incident that produced this task, while the row underneath was
+ * reported destroyed. Every case here asserts `processed_at` / `addressed_at` /
+ * `triage_started_at` off the `MESSAGES_JSON` dump line as well as the words.
+ *
+ * Each spawn is one complete stateless request; `GUIDE_ENGINE=mem` is the one engine that lets
+ * several requests chain against the SAME in-memory db within a single spawn, which is how the
+ * multi-call flows below are expressed.
+ */
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
+const SPAWN_TIMEOUT_MS = 25_000;
+const TEST_TIMEOUT_MS = 30_000;
+
+/** An empty project folder, so the spawned CLI never adopts the developer's real repo/transcript. */
+const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), 'harness-triage-root-'));
+mkdirSync(join(ISOLATED_ROOT, '.guide'), { recursive: true });
+
+function writeSeed(tasks: unknown[]): string {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-triage-seed-'));
+  const path = join(dir, 'seed.json');
+  writeFileSync(path, JSON.stringify(tasks));
+  return path;
+}
+
+function run(argv: string[], seed?: unknown[]) {
+  return spawnSync('bun', [CLI, ...argv], {
+    encoding: 'utf8',
+    timeout: SPAWN_TIMEOUT_MS,
+    env: {
+      ...process.env,
+      GUIDE_ENGINE: 'mem',
+      GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
+      ...(seed ? { GUIDE_SEED: writeSeed(seed) } : {}),
+    },
+  });
+}
+
+const step = (requests: string[], seed?: unknown[]) => run(['step', ...requests], seed);
+
+interface DumpedMessage {
+  id: string;
+  text: string;
+  processed_at?: string;
+  addressed_at?: string;
+  triage_started_at?: string;
+  duplicate_of?: string;
+}
+
+function messagesFrom(stdout: string): DumpedMessage[] {
+  const line = stdout.split('\n').find(l => l.startsWith('MESSAGES_JSON:'));
+  if (!line) throw new Error(`no MESSAGES_JSON line in stdout:\n${stdout}`);
+  return JSON.parse(line.slice('MESSAGES_JSON:'.length)) as DumpedMessage[];
+}
+
+function message(stdout: string, sid: string): DumpedMessage {
+  const found = messagesFrom(stdout).find(m => m.id === `message:${sid}`);
+  if (!found) throw new Error(`no message:${sid} in dump:\n${stdout}`);
+  return found;
+}
+
+const CARRIER = { title: 'Seed carrier task', summary: 'carries unlinked messages' };
+
+/** Three queued messages, oldest first — the fan-out situation, spawned deliberately. */
+const THREE_QUEUED = [
+  {
+    ...CARRIER,
+    fixedMessages: [
+      { id: 'msgfirst01', text: 'the oldest ask, and the head' },
+      { id: 'msgsecond02', text: 'the middle ask, waiting its turn' },
+      { id: 'msgthird003', text: 'the newest ask, what this worker was briefed on' },
+    ],
+  },
+];
+
+describe('triage: a message that is not the queue head', () => {
+  it(
+    'answers a non-head UNPROCESSED message with a non-error page naming the head and a recording exit',
+    () => {
+      const result = step(
+        ['{"page":"triage","message":"msgthird003","role":"triage"}'],
+        THREE_QUEUED,
+      );
+
+      // (b) of the done-when: a NON-ERROR page, not exit 1.
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('msgfirst01');
+      // The recording exit is offered by name.
+      expect(result.stdout).toContain('covered_by');
+      // Reading the page must not consume or check out anything — neither the named message
+      // nor the head.
+      const third = message(result.stdout ?? '', 'msgthird003');
+      expect(third.processed_at).toBeUndefined();
+      expect(third.addressed_at).toBeUndefined();
+      expect(third.triage_started_at).toBeUndefined();
+      expect(message(result.stdout ?? '', 'msgfirst01').triage_started_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'the recording exit lands: covered_by marks the non-head message processed and links it',
+    () => {
+      const result = step(
+        [
+          '{"page":"triage","message":"msgthird003","covered_by":"msgfirst01","role":"triage"}',
+          '{"page":"chain","message":"msgthird003","role":"triage"}',
+        ],
+        THREE_QUEUED,
+      );
+
+      expect(result.status).toBe(0);
+      const third = message(result.stdout ?? '', 'msgthird003');
+      // The effect is VISIBLE afterwards — processed, addressed, and linked to what covers it.
+      expect(third.processed_at).toBeDefined();
+      expect(third.addressed_at).toBeDefined();
+      expect(third.duplicate_of).toBe('message:msgfirst01');
+      // `chain` reports it as dispositioned, not UNPROCESSED, and says WHAT it repeats.
+      expect(result.stdout).toContain('● current [addressed]');
+      expect(result.stdout).toContain('repeats: msg:msgfirst01');
+      // The head is untouched — the recording exit never advances or claims the queue.
+      const head = message(result.stdout ?? '', 'msgfirst01');
+      expect(head.processed_at).toBeUndefined();
+      expect(head.triage_started_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'covered_by refuses a target that does not exist, and writes nothing',
+    () => {
+      const result = step(
+        ['{"page":"triage","message":"msgthird003","covered_by":"nosuchmsg99","role":"triage"}'],
+        THREE_QUEUED,
+      );
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('nosuchmsg99');
+      const third = message(result.stdout ?? '', 'msgthird003');
+      expect(third.processed_at).toBeUndefined();
+      expect(third.addressed_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  /** One message already OUT of the queue, two still in it — what a worker returning from a long
+   *  analysis to a message a sibling finished underneath it is looking at. */
+  const ONE_DONE_TWO_QUEUED = [
+    {
+      ...CARRIER,
+      fixedMessages: [
+        { id: 'msgdone0001', text: 'the ask a sibling worker already finished', processed: true },
+        { id: 'msgfirst01', text: 'the oldest ask still queued, and the head' },
+        { id: 'msgsecond02', text: 'the middle ask, waiting its turn' },
+      ],
+    },
+  ];
+
+  it(
+    'an ALREADY-PROCESSED message is told so, is not confused with not-yet-your-turn, and is not re-consumed',
+    () => {
+      // ONE request: the payload that read as "the refusal ate my message" (note dx2387d2),
+      // arriving after the message it names had left the queue.
+      const result = step(
+        ['{"page":"triage","message":"msgdone0001","acs":["something"],"role":"triage"}'],
+        ONE_DONE_TWO_QUEUED,
+      );
+
+      expect(result.status).toBe(1);
+      // Says WHICH of the three things happened.
+      expect(result.stdout).toContain('already');
+      // ...and must NOT steer the reader onto the head, which is another worker's item.
+      expect(result.stdout).not.toContain('current head is');
+      expect(result.stdout).not.toContain('{"page":"triage","message":"msgfirst01"');
+      // THE PRIORITY REGRESSION (note dx2387d2): the refusal neither advances the queue nor
+      // checks the head out. Asserted on the ROWS — the wording alone stayed green while the
+      // rows were reported destroyed.
+      const head = message(result.stdout ?? '', 'msgfirst01');
+      expect(head.triage_started_at).toBeUndefined();
+      expect(head.processed_at).toBeUndefined();
+      expect(head.addressed_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'a finisher on a message that already completed reports the work LANDED, on exit 0',
+    () => {
+      // The documented follow-up the page itself prints, arriving after the message completed.
+      const result = step(
+        ['{"page":"triage","message":"msgdone0001","triage":"done","role":"triage"}'],
+        ONE_DONE_TWO_QUEUED,
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('already');
+      expect(result.stdout).not.toContain('is wrong');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'a message id nobody ever recorded is named as unknown, not as a wrong turn',
+    () => {
+      const result = step(
+        ['{"page":"triage","message":"neverexisted","acs":["x"],"role":"triage"}'],
+        THREE_QUEUED,
+      );
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('neverexisted');
+      expect(result.stdout).toContain('no message');
+      expect(message(result.stdout ?? '', 'msgfirst01').processed_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe('capture: an identical body does not become a second queue item', () => {
+  /** Long enough to be a substantive paste — the shape every measured duplicate had. */
+  const PASTE = [
+    'Found NONE for field chatUnread',
+    '  at surrealdb.mjs:6340',
+    '  at service.ts:86',
+    '  at service.ts:170',
+    '  at state.ts:83',
+  ].join('\n');
+
+  /** The already-queued original. Seeds are applied inside the same connection the command then
+   *  uses, so one spawn holds both the original and the re-paste. */
+  const ALREADY_QUEUED = [{ ...CARRIER, fixedMessages: [{ id: 'msgpaste001', text: PASTE }] }];
+
+  it(
+    'a re-paste is linked to the message already queued, and the queue depth does not grow',
+    () => {
+      const result = run(['capture-message', PASTE], ALREADY_QUEUED);
+      expect(result.status).toBe(0);
+
+      const rows = messagesFrom(result.stdout ?? '');
+      const copy = rows.find(m => m.id !== 'message:msgpaste001' && m.text === PASTE);
+      expect(copy).toBeDefined();
+      // Linked to the message it repeats...
+      expect(copy!.duplicate_of).toBe('message:msgpaste001');
+      // ...and NOT a second item of triage work: the queue (unprocessed, user-authored) is still
+      // just the original.
+      const queued = rows.filter(m => m.processed_at === undefined);
+      expect(queued.map(m => m.id)).toEqual(['message:msgpaste001']);
+      // The original is untouched — dedupe never disposes of the item that carries the work.
+      expect(rows.find(m => m.id === 'message:msgpaste001')!.processed_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'a SHORT identical answer is NOT collapsed — "yes" twice can answer two different questions',
+    () => {
+      const result = run(
+        ['capture-message', 'yes'],
+        [{ ...CARRIER, fixedMessages: [{ id: 'msgshort001', text: 'yes' }] }],
+      );
+      expect(result.status).toBe(0);
+      const rows = messagesFrom(result.stdout ?? '');
+      const copy = rows.find(m => m.id !== 'message:msgshort001' && m.text === 'yes');
+      expect(copy).toBeDefined();
+      expect(copy!.duplicate_of).toBeUndefined();
+      expect(copy!.processed_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+});

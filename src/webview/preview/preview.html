@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Progress Harness — webview preview</title>
+    <link rel="stylesheet" href="./progress-harness.css" />
+    <style>body { margin: 0; background: #18181b; }</style>
+    <script>
+      window.__intents = [];
+      window.acquireVsCodeApi = () => ({ postMessage: (m) => window.__intents.push(m) });
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="./main.js"></script>
+    <script src="./snapshot.js"></script>
+  </body>
+</html>

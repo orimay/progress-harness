@@ -1,0 +1,165 @@
+{
+  "name": "progress-harness",
+  "displayName": "Progress Harness",
+  "description": "A VSCode harness over the progress tracker — spawn workers, drive the gate, and see the whole board (Vue + Tailwind + Tailwind Variants webview, SurrealDB-backed).",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onView:progressHarness.board",
+    "onCommand:progress-harness.openPanel",
+    "onCommand:progress-harness.run"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "progress-harness.openPanel",
+        "title": "Progress Harness: Open Board"
+      },
+      {
+        "command": "progress-harness.run",
+        "title": "Progress Harness: Run Workers"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "progress-harness",
+          "title": "Progress",
+          "icon": "media/harness.svg"
+        }
+      ]
+    },
+    "views": {
+      "progress-harness": [
+        {
+          "type": "webview",
+          "id": "progressHarness.board",
+          "name": "Board",
+          "icon": "media/harness.svg"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Progress Harness",
+      "properties": {
+        "progressHarness.apiKey": {
+          "type": "string",
+          "markdownDescription": "**Legacy.** API key for the direct-API driver. Migrated automatically to a `default` profile on first run; most users never need it — workers prefer a signed-in Claude Code account or opencode.",
+          "default": ""
+        },
+        "progressHarness.profiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "backend": { "type": "string", "enum": ["claude", "opencode"] },
+              "claudeProfile": { "type": "string" },
+              "models": { "type": "array", "items": { "type": "string" } },
+              "account": { "type": "string" }
+            }
+          },
+          "markdownDescription": "Worker profiles. `claude` runs through your signed-in Claude Code CLI credential profile; `opencode` through the installed opencode CLI and its auth. Edit in the dashboard's Profiles tab."
+        },
+        "progressHarness.roles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": { "type": "string", "enum": ["triage", "task", "validate"] },
+              "profile": { "type": "string" },
+              "model": { "type": "string" },
+              "effort": { "type": "string" }
+            }
+          },
+          "markdownDescription": "Which profile (and its model/effort) does each kind of work: triage, task execution, and the independent validate pass. `effort` is one of the levels the bound model's CLI reports for it, passed through as Claude Code's `--effort <level>` or opencode's `--variant <level>`; empty = the CLI's default."
+        },
+        "progressHarness.activeProfile": {
+          "type": "string",
+          "markdownDescription": "Default profile for roles without an explicit binding.",
+          "default": ""
+        },
+        "progressHarness.watchEnabled": {
+          "type": "boolean",
+          "markdownDescription": "Automatically run the gate + workers when the tracker has work, without pressing buttons.",
+          "default": true
+        },
+        "progressHarness.workerTimeoutMs": {
+          "type": "number",
+          "markdownDescription": "Per-worker subprocess ceiling in milliseconds.",
+          "default": 180000
+        },
+        "progressHarness.model": {
+          "type": "string",
+          "markdownDescription": "**Legacy.** Model served to worker lanes. Migrated automatically to a `default` profile on first run.",
+          "default": "claude-sonnet-4-5"
+        },
+        "progressHarness.baseUrl": {
+          "type": "string",
+          "markdownDescription": "Messages-API base URL for an OpenAI-compatible provider. Leave empty for the Anthropic endpoint.",
+          "default": ""
+        },
+        "progressHarness.maxTokens": {
+          "type": "number",
+          "markdownDescription": "Maximum tokens per worker turn.",
+          "default": 4096
+        },
+        "progressHarness.mcp.enabled": {
+          "type": "boolean",
+          "markdownDescription": "Expose tools from configured MCP servers to workers (servers are read from the standard MCP config files).",
+          "default": true
+        },
+        "progressHarness.projectRoot": {
+          "type": "string",
+          "markdownDescription": "Folder the tracker data lives in. Empty = the first workspace folder. The extension manages a local data daemon there on first use.",
+          "default": ""
+        },
+        "progressHarness.opencodeBin": {
+          "type": "string",
+          "markdownDescription": "Explicit path to the opencode CLI binary. Leave empty for automatic lookup (PATH plus conventional install dirs). Set from the dashboard's Profiles tab via **Locate opencode…**.",
+          "default": ""
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build:ext": "vite build --config vite.ext.config.ts",
+    "build:web": "vite build --config vite.webview.config.ts",
+    "build": "npm run build:web && npm run build:ext && node scripts/sync-installed.mjs",
+    "dev": "vite build --watch --config vite.webview.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "smoke": "node scripts/activation-smoke.mjs",
+    "package": "npm run build && vsce package"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@surrealdb/wasm": "^3.0.3",
+    "@tailwindcss/vite": "^4.0.0",
+    "@vscode/webview-ui-toolkit": "^1.4.0",
+    "class-variance-authority": "^0.7.1",
+    "surrealdb": "^2.0.8",
+    "tailwind-variants": "^0.3.1",
+    "tailwindcss": "^4.0.0",
+    "typebox": "^1.3.6",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/vscode": "^1.90.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^6.0.3",
+    "vite": "^6.0.0",
+    "vite-plus": "0.2.1",
+    "vitest": "^5.0.0"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

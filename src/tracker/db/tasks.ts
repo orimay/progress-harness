@@ -1,0 +1,3261 @@
+import { DateTime, RecordId, type Surreal } from 'surrealdb';
+import type {
+  ContextRecord,
+  QuestionRevision,
+  TaskQuestion,
+  TaskRecord,
+  TaskState,
+} from './schema.ts';
+import { embed, embeddingText } from '../embed.ts';
+import { isUnresolved, msOf, newQuestionId, shortId } from './schema.ts';
+
+/**
+ * Optional TaskRecord keys that must be OMITTED from CREATE when absent (NULL ≠ NONE).
+ *
+ * EXPORTED because it is the SINGLE list of which optional fields survive a task CREATE — the test
+ * seed loader's pinned-id path (`index.ts` `seedFromFile`) builds its row from `taskCreateSet`
+ * below rather than a second, hand-maintained allowlist. It used to keep its own, the two drifted
+ * (`archive_counter` on this one only, `change_notice` on that one only), and the result was that
+ * the same seed entry kept a field when it let the id be generated and SILENTLY dropped it the
+ * moment it pinned one.
+ */
+export const OPTIONAL_KEYS = [
+  'parent',
+  'original',
+  'verify',
+  'acs',
+  'why',
+  'dx_notes',
+  'answer',
+  'template',
+  'targets',
+  'legacy_id',
+  'archive_counter',
+  'blocked_by',
+  'related_to',
+  'context_refs',
+  'questions',
+  'work_log',
+  'change_notice',
+  'started_at',
+  'priority',
+] as const satisfies readonly (keyof TaskRecord)[];
+
+export interface InsertTaskOptions {
+  /** Pre-computed embedding — lets tests skip loading the real model. Default: embed() is called. */
+  embedding?: number[];
+  /** Test-only: overrides the `embed()` call itself (e.g. a rejecting fn) so the embedding-failure
+   * fallback (spec Error-Handling "Embedding failure") is exercisable without the real model
+   * actually needing to fail. Ignored when `embedding` is given. */
+  embedFn?: (text: string) => Promise<number[]>;
+  /** The project root path owning this task. Defaults to `GUIDE_PROJECT_ROOT` (set by the CLI once
+   * it resolves the tracker's project). Every task in a tracker carries the same creator — the
+   * stable project identity, never the ephemeral session id (see `TaskRecord.creator`). */
+  creator?: string;
+}
+
+/**
+ * Two tasks are siblings if they share the same parent (or are both root tasks, when
+ * `parent` is undefined for both). `RecordId` doesn't support `===`, so compare via string form.
+ */
+function sameParent(a: RecordId<'task'> | undefined, b: RecordId<'task'> | undefined): boolean {
+  if (a === undefined || b === undefined) return a === undefined && b === undefined;
+  return a.toString() === b.toString();
+}
+
+async function nextSortOrder(db: Surreal, parent: RecordId<'task'> | undefined): Promise<number> {
+  const [rows] = await db.query<[{ parent?: RecordId<'task'>; sort_order: number }[]]>(
+    'SELECT parent, sort_order FROM task',
+  );
+  const siblings = (rows ?? []).filter(r => sameParent(r.parent, parent));
+  const maxSortOrder = siblings.reduce((max, r) => Math.max(max, r.sort_order), -1);
+  return maxSortOrder + 1;
+}
+
+/** `embedding`'s HNSW index (`schema.ts`'s `task_embedding`) enforces `DIMENSION 384` on every
+ * write — SurrealDB rejects a literal `embedding: []` outright ("Incorrect vector dimension"), so
+ * the spec's Error-Handling wording is realized as an all-zero 384-vector instead: the same
+ * "no real embedding" placeholder already used everywhere else in this codebase (see
+ * `test-utils.ts`'s zero-embedding convention). Cosine similarity against an all-zero vector is
+ * never a real match, so this task is effectively unfindable via semantic search — same practical
+ * outcome the spec describes — without crashing the write. */
+const ZERO_EMBEDDING_DIM = 384;
+
+/**
+ * Spec "Error-Handling" table, "Embedding failure": a Xenova model error must not lose the task —
+ * it's written with a zero embedding instead (see `ZERO_EMBEDDING_DIM` above), loudly warned
+ * about (missed by semantic search until a later retry/re-embed, but never dropped).
+ */
+async function embedOrFallback(
+  source: { title: string; summary: string; tags: string[]; acs?: string[]; dx_notes?: string },
+  embedFn: (text: string) => Promise<number[]> = embed,
+): Promise<number[]> {
+  try {
+    return await embedFn(embeddingText(source));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `⚠ embedding failed (${message}) — task written with a zero embedding (won't appear in semantic search)`,
+    );
+    return new Array<number>(ZERO_EMBEDDING_DIM).fill(0);
+  }
+}
+
+export interface TaskCreateBase {
+  sortOrder: number;
+  embedding: number[];
+  /** The project root owning the row — omitted entirely when there is none (NULL ≠ NONE). */
+  creator?: string;
+}
+
+/**
+ * The SET clauses and bound params of a task CREATE — the one place that decides WHICH fields land
+ * on a new row. `insertTask` runs it against `CREATE task`; the test seed loader runs the exact
+ * same output against `CREATE type::record($fid)` when a seed pins its id, so pinning an id can no
+ * longer change which fields survive (it used to, silently — see `OPTIONAL_KEYS`).
+ */
+export function taskCreateSet(
+  fields: Partial<TaskRecord> & { title: string; summary: string },
+  base: TaskCreateBase,
+): { setClauses: string[]; params: Record<string, unknown> } {
+  const setClauses: string[] = [
+    'title = $title',
+    'summary = $summary',
+    'state = $state',
+    'sort_order = $sort_order',
+    'tags = $tags',
+    'files = $files',
+    'embedding = $embedding',
+  ];
+  const params: Record<string, unknown> = {
+    title: fields.title,
+    summary: fields.summary,
+    state: fields.state ?? 'open',
+    sort_order: base.sortOrder,
+    tags: fields.tags ?? [],
+    files: fields.files ?? [],
+    embedding: base.embedding,
+  };
+
+  for (const key of OPTIONAL_KEYS) {
+    const value = fields[key];
+    if (value !== undefined) {
+      setClauses.push(`${key} = $${key}`);
+      params[key] = value;
+    }
+  }
+
+  if (base.creator) {
+    setClauses.push('creator = $creator');
+    params.creator = base.creator;
+  }
+
+  return { setClauses, params };
+}
+
+/**
+ * Insert a task. `sort_order` is assigned as max(sibling sort_order)+1 — siblings share the
+ * same `parent`, or are root tasks when `parent` is omitted; the first sibling gets 0.
+ * The embedding is computed from `embeddingText()` over the SAME five fields the enrichment path
+ * uses (title/summary/tags/acs/dx_notes) before the write, so a task created WITH an AC or a
+ * constraints note (e.g. `extract`) is embedded from the same text it would have had if that AC
+ * had arrived one call later via `appendAcToTask` — creation and enrichment can't disagree about
+ * what a task means (pass `options.embedding` in tests to skip loading the real model). Absent
+ * optional fields are omitted from the CREATE entirely — never written as `null` (NULL ≠ NONE).
+ */
+export async function insertTask(
+  db: Surreal,
+  fields: Partial<TaskRecord> & { title: string; summary: string },
+  options: InsertTaskOptions = {},
+): Promise<TaskRecord> {
+  const tags = fields.tags ?? [];
+  const embedding =
+    options.embedding ??
+    (await embedOrFallback(
+      {
+        title: fields.title,
+        summary: fields.summary,
+        tags,
+        ...(fields.acs ? { acs: fields.acs } : {}),
+        ...(fields.dx_notes ? { dx_notes: fields.dx_notes } : {}),
+      },
+      options.embedFn,
+    ));
+  const sortOrder = await nextSortOrder(db, fields.parent);
+
+  const { setClauses, params } = taskCreateSet(fields, {
+    sortOrder,
+    embedding,
+    creator: options.creator ?? process.env.GUIDE_PROJECT_ROOT,
+  });
+
+  const [rows] = await db.query<[TaskRecord[]]>(`CREATE task SET ${setClauses.join(', ')}`, params);
+  const row = rows?.[0];
+  if (!row) throw new Error('insertTask: CREATE returned no row');
+
+  // Auto-reopen parent and ancestors if they are done (spec: "if we add subitems to task, or merge
+  // with new (open) task, it must reopen"). The new child being open means the parent should reopen.
+  if (fields.parent) {
+    let ancestorId = fields.parent;
+    for (;;) {
+      const [ancestors] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: ancestorId });
+      const ancestor = ancestors?.[0];
+      if (!ancestor) break;
+      if (ancestor.state === 'done') {
+        await setTaskState(db, ancestorId, 'open');
+      }
+      if (!ancestor.parent) break;
+      ancestorId = ancestor.parent;
+    }
+  }
+
+  return row;
+}
+
+export interface UpdateTaskFieldsOptions {
+  /** Pre-computed embedding — lets tests skip loading the real model. Default: embed() is called
+   * when title/summary/tags is part of this update. */
+  embedding?: number[];
+}
+
+/**
+ * Partial UPDATE for a task record — the write path for everything captured AFTER the
+ * early-write insert (the capture/extract early-write rule: title+verify land via `insertTask`
+ * immediately, every later answer enriches the record through here). A key PRESENT in `fields`
+ * with value `undefined` explicitly UNSETS that column (`SET key = NONE`, the SurrealQL keyword
+ * baked into the query text — never a bound `null`, per NULL ≠ NONE); a key simply ABSENT from
+ * `fields` is left untouched. When title/summary/tags/acs/dx_notes is part of the update, the
+ * embedding is recomputed from the FULL resulting text — merging in the current record's value
+ * for whichever of the five wasn't included in this call — so the embedding and its source text
+ * can never go stale independently (pass `options.embedding` in tests to skip the real model).
+ * This is what keeps an ENRICHED task (new ACs via `appendAcToTask`'s own regen below, or new
+ * `dx_notes` via `enrich`) semantically findable by `search`/dedup — automatic, no separate
+ * regen step for any caller to remember.
+ */
+export async function updateTaskFields(
+  db: Surreal,
+  id: RecordId<'task'>,
+  fields: Partial<TaskRecord>,
+  options: UpdateTaskFieldsOptions = {},
+): Promise<TaskRecord> {
+  const keys = Object.keys(fields) as (keyof TaskRecord)[];
+  if (keys.length === 0) {
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+    const row = rows?.[0];
+    if (!row) throw new Error(`updateTaskFields: task ${id.toString()} not found`);
+    return row;
+  }
+
+  const setClauses: string[] = [];
+  const params: Record<string, unknown> = { id };
+
+  const needsEmbedding = keys.some(
+    k => k === 'title' || k === 'summary' || k === 'tags' || k === 'acs' || k === 'dx_notes',
+  );
+  if (needsEmbedding) {
+    const [currentRows] = await db.query<
+      [{ title: string; summary: string; tags: string[]; acs?: string[]; dx_notes?: string }[]]
+    >('SELECT title, summary, tags, acs, dx_notes FROM $id', { id });
+    const current = currentRows?.[0];
+    if (!current) throw new Error(`updateTaskFields: task ${id.toString()} not found`);
+    const title = fields.title ?? current.title;
+    const summary = fields.summary ?? current.summary;
+    const tags = fields.tags ?? current.tags;
+    const acs = fields.acs ?? current.acs;
+    const dx_notes = fields.dx_notes ?? current.dx_notes;
+    const embedding =
+      options.embedding ?? (await embed(embeddingText({ title, summary, tags, acs, dx_notes })));
+    setClauses.push('embedding = $embedding');
+    params.embedding = embedding;
+  }
+
+  for (const key of keys) {
+    const value = fields[key];
+    if (value === undefined) {
+      setClauses.push(`${key} = NONE`);
+    } else {
+      setClauses.push(`${key} = $${key}`);
+      params[key] = value;
+    }
+  }
+
+  // The `started_at` invariant, enforced HERE because this is the GENERIC field writer: a caller
+  // that moves a task with a plain `{ state: ... }` never reaches `setTaskState`, where the
+  // clear-on-leaving-in-progress rule otherwise lives — `capture`'s merge-into and `merge`'s
+  // reopen-after-fold are both that shape. `started_at` marks the start of the CURRENT
+  // in-progress run (see TaskRecord.started_at), so no other state may carry one. Skipped when
+  // the caller names `started_at` itself: an explicit value wins over the default.
+  if (
+    fields.state !== undefined &&
+    fields.state !== 'in_progress' &&
+    !keys.includes('started_at')
+  ) {
+    setClauses.push('started_at = NONE');
+  }
+
+  const [rows] = await db.query<[TaskRecord[]]>(`UPDATE $id SET ${setClauses.join(', ')}`, params);
+  const row = rows?.[0];
+  if (!row) throw new Error(`updateTaskFields: task ${id.toString()} not found`);
+  return row;
+}
+
+export interface AppendAcOptions {
+  /** Pre-computed embedding — lets tests skip loading the real model. Default: embed() is called. */
+  embedding?: number[];
+  /** Test-only: overrides the `embed()` call itself. Ignored when `embedding` is given. */
+  embedFn?: (text: string) => Promise<number[]>;
+}
+
+/**
+ * Append an acceptance criterion to a task, deduplicated (`array::union`, same idiom as
+ * `appendMessageToTask`). APPEND, never replace: a task linked to a second message must keep the
+ * AC of the first — dropping it would silently narrow what the task is contracted to deliver.
+ *
+ * A new AC widens what the task means, not just what it must do — so it re-embeds the task from
+ * the resulting FULL text (title/summary/tags/acs/dx_notes), the same automatic regen
+ * `updateTaskFields` does for title/summary/tags. Done here (not via `updateTaskFields`) because
+ * `array::union` needs to run server-side before the resulting `acs` can be read back for the
+ * embed text.
+ */
+export async function appendAcToTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  ac: string,
+  options: AppendAcOptions = {},
+): Promise<void> {
+  await db.query('UPDATE $id SET acs = array::union(acs ?? [], [$ac])', { id, ac });
+  const [rows] = await db.query<
+    [{ title: string; summary: string; tags: string[]; acs?: string[]; dx_notes?: string }[]]
+  >('SELECT title, summary, tags, acs, dx_notes FROM $id', { id });
+  const row = rows?.[0];
+  if (!row) throw new Error(`appendAcToTask: task ${id.toString()} not found`);
+  const embedFn = options.embedFn ?? embed;
+  const embedding = options.embedding ?? (await embedFn(embeddingText(row)));
+  await db.query('UPDATE $id SET embedding = $embedding', { id, embedding });
+}
+
+/**
+ * Append one timestamped entry to a task's handoff/work-done log (see `TaskRecord.work_log`).
+ * Plain append (not `array::union`) — unlike ACs, two progress entries with the same text are two
+ * genuine events (e.g. "still investigating"), never a duplicate to collapse.
+ */
+export async function appendWorkLog(
+  db: Surreal,
+  id: RecordId<'task'>,
+  entry: string,
+): Promise<void> {
+  await db.query('UPDATE $id SET work_log = array::append(work_log ?? [], $entry)', { id, entry });
+}
+
+/** Whitespace/case-insensitive form of an AC text. The triage board is retyped by hand on every
+ * call (the AC list is not persisted on the message), so identity across calls has to survive
+ * re-typing — otherwise a re-ask reads as a brand-new AC and gets a paraphrase task minted. */
+export function acKey(ac: string): string {
+  return ac.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Live tasks already contracted to deliver `ac` (matched via `acKey`) — the dedupe lookup behind
+ * triage's merge: an AC an existing task already covers must ENRICH that task, never mint a
+ * paraphrase beside it. Archived and done tasks are excluded: a re-ask of finished work is a
+ * genuinely new demand, not something to fold into a closed record.
+ */
+export async function findTasksCoveringAc(db: Surreal, ac: string): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "SELECT * FROM task WHERE acs != NONE AND state != 'archived' AND state != 'done' ORDER BY created_at ASC, id ASC",
+  );
+  const key = acKey(ac);
+  return (rows ?? []).filter(t => (t.acs ?? []).some(a => acKey(a) === key));
+}
+
+/**
+ * Where a new mark goes in the standing order. The agent never supplies a NUMBER — it names a
+ * neighbouring TASK (or asks for the front) and the rank is derived, which is the whole point:
+ * there is no positional bookkeeping to get wrong and no way to hand in a rank that collides.
+ * Absent = append behind every existing mark (the historical behaviour).
+ */
+export interface PriorityPlacement {
+  /** Rank strictly ahead of this task's effective precedence. */
+  before?: RecordId<'task'>;
+  /** Rank strictly behind this task's effective precedence, ahead of whatever followed it. */
+  after?: RecordId<'task'>;
+  /** Rank ahead of every existing mark. */
+  first?: boolean;
+}
+
+/** Refusals `prioritizeTask` reports instead of writing a nonsensical order. */
+export class PriorityPlacementError extends Error {}
+
+/**
+ * Mark a task as taking precedence over unprioritized work (page `prioritize`).
+ *
+ * With no placement the rank is appended — max(existing)+1, first mark 0 — so naming several
+ * priorities in a row serves them in that order, and re-sending on an already-marked task keeps
+ * its rank (no demotion to the back of the queue).
+ *
+ * With a placement the rank is the MIDPOINT between the two neighbours the placement names
+ * (6 and 7 → 6.5), so inserting never rewrites another row's rank; the front is `min - 1` and the
+ * back is `max + 1`. A placement always MOVES an already-marked task — that is what it was asked
+ * for.
+ *
+ * An anchor is measured by its OWN mark when it carries one, and only otherwise by EFFECTIVE
+ * precedence (`effectiveRanks`) — so "before <unmarked subtask of a prioritized parent>" still
+ * lands ahead of the rank that subtask experiences, while a MARKED anchor is measured where the
+ * order actually puts it. Measuring a marked anchor by its effective rank is what inverted
+ * `after`: `effectiveRanks` reports the stronger INHERITED rank for a marked row under a marked
+ * parent, so the midpoint against the next RAW mark straddled the ANCESTOR and the new rank
+ * landed AHEAD of the anchor. It also refused to anchor behind a marked row whose parent is
+ * ARCHIVED, since the walk that builds `effectiveRanks` cannot reach it from any root.
+ *
+ * An anchor that carries no mark ANYWHERE is given one at the tail, immediately next to the task
+ * being placed: nothing can sit behind an unmarked task, and the point of a relative placement is
+ * to keep the two adjacent, so both join the order at the bottom rather than the call being
+ * refused (which left grouping inside the unranked pile with no expression at all).
+ *
+ * The mark is never written onto children: `nextLeaf` derives a subtree's precedence from it
+ * (see `subtreePriorities`).
+ */
+export async function prioritizeTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  placement: PriorityPlacement = {},
+  why?: string,
+): Promise<TaskRecord> {
+  const [all] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const tasks = (all ?? []).filter(t => t.state !== 'archived');
+  const key = id.toString();
+  const existing = (all ?? []).find(t => t.id.toString() === key);
+  if (!existing) throw new Error(`prioritizeTask: task ${id.toString()} not found`);
+
+  const hasPlacement =
+    placement.before !== undefined || placement.after !== undefined || placement.first === true;
+  if (!hasPlacement && existing.priority !== undefined) {
+    // Re-sending on an already-marked task keeps its rank (no demotion), but a reason sent with it
+    // is still recorded — that is the one thing such a call is asking to change.
+    if (why === undefined) return existing;
+    const [kept] = await db.query<[TaskRecord[]]>('UPDATE $id SET priority_why = $why', {
+      id,
+      why,
+    });
+    return kept?.[0] ?? existing;
+  }
+
+  // Every OTHER mark, ascending — the queue the new rank is inserted into. The task being placed
+  // is excluded so re-placing it measures the gap it is moving into, not the one it is leaving.
+  const marks = tasks
+    .filter(t => t.priority !== undefined && t.id.toString() !== key)
+    .map(t => t.priority!)
+    .sort((a, b) => a - b);
+
+  const eff = effectiveRanks(groupByParent(tasks));
+  const tail = (): number => (marks.length === 0 ? 0 : marks[marks.length - 1] + 1);
+  const neighbourRank = (target: RecordId<'task'>, label: string): number | undefined => {
+    if (target.toString() === key)
+      throw new PriorityPlacementError(`a task cannot be placed ${label} itself`);
+    const row = tasks.find(t => t.id.toString() === target.toString());
+    if (!row) throw new PriorityPlacementError(`${label} target ${target.toString()} not found`);
+    // OWN mark first: that is where this queue (and the anchor's own sibling sort) puts it. The
+    // effective rank is a FALLBACK for an unmarked anchor, never a correction of a marked one.
+    return row.priority ?? eff.get(target.toString());
+  };
+
+  let rank: number;
+  // Set when the anchor carried no mark at all and had to be given one to sit next to.
+  let anchorMark: undefined | { id: RecordId<'task'>; rank: number };
+  if (placement.first === true) {
+    rank = marks.length === 0 ? 0 : marks[0] - 1;
+  } else if (placement.before !== undefined) {
+    const target = neighbourRank(placement.before, 'before');
+    if (target === undefined) {
+      // Unranked anchor: it joins the order right behind the task being placed.
+      rank = tail();
+      anchorMark = { id: placement.before, rank: rank + 1 };
+    } else {
+      const predecessors = marks.filter(r => r < target);
+      const predecessor = predecessors[predecessors.length - 1];
+      rank = predecessor === undefined ? target - 1 : (predecessor + target) / 2;
+    }
+  } else if (placement.after !== undefined) {
+    const target = neighbourRank(placement.after, 'after');
+    if (target === undefined) {
+      // Unranked anchor: it joins the order right ahead of the task being placed.
+      const anchor = tail();
+      anchorMark = { id: placement.after, rank: anchor };
+      rank = anchor + 1;
+    } else {
+      const successor = marks.find(r => r > target);
+      rank = successor === undefined ? target + 1 : (target + successor) / 2;
+    }
+  } else {
+    rank = tail();
+  }
+
+  if (anchorMark)
+    await db.query('UPDATE $id SET priority = $priority', {
+      id: anchorMark.id,
+      priority: anchorMark.rank,
+    });
+  // The reason rides the SAME write as the rank it argues for. Omitted, it is left alone: a
+  // re-placement that says nothing must not erase the argument the previous one made.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    why === undefined
+      ? 'UPDATE $id SET priority = $priority'
+      : 'UPDATE $id SET priority = $priority, priority_why = $why',
+    { id, priority: rank, why },
+  );
+  const row = rows?.[0];
+  if (!row) throw new Error(`prioritizeTask: task ${id.toString()} not found`);
+  return row;
+}
+
+/** Every task carrying a precedence mark, strongest first — the standing priority queue the
+ * router serves before anything else (page `prioritize` renders it back to the agent). */
+export async function listPrioritized(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * FROM task WHERE priority != NONE ORDER BY priority',
+  );
+  return rows ?? [];
+}
+
+/**
+ * How many UNFINISHED tasks carry NO precedence mark — i.e. exactly the part of the pool that
+ * `listPrioritized` (and therefore the `order` page) cannot see. The `order` page prints this so a
+ * reader is never left to infer that a listing of marked rows is the whole queue; without it, a
+ * page showing only finished marks reads as "nothing here outranks my task", which is backwards.
+ *
+ * `GROUP ALL` is load-bearing: without it `count()` returns one row PER MATCH, so reading row 0
+ * caps the tally at 1.
+ */
+export async function countUnprioritizedOpen(db: Surreal): Promise<number> {
+  const [rows] = await db.query<[{ count: number }[]]>(
+    "SELECT count() FROM task WHERE priority = NONE AND state NOT IN ['archived', 'done'] GROUP ALL",
+  );
+  return rows?.[0]?.count ?? 0;
+}
+
+/** Lift a task's precedence mark (page `prioritize` with `"clear": true`) — it rejoins the plain
+ * `sort_order` walk, so a finished priority never stays wedged at the front forever. */
+export async function clearPriority(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord> {
+  // `priority_why` goes with it: a rationale for a rank that no longer exists would otherwise be
+  // printed next to the next rank this task is ever given, arguing for a placement nobody made.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'UPDATE $id SET priority = NONE, priority_why = NONE',
+    { id },
+  );
+  const row = rows?.[0];
+  if (!row) throw new Error(`clearPriority: task ${id.toString()} not found`);
+  return row;
+}
+
+/** Root tasks share a synthetic grouping key distinct from any real record id string. */
+const ROOT_KEY = '__root__';
+
+function parentKey(task: TaskRecord): string {
+  return task.parent ? task.parent.toString() : ROOT_KEY;
+}
+
+/**
+ * Deterministic sibling order: precedence first (see `subtreePriorities` — a marked subtree
+ * outranks every unmarked sibling, lower rank first), then `sort_order` ascending, tie-broken by
+ * `created_at` then `id` (the spec only mandates `sort_order`; the tie-break exists purely so DFS
+ * order is stable when two siblings share a sort_order, e.g. legacy/migrated data).
+ * `priorities` is omitted where precedence is irrelevant (plain sibling listings).
+ */
+function sortSiblings(tasks: TaskRecord[], priorities?: Map<string, number>): TaskRecord[] {
+  return [...tasks].sort((a, b) => {
+    const pa = priorities?.get(a.id.toString());
+    const pb = priorities?.get(b.id.toString());
+    if (pa !== pb) {
+      if (pa === undefined) return 1;
+      if (pb === undefined) return -1;
+      return pa - pb;
+    }
+    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+    const createdDiff = msOf(a.created_at) - msOf(b.created_at);
+    if (createdDiff !== 0) return createdDiff;
+    return a.id.toString().localeCompare(b.id.toString());
+  });
+}
+
+/**
+ * Parent -> children, over the rows this pass was GIVEN — and that qualifier is the whole rule
+ * here. Every walk in this file (`nextLeaf`, `outrankingLeaf`, `explainPick`, `prioritizeTask`,
+ * `firstOpenLeafUnder`) starts from `byParent.get(ROOT_KEY)`, so a row bucketed under a parent key
+ * that is not itself in `tasks` sits in a bucket no walk ever visits. That happens two ways: the
+ * caller filtered archived rows out (every one of those five does), or the `parent` id genuinely
+ * no longer resolves.
+ *
+ * ORPHANS ARE ADOPTED AS ROOTS. A live task under an archived parent was otherwise counted as open
+ * work by every flat tally, listed by `order`, and unservable by any sequence of calls — it also
+ * read as unmarked to `effectiveRanks` however many times `prioritize` stamped it, since that walk
+ * starts at the roots too (measured 2026-09-04 under 87nubhch0hjs505pvbiz, fixed for DISPLAY only;
+ * the compute half is oly9s1t6x52wl16mcgpb). Adoption is the one repair that fixes EXISTING rows
+ * as well as future ones: nothing has to be re-parented on disk, and it needs no cascade at
+ * archive time, so archiving stays the cheap single-row write it is. It also covers the dangling
+ * case, which no archive-time rule could — there is no archive call involved in a `parent` that
+ * stopped resolving.
+ *
+ * What it deliberately does NOT do: resurrect the archived ancestor (it is not in `tasks`, so it
+ * is never a candidate and never a prune), or skip any prune of the orphan's own — an adopted
+ * orphan is walked exactly like any other root, blockers, questions and children included. The one
+ * meaning that changes is that an archived parent no longer HIDES its live descendants; if that is
+ * not what an archive intended, the descendants wanted archiving too, and that is now a visible
+ * choice rather than a silent disappearance.
+ */
+function groupByParent(tasks: TaskRecord[]): Map<string, TaskRecord[]> {
+  const present = new Set(tasks.map(t => t.id.toString()));
+  const map = new Map<string, TaskRecord[]>();
+  for (const task of tasks) {
+    const parent = parentKey(task);
+    const key = parent !== ROOT_KEY && !present.has(parent) ? ROOT_KEY : parent;
+    const list = map.get(key);
+    if (list) list.push(task);
+    else map.set(key, [task]);
+  }
+  return map;
+}
+
+/** The `blocked_by` edges that still WAIT on something: an edge pointing at a `done`/`archived`
+ * row is finished work and holds nothing. Resolution needs the blockers themselves, so pass
+ * `byId` (keyed by `id.toString()`); an id missing from it is treated as unfinished — the
+ * conservative read for a partial SELECT, since "not in the rows I was given" is not evidence
+ * that the blocker landed. */
+export function openBlockers(task: TaskRecord, byId?: Map<string, TaskRecord>): RecordId<'task'>[] {
+  return (task.blocked_by ?? []).filter(ref => {
+    const blocker = byId?.get(ref.toString());
+    return !blocker || (blocker.state !== 'done' && blocker.state !== 'archived');
+  });
+}
+
+/** Waiting on unfinished work. Derived, like every other state in this file: WITH `byId` it looks
+ * at each blocker's state, so a wait on a finished task is no wait at all. Without `byId` it
+ * degrades to pure array membership — which is exactly the bug that made 3gm3s1vrdo4jwk0e6cv2
+ * (and its whole subtree) unservable for four sessions after its blocker finished, so every
+ * SELECTION path must pass the map. `completeTask` still strips finished ids by hand; that keeps
+ * the STORED rows tidy, this keeps a missed strip from being permanent. */
+export function isBlocked(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
+  return openBlockers(task, byId).length > 0;
+}
+
+/** `id.toString()` → row, the lookup every derivation above wants. */
+export function indexById(tasks: TaskRecord[]): Map<string, TaskRecord> {
+  return new Map(tasks.map(t => [t.id.toString(), t]));
+}
+
+/** Number of embedded questions on `task` still awaiting an answer. 0 = fully resolved.
+ * Counts with `isUnresolved`, the SAME predicate the `task_questions_state` DB event evaluates,
+ * so the stored `state` and this count can never disagree about the same row. */
+export function openQuestionCount(task: TaskRecord): number {
+  return (task.questions ?? []).filter(isUnresolved).length;
+}
+
+/** A task with an unanswered embedded question is "parked": non-actionable by derivation — not
+ * returned by nextLeaf, not counted in open/active, its subtree pruned from leaf selection, and
+ * its completion refused until every question is answered. The stop gate then asks the USER. */
+export function hasOpenQuestion(task: TaskRecord): boolean {
+  return openQuestionCount(task) > 0;
+}
+
+/**
+ * Children that still gate their parent's completion (the `complete` page's "open subitems"
+ * refusal): real
+ * pending work (`open`/`in_progress`) or an unresolved decision (`clarify` state, or a child
+ * carrying an unanswered embedded question — a question-parked child is not closed, whatever its
+ * stored state). `done` and `archived` (closed in a prior cycle) never gate.
+ * A single predicate shared by every completion/redirect gate: when the sites disagreed
+ * (`state !== 'done'` counted archived children), an umbrella with only archived children left
+ * was permanently un-completable — `counts` saw no open work and no leaf was startable, yet
+ * completion stayed PROHIBITED, deadlocking the Stop hook.
+ */
+export function pendingChildren(children: TaskRecord[]): TaskRecord[] {
+  return children.filter(
+    c =>
+      c.state === 'open' ||
+      c.state === 'in_progress' ||
+      c.state === 'clarify' ||
+      hasOpenQuestion(c),
+  );
+}
+
+/**
+ * What a task's state EFFECTIVELY is, as selection experiences it. `blocked` stays purely derived
+ * (a function of `blocked_by`/children, never stored — a stored copy would go stale the instant a
+ * blocker is lifted or a child completes). `questions` USED to be purely derived too, but is now
+ * ALSO a real value of `TaskState` itself, kept in sync by the `task_questions_state` DB event —
+ * so `hasOpenQuestion(task)` below is a belt-and-suspenders read of the exact same fact the event
+ * already wrote into `task.state`, not a second source of truth: the event is the only writer.
+ */
+export type EffectiveTaskState = 'blocked' | 'questions' | TaskState;
+
+/**
+ * Effective state of ONE task, given ALL of its direct children (pass `[]` for a leaf):
+ *
+ * 1. `done`/`archived` pass straight through. Terminal is terminal: a closed task is not
+ *    "blocked" by anything, and it is what makes rule 3 below well-founded.
+ * 2. An unresolved embedded question wins over everything else → `questions`. Clearing it takes
+ *    either the USER's answer or a settlement naming the evidence that already determines it, so
+ *    it must not be hidden behind `blocked`, which the agent clears with no such account. This
+ *    is the user's own SurrealQL sketch ("state = questions when
+ *    any question has answer == NONE, else raw state") — now also the ASSERTed DB EVENT in
+ *    schema.ts, so this check and `task.state` itself agree by construction.
+ * 3. A non-empty `blocked_by`, OR any child that still gates it (`pendingChildren`) → `blocked`.
+ *    "Parent tasks are blocked by children, always" — a parent whose children are unfinished is
+ *    not dispatchable, and reporting it as plain `open` is what made the dispatch gate say
+ *    "0 waiting on unfinished work" on a board full of parents with open children.
+ * 4. Otherwise the raw state (`open`, `in_progress`, `clarify`).
+ *
+ * Derivation only — this function NEVER writes. `setTaskState` still stores just the four writable
+ * states; every reader that wants the truth calls this.
+ */
+export function effectiveState(
+  task: TaskRecord,
+  children: TaskRecord[] = [],
+  byId?: Map<string, TaskRecord>,
+): EffectiveTaskState {
+  if (task.state === 'done' || task.state === 'archived') return task.state;
+  if (hasOpenQuestion(task)) return 'questions';
+  if (isBlocked(task, byId)) return 'blocked';
+  if (pendingChildren(children).length > 0) return 'blocked';
+  return task.state;
+}
+
+/**
+ * Effective state of EVERY task in one pass, keyed by `id.toString()` — the shape the tallies and
+ * the dispatch gate want, so they never re-derive parent/child links themselves (and never
+ * accidentally derive them from a partial SELECT: a task whose children are missing from `tasks`
+ * reads as a childless leaf, which is exactly how a parent gets mis-reported as `open`).
+ */
+export function effectiveStates(tasks: TaskRecord[]): Map<string, EffectiveTaskState> {
+  const byParent = groupByParent(tasks);
+  const byId = indexById(tasks);
+  const map = new Map<string, EffectiveTaskState>();
+  for (const task of tasks) {
+    map.set(task.id.toString(), effectiveState(task, byParent.get(task.id.toString()) ?? [], byId));
+  }
+  return map;
+}
+
+/**
+ * Precedence per subtree, derived — never stored on the descendants. A task's entry is the
+ * strongest (numerically lowest) `priority` mark carried by the task itself or by anything below
+ * it; tasks with no mark anywhere in their subtree are absent from the map and sort last.
+ * Deriving it on every pass is what makes a prioritized parent keep the lane through split,
+ * extend and move: a child gains (or loses) precedence purely by where it hangs, so the router
+ * finishes the prioritized subtree before it looks at unrelated work.
+ */
+function subtreePriorities(byParent: Map<string, TaskRecord[]>): Map<string, number> {
+  const best = new Map<string, number>();
+  function visit(task: TaskRecord): number | undefined {
+    let rank = task.priority;
+    for (const child of byParent.get(task.id.toString()) ?? []) {
+      const childRank = visit(child);
+      if (childRank !== undefined && (rank === undefined || childRank < rank)) rank = childRank;
+    }
+    if (rank !== undefined) best.set(task.id.toString(), rank);
+    return rank;
+  }
+  for (const root of byParent.get(ROOT_KEY) ?? []) visit(root);
+  return best;
+}
+
+/**
+ * The prune the router performs on the way DOWN: a task that is dependency-blocked or parked on an
+ * unanswered question takes its WHOLE subtree out of selection until that resolves. Named once so
+ * the two callers cannot drift — `dfsLeaf` applies it while walking, `selectionView` reports it to
+ * pages that scan the table flat. NOT `pendingChildren`: an umbrella that is merely waiting on its
+ * own open children is `blocked` itself, yet those children are precisely the work to serve.
+ */
+function prunesSubtree(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
+  return isBlocked(task, byId) || hasOpenQuestion(task);
+}
+
+/**
+ * Post-order DFS: descend into children first (skipping/pruning any task whose `blocked_by`
+ * is non-empty OR which carries an unanswered embedded question — in both cases its entire
+ * subtree is un-startable until the dependency/decision resolves), and only consider a task
+ * itself once none of its children yielded a leaf. A task qualifies as the leaf iff its own
+ * state is `open` AND none of its direct children are `open`/`in_progress`/`clarify` or
+ * question-parked (a non-open parent never qualifies itself, but its open children are still
+ * visited — DFS still recurses into a non-open parent's children).
+ */
+function dfsLeaf(
+  task: TaskRecord,
+  byParent: Map<string, TaskRecord[]>,
+  priorities: Map<string, number>,
+  byId: Map<string, TaskRecord>,
+): null | TaskRecord {
+  if (prunesSubtree(task, byId)) return null;
+
+  const children = sortSiblings(byParent.get(task.id.toString()) ?? [], priorities);
+  for (const child of children) {
+    const leaf = dfsLeaf(child, byParent, priorities, byId);
+    if (leaf) return leaf;
+  }
+
+  // Shared with `completeTask`'s own gate (`pendingChildren`): `done`/`archived` children never
+  // gate, so a parent whose subtasks are all done or archived is exactly as leaf-eligible as a
+  // childless one — it must not be stranded `open` with no route back to it just because it once
+  // had subtasks. Using the same predicate as completion keeps the two in lockstep: dfsLeaf never
+  // hands out a task completion would immediately refuse for a still-pending child.
+  if (task.state === 'open' && pendingChildren(children).length === 0) return task;
+  return null;
+}
+
+/**
+ * Next-task selection order (identical for `guide next`, the router's task pick, and the
+ * post-completion reselection): root tasks in `sort_order`, depth-first into each subtree, children before self,
+ * pruning any subtree whose root is blocked; the first `open` task with no open/in-progress
+ * children is the next leaf. Only non-archived tasks are considered.
+ */
+export async function nextLeaf(db: Surreal): Promise<null | TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  // Indexed BEFORE the archived filter: the walk ignores archived rows, but an archived blocker
+  // still has to be resolvable, or its dependent would read as waiting on a missing id forever.
+  const byId = indexById(rows ?? []);
+  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const byParent = groupByParent(tasks);
+  return pickLeaf(byParent, subtreePriorities(byParent), byId);
+}
+
+/** The whole-tree walk behind `nextLeaf`, split out so the start-side ban can ask the same
+ * question ("what would the router serve right now?") without re-querying. */
+function pickLeaf(
+  byParent: Map<string, TaskRecord[]>,
+  priorities: Map<string, number>,
+  byId: Map<string, TaskRecord>,
+): null | TaskRecord {
+  for (const root of sortSiblings(byParent.get(ROOT_KEY) ?? [], priorities)) {
+    const leaf = dfsLeaf(root, byParent, priorities, byId);
+    if (leaf) return leaf;
+  }
+  return null;
+}
+
+/**
+ * Precedence as a task EXPERIENCES it: the strongest mark carried by the task itself, by anything
+ * below it (`subtreePriorities`), or by any ANCESTOR — a subtask of a prioritized parent is
+ * prioritized work even though it was never marked. Note ancestors contribute their own marks
+ * only, never their subtree minimum: an unmarked parent must not launder its marked child's rank
+ * onto that child's unmarked siblings, which DFS serves strictly after it.
+ */
+function effectiveRanks(byParent: Map<string, TaskRecord[]>): Map<string, number> {
+  const subtree = subtreePriorities(byParent);
+  const eff = new Map<string, number>();
+  const strongest = (a: number | undefined, b: number | undefined): number | undefined =>
+    a === undefined ? b : b === undefined ? a : Math.min(a, b);
+  function visit(task: TaskRecord, inherited: number | undefined): void {
+    const ancestral = strongest(inherited, task.priority);
+    const rank = strongest(ancestral, subtree.get(task.id.toString()));
+    if (rank !== undefined) eff.set(task.id.toString(), rank);
+    for (const child of byParent.get(task.id.toString()) ?? []) visit(child, ancestral);
+  }
+  for (const root of byParent.get(ROOT_KEY) ?? []) visit(root, undefined);
+  return eff;
+}
+
+/**
+ * The task that BANS starting `id`, or null when nothing does — the explicit-start half of
+ * precedence (`nextLeaf` is the router half; a lower-ranked task must not be reachable by naming
+ * it either). The ban is the router's own next pick whenever that pick outranks `id`, which makes
+ * two properties fall out for free: it covers open DESCENDANTS of a prioritized task (they
+ * inherit its rank), and it can never deadlock the lane — a prioritized subtree that is blocked
+ * or question-parked yields no pick, so it bans nothing and unprioritized work stays startable.
+ */
+export async function outrankingLeaf(
+  db: Surreal,
+  id: RecordId<'task'>,
+): Promise<null | TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const byId = indexById(rows ?? []);
+  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const byParent = groupByParent(tasks);
+  const leaf = pickLeaf(byParent, subtreePriorities(byParent), byId);
+  if (!leaf || leaf.id.toString() === id.toString()) return null;
+
+  const eff = effectiveRanks(byParent);
+  const leafRank = eff.get(leaf.id.toString());
+  if (leafRank === undefined) return null; // nothing prioritized is startable — plain order rules
+  const ownRank = eff.get(id.toString());
+  return ownRank !== undefined && ownRank <= leafRank ? null : leaf;
+}
+
+/** The two facts the router's WALK knows that a flat per-row scan cannot see. */
+export interface SelectionView {
+  /** Ids sitting under a pruned ANCESTOR — the subtree `dfsLeaf` skips before it ever looks at
+   * the row itself. A task in here is not work: whatever parked or blocked its ancestor must
+   * resolve first. */
+  unreachable: Set<string>;
+  /** For each `unreachable` id, the id of the NEAREST ancestor whose own prune took it out of
+   * selection — the task that must resolve before any of it is work. Carried out of the same walk
+   * so a page refusing an unreachable task can NAME what to fix instead of only saying no. */
+  prunedBy: Map<string, string>;
+  /** Effective precedence per id (own mark, subtree minimum, or inherited from an ancestor) — the
+   * same map `outrankingLeaf` judges an explicit `start` against. Unmarked ids are absent. */
+  ranks: Map<string, number>;
+}
+
+/**
+ * Both of the above for a whole board in one pass, so a page that ranks rows flat can ask the
+ * ROUTER'S OWN questions instead of maintaining a second selection rule. `next` used to do exactly
+ * that and drifted: `effectiveState` never looks UP, so a child of a question-parked parent read
+ * as dispatchable and was advertised with a `Work it:` line that named work nobody could do
+ * (measured live on yskkwb7nva2nhmwyemfy under 5qfis16aiprz7osfa541 — task 4yx44hapzsb9ybmcj4fh).
+ *
+ * Pass the FULL table: like `effectiveStates`, this reads parent links out of the rows it is given,
+ * so a task whose ancestors are missing from `tasks` is unreachable from the roots and reports as
+ * neither pruned nor ranked.
+ */
+export function selectionView(tasks: TaskRecord[]): SelectionView {
+  const byParent = groupByParent(tasks);
+  const byId = indexById(tasks);
+  const unreachable = new Set<string>();
+  const prunedBy = new Map<string, string>();
+  /** `culprit` = the nearest ancestor ABOVE `task` that prunes, or null when none does. A task is
+   * never its own culprit: the row that carries the question/blocker is not unreachable, it is
+   * refused on its own terms (`parkedRefusal`, `depends`) with a message that fits it. */
+  function visit(task: TaskRecord, culprit: null | string): void {
+    const key = task.id.toString();
+    if (culprit !== null) {
+      unreachable.add(key);
+      prunedBy.set(key, culprit);
+    }
+    // Nearest wins: a pruning task replaces whatever pruned IT for everything below.
+    const below = prunesSubtree(task, byId) ? key : culprit;
+    for (const child of byParent.get(key) ?? []) visit(child, below);
+  }
+  for (const root of byParent.get(ROOT_KEY) ?? []) visit(root, null);
+  return { prunedBy, ranks: effectiveRanks(byParent), unreachable };
+}
+
+/** Why the router served a particular task — the answer to "why did you pick THIS one?", in the
+ * only two currencies selection actually spends: rank, and unmet dependencies. */
+export interface PickExplanation {
+  /** Effective precedence of the pick, or undefined when no mark applies to it. */
+  rank?: number;
+  /** Where that precedence comes from. `ancestor`/`subtree` name the task carrying the mark. */
+  source: 'ancestor' | 'none' | 'own' | 'subtree';
+  /** The task carrying the mark, when it is not the pick itself. */
+  markedBy?: TaskRecord;
+  /** Open tasks this pick is served ahead of (unmarked ones, and marked ones ranked behind it). */
+  aheadOf: number;
+  /** Open tasks the router passed over because they are waiting on unfinished work — effective
+   * state `blocked`, so this counts a parent waiting on its own subtasks as well as a task held by
+   * a `blocked_by` edge. Counting only the edges is what printed "0 waiting on unfinished work" on
+   * a board whose open tasks were mostly parents with open children. */
+  waiting: number;
+  /** Open tasks the router passed over because they carry an unanswered question. */
+  parked: number;
+}
+
+/**
+ * Explain a pick. Every number here is tallied in JS over one full scan — deliberately NOT with
+ * SurrealDB's `count()`, which without `GROUP ALL` returns one row per match and caps a tally read
+ * from row 0 at 1. That trap bites hardest on exactly this shape of question.
+ */
+export async function explainPick(
+  db: Surreal,
+  id: RecordId<'task'>,
+): Promise<null | PickExplanation> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const key = id.toString();
+  const pick = tasks.find(t => t.id.toString() === key);
+  if (!pick) return null;
+
+  const byParent = groupByParent(tasks);
+  const eff = effectiveRanks(byParent);
+  const rank = eff.get(key);
+
+  let source: PickExplanation['source'] = 'none';
+  let markedBy: TaskRecord | undefined;
+  if (rank !== undefined) {
+    if (pick.priority === rank) source = 'own';
+    else {
+      // An ancestor's own mark takes the credit; failing that the mark sits below, in the subtree.
+      const byId = new Map(tasks.map(t => [t.id.toString(), t] as const));
+      let cursor = pick.parent ? byId.get(pick.parent.toString()) : undefined;
+      while (cursor) {
+        if (cursor.priority === rank) {
+          source = 'ancestor';
+          markedBy = cursor;
+          break;
+        }
+        cursor = cursor.parent ? byId.get(cursor.parent.toString()) : undefined;
+      }
+      if (source === 'none') {
+        source = 'subtree';
+        markedBy = tasks.find(t => t.priority === rank && t.id.toString() !== key);
+      }
+    }
+  }
+
+  // The candidate pool is EFFECTIVE, never `t.state === 'open'`: now that a question-parked task
+  // really stores `state: 'questions'`, a raw open filter drops every parked row before the
+  // `parked` tally below can count it — the line would read "0 parked on a question" on a board
+  // holding several. `blocked` is derived (stored as 'open'), so this keeps the same rows that
+  // filter used to admit, plus the parked ones it silently lost.
+  const states = effectiveStates(tasks);
+  const others = tasks.filter(t => {
+    if (t.id.toString() === key) return false;
+    const effective = states.get(t.id.toString());
+    return effective === 'open' || effective === 'blocked' || effective === 'questions';
+  });
+  const aheadOf = others.filter(t => {
+    const other = eff.get(t.id.toString());
+    if (rank === undefined) return false;
+    return other === undefined || other > rank;
+  }).length;
+
+  return {
+    rank,
+    source,
+    markedBy,
+    aheadOf,
+    waiting: others.filter(t => states.get(t.id.toString()) === 'blocked').length,
+    parked: others.filter(t => states.get(t.id.toString()) === 'questions').length,
+  };
+}
+
+/**
+ * The transitive dependency chain of `id` — every task it is waiting on, and everything THOSE are
+ * waiting on, breadth-first over `blocked_by`. This is the "this depends on that, and that on
+ * something else" the graph is for: the router already prunes a waiting subtree, and this is what
+ * lets it SAY what the wait is. Cycle-safe by visited set (the write path refuses cycles anyway).
+ */
+export async function dependencyChain(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const byId = new Map((rows ?? []).map(t => [t.id.toString(), t] as const));
+  const seen = new Set<string>([id.toString()]);
+  const out: TaskRecord[] = [];
+  const queue = (byId.get(id.toString())?.blocked_by ?? []).map(b => b.toString());
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    const task = byId.get(current);
+    if (!task) continue;
+    out.push(task);
+    for (const next of task.blocked_by ?? []) queue.push(next.toString());
+  }
+  return out;
+}
+
+/**
+ * Post-order DFS restricted to `id`'s subtree (excluding `id` itself) — mirrors `nextLeaf`'s
+ * `dfsLeaf` selection rule (open, no open/in_progress children, blocked subtrees pruned) but
+ * scoped under a single parent instead of walking every root. It answers "the next open leaf"
+ * under a specific task, not the whole tree's next actionable item — what a completion refusal or
+ * a prep-work redirect needs to name the leaf to go do. NO production caller today: the `complete`
+ * page states its own open-subitems refusal from `pendingChildren`, and the `answer` page redirects
+ * without naming a leaf, so nothing calls in here.
+ *
+ * ADJUDICATED (y7zj3nj9lsk3yk7ea6mk): DEAD CODE, kept. Both operations that would want it already
+ * say MORE than it can: `complete`'s unfinished-subtask refusal (step.ts) names every unfinished
+ * child with its id, state and title, and `start` on a parent prints the whole `Subtasks:` list —
+ * neither wants a single leaf. The global pick is `nextLeaf`'s job and stays there. Kept because
+ * its one test is the only place `dfsLeaf`'s precedence rule is exercised scoped to a single
+ * subtree rather than over the whole table, the same "executable statement of a rule" reason
+ * `compactList` is kept for.
+ */
+export async function firstOpenLeafUnder(
+  db: Surreal,
+  id: RecordId<'task'>,
+): Promise<null | TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const byId = indexById(rows ?? []);
+  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const byParent = groupByParent(tasks);
+  const priorities = subtreePriorities(byParent);
+  const children = sortSiblings(byParent.get(id.toString()) ?? [], priorities);
+  for (const child of children) {
+    const leaf = dfsLeaf(child, byParent, priorities, byId);
+    if (leaf) return leaf;
+  }
+  return null;
+}
+
+/** Every unanswered embedded question, with the task it's parked on and its 0-based index within
+ * that task's `questions` array — `guide report`'s "Unanswered questions" pool, and the exit
+ * sequence's ask-batch source. Sorted OLDEST FIRST by `asked_at` (task id, then index, as the
+ * tiebreak — also the whole key for legacy questions with no stamp, which all sort ahead), so a
+ * newly parked question APPENDS to every surface rendering this list instead of reshuffling it.
+ * Compared via `msOf`, never `<` on the raw DateTime (the trimmed-millisecond string-compare
+ * trap).
+ *
+ * `index` is for ORDERING ONLY and must never be printed as a selector: this list is filtered to
+ * the unanswered, so its positions are not the positions of `task.questions`. Readers quote
+ * `question.id` back (see `TaskQuestion.id`). */
+export interface OpenQuestion {
+  task: TaskRecord;
+  index: number;
+  question: TaskQuestion;
+}
+export async function listOpenQuestions(db: Surreal): Promise<OpenQuestion[]> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const out: OpenQuestion[] = [];
+  for (const task of rows ?? []) {
+    (task.questions ?? []).forEach((question, index) => {
+      if (isUnresolved(question)) out.push({ task, index, question });
+    });
+  }
+  const askedMs = (q: TaskQuestion): number => (q.asked_at ? msOf(q.asked_at) : 0);
+  return out.sort(
+    (a, b) =>
+      askedMs(a.question) - askedMs(b.question) ||
+      a.task.id.toString().localeCompare(b.task.id.toString()) ||
+      a.index - b.index,
+  );
+}
+
+/** The current in-progress task, if any (there should be at most one active task at a time). */
+export async function activeTask(db: Surreal): Promise<null | TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "SELECT * FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
+  );
+  const inProgress = rows ?? [];
+  if (inProgress.length === 0) return null;
+  // Decomposing a task (the `split` page) can leave the umbrella parent `in_progress` alongside a
+  // child leaf also `in_progress` — the leaf being actively worked is always the right target,
+  // never the ancestor, however many levels deep.
+  const parentIds = new Set(inProgress.filter(t => t.parent).map(t => t.parent!.toString()));
+  return inProgress.find(t => !parentIds.has(t.id.toString())) ?? inProgress[0];
+}
+
+/**
+ * Stamp the one-shot "this changed while you were working it" notice — the LAST-RESORT channel for
+ * parallel triage (see `TaskRecord.change_notice`). Only worth stamping on a task somebody is
+ * executing right now; a change to an open task is simply read when it is started.
+ * Notices accumulate: two changes before the agent looks are two lines, none lost.
+ */
+export async function stampChangeNotice(
+  db: Surreal,
+  id: RecordId<'task'>,
+  notice: string,
+): Promise<void> {
+  await db.query(
+    'UPDATE $id SET change_notice = string::join("\n", change_notice ?? "", $notice)',
+    {
+      id,
+      notice,
+    },
+  );
+}
+
+/**
+ * Read the pending notice AND clear it in the same call, so it reaches exactly one page: whichever
+ * one the agent hits first. Returns '' when there is nothing pending.
+ */
+export async function takeChangeNotice(db: Surreal, id: RecordId<'task'>): Promise<string> {
+  const [rows] = await db.query<[{ change_notice?: string }[]]>(
+    'UPDATE $id SET change_notice = NONE RETURN BEFORE',
+    { id },
+  );
+  return (rows?.[0]?.change_notice ?? '').trim();
+}
+
+/** All tasks currently in `in_progress` state (enforcement: only 1 should exist at a time). */
+export async function allInProgressTasks(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "SELECT * FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
+  );
+  return rows ?? [];
+}
+
+export interface TaskCounts {
+  open: number;
+  active: number;
+  blocked: number;
+  questions: number;
+  clarify: number;
+  done: number;
+  archived: number;
+  /** Every task that is neither `done` nor `archived` — the honest size of the pool, counted
+   * straight off the state and independent of every bucket below it. This is the number the
+   * SurrealQL `SELECT count() FROM task WHERE state NOT IN ['archived','done'] GROUP ALL`
+   * returns, and it exists because `open` is far smaller and was being read as if it were this. */
+  remaining: number;
+  /** Non-terminal, unblocked tasks excluded from every other task bucket because they carry an
+   * unanswered embedded question. Previously these fell into NO bucket at all: they were visible
+   * only through the `questions` tally, which counts QUESTIONS, not tasks. */
+  parked: number;
+}
+
+/** One bucket per EFFECTIVE state — total, not `Partial`, so adding a state is a type error here
+ * rather than a task that silently lands in no bucket at all. (Runtime data can still hold a state
+ * outside the union; `counts` guards that case explicitly.) */
+const EFFECTIVE_COUNT_KEY: Record<EffectiveTaskState, keyof TaskCounts> = {
+  open: 'open',
+  in_progress: 'active',
+  clarify: 'clarify',
+  blocked: 'blocked',
+  questions: 'parked',
+  done: 'done',
+  archived: 'archived',
+};
+
+/**
+ * Every task bucket is keyed off its EFFECTIVE state (`effectiveState`), never the raw `state`
+ * column: `blocked` therefore counts a non-empty `blocked_by` AND a parent whose children are
+ * unfinished ("parent tasks are blocked by children, always"), which is what the raw column
+ * cannot say. Before this, a parent with open children was tallied as `open` — dispatchable — so
+ * the surface printed `blocked: 0` next to a non-zero `questions`/`parked` on a board full of
+ * parents waiting on their subtasks, and the dispatch gate could not tell blocked work from
+ * actionable work. `questions` = the total number of unresolved embedded questions; every task
+ * carrying one is "parked" and is NOT counted as `open`/`active` — a question-parked task is not
+ * workable until the USER answers it, or a worker settles it on named evidence (the stop gate
+ * forces the ask for whatever is still genuinely theirs), so it must never keep the session
+ * "actionable".
+ *
+ * `questions` is tallied over EVERY task, blocked included, because it gates the two doors that
+ * render `listOpenQuestions()` (step's all-clear ask batch and `guide report`). Skipping blocked
+ * tasks here undercounted the pool, and orphaned it outright when every question-carrying task
+ * happened to be blocked. The task-bucket counters below keep their either/or split.
+ *
+ * That either/or split is what made the line dishonest: `open` is "dispatchable right now", but
+ * it was the only task total on the surface, so `open: 2` was read as "2 tasks left" while 35
+ * rows were not done. `remaining` is that true pool size, tallied straight off the state and
+ * NOT derived from the buckets, and `parked` gives the question-held tasks a bucket of their own
+ * instead of leaving them representable only as a count of questions. `open` still means exactly
+ * "dispatchable right now" — the meaning every dispatch gate (`guide next`/`status` exit codes,
+ * `orchestrationState`, `probeChildCounts`, the plugin's lane stop gates) branches on; deriving it
+ * is what finally makes it TRUE, since a parent with unfinished children was never dispatchable
+ * (`nextLeaf` has always refused to serve one) yet was counted here as if it were.
+ */
+export async function counts(db: Surreal): Promise<TaskCounts> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const tasks = rows ?? [];
+
+  const result: TaskCounts = {
+    open: 0,
+    active: 0,
+    blocked: 0,
+    questions: 0,
+    clarify: 0,
+    done: 0,
+    archived: 0,
+    remaining: 0,
+    parked: 0,
+  };
+  const states = effectiveStates(tasks);
+  for (const task of tasks) {
+    result.questions += openQuestionCount(task);
+    const terminal = task.state === 'done' || task.state === 'archived';
+    if (!terminal) result.remaining++;
+    const effective = states.get(task.id.toString());
+    // Guarded, not indexed blindly: an unguarded lookup buckets any row outside `TaskState` under
+    // the literal key `undefined`, which then reaches the `--json` surface as `"undefined": null`
+    // (NaN). An unknown state stays in `remaining` and in no bucket — exactly what it did before
+    // this was derived. The schema ASSERTs the enum and migrates every legacy state (e.g. the
+    // removed 'question' and 'flagged' values) on startup, so this guard should never fire against
+    // a live row — kept as defense against a future schema change predating a similar migration.
+    const key = effective ? EFFECTIVE_COUNT_KEY[effective] : undefined;
+    if (key) result[key]++;
+  }
+  return result;
+}
+
+/** Every non-done, non-archived task — an "active" pool (spec: "active tasks only —
+ * done/archived skipped"), sorted by id for a deterministic list.
+ *
+ * CALLER STATUS (grep-verified 2026-08-30): ZERO callers anywhere — no page, no subcommand, not
+ * even a test. VERDICT: DEAD CODE, not a gap. It backed the wizard's tag-propagation candidate
+ * list and its relate-step picker; both jobs now live on pages that build their own sets —
+ * `offerTagPropagation` (behind `capture`/`triage`/`retag`) runs `searchTasks`, and the `capture`
+ * page's duplicate "link" verdict resolves one named id via `findTaskByShortId`. Neither wants a
+ * whole-table active dump. Kept, not deleted, per this task's scope; if a page ever needs the
+ * active pool it should call this rather than re-filter `listAllTasks`. */
+export async function listActiveTasks(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  return (rows ?? [])
+    .filter(t => t.state !== 'done' && t.state !== 'archived')
+    .sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+}
+
+// `latestCreatedOpenTask` (most recently created open task — the cross-process meaning of a 'new'
+// token) was REMOVED here, adjudicated under y7zj3nj9lsk3yk7ea6mk: zero references in the whole
+// package, not even a test, and no page ever needs the selector it offered — `capture`'s receipt
+// prints the id of the row it just created (`✓ filed <id> "<title>"`), so "the task I just
+// logged" is always already an explicit id by the time the next step process starts.
+
+/** Every task regardless of state — a browse surface needs done/archived tasks available for its
+ * show-archived/show-done toggles, which `listActiveTasks` deliberately excludes. `compactList`'s
+ * own `showArchived`/`showDone` options do the display-time filtering; this just supplies the
+ * unfiltered set display.ts's contract calls for. Sorted by id, matching `listActiveTasks`'s
+ * convention. Called by `step.ts`'s `effectiveStateMap` and `showDependencies` (the `depends`
+ * page), and inside this module by the stale-reference sweeps `findStaleFormalLinks` and
+ * `findStaleTextMentions`. */
+export async function listAllTasks(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  return (rows ?? []).sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+}
+
+/** Raw per-tag counts across every task — the source for the `triage`/`capture` pages' "pick from
+ * existing" tag list (spec: "ui(14) filter(9) testing(7) ... [all DB tags, frequency desc]");
+ * ordering/display formatting is the caller's job (see `step.ts`'s `renderTagFreq`). */
+export async function tagFrequencies(db: Surreal): Promise<Map<string, number>> {
+  const [rows] = await db.query<[{ tags: string[] }[]]>('SELECT tags FROM task');
+  const counts = new Map<string, number>();
+  for (const row of rows ?? []) {
+    for (const tag of row.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Fetch a single task by its full record id, or `null` if it doesn't exist. */
+export async function getTask(db: Surreal, id: RecordId<'task'>): Promise<null | TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  return rows?.[0] ?? null;
+}
+
+/**
+ * Normalizes a user-typed record-id token: strips the `<table>:` prefix when (and only when) it
+ * names the EXPECTED table, so full record-form ids (`task:xxxx` / `context:xxxx`) round-trip
+ * through prompts even though the UI usually shows the short suffix — some surfaces (e.g. the
+ * `[-|task:...]` blocked marker's raw ids, dumps, error messages) print the full form, and an LLM
+ * pasting one of those back must not be rejected. Any OTHER prefix (e.g. `context:` at a
+ * task-id prompt) is NOT stripped — the token stays as-is and simply matches nothing unless a
+ * record genuinely has that literal id. THE single shared resolver for every id-accepting prompt
+ * (via `findTaskByShortId` below plus the direct short-id comparisons in `actions/f.ts`) — do not
+ * re-implement prefix handling per prompt.
+ */
+export function stripTablePrefix(token: string, table: 'context' | 'message' | 'task'): string {
+  const prefix = `${table}:`;
+  return token.startsWith(prefix) ? token.slice(prefix.length) : token;
+}
+
+/** Resolves a display-form short id (the `RecordId.id` suffix shown everywhere in the UI, e.g.
+ * `db/schema.ts`'s `shortId()`) back to its task record — the lookup behind every "Task ID:" /
+ * "task"/"IDs" field on every page (the `depends` page's blockers, the `interrupt` page's target
+ * pick, `move`/`group`/`merge`/`reorder`'s operands). Accepts the full
+ * `task:<id>` record form too (see `stripTablePrefix`). `null` when no such record exists (caller
+ * decides how to handle an unknown id). */
+export async function findTaskByShortId(db: Surreal, shortId: string): Promise<null | TaskRecord> {
+  return getTask(db, new RecordId('task', stripTablePrefix(shortId, 'task')));
+}
+
+/** Resolves full-record-id strings — the shape `DeleteResult.unblocked` stores — back to
+ * `TaskRecord`s, same `type::record($id)` pattern as `recallReset`'s string-id lookups. The
+ * `delete` page needs titles to report unblocked tasks (mirroring the completion flow's
+ * `Unblocked: <id> "<title>"` line), which `DeleteResult.unblocked`'s bare id strings don't carry.
+ * Skips (rather than throws on) any id no longer resolvable — the right behaviour after a
+ * cascade. Production caller: `runDelete` (step.ts), whose receipt resolves through this.
+ *
+ * ADJUDICATED (y7zj3nj9lsk3yk7ea6mk): GAP, not dead code — and worse than the sentence above
+ * says. `runDelete` prints NEITHER the titles nor the bare ids: its receipt is only
+ * `deleted <id> "<title>" (+N descendant(s))`, so a delete that frees other work says nothing
+ * about it, while the completion flow for the same event prints
+ * `N task(s) unblocked — they waited only on <id>` with titles. Consumer page: `delete`. Filed as
+ * a follow-up naming that page (see this function's sibling gaps `getBlockedBy`/`getRelatedBy`,
+ * which the same page needs for its pre-confirmation blast radius). */
+export async function getTasksByIds(db: Surreal, ids: string[]): Promise<TaskRecord[]> {
+  const tasks: TaskRecord[] = [];
+  for (const id of ids) {
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM type::record($id)', { id });
+    const task = rows?.[0];
+    if (task) tasks.push(task);
+  }
+  return tasks;
+}
+
+/** Direct children of `id`, sibling-order (`sort_order` ascending) — the "this task already has
+ * subitems" re-decompose check on the `split` page. */
+export async function getChildren(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * FROM task WHERE parent = $id ORDER BY sort_order',
+    { id },
+  );
+  return rows ?? [];
+}
+
+/**
+ * Appends `blockerIds` to `id`'s `blocked_by` (deduplicated, self-refs skipped — the schema's
+ * `task_no_self_block` event would throw on those anyway). The one write path for every
+ * "add a blocker" flow: the `depends` page (declare a hard wait) and the `interrupt` page (adds
+ * the interrupting task's id to the paused active task's `blocked_by`).
+ */
+export async function addBlockers(
+  db: Surreal,
+  id: RecordId<'task'>,
+  blockerIds: RecordId<'task'>[],
+): Promise<TaskRecord> {
+  const current = await getTask(db, id);
+  if (!current) throw new Error(`addBlockers: task ${id.toString()} not found`);
+
+  const merged = [...(current.blocked_by ?? [])];
+  const seen = new Set(merged.map(b => b.toString()));
+  for (const blockerId of blockerIds) {
+    const key = blockerId.toString();
+    if (key === id.toString() || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(blockerId);
+  }
+
+  const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET blocked_by = $blocked_by', {
+    id,
+    blocked_by: merged,
+  });
+  const row = rows?.[0];
+  if (!row) throw new Error(`addBlockers: task ${id.toString()} not found`);
+  return row;
+}
+
+/** Root-first ancestor chain of `id` (excluding `id` itself) — feeds `breadcrumb`'s "shows full
+ * content of each" ancestor box. Defense-in-depth: guards against a corrupted `parent` cycle
+ * (e.g. a task that ends up as its own ancestor) with a visited-set — on revisit it stops and
+ * returns what it has rather than looping forever, since data corruption shouldn't hang the
+ * CLI. */
+export async function getAncestors(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
+  const chain: TaskRecord[] = [];
+  const visited = new Set<string>([id.toString()]);
+  const [selfRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  let current = selfRows?.[0];
+  while (current?.parent) {
+    const parentKey = current.parent.toString();
+    if (visited.has(parentKey)) {
+      console.warn(`getAncestors: parent cycle detected at ${parentKey} — stopping walk.`);
+      break;
+    }
+    visited.add(parentKey);
+    const [parentRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', {
+      id: current.parent,
+    });
+    const parent = parentRows?.[0];
+    if (!parent) break;
+    chain.unshift(parent);
+    current = parent;
+  }
+  return chain;
+}
+
+/** Recursive context: task + linked messages + parent task + parent messages, upward.
+ * `parent` is the SAME shape, so callers can walk `ctx.parent.parent…` to the root. */
+export interface RecursiveContext {
+  task: TaskRecord;
+  linkedMessageIds: RecordId<'message'>[];
+  parent?: RecursiveContext;
+}
+
+export async function loadRecursiveContext(
+  db: Surreal,
+  id: RecordId<'task'>,
+  maxDepth = 10,
+): Promise<null | RecursiveContext> {
+  const visited = new Set<string>([id.toString()]);
+
+  const [taskRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const task = taskRows?.[0];
+  if (!task) return null;
+
+  const linkedMessageIds = task.messages ?? [];
+  const context: RecursiveContext = { task, linkedMessageIds };
+
+  // `cursor` walks upward while `context` stays pinned to the REQUESTED task — callers read
+  // `ctx.task` and walk `ctx.parent…`, so returning any other node of the chain hands them the
+  // wrong task and an ancestry that always looks empty.
+  let cursor = context;
+  let current = task;
+  let depth = 1;
+  while (current?.parent && depth < maxDepth) {
+    const parentKey = current.parent.toString();
+    if (visited.has(parentKey)) break;
+    visited.add(parentKey);
+
+    const [parentRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', {
+      id: current.parent,
+    });
+    const parent = parentRows?.[0];
+    if (!parent) break;
+
+    cursor.parent = { task: parent, linkedMessageIds: parent.messages ?? [] };
+    cursor = cursor.parent;
+    current = parent;
+    depth++;
+  }
+
+  return context;
+}
+
+/** Thrown by `completeTask` when the task has children that aren't `done` yet — the `complete`
+ * page's leaf-first rule. */
+export class HasOpenChildren extends Error {
+  constructor(public readonly count: number) {
+    super(`Cannot complete — task has ${count} open subitem${count === 1 ? '' : 's'}.`);
+  }
+}
+
+/** Thrown by `completeTask` when the task itself carries an unanswered embedded question —
+ * completing would lose the decision. Answer it (or delete it) first. */
+export class HasOpenQuestions extends Error {
+  constructor(public readonly count: number) {
+    super(`Cannot complete — task has ${count} unanswered question${count === 1 ? '' : 's'}.`);
+  }
+}
+
+/** Thrown by `moveTask` when the requested new parent is the task itself or one of its descendants. */
+export class CycleError extends Error {
+  constructor(id: string, newParent: string) {
+    super(`Cannot move ${id} under ${newParent} — that would orphan the subtree in a cycle.`);
+  }
+}
+
+export interface ExpiringItem {
+  /** Full record form (`task:x` / `context:x`) — `kind` says which table it came from, so a
+   * printer can strip the prefix (`stripTablePrefix`) and show the short suffix users read. */
+  id: string;
+  kind: 'context' | 'task';
+  summary: string;
+  /** What to call the row when `summary` is blank (which archived rows often are). A task's
+   * `title`; a context row has no title, so it repeats its own `text` — its only human label. */
+  title: string;
+}
+
+export interface UnblockResult {
+  unblocked: TaskRecord[];
+  expiring: ExpiringItem[];
+}
+
+export interface DeleteResult {
+  deleted: string[];
+  unblocked: string[];
+  orphanedContext: string[];
+  staleMentions: { taskId: string; mention: string }[];
+}
+
+/**
+ * Reverse lookup for `blocked_by`, per spike/references.ts: only the `<~(table FIELD field)`
+ * operator form works on this build — `.refs()` and `<~table(field)` are broken.
+ */
+async function findBlockers(db: Surreal, targetId: RecordId<'task'>): Promise<RecordId<'task'>[]> {
+  const [rows] = await db.query<[{ blockers: RecordId<'task'>[] }[]]>(
+    'SELECT <~(task FIELD blocked_by) AS blockers FROM $id',
+    { id: targetId },
+  );
+  return rows?.[0]?.blockers ?? [];
+}
+
+/** Full task records for every task blocked by `id` — an "items blocked by this one" display.
+ * Same reverse-lookup query as `findBlockers`, re-fetched as full records since the caller needs
+ * titles to display, not just ids. Production caller: `runDelete`'s blast-radius preview
+ * (step.ts); the `depends` and `work` pages render the forward direction (`blocked_by`) only.
+ *
+ * Name reads backwards on purpose-by-accident: this returns the DEPENDENTS (tasks whose
+ * `blocked_by` array points AT `id`), not `id`'s own blockers — `findBlockers`, which it wraps,
+ * is the reverse lookup.
+ *
+ * ADJUDICATED (y7zj3nj9lsk3yk7ea6mk): GAP. `runDelete`'s confirmation states one fact — "<id>
+ * AND its whole subtree will be removed" — and nothing anywhere previews the tasks that were
+ * WAITING on it, so the most destructive page in the protocol asks for confirmation without
+ * showing the blast radius it is asking about. No page expresses that preview today. Consumer
+ * page: `delete`, together with `getRelatedBy` and `getTasksByIds`. */
+export async function getBlockedBy(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
+  const blockerIds = await findBlockers(db, id);
+  const tasks: TaskRecord[] = [];
+  for (const blockerId of blockerIds) {
+    const task = await getTask(db, blockerId);
+    if (task) tasks.push(task);
+  }
+  return tasks;
+}
+
+/**
+ * Manual unblock strip (completion is NOT deletion — the REFERENCE cascade only fires on
+ * DELETE). Strips `targetId` from every referencing task's `blocked_by` and returns the tasks
+ * whose array became empty (= newly unblocked, since blockedness is derived).
+ */
+async function stripBlockerAndReport(
+  db: Surreal,
+  targetId: RecordId<'task'>,
+): Promise<TaskRecord[]> {
+  const blockerIds = await findBlockers(db, targetId);
+  const emptied: TaskRecord[] = [];
+  for (const blockerId of blockerIds) {
+    const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET blocked_by -= $target', {
+      id: blockerId,
+      target: targetId,
+    });
+    const updated = rows?.[0];
+    if (updated && (updated.blocked_by ?? []).length === 0) emptied.push(updated);
+  }
+  return emptied;
+}
+
+/**
+ * Ids of the context rows the orphan countdown must not touch: BOTH ends of a `supersedes` and
+ * BOTH ends of a `corrects` pointer.
+ *
+ * A row another row supersedes is unreferenced by design — `supersedeContext` moves its references
+ * onto the replacement — so the plain "nobody cites it" test would put every retraction on a
+ * deletion countdown, turning `supersede-context` (which promises the row "stays readable, flagged
+ * on both sides") into a slow `delete-context` and destroying the evidence of what was believed
+ * and why. A retirement is not an orphan.
+ *
+ * The row DOING the correcting (or the retiring) needs the same exemption, symmetrically:
+ * `correct-context` repoints nothing, because the corrected row is still the right row to brief
+ * from, so a correcting row never gains a `context_refs` citation and `correctContext` leaves its
+ * counter alone on purpose. If it expires, `corrects` is declared `REFERENCE ON DELETE THEN
+ * { UPDATE $this SET corrects -= $reference; }` — deleting either end strips the pointer from the
+ * other, and the rows that were flagged as partly stale go straight back to rendering as fully
+ * correct, which is the exact state the feature exists to end, restored with no trace. Citation
+ * cannot cure it from the outside either: `link-context` refuses a superseded row by design.
+ */
+function contextsExemptFromOrphanCountdown(contexts: ContextRecord[]): Set<string> {
+  const exempt = new Set<string>();
+  for (const c of contexts) {
+    const relatives = [c.supersedes, ...(c.corrects ?? [])].filter(r => r !== undefined);
+    if (relatives.length === 0) continue;
+    exempt.add(c.id.toString());
+    for (const r of relatives) exempt.add(r.toString());
+  }
+  return exempt;
+}
+
+/**
+ * Context counter maintenance (spec "Counter maintenance"): any context entry with no
+ * referencing task AND `counter IS NONE` starts its countdown at 1000. Scans the whole table —
+ * cheap at guide-cli's scale, and reused by completion/delete/merge alike.
+ */
+async function orphanCheckContexts(db: Surreal): Promise<string[]> {
+  const [contextRows] = await db.query<[ContextRecord[]]>('SELECT * FROM context');
+  const [taskRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const contexts = contextRows ?? [];
+  const tasks = taskRows ?? [];
+
+  const exempt = contextsExemptFromOrphanCountdown(contexts);
+
+  const orphaned: string[] = [];
+  for (const ctx of contexts) {
+    if (ctx.counter !== undefined) continue;
+    if (exempt.has(ctx.id.toString())) continue;
+    const referenced = tasks.some(t =>
+      (t.context_refs ?? []).some(r => r.toString() === ctx.id.toString()),
+    );
+    if (!referenced) {
+      await db.query('UPDATE $id SET counter = 1000', { id: ctx.id });
+      orphaned.push(ctx.id.toString());
+    }
+  }
+  return orphaned;
+}
+
+const STALE_MENTION_FIELDS = [
+  'title',
+  'original',
+  'verify',
+  'why',
+  'dx_notes',
+  'answer',
+] as const satisfies readonly (keyof TaskRecord)[];
+
+/** Scans every remaining task's text fields for human-written mentions of a deleted/merged id or legacy_id. */
+async function scanStaleMentions(
+  db: Surreal,
+  idStr: string,
+  legacyId: string | undefined,
+): Promise<{ taskId: string; mention: string }[]> {
+  const patterns = legacyId ? [idStr, legacyId] : [idStr];
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const tasks = rows ?? [];
+
+  const seen = new Set<string>();
+  const mentions: { taskId: string; mention: string }[] = [];
+  for (const task of tasks) {
+    for (const field of STALE_MENTION_FIELDS) {
+      const value = task[field];
+      if (typeof value !== 'string') continue;
+      for (const pattern of patterns) {
+        if (!value.includes(pattern)) continue;
+        const key = `${task.id.toString()} ${pattern}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        mentions.push({ taskId: task.id.toString(), mention: pattern });
+      }
+    }
+  }
+  return mentions;
+}
+
+/** All ids in the subtree rooted at `id`, including `id` itself. Order is unspecified. */
+async function collectSubtreeIds(db: Surreal, id: RecordId<'task'>): Promise<RecordId<'task'>[]> {
+  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE parent = $id', {
+    id,
+  });
+  let ids = [id];
+  for (const child of childRows ?? []) {
+    ids = ids.concat(await collectSubtreeIds(db, child.id));
+  }
+  return ids;
+}
+
+/** Deletes `id` and its whole subtree, children first (post-order) — matches the spec's one delete path. */
+async function deleteRecursive(db: Surreal, id: RecordId<'task'>): Promise<string[]> {
+  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE parent = $id', {
+    id,
+  });
+  let deleted: string[] = [];
+  for (const child of childRows ?? []) {
+    deleted = deleted.concat(await deleteRecursive(db, child.id));
+  }
+  await db.query('DELETE $id', { id });
+  deleted.push(id.toString());
+  return deleted;
+}
+
+/**
+ * Mark a task done. Guards: already-`done` is a no-op; a task with any pending child (see
+ * `pendingChildren`) throws `HasOpenChildren` (the `complete` page — work proceeds leaf-first),
+ * UNLESS `options.allowOpenChildren` is set. That opt-in exists for the one shape the leaf-first
+ * rule is wrong about: a SURVEY/PLAN parent whose done-when is that the plan EXISTS and whose
+ * children are the follow-up work it does not perform. Only the `complete` page passes it, and
+ * only when the worker declared `"subtreeOwned": false` AND verified every one of the parent's
+ * own criteria itself — see the gate in step.ts, which is where that judgement is made.
+ * Completion is not deletion —
+ * the id is manually stripped from every `blocked_by` (the REFERENCE cascade only fires on
+ * DELETE). Root-task completion additionally runs the counter-maintenance decrement pass
+ * (spec "Counter maintenance" / the root-task completion trigger) — archived tasks and
+ * context counters step down by 1, anything reaching <=0 is flagged as `expiring` (NEVER deleted
+ * inline; that only happens later, deliberately, in housekeeping). A row already at <=0 is left
+ * alone: the counter floors there and the row is reported EXACTLY ONCE, on the completion that
+ * ended its countdown.
+ */
+export async function completeTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  options: { allowOpenChildren?: boolean } = {},
+): Promise<UnblockResult> {
+  const [selfRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const self = selfRows?.[0];
+  if (!self) throw new Error(`completeTask: task ${id.toString()} not found`);
+  if (self.state === 'done') return { unblocked: [], expiring: [] };
+
+  const openQuestions = openQuestionCount(self);
+  if (openQuestions > 0) throw new HasOpenQuestions(openQuestions);
+
+  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE parent = $id', {
+    id,
+  });
+  const openChildren = pendingChildren(childRows ?? []);
+  if (openChildren.length > 0 && options.allowOpenChildren !== true)
+    throw new HasOpenChildren(openChildren.length);
+
+  // State goes through `setTaskState`, not a raw UPDATE: reaching `done` also lifts the priority
+  // mark and clears the `started_at` liveness stamp, and a second copy of those rules here would
+  // drift.
+  await setTaskState(db, id, 'done');
+
+  const unblocked = await stripBlockerAndReport(db, id);
+
+  const expiring: ExpiringItem[] = [];
+  if (self.parent === undefined) {
+    const [archivedRows] = await db.query<[TaskRecord[]]>(
+      "SELECT * FROM task WHERE state = 'archived'",
+    );
+    for (const t of archivedRows ?? []) {
+      if (t.archive_counter === undefined) continue;
+      // Already at the end of its countdown: it was reported on the completion that took it to
+      // zero and is now waiting for the deliberate housekeeping delete. Skipping it is BOTH the
+      // floor (the counter can never go negative, so `stateMarker` cannot render "[archived|-37]")
+      // and the once-only guarantee — without it every later root completion re-pushed the same
+      // row, which is how one receipt came to list 163 long-dead rows.
+      if (t.archive_counter <= 0) continue;
+      const next = t.archive_counter - 1;
+      await db.query('UPDATE $id SET archive_counter = $counter', { id: t.id, counter: next });
+      if (next <= 0)
+        expiring.push({ id: t.id.toString(), kind: 'task', summary: t.summary, title: t.title });
+    }
+
+    const [contextRows] = await db.query<[ContextRecord[]]>('SELECT * FROM context');
+    // Same exemption `orphanCheckContexts` applies at STAMP time, applied to the DECREMENT too —
+    // otherwise it only stops NEW counters and every counter stamped before it landed keeps
+    // marching a retraction into the expiry review pool. Measured on the live store: nine
+    // superseded rows fell ~65 steps in four days under the stamp-only guard, and the correcting
+    // row `mv1qjsv5uexucx6b2z2w` was at 841. Freezing is the ONLY route, because `link-context`
+    // refuses a superseded row by design, so a citation cannot take one off its countdown from the
+    // outside either. Freeze, do not clear: the existing value is left exactly where it stands
+    // rather than reset to NONE, so nothing rewrites live rows.
+    const exemptContexts = contextsExemptFromOrphanCountdown(contextRows ?? []);
+    for (const c of contextRows ?? []) {
+      if (c.counter === undefined) continue;
+      if (c.counter <= 0) continue;
+      if (exemptContexts.has(c.id.toString())) continue;
+      const next = c.counter - 1;
+      await db.query('UPDATE $id SET counter = $counter', { id: c.id, counter: next });
+      if (next <= 0)
+        expiring.push({ id: c.id.toString(), kind: 'context', summary: c.text, title: c.text });
+    }
+
+    await orphanCheckContexts(db);
+  }
+
+  return { unblocked, expiring };
+}
+
+/**
+ * Similarity floor for flagging two tasks as the same piece of work, checked at the exact
+ * "question/answer point" the user named (right after `answerTask` records a user answer —
+ * see below). Higher than `SEMANTIC_DUPLICATE_THRESHOLD` (0.68, step.ts's capture-time duplicate
+ * warning against a short "ask" string): this check runs against each task's FULL content
+ * (title+summary+tags+acs+dx_notes) plus the answer text that just landed, so there is more
+ * signal to work with and a higher bar is affordable without missing real overlap.
+ */
+export const MERGE_CANDIDATE_THRESHOLD = 0.75;
+
+/** Marks a `TaskQuestion.ask` as one this module parked itself (a "merge candidate?" flag,
+ * `parkMergeCandidate` below) rather than one the LLM or user wrote — the flagging point AND the
+ * merge point (below, in `answerTask`) are the SAME mechanism (an embedded question) so both
+ * halves of "discoverable at those points, and merged when needed" go through one code path.
+ * The other task's short id is embedded right after the marker so the answer, when it comes back
+ * affirmative, knows what to merge into without any extra lookup table. */
+const MERGE_CANDIDATE_MARKER = '[merge-candidate:';
+
+function encodeMergeCandidateAsk(otherSid: string, otherTitle: string, similarity: number): string {
+  return (
+    `${MERGE_CANDIDATE_MARKER}${otherSid}] This task may be the same work as ${otherSid} ` +
+    `"${otherTitle}" (similarity ${similarity.toFixed(2)}). Reply "yes"/"merge" to fold this ` +
+    'task into it, or "no" to keep them separate.'
+  );
+}
+
+/** Extracts the other task's short id from a `MERGE_CANDIDATE_MARKER`-flagged ask, or `null` if
+ * `ask` was not one of ours. */
+function parseMergeCandidateAsk(ask: string): null | string {
+  if (!ask.startsWith(MERGE_CANDIDATE_MARKER)) return null;
+  const end = ask.indexOf(']', MERGE_CANDIDATE_MARKER.length);
+  if (end === -1) return null;
+  return ask.slice(MERGE_CANDIDATE_MARKER.length, end);
+}
+
+/** A reply this module treats as "yes, go ahead and merge" — deliberately narrow (a bare
+ * "yes"/"y"/"merge", optionally with trailing words) so an ambiguous or explanatory answer never
+ * triggers a destructive merge by accident. Anything else is treated as a decline: the question
+ * is still recorded as answered (the user's decision, verbatim), the two tasks simply stay
+ * separate. */
+function isAffirmativeMergeAnswer(answer: string): boolean {
+  return /^\s*(yes|y|merge)\b/i.test(answer);
+}
+
+export interface MergeCandidate {
+  task: TaskRecord;
+  similarity: number;
+}
+
+/**
+ * Overlap detection for the merge-candidate flag: semantic search (the same `searchTasks`
+ * mechanism `search`/capture-time duplicate-check use, per this codebase's existing
+ * embedding infra — no new NLP layer) over `task`'s own content plus any freshly answered text,
+ * filtered to exclude `task` itself and its ancestors/descendants (a parent and its child are
+ * related by DESIGN, not "the same piece of work" — merging them would just be `merge`'s existing
+ * fold-into-parent case, not this heuristic's job). Returns candidates at or above `threshold`,
+ * highest similarity first.
+ */
+export async function findMergeCandidates(
+  db: Surreal,
+  task: TaskRecord,
+  extraText = '',
+  threshold = MERGE_CANDIDATE_THRESHOLD,
+  options: SearchTasksOptions = {},
+): Promise<MergeCandidate[]> {
+  const queryText = extraText ? `${embeddingText(task)} | ${extraText}` : embeddingText(task);
+  const results = await searchTasks(db, queryText, 5, options);
+  const excluded = new Set<string>([task.id.toString()]);
+  for (const ancestor of await getAncestors(db, task.id)) excluded.add(ancestor.id.toString());
+  for (const descendant of await getDescendants(db, task.id))
+    excluded.add(descendant.id.toString());
+
+  return results
+    .filter(r => Number.isFinite(r.similarity) && r.similarity >= threshold)
+    .filter(r => !excluded.has(r.task.id.toString()))
+    .map(r => ({ task: r.task, similarity: r.similarity }))
+    .sort((a, b) => b.similarity - a.similarity);
+}
+
+/** Parks a merge-candidate question on `task` flagging `candidate` — the safer default over
+ * auto-merging (design decision: merging is destructive and hard to reverse on a shared tracker,
+ * so overlap SURFACES for a human "yes"/"no" rather than silently collapsing two tasks). Skips if
+ * `task` already carries an unanswered flag for the very same candidate, so re-answering other
+ * questions on a task already flagged for this pair never piles up duplicate asks. */
+export async function parkMergeCandidate(
+  db: Surreal,
+  task: TaskRecord,
+  candidate: MergeCandidate,
+): Promise<void> {
+  const otherSid = shortId(candidate.task.id);
+  const already = (task.questions ?? []).some(
+    q => isUnresolved(q) && parseMergeCandidateAsk(q.ask) === otherSid,
+  );
+  if (already) return;
+  const questions = [
+    ...(task.questions ?? []),
+    {
+      id: newQuestionId(),
+      ask: encodeMergeCandidateAsk(otherSid, candidate.task.title, candidate.similarity),
+      asked_at: new DateTime(),
+      verify: 'user replies "yes"/"merge" (fold this task into the other) or "no" (keep separate)',
+      summary: `possible merge with ${otherSid} "${candidate.task.title}"`,
+    },
+  ];
+  await db.query('UPDATE $id SET questions = $questions', { id: task.id, questions });
+}
+
+/**
+ * Record the USER's answer on the embedded question with id `questionId` — the write behind the
+ * `answer` step page. The task stays in whatever state it was; when the LAST unanswered question
+ * is answered it simply re-enters the actionable pool (actionability is derived, not a state
+ * flip), so no state write and no unblock strip here.
+ *
+ * Clarify tasks (state `clarify`) REOPEN the same way answering a question does — never close.
+ * Answering used to jump straight to `state=done`, closing the task with zero implementation ever
+ * happening: recording an answer is not evidence that the work is finished, and only `completeTask`
+ * (a real check command, exit 0) may set `done`. Reopening puts it back in the actionable pool —
+ * genuine user-facing decisions belong on the `questions[]` mechanism instead (see `runQuestion` /
+ * `runAnswer` in step.ts), whose answer path already reopens correctly; this branch only exists so
+ * a still-live legacy `clarify` row is never trapped non-actionable by an answer that used to look
+ * like it finished the work.
+ *
+ * Addressed BY ID, never by position: the surfaces the user reads list only the UNANSWERED
+ * questions, so a position quoted from that list points at a different entry of `questions[]` as
+ * soon as anything is answered — and the write path cannot tell, so the answer lands silently on
+ * the wrong question. The positional form is therefore gone, not merely deprecated; an id either
+ * resolves to the question the reader meant or throws.
+ */
+export interface AnswerTaskOptions {
+  /** Pre-computed embedding for the merge-candidate search — lets tests skip the real model. */
+  embedding?: number[];
+  /** Overrides `MERGE_CANDIDATE_THRESHOLD` for this call — test-only. */
+  threshold?: number;
+  /** Skips merge-candidate detection entirely (never skips ACTING on an already-flagged
+   * merge-candidate question that just got answered — that is the merge point itself, not the
+   * detection this flag is for). Default false. */
+  skipMergeDetection?: boolean;
+}
+
+export interface AnswerTaskResult {
+  unanswered: number;
+  task: TaskRecord;
+  /** Set when THIS answer was itself the "yes" on a merge-candidate question — the merge point:
+   * `id` was folded away, `task` above is now the SURVIVING keeper (not `id`'s own row, which no
+   * longer exists), and this names what it merged into. */
+  merged?: { into: RecordId<'task'>; title: string };
+  /** Set when this answer's new content surfaced a NEW merge-candidate flag (parked on `task` as
+   * an embedded question, not yet acted on) — the discovery point. */
+  mergeCandidate?: MergeCandidate;
+}
+
+export async function answerTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  answer: string,
+  questionId?: string,
+  options: AnswerTaskOptions = {},
+): Promise<AnswerTaskResult> {
+  const [selfRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const self = selfRows?.[0];
+  if (!self) throw new Error(`answerTask: task ${id.toString()} not found`);
+
+  if (self.state === 'clarify') {
+    // `started_at = NONE` explicitly: this is a raw state write, not a `setTaskState` call, so
+    // the clear-on-leaving-in-progress rule that helper owns does not apply here. A clarify row
+    // can still be carrying a stamp (the paths that put it there write `state` alone), and
+    // `started_at` means "start of the CURRENT in-progress run" — reopening is not one.
+    await db.query('UPDATE $id SET state = $state, answer = $answer, started_at = NONE', {
+      id,
+      state: 'open',
+      answer,
+    });
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+    const reopened = rows?.[0] ?? self;
+    return applyMergeDetection(db, reopened, answer, { unanswered: 0, task: reopened }, options);
+  }
+
+  const questions = self.questions ?? [];
+  if (questions.length === 0) {
+    throw new Error(`answerTask: task ${id.toString()} has no embedded questions`);
+  }
+  if (questionId === undefined) {
+    throw new Error(
+      `answerTask: question id required — task ${id.toString()} has ${questions.length} question(s): ${questions.map(q => q.id).join(', ')}`,
+    );
+  }
+  const questionIndex = questions.findIndex(q => q.id === questionId);
+  if (questionIndex === -1) {
+    throw new Error(
+      `answerTask: no question ${questionId} on task ${id.toString()} — it has ${questions.map(q => q.id).join(', ')}`,
+    );
+  }
+  const target = questions[questionIndex];
+  if (target.answer !== undefined) {
+    throw new Error(
+      `answerTask: question ${questionId} on task ${id.toString()} is already answered`,
+    );
+  }
+
+  // The merge point: this question is ITSELF a merge-candidate flag parked by
+  // `parkMergeCandidate` (below), so an affirmative reply performs the merge right here, at the
+  // exact question/answer point that revealed the overlap — never silently, since it required a
+  // human "yes" first (design decision: auto-merging on a shared production tracker is too
+  // destructive to do without one).
+  const flaggedOtherSid = parseMergeCandidateAsk(target.ask);
+  if (flaggedOtherSid && isAffirmativeMergeAnswer(answer)) {
+    const updated = [...questions];
+    updated[questionIndex] = { ...target, answer, answered_at: new DateTime() };
+    await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+    const other = await findTaskByShortId(db, flaggedOtherSid);
+    if (other) {
+      await mergeTasks(db, other.id, id);
+      const [keeperRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: other.id });
+      const keeper = keeperRows?.[0] ?? other;
+      return {
+        unanswered: openQuestionCount(keeper),
+        task: keeper,
+        merged: { into: other.id, title: other.title },
+      };
+    }
+    // Flagged task no longer resolves (e.g. deleted separately since the flag was parked) —
+    // record the answer as a decline-equivalent rather than throwing on a stale reference.
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+    return { unanswered: updated.filter(isUnresolved).length, task: rows?.[0] ?? self };
+  }
+
+  const updated = [...questions];
+  updated[questionIndex] = { ...target, answer, answered_at: new DateTime() };
+  await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const result: AnswerTaskResult = {
+    unanswered: updated.filter(isUnresolved).length,
+    task: rows?.[0] ?? self,
+  };
+  if (flaggedOtherSid) return result; // declined merge — no further detection needed this call
+  return applyMergeDetection(db, result.task, answer, result, options);
+}
+
+/**
+ * Loads `id`, finds the question `questionId` on it, and refuses by id — never by position, the
+ * same rule `answerTask` enforces (see `TaskQuestion.id`). Shared by `settleQuestion` and
+ * `reviseQuestion` so the three refusals (task gone / no questions at all / no such id) read
+ * identically wherever a question is addressed, and so neither verb can drift into resolving one
+ * by index.
+ */
+async function loadQuestion(
+  db: Surreal,
+  id: RecordId<'task'>,
+  questionId: string,
+  caller: string,
+): Promise<{ index: number; question: TaskQuestion; questions: TaskQuestion[]; task: TaskRecord }> {
+  const [selfRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const task = selfRows?.[0];
+  if (!task) throw new Error(`${caller}: task ${id.toString()} not found`);
+  const questions = task.questions ?? [];
+  if (questions.length === 0) {
+    throw new Error(`${caller}: task ${id.toString()} has no embedded questions`);
+  }
+  const index = questions.findIndex(q => q.id === questionId);
+  if (index === -1) {
+    throw new Error(
+      `${caller}: no question ${questionId} on task ${id.toString()} — it has ${questions.map(q => q.id).join(', ')}`,
+    );
+  }
+  return { index, question: questions[index], questions, task };
+}
+
+export interface SettleQuestionResult {
+  /** Questions on the task still holding it (`isUnresolved`) AFTER this settlement. */
+  unresolved: number;
+  task: TaskRecord;
+  /** The question as stored now — settled, still readable, still unanswered. */
+  question: TaskQuestion;
+}
+
+/**
+ * SETTLE question `questionId` on the resolution that recorded evidence (or the code) already
+ * determines — the third exit from a parked question, beside the user's answer and a move.
+ *
+ * The rule this narrows: a worker must never answer a question whose answer is a genuine
+ * PREFERENCE, or a decision about the user's own machine, product or priorities. It must settle
+ * one the tracker or the code has already decided, because leaving that parked spends a user
+ * interruption on a question nobody needs to be asked and freezes the task until they pay it.
+ *
+ * A settlement is NOT an answer, and the storage enforces that rather than asking callers to
+ * remember it: `settled`/`settled_by` are their own fields and `answer` is left untouched, so no
+ * surface can render this as the user's words and a later real answer still overrides it in
+ * place (the settlement stays beside it, so the override is auditable).
+ *
+ * `evidence` is MANDATORY — the same shape as `supersedeContext`, which never retires a row into
+ * thin air but always INTO the row that replaced it. Without it a settlement would be
+ * indistinguishable from the fabricated answer this whole path exists to avoid, so it is refused
+ * rather than defaulted.
+ *
+ * Nothing is deleted: the ask, its verify and its summary stay on the task exactly as parked.
+ * Clearing the park is the `task_questions_state` event's job, off the `questions[]` write below
+ * — never a state assignment here (see `runQuestion`'s clobber note in step.ts).
+ */
+export async function settleQuestion(
+  db: Surreal,
+  id: RecordId<'task'>,
+  questionId: string,
+  settled: string,
+  evidence: string,
+): Promise<SettleQuestionResult> {
+  const { index, question, questions } = await loadQuestion(db, id, questionId, 'settleQuestion');
+  if (settled.trim() === '') {
+    throw new Error(
+      'settleQuestion: settled value required — say what the evidence determines, in one sentence',
+    );
+  }
+  if (evidence.trim() === '') {
+    throw new Error(
+      'settleQuestion: evidence required — name what determined it (a task, row, file or measurement a reader can check); a question is never settled into thin air',
+    );
+  }
+  if (question.answer !== undefined && question.answer !== '') {
+    throw new Error(
+      `settleQuestion: question ${questionId} on task ${id.toString()} is already answered by the user`,
+    );
+  }
+  if (question.settled !== undefined && question.settled !== '') {
+    throw new Error(
+      `settleQuestion: question ${questionId} on task ${id.toString()} is already settled — by: ${question.settled_by}`,
+    );
+  }
+  const updated = [...questions];
+  updated[index] = { ...question, settled, settled_at: new DateTime(), settled_by: evidence };
+  await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  return {
+    question: updated[index],
+    task: rows?.[0],
+    unresolved: updated.filter(isUnresolved).length,
+  };
+}
+
+export interface RetractAnswerResult {
+  task: TaskRecord;
+  /** The question as stored now — answer intact, retraction beside it. */
+  question: TaskQuestion;
+}
+
+/**
+ * RETRACT the recorded answer on question `questionId`, INTO the thing that replaces it.
+ *
+ * A recorded answer can be wrong: the user gave one and corrected themselves afterwards. Every
+ * existing exit was closed — `answerTask` would overwrite words they really said, `reviseQuestion`
+ * refuses an answered question on purpose (rewriting the ask re-points those words), and the only
+ * workaround left the WRONG ANSWER STANDING UNQUALIFIED wherever a question renders, one enrich
+ * note away from a worker acting on it.
+ *
+ * So the answer is NOT touched — that field is the user's words and nothing else ever writes there
+ * (see `TaskQuestion.answer`). The retraction is stored beside it and rendered inline AT the
+ * answer (display.ts `questionsBlock`), which is what makes the stale wording unreadable as
+ * current while keeping it readable as history.
+ *
+ * `replacement` is MANDATORY, exactly as a settlement's evidence and a superseded context row's
+ * successor are: an answer is never retracted into thin air, always INTO the question, task, note
+ * or prose that now stands. `evidence` is mandatory too — normally the user's own later words,
+ * quoted — so no answer of theirs is ever marked wrong on an agent's say-so alone.
+ *
+ * Refused on an UNANSWERED question (there are no recorded words to retract — revise the ask
+ * instead) and on an already-retracted one (a second call would overwrite the recorded retraction
+ * and its evidence).
+ *
+ * Resolution is deliberately UNCHANGED: the question keeps its answer, so its task is not
+ * re-parked on it. What replaces the answer carries the open decision — a fresh question, if one
+ * is needed.
+ */
+export async function retractAnswer(
+  db: Surreal,
+  id: RecordId<'task'>,
+  questionId: string,
+  replacement: string,
+  evidence: string,
+): Promise<RetractAnswerResult> {
+  const { index, question, questions } = await loadQuestion(db, id, questionId, 'retractAnswer');
+  if (replacement.trim() === '') {
+    throw new Error(
+      'retractAnswer: replacement required — name what stands instead; an answer is never retracted into thin air',
+    );
+  }
+  if (evidence.trim() === '') {
+    throw new Error(
+      "retractAnswer: evidence required — quote what says the answer was wrong (normally the user's own later words)",
+    );
+  }
+  if (question.answer === undefined || question.answer === '') {
+    throw new Error(
+      `retractAnswer: question ${questionId} on task ${id.toString()} is not answered — there are no recorded words to retract; revise the ask instead`,
+    );
+  }
+  if (question.answer_retracted_to !== undefined && question.answer_retracted_to !== '') {
+    throw new Error(
+      `retractAnswer: the answer on question ${questionId} of task ${id.toString()} is already retracted in favour of: ${question.answer_retracted_to}`,
+    );
+  }
+  const updated = [...questions];
+  updated[index] = {
+    ...question,
+    answer_retracted_at: new DateTime(),
+    answer_retracted_by: evidence,
+    answer_retracted_to: replacement,
+  };
+  await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  return { question: updated[index], task: rows?.[0] };
+}
+
+export interface ReviseQuestionFields {
+  ask?: string;
+  summary?: string;
+  verify?: string;
+}
+
+export interface ReviseQuestionResult {
+  /** Which of ask/verify/summary actually changed, in that order. */
+  changed: (keyof ReviseQuestionFields)[];
+  /** The wording this call superseded — `question.revisions` at its new last position. */
+  previous: QuestionRevision;
+  question: TaskQuestion;
+  task: TaskRecord;
+}
+
+/**
+ * REVISE an unresolved question's ask/verify/summary in place, keeping the superseded wording
+ * readable in `revisions` (oldest first, so `revisions[0]` is always the ORIGINAL).
+ *
+ * For the question written from a diagnosis that was later disproved. The alternatives were to
+ * park a SECOND question — which asks the user the same thing twice, once wrongly — or to move
+ * the stale one somewhere and hope; neither corrects the text the user will actually be shown.
+ *
+ * Refused once the question is resolved, in either direction: an answered question's ask is the
+ * one the user answered and rewriting it would silently re-point their words, and a settled one's
+ * ask is the one the recorded evidence was matched against. Correct it BEFORE it resolves, or
+ * park a new question.
+ */
+export async function reviseQuestion(
+  db: Surreal,
+  id: RecordId<'task'>,
+  questionId: string,
+  fields: ReviseQuestionFields,
+): Promise<ReviseQuestionResult> {
+  const { index, question, questions } = await loadQuestion(db, id, questionId, 'reviseQuestion');
+  if (question.answer !== undefined && question.answer !== '') {
+    throw new Error(
+      `reviseQuestion: question ${questionId} on task ${id.toString()} is already answered — revising the ask would re-point the user's recorded words`,
+    );
+  }
+  if (question.settled !== undefined && question.settled !== '') {
+    throw new Error(
+      `reviseQuestion: question ${questionId} on task ${id.toString()} is already settled on evidence — revising the ask would re-point that settlement`,
+    );
+  }
+  const next: TaskQuestion = { ...question };
+  const changed: (keyof ReviseQuestionFields)[] = [];
+  for (const key of ['ask', 'verify', 'summary'] as const) {
+    const value = fields[key];
+    if (value === undefined || value.trim() === '' || value === question[key]) continue;
+    next[key] = value;
+    changed.push(key);
+  }
+  if (changed.length === 0) {
+    throw new Error(
+      `reviseQuestion: nothing to revise on ${questionId} — send a non-empty, actually different "ask", "verify" and/or "summary"`,
+    );
+  }
+  const previous: QuestionRevision = {
+    ask: question.ask,
+    revised_at: new DateTime(),
+    summary: question.summary,
+    verify: question.verify,
+  };
+  next.revisions = [...(question.revisions ?? []), previous];
+  const updated = [...questions];
+  updated[index] = next;
+  await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  return { changed, previous, question: next, task: rows?.[0] };
+}
+
+/**
+ * Shared tail of `answerTask`'s two non-merge-answer paths (clarify reopen, normal question
+ * answer): runs `findMergeCandidates` against the just-answered task's current content + the
+ * fresh answer text, and — per the safer-default design decision — PARKS a merge-candidate
+ * question rather than merging outright when it finds one. Reloads the task afterward so the
+ * caller's `task` reflects the newly parked question.
+ */
+async function applyMergeDetection(
+  db: Surreal,
+  task: TaskRecord,
+  answer: string,
+  result: AnswerTaskResult,
+  options: AnswerTaskOptions,
+): Promise<AnswerTaskResult> {
+  if (options.skipMergeDetection) return result;
+  const candidates = await findMergeCandidates(db, task, answer, options.threshold, {
+    embedding: options.embedding,
+  });
+  const top = candidates[0];
+  if (!top) return result;
+  await parkMergeCandidate(db, task, top);
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+  return { ...result, task: rows?.[0] ?? task, mergeCandidate: top };
+}
+
+/**
+ * The one delete path (spec "Formal references — REFERENCE cascade + one delete path"): capture
+ * the would-be-unblocked set BEFORE deleting (the REFERENCE cascade auto-strips `blocked_by`/
+ * `related_to`/`context_refs` on DELETE, but only reports nothing — we query first to be able to
+ * report it), recursively delete children, then context orphan-check, then the stale
+ * text-mention scan.
+ */
+export async function deleteTaskDeep(db: Surreal, id: RecordId<'task'>): Promise<DeleteResult> {
+  const [selfRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const self = selfRows?.[0];
+  if (!self) throw new Error(`deleteTaskDeep: task ${id.toString()} not found`);
+
+  const subtreeIds = await collectSubtreeIds(db, id);
+  const subtreeKeys = new Set(subtreeIds.map(i => i.toString()));
+
+  const candidateBlockers = new Map<string, RecordId<'task'>>();
+  for (const nodeId of subtreeIds) {
+    for (const blockerId of await findBlockers(db, nodeId)) {
+      const key = blockerId.toString();
+      if (!subtreeKeys.has(key)) candidateBlockers.set(key, blockerId);
+    }
+  }
+
+  const deleted = await deleteRecursive(db, id);
+
+  // A candidate only unblocks if the delete cascade emptied its `blocked_by` entirely — it may
+  // still have other blockers outside this subtree (spec: "unblock iff it was their LAST blocker").
+  const unblocked: string[] = [];
+  for (const [key, blockerId] of candidateBlockers) {
+    const [rows] = await db.query<[{ blocked_by: RecordId<'task'>[] }[]]>(
+      'SELECT blocked_by FROM $id',
+      { id: blockerId },
+    );
+    if ((rows?.[0]?.blocked_by ?? []).length === 0) unblocked.push(key);
+  }
+
+  const orphanedContext = await orphanCheckContexts(db);
+  const staleMentions = await scanStaleMentions(db, id.toString(), self.legacy_id);
+
+  return { deleted, unblocked, orphanedContext, staleMentions };
+}
+
+/** Deduplicated union of two record-id arrays, excluding any id present in `exclude` (self-refs). */
+function unionRefs<T extends { toString(): string }>(
+  a: T[] | undefined,
+  b: T[] | undefined,
+  exclude: T[],
+): T[] {
+  const excluded = new Set(exclude.map(e => e.toString()));
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const item of [...(a ?? []), ...(b ?? [])]) {
+    const key = item.toString();
+    if (excluded.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
+  }
+  return result;
+}
+
+/** Thrown by `mergeTasks` when `foldId` is the keeper itself or one of the keeper's ancestors —
+ * folding an ancestor into its own descendant would reparent the keeper under itself (step 2
+ * reparents ALL of fold's children, including the keeper, onto the keeper), corrupting the tree
+ * and hanging any subsequent `getAncestors` walk. */
+export class MergeCycleError extends Error {
+  constructor(keepId: string, foldId: string) {
+    super(
+      `Cannot merge ${foldId} into ${keepId} — ${foldId} is the keeper or an ancestor of it; move/reorder first.`,
+    );
+  }
+}
+
+/**
+ * The `merge` page's write path — folds `foldId` into `keepId` (keeper keeps its record id). Appends fold's
+ * title/summary to the keeper's `dx_notes`, reparents fold's children under the keeper (not the
+ * keeper's parent), unions the REFERENCE arrays (minus self-refs), carries the fold's EMBEDDED
+ * questions (answered and unanswered alike) onto the keeper, repoints any task blocking on
+ * fold to block on the keeper instead, then deletes fold WITHOUT recursing into children (they
+ * were already moved) — reusing the same context-orphan-check and stale-mention-scan helpers as
+ * `deleteTaskDeep` rather than duplicating that logic.
+ *
+ * Guards against the ancestor-cycle case (fold === keeper, or fold is an ancestor of keeper)
+ * BEFORE any write: reparenting fold's children (including the keeper itself, in that case) onto
+ * the keeper would self-parent the keeper and hang every future `getAncestors` call.
+ */
+export async function mergeTasks(
+  db: Surreal,
+  keepId: RecordId<'task'>,
+  foldId: RecordId<'task'>,
+): Promise<DeleteResult> {
+  const [keepRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: keepId });
+  const [foldRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: foldId });
+  const keeper = keepRows?.[0];
+  const fold = foldRows?.[0];
+  if (!keeper) throw new Error(`mergeTasks: keeper ${keepId.toString()} not found`);
+  if (!fold) throw new Error(`mergeTasks: fold ${foldId.toString()} not found`);
+
+  if (foldId.toString() === keepId.toString()) {
+    throw new MergeCycleError(keepId.toString(), foldId.toString());
+  }
+  const keeperAncestors = await getAncestors(db, keepId);
+  if (keeperAncestors.some(a => a.id.toString() === foldId.toString())) {
+    throw new MergeCycleError(keepId.toString(), foldId.toString());
+  }
+
+  // 1. Append fold's text (+ verify/why, if set) to the keeper's dx_notes, and union
+  // files/messages/acs onto the keeper — otherwise fold's verify criterion, rationale,
+  // touched-files list, acceptance criteria, and message history are silently discarded when fold
+  // is deleted in step 5. Losing the ACs would narrow what the surviving task is contracted to
+  // deliver, which is exactly the promise the merge was supposed to preserve.
+  const verifyNote = fold.verify ? ` | verify: ${fold.verify}` : '';
+  const whyNote = fold.why ? ` | why: ${fold.why}` : '';
+  const newDxNotes = `${keeper.dx_notes ?? ''} | merged: ${fold.title} — ${fold.summary}${verifyNote}${whyNote}`;
+  const newFiles = unionRefs(keeper.files, fold.files, []);
+  const newMessages = unionRefs(keeper.messages, fold.messages, []);
+  // Left as NONE when neither side had ACs — an empty array would claim "triaged, zero criteria".
+  const newAcs = unionRefs(keeper.acs, fold.acs, []);
+  // Questions are EMBEDDED on the task row (`TaskQuestion`), not a reference array, so the union
+  // above never reached them and the `DELETE $id` in step 5 destroyed them outright — an
+  // unanswered one is a USER decision, and it went with no receipt at all. They are CARRIED, not
+  // refused: a merge asserts the two rows are the SAME work, so the decision's subject survives on
+  // the keeper; and writing `questions[]` is precisely what makes the `task_questions_state` event
+  // park the keeper (schema.ts), which is the visible hint the silent loss never produced. Refusing
+  // instead was the alternative considered and rejected — `answerTask`'s merge-candidate route
+  // calls this function AFTER committing the user's "yes", where a pre-write throw has no refusal
+  // channel and would leave an answered-but-unmerged row. Deduped by id, keeper's copy winning:
+  // `runQuestionMove` moves a question by id between tasks, so both rows can legitimately hold the
+  // same handle only if one was moved back and forth, and the keeper's is the live one. Resolved
+  // (answered/settled) questions carry too, as HISTORY — they gate nothing (`isUnresolved`) and
+  // dropping them would erase a decision that was already made.
+  const keeperQuestions = keeper.questions ?? [];
+  const newQuestions = [
+    ...keeperQuestions,
+    ...(fold.questions ?? []).filter(q => !keeperQuestions.some(k => k.id === q.id)),
+  ];
+  await db.query(
+    `UPDATE $id SET dx_notes = $dx_notes, files = $files, messages = $messages${newAcs.length > 0 ? ', acs = $acs' : ''}${newQuestions.length > 0 ? ', questions = $questions' : ''}`,
+    {
+      id: keepId,
+      dx_notes: newDxNotes,
+      files: newFiles,
+      messages: newMessages,
+      ...(newAcs.length > 0 ? { acs: newAcs } : {}),
+      ...(newQuestions.length > 0 ? { questions: newQuestions } : {}),
+    },
+  );
+
+  // 2. Reparent fold's children under the keeper (not the keeper's parent).
+  await db.query('UPDATE task SET parent = $keepId WHERE parent = $foldId', { keepId, foldId });
+
+  // 3. Union blocked_by/related_to/context_refs onto the keeper, minus self-refs to either side.
+  const newBlockedBy = unionRefs(keeper.blocked_by, fold.blocked_by, [keepId, foldId]);
+  const newRelatedTo = unionRefs(keeper.related_to, fold.related_to, [keepId, foldId]);
+  const newContextRefs = unionRefs(keeper.context_refs, fold.context_refs, []);
+  await db.query(
+    'UPDATE $id SET blocked_by = $blocked_by, related_to = $related_to, context_refs = $context_refs',
+    {
+      id: keepId,
+      blocked_by: newBlockedBy,
+      related_to: newRelatedTo,
+      context_refs: newContextRefs,
+    },
+  );
+
+  // 4. Repoint any other task blocking on fold to block on the keeper instead.
+  const [blockerRows] = await db.query<[TaskRecord[]]>(
+    'SELECT * FROM task WHERE blocked_by CONTAINS $foldId',
+    {
+      foldId,
+    },
+  );
+  for (const blocker of blockerRows ?? []) {
+    if (blocker.id.toString() === keepId.toString()) continue; // keeper's array already finalized in step 3
+    const rest = (blocker.blocked_by ?? []).filter(b => b.toString() !== foldId.toString());
+    if (!rest.some(b => b.toString() === keepId.toString())) rest.push(keepId);
+    await db.query('UPDATE $id SET blocked_by = $blocked_by', { id: blocker.id, blocked_by: rest });
+  }
+
+  // 4b. Repoint any other task RELATED to fold to be related to the keeper instead — same
+  // repoint-not-drop treatment as step 4, so a `related_to` link survives the merge instead of
+  // silently vanishing when the REFERENCE ON DELETE cascade strips fold from it in step 5.
+  const [relatedRows] = await db.query<[TaskRecord[]]>(
+    'SELECT * FROM task WHERE related_to CONTAINS $foldId',
+    { foldId },
+  );
+  for (const related of relatedRows ?? []) {
+    if (related.id.toString() === keepId.toString()) continue; // keeper's array already finalized in step 3
+    const rest = (related.related_to ?? []).filter(r => r.toString() !== foldId.toString());
+    if (!rest.some(r => r.toString() === keepId.toString())) rest.push(keepId);
+    await db.query('UPDATE $id SET related_to = $related_to', { id: related.id, related_to: rest });
+  }
+
+  // 4c. Repoint every OTHER table that can hold a `record<task>` reference to fold — the sweep the
+  // formal REFERENCE clauses don't cover: `claude_note.task` has REFERENCE ON DELETE UNSET (would
+  // just go NONE, losing which task the note was captured alongside) and `message.task_context`
+  // has NO REFERENCE clause at all (would be left pointing at a now-deleted record — the literal
+  // dangling-id case the merge's reference sweep exists to prevent). Both are updated BEFORE the
+  // DELETE in step 5 so nothing is left referencing fold once it is gone.
+  await db.query('UPDATE claude_note SET task = $keepId WHERE task = $foldId', {
+    keepId,
+    foldId,
+  });
+  await db.query('UPDATE message SET task_context = $keepId WHERE task_context = $foldId', {
+    keepId,
+    foldId,
+  });
+
+  // 5. Delete fold — no child recursion (they were moved in step 2) — reusing the delete helpers.
+  await db.query('DELETE $id', { id: foldId });
+  const orphanedContext = await orphanCheckContexts(db);
+  const staleMentions = await scanStaleMentions(db, foldId.toString(), fold.legacy_id);
+
+  // Auto-reopen keeper and ancestors if keeper is done and fold is open (spec: "merge with new
+  // (open) task, it must reopen").
+  if (keeper.state === 'done' && fold.state === 'open') {
+    let ancestorId = keepId;
+    for (;;) {
+      const [ancestors] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: ancestorId });
+      const ancestor = ancestors?.[0];
+      if (!ancestor) break;
+      if (ancestor.state === 'done') {
+        await setTaskState(db, ancestorId, 'open');
+      }
+      if (!ancestor.parent) break;
+      ancestorId = ancestor.parent;
+    }
+  }
+
+  // `unblocked` is always empty here by construction: step 4 already repointed every
+  // blocker-of-fold onto the keeper before this DELETE runs, so nothing is left blocking on fold.
+  return { deleted: [foldId.toString()], unblocked: [], orphanedContext, staleMentions };
+}
+
+/**
+ * Recall-reset (spec "Counter maintenance" — parity with the old CLI's
+ * `resetArchivedCountersOnRecall`): if `text` mentions an archived task's id or `legacy_id`,
+ * reset that task's `archive_counter` to 100, along with its subtree, parent, blockers, and
+ * dependents — referencing something proves it's still alive. Active tasks never carry a
+ * countdown (see `unarchive`), so only members of that related set that are THEMSELVES
+ * `archived` get stamped; open/etc. relatives are left untouched. Returns the ids actually reset.
+ */
+export async function recallReset(db: Surreal, text: string): Promise<string[]> {
+  const [archivedRows] = await db.query<[TaskRecord[]]>(
+    "SELECT * FROM task WHERE state = 'archived'",
+  );
+  const archived = archivedRows ?? [];
+  const matched = archived.filter(
+    t => text.includes(t.id.toString()) || (t.legacy_id && text.includes(t.legacy_id)),
+  );
+  if (matched.length === 0) return [];
+
+  const [allRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const all = allRows ?? [];
+  const byParent = groupByParent(all);
+  const byId = new Map(all.map(t => [t.id.toString(), t]));
+
+  function collectDescendantIds(taskId: RecordId<'task'>): string[] {
+    const children = byParent.get(taskId.toString()) ?? [];
+    return children.flatMap(c => [c.id.toString(), ...collectDescendantIds(c.id)]);
+  }
+
+  const candidateIds = new Set<string>();
+  for (const task of matched) {
+    candidateIds.add(task.id.toString());
+    for (const descId of collectDescendantIds(task.id)) candidateIds.add(descId);
+    if (task.parent) candidateIds.add(task.parent.toString());
+    for (const blockerId of task.blocked_by ?? []) candidateIds.add(blockerId.toString());
+    for (const dependent of all) {
+      if ((dependent.blocked_by ?? []).some(b => b.toString() === task.id.toString())) {
+        candidateIds.add(dependent.id.toString());
+      }
+    }
+  }
+
+  const resetIds: string[] = [];
+  for (const idStr of candidateIds) {
+    if (byId.get(idStr)?.state !== 'archived') continue; // active tasks never carry a countdown
+    await db.query('UPDATE type::record($id) SET archive_counter = 100', { id: idStr });
+    resetIds.push(idStr);
+  }
+  return resetIds;
+}
+
+/** Unarchive — active tasks never carry a countdown, so the counter is cleared, not zeroed.
+ * `started_at` goes with it: an archived row that still carries a stamp (one of the raw
+ * state writes put it there) must not re-enter the pool claiming a run is under way.
+ *
+ * ADJUDICATED (y7zj3nj9lsk3yk7ea6mk): DEAD CODE, kept — and the pre-adjudication guess that this
+ * was one of the two obvious GAPs was WRONG. Un-archiving IS already expressed:
+ * `{"page":"state","task":"<id>","to":"open"}` runs `setTaskState`, whose archived→active arm
+ * clears `archive_counter` to NONE for exactly this reason, so no page is missing.
+ *
+ * What survives the comparison is the `started_at` clause: `setTaskState` only clears the stamp
+ * when it is LEAVING `in_progress`, so it would carry a stamp forward out of an archived row,
+ * where this function clears it unconditionally. That state is unreachable through production
+ * code (every archived write — `setTaskState`, `archiveAllDone`, schema.ts's flagged sweep —
+ * already sets `started_at = NONE`), so it is a latent inconsistency, not a live bug. Kept as the
+ * tested statement of that invariant rather than deleted, which is the only reason to keep it. */
+export async function unarchive(db: Surreal, id: RecordId<'task'>): Promise<void> {
+  await db.query("UPDATE $id SET state = 'open', archive_counter = NONE, started_at = NONE", {
+    id,
+  });
+}
+
+/**
+ * The `move` page's write path — reparents a task (or un-parents it, when `newParent` is
+ * `null`); the `group` page reuses it to reparent each child. Throws
+ * `CycleError` when `newParent` is the task itself or one of its own descendants, which would
+ * orphan the subtree in a cycle.
+ */
+export async function moveTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  newParent: null | RecordId<'task'>,
+  moveChildren = true,
+): Promise<void> {
+  if (newParent) {
+    const subtreeIds = await collectSubtreeIds(db, id);
+    if (subtreeIds.some(s => s.toString() === newParent.toString())) {
+      throw new CycleError(id.toString(), newParent.toString());
+    }
+    await db.query('UPDATE $id SET parent = $newParent', { id, newParent });
+  } else {
+    await db.query('UPDATE $id SET parent = NONE', { id });
+  }
+
+  // If moveChildren is false, orphan the children (set parent to NONE)
+  if (!moveChildren) {
+    const children = await getChildren(db, id);
+    for (const child of children) {
+      await db.query('UPDATE $childId SET parent = NONE', { childId: child.id });
+    }
+  }
+}
+
+/**
+ * Every descendant of `id` (excluding `id` itself), order unspecified — the `move` page's "will
+ * also move its N children" confirm count and the `delete` page's impact preview both need this
+ * same subtree size. Built from the already-exported `getChildren` rather than duplicating
+ * `collectSubtreeIds`'s id-only walk, since both callers need full records (titles), not just ids.
+ */
+export async function getDescendants(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
+  const children = await getChildren(db, id);
+  let all: TaskRecord[] = [...children];
+  for (const child of children) {
+    all = all.concat(await getDescendants(db, child.id));
+  }
+  return all;
+}
+
+/**
+ * Reverse lookup for `related_to`, mirroring `findBlockers`'s reverse-lookup shape — same only
+ * working operator form on this build: `<~(table FIELD field)`.
+ */
+async function findRelated(db: Surreal, targetId: RecordId<'task'>): Promise<RecordId<'task'>[]> {
+  const [rows] = await db.query<[{ related: RecordId<'task'>[] }[]]>(
+    'SELECT <~(task FIELD related_to) AS related FROM $id',
+    { id: targetId },
+  );
+  return rows?.[0]?.related ?? [];
+}
+
+/** Full task records for every task that cross-references `id` via `related_to` — the `delete`
+ * page's impact preview ("K tasks with related_to → task:<id>"), mirroring `getBlockedBy` —
+ * called from `runDelete` (step.ts) alongside it.
+ *
+ * ADJUDICATED (y7zj3nj9lsk3yk7ea6mk): GAP, same verdict and same consumer as `getBlockedBy` — the
+ * impact preview its own first sentence describes was never built, so `delete` silently breaks
+ * every `related_to` edge pointing at its target. Consumer page: `delete`. */
+export async function getRelatedBy(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
+  const relatedIds = await findRelated(db, id);
+  const tasks: TaskRecord[] = [];
+  for (const relatedId of relatedIds) {
+    const task = await getTask(db, relatedId);
+    if (task) tasks.push(task);
+  }
+  return tasks;
+}
+
+/**
+ * The `depends` page's removal half — the symmetric write path to `addBlockers`: strips
+ * `blockerIds` out of `id`'s
+ * `blocked_by` (read-modify-write, same convention as `addBlockers`). An empty resulting array
+ * just means the task is open again — blockedness is derived, nothing else to update (spec).
+ */
+export async function removeBlockers(
+  db: Surreal,
+  id: RecordId<'task'>,
+  blockerIds: RecordId<'task'>[],
+): Promise<TaskRecord> {
+  const current = await getTask(db, id);
+  if (!current) throw new Error(`removeBlockers: task ${id.toString()} not found`);
+
+  const toRemove = new Set(blockerIds.map(b => b.toString()));
+  const remaining = (current.blocked_by ?? []).filter(b => !toRemove.has(b.toString()));
+
+  const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET blocked_by = $blocked_by', {
+    id,
+    blocked_by: remaining,
+  });
+  const row = rows?.[0];
+  if (!row) throw new Error(`removeBlockers: task ${id.toString()} not found`);
+  return row;
+}
+
+/**
+ * Informational cross-reference — appends `other` to `id`'s `related_to`
+ * (read-modify-write, deduplicated, self-refs skipped), mirroring `addBlockers`'s conventions but
+ * one-directional; `addRelated` below calls this twice to link both sides (spec: "`related_to +=
+ * B`; `related_to += A`").
+ */
+async function appendRelated(
+  db: Surreal,
+  id: RecordId<'task'>,
+  other: RecordId<'task'>,
+): Promise<TaskRecord> {
+  const current = await getTask(db, id);
+  if (!current) throw new Error(`appendRelated: task ${id.toString()} not found`);
+  if (other.toString() === id.toString()) return current;
+
+  const existing = current.related_to ?? [];
+  if (existing.some(r => r.toString() === other.toString())) return current;
+
+  const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET related_to = $related_to', {
+    id,
+    related_to: [...existing, other],
+  });
+  return rows?.[0] ?? current;
+}
+
+/** Links two tasks bidirectionally as cross-references — the `capture` page's duplicate "link"
+ * verdict is the one page that writes them. */
+export async function addRelated(
+  db: Surreal,
+  aId: RecordId<'task'>,
+  bId: RecordId<'task'>,
+): Promise<[TaskRecord, TaskRecord]> {
+  const a = await appendRelated(db, aId, bId);
+  const b = await appendRelated(db, bId, aId);
+  return [a, b];
+}
+
+/**
+ * Blocker-cycle detection (spec edge case "Block creates a cycle").
+ *
+ * ADJUDICATED (y7zj3nj9lsk3yk7ea6mk): NOT unreferenced — the "NO production caller today — the
+ * `depends` page relies on the schema's own cycle refusal instead" claim this docblock used to
+ * carry is stale, and the name it was audited under (`wouldCreateCycle`) never existed. The
+ * `depends` page calls it directly (`step.ts`, guarded by `state.clear !== true` so only an ADD
+ * is checked) and refuses the edge before writing. No verdict needed.
+ *
+ * Would adding `newBlockerId` to `taskId`'s `blocked_by` create a circular dependency? True iff
+ * `newBlockerId` already (directly or transitively) depends on `taskId` via the `blocked_by`
+ * graph — i.e. walking `newBlockerId`'s own blockers (and theirs, and so on) reaches `taskId`.
+ * Scans the whole table once rather than N individual `getTask` round-trips (cheap at this scale,
+ * matches `nextLeaf`/`counts`'s existing full-scan convention).
+ */
+export async function wouldCreateBlockCycle(
+  db: Surreal,
+  taskId: RecordId<'task'>,
+  newBlockerId: RecordId<'task'>,
+): Promise<boolean> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const byId = new Map((rows ?? []).map(t => [t.id.toString(), t] as const));
+
+  const targetKey = taskId.toString();
+  const visited = new Set<string>();
+  const queue: string[] = [newBlockerId.toString()];
+
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined) break;
+    if (current === targetKey) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    for (const blockerId of byId.get(current)?.blocked_by ?? []) {
+      queue.push(blockerId.toString());
+    }
+  }
+  return false;
+}
+
+export interface SetTaskStateResult {
+  task: TaskRecord;
+  /** Another task was already `in_progress` when this one was set to `in_progress` (spec: "Warns
+   * if setting in_progress when another in_progress already exists"). The caller (the `state`
+   * page) prints the warning; this helper only detects and still proceeds — a state set is a
+   * manual override, never a hard block. */
+  otherInProgress?: TaskRecord;
+}
+
+/**
+ * The `state` page's write path. `archive_counter` is kept in lockstep with the `archived`
+ * transition on either side (mirrors `archiveAllDone`'s and `unarchive`'s own counter writes,
+ * per the schema invariant "active tasks never carry a countdown"): entering `archived` sets
+ * `archive_counter = 100`; leaving it unsets the counter (`NONE`).
+ *
+ * A `priority` mark is lifted the moment a task lands on `done`: a finished task holding rank 0
+ * would otherwise sit at the head of the standing order forever — dead weight every future
+ * insertion has to be placed around. Every completion path (`complete`, the clarify short-circuit
+ * in `answer`, a manual `state` toggle) shares this one write, so none of them can leave a corpse
+ * behind. Any other state stores the mark untouched — a task pulled back to `open` keeps its
+ * place in the queue, since that is not a completion.
+ *
+ * NOTE: there is no `'blocked'` state to set here — blockedness is DERIVED from `blocked_by`
+ * (binding AGENTS.md invariant). Callers must route a "mark blocked" request through the
+ * `depends` page instead of this helper.
+ */
+export async function setTaskState(
+  db: Surreal,
+  id: RecordId<'task'>,
+  state: TaskState,
+): Promise<SetTaskStateResult> {
+  const before = await getTask(db, id);
+  if (!before) throw new Error(`setTaskState: task ${id.toString()} not found`);
+
+  let otherInProgress: TaskRecord | undefined;
+  if (state === 'in_progress') {
+    const current = await activeTask(db);
+    if (current && current.id.toString() !== id.toString()) otherInProgress = current;
+  }
+
+  const setClauses = ['state = $state'];
+  const params: Record<string, unknown> = { id, state };
+  if (state === 'archived' && before.state !== 'archived') {
+    setClauses.push('archive_counter = $archive_counter');
+    params.archive_counter = 100;
+  } else if (state !== 'archived' && before.state === 'archived') {
+    setClauses.push('archive_counter = NONE');
+  }
+  if (state === 'in_progress') {
+    // Liveness AX: stamp the start of this in-progress run so a later resuming session can judge
+    // whether the previous one died (see TaskRecord.started_at).
+    setClauses.push('started_at = time::now()');
+  } else if (before.state === 'in_progress') {
+    // Leaving in-progress — the run is over; the stamp must not outlive it.
+    setClauses.push('started_at = NONE');
+  }
+  if (state === 'done' && before.priority !== undefined) {
+    // Lift the mark on completion — see the doc comment above.
+    setClauses.push('priority = NONE');
+  }
+
+  const [rows] = await db.query<[TaskRecord[]]>(`UPDATE $id SET ${setClauses.join(', ')}`, params);
+  const row = rows?.[0];
+  if (!row) throw new Error(`setTaskState: task ${id.toString()} not found`);
+  return { task: row, otherInProgress };
+}
+
+/** Every direct child of `parent` (or every root task when `parent` is `null`), `sort_order`
+ * ascending — the sibling set the `reorder` page validates against. Root case can't reuse
+ * `getChildren`
+ * (which queries `parent = $id` for a concrete record); it queries `parent = NONE` directly. */
+export async function getSiblings(
+  db: Surreal,
+  parent: null | RecordId<'task'>,
+): Promise<TaskRecord[]> {
+  if (parent === null) {
+    const [rows] = await db.query<[TaskRecord[]]>(
+      'SELECT * FROM task WHERE parent = NONE ORDER BY sort_order',
+    );
+    return rows ?? [];
+  }
+  return getChildren(db, parent);
+}
+
+/** Thrown by `reorderSiblings` when the provided id list doesn't exactly match the actual sibling
+ * set (spec: "count matches exactly"; on mismatch the caller shows which ids were
+ * missing from the answer and which were unknown, then offers retry). Ids are returned as
+ * `RecordId`s, not pre-formatted strings — display formatting (short-id form) is the action
+ * layer's job, not db.ts's. */
+export class ReorderMismatchError extends Error {
+  constructor(
+    public readonly missing: RecordId<'task'>[],
+    public readonly unknown: RecordId<'task'>[],
+  ) {
+    super(`reorderSiblings: mismatch — missing ${missing.length}, unknown ${unknown.length}`);
+  }
+}
+
+/**
+ * The `reorder` page's write path: validates `orderedIds` is EXACTLY the sibling set of `parent`
+ * (per `getSiblings`) — same count, same members, in either order — then assigns
+ * `sort_order = 0..n` following `orderedIds`'s order. Throws `ReorderMismatchError` (missing +
+ * unknown ids) rather than partially applying anything on a mismatch.
+ */
+export async function reorderSiblings(
+  db: Surreal,
+  parent: null | RecordId<'task'>,
+  orderedIds: RecordId<'task'>[],
+): Promise<TaskRecord[]> {
+  const siblings = await getSiblings(db, parent);
+  const siblingKeys = new Set(siblings.map(s => s.id.toString()));
+  const providedKeys = new Set(orderedIds.map(i => i.toString()));
+
+  const missing = siblings.filter(s => !providedKeys.has(s.id.toString())).map(s => s.id);
+  const unknown = orderedIds.filter(i => !siblingKeys.has(i.toString()));
+
+  if (missing.length > 0 || unknown.length > 0) {
+    throw new ReorderMismatchError(missing, unknown);
+  }
+
+  const updated: TaskRecord[] = [];
+  for (let i = 0; i < orderedIds.length; i++) {
+    const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET sort_order = $sort_order', {
+      id: orderedIds[i],
+      sort_order: i,
+    });
+    if (rows?.[0]) updated.push(rows[0]);
+  }
+  return updated;
+}
+
+/**
+ * Group children under a BRAND NEW parent: inserts a new parent task (same `parent` as the
+ * grouped children — the new parent slots in at their level, not above the whole tree) then
+ * reparents every child under it via `moveTask` (no cycle risk: the new parent is freshly
+ * created, never a descendant of any child). The same-parent HARD requirement (spec: "Move them
+ * to the same parent first") is enforced here, not in a caller — this is the one write path for
+ * grouping under a new parent, so it re-validates rather than trusting a future caller.
+ *
+ * CALLER STATUS (2026-09-04): the `group` page calls this whenever the request names NO existing
+ * parent and supplies a new-parent draft instead (`ask` + `summary`); naming a `parent` still
+ * loops `moveTask` directly (see `runGroup` in `step.ts`). The same-parent refusal below is what
+ * that page renders — it is validated here, never re-validated there.
+ */
+export async function groupUnderNewParent(
+  db: Surreal,
+  childIds: RecordId<'task'>[],
+  parentFields: Partial<TaskRecord> & { title: string; summary: string },
+  options: InsertTaskOptions = {},
+): Promise<TaskRecord> {
+  if (childIds.length === 0) throw new Error('groupUnderNewParent: no children given');
+
+  const children: TaskRecord[] = [];
+  for (const id of childIds) {
+    const child = await getTask(db, id);
+    if (!child) throw new Error(`groupUnderNewParent: child ${id.toString()} not found`);
+    children.push(child);
+  }
+  const firstParent = children[0].parent;
+  if (!children.every(c => sameParent(c.parent, firstParent))) {
+    throw new Error('groupUnderNewParent: children do not share the same parent');
+  }
+
+  const newParent = await insertTask(db, { ...parentFields, parent: firstParent }, options);
+  for (const id of childIds) {
+    await moveTask(db, id, newParent.id);
+  }
+  return newParent;
+}
+
+/** The `archive-done` page's write path: every `done` task → `state = 'archived'`,
+ * `archive_counter = 100`
+ * in one statement (spec: "sets state = 'archived', archive_counter = 100 on all done tasks").
+ * `started_at = NONE` rides along for the same reason `setTaskState` clears it: a bulk statement
+ * is still a state write, and an archived row must not keep a stamp from some earlier run. */
+export async function archiveAllDone(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "UPDATE task SET state = 'archived', archive_counter = 100, started_at = NONE WHERE state = 'done'",
+  );
+  return rows ?? [];
+}
+
+/** The `expiring` page's "last-chance review" pool: archived tasks whose countdown has reached
+ * (or passed) zero (spec "Root task completion trigger": "<=0 expiring"). NEVER deletes — the
+ * reader decides, one at a time, via the `delete` page. */
+export async function listExpiringTasks(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>("SELECT * FROM task WHERE state = 'archived'");
+  return (rows ?? [])
+    .filter(t => t.archive_counter !== undefined && t.archive_counter <= 0)
+    .sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+}
+
+/**
+ * The PRE-warning pool `listExpiringTasks` cannot give — every archived task with a LIVE
+ * countdown, not just the ones already at the end of it, sorted ascending so the closest to
+ * deletion reads first (the task twin of `db/context.ts`'s `listCountingDownContexts`). A row
+ * whose `archive_counter` is unset never ticks (`completeTask`'s decrement pass skips it) and is
+ * therefore not in the pool. NEVER deletes: the countdown is announced here, and ended by hand.
+ */
+export async function listCountingDownTasks(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>("SELECT * FROM task WHERE state = 'archived'");
+  return (rows ?? [])
+    .filter(t => t.archive_counter !== undefined)
+    .sort((a, b) => (a.archive_counter ?? 0) - (b.archive_counter ?? 0));
+}
+
+export interface StaleFormalLink {
+  taskId: string;
+  taskTitle: string;
+  field: 'blocked_by' | 'related_to';
+  staleId: string;
+}
+
+/** `h5` pass 1 (spec "Formal links": "query all `blocked_by` and `related_to` arrays, verify each
+ * referenced record exists"). Only reachable via a direct DB edit bypassing db/tasks.ts — the
+ * REFERENCE cascade prevents this happening through normal writes — but h5 is exactly the safety
+ * net for that case (spec: "catches direct DB edits, e.g. via Surrealist"). */
+export async function findStaleFormalLinks(db: Surreal): Promise<StaleFormalLink[]> {
+  const tasks = await listAllTasks(db);
+  const existingIds = new Set(tasks.map(t => t.id.toString()));
+  const findings: StaleFormalLink[] = [];
+  for (const task of tasks) {
+    for (const field of ['blocked_by', 'related_to'] as const) {
+      for (const ref of task[field] ?? []) {
+        if (!existingIds.has(ref.toString())) {
+          findings.push({
+            taskId: task.id.toString(),
+            taskTitle: task.title,
+            field,
+            staleId: ref.toString(),
+          });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+/** `h5` pass 1 fix: strips one stale id out of the named formal-link array (a plain filtered
+ * rewrite — the REFERENCE cascade doesn't apply here since the target record is already gone). */
+export async function removeStaleFormalLink(
+  db: Surreal,
+  taskId: string,
+  field: 'blocked_by' | 'related_to',
+  staleId: string,
+): Promise<void> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM type::record($id)', { id: taskId });
+  const task = rows?.[0];
+  if (!task) return;
+  const remaining = (task[field] ?? []).filter(ref => ref.toString() !== staleId);
+  await db.query(`UPDATE type::record($id) SET ${field} = $remaining`, {
+    id: taskId,
+    remaining,
+  });
+}
+
+export interface StaleTextMention {
+  taskId: string;
+  taskTitle: string;
+  field: (typeof STALE_MENTION_FIELDS)[number];
+  mention: string;
+}
+
+const TASK_MENTION_RE = /task:[a-z0-9]+/g;
+/** Spec's `task:<id>` pattern has no analog for `legacy_id` mentions — the DDL's own comment
+ * ("keeps text mentions of old ids resolvable") implies old ids get mentioned in prose the same
+ * way, so this scan recognizes an equivalent `legacy:<token>` marker rather than an un-anchored
+ * bare-token scan (which would false-positive on ordinary prose). Resolved ambiguity, matching
+ * this file's existing convention of documenting such ADR-style judgment calls inline. */
+const LEGACY_MENTION_RE = /legacy:[\w.-]+/g;
+
+/** `h5` pass 2 (spec "Text body mentions": "scans ALL task text fields for substrings matching
+ * `task:[a-z0-9]+`, checks each ID against DB" — plus the `legacy:<token>` convention above for
+ * old-id mentions). Reuses the same field list as `scanStaleMentions`'s post-delete scan, but
+ * scans the *whole* table proactively rather than for one just-deleted id. */
+export async function findStaleTextMentions(db: Surreal): Promise<StaleTextMention[]> {
+  const tasks = await listAllTasks(db);
+  const existingIds = new Set(tasks.map(t => t.id.toString()));
+  const existingLegacyIds = new Set(
+    tasks.map(t => t.legacy_id).filter((v): v is string => v !== undefined),
+  );
+  const findings: StaleTextMention[] = [];
+  for (const task of tasks) {
+    for (const field of STALE_MENTION_FIELDS) {
+      const value = task[field];
+      if (typeof value !== 'string') continue;
+
+      for (const mention of value.match(TASK_MENTION_RE) ?? []) {
+        if (!existingIds.has(mention)) {
+          findings.push({ taskId: task.id.toString(), taskTitle: task.title, field, mention });
+        }
+      }
+      for (const mention of value.match(LEGACY_MENTION_RE) ?? []) {
+        if (!existingLegacyIds.has(mention.slice('legacy:'.length))) {
+          findings.push({ taskId: task.id.toString(), taskTitle: task.title, field, mention });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+/** `h5` pass 2 fix: strips one stale mention substring out of the named text field. `title` can
+ * never go empty (schema requires `string`, not `option<string>`) — if stripping the mention
+ * would empty it, the field is left untouched rather than writing an invalid title. `options` is
+ * forwarded to the `updateTaskFields` write, so a caller (a test) can supply a pre-computed
+ * `embedding` and skip loading the real model — the same escape hatch every other write path
+ * here already offers. */
+export async function removeTextMention(
+  db: Surreal,
+  taskId: string,
+  field: (typeof STALE_MENTION_FIELDS)[number],
+  mention: string,
+  options: UpdateTaskFieldsOptions = {},
+): Promise<void> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM type::record($id)', { id: taskId });
+  const task = rows?.[0];
+  if (!task) return;
+  const current = task[field];
+  if (typeof current !== 'string') return;
+
+  const stripped = current
+    .split(mention)
+    .join(' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (stripped === '' && field === 'title') return;
+  const value = stripped === '' ? undefined : stripped;
+  await updateTaskFields(db, task.id, { [field]: value } as Partial<TaskRecord>, options);
+}
+
+export interface TaskSearchResult {
+  task: TaskRecord;
+  similarity: number;
+}
+
+export interface SearchTasksOptions {
+  /** Pre-computed query embedding — lets tests skip loading the real model. */
+  embedding?: number[];
+}
+
+/**
+ * Semantic search over the task table — the `search` page (spec "Find a task" → free text
+ * search: "embeds query via Xenova, queries cosine similarity against all tasks... shows top 10
+ * matches with score, regardless of state"). Mirrors `db/context.ts`'s `searchContext`
+ * exactly: KNN candidate selection via the HNSW `<|K,COSINE|>` operator (`k` interpolated as a
+ * literal internal integer, never user text — matches every existing `<|N,COSINE|>` call site),
+ * exact score via `vector::similarity::cosine`.
+ */
+export async function searchTasks(
+  db: Surreal,
+  text: string,
+  k = 10,
+  options: SearchTasksOptions = {},
+): Promise<TaskSearchResult[]> {
+  const emb = options.embedding ?? (await embed(text));
+  const kInt = Math.max(1, Math.trunc(k));
+  const [rows] = await db.query<[(TaskRecord & { similarity: number })[]]>(
+    `SELECT *, vector::similarity::cosine(embedding, $emb) AS similarity FROM task
+     WHERE embedding <|${kInt},COSINE|> $emb
+     ORDER BY similarity DESC`,
+    { emb },
+  );
+
+  return (rows ?? []).map(row => {
+    const { similarity, ...task } = row;
+    return { task: task as TaskRecord, similarity };
+  });
+}
+
+/**
+ * The shortest string that may be treated as a duplicate signal on its own.
+ *
+ * Containment is checked in BOTH directions (an existing title inside the new ask catches the
+ * commonest real duplicate shape: the new ask is a longer restatement of a title already filed),
+ * and without a floor the shorter side does all the work: a junk row titled "y", "a" or "Test" is
+ * a substring of almost any sentence, so it gated every capture that happened to contain those
+ * characters (measured 2026-09-04 — an archived task titled "y" refused the ask "Why does the
+ * duplicate gate block on a one-character archived title"). Twelve characters is about two words:
+ * long enough that containment in an unrelated ask stops being an accident, short enough to keep
+ * real terse titles matching. The floor is on the CONTAINED side of each direction, which is
+ * always the shorter one.
+ */
+export const MIN_DUPLICATE_TITLE_CHARS = 12;
+
+/**
+ * Find potential duplicate tasks by title similarity.
+ * Returns tasks with similar titles (case-insensitive substring match, both directions, each
+ * guarded by `MIN_DUPLICATE_TITLE_CHARS` so a junk short title cannot match everything).
+ */
+export async function findPotentialDuplicates(
+  db: Surreal,
+  title: string,
+  limit = 5,
+): Promise<TaskRecord[]> {
+  const titleLower = title.toLowerCase();
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * FROM task
+     WHERE (
+       (string::len($search) >= $minChars AND
+         string::contains(string::lowercase(title), $search)) OR
+       (string::len(title) >= $minChars AND
+         string::contains($search, string::lowercase(title)))
+     )
+     ORDER BY title ASC
+     LIMIT $limit`,
+    { search: titleLower, limit, minChars: MIN_DUPLICATE_TITLE_CHARS },
+  );
+  return rows ?? [];
+}
+
+/**
+ * The one row an identical capture would duplicate: same title, same summary, same verify.
+ *
+ * This is NOT the duplicate check (`findPotentialDuplicates` + the semantic search do that, and
+ * both are deliberately bypassable). This is an idempotency guard for the re-SEND: a caller that
+ * cannot tell whether its capture landed re-runs the same payload, and every documented way
+ * THROUGH the duplicate gate — `duplicateAction:"create"`, `ignoreDuplicates:true` — then files a
+ * second identical task (happened on tqo7n15jvhm85mp47ja0; the twin had to be found by search and
+ * deleted). Exact equality only, so it can never block genuinely different work.
+ *
+ * `done`/`archived` rows are excluded on purpose: re-filing the same ask after it was finished is
+ * rework, which is real new work. The semantic gate still surfaces those as candidates.
+ */
+export async function findTaskByExactAsk(
+  db: Surreal,
+  fields: { title: string; summary: string; verify?: string },
+): Promise<TaskRecord | undefined> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * FROM task
+     WHERE title = $title AND summary = $summary AND state NOT IN ['done', 'archived']
+     ORDER BY created_at ASC, id ASC`,
+    { title: fields.title, summary: fields.summary },
+  );
+  const want = fields.verify ?? '';
+  return (rows ?? []).find(r => (r.verify ?? '') === want);
+}
+
+/** Display precedence for the exit summary — in-progress work is what the reader must act on, so
+ * it leads. Explicit ranks, never a lexical ORDER BY on the state string: 'open' sorts after
+ * 'in_progress' descending, which pushed every in-progress task past the ten-item display cap. */
+const SessionExitRank = {
+  in_progress: 0,
+  open: 1,
+} as const;
+
+/** Any state this summary was not built for sorts last, deterministically, instead of silently
+ * re-breaking the order the way a lexical sort does when a state is added. */
+const UNRANKED_SESSION_EXIT_RANK = Object.keys(SessionExitRank).length;
+
+function sessionExitRank(state: TaskState): number {
+  return state in SessionExitRank
+    ? SessionExitRank[state as keyof typeof SessionExitRank]
+    : UNRANKED_SESSION_EXIT_RANK;
+}
+
+/**
+ * Get non-done task summary for session exit verification.
+ * Returns count of open/in-progress tasks to determine if safe to exit.
+ */
+export async function getSessionExitStatus(
+  db: Surreal,
+): Promise<{ canExit: boolean; openCount: number; inProgressCount: number; tasks: TaskRecord[] }> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * FROM task
+     WHERE state IN ['open', 'in_progress']
+     ORDER BY sort_order ASC`,
+  );
+  // Precedence applied here, in one place, BEFORE the cap — sorting after the slice is too late.
+  // Array#sort is stable, so same-rank tasks keep the query's sort_order.
+  const tasks = (rows ?? []).sort((a, b) => sessionExitRank(a.state) - sessionExitRank(b.state));
+  const inProgressCount = tasks.filter(t => t.state === 'in_progress').length;
+  const openCount = tasks.filter(t => t.state === 'open').length;
+  return {
+    canExit: tasks.length === 0,
+    openCount,
+    inProgressCount,
+    tasks: tasks.slice(0, 10), // Return first 10 for display
+  };
+}

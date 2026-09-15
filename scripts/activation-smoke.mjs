@@ -1,0 +1,130 @@
+/**
+ * Headless activation smoke of the BUILT extension bundle against the LIVE tracker daemon.
+ * Run with the repo root as PROGRESS_HARNESS_ROOT (or the first workspace folder on this machine).
+ *     node scripts/activation-smoke.mjs /Users/dmitriibaranov/Projects/private
+ *
+ * Exits 0 with a readable board snapshot when the real daemon is up; exits 1 on any error.
+ * No window, no subprocess bridge — this is the in-process host path verified end-to-end.
+ */
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Module from 'node:module';
+
+const ROOT = process.argv[2] || process.env.PROGRESS_HARNESS_ROOT || process.cwd();
+const bundle = resolve(fileURLToPath(new URL('..', import.meta.url)), 'dist', 'extension.cjs');
+
+const captured = [];
+const registry = new Map();
+
+const vscode = {
+  commands: {
+    registerCommand(name, fn) { registry.set(name, fn); return { dispose() { registry.delete(name); } }; },
+    executeCommand() {},
+  },
+  window: {
+    createOutputChannel: () => ({ name: 'Progress Harness', appendLine() {}, clear() {}, show() {}, dispose() {} }),
+    createWebviewPanel: () => {
+      const webview = {
+        html: '',
+        postMessage(msg) { captured.push(msg); },
+        onDidReceiveMessage: () => () => undefined,
+        asWebviewUri: (uri) => `https://file+.vscode-resource.vscode-cdn.net${uri.path ?? uri.fsPath ?? ''}`,
+        cspSource: 'https://file+.vscode-resource.vscode-cdn.net',
+      };
+      return { webview, reveal() {}, onDidDispose: () => () => undefined };
+    },
+    registerWebviewViewProvider(id) { return { dispose() {}, id }; },
+    activeTextEditor: undefined,
+    showInformationMessage: () => undefined,
+    showWarningMessage: () => undefined,
+    showErrorMessage: () => undefined,
+  },
+  workspace: {
+    getConfiguration: () => ({
+      get(key, dflt) {
+        if (key === 'mcp.enabled') return false;
+        if (key === 'profiles') return [{ name: 'default', backend: 'claude', models: ['claude-sonnet-4-5'] }];
+        if (key === 'roles') return [{ role: 'triage', profile: 'default' }, { role: 'task', profile: 'default' }];
+        if (key === 'activeProfile') return 'default';
+        if (key === 'watchEnabled') return true;
+        if (key === 'workerTimeoutMs') return 180000;
+        return dflt;
+      },
+    }),
+    get workspaceFolders() { return [{ uri: { fsPath: ROOT } }]; },
+    onDidChangeConfiguration: () => ({ dispose() {} }),
+  },
+  Uri: { joinPath: (...parts) => ({ path: `/smoke/${parts.map(p => typeof p === 'string' ? p : p.path ?? p.fsPath ?? '').join('/')}` }) },
+  ViewColumn: { One: 1 },
+};
+
+// Patch require('vscode') inside the CJS bundle.
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'vscode') return vscode;
+  return origLoad.call(this, request, parent, isMain);
+};
+
+const requireLocal = createRequire(import.meta.url);
+const t = (msg) => console.error(`[smoke] ${msg}`);
+t('loading bundle');
+const ext = requireLocal(bundle);
+t('bundle loaded, activating');
+const state = new Map();
+const ctx = {
+  extensionUri: { fsPath: ROOT },
+  subscriptions: [],
+  workspaceState: { get: (k, d) => state.get(k) ?? d, update: (k, v) => { state.set(k, v); return Promise.resolve(); } },
+  globalState: { get: (k, d) => d, update: () => Promise.resolve() },
+};
+ext.activate(ctx);
+t('activate returned');
+
+if (!registry.has('progress-harness.openPanel')) {
+  console.error('FAIL: progress-harness.openPanel not registered');
+  process.exit(1);
+}
+
+registry.get('progress-harness.openPanel')();
+
+const deadline = Date.now() + 20_000;
+let timer;
+const framePromise = new Promise(resolve => {
+  const poll = () => {
+    if (Date.now() > deadline) return resolve(null);
+    const i = captured.findIndex(m => m?.type === 'snapshot');
+    if (i >= 0) return resolve(captured[i]);
+    timer = setTimeout(poll, 200);
+  };
+  poll();
+});
+
+const frame = await framePromise;
+ext.deactivate();
+clearTimeout(timer);
+
+// Assert the profile-aware snapshot surface before printing.
+const payload = frame?.payload;
+const dev = payload?.dev;
+const requiredDev = ['profiles', 'roles', 'activeProfile', 'claudeAccounts', 'opencodeAvailable', 'validateEnabled', 'watchEnabled'];
+if (!payload) {
+  console.error('FAIL: no snapshot frame within timeout');
+  process.exitCode = 1;
+} else {
+  const missing = requiredDev.filter(k => !(k in (dev ?? {})));
+  if (missing.length) {
+    console.error(`FAIL: dev block missing fields: ${missing.join(', ')} (got ${JSON.stringify(dev)})`);
+    process.exitCode = 1;
+  } else if (!dev.profiles.length || !dev.roles.length) {
+    console.error(`FAIL: profiles/roles not populated: ${JSON.stringify(dev)}`);
+    process.exitCode = 1;
+  } else {
+    // Drain-aware stdout write: the JSON is large and a piped consumer may be slow; forcing
+    // process.exit right after a synchronous write can truncate. Backpressure via 'drain'.
+    await new Promise((resolveWrite) => {
+      process.stdout.write(JSON.stringify(frame, null, 2) + '\n', () => resolveWrite());
+    });
+    process.exit(0);
+  }
+}

@@ -1,0 +1,220 @@
+<script setup lang="ts">
+  import { tv } from 'tailwind-variants';
+  import { computed, onMounted, ref } from 'vue';
+  import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
+  import BoardTab from './components/BoardTab.vue';
+  import ErrorBanner from './components/ErrorBanner.vue';
+  import ProfilesTab from './components/ProfilesTab.vue';
+  import QuestionsTab from './components/QuestionsTab.vue';
+  import TasksTab from './components/TasksTab.vue';
+  import { HEADER_PILL_TITLE, isReady, tabBadge, type Tone } from './useBoard';
+  import { send } from './bridge';
+
+  const TAB_NAMES = ['board', 'tasks', 'questions', 'profiles'] as const;
+  type TabName = (typeof TAB_NAMES)[number];
+
+  const TAB_COMPONENTS: Record<TabName, unknown> = {
+    board: BoardTab,
+    tasks: TasksTab,
+    questions: QuestionsTab,
+    profiles: ProfilesTab,
+  };
+
+  const empty: BoardSnapshot = {
+    connected: false,
+    projectDir: null,
+    counts: {
+      open: 0,
+      active: 0,
+      parked: 0,
+      questions: 0,
+      doneToday: 0,
+      triaging: 0,
+      unprocessed: 0,
+    },
+    tasks: [],
+    questions: [],
+    agents: [],
+    lane: { paused: false, finishing: false, task: 'idle', triage: 'idle', waitingAgent: null },
+  };
+
+  const snapshot = ref<BoardSnapshot>(empty);
+  const activeTab = ref<TabName>('board');
+
+  // ---------- Boot & diagnostics state ----------
+  const receivedSnapshot = ref(false);
+  const bootStalled = ref(false);
+  const liveError = ref<string | null>(null);
+  const displayError = computed(() => snapshot.value.error ?? liveError.value);
+
+  onMounted(() => {
+    window.addEventListener('message', (ev: MessageEvent<HostMessage>) => {
+      if (ev.data.type === 'snapshot') {
+        receivedSnapshot.value = true;
+        bootStalled.value = false;
+        if (!ev.data.payload.error) liveError.value = null;
+        snapshot.value = ev.data.payload;
+      } else if (ev.data.type === 'error') {
+        liveError.value = ev.data.message;
+      }
+    });
+    send({ type: 'boot' });
+    window.setTimeout(() => {
+      if (!receivedSnapshot.value) bootStalled.value = true;
+    }, 8000);
+  });
+
+  const retryBoot = () => {
+    bootStalled.value = false;
+    send({ type: 'resubscribe' });
+  };
+
+  // ---------- Header status ----------
+  const dev = computed(() => snapshot.value.dev);
+  const profiles = computed(() => dev.value?.profiles ?? []);
+  const ready = computed(() => isReady(dev.value));
+
+  const headerPills = computed(() => {
+    const out: { key: string; text: string; tone: Tone; title: string }[] = [];
+    if (snapshot.value.connected)
+      out.push({ key: 'tracker', text: 'tracker', tone: 'ok', title: HEADER_PILL_TITLE.tracker });
+    else out.push({ key: 'offline', text: 'offline', tone: 'warn', title: HEADER_PILL_TITLE.offline });
+    out.push({
+      key: 'profiles',
+      text: profiles.value.length
+        ? `${profiles.value.length} profile${profiles.value.length > 1 ? 's' : ''}`
+        : 'no profiles',
+      tone: profiles.value.length ? 'ok' : 'warn',
+      title: profiles.value.length
+        ? `${profiles.value.length} worker profile${profiles.value.length > 1 ? 's' : ''} configured — each profile sets which model does which kind of work`
+        : 'No profiles configured — create one in the Profiles tab to start running workers',
+    });
+    out.push({
+      key: 'ready',
+      text: ready.value ? 'ready' : 'setup',
+      tone: ready.value ? 'ok' : 'warn',
+      title: ready.value
+        ? 'Triage and task lanes both bound to runnable profiles — workers can spawn automatically'
+        : 'Bind triage and task lanes to profiles in the Profiles tab before workers can start',
+    });
+    if (snapshot.value.lane.paused)
+      out.push({
+        key: 'paused',
+        text: snapshot.value.lane.finishing ? 'paused · finishing' : 'paused',
+        tone: 'open',
+        title: snapshot.value.lane.finishing
+          ? 'No new worker will start; the one already running is finishing first.'
+          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab.',
+      });
+    if (dev.value?.validateEnabled)
+      out.push({ key: 'validate', text: 'validate', tone: 'question', title: HEADER_PILL_TITLE.validate });
+    if (dev.value?.watchEnabled)
+      out.push({ key: 'watch', text: 'watch', tone: 'active', title: HEADER_PILL_TITLE.watch });
+    return out;
+  });
+
+  const badge = (t: TabName) => tabBadge(t, snapshot.value);
+
+  const uiFn = tv({
+    slots: {
+      pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
+      tab: 'px-3 py-1.5 rounded-lg text-[13px] font-medium capitalize transition-colors shrink-0',
+      tabBadgeClass: 'ml-1 text-[10px]',
+      page: 'min-h-screen bg-zinc-950 text-zinc-100 font-sans',
+      header: 'sticky top-0 z-10 bg-zinc-950/95 backdrop-blur border-b border-zinc-800/70 px-4 py-3',
+      headerRow: 'flex items-center justify-between gap-2 flex-wrap',
+      brand: 'flex items-center gap-2 min-w-0',
+      title: 'text-base font-bold tracking-tight whitespace-nowrap',
+      subtitle: 'text-xs text-zinc-500 truncate min-w-0 hidden sm:inline',
+      pills: 'flex items-center gap-2 flex-wrap',
+      nav: 'flex gap-1 px-4 pt-3',
+      main: 'px-4 py-4 space-y-4',
+    },
+    variants: {
+      tone: {
+        open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
+        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
+        done: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        blocked: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        question: { pill: 'bg-violet-500/10 text-violet-300 border-violet-500/30' },
+        ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
+      },
+      active: {
+        true: { tab: 'bg-zinc-700 text-white' },
+        false: { tab: 'text-zinc-400 hover:bg-zinc-800' },
+      },
+      kind: {
+        prompt: { tabBadgeClass: 'text-violet-300' },
+        count: { tabBadgeClass: 'text-zinc-500' },
+      },
+    },
+    defaultVariants: { tone: 'neutral', active: false, kind: 'count' },
+  });
+
+  const ui = uiFn();
+</script>
+
+<template>
+  <div :class="ui.page()">
+    <header :class="ui.header()">
+      <div :class="ui.headerRow()">
+        <div :class="ui.brand()">
+          <h1 :class="ui.title()">Progress Harness</h1>
+          <span
+        :class="ui.subtitle()"
+        :title="snapshot.projectDir ?? ''"
+      >{{ snapshot.projectDir }}</span>
+        </div>
+        <div :class="ui.pills()">
+          <span
+            v-for="p in headerPills"
+            :key="p.key"
+            :class="ui.pill({ tone: p.tone })"
+            :title="p.title"
+          >
+            {{ p.text }}
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <nav :class="ui.nav()">
+      <button
+        v-for="t in TAB_NAMES"
+        :key="t"
+        :class="ui.tab({ active: activeTab === t })"
+        @click="activeTab = t"
+      >
+        {{ t }}
+        <span
+          v-if="badge(t).show"
+          :class="ui.tabBadgeClass({ kind: badge(t).tone })"
+          >{{ badge(t).count }}</span
+        >
+      </button>
+    </nav>
+
+    <main :class="ui.main()">
+      <ErrorBanner
+        v-if="displayError"
+        :message="displayError"
+        :sticky="!!snapshot.error"
+        @retry="retryBoot"
+        @dismiss="liveError = null"
+      />
+      <ErrorBanner
+        v-else-if="bootStalled"
+        stall
+        @retry="retryBoot"
+      />
+
+      <component
+        :is="TAB_COMPONENTS[activeTab]"
+        :snapshot="snapshot"
+        :send="send"
+      />
+    </main>
+  </div>
+</template>

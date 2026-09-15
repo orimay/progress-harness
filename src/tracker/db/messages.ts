@@ -1,0 +1,678 @@
+import { DateTime, RecordId, type Surreal } from 'surrealdb';
+import type { MessageAcMet, MessageContextEntry, MessageRecord, TaskRecord } from './schema.ts';
+import { msOf } from './schema.ts';
+import { stripTablePrefix } from './tasks.ts';
+
+/**
+ * `message` table write/read helpers (schema.ts's "message table" section). Every user message
+ * logged via `guide capture-message` (the UserPromptSubmit hook) lands here, kept verbatim and separate from any one task's `original`
+ * field — `prev` chains every message ever logged into a single GLOBAL chronological linked
+ * list (not scoped to a task), so one ask can fan out to N tasks that all link the SAME message
+ * (`task.messages`), and one task can accumulate N messages over time as later asks correct or
+ * refine it.
+ */
+
+/**
+ * The current head of the global message chain — the message no other message's `prev` points
+ * at, or `null` if none exist yet. The chain itself is the source of truth: `created_at` DESC
+ * alone is NOT sufficient, because two awaited inserts can land within the same millisecond
+ * (observed in tests) and then tie-break arbitrarily — which would both mis-order recency
+ * listings and corrupt the next insert's `prev`. The `ORDER BY` remains only as a tie-break if
+ * the chain ever has multiple heads (corruption that no current flow can produce).
+ */
+export async function latestMessage(db: Surreal): Promise<MessageRecord | null> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    'SELECT * FROM message WHERE id NOTINSIDE (SELECT VALUE prev FROM message WHERE prev != NONE) ORDER BY created_at DESC, id DESC LIMIT 1',
+  );
+  return rows?.[0] ?? null;
+}
+
+/**
+ * Inserts a new message, chaining `prev` to whatever is currently the global-latest message
+ * (omitted entirely — never written as `null` — when this is the very first message; NULL ≠
+ * NONE, same convention as `db/tasks.ts`/`db/context.ts`). `context` (optional): shared context
+ * captured with the message (IDE selections — see `extractMessageContext` below); omitted from
+ * the row entirely when absent/empty.
+ */
+export async function insertMessage(
+  db: Surreal,
+  text: string,
+  context?: MessageContextEntry[],
+  author: 'claude' | 'user' = 'user',
+  taskContext?: RecordId<'task'>,
+): Promise<MessageRecord> {
+  const prev = await latestMessage(db);
+  const setClauses = ['text = $text', 'author = $author'];
+  const params: Record<string, unknown> = { text, author };
+  if (prev) {
+    setClauses.push('prev = $prev');
+    params.prev = prev.id;
+  }
+  if (context && context.length > 0) {
+    setClauses.push('context = $context');
+    params.context = context;
+  }
+  if (taskContext) {
+    setClauses.push('task_context = $task_context');
+    params.task_context = taskContext;
+  }
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `CREATE message SET ${setClauses.join(', ')}`,
+    params,
+  );
+  const row = rows?.[0];
+  if (!row) throw new Error('insertMessage: CREATE returned no row');
+  return row;
+}
+
+/**
+ * Marks a message processed — triaged into TODOs, or explicitly judged no-work (spec message
+ * lifecycle, gate 1). Idempotent, first triage wins: an already-set `processed_at` is never
+ * overwritten, so the timestamp always records the FIRST triage.
+ */
+export async function markMessageProcessed(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<void> {
+  await db.query('UPDATE $id SET processed_at = time::now() WHERE processed_at = NONE', {
+    id: messageId,
+  });
+}
+
+/**
+ * Marks a message addressed — the EXPLICIT fulfillment verdict (spec message lifecycle, gate 2):
+ * either the completion-time "request fulfilled in full? → y" check, or the `fulfillment` page's
+ * no-work verdict. Addressed implies processed, so both timestamps are set (each idempotently —
+ * first verdict wins, same as `markMessageProcessed`). Never called by any derivation — the
+ * all-linked-tasks-done condition only TRIGGERS the check, it never writes this field.
+ */
+export async function markMessageAddressed(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<void> {
+  // Both idempotent guards in ONE round-trip (same one-call pattern as `appendMessageToTask`).
+  await db.query(
+    `UPDATE $id SET processed_at = time::now() WHERE processed_at = NONE;
+     UPDATE $id SET addressed_at = time::now() WHERE addressed_at = NONE;`,
+    { id: messageId },
+  );
+}
+
+/**
+ * Shortest text that capture-time dedupe will collapse.
+ *
+ * A LENGTH GUARD, not a heuristic about wording, and it is here because identical text is only
+ * identical INTENT when the text carries the intent by itself. A bare "yes", "model", "do it"
+ * means whatever the question above it asked, so two of them in a row are two different answers
+ * that happen to share a spelling — collapsing those is how the user's own reply to a decision
+ * gets lost. Every duplicate this dedupe exists for was far above the line and self-contained:
+ * measured on the 2026-09-09 batch (task xd0zgmz4bs20yd4nnght), 5 of 8 queued messages were
+ * re-pastes — a 235-line console log four times, and two full sentences twice each.
+ */
+const DEDUPE_MIN_CHARS = 60;
+
+/** The earliest message with this EXACT text from the same author, or null. Byte equality only:
+ *  a near-duplicate is a judgement call and belongs to triage, not to the capture hook. */
+export async function findIdenticalMessage(
+  db: Surreal,
+  text: string,
+  author: 'claude' | 'user',
+): Promise<MessageRecord | null> {
+  // `author = NONE` (rows written before the column existed) counts as 'user', the same
+  // NONE-tolerance every lifecycle reader here carries.
+  const authorClause =
+    author === 'user' ? "(author = NONE OR author = 'user')" : 'author = $author';
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `SELECT * FROM message WHERE text = $text AND ${authorClause}
+     ORDER BY created_at ASC, id ASC LIMIT 1`,
+    { text, author },
+  );
+  return rows?.[0] ?? null;
+}
+
+/**
+ * Records that `messageId` repeats `originalId`, and takes it out of the triage queue.
+ *
+ * The row is KEPT — a re-ask is information (the user said it twice) and `prev` must stay an
+ * unbroken chain — so what is written is a link plus the two lifecycle stamps. Addressed as well
+ * as processed, deliberately: the copy demands no fulfillment verdict of its own, the message it
+ * points at owes that.
+ */
+export async function markMessageDuplicateOf(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+  originalId: RecordId<'message'>,
+): Promise<void> {
+  await db.query('UPDATE $id SET duplicate_of = $original', {
+    id: messageId,
+    original: originalId,
+  });
+  await markMessageAddressed(db, messageId);
+}
+
+/**
+ * The CAPTURE door: insert a message, unless it repeats an earlier one verbatim — in which case
+ * the row is still written but linked and dispositioned, so the queue depth does not grow.
+ *
+ * Both live capture paths go through here (`guide capture-message`, the UserPromptSubmit hook,
+ * and the transcript sweep). `insertMessage` stays dedupe-FREE on purpose: the seed loader builds
+ * fixtures with it, and a fixture that states two identical bodies means it.
+ */
+export async function captureMessage(
+  db: Surreal,
+  text: string,
+  context?: MessageContextEntry[],
+  author: 'claude' | 'user' = 'user',
+  taskContext?: RecordId<'task'>,
+): Promise<{ message: MessageRecord; duplicateOf: MessageRecord | null }> {
+  const original =
+    text.length >= DEDUPE_MIN_CHARS ? await findIdenticalMessage(db, text, author) : null;
+  const message = await insertMessage(db, text, context, author, taskContext);
+  if (original) await markMessageDuplicateOf(db, message.id, original.id);
+  return { message, duplicateOf: original };
+}
+
+/**
+ * Records the triage AC board on the message, so the board is stated ONCE per message instead of
+ * being retyped on every triage call. LAST WRITE WINS (unlike the first-touch lifecycle stamps):
+ * a triage run legitimately revises its own board — splitting an AC in two, rewording one — and
+ * the newest statement is the board the run is working from.
+ *
+ * Never called with an empty array: `acs: []` is the zero-work claim, and persisting it would
+ * leave a later acs-less call reading back a board that says "this message demands nothing".
+ * Absence stays the only encoding of "never stated", which is what the AC-first gate reads.
+ */
+export async function saveMessageAcs(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+  acs: string[],
+): Promise<void> {
+  await db.query('UPDATE $id SET acs = $acs', { id: messageId, acs });
+}
+
+/**
+ * Records read-only MET citations on a message: AC `ac` of its board was delivered by `task`,
+ * which was already done/archived when the verdict was given (`MessageAcMet`). The ONE per-AC
+ * verdict this table persists, and the reason the fulfillment board can tell judged-and-met apart
+ * from never-judged — everything else about resolution is recomputed from the current call.
+ *
+ * A citation is a CITATION: nothing is written to the cited task (no AC appended, no state
+ * change), which is the whole difference from the link half of the same verdict. Last write wins
+ * PER AC — a re-verdict on the same AC replaces its citation instead of stacking a second one —
+ * and other ACs' citations are preserved, so one message can accumulate them one call at a time.
+ *
+ * `?? []` on the read is load-bearing, not defensive noise: `DEFINE FIELD` does NOT backfill, so
+ * every message row written before `ac_met` existed reads the field back as NONE, and a blind
+ * spread of it would throw on exactly the rows an upgraded store is full of.
+ */
+export async function recordMessageAcMet(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+  entries: { ac: number; task: RecordId<'task'> }[],
+): Promise<void> {
+  const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id: messageId });
+  const current = rows?.[0]?.ac_met ?? [];
+  const at = new DateTime();
+  const replaced = new Set(entries.map(e => e.ac));
+  const next: MessageAcMet[] = [
+    ...current.filter(c => !replaced.has(c.ac)),
+    ...entries.map(e => ({ ac: e.ac, task: e.task, at })),
+  ].sort((a, b) => a.ac - b.ac);
+  await db.query('UPDATE $id SET ac_met = $ac_met', { id: messageId, ac_met: next });
+}
+
+/**
+ * Records WHY the fulfillment verdict was reached (`MessageRecord.verdict_reason`) — the verdict's
+ * own prose, about the verdict AS A WHOLE and not about one criterion. Written by both verdict
+ * sides, because a substance-over-literal-wording judgement is exactly as invisible on a green as
+ * on a mixed one, and `acVerdicts` (the true side's only per-AC field) is refused outright on a
+ * false verdict, so a per-entry note would exist on one shape only.
+ *
+ * ONE `UPDATE`, LAST WRITE WINS: a re-verdict states its own reasoning, and the newest verdict is
+ * the one the record should explain. The caller trims and refuses an empty string, so nothing here
+ * can store a rationale that says nothing.
+ */
+export async function recordMessageVerdictReason(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+  reason: string,
+): Promise<void> {
+  await db.query('UPDATE $id SET verdict_reason = $reason', { id: messageId, reason });
+}
+
+/**
+ * Records WHICH LANE gave the verdict (`MessageRecord.verdict_by`) — the `role` of the call that
+ * dispositioned the message, or `"unstated"` when it named none.
+ *
+ * MEASURED 2026-09-09 (task 2lbdtfvslfwx6cmsge1u): a zero-work verdict wrote nothing but
+ * `processed_at` + `addressed_at`, which every other consuming path writes too, so the row of a
+ * message legitimately dispositioned carried no field distinguishing it from the row of one
+ * destroyed without triage. Two genuine user messages were reasoned about for three passes on
+ * that basis. Written ONLY where a verdict was actually given, so ABSENCE keeps meaning "left the
+ * queue with no verdict" — a default would erase the distinction this field exists to make.
+ */
+export async function recordMessageVerdictBy(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+  lane: string,
+): Promise<void> {
+  await db.query('UPDATE $id SET verdict_by = $lane', { id: messageId, lane });
+}
+
+/**
+ * Marks a message NOT processed — reverses `markMessageProcessed` / a no-work verdict so the
+ * message re-enters the unprocessed pool (the `retriage` page). Clears BOTH lifecycle timestamps:
+ * addressed implies processed, so a message cannot stay addressed while awaiting re-triage.
+ *
+ * There is no batch-selection reader beside this write path, deliberately. ADJUDICATED
+ * (y7zj3nj9lsk3yk7ea6mk, twelfth case): `listUnlinkedProcessedMessages` — every processed USER
+ * message linked to ZERO tasks, oldest first — was DEAD CODE and is REMOVED here. Grep over the
+ * whole package found its only occurrence to be its own definition: no production caller, and no
+ * test either, so nothing it uniquely stated survived it. The operation it would have fed, "put
+ * every no-work-triaged message back", is ALREADY EXPRESSED: `retriage` takes an ARRAY —
+ * `{"page":"retriage","messages":["<id>",...],"confirm":true}` (`parseMessageRefList`,
+ * all-or-nothing, confirm-gated) — so only the automatic SELECTION was missing, and that is
+ * exactly the part a verdict has to make by hand. Auto-selecting it is also the one shape the
+ * FIFO discipline exists to prevent: the unprocessed pool GATES all task work while non-empty
+ * (`listUnprocessedMessages`), so a bulk reset of messages already judged no-work turns a
+ * bad-triage recovery into a global work stoppage and makes "unprocessed" stop meaning "not yet
+ * judged". Nor was it a diagnostic gap — zero linked tasks is a legitimate TERMINAL state of a
+ * no-work verdict, not an anomaly, and gate 2's real anomaly set has its own reader in
+ * `listUnaddressedMessages`. Its `(author = NONE OR author != 'claude')` NONE-tolerance clause
+ * (`DEFINE FIELD` does not backfill) is not lost with it: `listUnprocessedMessages`,
+ * `countUnprocessedMessages` and `listUnaddressedMessages` below all still carry it.
+ */
+export async function markMessageUnprocessed(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<void> {
+  await db.query('UPDATE $id SET processed_at = NONE, addressed_at = NONE', { id: messageId });
+}
+
+/**
+ * Every message not yet triaged (`processed_at = NONE`), oldest first — the "unprocessed" set
+ * (spec message lifecycle, gate 1): persisted (usually by the UserPromptSubmit hook via `guide
+ * capture-message`) but not yet turned into TODOs or judged no-work. This set gates the role-less
+ * router: no task work is offered while it is non-empty (a `"role":"task"` worker is exempt — it
+ * drains the task pool in parallel). `ORDER BY created_at ASC, id ASC` is explicit — SELECT
+ * without ORDER BY has no guaranteed order, and `created_at` alone is not a total order either:
+ * `time::now()` resolves to milliseconds, so two messages captured inside one millisecond share
+ * the key. `id` breaks that tie so the same rows always come back in the same order; ids are
+ * random, so it does NOT recover which of two same-millisecond rows was captured first (nothing
+ * stored can — that is what `prev` is for).
+ */
+export async function listUnprocessedMessages(db: Surreal): Promise<MessageRecord[]> {
+  // USER messages only (spec Provenance): Claude notes are AX annotations, never asks — they
+  // must not clutter the list or trip the no-start gate. `author = NONE` (pre-field rows) counts
+  // as user.
+  const [rows] = await db.query<[MessageRecord[]]>(
+    "SELECT * FROM message WHERE processed_at = NONE AND (author = NONE OR author != 'claude') ORDER BY created_at ASC, id ASC",
+  );
+  return rows ?? [];
+}
+
+export async function countUnprocessedMessages(db: Surreal): Promise<number> {
+  const [result] = await db.query<[{ count: number }[]]>(
+    // GROUP ALL is required: without it SurrealDB returns one row per match (each count = 1),
+    // so reading row 0 silently caps the tally at 1.
+    "SELECT count() as count FROM message WHERE processed_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL",
+  );
+  return result?.[0]?.count ?? 0;
+}
+
+/**
+ * Checks a message OUT to a triage run — the TRIAGE lane's answer to "what is in progress?".
+ * The triage lane never holds a task, so `task.state = in_progress` (counts `active`) is 0 for
+ * its entire run and a working triage lane reads exactly like an idle tracker. Its unit of work
+ * is the MESSAGE, so the message table carries the same record a task carries: this is the twin
+ * of `task.started_at`, written every time the triage page is rendered for the message.
+ *
+ * Re-stamped, NOT first-touch (the opposite convention to `markMessageProcessed`): the value is a
+ * heartbeat — the last time an agent was actually handed this message — so a stale checkout is
+ * legible as such, and a checkout is never a claim about who triaged it first. Nothing clears it
+ * explicitly: `countTriagingMessages` only counts messages still in the unprocessed pool, so
+ * finishing the triage (which processes the message) ends the run by itself.
+ *
+ * THIS IS A REAL CHECKOUT, so a DIAGNOSTIC must never reach it against the live tracker. Rendering
+ * the triage page to reproduce a hook problem is enough to stamp a pending USER message as checked
+ * out to a run that does not exist (done on 2026-08-29 — the tracker then read triaging:1 with no
+ * triage worker anywhere, and the queue looked attended). Probe the THROWAWAY engine instead:
+ * `GUIDE_ENGINE=mem` gives the process its own in-memory db (`db/engine.ts`, `index.ts`), so every
+ * write lands on a tracker nobody is working.
+ */
+export async function markMessageTriageStarted(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<void> {
+  await db.query('UPDATE $id SET triage_started_at = time::now()', { id: messageId });
+}
+
+/**
+ * How many messages a triage run currently holds — the triage lane's `active`. Counts only
+ * UNPROCESSED messages, so it can never exceed `countUnprocessedMessages`, and a finished triage
+ * drops out of it without any clearing write.
+ */
+export async function countTriagingMessages(db: Surreal): Promise<number> {
+  const [result] = await db.query<[{ count: number }[]]>(
+    // GROUP ALL for the same reason as `countUnprocessedMessages` — without it every count is 1.
+    "SELECT count() as count FROM message WHERE processed_at = NONE AND triage_started_at != NONE AND (author = NONE OR author != 'claude') GROUP ALL",
+  );
+  return result?.[0]?.count ?? 0;
+}
+
+/**
+ * The newest `limit` Claude-authored rows (`author = 'claude'`), newest first — the AGENT-ONLY
+ * read surface for the write-only half of the message table (spec: "so the agent triages them").
+ * Deliberately mirror-opposite of every other reader here: those all filter `author != 'claude'`
+ * to keep these rows out of the user queue/gates; this is the ONE place that filters them IN.
+ * On-demand lookup, never auto-injected — no caller wires this into `listUnprocessedMessages`,
+ * `countUnprocessedMessages`, `countTriagingMessages`, or any stop/lifecycle gate.
+ */
+export async function listClaudeMessages(db: Surreal, limit = 20): Promise<MessageRecord[]> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    "SELECT * FROM message WHERE author = 'claude' ORDER BY created_at DESC, id DESC LIMIT $limit",
+    { limit },
+  );
+  return rows ?? [];
+}
+
+/** One unaddressed message + why: the linked tasks still not done/archived (empty = all linked
+ * work is done but the fulfillment check was declined or never answered). */
+export interface UnaddressedMessage {
+  message: MessageRecord;
+  pendingTasks: TaskRecord[];
+}
+
+/**
+ * Every processed message whose fulfillment is still unconfirmed (`addressed_at = NONE`), oldest
+ * first, each with its not-done linked tasks (spec message lifecycle, gate 2). The reason is
+ * app-layer-joined rather than a nested query: the tables are small, single-writer, and the
+ * caller needs full `TaskRecord`s for display anyway. Unprocessed messages are deliberately
+ * EXCLUDED — they surface via `listUnprocessedMessages` (different failure mode, different fix).
+ */
+export async function listUnaddressedMessages(db: Surreal): Promise<UnaddressedMessage[]> {
+  // USER messages only — same provenance filter (and rationale) as `listUnprocessedMessages`.
+  const [rows] = await db.query<[MessageRecord[]]>(
+    "SELECT * FROM message WHERE processed_at != NONE AND addressed_at = NONE AND (author = NONE OR author != 'claude') ORDER BY created_at ASC, id ASC",
+  );
+  const result: UnaddressedMessage[] = [];
+  for (const message of rows ?? []) {
+    const linked = await getTasksLinkingMessage(db, message.id);
+    result.push({
+      message,
+      pendingTasks: linked.filter(t => t.state !== 'done' && t.state !== 'archived'),
+    });
+  }
+  return result;
+}
+
+/** Every task whose `messages` array references `messageId`, oldest first — the reverse lookup
+ * behind the fulfillment check's trigger and the `chain` page's message view. */
+export async function getTasksLinkingMessage(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * FROM task WHERE messages CONTAINS $id ORDER BY created_at ASC, id ASC',
+    { id: messageId },
+  );
+  return rows ?? [];
+}
+
+/** The chain successor of `messageId` — the message whose `prev` points at it (`null` at the
+ * chain head). With `prev` on the record itself this gives the `chain` page both traversal
+ * directions. */
+export async function nextMessage(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<MessageRecord | null> {
+  const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM message WHERE prev = $id', {
+    id: messageId,
+  });
+  return rows?.[0] ?? null;
+}
+
+/** Total message count — the message-listing summary line. */
+export async function countMessages(db: Surreal): Promise<number> {
+  const [rows] = await db.query<[{ count: number }[]]>(
+    'SELECT count() AS count FROM message GROUP ALL',
+  );
+  return rows?.[0]?.count ?? 0;
+}
+
+/** The newest `limit` messages, returned OLDEST FIRST (chronological reading order) — the
+ * `chain` page's entry point for traversal. Walks the `prev` chain from the head rather than
+ * sorting by `created_at`: same-millisecond inserts tie on timestamps (see `latestMessage`), but
+ * the chain order is exact by construction. */
+export async function listRecentMessages(db: Surreal, limit: number): Promise<MessageRecord[]> {
+  const result: MessageRecord[] = [];
+  let current = await latestMessage(db);
+  while (current && result.length < limit) {
+    result.push(current);
+    if (!current.prev) break;
+    const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id: current.prev });
+    current = rows?.[0] ?? null;
+  }
+  return result.reverse();
+}
+
+/** Resolves a display-form short id (or the full `message:<id>` record form — see
+ * `stripTablePrefix`) back to its message record; `null` when no such record exists. The lookup
+ * behind every `msg:<id>` reference (the `triage`, `retriage` and `chain` pages' message ids) —
+ * mirrors `db/tasks.ts`'s `findTaskByShortId`. */
+export async function findMessageByShortId(
+  db: Surreal,
+  shortId: string,
+): Promise<MessageRecord | null> {
+  const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', {
+    id: new RecordId('message', stripTablePrefix(shortId, 'message')),
+  });
+  return rows?.[0] ?? null;
+}
+
+/**
+ * Appends `messageId` to `taskId.messages` — ONE atomic statement: `array::union` dedupes
+ * server-side and `?? []` covers a task that has never carried a message (the field has no
+ * DEFAULT, so a blind `+=` would fail there); order-preservation, NONE-handling, and dedupe all
+ * verified on the @surrealdb/wasm mem engine the tests run on. By default the processed-marking
+ * rides in the SAME `db.query` round-trip: linking IS triage (the wizard-era lifecycle). The
+ * step protocol's AC-FIRST triage passes `markProcessed: false` — there, a link resolves ONE AC
+ * of a still-open board and the message stays the current unprocessed head until the explicit
+ * "done" verdict processes it (spec msgs lgoneql0 + 2th3mzhs).
+ */
+export async function appendMessageToTask(
+  db: Surreal,
+  taskId: RecordId<'task'>,
+  messageId: RecordId<'message'>,
+  options: { markProcessed?: boolean } = {},
+): Promise<void> {
+  const markProcessed = options.markProcessed ?? true;
+  await db.query(
+    `UPDATE $taskId SET messages = array::union(messages ?? [], [$messageId]);
+     ${markProcessed ? 'UPDATE $messageId SET processed_at = time::now() WHERE processed_at = NONE;' : ''}`,
+    { taskId, messageId },
+  );
+}
+
+/**
+ * Full message history for a task, oldest first — the `complete` page's display (spec: "print
+ * them in chronological order ... so whoever is completing the task sees the FULL history of
+ * what was actually asked"). Fetches the records behind `task.messages` (ids missing their
+ * record are silently skipped, same defensive convention as `db/context.ts`'s `getContexts`) and
+ * sorts by `created_at` ascending — simpler and equally correct vs. walking each entry's `prev`
+ * chain, since every entry here is already known to be linked from this one task.
+ */
+export async function getMessagesForTask(
+  db: Surreal,
+  taskId: RecordId<'task'>,
+): Promise<MessageRecord[]> {
+  const [rows] = await db.query<[{ messages?: RecordId<'message'>[] }[]]>(
+    'SELECT messages FROM $id',
+    { id: taskId },
+  );
+  const ids = rows?.[0]?.messages ?? [];
+  const messages: MessageRecord[] = [];
+  for (const id of ids) {
+    const [msgRows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id });
+    const row = msgRows?.[0];
+    if (row) messages.push(row);
+  }
+  return messages.sort((a, b) => msOf(a.created_at) - msOf(b.created_at));
+}
+
+// ---------------------------------------------------------------------------
+// Shared-context extraction (pure — no DB). Lives here because it produces the
+// `MessageContextEntry[]` shape `insertMessage` persists.
+// ---------------------------------------------------------------------------
+
+/** `extractMessageContext`'s result: the prompt with every `<ide_selection>` block stripped, plus
+ * one `kind: 'selection'` entry per block. */
+export interface ExtractedMessage {
+  text: string;
+  context: MessageContextEntry[];
+}
+
+const SELECTION_BLOCK_RE = /<ide_selection>([\s\S]*?)<\/ide_selection>/g;
+/** Claude Code's injected header: `The user selected the lines <a> to <b> from <path>:`. */
+const SELECTION_HEADER_RE =
+  /^\s*The user selected the lines (\d+) to (\d+) from (.+?):\s*\n?([\s\S]*)$/;
+/** Claude Code's injected trailer sentence — boilerplate, not part of the selection. */
+const SELECTION_TRAILER_RE = /\s*This may or may not be related to the current task\.\s*$/;
+
+/**
+ * Splits a raw UserPromptSubmit prompt into what the user actually SAID (`text`) and the IDE
+ * selections that rode along with it (`context` — spec `message` table, "Shared context"). Each
+ * `<ide_selection>` block becomes one `kind: 'selection'` entry: the selected text is snapshotted
+ * verbatim as the durable anchor, `file` + `lines` kept as at-capture hints (line numbers drift
+ * the moment the file is edited — the snapshot is what you search for later). A block whose inner
+ * format isn't recognizable is still captured (whole block body as `text`, no `file`/`lines`) —
+ * context is never dropped. No blocks → `text` is the input unchanged, `context` empty.
+ */
+export function extractMessageContext(raw: string): ExtractedMessage {
+  const context: MessageContextEntry[] = [];
+  const text = raw
+    .replace(SELECTION_BLOCK_RE, (_match, inner: string) => {
+      const body = inner.replace(SELECTION_TRAILER_RE, '');
+      const header = SELECTION_HEADER_RE.exec(body);
+      if (header) {
+        const [, start, end, file, selected] = header;
+        context.push({ kind: 'selection', file, lines: `${start}-${end}`, text: selected });
+      } else {
+        context.push({ kind: 'selection', text: body.trim() });
+      }
+      return '';
+    })
+    .trim();
+  return { text, context };
+}
+
+/**
+ * Parses a `msg:<id>` (or full `message:<id>`) reference answer — the linking affordance shared
+ * by every page that takes a message id (`triage`, `retriage`, `chain`).
+ * Returns the short id, or `null` when the answer isn't a reference (i.e. it's ordinary text).
+ * The WHOLE trimmed answer must be the reference — a longer sentence that merely starts with
+ * "msg:" is treated as text, never mis-parsed.
+ */
+export function parseMessageRef(answer: string): null | string {
+  const match = /^(?:msg|message):(\S+)$/i.exec(answer.trim());
+  return match ? match[1] : null;
+}
+
+/**
+ * Parses an answer consisting ENTIRELY of two or more whitespace-separated `msg:<id>` references
+ * (a single no-work verdict can cover a batch — e.g. several hook-captured messages that all
+ * turn out to be no-work). Returns their short ids in answer order. `null` when the answer is a
+ * single token (that's `parseMessageRef`'s case) or when ANY token isn't a reference — a sentence
+ * that merely mentions `msg:` stays ordinary text, same contract as `parseMessageRef`.
+ */
+export function parseMessageRefList(answer: string): null | string[] {
+  const tokens = answer.trim().split(/\s+/);
+  if (tokens.length < 2) return null;
+  const ids: string[] = [];
+  for (const token of tokens) {
+    const id = parseMessageRef(token);
+    if (id === null) return null;
+    ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Non-user text detection for `guide capture-message` (spec `message` table, "User words ONLY"):
+ * the message table holds GENUINE USER WORDS exclusively, and the hook's insert boundary is
+ * where that's enforced. UserPromptSubmit already fires only on prompt submission, but the
+ * submitted text can still be machinery rather than the user's words — slash-command wrappers,
+ * injected system reminders, background-task notifications, interruption stubs. Prefix-matched
+ * (after leading-whitespace trim) as defense in depth; anything matched is skipped, never
+ * inserted.
+ */
+const NON_USER_PREFIXES = [
+  '<local-command-caveat>', // slash-command caveat wrapper
+  '<local-command-stdout>', // slash-command output replay
+  '<command-name>', // slash-command invocation record
+  '<system-reminder>', // injected system turn (hook feedback, notifications)
+  '<task-notification>', // background-task completion notice
+  '[Request interrupted', // interruption stub, not words the user chose
+  '[SYSTEM NOTIFICATION', // background-agent notice the harness itself labels as not user input
+];
+
+export function isNonUserPrompt(raw: string): boolean {
+  const text = raw.trimStart();
+  return NON_USER_PREFIXES.some(prefix => text.startsWith(prefix));
+}
+
+/**
+ * The IDE chatter Claude Code rides along with a prompt: the editor announces which file is open,
+ * or what its diagnostics say, in a tag block the user never typed. It is stripped, not
+ * REJECTED — the wrapper carries the user's own words in the same turn (measured: a standing
+ * instruction and a stray period arrived in identical wrappers), so a rule that discarded the
+ * whole turn would discard the instruction.
+ *
+ * The closing tag is preferred (the lazy match stops there) but not required: an UNCLOSED block
+ * runs to the end of the text, which is what the prefix-based skip this replaced already did.
+ */
+const IDE_NOISE_BLOCK_RE = /<(ide_opened_file|ide_diagnostics)>[\s\S]*?(?:<\/\1>|$)/g;
+
+export function stripIdeNoise(raw: string): string {
+  return raw.replace(IDE_NOISE_BLOCK_RE, '').trim();
+}
+
+/**
+ * CONTENT-FREE BY CONSTRUCTION — the shapes that carry no words of the user's at all, and so must
+ * never become a triage item (task jbqnmtjprxld88hzoy0g: four of five queue entries in one lane
+ * were these, each costing a full worker spawn to close as zero work). Applied AFTER
+ * `stripIdeNoise`, at both capture doors, so the hook channel and the transcript sweep obey one
+ * rule.
+ *
+ * Exactly two shapes, each content-free by construction rather than merely short:
+ *
+ * 1. NO WORD CHARACTER AT ALL. Punctuation and whitespace only ('.', '...') — zero characters of
+ *    language, so there is nothing to read whatever the length. A LENGTH RULE IS REJECTED here on
+ *    purpose: the shortest turns in the motivating incident ('model', 'models', a bare option
+ *    letter) were the user ANSWERING a parked question, and a floor would have eaten them.
+ * 2. A BARE STEP PAYLOAD. The whole turn is one JSON object in the step protocol's own shape —
+ *    a `page`, or the capture pair `ask` + `confirm`. That is a command addressed to the CLI's
+ *    argv that landed in the chat by mistake; its content is a tracker WRITE, not words for the
+ *    reader, and triaging it can only re-derive the call the user already wrote. Required to be
+ *    the ENTIRE trimmed turn: a payload quoted inside a sentence leaves the sentence, which is
+ *    the user talking about a call, and is kept.
+ */
+export function isContentFreePrompt(raw: string): boolean {
+  const text = raw.trim();
+  if (text === '') return true;
+  if (!/[\p{L}\p{N}]/u.test(text)) return true;
+  return isBareStepPayload(text);
+}
+
+function isBareStepPayload(text: string): boolean {
+  if (!text.startsWith('{') || !text.endsWith('}')) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+  const keys = Object.keys(parsed);
+  return keys.includes('page') || (keys.includes('ask') && keys.includes('confirm'));
+}
