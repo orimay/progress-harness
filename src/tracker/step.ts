@@ -12,13 +12,15 @@ import type {
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
 import {
+  CONTEXT_ORPHAN_COUNTER,
   correctContext,
+  countCountingDownContexts,
+  countScannableContexts,
   deleteContext,
   findContextByShortId,
   findNearDuplicateContextPairs,
   getContexts,
   getReferencingTasks,
-  hasContextEmbedding,
   insertContext,
   linkContext,
   listContextCorrections,
@@ -63,7 +65,7 @@ import {
   listUnreportedAnsweredNotes,
   markNotesReported,
 } from './db/notes.ts';
-import { isUnresolved, msOf, newQuestionId } from './db/schema.ts';
+import { isUnresolved, newQuestionId } from './db/schema.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
 import {
   acKey,
@@ -82,7 +84,7 @@ import {
   deleteTaskDeep,
   dependencyChain,
   effectiveState,
-  effectiveStates,
+  effectiveStatesFor,
   type EffectiveTaskState,
   explainPick,
   findMergeCandidates,
@@ -99,10 +101,11 @@ import {
   getTasksByIds,
   groupUnderNewParent,
   hasOpenQuestion,
-  indexById,
   insertTask,
   isBlocked,
-  listAllTasks,
+  LIVE_STATES,
+  countCountingDownTasks,
+  countExpiringTasks,
   listCountingDownTasks,
   listExpiringTasks,
   listOpenQuestions,
@@ -125,8 +128,8 @@ import {
   retractAnswer,
   reviseQuestion,
   searchTasks,
-  type SelectionView,
-  selectionView,
+  type ScopedSelectionView,
+  selectionViewFor,
   setTaskState,
   settleQuestion,
   stampChangeNotice,
@@ -226,6 +229,11 @@ interface PartDraft {
   summary?: string;
   title?: string;
   verify?: string;
+  /** Split-with-notes only: handles (`dx......`) of the ORIGINAL task's notes this subtask carries
+   * forward. Proposed by the calling agent per `runSplit`'s note gate, then checked for coverage.
+   * A handle may appear on more than one part when the same idea is genuinely load-bearing for
+   * both, but is not duplicated onto every part by default. */
+  notes?: string[];
 }
 
 /** One criterion, verified on its own: what was actually checked, and what that check showed. */
@@ -233,6 +241,10 @@ interface AcCheck {
   ac: number;
   checked?: string;
   result?: string;
+  /** `ac` page only: VOID a previously recorded check for this criterion — reopens verification
+   * because something overturns the claim (rework, or a false positive the validator caught). Sent
+   * alone; `checked`/`result` are ignored when it is set. */
+  unverify?: boolean;
 }
 
 /** A branch task's recorded coverage call: criterion `ac` is carried by subtask `subtask`. */
@@ -457,6 +469,7 @@ const $PartDraft = Type.Object({
   summary: Type.Optional(Type.String()),
   title: Type.Optional(Type.String()),
   verify: Type.Optional(Type.String()),
+  notes: Type.Optional(Type.Array(Type.String())),
 });
 // `checked`/`result` are optional in the SCHEMA on purpose: a missing one must reach the per-AC
 // gate, which explains what a real check looks like, instead of dying as a shape error.
@@ -464,6 +477,7 @@ const $AcCheck = Type.Object({
   ac: Type.Integer({ minimum: 1 }),
   checked: Type.Optional(Type.String()),
   result: Type.Optional(Type.String()),
+  unverify: Type.Optional(Type.Boolean()),
 });
 const $AcCoverage = Type.Object({
   ac: Type.Integer({ minimum: 1 }),
@@ -934,6 +948,7 @@ const PAGE_FIELDS = {
   'show': ['task'],
   'writes': ['actor'],
   'progress': ['task', 'text'],
+  'ac': ['task', 'acChecks'],
   'revise': ['task', 'body', 'title', 'summary', 'verify', 'tags', 'acs', 'acDrops', 'confirm'],
   'delete': ['task', 'confirm'],
   'delete-context': ['context', 'confirm'],
@@ -1229,23 +1244,13 @@ function normalizeList(value: string | string[] | undefined): string[] {
  * `[open]`, and that was no evidence — it prints `[open]` either way — so settling it took a WRITE
  * page (`depends ... "clear":true`) used as a read probe. A default here would silently
  * reintroduce that for any caller that forgot the map, so the compiler asks instead: get the value
- * from `effectiveStateMap(db)` (or `effectiveStates` over the FULL table you already loaded).
+ * from `effectiveStatesFor(db, rows)` — the states of exactly the rows being printed.
  */
 function taskRow(t: TaskRecord, effective: EffectiveTaskState): string {
   return `  ${shortId(t.id)}  [${effective}] ${orderText(t)}`;
 }
 
-/**
- * Effective state of every task in the table, keyed by `id.toString()` — the map `taskRow` wants.
- * The read is deliberately UNFILTERED: `effectiveStates` derives parent/child gating from the rows
- * it is handed, so a pre-filtered SELECT makes a parent with open children look like a childless
- * leaf (the same trap `runNext` documents).
- */
-async function effectiveStateMap(db: Surreal): Promise<Map<string, EffectiveTaskState>> {
-  return effectiveStates(await listAllTasks(db));
-}
-
-/** The state to PRINT for one row against a map built by `effectiveStateMap`. A task missing from
+/** The state to PRINT for one row against a map built by `effectiveStatesFor`. A task missing from
  * the map (deleted between the two reads) falls back to its own derived state rather than
  * vanishing. Split out of `taskRowFrom` because the listings that do NOT use `taskRow`'s layout
  * (quoted titles, `↳` gutters, the `show` meta line) still owe the same derived answer. */
@@ -1253,7 +1258,7 @@ function shownState(t: TaskRecord, states: Map<string, EffectiveTaskState>): Eff
   return states.get(t.id.toString()) ?? effectiveState(t);
 }
 
-/** `taskRow` for one task against a map built by `effectiveStateMap`. */
+/** `taskRow` for one task against a map built by `effectiveStatesFor`. */
 function taskRowFrom(t: TaskRecord, states: Map<string, EffectiveTaskState>): string {
   return taskRow(t, shownState(t, states));
 }
@@ -1478,7 +1483,7 @@ async function noWorkPage(db: Surreal, msg: MessageRecord, sid: string): Promise
     const prev = await findMessageByShortId(db, shortId(msg.prev));
     if (prev) {
       const prevLinked = await getTasksLinkingMessage(db, prev.id);
-      const prevStates = await effectiveStateMap(db);
+      const prevStates = await effectiveStatesFor(db, prevLinked);
       console.log('');
       console.log('Previous message (context this one may gain):');
       console.log(fencedMessage(prev));
@@ -1681,7 +1686,7 @@ async function renderTriagePage(
   // `taskRow` demands the effective state on purpose; `linked.map(taskRow)` handed it the ARRAY
   // INDEX, so these rows rendered `[0]`, `[1]`, … — a state string backed by nothing at all
   // (87nubhch0hjs505pvbiz's own defect class, and four of the type-check baseline's errors).
-  const linkedStates = await effectiveStateMap(db);
+  const linkedStates = await effectiveStatesFor(db, linked);
   const remaining = (await listUnprocessedMessages(db)).length;
   const msgSid = shortId(m.id);
   // The board's ticks come from the linked tasks, not from this call's `resolved` — see coveredAcs.
@@ -1884,7 +1889,7 @@ async function answerOffHeadMessage(
   console.log('');
   console.log('Two ways forward, and only two:');
   console.log(
-    `  · Can you already SEE that this is covered — a verbatim re-send, or an ask an existing task carries? Then say so, and you are done:`,
+    '  · Can you already SEE that this is covered — a verbatim re-send, or an ask an existing task carries? Then say so, and you are done:',
   );
   console.log(`      {"page":"triage","message":"${named}","covered_by":"<msg-or-task-id>"}`);
   console.log(
@@ -1955,7 +1960,7 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       echo,
       'a message cannot be covered by itself.',
-      `Name the EARLIER message it repeats, or the task that carries the work. If nothing covers it, it is real triage work and belongs to whoever is served it as the head — do not disposition it here.`,
+      'Name the EARLIER message it repeats, or the task that carries the work. If nothing covers it, it is real triage work and belongs to whoever is served it as the head — do not disposition it here.',
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -1966,7 +1971,7 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       echo,
       `"covered_by": "${target}" names neither a message nor a task that exists — nothing was written.`,
-      `Quote an id you have actually SEEN: a msg:<id> from {"page":"chain"}, or a task id from {"page":"search","text":"<its words>"}. A guessed id would file this message against work that is not there.`,
+      'Quote an id you have actually SEEN: a msg:<id> from {"page":"chain"}, or a task id from {"page":"search","text":"<its words>"}. A guessed id would file this message against work that is not there.',
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -2366,7 +2371,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   // stay open, and writes NOTHING; the caller picks. Same gate, same `duplicateAction` /
   // `duplicateTarget` vocabulary as `capture`'s duplicate report, so there is one thing to learn.
   if (existing.length > 0 && state.duplicateAction === undefined) {
-    const states = await effectiveStateMap(db);
+    const states = await effectiveStatesFor(db, existing);
     const stillOpen = acs.map((_, i) => i + 1).filter(n => n !== state.ac && !resolved.includes(n));
     console.log(stepLine({ ...carried, ...(state.confirm ? { confirm: state.confirm } : {}) }));
     console.log('');
@@ -2624,10 +2629,18 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
   console.log(
     'the triage action still targets the current message. Need further back? Raise "depth".',
   );
-  const chainStates = await effectiveStateMap(db);
-  let current: MessageRecord | null = start;
-  for (let i = 0; i <= depth && current; i++) {
-    const linked = await getTasksLinkingMessage(db, current.id);
+  // The walk is done FIRST so the state map covers exactly the rows this page prints: the chain
+  // is at most `depth + 1` messages and their linked tasks, never the whole table.
+  const walked: { message: MessageRecord; linked: TaskRecord[] }[] = [];
+  for (let m: MessageRecord | null = start, i = 0; i <= depth && m; i++) {
+    walked.push({ message: m, linked: await getTasksLinkingMessage(db, m.id) });
+    m = m.prev ? await findMessageByShortId(db, shortId(m.prev)) : null;
+  }
+  const chainStates = await effectiveStatesFor(
+    db,
+    walked.flatMap(w => w.linked),
+  );
+  for (const [i, { message: current, linked }] of walked.entries()) {
     const status = current.processed_at
       ? current.addressed_at
         ? 'addressed'
@@ -2647,7 +2660,6 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
         ? '  linked tasks: (none)'
         : `  linked tasks:\n${linked.map(t => `  ${taskRowFrom(t, chainStates)}`).join('\n')}`,
     );
-    current = current.prev ? await findMessageByShortId(db, shortId(current.prev)) : null;
   }
   return 0;
 }
@@ -3051,7 +3063,7 @@ function renderMessageAcBoard(
 
 async function renderFulfillmentPage(db: Surreal, m: MessageRecord, note?: string): Promise<void> {
   const linked = await getTasksLinkingMessage(db, m.id);
-  const linkedStates = await effectiveStateMap(db);
+  const linkedStates = await effectiveStatesFor(db, linked);
   const criteria = messageCriteria(m);
   // Fetched HERE, not inside the renderer: `renderMessageAcBoard` is pure and has five other call
   // sites on the verdict path whose output must not change (task 39by4oxrs1fa485h8lub).
@@ -3229,7 +3241,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     // each named task's own `Criteria verified` stamp, so this costs reading, not re-checking —
     // and an AC no finished task covers reads as what it is, a gap.
     const linked = await getTasksLinkingMessage(db, message.id);
-    const linkedStates = await effectiveStateMap(db);
+    const linkedStates = await effectiveStatesFor(db, linked);
     const criteria = messageCriteria(message);
     const claimed = new Map<number, string>(
       (state.acVerdicts ?? []).map(v => [v.ac, (v.task ?? '').trim().replace(/^task:/, '')]),
@@ -3415,18 +3427,25 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
   // began storing the agent's own statements this is the one gate a `claude` row could still
   // reach — where it would both force the confirm round-trip and print the agent's own words back
   // as if they were a later request.
-  const [allMsgs] = await db.query<[MessageRecord[]]>(
-    "SELECT * FROM message WHERE author = NONE OR author != 'claude' ORDER BY created_at ASC, id ASC",
-  );
-  // `msOf`, never a raw `>` on the two fields: `created_at` is a `Timestamp` (SurrealDB's
-  // `DateTime`) with no numeric primitive, so a relational operator compares the ISO strings it
-  // stringifies to — and those TRIM trailing zeros, `…:43.47Z` next to `…:43.474Z`. Compared as
-  // strings, `Z` (0x5A) beats `4`, so the EARLIER row reads as the later one whenever its
-  // millisecond ends in 0. Matches `db/tasks.ts`'s `sortSiblings` and `db/messages.ts`'s sort.
-  const messageAt = msOf(message.created_at);
-  const following = (allMsgs ?? []).filter(
-    m => msOf(m.created_at) > messageAt && m.id.toString() !== message.id.toString(),
-  );
+  //
+  // "Newer than this one" is a WHERE clause, not a post-filter: the unfiltered read returned
+  // every user message ever logged (970 rows, 11 ms) to keep the handful that follow this one.
+  // The comparison is also STRICTER in the database — `created_at > $at` compares two real
+  // `datetime`s at full precision, where the JS side had to go through `msOf` because a raw `>`
+  // on two `DateTime`s compares the ISO strings they stringify to, and those TRIM trailing
+  // zeros (`…:43.47Z` next to `…:43.474Z`), so `Z` (0x5A) beats `4` and the EARLIER row reads
+  // as the later one whenever its millisecond ends in 0. The query runs only when there is a
+  // gap to create — `following` is read nowhere else.
+  const following =
+    filledGaps.length === 0
+      ? []
+      : ((
+          await db.query<[MessageRecord[]]>(
+            "SELECT * FROM message WHERE (author = NONE OR author != 'claude') " +
+              'AND created_at > $at AND id != $self ORDER BY created_at ASC, id ASC',
+            { at: message.created_at, self: message.id },
+          )
+        )[0] ?? []);
 
   // CREATION only. The gate exists because later messages may have made the gap work pointless,
   // and a link verdict creates no work: it records an AC against a task that already exists,
@@ -3509,7 +3528,10 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     );
   }
   if (linkedGaps.length > 0) {
-    const linkStates = await effectiveStateMap(db);
+    const linkStates = await effectiveStatesFor(
+      db,
+      linkedGaps.map(g => g.task),
+    );
     console.log(
       `✓ ${linkedGaps.length} AC(s) of msg:${msgSid} recorded against existing task(s) — nothing created:`,
     );
@@ -3529,7 +3551,10 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       message.id,
       metGaps.map(({ ac, task }) => ({ ac, task: task.id })),
     );
-    const metStates = await effectiveStateMap(db);
+    const metStates = await effectiveStatesFor(
+      db,
+      metGaps.map(g => g.task),
+    );
     console.log(
       `✓ ${metGaps.length} AC(s) of msg:${msgSid} recorded as MET by finished task(s) — a read-only citation, nothing created and nothing owed:`,
     );
@@ -3551,7 +3576,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     created.push(task);
   }
   if (created.length > 0) {
-    const gapStates = await effectiveStateMap(db);
+    const gapStates = await effectiveStatesFor(db, created);
     // ONE console.log, count line and id rows together — not two. `withVerdictTrailer` repeats the
     // LOGICAL string of the last line starting with `✓`, so as two calls the repeat was the bare
     // `✓ N gap task(s) linked to msg:…:` with the ids stranded in the call above it: a receipt
@@ -3728,7 +3753,15 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     if (candidates.size > 0 && !state.duplicateAction) {
       // Derived, like every other listing: a candidate that is a blocked parent must not offer
       // itself as a plain `[open]` merge target.
-      const states = await effectiveStateMap(db);
+      // `DuplicateCandidate` is a trimmed projection (id/title/state), and the derivation needs
+      // whole rows — so the slice is re-read by primary key, still only the handful being printed.
+      const states = await effectiveStatesFor(
+        db,
+        await getTasksByIds(
+          db,
+          [...candidates.values()].map(c => c.id.toString()),
+        ),
+      );
       // `confirm` is echoed only if it ARRIVED — this gate is reachable both with and without it,
       // and the point of the echo is to show which of the two the caller actually sent.
       console.log(stepLine({ ...carried, ...(state.confirm ? { confirm: state.confirm } : {}) }));
@@ -4146,17 +4179,15 @@ async function claimRefusal(
 ): Promise<null | number> {
   if (task.state === 'in_progress') return null;
   const sid = shortId(task.id);
-  // The FULL table, like `next`: `selectionView` reads parent links out of the rows it is given,
-  // so a filtered SELECT would hide the very ancestor being looked for — and the same rows carry
-  // the titles this task's own blockers are named by.
-  const [allRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const allTasks = allRows ?? [];
-  const byId = indexById(allTasks);
+  // ONE task's worth of rows: its ancestor chain (the ancestor being looked for is on it, by
+  // definition) and the blockers it points at (they carry the titles the refusal names). This
+  // used to be `SELECT * FROM task` for a question about a single row.
+  const { byId, prunedBy, unreachable } = await selectionViewFor(db, [task]);
   // State-aware: an edge pointing at a finished blocker holds nothing, so it must not refuse a
   // claim the router would happily serve.
   if (isBlocked(task, byId)) {
     const blockers = openBlockers(task, byId).map(ref => {
-      const row = allTasks.find(t => t.id.toString() === ref.toString());
+      const row = byId.get(ref.toString());
       return row ? `${shortId(row.id)} "${orderText(row)}"` : shortId(ref);
     });
     return promptError(
@@ -4166,10 +4197,9 @@ async function claimRefusal(
       '{"help":"depends"} = declare what a task waits on.',
     );
   }
-  const { prunedBy, unreachable } = selectionView(allTasks);
   if (!unreachable.has(task.id.toString())) return null;
   const culpritKey = prunedBy.get(task.id.toString());
-  const culprit = allTasks.find(t => t.id.toString() === culpritKey);
+  const culprit = culpritKey === undefined ? undefined : byId.get(culpritKey);
   // `culprit` is set for every unreachable id by construction; the fallback keeps a refusal
   // (never a claim) if that ever stops holding.
   const asid = culprit ? shortId(culprit.id) : '<ancestor>';
@@ -4318,7 +4348,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
 
   // Children + linked messages
   const children = await getChildren(db, task.id);
-  const states = await effectiveStateMap(db);
+  const states = await effectiveStatesFor(db, children);
   if (children.length > 0) {
     console.log(`Subtasks: ${children.length}`);
     for (const c of children) console.log(taskRowFrom(c, states));
@@ -4543,21 +4573,71 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       );
     }
   }
+  // Note-split gate: quz78yp's ruling — when the parent carries notes and splits into 2+ parts,
+  // the notes must be DISTRIBUTED, not silently duplicated onto every subtask. This is a two-stage
+  // LLM flow, played out over two step calls with the CALLING agent (the only LLM in this loop —
+  // this tracker has no model of its own) doing both halves: PROPOSE a distribution (this gate),
+  // then the code JUDGES it deterministically for lossless coverage (right below) and hands any
+  // gap back to the same agent to fix, rather than trusting a single unchecked pass.
+  const originalNoteBlocks = noteBlocks(task.dx_notes);
+  const originalHandles = new Set(originalNoteBlocks.map(b => parseNote(b).id));
+  const needsNoteSplit = originalHandles.size > 0 && parts.length >= 2;
+  if (needsNoteSplit && !parts.some(p => p.notes !== undefined)) {
+    console.log(stepLine({ page: 'split', task: sid, parts }));
+    console.log('');
+    console.log(
+      clampVerdict(
+        `Step: split — ${sid} carries ${originalHandles.size} note(s); propose where each goes before the ${parts.length} subtask(s) are created.`,
+      ),
+    );
+    for (const line of noteLines(task.dx_notes)) console.log(line);
+    console.log(
+      'Add "notes": ["<handle>", ...] to EACH part above (same "parts" array, same order) and re-send.',
+    );
+    console.log(
+      'Assign a note to the ONE part it is genuinely about; only list it on more than one part when the idea is really load-bearing for both — do not duplicate every note onto every part by default.',
+    );
+    console.log('Every original note must end up on at least one part — none may be dropped.');
+    return 0;
+  }
+  // Judge: the union of every part's proposed notes must cover every original handle. Deterministic
+  // (not a second model call) because coverage is a fact the code can check outright; what it
+  // cannot judge — whether a duplication was WORTHY for a given part — stays the proposing agent's
+  // call.
+  if (needsNoteSplit) {
+    const covered = new Set(parts.flatMap(p => p.notes ?? []));
+    const missing = [...originalHandles].filter(h => !covered.has(h));
+    if (missing.length > 0) {
+      return promptError(
+        { page: 'split', task: sid, parts },
+        `the proposed split drops ${missing.length} original note(s): ${missing.join(', ')}.`,
+        `Add each missing handle to whichever part it belongs on and re-send the same "parts" array with "notes" filled in. Nothing created yet.`,
+        '{"help":"split"} = decomposition.',
+      );
+    }
+  }
+  const handleToText = new Map(originalNoteBlocks.map(b => [parseNote(b).id, b]));
+
   const created: TaskRecord[] = [];
   for (const part of parts) {
+    const assignedText = (part.notes ?? [])
+      .map(h => handleToText.get(h))
+      .filter((t): t is string => t !== undefined)
+      .join('\n');
     created.push(
       await insertTask(db, {
         title: part.title!,
         summary: part.summary ?? part.title!,
         verify: part.verify,
         parent: task.id,
+        ...(assignedText ? { dx_notes: assignedText } : {}),
       }),
     );
   }
   console.log(
     `✓ split ${sid} into ${created.length} subtask(s)${fromGate ? ' (from the parts held at the research gate)' : ''}:`,
   );
-  const splitStates = await effectiveStateMap(db);
+  const splitStates = await effectiveStatesFor(db, created);
   console.log(created.map(t => taskRowFrom(t, splitStates)).join('\n'));
   console.log(`Start the first: {"page":"start","task":"${shortId(created[0].id)}"}`);
   return 0;
@@ -4614,7 +4694,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // ONE of its 5 audit subtasks, proving nothing — 4 stayed open and 1 in-progress at the moment
   // the parent closed.
   const children = await getChildren(db, task.id);
-  const states = await effectiveStateMap(db);
+  const states = await effectiveStatesFor(db, children);
   const unfinishedChildren = children.filter(c => c.state !== 'done' && c.state !== 'archived');
   // …with ONE declared exception, because `split` has one meaning while tasks have two shapes:
   //   UMBRELLA — the done-when IS the subtree's outcome. The gate is right; nothing changes.
@@ -4673,8 +4753,14 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // ONE definition, shared with `show`'s board — see `taskCriteria`.
   const criteria = taskCriteria(task);
   const isBranch = children.length > 0 && !disclaimsSubtree;
-  // Later entry wins, so a re-send that corrects one AC does not have to re-state the rest.
-  const verified = new Map<number, AcCheck>((state.acChecks ?? []).map(c => [c.ac, c]));
+  // Later entry wins, so a re-send that corrects one AC does not have to re-state the rest. The
+  // map is SEEDED from the task's durable record (`ac_checks`, written mid-work via the `ac` page):
+  // a criterion already recorded as verified is still verified for THIS completion — the worker
+  // proves the task, not that it re-proved everything it already proved. `state.acChecks` (the
+  // criteria verified in the final pass) overlay the seed, entry per `ac`.
+  const verified = new Map<number, AcCheck>();
+  for (const c of task.ac_checks ?? []) verified.set(c.ac, { ...c });
+  for (const c of state.acChecks ?? []) verified.set(c.ac, c);
   const coveredBy = new Map<number, string>(
     (state.acCoverage ?? []).map(c => [c.ac, c.subtask ?? '']),
   );
@@ -4732,10 +4818,18 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     const qLines = questionsBlock(task);
     if (qLines) console.log(qLines);
     if (task.work_log && task.work_log.length > 0) {
-      console.log(
-        `Work log so far (${task.work_log.length} entr${task.work_log.length === 1 ? 'y' : 'ies'} — real, not reconstructed):`,
-      );
-      for (const entry of task.work_log) console.log(`  ${entry}`);
+      const prior = task.work_log.slice(0, -1);
+      if (prior.length > 0) {
+        console.log(
+          `Work log so far (${prior.length} entr${prior.length === 1 ? 'y' : 'ies'} — real, not reconstructed):`,
+        );
+        for (const entry of prior) console.log(`  ${entry}`);
+      }
+      const last = task.work_log[task.work_log.length - 1]!;
+      console.log('');
+      console.log(`▶ NEXT STEP (from the previous worker's log):`);
+      console.log(`  ${last}`);
+      console.log('');
     }
 
     console.log('');
@@ -5004,7 +5098,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const gathered = children.filter(c => c.state === 'done' || c.state === 'archived');
   if (gathered.length > 0) {
     console.log(`${gathered.length} finished subtask(s) — what this parent gathered:`);
-    const childStates = await effectiveStateMap(db);
+    const childStates = await effectiveStatesFor(db, gathered);
     for (const c of gathered) {
       console.log(taskRowFrom(c, childStates));
       console.log(
@@ -5259,6 +5353,9 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     );
     console.log(
       'Add "ask": "<one sentence>", "verify": "<done-when>", "summary": "<~10 words>" and re-send.',
+    );
+    console.log(
+      'The "ask" is read by the USER and rendered as markdown — {"help":"writing"} says how to write one they can answer at a glance.',
     );
     console.log('{"help":"question"} = full guidance.');
     return 0;
@@ -5896,6 +5993,10 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
     const note = 'Reopened for rework — prior completion evidence is stale; re-verify via check.';
     await updateTaskFields(db, task.id, {
       dx_notes: task.dx_notes ? `${task.dx_notes}\n${note}` : note,
+      // Reopening says the prior DONE verdict was wrong; its per-AC checks were the claims of that
+      // verdict and must not survive it — without this a reopen could be re-completed on checks
+      // that predate the decision to rework (see TaskRecord.ac_checks).
+      ac_checks: undefined,
     });
   }
   // Emit notifications for state transitions involving in_progress
@@ -5919,7 +6020,7 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
 /** `session-status` — check if safe to exit (no non-done tasks). */
 async function runSessionStatus(db: Surreal, _state: StepState): Promise<number> {
   const status = await getSessionExitStatus(db);
-  const states = await effectiveStateMap(db);
+  const states = await effectiveStatesFor(db, status.tasks);
   console.log(stepLine({ page: 'session-status' }));
   console.log('');
   if (status.canExit) {
@@ -6696,6 +6797,9 @@ const NON_PROSE_FIELDS = new Set([
   'messages',
   'move_to',
   'noteId',
+  // `parts[].notes` carries `dx......` HANDLES of the parent's notes, not note text — the note
+  // bodies themselves were written (and prose-guarded) by `enrich` on the task being split.
+  'notes',
   'on',
   'page',
   'parent',
@@ -7035,7 +7139,8 @@ async function runShow(db: Surreal, state: StepState): Promise<number> {
 /** Render one task, read-only. Split out so both `show` branches print the identical block. */
 async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
   const sid = shortId(task.id);
-  const states = await effectiveStateMap(db);
+  const children = await getChildren(db, task.id);
+  const states = await effectiveStatesFor(db, [task, ...children]);
   console.log(stepLine({ page: 'show', task: sid }));
   console.log('');
   const meta = [
@@ -7081,7 +7186,6 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
   }
   const questionLines = questionsBlock(task);
   if (questionLines) console.log(questionLines);
-  const children = await getChildren(db, task.id);
   if (children.length > 0) {
     console.log(`Subtasks: ${children.length}`);
     for (const c of children) console.log(taskRowFrom(c, states));
@@ -7204,6 +7308,114 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
   const entry = `[${new Date().toISOString()}] ${state.text.trim()}`;
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
+  return 0;
+}
+
+/**
+ * `ac` — record or VOID per-criterion verification DURING work. "complete"'s gate used to be the
+ * only place a criterion could be verified, all-or-nothing at the end, so a worker that satisfied
+ * AC 1+2 and was then interrupted left nothing behind but work_log prose and the resume re-verified
+ * everything from scratch. Recording here persists `ac_checks` on the task as work progresses: the
+ * work page shows the running tally, `complete` seeds its gate from the record (a criterion already
+ * recorded as verified stays verified without being re-stated — the final call only fills what is
+ * still open), and a later resume sees exactly which ACs still need work.
+ *
+ * VOIDING is the "mark uncomplete again" half: `{"ac":N,"unverify":true}` drops criterion N's
+ * record, reopening it for verification, when something overturns the claim — rework broke it, or
+ * a validator found the earlier check did not hold. Same entry shape as `complete`'s `acChecks`,
+ * so an agent that already knows that habit knows this page. Entries pass the SAME
+ * `acCheckProblem` gate `complete` uses, so a vacuously-worded check is refused here, at record
+ * time, not discovered at completion.
+ */
+async function runAc(db: Surreal, state: StepState): Promise<number> {
+  const { task, error } = await resolveTask(db, state.task);
+  if (!task)
+    return promptError(
+      { page: 'ac' },
+      error ?? 'task not found.',
+      'Send: {"page":"ac","task":"<short-id>","acChecks":[{"ac":N,"checked":"<what you ran/read>","result":"<what it showed>"}]}',
+      '{"help":"ac"} = record / void per-criterion verification, mid-work.',
+    );
+  const sid = shortId(task.id);
+  const echo = {
+    page: 'ac' as const,
+    task: sid,
+    ...(state.acChecks ? { acChecks: state.acChecks } : {}),
+  };
+  const criteria = taskCriteria(task);
+  const current = new Map<number, AcCheck>((task.ac_checks ?? []).map(e => [e.ac, { ...e }]));
+  const checks = state.acChecks ?? [];
+  if (checks.length === 0) {
+    console.log(stepLine({ page: 'ac', task: sid }));
+    console.log('');
+    console.log(
+      `Step: ac — record which criteria of ${sid} "${orderText(task)}" you have VERIFIED, mid-work.\n` +
+        '  Record: {"page":"ac","task":"' +
+        sid +
+        '","acChecks":[{"ac":1,"checked":"<the command run / file+lines read>","result":"<what it showed>"}]}\n' +
+        '  Void (something overturns it): {"page":"ac","task":"' +
+        sid +
+        '","acChecks":[{"ac":1,"unverify":true}]}',
+    );
+    console.log(renderAcVerificationBoard(criteria, current, new Map()));
+    return 0;
+  }
+  for (const c of checks) {
+    if (typeof c.ac !== 'number' || c.ac < 1 || c.ac > criteria.length) {
+      return promptError(
+        echo,
+        `criteria index ${c.ac === undefined ? '(missing)' : c.ac} is out of range — ${sid} has ${criteria.length} criteri${
+          criteria.length === 1 ? 'on' : 'a'
+        }.`,
+        `Use indices 1..${criteria.length}.`,
+        '{"help":"complete"} = per-AC verification.',
+      );
+    }
+  }
+  for (const c of checks) {
+    const n = c.ac;
+    if (c.unverify) {
+      current.delete(n);
+      continue;
+    }
+    const problem = acCheckProblem(c);
+    if (problem) {
+      return promptError(
+        echo,
+        `criterion ${n} — "${criteria[n - 1]}" — was NOT recorded: ${problem}`,
+        'Give what you ACTUALLY ran/read and what came back: {"ac":' +
+          n +
+          ',"checked":"<the command run / file+lines read>","result":"<what it showed>"}. ' +
+          'If you did not check it, do not write one.',
+        '{"help":"complete"} = per-AC verification.',
+      );
+    }
+    current.set(n, { ac: n, checked: c.checked, result: c.result });
+  }
+  await updateTaskFields(db, task.id, {
+    ac_checks:
+      current.size === 0
+        ? undefined
+        : [...current.values()].map(({ ac, checked, result }) => ({
+            ac,
+            checked: checked as string,
+            result: result as string,
+          })),
+  });
+  for (const c of checks) {
+    console.log(
+      clampVerdict(
+        `✓ ${sid} criterion ${c.ac} ${c.unverify ? 'returned to unverified' : 'marked verified'}: "${criteria[c.ac - 1]}"`,
+      ),
+    );
+  }
+  console.log('');
+  console.log(renderAcVerificationBoard(criteria, current, new Map()));
+  console.log(
+    'All criteria verified? finish through the gate: {"page":"complete","task":"' +
+      sid +
+      '","evidence":"...","check":"<shell cmd, exit 0 = done>"} — already-recorded criteria stay verified; fill any that are still open.',
+  );
   return 0;
 }
 
@@ -7875,9 +8087,10 @@ async function printContextDuplicates(
   state: StepState,
   limit: number,
 ): Promise<number> {
-  const all = await listContexts(db);
-  const scanned = all.filter(hasContextEmbedding).length;
-  const unscannable = all.length - scanned;
+  // Counted in the database, not by filtering a full table read: the column the count is ABOUT is
+  // the 384-float `embedding`, and `listContexts` omits it precisely so no page ships it.
+  const { scannable: scanned, total } = await countScannableContexts(db);
+  const unscannable = total - scanned;
   const pairs = await findNearDuplicateContextPairs(db);
   const shown = pairs.slice(0, limit);
 
@@ -7890,7 +8103,7 @@ async function printContextDuplicates(
   );
   console.log('');
   const scannedLine =
-    `Scanned ${scanned} of ${all.length} shared-context row(s)` +
+    `Scanned ${scanned} of ${total} shared-context row(s)` +
     (unscannable > 0 ? ` — ${unscannable} carry no embedding and cannot be compared.` : '.');
   if (shown.length === 0) {
     console.log('No two shared-context rows are near-duplicates (cosine ≥ 0.85).');
@@ -8011,7 +8224,12 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
   if (state.view === ContextView.duplicates) return await printContextDuplicates(db, state, limit);
 
   const orphanedOnly = state.view === ContextView.orphaned;
-  const all = orphanedOnly ? await listCountingDownContexts(db) : await listContexts(db);
+  // `CONTEXT_ORPHAN_COUNTER` as the horizon is every counting-down row by construction — that is
+  // the value orphaning stamps — so the orphaned view still sees its whole subject, and it sees it
+  // through the same indexed range every other countdown read uses.
+  const all = orphanedOnly
+    ? await listCountingDownContexts(db, CONTEXT_ORPHAN_COUNTER)
+    : await listContexts(db);
   const shown = all.slice(0, limit);
   // `limit` rides in the echo: the "N more" line below tells the reader to raise it, and the STEP
   // line is what they re-send.
@@ -8067,18 +8285,30 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
  * `state`, removing is `delete` / `delete-context`.
  */
 async function runExpiring(db: Surreal, state: StepState): Promise<number> {
-  const limit = typeof state.limit === 'number' && state.limit > 0 ? state.limit : 20;
-  const tasks = await listCountingDownTasks(db);
-  const contexts = await listCountingDownContexts(db);
-  // Which tasks are already OUT of countdown is `listExpiringTasks`' answer, not a `<= 0` this
-  // page re-derives — that pool is the spec's "last-chance review" set and it decides its own
-  // membership.
-  const expiredTasks = new Set((await listExpiringTasks(db)).map(t => t.id.toString()));
-  const expiredContexts = contexts.filter(c => (c.counter ?? 0) <= 0).length;
+  // "Within how many root completions of expiry" — a HORIZON, not a page size. The rows this page
+  // lists are the ones close enough to expiry to be worth a decision; everything further out is
+  // reported as a count. That keeps both reads on an indexed range (`archive_counter <= within`,
+  // `counter <= within`) instead of sorting 1,148 archived tasks and 63 orphaned context rows to
+  // show twenty of them.
+  const within = typeof state.limit === 'number' && state.limit > 0 ? state.limit : 10;
+  const [tasks, contexts, taskTotal, expiredTaskCount, contextTotals] = await Promise.all([
+    listCountingDownTasks(db, within),
+    listCountingDownContexts(db, within),
+    countCountingDownTasks(db),
+    // Which tasks are already OUT of countdown is the `listExpiringTasks` pool's answer, not a
+    // `<= 0` this page re-derives — that pool is the spec's "last-chance review" set and it
+    // decides its own membership. `countExpiringTasks` is that same membership test, counted.
+    countExpiringTasks(db),
+    countCountingDownContexts(db),
+  ]);
+  const expiredContexts = contextTotals.atZero;
+  const total = taskTotal + contextTotals.total;
 
-  console.log(stepLine({ page: 'expiring', ...(state.limit !== undefined ? { limit } : {}) }));
+  console.log(
+    stepLine({ page: 'expiring', ...(state.limit !== undefined ? { limit: within } : {}) }),
+  );
   console.log('');
-  if (tasks.length === 0 && contexts.length === 0) {
+  if (total === 0) {
     console.log('Nothing is counting down — no archived task and no orphaned shared-context row.');
     return 0;
   }
@@ -8098,15 +8328,17 @@ async function runExpiring(db: Surreal, state: StepState): Promise<number> {
   ].sort((a, b) => a.counter - b.counter);
 
   console.log(
-    `${tasks.length} archived task(s) and ${contexts.length} orphaned shared-context row(s) are ` +
-      'counting down, closest to expiry first:',
+    `${taskTotal} archived task(s) and ${contextTotals.total} orphaned shared-context row(s) are ` +
+      `counting down; the ${rows.length} within ${within} of expiry, closest first:`,
   );
-  const shown = rows.slice(0, limit);
-  for (const row of shown) console.log(row.line);
-  if (rows.length > shown.length)
-    console.log(`… ${rows.length - shown.length} more — raise "limit" (now ${limit}).`);
+  for (const row of rows) console.log(row.line);
+  if (total > rows.length)
+    console.log(
+      `… ${total - rows.length} more are further out — raise "limit" (now ${within}) to widen ` +
+        'the horizon.',
+    );
 
-  const atZero = expiredTasks.size + expiredContexts;
+  const atZero = expiredTaskCount + expiredContexts;
   if (atZero > 0)
     console.log(
       `\n${atZero} of them already reached zero: announced once on the completion that ended ` +
@@ -8462,12 +8694,13 @@ function orderText(t: { summary?: string; title: string }): string {
  */
 function orderSkipReason(
   task: TaskRecord,
-  all: TaskRecord[],
-  view: SelectionView,
+  view: ScopedSelectionView,
   states: Map<string, EffectiveTaskState>,
 ): null | string {
   const key = task.id.toString();
-  const byId = new Map(all.map(t => [t.id.toString(), t] as const));
+  // The rows the view was derived over — the row's own chain and the blockers it points at, which
+  // is everything this function has to NAME. It used to take the whole table for the same job.
+  const byId = view.byId;
   /** A `blocked_by` edge, named — and flagged when it points at a row that is already finished.
    * Completion strips these BY HAND (the REFERENCE cascade only fires on DELETE) and `depends`
    * will happily add one to a done task, so a wait on finished work is a real, silent state: the
@@ -8547,13 +8780,12 @@ async function orderListing(
 ): Promise<string[]> {
   const lines: string[] = [];
   const servable = queue.filter(t => t.state !== 'done' && t.state !== 'archived');
-  // The FULL table, unfiltered — `selectionView`/`effectiveStates` read parent and child links out
-  // of the rows they are given, so a filtered SELECT would hide the very ancestor (or subtask)
-  // that explains a skip. SELECT only: rendering the listing writes nothing.
-  const [allRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const allTasks = allRows ?? [];
-  const view = selectionView(allTasks);
-  const states = effectiveStates(allTasks.filter(t => t.state !== 'archived'));
+  // The rows this listing PRINTS, not the table. Both derivations need links the row itself does
+  // not carry — the ancestor that explains a skip, the subtasks that gate it — and both now take
+  // them from the database (`selectionViewFor`, `effectiveStatesFor`) instead of from a full
+  // `SELECT * FROM task` handed to the JS pass. SELECT only: rendering the listing writes nothing.
+  const view = await selectionViewFor(db, servable);
+  const states = await effectiveStatesFor(db, servable);
   const terminal = queue.length - servable.length;
   if (servable.length === 0) {
     lines.push(
@@ -8564,7 +8796,7 @@ async function orderListing(
   } else {
     lines.push('Priority order (served top-down, each subtree finished before the next):');
     servable.forEach((t, i) => {
-      const why = orderSkipReason(t, allTasks, view, states);
+      const why = orderSkipReason(t, view, states);
       // The EFFECTIVE state, never the raw `state` column. `blocked` is derived and never stored
       // (`setTaskState` cannot even write it), so interpolating `t.state` here made this page
       // answer `[open]` for a row `search` — which renders the derived value through `taskRow` —
@@ -8828,9 +9060,10 @@ async function showDependencies(db: Surreal, task: TaskRecord): Promise<number> 
   const sid = shortId(task.id);
   console.log(stepLine({ page: 'depends', task: sid }));
   console.log('');
-  const all = await listAllTasks(db);
-  const states = effectiveStates(all);
   const chain = await dependencyChain(db, task.id);
+  // The task and the chain it waits on — the rows this page PRINTS. The upward half below comes
+  // from `selectionViewFor`, which reads this task's ancestor chain rather than the table.
+  const states = await effectiveStatesFor(db, [task, ...chain]);
   // `orderText`, not the title: a filing's title is the whole multi-paragraph body, and this page
   // is asked "what does it wait on?", not "what is it?".
   console.log(
@@ -8845,9 +9078,9 @@ async function showDependencies(db: Surreal, task: TaskRecord): Promise<number> 
         `  ${shortId(dep.id)}  [${states.get(dep.id.toString()) ?? effectiveState(dep)}] ${orderText(dep)}`,
       );
   }
-  const view = selectionView(all);
+  const view = await selectionViewFor(db, [task]);
   const culprit = view.unreachable.has(task.id.toString())
-    ? all.find(t => t.id.toString() === view.prunedBy.get(task.id.toString()))
+    ? view.byId.get(view.prunedBy.get(task.id.toString()) ?? '')
     : undefined;
   if (culprit) {
     console.log(
@@ -8980,7 +9213,7 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
   // Same derivation the READ path (`showDependencies`) already renders — this echo is the surface
   // an agent reads to answer "is it still blocked", and `[open]` on a blocked blocker was the
   // answer that was no evidence at all.
-  const states = await effectiveStateMap(db);
+  const states = await effectiveStatesFor(db, chain);
   if (chain.length > 0) {
     console.log(`Waiting on (transitive, ${chain.length}):`);
     for (const dep of chain) console.log(taskRowFrom(dep, states));
@@ -9248,7 +9481,7 @@ async function runSearch(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ page: 'search', query: state.query }));
     console.log('');
     if (exact) {
-      const states = await effectiveStateMap(db);
+      const states = await effectiveStatesFor(db, [exact]);
       console.log(`"${bareId}" is a task id, not a query — exact match:`);
       console.log(`  ${taskRowFrom(exact, states)}`);
       console.log(`Read it in full: {"page":"show","task":"${bareId}"}`);
@@ -9268,7 +9501,10 @@ async function runSearch(db: Surreal, state: StepState): Promise<number> {
   // Search is the READ agents reach for when they need to know whether a task is still blocked,
   // so its rows must carry the effective state — the ranked hits alone cannot supply it (a hit's
   // children need not be hits themselves), hence the full-table map.
-  const states = await effectiveStateMap(db);
+  const states = await effectiveStatesFor(
+    db,
+    results.map(r => r.task),
+  );
   console.log(stepLine({ page: 'search', query: state.query }));
   console.log('');
   console.log(
@@ -9336,15 +9572,23 @@ const NEXT_DISPATCHABLE: EffectiveTaskState[] = ['in_progress', 'open', 'feedbac
  */
 async function runNext(db: Surreal, state: StepState): Promise<number> {
   const lane = state.role ? { role: state.role } : {};
-  // The FULL table, unfiltered: `effectiveStates` reads parent/child links out of the rows it is
-  // given, so a pre-filtered SELECT makes a parent with open children look like a childless leaf
-  // — the precise way a blocked parent gets served as dispatchable work.
+  // The LIVE rows — every candidate this page can possibly serve, and the only rows its none-line
+  // counts (`effectiveState` passes `done`/`archived` straight through, so a terminal row is never
+  // `blocked` or `questions`). The filter is spelled positively because `!=` cannot use the
+  // `task_state` index (see `LIVE_STATES`); the full `SELECT * FROM task` this replaced also
+  // shipped every embedding.
+  //
+  // Pre-filtering used to be the trap: `effectiveStates` derives parent/child gating from the rows
+  // it is HANDED, so a filtered array made a parent with open children look like a childless leaf
+  // — a blocked parent served as dispatchable work. `effectiveStatesFor` takes the children from
+  // the database instead, and `selectionViewFor` takes the ancestor chains and the marked rows, so
+  // both answers are the full-table ones over a fraction of the rows.
   const [rows] = await db.query<[TaskRecord[]]>(
-    'SELECT * FROM task ORDER BY created_at DESC, id DESC',
+    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES} ORDER BY created_at DESC, id DESC`,
   );
   const tasks = rows ?? [];
-  const states = effectiveStates(tasks);
-  const { unreachable, ranks } = selectionView(tasks);
+  const states = await effectiveStatesFor(db, tasks);
+  const { ranks, unreachable } = await selectionViewFor(db, tasks);
   const stateRank = (task: TaskRecord): number => {
     const effective = states.get(task.id.toString());
     return effective === undefined ? -1 : NEXT_DISPATCHABLE.indexOf(effective);
@@ -9380,6 +9624,13 @@ async function runNext(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
   const sid = shortId(pick.id);
+  const effective = states.get(pick.id.toString());
+  // State-aware close: an OPEN pick is started with `start`, but an IN-PROGRESS pick (a worker
+  // interrupted mid-run, its task still carrying the handoff `work_log`) must be RESUMED, and the
+  // resume path is the bare `work` page — `start` on an already-started task is a restart in
+  // spirit even where `claimRefusal` allows it (task qbaxgvf6covzp6wgs87d went that way once:
+  // the resumed worker re-read the brief as fresh and dropped the logged progress).
+  const resume = effective === 'in_progress';
   // Rendered through `taskRowFrom` — the ONE listing layout — rather than interpolating the raw
   // title, which printed the whole filing and pushed the `Work it:` payload this page exists to
   // hand over 40+ physical lines off-screen (measured 2026-09-06, task 60a8d0mxxmfiaij5vpqu). No
@@ -9391,7 +9642,11 @@ async function runNext(db: Surreal, state: StepState): Promise<number> {
   // list.
   console.log(`Pick: ${taskRowFrom(pick, states)}`);
   console.log('');
-  console.log(`Work it: {"page":"start","task":"${sid}"}`);
+  console.log(
+    resume
+      ? 'Resume it: {"page":"work","role":"task"} — this task is already in-progress; the bare work call re-renders it with its work log.'
+      : `Work it: {"page":"start","task":"${sid}"}`,
+  );
   return 0;
 }
 
@@ -9425,6 +9680,17 @@ async function renderWorkPage(
   console.log(`Work: ${sid} "${orderText(task)}" [${task.state}]${progressSince(task)}`);
   for (const line of fullBodyReadLine(sid, task, '')) console.log(line);
   if (task.verify) console.log(`Verify: ${task.verify}`);
+  // Handoff log — see the same block on `start`. The WORK page is the resume surface (a worker
+  // re-entering with a bare `{"role":"task"}` lands here, not on `start`), and this is the ONLY
+  // place an in-progress task's own record of what was already done is available to a resumed
+  // worker. Without it, "resume" would mean restarting blind: the interrupted run's progress is
+  // persisted but unreachable to the one agent that needs it.
+  if (task.work_log && task.work_log.length > 0) {
+    console.log(
+      `Work log so far (${task.work_log.length} entr${task.work_log.length === 1 ? 'y' : 'ies'} — real, not reconstructed):`,
+    );
+    for (const entry of task.work_log) console.log(`  ${entry}`);
+  }
   // Parity with `start`/`prioritize`/`depends`: a worker gets the same answer to "why did the
   // router pick THIS?" — for the task this page is actually about.
   const why = await explainPick(db, task.id);
@@ -9434,12 +9700,28 @@ async function renderWorkPage(
   // saw. Without these lines the ACs are persisted but unreachable to the one agent that needs
   // them: this page is its entire contract.
   for (const line of acceptanceCriteria(task, '')) console.log(line);
+  // Durable per-AC progress — the running tally the `ac` page maintains mid-work. A resumed worker
+  // needs to know exactly which ACs are already verified and which still need work, without having
+  // to re-read the complete gate or reconstruct the history. Compact: one line, no duplication of
+  // the numbered AC list above. Shown only when there is at least one persisted check (otherwise
+  // the task is either not yet verified or the checks were cleared on reopen — both of which leave
+  // zero to report, and adding noise around a number that is always "0/N verified" obscures it).
+  if (task.ac_checks && task.ac_checks.length > 0) {
+    const criteria = taskCriteria(task);
+    const verified = new Set(task.ac_checks.map(e => e.ac));
+    const open = criteria.map((_, i) => i + 1).filter(n => !verified.has(n));
+    console.log(
+      `Per-AC progress: ${verified.size}/${criteria.length} verified` +
+        (open.length ? ` — still open: ${open.join(', ')}` : ' — all verified') +
+        ' ({"page":"ac"} to record/void)',
+    );
+  }
 
   const context = await loadRecursiveContext(db, task.id);
   for (const line of ancestryLines(context)) console.log(line);
 
   const children = await getChildren(db, task.id);
-  const states = await effectiveStateMap(db);
+  const states = await effectiveStatesFor(db, children);
   if (children.length > 0) {
     console.log(`Subtasks: ${children.length}`);
     for (const c of children) console.log(taskRowFrom(c, states));
@@ -9577,7 +9859,8 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
     }
     console.log(stepLine({ page: 'start', task: sid, ...lane }));
     console.log('');
-    const pickStates = await effectiveStateMap(db);
+    const pickChildren = await getChildren(db, next.id);
+    const pickStates = await effectiveStatesFor(db, [next, ...pickChildren]);
     console.log(`Pick: ${taskRowFrom(next, pickStates)}`);
     if (next.verify) console.log(`  verify: ${next.verify}`);
     const startQ = questionsBlock(next);
@@ -9587,10 +9870,9 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
     for (const line of ancestryLines(context)) console.log(line);
 
     // Children + messages for recommended task
-    const children = await getChildren(db, next.id);
-    if (children.length > 0) {
-      console.log(`Subtasks: ${children.length}`);
-      for (const c of children) console.log(taskRowFrom(c, pickStates));
+    if (pickChildren.length > 0) {
+      console.log(`Subtasks: ${pickChildren.length}`);
+      for (const c of pickChildren) console.log(taskRowFrom(c, pickStates));
     }
     const msgs = await getMessagesForTask(db, next.id);
     if (msgs.length > 0) console.log(linkedMessages(msgs, state.allMessages === true));
@@ -9621,9 +9903,11 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
     // state. A raw `WHERE state = "open" LIMIT 1` could hand back a parent waiting on its own
     // subtasks (or a blocked/question-parked row), which `c.open` no longer counts — the branch and
     // its pick would then disagree about what "open" means.
-    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task ORDER BY created_at, id');
-    const candidates = (rows ?? []).filter(t => t.state !== 'archived');
-    const states = effectiveStates(candidates);
+    const [rows] = await db.query<[TaskRecord[]]>(
+      `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES} ORDER BY created_at, id`,
+    );
+    const candidates = rows ?? [];
+    const states = await effectiveStatesFor(db, candidates);
     const openTask = candidates.find(t => states.get(t.id.toString()) === 'open');
     if (openTask) {
       const sid = shortId(openTask.id);
@@ -9777,6 +10061,8 @@ const HELP_TOPICS: Record<string, string> = {
     '"summary" (~10 words). Optional: "type" ("task"|"feedback"),\n' +
     '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip the task\n' +
     'and claim zero-work at triage ({"acs":[],"no_work":true}) instead.\n' +
+    'Every prose field here is rendered as MARKDOWN for a human reader — how to write it (format,\n' +
+    'plain language, one checkable statement per AC): {"help":"writing"}.\n' +
     '"confirm":true is NOT always the last step: if a LIVE task is already contracted to this\n' +
     'exact AC, that task is reprinted and NOTHING is written — a merge is a judgement about task\n' +
     'identity, so it is never taken for you. Answer with "duplicateAction":"merge" +\n' +
@@ -9820,6 +10106,7 @@ const HELP_TOPICS: Record<string, string> = {
     '("ask", "verify", "summary", optional "type" ("task"|"feedback" — those two values only,\n' +
     'nothing else is accepted; a bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
     "Use when you spot work that the user didn't directly ask for, or when splitting a large task.\n" +
+    'Prose is rendered as markdown for a human reader, same as extract: {"help":"writing"}.\n' +
     '"confirm":true is NOT always the last step: if the duplicate check surfaces a candidate, a\n' +
     'payload carrying only "confirm":true is not honoured — the candidates are reprinted and\n' +
     'NOTHING is created. Add "duplicateAction":"create" (or "merge"/"link" with\n' +
@@ -9918,14 +10205,27 @@ const HELP_TOPICS: Record<string, string> = {
 
   'split':
     'Decompose a task into ordered subtasks (parts). Each part needs "title" and "verify"\n' +
-    '(its own artifact-named done-when). All-or-nothing: every part must be complete.',
+    '(its own artifact-named done-when). All-or-nothing: every part must be complete.\n' +
+    '\n' +
+    'NOTES ARE DISTRIBUTED, NOT COPIED. Splitting a task that carries notes into two or more parts\n' +
+    'gates once: the page prints the notes with their [dx……] handles and asks you to propose where\n' +
+    'each one goes, as "notes": ["dx……", ...] on each part. Re-send the same "parts" array with\n' +
+    'that field filled in and the subtasks are created carrying the notes you assigned.\n' +
+    'Assign a note to the ONE part it is genuinely about; list it on more than one part only when\n' +
+    'the idea is load-bearing for each of them in isolation. The goal is subtasks that are each\n' +
+    'SELF-CONTAINED, not a verbatim copy of the whole history on every board.\n' +
+    'The proposal is then judged for coverage: every original note must land on at least one part,\n' +
+    'and a distribution that drops one is refused by handle with nothing created. The original\n' +
+    "task keeps its own notes — nothing is removed from it, so the parent's history stays true.",
 
   'question':
     'Park a USER decision as an embedded question on the task it is about: "task": "<short-id>",\n' +
     '"ask": "<one sentence>", "verify": "<done-when>", "summary": "<~10 words>". Write the ask so\n' +
     'it stands alone — the user who answers may never have seen this project: include the decision,\n' +
     'the concrete options, and the motivating context, in plain language (no task ids, page names,\n' +
-    'file paths, or jargon). The task becomes NON-ACTIONABLE until resolved (never worked in the\n' +
+    'file paths, or jargon) — enough context for THIS decision and not a line more, so it is\n' +
+    'understandable at a glance. It is rendered as markdown; how to write it: {"help":"writing"}.\n' +
+    'The task becomes NON-ACTIONABLE until resolved (never worked in the\n' +
     'meantime). The stop gate asks the USER via AskUserQuestion; the answer is recorded with\n' +
     '{"page":"answer","task":"<id>","question":"<question id>","answer":"..."} and reopens the task.\n' +
     'The decision can never be lost or detached from the work it belongs to.\n' +
@@ -10012,7 +10312,8 @@ const HELP_TOPICS: Record<string, string> = {
     '(the task becomes non-actionable until answered).\n' +
     '"in-progress" answers the same bans {"page":"start"} does — one task at a time, and never\n' +
     'one that is dependency-blocked or sits under a parked/blocked ancestor.\n' +
-    'Reopening a done task stamps an audit note (prior evidence is stale).',
+    'Reopening a done task stamps an audit note (prior evidence is stale) and CLEARS its\n' +
+    "per-criterion verification (ac_checks) — the old done verdict's claims do not survive rework.",
 
   'interrupt':
     'Pause the current in-progress task (back to open) and start another. "task": "<short-id>"\n' +
@@ -10078,6 +10379,29 @@ const HELP_TOPICS: Record<string, string> = {
     'A negative scope claim is the one thing triage almost never measures. Write the narrow thing\n' +
     'seen ("these N stories are blank") and mark the generalisation a HYPOTHESIS.\n' +
     'Named traps to cite by name: {"help":"traps"}.',
+
+  // ONE place the prose rules live. They used to be repeated at every page that authors prose,
+  // which is how a rule drifts: six copies, five of them stale. Every such page now carries a
+  // one-line pointer here instead, and this is the page that actually states the rule.
+  'writing':
+    'HOW EVERY PROSE FIELD MUST READ — because a human reads it. "ask", "verify", "summary",\n' +
+    'acceptance criteria, "constraints", "evidence", enrich/discovery notes and progress lines are\n' +
+    'all rendered as MARKDOWN in the UI a person looks at, so markdown is the display format, not a\n' +
+    'nicety: a 400-word paragraph is painted as a 400-word paragraph.\n' +
+    'FORMAT: short paragraphs split by a blank line · "- " bullets for anything enumerable ·\n' +
+    '`backticks` for identifiers, paths and commands · **bold** only for the one thing that matters ·\n' +
+    'no headings above "###", no ASCII tables, no wall of text.\n' +
+    'LANGUAGE: plain English sentences, acronyms expanded on first use, and enough context for the\n' +
+    'thing being described — not the whole history around it.\n' +
+    'ACCEPTANCE CRITERIA: one checkable statement each ("`guide step` rejects a payload with no\n' +
+    'task id"), never a paragraph holding several.\n' +
+    'QUESTIONS have a different reader — the USER, who has not seen this code and is being\n' +
+    'interrupted. Write the "ask" to be understandable at a glance: a short paragraph of the\n' +
+    'background THIS decision needs and nothing beyond it, then the real options as a "- " list\n' +
+    'with the tradeoff of each in a clause. No task ids, page names, file paths or jargon as the\n' +
+    'only context. "summary" is ~10 plain words; "verify" says what answer unblocks the work.\n' +
+    'PROGRESS LINES: concrete and self-contained ("built X, wired Y, verified Z") — a later resume\n' +
+    'and the validator read exactly those words.',
 
   'traps':
     'NAMED TRAPS behind {"help":"evidence"} — cite by name. Every count below is DATED and is a\n' +
@@ -10194,7 +10518,21 @@ const HELP_TOPICS: Record<string, string> = {
     "(freeform context) and from complete's final evidence stamp: this is the append-only record\n" +
     'a fresh worker resuming an in-progress task (or a later report) reads instead of having to\n' +
     "reconstruct or fabricate what happened. Shown on start (resuming) and on complete's evidence\n" +
-    'prompt. Log it whenever you finish a real chunk of work, not just at the end.',
+    'prompt. Log it whenever you finish a real chunk of work, not just at the end.\n' +
+    'Reasoning is part of the handoff: record a discovery as "[finding] <what you learned>" and a\n' +
+    'discarded/picked approach as "[decision] <what you chose and why>" in the same text field — a\n' +
+    'later resume and the validator read exactly those words.',
+
+  'ac':
+    'Record or VOID per-criterion verification DURING work, so partial progress survives an\n' +
+    'interrupted run. "task": "<short-id>", "acChecks": [{"ac":N,"checked":"<the command you ran /\n' +
+    'the file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion\n' +
+    "you have verified. This is the durable form of complete's gate: the work page shows the\n" +
+    'running tally, and complete seeds its gate from it, so criteria already recorded stay\n' +
+    'verified — the final call only fills what is still open.\n' +
+    'An earlier check may STOP holding — rework broke it, or a validator found it did not:\n' +
+    '{"ac":N,"unverify":true} returns criterion N to unverified, so the claim is never left\n' +
+    'standing when it is no longer true. Same entry shape as complete\'s "acChecks".',
 
   'delete':
     'Remove a task and its entire subtree. Requires "confirm": true. Irreversible.\n' +
@@ -11179,6 +11517,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'show': runShow,
   'writes': runWrites,
   'progress': runProgress,
+  'ac': runAc,
   'revise': runRevise,
   'delete': runDelete,
   'delete-context': runDeleteContext,
