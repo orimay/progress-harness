@@ -319,6 +319,13 @@ interface StepState {
    * receipt, no write-log entry and no confirm gate. Refused without `"confirm": true`, which
    * prints the exact criteria it would drop first. */
   acDrops?: number[];
+  /** `triage` only: consent to OVERWRITE a message's stored AC board with the `acs` in this
+   * request. Without it a DIFFERING resubmission is refused, because the caller's `ac:N` mapping
+   * was computed against the list it typed while every later verdict is judged against the stored
+   * one — a stored board in a different ORDER attaches criteria to the wrong tasks in silence
+   * (uirqtxe3fwcainre9o60). Deliberately NOT `confirm`, which a triage call already spends on the
+   * extract in the same payload. */
+  acsReplace?: boolean;
   ac?: number;
   resolved?: number[];
   triage?: 'done' | 'extract' | 'link';
@@ -547,6 +554,7 @@ const StepSchema = Type.Object(
     body: Type.Optional(Type.String()),
     acs: Type.Optional(Type.Array(Type.String())),
     acDrops: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
+    acsReplace: Type.Optional(Type.Boolean()),
     ac: Type.Optional(Type.Integer({ minimum: 1 })),
     resolved: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
     triage: Type.Optional(Type.Enum({ done: 'done', extract: 'extract', link: 'link' })),
@@ -940,6 +948,7 @@ const PAGE_FIELDS = {
     'message',
     'triage',
     'acs',
+    'acsReplace',
     'ac',
     'resolved',
     'tasks',
@@ -2232,6 +2241,42 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   // and every later verdict is judged against the whole thing. `acs: []` is the zero-work claim,
   // not a board — it is never recorded, so it can never be rehydrated into a later call.
   if (state.acs !== undefined && state.acs.length > 0) {
+    // A board that is already ON RECORD is not overwritten on a caller's say-so. The caller
+    // computed its `ac:N` mapping from the list IT typed, while every verdict is judged against
+    // the stored one — so a stored board with different wording, or merely a different ORDER,
+    // attaches criteria to the wrong tasks and nothing on screen says so (measured twice:
+    // uirqtxe3fwcainre9o60, notes dx3b6188/dx39d3bf). A DIFFERING resubmission is refused and the
+    // refusal prints the stored board numbered, because those numbers are the ones about to be
+    // used. An IDENTICAL resubmission is not a conflict — it would write what is already there —
+    // and `acsReplace` is the explicit way through.
+    const stored = message.acs;
+    const differs =
+      stored !== undefined &&
+      stored.length > 0 &&
+      (stored.length !== state.acs.length || stored.some((a, i) => a !== state.acs?.[i]));
+    if (differs && state.acsReplace !== true) {
+      const onRecord = await getTasksLinkingMessage(db, message.id);
+      const storedResolved = mergeResolved({}, coveredAcs(stored, onRecord));
+      const code = promptError(
+        triageEcho(msgSid, { ...state, acs: stored, resolved: storedResolved }),
+        `msg:${msgSid} already carries ${stored.length} AC(s) — ${storedResolved.length} resolved. The board below is the one every verdict is judged against; the ${state.acs.length} you sent were NOT recorded.`,
+        'Resolve the STORED ACs by their numbers below — re-derive your "ac":N mapping from them, not from the list you typed.',
+        '{"help":"triage"} = AC-first: the board is on record, indices address it.',
+        `To overwrite it anyway: {"page":"triage","message":"${msgSid}","acs":[...],"acsReplace": true}`,
+      );
+      console.log('');
+      console.log(renderAcBoard(stored, storedResolved));
+      return code;
+    }
+    if (differs) {
+      // Announced, and the discarded board is printed: any `ac:N` mapping in flight was computed
+      // against it, so replacing it in silence is the same renumbering harm one step later.
+      console.log(
+        `AC board REPLACED — ${stored.length} criteri${stored.length === 1 ? 'on' : 'a'} discarded:`,
+      );
+      stored.forEach((ac, i) => console.log(`  ${i + 1}. ${ac}`));
+      console.log('');
+    }
     await saveMessageAcs(db, message.id, state.acs);
     reportEffect(
       `AC board recorded — ${state.acs.length} criteri${state.acs.length === 1 ? 'on' : 'a'}`,
@@ -10746,7 +10791,9 @@ const HELP_TOPICS: Record<string, string> = {
     'of the recent ones, "probe":true looks WITHOUT claiming (no message is marked started).\n' +
     'Payloads are ONE JSON object per call, single-quoted for the shell: step \'{"page":"start",\n' +
     '"task":"<short-id>"}\'. Backticks and apostrophes inside it are mangled by the shell before\n' +
-    'guide-cli sees them — send those on stdin: guide step - < payload.json.',
+    "guide-cli sees them — send those on stdin, where no quoting applies: guide step - <<'JSON'\n" +
+    'then the object, then JSON on its own line (or guide step - < payload.json). An empty stdin\n' +
+    'is refused, never routed, so a page in the answer means the payload was really read.',
 
   'all-clear':
     "Not a page you send — the router's own echo when nothing is dispatchable and nothing is\n" +
