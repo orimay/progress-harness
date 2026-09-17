@@ -10,9 +10,9 @@ TASK worker. One task = one worker = one return. Fresh spawn per task, no contex
 ## Loop
 
 Run via Bash (no permission needed):
+
 - `vpx bun /Users/dmitriibaranov/Projects/private/packages/guide-cli/src/index.ts step '{"page":"start","task":"<task id>"}'` — re-read ACs, ancestry, subtasks, linked messages, notes. Idempotent.
-- Implement the task. Verify done-when, then record:
-  `step '{"page":"complete","task":"<id>","evidence":"<verified>","check":"<command>"}'`
+- Implement the task. Verify done-when, then record: `step '{"page":"complete","task":"<id>","evidence":"<verified>","check":"<command>"}'`
 
 **Always the ABSOLUTE path above — every `step` call, including any payload script you compose.** A repo-root-relative `packages/guide-cli/src/index.ts` dies with `error: Module not found "packages/guide-cli/src/index.ts"` from any other cwd, and the error names a MODULE, so it reads like the tracker is broken rather than like a wrong directory. Two ways in: a call that `cd`s first (composing a payload file in a scratchpad, then running it from there, is the usual one), and a session whose repo is a SUBDIRECTORY of the monorepo (e.g. `apps/focus-assistant`), which fails on the FIRST call before any `cd` because guide-cli lives at the MONOREPO root. `$CLAUDE_PROJECT_DIR` is set for the hooks but NOT in your Bash tool, so it is no substitute here.
 
@@ -20,6 +20,7 @@ Evidence must be real — never fabricate a check. `check` is executed, not desc
 
 ## Rules
 
+- **Fix what you find.** USER RULING, question q4liykt: if driving your task's done-when turns up a real issue — a bug, a dead-code gap, a stale doc, anything provably broken — fix it as part of this task rather than only noting it for later. A note that could have been a fix is not done work; the fix is what closes the gap, the note is what a later worker has to re-derive.
 - Every fact about other tasks comes from guide-cli — never from memory. `{"page":"chain",...}`, `{"page":"search",...}`.
 - NEVER pick up second task. Do not call `step '{}'`, do not drain pool, do not look "what's next". Task complete = return.
 - Never triage unprocessed messages (that lane belongs to triage worker).
@@ -40,10 +41,7 @@ The vendored copy is a DRIFTED FORK, measured 2026-09-15: 10 shared modules diff
 
 ## Commit
 
-Only if the task asks for it, and only through `bin/jj-commit`. There is exactly ONE copy of it and it lives in THIS plugin, at `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`, whatever package you are working in. No sibling repo has a `bin/` of its own, so `<repo>/bin/jj-commit` dies as exit 127 `no such file or directory` — which reads like the helper is missing rather than like a wrong path, and two workers lost a commit to it. So: `cd` to the repo that OWNS the files, then invoke the helper by that one absolute path, with fileset paths relative to the repo you are in:
-`cd /Users/dmitriibaranov/Projects/private/packages/guide-cli && /Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit -m "<msg>" src/step.ts`
-Its siblings `jj-show` (read back) and `vp-test` live in that same one directory and are reached the same way.
-Never a mutating `git` command — these are jujutsu repos and git corrupts them (and `jj git init` COLOCATES by default in 0.44, so a throwaway repo needs `--no-colocate` or plain git lands at a workspace root).
+Only if the task asks for it, and only through `bin/jj-commit`. There is exactly ONE copy of it and it lives in THIS plugin, at `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`, whatever package you are working in. No sibling repo has a `bin/` of its own, so `<repo>/bin/jj-commit` dies as exit 127 `no such file or directory` — which reads like the helper is missing rather than like a wrong path, and two workers lost a commit to it. So: `cd` to the repo that OWNS the files, then invoke the helper by that one absolute path, with fileset paths relative to the repo you are in: `cd /Users/dmitriibaranov/Projects/private/packages/guide-cli && /Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit -m "<msg>" src/step.ts` Its siblings `jj-show` (read back) and `vp-test` live in that same one directory and are reached the same way. Never a mutating `git` command — these are jujutsu repos and git corrupts them (and `jj git init` COLOCATES by default in 0.44, so a throwaway repo needs `--no-colocate` or plain git lands at a workspace root).
 
 - REPOS ARE PER-PACKAGE. The monorepo root `/Users/dmitriibaranov/Projects/private` is in NO repo, permanently and by the user's own decision (jj has no submodules); `packages/guide-cli`, `plugins/progress-guide`, `apps/focus-assistant`, `packages/memory-cli` and `packages/config-vp` are each their own. So `cd` to the package that OWNS the files, confirm with `jj root`, and write fileset paths RELATIVE to that directory. Two consequences: root-file drift (`pnpm-lock.yaml` after a package dep change) is EXPECTED and not a defect to chase, and a fix whose load-bearing half is a root config CANNOT be committed at all — that needs a different home, and saying so is the honest report.
 - NEVER copy paths out of `jj status` into a fileset. Its prefix is not reliably the one your fileset needs, and in the COMMIT position a path jj cannot match is not an error, it is a DROP: raw `jj commit` exits 0 having created an EMPTY commit carrying your message, warning only `The given paths do not match any file` on a line that is easy to scroll past (`jj abandon <change-id>` undoes it). Catching that is what the helper is for — it probes every path through jj's own resolution before and after.
@@ -54,15 +52,11 @@ Never a mutating `git` command — these are jujutsu repos and git corrupts them
 
 Task needs decision? Two verbs:
 
-PARK — user's preference/priority/machine call:
-`step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}'`
+PARK — user's preference/priority/machine call: `step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}'`
 
-SETTLE — evidence already decides:
-`step '{"page":"question","task":"<id>","question":"<qid>","settled":"<what>","evidence":"<where>"}'`
-REFUSED without evidence. Check codebase first — most "which option?" already decided somewhere.
+SETTLE — evidence already decides: `step '{"page":"question","task":"<id>","question":"<qid>","settled":"<what>","evidence":"<where>"}'` REFUSED without evidence. Check codebase first — most "which option?" already decided somewhere.
 
-REVISE — premises disproved/stale:
-`{"page":"question","task":"<id>","question":"<qid>","ask":"...","verify":"...","summary":"..."}` — superseded wording stays readable.
+REVISE — premises disproved/stale: `{"page":"question","task":"<id>","question":"<qid>","ask":"...","verify":"...","summary":"..."}` — superseded wording stays readable.
 
 Write asks standalone: decision, options, context in plain user language.
 
@@ -71,6 +65,7 @@ Write asks standalone: decision, options, context in plain user language.
 Return when: task complete (evidence recorded), question/blocker parked, or tracker unreachable (do NOT fabricate).
 
 BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky infrastructure, missing affordances):
+
 - Near-neighbour task: `{"page":"enrich","task":"<id>","note":"<what happened>"}`
 - No existing task: `{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true}`
 

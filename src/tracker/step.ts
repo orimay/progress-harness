@@ -11,6 +11,7 @@ import type {
   TaskState,
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
+import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
   CONTEXT_ORPHAN_COUNTER,
   correctContext,
@@ -38,6 +39,7 @@ import { findProjectRoot } from './db/daemon.ts';
 import { ringChangeBell } from './db/guide-dir.ts';
 import {
   appendMessageToTask,
+  findIdenticalMessages,
   findMessageByShortId,
   getMessagesForTask,
   getTasksLinkingMessage,
@@ -69,12 +71,15 @@ import { isUnresolved, newQuestionId } from './db/schema.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
 import {
   acKey,
+  acsRestate,
   activeTask,
   addBlockers,
   addRelated,
   answerTask,
+  appendAcAliasToTask,
   appendAcToTask,
   appendWorkLog,
+  clearAcGaps,
   archiveAllDone,
   clearPriority,
   completeTask,
@@ -89,6 +94,8 @@ import {
   explainPick,
   findMergeCandidates,
   findPotentialDuplicates,
+  findRestatedAc,
+  findRestatedAcDeep,
   findTaskByExactAsk,
   findTaskByShortId,
   findTasksCoveringAc,
@@ -130,6 +137,7 @@ import {
   searchTasks,
   type ScopedSelectionView,
   selectionViewFor,
+  recordAcGaps,
   setTaskState,
   settleQuestion,
   stampChangeNotice,
@@ -141,6 +149,7 @@ import {
 } from './db/tasks.ts';
 import {
   readWriteLog,
+  recentWriteLogActors,
   recordWrite,
   UNATTRIBUTED_ACTOR,
   WRITE_LOG_LIMIT,
@@ -247,6 +256,17 @@ interface AcCheck {
   unverify?: boolean;
 }
 
+/**
+ * One criterion a VALIDATE pass found UNMET, and what is still missing — the payload half of
+ * `TaskRecord.ac_gaps`. `gap` is optional in the interface for the same reason `$AcCheck`'s fields
+ * are: a half-filled entry must reach the gate that explains what a usable gap reads like, rather
+ * than dying as a shape error.
+ */
+interface AcGapDraft {
+  ac: number;
+  gap?: string;
+}
+
 /** A branch task's recorded coverage call: criterion `ac` is carried by subtask `subtask`. */
 interface AcCoverage {
   ac: number;
@@ -348,6 +368,12 @@ interface StepState {
    * the task is responsible for needs its own entry (see runComplete's per-AC gate); a task with
    * no ACs has exactly one criterion, its done-when. */
   acChecks?: AcCheck[];
+  /** `reject` only: ONE entry per criterion the VALIDATE pass found unmet — `ac` is the 1-based
+   * index into the same criteria board `acChecks` answers, `gap` is what is still missing, said so
+   * a fresh worker can act on it without re-running the check. Several entries may name one `ac`.
+   * This is where a validator's findings go INSTEAD of `{"page":"question"}`: unfinished work is
+   * not a decision the user has to make. */
+  acGaps?: AcGapDraft[];
   /** `complete` on a BRANCH task (one with subtasks) only: the agent's recorded coverage call —
    * criterion `ac` of this task is already verified by subtask `subtask`'s own completion, so the
    * branch is not asked to re-verify it. guide-cli has no model in it and cannot make this call
@@ -479,6 +505,11 @@ const $AcCheck = Type.Object({
   result: Type.Optional(Type.String()),
   unverify: Type.Optional(Type.Boolean()),
 });
+// `gap` optional in the SCHEMA for the same reason as $AcCheck's fields — see `AcGapDraft`.
+const $AcGapDraft = Type.Object({
+  ac: Type.Integer({ minimum: 1 }),
+  gap: Type.Optional(Type.String()),
+});
 const $AcCoverage = Type.Object({
   ac: Type.Integer({ minimum: 1 }),
   subtask: Type.Optional(Type.String()),
@@ -534,6 +565,7 @@ const StepSchema = Type.Object(
     timeoutMs: Type.Optional(Type.Integer({ minimum: 1000, maximum: 600_000 })),
     acDecisions: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
     acChecks: Type.Optional(Type.Array($AcCheck)),
+    acGaps: Type.Optional(Type.Array($AcGapDraft)),
     acCoverage: Type.Optional(Type.Array($AcCoverage)),
     subtreeOwned: Type.Optional(Type.Boolean()),
     acknowledgeReview: Type.Optional(Type.Boolean()),
@@ -941,6 +973,7 @@ const PAGE_FIELDS = {
   'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge'],
   'discovery': ['task', 'text'],
   'state': ['task', 'to'],
+  'reject': ['task', 'acGaps', 'reason'],
   'session-status': [],
   'next': [],
   'extend': ['task', 'ask', 'summary', 'verify'],
@@ -1539,8 +1572,17 @@ function normalizeResolved(value: number[] | undefined): number[] {
 function coveredAcs(acs: string[], linked: TaskRecord[]): Map<number, TaskRecord[]> {
   const covered = new Map<number, TaskRecord[]>();
   acs.forEach((ac, i) => {
-    const key = acKey(ac);
-    const hits = linked.filter(t => (t.acs ?? []).some(a => acKey(a) === key));
+    // `acsRestate` (exact-key OR word-variant), not a bare `acKey` match: a repeated AC linked
+    // via a restatement (see the `triage: "link"` handler) never lands its own literal text on
+    // the task, so an exact-string check here would report it as uncovered forever.
+    //
+    // `ac_aliases` alongside `acs` for the half the lexical test cannot reach: the link path
+    // decides restatement SEMANTICALLY (it has the model loaded; this function does not, and is
+    // deliberately pure — task 39by4oxrs1fa485h8lub), and records the wording it collapsed. So
+    // the wording that collapsed is matched here as itself, with no model and no guessing.
+    const hits = linked.filter(t =>
+      [...(t.acs ?? []), ...(t.ac_aliases ?? [])].some(a => acsRestate(a, ac)),
+    );
     if (hits.length > 0) covered.set(i + 1, hits);
   });
   return covered;
@@ -1669,6 +1711,80 @@ function renderAcBoard(acs: string[], resolved: number[]): string {
   return lines.join('\n');
 }
 
+/** One word, nothing else — the shape that states no demand by itself. */
+function isBareTopicWord(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed !== '' && !/\s/.test(trimmed) && /[\p{L}\p{N}]/u.test(trimmed);
+}
+
+/**
+ * PRECEDENT for a message that has arrived before, printed on the triage page itself.
+ *
+ * The invariant it serves: the same body must not collect two different verdicts. Measured
+ * 2026-09-17 on the live tracker (task izfinx67pwxq2yvff0xm), twelve messages reading exactly
+ * "models" had been triaged — five linked to the same two carrier tasks with an AC, seven closed
+ * with no AC and no task — because each worker met the word cold and re-derived a verdict from
+ * scratch. So the earlier arrivals and what they were dispositioned as are shown, unasked.
+ *
+ * It STATES the precedent, it does not impose it: a body that repeats can still carry new intent,
+ * because a short one means whatever the message above it asked (user ruling on question qrv9ai6 —
+ * "if you see a one word message that makes no sense on its own, you know to look up message
+ * chain, and you may associate it with a recently created task"). Reading the chain is what
+ * decides; what the page removes is the worker's excuse for never looking.
+ */
+async function renderRepeatPrecedent(db: Surreal, m: MessageRecord, msgSid: string): Promise<void> {
+  const earlier = await findIdenticalMessages(db, m);
+  const bare = isBareTopicWord(m.text);
+  if (earlier.length === 0) {
+    if (!bare) return;
+    // A first-of-its-kind bare word: no precedent to inherit, but the same reading is owed.
+    console.log(
+      `This message is ONE WORD, so it states no demand by itself — do not guess one. Read what it follows: {"page":"chain","message":"${msgSid}","depth":6}, and judge it against the task that conversation was about. It may well be a real ask in shorthand.`,
+    );
+    console.log('');
+    return;
+  }
+  // The MOST RECENT few only: on the live tracker one body ("." x34) has dozens of arrivals, and
+  // a page that lists them all buries the exit it is offering. The count still states the whole.
+  const shown = earlier.slice(-3);
+  console.log(
+    `PRECEDENT — this exact body has arrived ${earlier.length} time(s) before this one${
+      shown.length < earlier.length ? `; the ${shown.length} most recent` : ''
+    }:`,
+  );
+  for (const prior of shown) {
+    const priorSid = shortId(prior.id);
+    const carriers = await getTasksLinkingMessage(db, prior.id);
+    const verdict =
+      prior.processed_at === undefined
+        ? 'still in the queue'
+        : carriers.length > 0
+          ? `carried by ${carriers.map(t => shortId(t.id)).join(', ')}`
+          : 'closed as zero work, carrying no task';
+    console.log(`  msg:${priorSid}  ${verdict}`);
+  }
+  console.log('');
+  console.log(
+    'The same body must not collect two different verdicts. If this arrival says nothing the earlier one did not, record that in one call instead of re-triaging it:',
+  );
+  console.log(
+    `  {"page":"triage","message":"${msgSid}","covered_by":"msg:${shortId(earlier[earlier.length - 1].id)}"}`,
+  );
+  console.log(
+    `  — that links this message to whatever covers it and takes it out of the queue.${
+      bare
+        ? ' This body is ONE WORD, so it carries no intent of its own: what decides is the conversation it sits in — read it with {"page":"chain","message":"' +
+          msgSid +
+          '","depth":6} before either exit.'
+        : ''
+    }`,
+  );
+  console.log(
+    'If the chain shows it IS asking for something new, triage it normally below and say what changed.',
+  );
+  console.log('');
+}
+
 async function renderTriagePage(
   db: Surreal,
   m: MessageRecord,
@@ -1695,6 +1811,13 @@ async function renderTriagePage(
   console.log('');
   if (note) console.log(`${note}\n`);
   console.log(fencedMessage(m));
+  // Files that came WITH the ask — a pasted screenshot above all. Printed HERE and not only on
+  // `show`/`start` because triage is the FIRST reader: it writes the task and its ACs from this
+  // message, so a lane that cannot tell an image arrived extracts the words alone and the picture
+  // is lost before any later page could offer it (user ruling q9ia45k: "they must be listed when
+  // LLM asks about them"). Listed, never dumped — same describe-once listing every reader gets.
+  const msgAttachments = attachmentListing(await attachmentsForMessage(db, m));
+  if (msgAttachments !== '') console.log(msgAttachments);
   console.log('');
   console.log(
     linked.length === 0
@@ -1702,6 +1825,7 @@ async function renderTriagePage(
       : `Linked tasks so far:\n${linked.map(t => taskRowFrom(t, linkedStates)).join('\n')}`,
   );
   console.log('');
+  await renderRepeatPrecedent(db, m, msgSid);
   if (state.acs === undefined) {
     console.log('Step: triage — ACs first. Extract every independently verifiable outcome.');
     console.log(
@@ -2063,6 +2187,9 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   // not a board — it is never recorded, so it can never be rehydrated into a later call.
   if (state.acs !== undefined && state.acs.length > 0) {
     await saveMessageAcs(db, message.id, state.acs);
+    reportEffect(
+      `AC board recorded — ${state.acs.length} criteri${state.acs.length === 1 ? 'on' : 'a'}`,
+    );
   } else if (state.acs === undefined && message.acs !== undefined) {
     state.acs = message.acs;
   }
@@ -2112,6 +2239,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       await markMessageAddressed(db, message.id);
       await recordMessageVerdictReason(db, message.id, why);
       await recordMessageVerdictBy(db, message.id, state.role ?? 'unstated');
+      reportEffect('zero-work close — message processed + addressed, no task');
       // Echoed AFTER every refusal above, and BEFORE the router below: the verdict's own STEP
       // line makes `pageOutput(stdout,'triage')` attributable, while the router's line stays LAST
       // so `lastStepState()` still hands the caller the page it was routed to.
@@ -2232,6 +2360,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     }
     await markMessageProcessed(db, message.id);
     const linked = await getTasksLinkingMessage(db, message.id);
+    reportEffect(`"done" verdict — message processed, ${acs.length} AC(s) resolved`);
     console.log(stepLine({ page: 'triage', message: msgSid, triage: 'done' }));
     console.log(
       `✓ msg:${msgSid} triage finished — ${acs.length} AC(s) resolved, ${linked.length} linked task(s).`,
@@ -2313,8 +2442,42 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     // head until the explicit "done" verdict closes the full board.
     for (const task of targets) {
       await appendMessageToTask(db, task.id, message.id, { markProcessed: false });
-      // A link widens the contract: this existing task now also owes AC N of this message.
-      await appendAcToTask(db, task.id, acs[state.ac - 1]);
+      // A link widens the contract: this existing task now also owes AC N of this message — but
+      // a REPEATED re-ask restating an outcome the task already owes (worded differently each
+      // time the triage board is hand-typed, see `acKey`) must ENRICH that one AC, not append a
+      // word-variant paraphrase beside it (task hjgbyv256knbd2d0l4cg). Measured live: the same
+      // one-word re-ask sent three times left the target carrying three criteria for one demand,
+      // and the completion gate then asked the executor the same question three times.
+      //
+      // The collapse is gated on the task ALREADY CARRYING THIS EXACT MESSAGE TEXT, not on
+      // similarity alone, and that gate is what makes it safe. Semantic similarity on its own
+      // over-collapses: the five criteria of ONE board are frequently near-identical to an
+      // embedding model ("ac one" / "ac two", "retry after 3 failures" / "retry after 5
+      // failures") while being five genuinely different demands. A repeat of the SAME message
+      // text is a different animal — it is the user asking again, so the board behind it is a
+      // retyping of a board this task already answered, and nothing new is being asked.
+      //
+      // THIS message is excluded from the comparison, and that exclusion is load-bearing: a link
+      // adds the message to the task, so from AC 2 onwards a single board would otherwise find
+      // its own text already there and read as a repeat of itself.
+      const priorTexts = new Set(
+        (await getMessagesForTask(db, task.id))
+          .filter(m => m.id.toString() !== message.id.toString())
+          .map(m => acKey(m.text)),
+      );
+      const reAsk = priorTexts.has(acKey(message.text));
+      // The restated wording is kept as an ALIAS rather than dropped: coverage is read back off
+      // the task by `coveredAcs`, which is sync and model-free, so a wording that appears nowhere
+      // on the task would read as an uncovered AC on the next render and `"triage":"done"` would
+      // refuse it as a bare claim.
+      const covering = reAsk
+        ? await findRestatedAcDeep(task.acs ?? [], acs[state.ac - 1])
+        : findRestatedAc(task.acs ?? [], acs[state.ac - 1]);
+      if (covering === undefined) {
+        await appendAcToTask(db, task.id, acs[state.ac - 1]);
+      } else {
+        await appendAcAliasToTask(db, task.id, acs[state.ac - 1]);
+      }
       // Triage may be running in PARALLEL with execution: a task somebody is working right now
       // just acquired a new requirement, and its agent is mid-flight with the old one.
       await notifyRunningAgent(
@@ -2328,6 +2491,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         'triage',
       );
     }
+    reportEffect(`link — AC ${state.ac} attached to ${targets.map(t => shortId(t.id)).join(', ')}`);
     const nextState = { ...state, resolved: [...resolved, state.ac] };
     await renderTriagePage(
       db,
@@ -2475,6 +2639,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         `Widened AC — reconsider title/summary/tags: {"page":"revise","task":"${shortId(target.id)}",...}.`,
       'triage',
     );
+    reportEffect(`extract — AC ${state.ac} merged into existing ${shortId(target.id)}`);
     await renderTriagePage(
       db,
       message,
@@ -2573,6 +2738,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   });
   // markProcessed: false — same as the link path: only the "done" verdict processes the message.
   await appendMessageToTask(db, created.id, message.id, { markProcessed: false });
+  reportEffect(`extract — AC ${state.ac} created task ${shortId(created.id)}`);
   const propMatches = await offerTagPropagation(db, tags, beforeTags);
   if (propMatches.length > 0) {
     console.log(
@@ -3938,11 +4104,21 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
 function acceptanceCriteria(task: TaskRecord, indent = '    '): string[] {
   const acs = task.acs ?? [];
   if (acs.length === 0) return [];
+  // Gaps a VALIDATE pass recorded when it sent this task back (`{"page":"reject"}`) are printed
+  // UNDER the criterion each one is against, not as a separate block: this brief is the whole
+  // contract a fresh worker gets, and "what is still missing from AC 3" is only actionable beside
+  // AC 3. A task nobody sent back has none and the brief reads exactly as it did before.
+  const gaps = task.ac_gaps ?? [];
   // NUMBERED, not bulleted: these are the entries `complete` takes an `acChecks` entry per, so the
   // index is part of the contract and hand-counting a bullet list is how it got mis-sent.
   return [
     `${indent}Acceptance criteria (${acs.length}):`,
-    ...acs.map((ac, i) => `${indent}  ${i + 1}. ${ac}`),
+    ...acs.flatMap((ac, i) => [
+      `${indent}  ${i + 1}. ${ac}`,
+      ...gaps
+        .filter(g => g.ac === i + 1)
+        .map(g => `${indent}     ✗ STILL MISSING (validation): ${g.gap}`),
+    ]),
   ];
 }
 
@@ -4139,7 +4315,101 @@ function completionPayloadLine(sid: string, task: TaskRecord): string {
   return `{"page":"complete","task":"${sid}","evidence":"<what it verified>","check":"<cmd>","acChecks":[${entries}]}`;
 }
 
+/**
+ * The lane role this process was started as, or undefined for anything else. Set by the extension
+ * (`agent-runtime.ts`) on the workers it spawns, and by nothing else — so it is the one honest
+ * answer to "am I a harness lane worker, or the user's own session?".
+ */
+function harnessRole(): string | undefined {
+  return process.env.HARNESS_WORKER || undefined;
+}
+
+/**
+ * The validate lane's hard stop at every door that would hand it work.
+ *
+ * A validate worker is spawned to answer ONE question about ONE task: is the thing its builder
+ * called finished actually finished? It has no backlog and no lane of its own to drain. But every
+ * "what's next" surface in this file — the router, a task-less `start`, the line `complete` prints
+ * after a verdict — answers the same way for everybody, and a worker reads its own tool output as
+ * instruction. Measured 2026-09-16 from the transcripts: validate workers took 7 `Agent` dispatches
+ * over 50 minutes running the TASK backlog ("Author RBAC design brief", "Implement versioned DB
+ * schema application"…) off the back of exactly these lines, while the one task they were spawned
+ * for sat in `validating` unchecked.
+ *
+ * So for this role the answer to "what's next" is: nothing, you are finished. Returns null for
+ * every other reader, which keeps the pages unchanged for the task lane and for the user's session.
+ */
+function validateLaneStop(page: string): null | number {
+  if (harnessRole() !== 'validate') return null;
+  console.log(stepLine({ page }));
+  console.log('');
+  console.log(
+    '⚠ You are the VALIDATE lane. There is no next task for you — this is not your pool.',
+  );
+  console.log(
+    "  You were spawned to check ONE task and return one verdict. Taking anything else on means the task you were spawned for stays unchecked while you do another lane's work.",
+  );
+  console.log(
+    '  Finish your verdict: {"page":"complete","task":"<the task you were given>","evidence":"<what YOU checked>",...} if it holds up, or park a question naming the gap if it does not.',
+  );
+  console.log('  Then STOP. Your run is over; the parent spawns whoever works next.');
+  return 0;
+}
+
+/**
+ * WHO does the work this page just handed over — and it is not the same answer in both trees.
+ *
+ * The plugin's reader is the USER'S OWN session. There, dispatching to a fresh subagent is the
+ * whole point: the parent is a long conversation that must not fill with one task's implementation
+ * detail, and "one task, one subagent" is what keeps it clean.
+ *
+ * A HARNESS LANE WORKER is the opposite case, and telling it the same thing was measurably wrong.
+ * It is ALREADY a fresh process spawned for exactly this one task and thrown away after — so the
+ * subagent is a second empty context inside a context that was already empty, and it cost:
+ *
+ *  - all visibility. The harness watches the lane's own process; work done one level down emits
+ *    nothing it can see. Two lanes sat at "working" for 25 minutes with no progress for this
+ *    reason alone, while their subagents did the actual work.
+ *  - real time. Measured nested runs, 2026-09-16: 7-10 minutes each, spent on a hop that moves the
+ *    same brief from one empty context to another.
+ *  - the record. A subagent's reasoning lives in a transcript nobody reads and dies with it. The
+ *    same work done as a CHILD TASK leaves rows, a work log and per-AC checks behind.
+ *
+ * So where it WOULD have spawned subagents, the worker EXTENDS: it files the pieces as child tasks
+ * and hands its own task back to the pool. That is the same shape the subagents had, run through
+ * the tracker instead of under it — `dfsLeaf` serves children before their parent and re-serves the
+ * parent only once every child is done, so the children run one at a time and the parent comes back
+ * to gather the results. It may file another round then, and another, before finishing what only it
+ * can do (user ruling 2026-09-17).
+ *
+ * `extend`, NOT `split`: split is for one request that turned out to be several asks — the ask is
+ * distributed to the new tasks and the original stops being the work. Here the parent is very much
+ * still the work; it just needs pieces done first.
+ */
 function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[] = []): string {
+  if (harnessRole())
+    return [
+      '',
+      '▶ NO SUBAGENTS. You ARE the fresh worker for this task, started for it alone and thrown away',
+      '  when it ends, so handing any part of it down adds a hop, hides the work from the board, and',
+      '  dies with the transcript. Where you would have briefed subagents, FILE THEM AS CHILD TASKS —',
+      '  one call per piece, exactly the briefs you would have written:',
+      `    {"page":"extend","task":"${sid}","ask":"<the piece>","verify":"<done-when>"}`,
+      '  That hands THIS task back to the pool as [open] and YOUR RUN ENDS THERE — do not start a',
+      '  child yourself. The children are served one at a time, before this task; once they are all',
+      '  done this task comes back to you (a fresh worker, with their work logs) to gather the',
+      '  results — file another round of children if it needs one, or finish what only this task can',
+      '  do and send it for validation. This task stays open and stays yours the whole way.',
+      `  Turned out to be several separate asks rather than one job with pieces? That is a split:`,
+      `    {"page":"split","task":"${sid}","parts":[{"title":"...","verify":"..."}]}`,
+      ...taskContractLines(sid, task, inherited),
+      '  Record what you did as you go, so a resume (or the validator) can read it:',
+      `    {"page":"progress","task":"${sid}","text":"<what was actually accomplished>"} — append, never rewrite.`,
+      '  When YOUR OWN work is verified, record YOUR evidence:',
+      `    ${completionPayloadLine(sid, task)}`,
+      '    one acChecks entry per criterion — "checked" is what you actually ran/read, "result" is what it showed.',
+      `    ${checkCwdNote()}`,
+    ].join('\n');
   return [
     '',
     '▶ DISPATCH: hand this task to a FRESH SUBAGENT — one task, one subagent, one at a time.',
@@ -4277,6 +4547,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
         '{"help":"start"} = begin work on a task.',
       );
   } else {
+    // A task-less `start` is "give me whatever is next" — the same handout the router makes, so it
+    // gets the same refusal for the validate lane.
+    const stop = validateLaneStop('start');
+    if (stop !== null) return stop;
     task = await nextLeaf(db);
     if (!task)
       return promptError(
@@ -4287,29 +4561,44 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       );
   }
   const sid = shortId(task.id);
-  // One at a time, enforced — not advised. Two in-progress tasks means two threads of work, which
-  // is exactly what the user stops runs over; the way out is to finish the active one or to
-  // `interrupt` (which pauses it in the same call), never to quietly open a second front.
-  const active = await activeTask(db);
-  if (active && shortId(active.id) !== sid) {
-    return promptError(
-      { page: 'start', task: sid, ...lane },
-      clampVerdict(
-        `${shortId(active.id)} "${orderText(active)}" is already in-progress — one task at a time.`,
-      ),
-      `Finish it ({"page":"complete","task":"${shortId(active.id)}",...}) or set it aside: {"page":"interrupt","task":"${sid}"}.`,
-      '{"help":"start"} = one task, one subagent, one at a time.',
-    );
+  /**
+   * READING, not claiming. A task in `validating` is one whose own worker has finished; the only
+   * agent that opens it is the validator, and it opens it to READ — the brief, the ACs and the work
+   * log are exactly what it has to check the artifact against.
+   *
+   * So this page must not do its usual job here. Claiming the row would flip it to `in_progress`,
+   * which is wrong three times over: it un-finishes a task nobody is working, it makes the
+   * validator's row the one "in progress" while the task lane is genuinely working a DIFFERENT
+   * task, and (worse) the one-at-a-time guard below would simply refuse the validator outright
+   * whenever the task lane had already moved on — which is the point of running the two lanes in
+   * parallel at all. Every guard below is about taking work; none of them apply to looking at it.
+   */
+  const readOnly = task.state === 'validating';
+  if (!readOnly) {
+    // One at a time, enforced — not advised. Two in-progress tasks means two threads of work, which
+    // is exactly what the user stops runs over; the way out is to finish the active one or to
+    // `interrupt` (which pauses it in the same call), never to quietly open a second front.
+    const active = await activeTask(db);
+    if (active && shortId(active.id) !== sid) {
+      return promptError(
+        { page: 'start', task: sid, ...lane },
+        clampVerdict(
+          `${shortId(active.id)} "${orderText(active)}" is already in-progress — one task at a time.`,
+        ),
+        `Finish it ({"page":"complete","task":"${shortId(active.id)}",...}) or set it aside: {"page":"interrupt","task":"${sid}"}.`,
+        '{"help":"start"} = one task, one subagent, one at a time.',
+      );
+    }
+    // Precedence binds the NAMED start too, not just the router's pick — otherwise the ban is one
+    // `{"page":"start","task":"<other id>"}` away from being ignored, which is the drift the user
+    // reported (msg km45k4d6pbzc95bjpazf). Asked of the SAME helper `state` asks, so the two pages
+    // cannot answer one claim two ways.
+    const outrankedBy = await precedenceRefusal(db, task, 'start', lane);
+    if (outrankedBy !== null) return outrankedBy;
+    if (hasOpenQuestion(task)) return parkedRefusal({ page: 'start', task: sid, ...lane }, sid);
+    const unstartable = await claimRefusal(db, task, { page: 'start', task: sid, ...lane });
+    if (unstartable !== null) return unstartable;
   }
-  // Precedence binds the NAMED start too, not just the router's pick — otherwise the ban is one
-  // `{"page":"start","task":"<other id>"}` away from being ignored, which is the drift the user
-  // reported (msg km45k4d6pbzc95bjpazf). Asked of the SAME helper `state` asks, so the two pages
-  // cannot answer one claim two ways.
-  const outrankedBy = await precedenceRefusal(db, task, 'start', lane);
-  if (outrankedBy !== null) return outrankedBy;
-  if (hasOpenQuestion(task)) return parkedRefusal({ page: 'start', task: sid, ...lane }, sid);
-  const unstartable = await claimRefusal(db, task, { page: 'start', task: sid, ...lane });
-  if (unstartable !== null) return unstartable;
   if (!task.verify && !state.verify) {
     console.log(stepLine({ page: 'start', task: sid, ...lane }));
     console.log('');
@@ -4368,7 +4657,11 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     for (const entry of task.work_log) console.log(`  ${entry}`);
   }
 
-  // Quality review gate: check for prior work / dx_notes
+  // Quality review gate: check for prior work / dx_notes. A validator (`readOnly`) reads this block
+  // but is never GATED by it — the gate asks "is this ready to START?", a task in `validating`
+  // always has prior work (the completion stamp IS dx_notes), and the validator is not starting
+  // anything. Ungated it would otherwise swallow every validator's first call and offer it three
+  // options it must not take. The prior work itself is exactly what it came to read.
   if ((task.dx_notes || children.length > 0) && state.qualityReview === undefined) {
     console.log('');
     // This page does NOT start the task, so a fresh worker's cold {"role":"task"} lands here and
@@ -4387,11 +4680,13 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
       console.log('');
     }
-    console.log('Quality gate: prior work exists. Is this ready to start?');
-    console.log(`  Polished: {"page":"start","task":"${sid}","qualityReview":"polished"}`);
-    console.log(`  Needs review: {"page":"start","task":"${sid}","qualityReview":"review"}`);
-    console.log(`  Re-split: {"page":"split","task":"${sid}"}`);
-    return 0;
+    if (!readOnly) {
+      console.log('Quality gate: prior work exists. Is this ready to start?');
+      console.log(`  Polished: {"page":"start","task":"${sid}","qualityReview":"polished"}`);
+      console.log(`  Needs review: {"page":"start","task":"${sid}","qualityReview":"review"}`);
+      console.log(`  Re-split: {"page":"split","task":"${sid}"}`);
+      return 0;
+    }
   }
 
   // If review needed, show review checklist
@@ -4409,6 +4704,20 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
 
+  // The validator's exit: it has the whole brief above, and it takes no claim on the row. Saying
+  // what the state MEANS here is the point — a validator that reads "in-progress" believes someone
+  // is still building, and a validator that reads "done" has nothing left to decide.
+  if (readOnly) {
+    console.log(
+      clampVerdict(
+        `✓ opened ${sid} "${orderText(task)}" [validating] — read-only; the task keeps its state.`,
+      ),
+    );
+    console.log(
+      'Its own worker called it finished and nothing has checked that. Verify the artifact yourself, then send {"page":"complete",...} to make it done, or park a question naming the gap.',
+    );
+    return 0;
+  }
   // No otherInProgress branch here: the guard above already refused that case outright.
   await setTaskState(db, task.id, 'in_progress');
   emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
@@ -4418,6 +4727,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   const why = await explainPick(db, task.id);
   if (why) console.log(explainPickLine(why));
   console.log(subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context)));
+  // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
+  // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
+  const startAttachments = attachmentListing(await attachmentsForTask(db, task));
+  if (startAttachments !== '') console.log(startAttachments);
   console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
   return 0;
@@ -4639,8 +4952,39 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
   );
   const splitStates = await effectiveStatesFor(db, created);
   console.log(created.map(t => taskRowFrom(t, splitStates)).join('\n'));
-  console.log(`Start the first: {"page":"start","task":"${shortId(created[0].id)}"}`);
+  console.log(await handBackToPool(db, task));
   return 0;
+}
+
+/**
+ * What a worker does with itself after filing children under the task it was holding — and for a
+ * lane worker the answer is: nothing, it is finished for this round.
+ *
+ * A task that just grew children is not the thing to work right now; its FIRST CHILD is, and
+ * `dfsLeaf` already serves children before their parent and re-serves the parent once they are all
+ * done. The only thing standing between that and a working loop is the parent's own state: a worker
+ * claimed it, so it is `in_progress`, and `dfsLeaf` only ever hands out `open` rows. Left that way
+ * the parent is stranded — in progress with nobody in it (the exact defect behind "task lane
+ * working, no in-progress task") and its own children unreachable behind it.
+ *
+ * So filing children RELEASES the parent. This is a handover, not an ending: the task stays open
+ * and comes back around to gather what its children produced, as many rounds as it takes. The
+ * user's own session drives itself, so it just gets the start line it always got.
+ */
+async function handBackToPool(db: Surreal, task: TaskRecord): Promise<string> {
+  const first = (await getChildren(db, task.id)).find(c => c.state === 'open');
+  const startLine = first
+    ? `Start the first: {"page":"start","task":"${shortId(first.id)}"}`
+    : 'No open subtask to start.';
+  if (task.state !== 'in_progress') return startLine;
+  await setTaskState(db, task.id, 'open');
+  if (!harnessRole()) return startLine;
+  return [
+    `✓ released ${shortId(task.id)} back to the pool [open] — it keeps the job, it just cannot hold it while children are open.`,
+    'YOUR RUN ENDS HERE. Do not start a child yourself: they are served one at a time before this',
+    'task, and this task comes back around on its own once they are all done — to gather their',
+    'results, file another round if it needs one, or finish. Report what you filed and stop.',
+  ].join('\n');
 }
 
 /** `complete` — finish a task with evidence, then route to fulfillment checks for its messages. */
@@ -5060,7 +5404,14 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       `${unfinishedChildren.length} subtask(s) still unfinished when it was stamped:\n` +
       unfinishedChildren.map(c => `  ${shortId(c.id)} [${c.state}] "${orderText(c)}"`).join('\n')
     : '';
-  const stamp = `Verified: ${state.evidence}\ncheck: ${state.check} → exit 0${
+  // WHICH of the two completions this is. A task reaches `validating` when its own worker says it
+  // is finished; it reaches `done` only when this page is sent a SECOND time, by the validator that
+  // re-ran the check itself. Both stamps are kept — an independent re-check is a different claim
+  // from the builder's own, and reading them side by side is the whole value of validating at all.
+  const isValidationVerdict = task.state === 'validating';
+  const stamp = `${isValidationVerdict ? 'Validated (independent re-check)' : 'Verified'}: ${
+    state.evidence
+  }\ncheck: ${state.check} → exit 0${
     result.output ? `\n${clampOutput(result.output, 8)}` : ''
   }${acStamp}${subtreeStamp}`;
   // `completeTask`, NOT a bare `setTaskState(done)`. Completion is not deletion, so the finished
@@ -5086,7 +5437,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // the one-line summary the task already stored. `clampVerdict` is what made that a readable
   // fragment rather than 2000 characters; it cannot NAME the row. Same helper every listing row
   // uses, so a receipt and a listing call the same task the same thing (nwzopqw295iz9aqphd8c).
-  console.log(clampVerdict(`✓ completed ${sid} "${orderText(task)}" — check passed (exit 0).`));
+  console.log(
+    clampVerdict(
+      isValidationVerdict
+        ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); the task is now DONE.`
+        : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
+    ),
+  );
   console.log('');
   // What this completion GATHERED. A branch task's own evidence is one line about the umbrella;
   // the record of what was actually DONE is the stamp each child wrote when IT completed, so the
@@ -5162,7 +5519,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // (breaking one task per worker) and left tasks in-progress with nobody executing them. Naming
   // what is next is fine; handing over a start/work page is not. Picking the next task is the
   // parent's decision, made by spawning a fresh worker. (msg fb9inxp4)
-  const next = await nextLeaf(db);
+  // …and not even NAMED to the validate lane. For the task lane "here is what is next, but it is
+  // not yours" is a useful thing to report upward; to a validator that just returned its verdict it
+  // is a task id at the end of the last page it will ever read, and that is all it took.
+  const next = harnessRole() === 'validate' ? null : await nextLeaf(db);
   if (next)
     console.log(`Next in the pool (someone else's task): ${shortId(next.id)} "${orderText(next)}"`);
   // The TASK lane's genuine last-read surface: this page is where a finishing worker stops, and
@@ -5178,7 +5538,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // re-read of complete is a re-WRITE. Same fix, same reason, as captureTail above (jj qolmqnys).
   console.log(
     clampVerdict(
-      `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0). Nothing left to send for it.`,
+      isValidationVerdict
+        ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); the task is DONE. Nothing left to send for it.`
+        : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0), and it is now AWAITING VALIDATION. Nothing left for YOU to send for it.`,
     ),
   );
   console.log(
@@ -5917,6 +6279,142 @@ async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
 }
 
 /** `state` — set any task state, semantic words only. */
+/** The criteria board, numbered, for a refusal that needs the caller to see what `ac` indexes. */
+function criteriaBoard(task: TaskRecord, indent = '  '): string[] {
+  const criteria = taskCriteria(task);
+  return [
+    `${indent}Criteria (${criteria.length}):`,
+    ...criteria.map((c, i) => `${indent}  ${i + 1}. ${c}`),
+  ];
+}
+
+const REJECT_HELP =
+  '{"help":"reject"} = send a task back to a worker with the unmet criteria recorded on it.';
+
+/**
+ * `reject` — the VALIDATE lane's other verdict, and the exact inverse of `complete`: one call that
+ * records WHAT IS STILL MISSING per criterion and puts the task back in the pool as `open`.
+ *
+ * WHY IT EXISTS. USER RULING, 2026-09-17, verbatim: "if validator finds that some ACs are not
+ * complete, it MUST add this to task as context and make task open, so that worker could fix
+ * what's left. moving it to question is only valid if user input is genuinely needed to accomplish
+ * the task." Before this page a validator that found a gap had exactly one place to put it —
+ * `{"page":"question"}` — which parks the task on a human for something no human has to decide.
+ * The observed cost, on the message that produced this ruling: a validator listed three verified
+ * gaps and then asked the USER whether the task should stay open, when the answer was derivable
+ * from its own findings. Worse, one of the three ("the fix-what-you-find prompt change was never
+ * made") was simply WRONG — both `guide-worker.md` copies carry it — and a question hides a wrong
+ * finding behind a human wait, where sending the task back would have had the next worker check.
+ *
+ * WHAT IT WRITES, and why per-AC rather than as prose. The gaps land in `task.ac_gaps` keyed by
+ * the 1-based index of `taskCriteria()` — the SAME numbering `complete` takes an `acChecks` entry
+ * per — so the next worker reads each gap UNDER the criterion it belongs to in the dispatch brief
+ * (`acceptanceCriteria`), instead of being handed a paragraph and left to re-associate it. An
+ * `enrich` note would have been the cheap version of this and is deliberately not what happens: a
+ * note is background, an unmet criterion is work still owed.
+ *
+ * WHAT IT DOES NOT DO. It does not close, archive or mark anything done, it does not touch the
+ * task's prose, and it is not a way around the completion gate in the other direction either: a
+ * task whose criteria are met goes through `{"page":"complete"}`, which runs a check.
+ */
+async function runReject(db: Surreal, state: StepState): Promise<number> {
+  const { task, error } = await resolveTask(db, state.task);
+  if (!task)
+    return promptError(
+      { page: 'reject' },
+      error ?? 'task not found.',
+      'Send: {"page":"reject","task":"<short-id>","acGaps":[{"ac":1,"gap":"<what is still missing>"}]}',
+      REJECT_HELP,
+    );
+  const sid = shortId(task.id);
+
+  // A task nobody is working is the whole point; a task someone IS working is not this page's to
+  // take. Yanking an in_progress task back to `open` under its own worker would strand that worker
+  // on a claim the row no longer agrees with — the same contradiction the harness's `enforceClaim`
+  // exists to end. A finding about a running task belongs in its log.
+  if (task.state === 'in_progress')
+    return promptError(
+      { page: 'reject', task: sid },
+      `${sid} is in progress — a worker holds it, so there is nothing to send back yet.`,
+      `Record what you found on it instead: {"page":"progress","task":"${sid}","text":"[finding] <what is missing>"}. Send it back once it reaches "validating".`,
+      '{"help":"progress"} = log real work-done, for handoff.',
+    );
+  if (task.state === 'done' || task.state === 'archived')
+    return promptError(
+      { page: 'reject', task: sid },
+      `${sid} is "${task.state}" — this page sends a LIVE task back to a worker, it does not reopen a finished one.`,
+      `Reopen it first if its completion was premature: {"page":"state","task":"${sid}","to":"open"} (it stamps that the prior evidence is stale), then record what is missing.`,
+      STATE_HELP,
+    );
+
+  const criteria = taskCriteria(task);
+  const drafts = state.acGaps ?? [];
+  if (drafts.length === 0)
+    return promptError(
+      { page: 'reject', task: sid },
+      'nothing to send back — "acGaps" is what this page records, and it is empty.',
+      [
+        `One entry per criterion you found unmet: {"page":"reject","task":"${sid}","acGaps":[{"ac":<n>,"gap":"<what is still missing>"}]}.`,
+        ...criteriaBoard(task),
+        'Every criterion actually holds? Then this is not the page — send the completion check instead.',
+      ].join('\n'),
+      REJECT_HELP,
+    );
+
+  // Each entry is checked on its own and ALL the bad ones are named at once: a page answered by an
+  // agent that has to re-send the whole payload should not cost one round trip per typo.
+  const badIndex = drafts.filter(g => g.ac < 1 || g.ac > criteria.length);
+  if (badIndex.length > 0)
+    return promptError(
+      { page: 'reject', task: sid },
+      `"ac" must index this task's criteria (1-${criteria.length}) — got ${badIndex
+        .map(g => g.ac)
+        .join(', ')}.`,
+      criteriaBoard(task).join('\n'),
+      REJECT_HELP,
+    );
+  const empty = drafts.filter(g => (g.gap ?? '').trim() === '');
+  if (empty.length > 0)
+    return promptError(
+      { page: 'reject', task: sid },
+      `every entry needs a "gap" — ${empty.length === 1 ? 'one entry has' : `${empty.length} entries have`} none (ac ${empty.map(g => g.ac).join(', ')}).`,
+      'Say what is STILL MISSING, not that the criterion failed: the next worker acts on these words and cannot re-run a check you did not describe. ' +
+        'E.g. "gap":"write-log.test.ts has no test for the triage extract/link flow, and no verdict is recorded for it".',
+      REJECT_HELP,
+    );
+
+  const gaps = drafts.map(g => ({ ac: g.ac, gap: (g.gap ?? '').trim() }));
+  await recordAcGaps(db, task.id, gaps);
+  // The log entry is the TIMELINE half — `ac_gaps` says what is owed, the log says when and by
+  // what pass it was decided, which is what a later reader of a task sent back twice needs.
+  await appendWorkLog(
+    db,
+    task.id,
+    `[validation] sent back — ${gaps.length} unmet ${gaps.length === 1 ? 'criterion' : 'criteria'}: ${gaps
+      .map(g => `AC${g.ac} ${g.gap}`)
+      .join(' · ')}${state.reason ? ` — ${state.reason}` : ''}`,
+  );
+  await setTaskState(db, task.id, 'open');
+
+  console.log(stepLine({ page: 'reject', task: sid }));
+  console.log('');
+  console.log(
+    clampVerdict(
+      `✓ ${sid} "${orderText(task)}" → open — ${gaps.length} unmet ${gaps.length === 1 ? 'criterion' : 'criteria'} recorded on it.`,
+    ),
+  );
+  for (const [i, c] of criteria.entries()) {
+    const mine = gaps.filter(g => g.ac === i + 1);
+    console.log(`  ${i + 1}. ${c}`);
+    for (const g of mine) console.log(`     ✗ ${g.gap}`);
+  }
+  console.log('');
+  console.log(
+    'The next worker reads these under their criteria on the dispatch brief. Nothing was asked of the user.',
+  );
+  return 0;
+}
+
 async function runState(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
   if (!task)
@@ -5956,7 +6454,10 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
   // or (2026-07-07) faked. It used to be blocked outright, which trapped such tasks as permanently
   // "done". Re-completion is now protected by the executed-check gate (runComplete), so reopening
   // is safe; we just stamp an audit note so the stale "Verified:" evidence isn't mistaken as current.
-  const reopening = task.state === 'done' && state.to === 'open';
+  // `validating` counts as reopening too: a task waiting on its independent re-check carries the
+  // SAME stale "Verified:" evidence and the same per-AC claims a done one does, and sending it back
+  // to open is the same decision — that the completion was premature.
+  const reopening = (task.state === 'done' || task.state === 'validating') && state.to === 'open';
   // One at a time is a BAN, not a warning — and it has to hold on every page that can set
   // in_progress, or `start`'s refusal is one {"page":"state","to":"in-progress"} away from being
   // walked around. Re-sending it on the task already in progress stays idempotent; pausing the
@@ -6079,6 +6580,13 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
   console.log(
     clampVerdict(`✓ extended ${sid} with ${shortId(created.id)} "${orderText(created)}".`),
   );
+  // THE hand-back that matters: filing children here is what a lane worker does instead of spawning
+  // subagents, so this is the end of its round (see `subagentDispatchBlock`). Gated the way
+  // `split`'s is not, because extend is ALSO how a third party adds a subtask to a task someone else
+  // is actively working (that is what `notifyRunningAgent` above is for), and releasing the claim
+  // out from under that worker would be a different bug. A harness lane worker only ever extends
+  // the one task it holds, so the role is the safe signal.
+  if (harnessRole() && task.state === 'in_progress') console.log(await handBackToPool(db, task));
   return 0;
 }
 
@@ -7195,6 +7703,11 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
     console.log(
       `Shared context: ${refs.length} row(s) — read them with {"page":"context","task":"${sid}"}`,
     );
+  // Files that arrived WITH the ask. LISTED, never dumped: the bytes are in the DB and the listing
+  // hands over the DESCRIPTION an earlier reader recorded, so only a reader the description does
+  // not satisfy pays to open the image again (user ruling q9ia45k).
+  const listing = attachmentListing(await attachmentsForTask(db, task));
+  if (listing !== '') console.log(listing);
   console.log('Read-only: nothing was written.');
   return 0;
 }
@@ -7218,6 +7731,22 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
  * entries and swept by the session-state TTL, so the whole of it fits on screen and there is
  * nothing to page through.
  */
+/**
+ * What "not here" is allowed to mean — printed on EVERY render, empty log or not. Ported from
+ * packages/guide-cli (f3s4igjgv20lkld5dcd6): the page used to say flatly that an unlisted call
+ * did not land, which drove a resumed worker to re-send a landed triage call and duplicate a
+ * task's ACs. The boundary is exact because the log is instrumented at the ONE dispatch seam
+ * (`withWriteLog`), which watches `db.query` and appends whenever a mutating statement resolves —
+ * the single exclusion is `session_state` writes (this log itself, and other scratch machinery).
+ */
+const WRITE_LOG_COMPLETENESS =
+  'COMPLETENESS — what silence means: every write into a TRACKED table (task, message, context, ' +
+  'note) appends here, because the log is taken at the single dispatch seam rather than page by ' +
+  "page. The one thing it never shows is a call whose ONLY write was to the protocol's scratch " +
+  'table `session_state` — a split gate holding its parts, a transcript sweep marker, a counter, ' +
+  'and this log itself; those change nothing you could re-send. So a tracked-state call that is ' +
+  'not here did NOT land and should be re-sent; a split gate that is not here may still be held.';
+
 async function runWrites(db: Surreal, state: StepState): Promise<number> {
   const actor = state.actor ?? resolveActor();
   const entries = await readWriteLog(db, actor);
@@ -7245,6 +7774,17 @@ async function runWrites(db: Surreal, state: StepState): Promise<number> {
       'Either nothing has been written under that actor, or its log aged out (7 days). Reading ' +
         'another actor: {"page":"writes","actor":"<session id>"}.',
     );
+    // A resumed lane can find its own log empty while a predecessor's writes are filed intact
+    // under a DIFFERENT session id (see recentWriteLogActors' doc comment) — name the actors that
+    // wrote recently so a worker can check each before re-sending anything.
+    const recent = await recentWriteLogActors(db, { exclude: actor });
+    if (recent.length > 0) {
+      console.log(
+        'Other actors with a recent write log (a predecessor may be filed under one of these): ' +
+          recent.map(r => `${r.actor} (${r.at})`).join(', '),
+      );
+    }
+    console.log(WRITE_LOG_COMPLETENESS);
     console.log('Read-only: nothing was written.');
     return 0;
   }
@@ -7260,19 +7800,22 @@ async function runWrites(db: Surreal, state: StepState): Promise<number> {
     );
   console.log('');
   console.log(
-    'Each row is a write that COMMITTED. A page you sent that is not here did not land — re-send ' +
-      "it; one that is here landed, though it may be a sibling worker's or the parent's, so " +
-      'match the page AND the target before reading it as yours.',
+    'Each row is a write that COMMITTED. One that is here landed, though it may be a sibling ' +
+      "worker's or the parent's, so match the page AND the target before reading it as yours.",
   );
+  console.log(WRITE_LOG_COMPLETENESS);
   console.log('Read-only: nothing was written.');
   return 0;
 }
 
-/** One `[<iso>]  <page>  → <target>` row. The target column is omitted, not faked, for a write
- *  that addresses no single short id (`archive-done` sweeps every done task at once). */
+/** One `[<iso>]  <page>  → <target>  ⇒ <effect>` row. The target column is omitted, not faked,
+ *  for a write that addresses no single short id (`archive-done` sweeps every done task at once);
+ *  the effect clause is omitted for a row logged before it existed, or one where page+target
+ *  already say everything. */
 function writeLogRow(entry: WriteLogEntry, pageColumn: number): string {
   const target = entry.target === '' ? '' : `  → ${entry.target}`;
-  return `  [${entry.at}]  ${entry.page.padEnd(pageColumn, ' ')}${target}`;
+  const effect = entry.effect === undefined ? '' : `  ⇒ ${entry.effect}`;
+  return `  [${entry.at}]  ${entry.page.padEnd(pageColumn, ' ')}${target}${effect}`;
 }
 
 /** `progress` — append a timestamped entry to a task's handoff/work-done log (`work_log`),
@@ -7296,6 +7839,12 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
     console.log(
       `Step: progress — log what you just ACTUALLY accomplished on ${sid} "${orderText(task)}" ` +
         '(not a plan, not a claim — done work). Add "text": "..." and re-send.',
+    );
+    // These lines are painted as MARKDOWN in the board's activity feed, same as every other prose
+    // field, so the display format is part of the instruction and not a nicety — see {"help":"writing"}.
+    console.log(
+      'Rendered as markdown for a human reader (short lines, "- " bullets, `backticks` for paths ' +
+        'and commands): {"help":"writing"}.',
     );
     const log = task.work_log ?? [];
     if (log.length > 0) {
@@ -9794,6 +10343,11 @@ async function runWork(db: Surreal, state: StepState): Promise<number> {
  * parameter so that the page handlers which tail-call this function report too.
  */
 async function runRouter(db: Surreal, state: StepState): Promise<number> {
+  // Before ANY pool is read: the router is the widest of the work-handing doors (messages,
+  // fulfillment, the next leaf — and with `"role":"task"` it CLAIMS one), so the validate lane is
+  // turned around here rather than at each branch.
+  const stop = validateLaneStop('');
+  if (stop !== null) return stop;
   const role = state.role;
   const lane = role ? { role } : {};
   if (role !== 'task') {
@@ -10315,6 +10869,20 @@ const HELP_TOPICS: Record<string, string> = {
     'Reopening a done task stamps an audit note (prior evidence is stale) and CLEARS its\n' +
     "per-criterion verification (ac_checks) — the old done verdict's claims do not survive rework.",
 
+  'reject':
+    "Send a task BACK to a worker with the unmet criteria recorded on it — the validate lane's\n" +
+    'other verdict, the inverse of {"page":"complete"}. "task": "<short-id>", "acGaps":\n' +
+    '[{"ac":<1-based index into the criteria board>,"gap":"<what is STILL MISSING>"}], optional\n' +
+    '"reason": "<why, in one line>". Several entries may name the same "ac".\n' +
+    'USER RULING: unfinished work is NOT a question. A criterion you found unmet goes here — the\n' +
+    'task returns to "open" and the next worker reads each gap under its own criterion on the\n' +
+    'dispatch brief. {"page":"question"} is only for a decision the USER genuinely has to make.\n' +
+    'Write the gap as the missing THING, not as a failed check: the next worker acts on your words\n' +
+    'and cannot re-run a check you did not describe.\n' +
+    'Refused on an in-progress task (a worker holds it — log a [finding] instead) and on a\n' +
+    'done/archived one (reopen via {"page":"state"} first). Every criterion met? Use\n' +
+    '{"page":"complete"}, which runs a check. The gaps are cleared when the task completes.',
+
   'interrupt':
     'Pause the current in-progress task (back to open) and start another. "task": "<short-id>"\n' +
     "of the task to switch to. If the target isn't tracked yet, capture it first.",
@@ -10828,6 +11396,7 @@ const HELP_TOPICS: Record<string, string> = {
     '  question    Park / move / revise / settle a decision on a task\n' +
     "  answer      Record the user's answer to a question\n" +
     '  state       Set any task state\n' +
+    '  reject      Send a task back to a worker with the unmet criteria recorded\n' +
     '  enrich      Append context (dx_notes) — never an AC, never title/summary/tags\n' +
     '  show        Read-only: one task by id — body, ACs, notes in append order (the READ side\n' +
     '              of enrich; work/state/note/thoughts are NOT reads — see {"help":"show"})\n' +
@@ -10908,6 +11477,7 @@ function runHelp(state: StepState): number {
       ['question', 'Park / move / revise / settle a decision on a task'],
       ['answer', "Record the user's answer to a question"],
       ['state', 'Set any task state'],
+      ['reject', 'Send a task back to a worker with the unmet criteria recorded'],
       ['revise', "Rewrite a task's own body/summary/done-when, or append ACs, without starting it"],
       ['interrupt', 'Pause + switch tasks'],
       ['extend', 'Add one subtask'],
@@ -11395,6 +11965,19 @@ function createdShortId(result: unknown): string {
 interface DispatchReport {
   page?: string;
   target?: string;
+  /** What the write DID, when page+target cannot say it — see `WriteLogEntry.effect`, ported from
+   *  packages/guide-cli (f3s4igjgv20lkld5dcd6). Set via `reportEffect`. */
+  effect?: string;
+}
+
+/**
+ * Set the `effect` clause for the write the CURRENT request is about to land — see
+ * `WriteLogEntry.effect`. Call from inside a handler, right before or after the write it
+ * describes. A `no-op` outside `withWriteLog` (no in-flight report) rather than throwing: a spec
+ * driving a handler directly without the seam should not crash on this.
+ */
+function reportEffect(effect: string): void {
+  if (inFlightReport) inFlightReport.effect = effect;
 }
 
 /**
@@ -11488,6 +12071,7 @@ async function withWriteLog(
         page: report.page ?? state.page ?? 'router',
         target: report.target ?? state.task ?? state.message ?? state.context ?? created,
         at: new Date().toISOString(),
+        ...(report.effect === undefined ? {} : { effect: report.effect }),
       });
     }
   }
@@ -11510,6 +12094,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'note': runNote,
   'discovery': runDiscovery,
   'state': runState,
+  'reject': runReject,
   'session-status': runSessionStatus,
   'next': runNext,
   'extend': runExtend,

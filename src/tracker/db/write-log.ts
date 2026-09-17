@@ -39,6 +39,20 @@ export interface WriteLogEntry {
   target: string;
   /** ISO-8601, stamped when the log entry is appended — i.e. AFTER the write committed. */
   at: string;
+  /**
+   * What the write DID, when `page` + `target` cannot say it — one short clause, already rendered.
+   *
+   * Added for the triage page (f3s4igjgv20lkld5dcd6, ported from packages/guide-cli), where the
+   * pair is genuinely ambiguous: an AC board, an extract, a link and a `done` verdict all log as
+   * `triage` against the SAME message id, so a worker resuming mid-triage read identical rows and
+   * could not tell which of its calls had landed. It also carries the id a triage write PRODUCES
+   * (the task an extract created, the task a link attached to), which `target` structurally
+   * cannot: the request named the message, so the message is the target.
+   *
+   * Optional, and old rows have none — `readWriteLog` requires only `page` and `at`, so a log
+   * written before this field reads back intact and simply renders without the clause.
+   */
+  effect?: string;
 }
 
 /** Scope under which each actor's log is filed. The KEY inside it is the actor. */
@@ -81,4 +95,26 @@ export async function readWriteLog(db: Surreal, actor: string): Promise<WriteLog
     // "nothing recorded" is wrong-but-safe; throwing would take down the page that reports it.
     return [];
   }
+}
+
+/**
+ * Other actors that have a write log, newest-written first — the answer to "I was resumed and my
+ * log is empty". Ported from packages/guide-cli (f3s4igjgv20lkld5dcd6): a worker cannot guess a
+ * predecessor's uuid, so naming the ids that DID write recently is the only form of this answer
+ * it can act on. Scoped by recency rather than listed whole — a resumed worker's predecessor died
+ * minutes ago, not last week.
+ */
+export async function recentWriteLogActors(
+  db: Surreal,
+  options: { exclude?: string; limit?: number } = {},
+): Promise<{ actor: string; at: string }[]> {
+  const [rows] = await db.query<[{ actor: string; at: string }[]]>(
+    `SELECT record::id(id)[1] AS actor, updated_at AS at FROM session_state
+     WHERE record::id(id)[0] = $scope ORDER BY updated_at DESC LIMIT $limit`,
+    { scope: WRITE_LOG_SCOPE, limit: (options.limit ?? 5) + 1 },
+  );
+  return (rows ?? [])
+    .filter(r => typeof r.actor === 'string' && r.actor !== options.exclude)
+    .slice(0, options.limit ?? 5)
+    .map(r => ({ actor: r.actor, at: String(r.at) }));
 }
