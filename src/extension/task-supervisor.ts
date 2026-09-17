@@ -77,15 +77,35 @@ import {
   setTaskState,
 } from '../tracker/db/tasks.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
+import type { WorkerFootprint } from './agent-runtime.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
-  /** A worker ran to completion (whatever verdict it reached). */
+  /** A worker ran AND left a footprint on the tracker — it ended its unit of work, or changed
+   *  something. Real work, so the anti-spin streak starts over. */
   worked: 'worked',
+  /**
+   * A worker ran and came back with NOTHING: it only read, only wrote down what it meant to do
+   * next, or never reached the tracker at all. The host reads this off the worker's own step calls
+   * (`WorkerFootprint` in `agent-runtime.ts`) rather than the lane guessing at it from the row.
+   * Counts toward `maxAttemptsPerTask` — this is the shape the cap exists to stop.
+   */
+  stalled: 'stalled',
   /** No worker could be run right now — e.g. the task lane has no profile bound. */
   skipped: 'skipped',
 } as const;
 export type TaskSpawn = (typeof TaskSpawn)[keyof typeof TaskSpawn];
+
+/**
+ * THE ONE RULE turning what a worker did into what the lane does about it, so the host and the
+ * tests cannot drift apart on it: ending a unit of work or changing something is work; reading,
+ * or writing down an intention, is not. See `WorkerFootprint` in `agent-runtime.ts`.
+ */
+export function spawnFor(footprint: WorkerFootprint): TaskSpawn {
+  return footprint === 'ended' || footprint === 'changed'
+    ? TaskSpawn.worked
+    : TaskSpawn.stalled;
+}
 
 /** Coarse supervisor state, for logs and for the Board's lane panel. */
 export const TaskState = {
@@ -125,12 +145,13 @@ export interface TaskSupervisorDeps {
    * `task:jt19978c7ddrw7ji82qk is still servable after 3 attempts`, reached with two OTHER tasks
    * served in between, after which the lane painted "cannot start" with a full backlog.
    *
-   * WITHOUT MOVING IT means without leaving the state it was claimed in: an attempt that finished
-   * a session's unit of work — completed, parked a question, sent it back — resets the streak (see
-   * `taskMovedSince` at the end of `drainOnce`), because a long task worked in sessions is served
-   * back-to-back BY DESIGN under resume-first. A `work_log` line alone does not: a resumed worker
-   * writes one before it starts, so counting it as movement makes this cap unreachable, which is
-   * how task:tmmhvmhc5ply524j9wp2 was respawned 30 times in 45 minutes with nothing to show.
+   * WITHOUT MOVING IT is not this lane's judgement to make: the host reports it, as `TaskSpawn`,
+   * from what the worker's own step calls show it did (`WorkerFootprint` in `agent-runtime.ts`).
+   * An attempt that ended its unit of work or changed something resets the streak, because a long
+   * task worked in sessions is served back-to-back BY DESIGN under resume-first. An attempt that
+   * only read, or only wrote down what it meant to do next, does not — a resumed worker writes
+   * that line before it starts, and 30 consecutive workers on task:tmmhvmhc5ply524j9wp2 wrote it
+   * and quit inside a minute, 45 minutes of respawning with nothing to show.
    */
   maxAttemptsPerTask?: number;
 }
@@ -240,34 +261,6 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   };
 
   /**
-   * Did serving this task actually MOVE it, and HOW? Re-read the row and compare.
-   *
-   * `state` — the row left the state it was claimed in (done / questions / feedback / reopened),
-   * or the row is gone. That is a session that finished its unit of work, and the streak resets.
-   *
-   * `log` — the row is where it was, but the worker appended to the `work_log`. That is a
-   * footprint, so the held line must not claim the worker left none; it is NOT a reset. A resumed
-   * worker writes its "resumed here — next: X" line BEFORE doing the thing, so a log entry on its
-   * own is a plan, not a result. Treating it as a reset made the cap unreachable: observed
-   * 2026-09-17 on task:tmmhvmhc5ply524j9wp2, where 30 consecutive workers logged an almost
-   * identical next-step line, returned inside a minute and left the task exactly where it was —
-   * 45 minutes of respawning that no cap could stop, because every attempt "moved" the row.
-   *
-   * `none` — the worker returned having left nothing at all.
-   */
-  const taskMovedSince = async (
-    db: Surreal,
-    before: TaskRecord,
-  ): Promise<'state' | 'log' | 'none'> => {
-    const after = await getTask(db, before.id);
-    if (!after) return 'state';
-    if (after.state !== before.state) return 'state';
-    return (after.work_log?.length ?? 0) > (before.work_log?.length ?? 0)
-      ? 'log'
-      : 'none';
-  };
-
-  /**
    * THE DISPATCH IS THE CLAIM — the lane marks the task `in_progress` itself, before the worker runs.
    *
    * It used to wait for the WORKER to claim its own task with `{"page":"start"}`, which is a
@@ -324,8 +317,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     ];
     bits.push(
       streakOf.noProgress
-        ? 'resumed workers returned without logging progress or moving the task'
-        : 'resumed workers logged a next step but never moved the task out of the state they claimed it in',
+        ? 'no attempt on this task has finished anything or changed anything — a logged next step is not work'
+        : 'earlier attempts did work, but the last ones came back having only read or logged',
     );
     if (task.pending_review) {
       bits.push(
@@ -461,23 +454,17 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         );
         return;
       }
-      // A worker returned without completing, parking a question, or logging anything at all
-      // is a spin — the very failure `maxAttempts` exists to stop. Detecting it requires a
-      // single re-read: if the row still says `in_progress` and the `work_log` is the same
-      // length the worker started with, the run left no footprint. A completed or question-parked
-      // task has necessarily moved, so this gate is only hit by the resume-no-progress case.
-      // Progress is sticky: one attempt that DID move the row means the streak is not a silent
-      // spin, whatever the last attempt returned.
+      // THE WORKER SAYS WHAT IT DID; the lane does not guess. `stalled` means the session left no
+      // footprint on the tracker — read-only, or a "resumed here — next: …" line written before
+      // the work and nothing after it — so it counts toward the cap. `worked` means it ended its
+      // unit of work or changed something, and the streak starts over, because a long task worked
+      // in sessions is served back-to-back BY DESIGN under resume-first.
       //
-      // A STATE CHANGE resets the count; a log line only clears the flag. An attempt that took the
-      // row out of the state it was claimed in finished a unit of work, and the next dispatch is
-      // the next step of that work rather than the fourth try at the same wall. An attempt that
-      // only wrote to the `work_log` announced a next step — which is what a resuming worker does
-      // before it does anything — so it still counts toward the cap, and the held line stops
-      // saying the workers left no footprint when they left exactly one. See `taskMovedSince`.
-      const moved = await taskMovedSince(db, claimed);
-      if (moved === 'state') streak = { count: 0, key, noProgress: false };
-      else if (moved === 'log') streak = { ...streak, noProgress: false };
+      // This used to be a re-read of the row compared against the claim, which is the same
+      // question asked of the wrong witness: a `work_log` entry looks identical whether it records
+      // a result or an intention, and 30 consecutive workers on task:tmmhvmhc5ply524j9wp2 wrote
+      // the intention and quit. The step log knows which it was.
+      if (outcome === TaskSpawn.worked) streak = { count: 0, key, noProgress: false };
     }
   };
 

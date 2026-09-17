@@ -64,7 +64,12 @@ import {
   useAccount,
 } from './profiles.ts';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
-import { createTaskSupervisor, TaskSpawn, type TaskSupervisor } from './task-supervisor.ts';
+import {
+  createTaskSupervisor,
+  spawnFor,
+  TaskSpawn,
+  type TaskSupervisor,
+} from './task-supervisor.ts';
 import { enumerateRoots, fsScanIo, relationOf, resolveRootChoice } from './tracker-roots.ts';
 import { createTriageSupervisor, TriageSpawn, type TriageSupervisor } from './triage-supervisor.ts';
 import {
@@ -755,6 +760,13 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
         taskId,
         resume: task.state === 'in_progress',
       });
+      // ONLY A FINISHED UNIT OF WORK IS HANDED OVER. This used to enqueue on EVERY return, on the
+      // strength of the worker having called `start` — so a worker that resumed, logged a next
+      // step and quit sent its still-in-progress task to a validator, which then had to notice the
+      // row was not `validating` and drop it. Measured on task:tmmhvmhc5ply524j9wp2: 30 handovers,
+      // 30 drops, and for one window a validator and a task worker painted on the same task.
+      // The worker's own step calls say whether it ended anything; nothing else has to guess.
+      if (worked.footprint !== 'ended') return spawnFor(worked.footprint);
       // HANDED OFF, NOT AWAITED. The validate pass used to run inside this promise, which meant
       // the next servable task could not start until the previous task's validation had returned —
       // two agents that touch different tasks, serialized for no reason. It is now its own lane

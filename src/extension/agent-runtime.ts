@@ -71,6 +71,8 @@ export interface WorkerOutcome {
   stepOut: string;
   /** Short task id captured from the worker's `{"page":"start",...}` call, for the validator. */
   workedTaskId?: string;
+  /** What the session actually did, from the pages it asked for — see `WorkerFootprint`. */
+  footprint: WorkerFootprint;
   code: null | number;
   canceled: boolean;
   durationMs: number;
@@ -156,11 +158,12 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
           drainStepLog(stepLog, consumed, brief.onStep!);
         }
         if (child?.pid) releaseWorker(child.pid);
-        const { stepOut, workedTaskId } = readStepLog(stepLog);
+        const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
         cleanup(dir);
         resolve({
           stepOut,
           workedTaskId,
+          footprint,
           code: patch.code ?? null,
           canceled: patch.canceled ?? false,
           durationMs: Date.now() - started,
@@ -278,16 +281,89 @@ function parseStepBlock(block: string): StepBlock {
   return { page, task, body: body.trim() };
 }
 
-/** Parse the tee'd step log for the worker's final step page + the task it started. */
-export function readStepLog(stepLog: string): { stepOut: string; workedTaskId?: string } {
-  if (!existsSync(stepLog)) return { stepOut: '' };
+/**
+ * WHAT A WORKER ACTUALLY DID — the one answer every lane needs, read from the only record of it.
+ *
+ * The lanes used to each reconstruct this from a different side channel: the task lane diffed the
+ * task row, the handover asked "did it call `start`?", the validate lane trusted a queue snapshot.
+ * Three inferences, three bugs, all shipped green — and all of them guessing at something the
+ * worker had already written down. Every `guide step` call goes through the shim, which tees the
+ * request to the step log, so the pages a worker asked for ARE its record of the session.
+ *
+ * - `ended`     — it called `complete` or `question`: the unit of work is over, finished or parked.
+ *                 This is the ONLY footprint that means the task is ready for a validator.
+ * - `changed`   — it called a page that writes something else (revise, split, chain, capture, …).
+ *                 It did real work and stopped mid-task; the next dispatch continues that work.
+ * - `logged`    — `progress` (or `note`) and nothing more. A resumed worker writes its "next: …"
+ *                 line BEFORE doing the thing, so this is a plan, not a result. This is the shape
+ *                 that looped on task:tmmhvmhc5ply524j9wp2 — 30 workers, 45 minutes, one log line
+ *                 each and the task exactly where it started.
+ * - `read`      — it only looked (start, work, show, search, …).
+ * - `silent`    — it never reached the tracker at all.
+ *
+ * Only `ended` and `changed` are work. The rest are a worker that came back with nothing, which is
+ * what the anti-spin cap in `task-supervisor.ts` exists to count.
+ */
+export type WorkerFootprint = 'ended' | 'changed' | 'logged' | 'read' | 'silent';
+
+/** Pages that END a worker's unit of work: done, or parked on a decision only a human can make. */
+const ENDING_PAGES = new Set(['complete', 'question']);
+
+/** Pages that only WRITE DOWN what the worker intends or noticed — never the work itself. */
+const LOGGING_PAGES = new Set(['progress', 'note']);
+
+/**
+ * Pages that only LOOK. Anything not listed here and not logging is treated as a write, so a page
+ * added to the tracker later reads as work rather than as a spin: the cost of being wrong that way
+ * is a task served one extra time, and the cost of being wrong the other way is the 45-minute loop.
+ */
+const READING_PAGES = new Set([
+  'start',
+  'work',
+  'next',
+  'show',
+  'search',
+  'state',
+  'context',
+  'discovery',
+  'thoughts',
+  'writes',
+  'entry',
+  'expiring',
+]);
+
+/** Classify one session's step calls. See `WorkerFootprint`. */
+export function footprintOf(blocks: StepBlock[]): WorkerFootprint {
+  let seen = false;
+  let logged = false;
+  let changed = false;
+  for (const block of blocks) {
+    if (!block.page) continue;
+    seen = true;
+    if (ENDING_PAGES.has(block.page)) return 'ended';
+    if (LOGGING_PAGES.has(block.page)) logged = true;
+    else if (!READING_PAGES.has(block.page)) changed = true;
+  }
+  if (!seen) return 'silent';
+  if (changed) return 'changed';
+  return logged ? 'logged' : 'read';
+}
+
+/** Parse the tee'd step log for the worker's final step page, the task it started, and what it did. */
+export function readStepLog(stepLog: string): {
+  stepOut: string;
+  workedTaskId?: string;
+  footprint: WorkerFootprint;
+} {
+  if (!existsSync(stepLog)) return { stepOut: '', footprint: 'silent' };
   let stepOut = '';
   let workedTaskId: string | undefined;
-  for (const block of parseStepBlocks(readFileSync(stepLog, 'utf8'))) {
+  const blocks = parseStepBlocks(readFileSync(stepLog, 'utf8'));
+  for (const block of blocks) {
     if (block.page === 'start' && block.task) workedTaskId = block.task;
     if (block.body) stepOut = block.body;
   }
-  return { stepOut, workedTaskId };
+  return { stepOut, workedTaskId, footprint: footprintOf(blocks) };
 }
 
 /**

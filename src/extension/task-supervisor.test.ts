@@ -15,6 +15,7 @@ import {
   TaskSpawn,
   TaskState,
 } from './task-supervisor.ts';
+import { spawnOfShape, WorkerShapes } from './worker-shapes.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -282,18 +283,22 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       { title: 'a task nobody manages to finish', summary: 'stuck' },
       NO_EMBED,
     );
-    const rec = recorder({ work: false, delayMs: 10 });
+    const seen: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: rec.spawn,
+      // A real session that read the work page and returned — the host reports that as `stalled`.
+      spawn: async task => {
+        seen.push(String(task.id));
+        return spawnOfShape(WorkerShapes.readOnly);
+      },
       maxAttemptsPerTask: 2,
     });
     sup.start();
 
     await until(() => sup.state() === TaskState.held);
-    expect(rec.seen).toHaveLength(2);
+    expect(seen).toHaveLength(2);
     await settle(300);
-    expect(rec.seen).toHaveLength(2);
+    expect(seen).toHaveLength(2);
 
     await sup.stop();
   });
@@ -402,13 +407,16 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
           task.id as never,
           `session ${seen.length} — found one more thing`,
         );
+        const done = seen.length >= 5;
         await updateTaskFields(
           db,
           task.id as never,
-          { state: seen.length >= 5 ? 'done' : 'open' },
+          { state: done ? 'done' : 'open' },
           NO_EMBED,
         );
-        return TaskSpawn.worked;
+        return spawnOfShape(
+          done ? WorkerShapes.finished : WorkerShapes.changedSomething,
+        );
       },
       onState: state => states.push(state),
       maxAttemptsPerTask: 2,
@@ -427,9 +435,9 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   it('gives up on a task whose workers only ever log what they would do next', async () => {
     // OBSERVED 2026-09-17 on task:tmmhvmhc5ply524j9wp2: 30 consecutive workers resumed, wrote an
     // almost identical "resumed here — next: run the probe" line, returned inside a minute and
-    // left the row exactly where it was. Counting a `work_log` entry as movement reset the streak
-    // every time, so the cap could never fire — 45 minutes of respawning on one task. A plan
-    // logged before the work is not the work.
+    // left the row exactly where it was. The lane used to read that log entry as movement and
+    // reset the cap, so it could never fire — 45 minutes of respawning on one task. The session
+    // here is that session, transcript and all (`WorkerShapes.resumedAndPlanned`).
     const stuck = await insertTask(
       db,
       { title: 'a task whose workers only plan', summary: 'never moves' },
@@ -441,12 +449,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       connect: () => Promise.resolve(db),
       spawn: async task => {
         seen.push(String(task.id));
-        await appendWorkLog(
-          db,
-          task.id as never,
-          `resumed here — next: run the probe (attempt ${seen.length})`,
-        );
-        return TaskSpawn.worked;
+        return spawnOfShape(WorkerShapes.resumedAndPlanned);
       },
       onState: (state, detail) => {
         if (state === TaskState.held) details.push(detail);
@@ -458,8 +461,8 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => details.length > 0);
     expect(seen.length).toBe(2);
     expect(seen.every(id => id === String(stuck.id))).toBe(true);
-    // And the board says what actually happened: they logged, they just never moved it.
-    expect(details[0]).toContain('logged a next step');
+    // And the board says what actually happened: they logged, they just never did anything.
+    expect(details[0]).toContain('a logged next step is not work');
 
     await sup.stop();
   });
@@ -470,11 +473,14 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       { title: 'a task nobody manages to finish', summary: 'stuck' },
       NO_EMBED,
     );
-    const rec = recorder({ work: false, delayMs: 10 });
+    const seen: string[] = [];
     const details: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: rec.spawn,
+      spawn: async task => {
+        seen.push(String(task.id));
+        return spawnOfShape(WorkerShapes.readOnly);
+      },
       onState: (state, detail) => {
         if (state === TaskState.held) details.push(detail);
       },
@@ -483,7 +489,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     sup.start();
 
     await until(() => sup.state() === TaskState.held);
-    expect(rec.seen).toHaveLength(2);
+    expect(seen).toHaveLength(2);
     expect(details[0]).toContain('back-to-back');
 
     await sup.stop();
@@ -515,10 +521,8 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const details: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: async task => {
-        // The worked-but-motionless worker: no completion, no parked question, no progress entry.
-        return TaskSpawn.worked;
-      },
+      // The worked-but-motionless worker: it never reached the tracker at all.
+      spawn: async () => spawnOfShape(WorkerShapes.silent),
       onState: (state, detail) => {
         if (state === TaskState.held) details.push(detail);
       },
@@ -529,21 +533,20 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => sup.state() === TaskState.held);
     expect(sup.state()).toBe(TaskState.held);
     expect(details[0]).toContain('resume that spins');
-    expect(details[0]).toContain('without logging progress or moving the task');
+    expect(details[0]).toContain('has finished anything or changed anything');
     expect(details[0]).toContain('last log entry:');
     expect(details[0]).toContain('next: run the PWA suite');
 
     await sup.stop();
   });
 
-  it('does NOT call a worker that logged progress a no-progress spin, even when it did not finish', async () => {
-    // The flip side of the flag: a resumed worker that leaves a footprint (here: a progress entry)
-    // is genuinely working, and the held line must not pretend the whole streak was silent just
-    // because its last attempt happened to re-write the same two entries. Sticky-to-false is the
-    // whole point — one real move and the streak is not a spin.
+  it('does not call a whole streak silent when earlier attempts DID work', async () => {
+    // The flip side of the flag. One session split the task — real work, even though it did not
+    // finish — and the sessions after it came back with nothing. The held line must say the lane
+    // gave up on the RECENT attempts, not pretend nothing was ever done on this task.
     const slow = await insertTask(
       db,
-      { title: 'slow but moving', summary: 'resume with progress' },
+      { title: 'slow but moving', summary: 'resume with work behind it' },
       NO_EMBED,
     );
     await updateTaskFields(
@@ -556,21 +559,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     let n = 0;
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: async task => {
+      spawn: async () => {
         n += 1;
-        // Each attempt appends real progress, then returns without completing.
-        await updateTaskFields(
-          db,
-          task.id as never,
-          {
-            work_log: [
-              `first step done`,
-              `attempt ${n}: got further before timing out`,
-            ],
-          },
-          NO_EMBED,
+        return spawnOfShape(
+          n === 1 ? WorkerShapes.changedSomething : WorkerShapes.readOnly,
         );
-        return TaskSpawn.worked;
       },
       onState: (state, detail) => {
         if (state === TaskState.held) details.push(detail);
@@ -582,10 +575,8 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => sup.state() === TaskState.held);
     expect(details[0]).toContain('still servable after');
     expect(details[0]).toContain('slow but moving');
-    expect(details[0]).not.toContain(
-      'without logging progress or moving the task',
-    );
-    expect(details[0]).toContain('last log entry:');
+    expect(details[0]).toContain('earlier attempts did work');
+    expect(details[0]).not.toContain('no attempt on this task');
 
     await sup.stop();
   });

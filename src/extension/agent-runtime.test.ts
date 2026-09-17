@@ -2,7 +2,14 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { planWorker, type WorkerBrief, workerCommand } from './agent-runtime.ts';
+import {
+  footprintOf,
+  parseStepBlocks,
+  planWorker,
+  type WorkerBrief,
+  workerCommand,
+} from './agent-runtime.ts';
+import { WorkerShapes } from './worker-shapes.ts';
 
 /**
  * Does the per-stage effort level REACH the worker process? Presence in a dropdown proves nothing,
@@ -83,5 +90,39 @@ describe('worker command carries the chosen effort level', () => {
     expect(argv).toContain('--effort');
     expect(argv[argv.indexOf('--effort') + 1]).toBe('max');
     expect(argv[argv.indexOf('--model') + 1]).toBe('claude-opus-5');
+  });
+});
+
+describe('what a worker DID, read from the calls it made', () => {
+  /** Classify a whole session the way `readStepLog` does after the subprocess exits. */
+  const shape = (log: string) => footprintOf(parseStepBlocks(log));
+
+  it('calls the 30-resume loop what it was: a plan, not work', () => {
+    // THE SHAPE THAT BROKE THE LANE. `progress` is the worker writing down what it means to do
+    // next — a resumed worker writes it BEFORE doing the thing — so a session that got no further
+    // has left an intention behind, not a result. Every lane that treated this as work respawned
+    // on it forever.
+    expect(shape(WorkerShapes.resumedAndPlanned)).toBe('logged');
+  });
+
+  it('knows a finished unit of work from an unfinished one', () => {
+    // `ended` is the ONLY footprint that means a validator has something to check.
+    expect(shape(WorkerShapes.finished)).toBe('ended');
+    expect(shape(WorkerShapes.parkedQuestion)).toBe('ended');
+    expect(shape(WorkerShapes.changedSomething)).toBe('changed');
+  });
+
+  it('separates a session that only looked from one that never arrived', () => {
+    expect(shape(WorkerShapes.readOnly)).toBe('read');
+    expect(shape(WorkerShapes.silent)).toBe('silent');
+  });
+
+  it('reads a page it has never heard of as a write, not as a spin', () => {
+    // The tracker gains pages; this file does not always gain them at the same time. Being wrong
+    // this way costs one extra dispatch. Being wrong the other way is the 45-minute loop.
+    const unknown =
+      WorkerShapes.readOnly +
+      `# req ${Buffer.from(JSON.stringify({ page: 'teleport' })).toString('base64')}\nsomething new\n--end--\n`;
+    expect(shape(unknown)).toBe('changed');
   });
 });

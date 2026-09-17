@@ -3,7 +3,7 @@ import type { EffortLevel, Profile, WorkerRole } from '../shared/protocol.ts';
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
-import { planWorker } from './agent-runtime.ts';
+import { planWorker, type WorkerFootprint } from './agent-runtime.ts';
 /**
  * The harness parent loop. Structure mirrors the two-runtime design: a PARENT that runs the shared
  * Stop gate (`engine.onStop`) and WORKERS that do guide steps, one unit at a time. Workers are now
@@ -79,6 +79,12 @@ export interface WorkerResult {
   lastStepOut: string;
   workedTaskId?: string;
   canceled: boolean;
+  /**
+   * What the session actually did, read from the pages it asked for. The lanes decide from THIS —
+   * whether the streak resets, whether a validator is handed the task — instead of each inferring
+   * it from a different side channel. See `WorkerFootprint` in `agent-runtime.ts`.
+   */
+  footprint: WorkerFootprint;
 }
 
 /** Read fresh counts; null when the tracker is unreachable or unparseable. */
@@ -217,7 +223,12 @@ export async function runHarness(
       // the LIVE path hands the id to the validate lane instead, and does not wait on it
       // (`validate-supervisor.ts`).
       const validate = ctx.assignments.validate;
-      if (role === 'task' && workerRes.workedTaskId && validate) {
+      if (
+        role === 'task' &&
+        workerRes.footprint === 'ended' &&
+        workerRes.workedTaskId &&
+        validate
+      ) {
         const v = await runWorker(ctx, validate, {
           role: 'validate',
           taskId: workerRes.workedTaskId,
@@ -321,7 +332,12 @@ export async function runWorker(
       message: `worker ${role} done (${Math.round(out.durationMs / 1000)}s)`,
     });
   }
-  return { lastStepOut: out.stepOut, workedTaskId: out.workedTaskId, canceled: out.canceled };
+  return {
+    lastStepOut: out.stepOut,
+    workedTaskId: out.workedTaskId,
+    canceled: out.canceled,
+    footprint: out.footprint,
+  };
 }
 
 /** The standing brief any worker starts from. */
