@@ -247,7 +247,7 @@ describe('stopping the workers on ONE task', () => {
     claimWorker({ pid: 21, role: 'task', command: 'claude', subject: 'task:abc' }, file);
     claimWorker({ pid: 22, role: 'triage', command: 'claude', subject: 'msg:xyz' }, file);
     const killed: number[] = [];
-    const stopped = stopWorkersFor('task:abc', {
+    const stopped = stopWorkersFor('task:abc', undefined, {
       file,
       alive: () => true,
       commandOf: () => 'claude -p --model opus',
@@ -259,11 +259,31 @@ describe('stopping the workers on ONE task', () => {
     expect(listClaims(file)).toMatchObject([{ pid: 22, subject: 'msg:xyz' }]);
   });
 
+  it('signals only the lane whose role is named — two lanes can hold one task id', () => {
+    // OBSERVED 2026-09-17 on task:tmmhvmhc5ply524j9wp2. The validate lane held a stale id for a
+    // task that had been sent back and was being WORKED again; each of its `enforceClaim` passes
+    // SIGTERMed everything on that subject, the live task worker included, and the task lane then
+    // read three signalled workers as a spin and held the task.
+    claimWorker({ pid: 51, role: 'task', command: 'claude', subject: 'task:abc' }, file);
+    claimWorker({ pid: 52, role: 'validate', command: 'claude', subject: 'task:abc' }, file);
+    const killed: number[] = [];
+    const stopped = stopWorkersFor('task:abc', 'validate', {
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([52]);
+    expect(stopped).toMatchObject([{ pid: 52, role: 'validate' }]);
+    // The task worker is untouched AND still registered — its own lane decides when it stops.
+    expect(listClaims(file)).toMatchObject([{ pid: 51, role: 'task' }]);
+  });
+
   it('never signals a pid the kernel handed to some other program', () => {
     seed([foreign({ pid: 31, subject: 'task:abc' })]);
     const killed: number[] = [];
     expect(
-      stopWorkersFor('task:abc', {
+      stopWorkersFor('task:abc', undefined, {
         file,
         alive: () => true,
         commandOf: () => '/usr/sbin/cupsd -l',
@@ -276,7 +296,7 @@ describe('stopping the workers on ONE task', () => {
   it('KEEPS a worker that refused the signal, so the next event can ask again', () => {
     claimWorker({ pid: 41, role: 'task', command: 'claude', subject: 'task:abc' }, file);
     expect(
-      stopWorkersFor('task:abc', {
+      stopWorkersFor('task:abc', undefined, {
         file,
         alive: () => true,
         commandOf: () => 'claude -p',

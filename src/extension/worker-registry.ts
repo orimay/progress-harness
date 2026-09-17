@@ -266,8 +266,22 @@ export function stopAllWorkers(deps: ReapDeps = {}): WorkerClaim[] {
  * This host's OWN workers are included — unlike `reapForeignWorkers`, the point here is not
  * ownership but the task: our own finished worker is exactly the one to stop. Same two guards as the
  * other sweeps (dead pid skipped, live command must still match) and the same SIGTERM-only rule.
+ *
+ * `role` NARROWS IT TO ONE LANE, and every caller passes it. Two lanes can legitimately hold a
+ * worker on the SAME task id — a task worker and, after a completion, a validator — and each lane
+ * enforces its own claim on its own state word (`in_progress` for the task lane, `validating` for
+ * the validate lane). Unscoped, one lane's enforcement SIGTERMs the other lane's live worker:
+ * measured 2026-09-17 on task:tmmhvmhc5ply524j9wp2, where the validate lane held a stale id for a
+ * task that had been sent back and was being worked again, and every tracker write made its
+ * `enforceClaim` kill the task worker seconds after the task lane spawned it. Three of those in a
+ * row and the task lane held the task as a spin — the workers had returned without a footprint
+ * because they had been signalled, not because they did nothing.
  */
-export function stopWorkersFor(subject: string, deps: ReapDeps = {}): WorkerClaim[] {
+export function stopWorkersFor(
+  subject: string,
+  role?: string,
+  deps: ReapDeps = {},
+): WorkerClaim[] {
   const path = deps.file ?? registryPath();
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
@@ -276,7 +290,7 @@ export function stopWorkersFor(subject: string, deps: ReapDeps = {}): WorkerClai
   const kept: WorkerClaim[] = [];
   const stopped: WorkerClaim[] = [];
   for (const claim of read(path)) {
-    if (claim.subject !== subject) {
+    if (claim.subject !== subject || (role !== undefined && claim.role !== role)) {
       kept.push(claim);
       continue;
     }

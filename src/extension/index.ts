@@ -775,7 +775,9 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
     // when it exits. Never silent: a worker disappearing is exactly what must be visible.
     stopWorker: (task, state) => {
       const taskId = String(task.id);
-      const stopped = stopWorkersFor(taskId);
+      // Scoped to THIS lane's role: a validator may legitimately be running on the same task id,
+      // and it answers to the validate lane's own claim, not to this one.
+      const stopped = stopWorkersFor(taskId, 'task');
       if (stopped.length === 0) return;
       const line = `stopped the task worker on ${shortTaskId(taskId)} — the task is "${state}" now, not in progress, so its unit of work is finished`;
       log(line);
@@ -845,7 +847,8 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
     // The row left `validating`, so the verdict is in and the validator has nothing left to check —
     // SIGTERM its group (`stopWorkersFor`, never a kill) and say so. Same shape as the task lane's.
     stopWorker: (taskId, state) => {
-      const stopped = stopWorkersFor(taskId);
+      // Scoped to THIS lane's role — the task worker on the same id is not this lane's to stop.
+      const stopped = stopWorkersFor(taskId, 'validate');
       if (stopped.length === 0) return;
       const line = `stopped the validate worker on ${shortTaskId(taskId)} — the task is "${state}" now, not awaiting validation, so its check is finished`;
       log(line);
