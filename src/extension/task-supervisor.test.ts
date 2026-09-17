@@ -2,8 +2,19 @@ import type { Surreal } from 'surrealdb';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from '../tracker/db/engine.ts';
-import { answerTask, getTask, insertTask, nextLeaf, updateTaskFields } from '../tracker/db/tasks.ts';
-import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
+import {
+  answerTask,
+  appendWorkLog,
+  getTask,
+  insertTask,
+  nextLeaf,
+  updateTaskFields,
+} from '../tracker/db/tasks.ts';
+import {
+  createTaskSupervisor,
+  TaskSpawn,
+  TaskState,
+} from './task-supervisor.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -65,7 +76,12 @@ function recorder(opts: { work?: boolean; delayMs?: number } = {}) {
       // A real task worker completes (or parks) its one task through the tracker; do the same, or
       // the task stays servable and the supervisor would rightly keep offering the same row.
       if (opts.work !== false)
-        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        await updateTaskFields(
+          db,
+          task.id as never,
+          { state: 'done' },
+          NO_EMBED,
+        );
       return TaskSpawn.worked;
     } finally {
       inFlight -= 1;
@@ -82,8 +98,16 @@ function recorder(opts: { work?: boolean; delayMs?: number } = {}) {
 
 describe('task supervisor — spawned by a servable task, not by a button', () => {
   it('works a backlog that existed before it started (the SELECT half), one worker per task', async () => {
-    const first = await insertTask(db, { title: 'first open task', summary: 'first' }, NO_EMBED);
-    const second = await insertTask(db, { title: 'second open task', summary: 'second' }, NO_EMBED);
+    const first = await insertTask(
+      db,
+      { title: 'first open task', summary: 'first' },
+      NO_EMBED,
+    );
+    const second = await insertTask(
+      db,
+      { title: 'second open task', summary: 'second' },
+      NO_EMBED,
+    );
     const rec = recorder();
 
     const sup = createTaskSupervisor({
@@ -137,13 +161,19 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         title: 'the blocker',
         summary: 'blocker',
         state: 'in_progress',
-        questions: [{ id: 'qblk', ask: 'blocked on what?', verify: 'the user decides' }],
+        questions: [
+          { id: 'qblk', ask: 'blocked on what?', verify: 'the user decides' },
+        ],
       },
       NO_EMBED,
     );
     const waiting = await insertTask(
       db,
-      { title: 'waiting on the blocker', summary: 'waiting', blocked_by: [blocker.id] },
+      {
+        title: 'waiting on the blocker',
+        summary: 'waiting',
+        blocked_by: [blocker.id],
+      },
       NO_EMBED,
     );
     const rec = recorder();
@@ -167,7 +197,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('never runs two task workers at once, however many tasks land mid-run', async () => {
-    await insertTask(db, { title: 'the one already open', summary: 'already' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'the one already open', summary: 'already' },
+      NO_EMBED,
+    );
     const rec = recorder({ delayMs: 250 });
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -194,13 +228,22 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     // The reported contradiction: the board says "task worker on <id>" and the Tasks tab shows
     // nothing in progress, because the claim used to wait for the worker's own {"page":"start"} —
     // a subprocess boot and several turns later (measured at six minutes on 59gzbw4ch76qw3y3uh1a).
-    const task = await insertTask(db, { title: 'a task about to be dispatched', summary: 'dispatch' }, NO_EMBED);
+    const task = await insertTask(
+      db,
+      { title: 'a task about to be dispatched', summary: 'dispatch' },
+      NO_EMBED,
+    );
     let stateAtSpawn: string | undefined;
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: async row => {
         stateAtSpawn = (await getTask(db, row.id as never))?.state;
-        await updateTaskFields(db, row.id as never, { state: 'done' }, NO_EMBED);
+        await updateTaskFields(
+          db,
+          row.id as never,
+          { state: 'done' },
+          NO_EMBED,
+        );
         return TaskSpawn.worked;
       },
     });
@@ -213,7 +256,14 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('hands the claim BACK when no worker could be started — a hold nobody holds is worse', async () => {
-    const task = await insertTask(db, { title: 'a task the unconfigured lane cannot run', summary: 'unconfigured' }, NO_EMBED);
+    const task = await insertTask(
+      db,
+      {
+        title: 'a task the unconfigured lane cannot run',
+        summary: 'unconfigured',
+      },
+      NO_EMBED,
+    );
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: () => Promise.resolve(TaskSpawn.skipped),
@@ -227,7 +277,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('gives up on a task no worker moves instead of respawning on it forever', async () => {
-    await insertTask(db, { title: 'a task nobody manages to finish', summary: 'stuck' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'a task nobody manages to finish', summary: 'stuck' },
+      NO_EMBED,
+    );
     const rec = recorder({ work: false, delayMs: 10 });
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -260,8 +314,16 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       { title: 'served, parked, reopened', summary: 'comes back' },
       NO_EMBED,
     );
-    const second = await insertTask(db, { title: 'second real task', summary: 'second' }, NO_EMBED);
-    const third = await insertTask(db, { title: 'third real task', summary: 'third' }, NO_EMBED);
+    const second = await insertTask(
+      db,
+      { title: 'second real task', summary: 'second' },
+      NO_EMBED,
+    );
+    const third = await insertTask(
+      db,
+      { title: 'third real task', summary: 'third' },
+      NO_EMBED,
+    );
     const seen: string[] = [];
     const states: string[] = [];
     const sup = createTaskSupervisor({
@@ -278,9 +340,19 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
             NO_EMBED,
           );
         } else {
-          await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+          await updateTaskFields(
+            db,
+            task.id as never,
+            { state: 'done' },
+            NO_EMBED,
+          );
           // ...and "somebody else" settles the parked one, which is why it is offered again.
-          await answerTask(db, comesBack.id as never, 'option A', String(comesBack.id));
+          await answerTask(
+            db,
+            comesBack.id as never,
+            'option A',
+            String(comesBack.id),
+          );
         }
         return TaskSpawn.worked;
       },
@@ -304,8 +376,62 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
+  it('does NOT give up on a task served back-to-back while every attempt MOVES it', async () => {
+    // THE REGRESSION, observed 2026-09-17 on task:tmmhvmhc5ply524j9wp2. A long task is worked in
+    // sessions: each worker logs what it found and hands the rest on, which under resume-first
+    // means the SAME row is served again immediately — a back-to-back streak made of real work.
+    // The cap counted those attempts too, so the fourth dispatch never happened and the lane
+    // painted "cannot start" with the task still open; its own held line proved it, carrying a
+    // `work_log` entry and none of the no-progress clause. A spin is attempts that move NOTHING.
+    const long = await insertTask(
+      db,
+      {
+        title: 'a task that takes several sessions',
+        summary: 'progresses every time',
+      },
+      NO_EMBED,
+    );
+    const seen: string[] = [];
+    const states: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        seen.push(String(task.id));
+        // What a real worker leaves behind on a session that advanced but did not finish.
+        await appendWorkLog(
+          db,
+          task.id as never,
+          `session ${seen.length} — found one more thing`,
+        );
+        if (seen.length >= 5)
+          await updateTaskFields(
+            db,
+            task.id as never,
+            { state: 'done' },
+            NO_EMBED,
+          );
+        return TaskSpawn.worked;
+      },
+      onState: state => states.push(state),
+      maxAttemptsPerTask: 2,
+    });
+    sup.start();
+
+    // Five back-to-back dispatches on ONE row, well past the cap, because each one moved it.
+    await until(() => seen.length === 5);
+    expect(seen).toEqual(Array.from({ length: 5 }, () => String(long.id)));
+    await until(() => sup.state() === TaskState.idle);
+    expect(states).not.toContain(TaskState.held);
+
+    await sup.stop();
+  });
+
   it('still gives up on a task offered back-to-back, and says how it gave up', async () => {
-    await insertTask(db, { title: 'a task nobody manages to finish', summary: 'stuck' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'a task nobody manages to finish', summary: 'stuck' },
+      NO_EMBED,
+    );
     const rec = recorder({ work: false, delayMs: 10 });
     const details: string[] = [];
     const sup = createTaskSupervisor({
@@ -341,7 +467,10 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       stuck.id,
       {
         state: 'in_progress',
-        work_log: ['wired the injects', 'flipped the four sites — next: run the PWA suite'],
+        work_log: [
+          'wired the injects',
+          'flipped the four sites — next: run the PWA suite',
+        ],
       },
       NO_EMBED,
     );
@@ -395,7 +524,12 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         await updateTaskFields(
           db,
           task.id as never,
-          { work_log: [`first step done`, `attempt ${n}: got further before timing out`] },
+          {
+            work_log: [
+              `first step done`,
+              `attempt ${n}: got further before timing out`,
+            ],
+          },
           NO_EMBED,
         );
         return TaskSpawn.worked;
@@ -410,7 +544,9 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => sup.state() === TaskState.held);
     expect(details[0]).toContain('still servable after');
     expect(details[0]).toContain('slow but moving');
-    expect(details[0]).not.toContain('without logging progress or moving the task');
+    expect(details[0]).not.toContain(
+      'without logging progress or moving the task',
+    );
     expect(details[0]).toContain('last log entry:');
 
     await sup.stop();
@@ -419,7 +555,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   it('says a spawn CRASHED rather than blaming an unconfigured lane', async () => {
     // `.catch(() => TaskSpawn.skipped)` used to fold every spawn failure into the "lane
     // unconfigured?" hold, so the board explained a crash with a cause that had not happened.
-    await insertTask(db, { title: 'open while the spawn throws', summary: 'crash' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'open while the spawn throws', summary: 'crash' },
+      NO_EMBED,
+    );
     const details: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -462,7 +602,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('looks again after `retry`, so fixing the configuration does not need a reload', async () => {
-    await insertTask(db, { title: 'held until the lane is fixed', summary: 'held' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'held until the lane is fixed', summary: 'held' },
+      NO_EMBED,
+    );
     let workable = false;
     const seen: string[] = [];
     const sup = createTaskSupervisor({
@@ -504,7 +648,9 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         /setInterval|setTimeout|recheckMs/,
       );
       // And both writers of the one reactive variable must still be there.
-      expect(code, `${file} must keep its LIVE SELECT`).toContain('watchTables(');
+      expect(code, `${file} must keep its LIVE SELECT`).toContain(
+        'watchTables(',
+      );
     }
   });
 
@@ -518,7 +664,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => sup.state() === TaskState.idle);
     await sup.stop();
 
-    await insertTask(db, { title: 'filed after the stop', summary: 'after' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'filed after the stop', summary: 'after' },
+      NO_EMBED,
+    );
     await settle(500);
     expect(rec.seen).toEqual([]);
     expect(sup.state()).toBe(TaskState.stopped);
@@ -544,7 +694,12 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       spawn: async task => {
         seen.push(String(task.id));
         await gate;
-        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        await updateTaskFields(
+          db,
+          task.id as never,
+          { state: 'done' },
+          NO_EMBED,
+        );
         finished = true;
         return TaskSpawn.worked;
       },
@@ -559,7 +714,11 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     expect(finished).toBe(false);
 
     // Work filed during the pause is NOT picked up...
-    await insertTask(db, { title: 'filed while paused', summary: 'later' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'filed while paused', summary: 'later' },
+      NO_EMBED,
+    );
     await settle(300);
     expect(seen).toEqual([String(running.id)]);
 
@@ -581,13 +740,20 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       { title: 'left half-finished', summary: 'interrupted' },
       NO_EMBED,
     );
-    const open = await insertTask(db, { title: 'a fresh open task', summary: 'open' }, NO_EMBED);
+    const open = await insertTask(
+      db,
+      { title: 'a fresh open task', summary: 'open' },
+      NO_EMBED,
+    );
     // `interrupted` is now the ONLY in_progress row and `open` the only OPEN leaf — so the two
     // halves of selection point at different tasks, and only the RESUME half picks `interrupted`.
     await updateTaskFields(
       db,
       interrupted.id,
-      { state: 'in_progress', work_log: ['wired the resume surfaces', 'patched the brief'] },
+      {
+        state: 'in_progress',
+        work_log: ['wired the resume surfaces', 'patched the brief'],
+      },
       NO_EMBED,
     );
     const seen: string[] = [];
@@ -595,7 +761,12 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       connect: () => Promise.resolve(db),
       spawn: async task => {
         seen.push(String(task.id));
-        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        await updateTaskFields(
+          db,
+          task.id as never,
+          { state: 'done' },
+          NO_EMBED,
+        );
         return TaskSpawn.worked;
       },
     });
@@ -617,13 +788,19 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         title: 'in_progress AND parked, so not a resume target either',
         summary: 'blocker',
         state: 'in_progress',
-        questions: [{ id: 'qblk2', ask: 'blocked on what?', verify: 'the user decides' }],
+        questions: [
+          { id: 'qblk2', ask: 'blocked on what?', verify: 'the user decides' },
+        ],
       },
       NO_EMBED,
     );
     const blocked = await insertTask(
       db,
-      { title: 'blocked on the parked one', summary: 'blocked', blocked_by: [blocker.id] },
+      {
+        title: 'blocked on the parked one',
+        summary: 'blocked',
+        blocked_by: [blocker.id],
+      },
       NO_EMBED,
     );
     await insertTask(
@@ -631,7 +808,9 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       {
         title: 'parked on an unanswered question',
         summary: 'parked',
-        questions: [{ id: 'qparked', ask: 'which way?', verify: 'the user says' }],
+        questions: [
+          { id: 'qparked', ask: 'which way?', verify: 'the user says' },
+        ],
       },
       NO_EMBED,
     );
@@ -668,7 +847,12 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
       release = resolve;
     });
     const spawn = async (task: { id: unknown }): Promise<TaskSpawn> => {
-      await updateTaskFields(db, task.id as never, { state: endState }, NO_EMBED);
+      await updateTaskFields(
+        db,
+        task.id as never,
+        { state: endState },
+        NO_EMBED,
+      );
       await exited; // the process is still alive — nothing has exited yet
       return TaskSpawn.worked;
     };
@@ -676,7 +860,11 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
   }
 
   it('signals the worker when its task completes into validating, without waiting for the exit', async () => {
-    const task = await insertTask(db, { title: 'finished but still running', summary: 'f' }, NO_EMBED);
+    const task = await insertTask(
+      db,
+      { title: 'finished but still running', summary: 'f' },
+      NO_EMBED,
+    );
     const worker = lingerer('validating');
     const stops: Array<{ id: string; state: string }> = [];
 
@@ -698,7 +886,11 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
     // A `done` task is not in `listActiveTasks` at all — LIVE_STATES excludes it — so a lane still
     // painting "task worker on <id>" names a row no other panel can display. That contradiction is
     // what was reported; the lane must say what it is actually waiting for.
-    await insertTask(db, { title: 'finished and gone from the tab', summary: 'g' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'finished and gone from the tab', summary: 'g' },
+      NO_EMBED,
+    );
     const worker = lingerer('validating');
     const lines: string[] = [];
 
@@ -722,7 +914,11 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
   });
 
   it('signals once, not once per live event', async () => {
-    await insertTask(db, { title: 'parked its question and kept going', summary: 'p' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'parked its question and kept going', summary: 'p' },
+      NO_EMBED,
+    );
     const worker = lingerer('feedback');
     const stops: string[] = [];
 
@@ -745,7 +941,11 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
   });
 
   it('leaves a worker alone while its task is still in_progress', async () => {
-    await insertTask(db, { title: 'genuinely working', summary: 'w' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'genuinely working', summary: 'w' },
+      NO_EMBED,
+    );
     let release = (): void => undefined;
     const exited = new Promise<void>(resolve => {
       release = resolve;
@@ -756,9 +956,19 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
       connect: () => Promise.resolve(db),
       // Logs progress and stays in_progress — a worker in the middle of its unit of work.
       spawn: async task => {
-        await updateTaskFields(db, task.id as never, { work_log: ['still going'] }, NO_EMBED);
+        await updateTaskFields(
+          db,
+          task.id as never,
+          { work_log: ['still going'] },
+          NO_EMBED,
+        );
         await exited;
-        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        await updateTaskFields(
+          db,
+          task.id as never,
+          { state: 'done' },
+          NO_EMBED,
+        );
         return TaskSpawn.worked;
       },
       stopWorker: t => stops.push(String(t.id)),

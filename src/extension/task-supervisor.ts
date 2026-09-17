@@ -69,7 +69,13 @@
  */
 import type { Surreal } from 'surrealdb';
 import type { TaskRecord } from '../tracker/db/schema.ts';
-import { activeTask, getTask, hasOpenQuestion, nextLeaf, setTaskState } from '../tracker/db/tasks.ts';
+import {
+  activeTask,
+  getTask,
+  hasOpenQuestion,
+  nextLeaf,
+  setTaskState,
+} from '../tracker/db/tasks.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
@@ -107,8 +113,8 @@ export interface TaskSupervisorDeps {
    */
   stopWorker?: (task: TaskRecord, state: string) => void;
   /**
-   * How many times IN A ROW the SAME task may be handed to a worker before the supervisor gives up
-   * on it. A worker that returns without moving its task out of `open` (no completion, no question
+   * How many times IN A ROW the SAME task may be handed to a worker WITHOUT MOVING IT before the
+   * supervisor gives up on it. A worker that returns without moving its task out of `open` (no completion, no question
    * parked, no checkout that stuck) would otherwise be respawned on that task forever — the exact
    * spin this cap exists to stop. The task is not touched: it stays servable for a human or a
    * later run.
@@ -118,6 +124,11 @@ export interface TaskSupervisorDeps {
    * session is what silently killed the task lane in a busy window — the observed failure was
    * `task:jt19978c7ddrw7ji82qk is still servable after 3 attempts`, reached with two OTHER tasks
    * served in between, after which the lane painted "cannot start" with a full backlog.
+   *
+   * AND ONLY FOOTPRINT-FREE ATTEMPTS COUNT: an attempt that moved the row resets the streak (see
+   * `taskMovedSince` at the end of `drainOnce`). A long task worked in sessions is served
+   * back-to-back BY DESIGN under resume-first, so counting attempts that did real work was the
+   * same "cannot start on a backlog" failure one level down — measured on task:tmmhvmhc5ply524j9wp2.
    */
   maxAttemptsPerTask?: number;
 }
@@ -232,7 +243,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * else means the worker returned without leaving one, which is what a hold is for. A deleted
    * row counts as moved — the lane has nothing left to serve, so the streak must not blame it.
    */
-  const taskMovedSince = async (db: Surreal, before: TaskRecord): Promise<boolean> => {
+  const taskMovedSince = async (
+    db: Surreal,
+    before: TaskRecord,
+  ): Promise<boolean> => {
     const after = await getTask(db, before.id);
     if (!after) return true;
     if (after.state !== before.state) return true;
@@ -258,7 +272,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * `resume` is decided from the row as it was READ, before this runs, so a freshly claimed open
    * task is still briefed as a fresh start and not as a resume.
    */
-  const claimForDispatch = async (db: Surreal, task: TaskRecord): Promise<TaskRecord> => {
+  const claimForDispatch = async (
+    db: Surreal,
+    task: TaskRecord,
+  ): Promise<TaskRecord> => {
     if (task.state === 'in_progress') return task;
     await setTaskState(db, task.id, 'in_progress');
     // Re-read, because this row is also the BASELINE the no-progress check compares against: left
@@ -269,8 +286,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
 
   /** Hand a claim back when no worker will run after all — an unworked `in_progress` row is a
    *  hold nobody is holding, and the next reader has no way to tell that from live work. */
-  const unclaim = async (db: Surreal, claimed: TaskRecord, original: TaskRecord): Promise<void> => {
-    if (original.state === 'in_progress' || claimed.state !== 'in_progress') return;
+  const unclaim = async (
+    db: Surreal,
+    claimed: TaskRecord,
+    original: TaskRecord,
+  ): Promise<void> => {
+    if (original.state === 'in_progress' || claimed.state !== 'in_progress')
+      return;
     await setTaskState(db, claimed.id, 'open').catch(() => undefined);
   };
 
@@ -278,15 +300,23 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * The held line, so a human can see what actually blocked the lane — not just the task id and a
    * count. The board renders this verbatim (RightNowPanel's reason line / useBoard's heldTitle).
    */
-  const heldDetail = (task: TaskRecord, key: string, streakOf: { noProgress: boolean }): string => {
+  const heldDetail = (
+    task: TaskRecord,
+    key: string,
+    streakOf: { noProgress: boolean },
+  ): string => {
     const bits = [
       `${key} "${task.title ?? task.summary ?? 'untitled'}" is still servable after ${maxAttempts} back-to-back attempts — not respawning`,
     ];
     if (streakOf.noProgress) {
-      bits.push('resumed workers returned without logging progress or moving the task');
+      bits.push(
+        'resumed workers returned without logging progress or moving the task',
+      );
     }
     if (task.pending_review) {
-      bits.push('pending_review is set — a triage-lane change must be reconciled before complete is allowed');
+      bits.push(
+        'pending_review is set — a triage-lane change must be reconciled before complete is allowed',
+      );
     }
     if (task.work_log && task.work_log.length > 0) {
       bits.push(`last log entry: ${task.work_log[task.work_log.length - 1]}`);
@@ -298,7 +328,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   // SELECT and lands on the same annotation repeatedly; replaying idle/held would spam the log AND
   // re-push a snapshot the Board already has. A NEW task line (`task worker on <id>`) still emits, because
   // its detail differs.
-  let last: { state: TaskState; detail: string } = { state: TaskState.stopped, detail: '' };
+  let last: { state: TaskState; detail: string } = {
+    state: TaskState.stopped,
+    detail: '',
+  };
   const setState = (next: TaskState, detail: string): void => {
     if (last.state === next && last.detail === detail) return;
     last = { state: next, detail };
@@ -368,7 +401,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       servable = await pickServable(db);
       const next = servable;
       if (!next) {
-        setState(TaskState.idle, 'no servable task — waiting on the live subscription');
+        setState(
+          TaskState.idle,
+          'no servable task — waiting on the live subscription',
+        );
         return;
       }
       const key = String(next.id);
@@ -396,7 +432,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         inFlight = null;
         await unclaim(db, claimed, next);
         const why = err instanceof Error ? err.message : String(err);
-        setState(TaskState.held, `the task worker for ${key} failed to start: ${why}`);
+        setState(
+          TaskState.held,
+          `the task worker for ${key} failed to start: ${why}`,
+        );
         return;
       }
       inFlight = null;
@@ -415,7 +454,18 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       // task has necessarily moved, so this gate is only hit by the resume-no-progress case.
       // Progress is sticky: one attempt that DID move the row means the streak is not a silent
       // spin, whatever the last attempt returned.
-      if (await taskMovedSince(db, claimed)) streak = { ...streak, noProgress: false };
+      //
+      // AND IT RESETS THE COUNT, not just the flag. A streak is only a spin while NOTHING moves:
+      // an attempt that completed a step, logged a finding or parked a decision did the thing a
+      // worker is spawned to do, and the next dispatch is the next step of that work, not the
+      // fourth try at the same wall. Counting it killed the lane on a task that was progressing —
+      // observed 2026-09-17 on task:tmmhvmhc5ply524j9wp2, which held after three attempts whose
+      // own held line carried a `work_log` entry and no no-progress clause, leaving "cannot start"
+      // on a backlog. Same failure the back-to-back fix above was written for, one level down.
+      // The cap it leaves intact is the one it was always for: `maxAttempts` footprint-free
+      // attempts IN A ROW and the lane stops respawning.
+      if (await taskMovedSince(db, claimed))
+        streak = { count: 0, key, noProgress: false };
     }
   };
 
