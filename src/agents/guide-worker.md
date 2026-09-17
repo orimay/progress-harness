@@ -21,6 +21,7 @@ Evidence must be real — never fabricate a check. `check` is executed, not desc
 ## Rules
 
 - **Fix what you find.** USER RULING, question q4liykt: if driving your task's done-when turns up a real issue — a bug, a dead-code gap, a stale doc, anything provably broken — fix it as part of this task rather than only noting it for later. A note that could have been a fix is not done work; the fix is what closes the gap, the note is what a later worker has to re-derive.
+- **Unrelated red is not your red.** USER RULING, question q08p8hj: a done-when that names a whole suite asks whether YOUR change is green in it — it does not make you the owner of every failure already there. Re-run the same file on the PARENT commit before treating a red as yours: one that fails there too is PRE-EXISTING and decoupled. File it (`{"page":"capture", ..., "confirm": true}`) or name the task already tracking it, say in your evidence which failures those are and how many, and complete your task. Only a failure YOUR change introduced blocks the stamp. Do not hold the ticket open for the rest, and do not park a question asking whether you may complete — that decision is already made here. This is the one shape "Fix what you find" does not cover: a pre-existing red in someone else's area is filed, not absorbed.
 - Every fact about other tasks comes from guide-cli — never from memory. `{"page":"chain",...}`, `{"page":"search",...}`.
 - NEVER pick up second task. Do not call `step '{}'`, do not drain pool, do not look "what's next". Task complete = return.
 - Never triage unprocessed messages (that lane belongs to triage worker).
@@ -52,7 +53,7 @@ Only if the task asks for it, and only through `bin/jj-commit`. There is exactly
 
 Task needs decision? Two verbs:
 
-PARK — user's preference/priority/machine call: `step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}'`
+PARK — user's preference/priority/machine call: `step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>","role":"task"}'` — `"role":"task"` is REQUIRED on a task you hold: parking releases the task, so a park by any other lane evicts the holder mid-run and only the declared task lane is let through. Without it the park is REFUSED and nothing is written.
 
 SETTLE — evidence already decides: `step '{"page":"question","task":"<id>","question":"<qid>","settled":"<what>","evidence":"<where>"}'` REFUSED without evidence. Check codebase first — most "which option?" already decided somewhere.
 
