@@ -3337,6 +3337,42 @@ function renderMessageAcBoard(
       );
     }
   }
+  // …and the linked DONE tasks that carry NO AC of this message. Without this section they are
+  // UNREADABLE from the board whenever the arrowed carrier is itself stamped: the footer above is
+  // built from carriers only, and `unrecordedCarrierAdvisory` is silent by its own rule once a
+  // carrier holds a stamp. Measured (m4lrq4f0rq81qf8slpmn) on msg:750vxw06zlup71p0iq5c, where both
+  // linked tasks were stamped: the board printed 090vlwa02q820heqm40c's stamp — three checks whose
+  // own notes say the on-screen thing its criterion is about was never rendered — and not one line
+  // of p60iygx2u0itw9zwpfn3, which held the same-day RENDERED evidence. The true verdict took a
+  // separate {"page":"show"} on a task the board had not named.
+  //
+  // Printed rather than RANKED, and that is the answer to "is stamp PRESENCE the right rank
+  // signal": it is the most that can be measured (`criteriaVerifiedBlock` is a literal; nothing
+  // machine-readable separates a stamp quoting a tsc run from one quoting a screenshot, and a
+  // task's own `check` line is self-reported either way), so the fix is to stop making the ranking
+  // load-bearing. Every linked done task's record reaches the reader, who is the only judge of
+  // which evidence answers the criterion. Attribution is still never invented — this section says
+  // out loud that these tasks carry no AC of this message.
+  const attributed = new Set(footer.map(e => e.task.id.toString()));
+  const alsoDone = linked.filter(
+    t => !attributed.has(t.id.toString()) && shownState(t, states) === 'done',
+  );
+  if (alsoDone.length > 0) {
+    lines.push('');
+    lines.push(
+      'Also linked and DONE, carrying no AC of this message — NOT attributed to any criterion above,' +
+        ' but read before calling one a gap:',
+    );
+    for (const task of alsoDone) {
+      lines.push(`  ${shortId(task.id)} [${shownState(task, states)}] "${orderText(task)}"`);
+      lines.push(
+        verificationRecordOrPointer(task)
+          .split('\n')
+          .map(l => `      ${l}`)
+          .join('\n'),
+      );
+    }
+  }
   return lines.join('\n');
 }
 
