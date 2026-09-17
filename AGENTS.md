@@ -7,7 +7,17 @@
 - **A harness-only fix to shared tracker behaviour is INCOMPLETE work, not done work.** Nothing at runtime loads `src/tracker/` today: every hook in `plugins/progress-guide/hooks/` and every agent brief — including this repo's own `src/agents/guide-worker.md` and `src/agents/guide-triage-worker.md` — invokes `packages/guide-cli/src/index.ts`. Five tasks landed here, green and verified, with zero effect on any running lane. If your change alters tracker behaviour, land it in `packages/guide-cli` as well (that one is a **jj** repo — commit with `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`), and say in your evidence that both landed.
 - **A change with no counterpart in the other tree lands where it exists**, plus a note on the task naming which tree got it and why there is no twin. Host-only code — `src/extension/`, `src/webview/`, and `src/tracker/{cli-main,cli-env,runtime}.ts` — has no twin by construction; a change to those is complete here.
 - **The two copies are a drifted fork in BOTH directions — read both before porting, never `cp`.** Measured 2026-09-15 with `diff -rq packages/guide-cli/src vscode-ext/progress-harness/src/tracker` from the monorepo root: nine shared files differ (`step.ts` 719 differing lines, `index.ts` 160, `db/messages.ts` 149, `db/guide-dir.ts` 73, `db/engine.ts` and `embed.ts` 63 each, `watch.ts` 55, `db/transcript.ts` 47, `db/schema.ts` 29). Only here: the triage `covered_by` exit and `message.verdict_by` with a required zero-work reason. Only there: the stale-lane `complete` guard. The two test suites share no files at all.
-- This repo is plain **git**, and its tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a`.
+- This repo's tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a` / a bare `jj commit` of everything. See **Committing here** below.
+
+## Committing here: use jj, and NEVER reach for gpg
+
+This repo is a **colocated jj repo** (`.jj/repo/store/git_target` -> `../../../.git`), so commit with **jj**, not plain git — user directive, 2026-09-15 (question `qxqstq2` on task `l4v3ngx5jx13ugcqc163`): _"we must use jj, not git"_. The helper `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit` is the one to use; it verifies which files actually landed (exit 65 = partial).
+
+**This repo is deliberately UNSIGNED, and you need NO `--no-gpg-sign` flag.** Signing is off here three ways over: global jj sets `git.sign-commits = false` and `signing.behavior = "drop"`, this repo's local git config sets `commit.gpgsign false` and `tag.gpgsign false`, and since 2026-09-17 the global `~/.gitconfig` no longer sets `commit.gpgSign` at all. Any older note telling you to pass `git commit --no-gpg-sign` here is stale — the flag is a no-op now.
+
+**Signing belongs to the core project only** (`~/Projects/core`), where it is configured in that repo's own `.jj/repo/config.toml` (gpg backend, key `3AF5B2EC3C34522D`, `git.sign-on-push = true`). Nothing outside core signs.
+
+If you ever meet a pinentry prompt or `gpg failed to sign the data`, do NOT work around it with a flag and do not retry: something has re-enabled signing where it should not be. The signing key is a **smartcard subkey** (`gpg --list-secret-keys 3AF5B2EC3C34522D` shows `ssb>` with a card serial), so a non-interactive agent shell can never sign — `gpg --batch --detach-sign` exits 2 with `signing failed: Operation cancelled` in under a second. File it as a tracker task instead.
 
 ## Watching the Board during development
 
