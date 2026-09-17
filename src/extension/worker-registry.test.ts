@@ -57,6 +57,41 @@ describe('the worker registry', () => {
 });
 
 describe('reaping workers a previous window left running', () => {
+  it('leaves a live host\'s workers alone — another process activating the bundle is not a window closing', () => {
+    // OBSERVED 2026-09-17 on task:tmmhvmhc5ply524j9wp2. The task said to run a probe that
+    // activates the built bundle against a throwaway root; that activation minted its own
+    // INSTANCE_ID, read every claim of the RUNNING window as an orphan, and SIGTERMed the worker
+    // that had just started it. Thirty workers killed themselves doing what their task said, and
+    // the registry was emptied under the live host each time. A foreign instance whose HOST is
+    // still running is somebody else's live work — including the other VS Code window's.
+    seed([foreign({ host: 999 })]);
+    const killed: number[] = [];
+    const reaped = reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(reaped).toEqual([]);
+    expect(killed).toEqual([]);
+    // And it is still ON THE REGISTER: the live host must not lose track of its own worker.
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveLength(1);
+  });
+
+  it('still reaps a worker this very process claimed under an earlier instance — a reload in place', () => {
+    // Same pid, different token: the host that spawned it is gone even though its process is not.
+    seed([foreign({ host: process.pid })]);
+    const killed: number[] = [];
+    const reaped = reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(reaped).toHaveLength(1);
+    expect(killed).toEqual([4242]);
+  });
+
   it('terminates a live foreign worker and forgets it', () => {
     seed([foreign()]);
     const killed: number[] = [];

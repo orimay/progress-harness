@@ -427,12 +427,17 @@ async function briefText(
       : resume
         ? [
             `RESUME — the task is already in_progress. Read its full current brief (body, ACs, and the work log of what was already done):\n${work || '{"page":"work","role":"task"}'}`,
-            'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. The supervisor treats a resumed worker that adds no progress entry as having made no progress; logging is what proves this attempt ran.',
+            // This line used to end "...logging is what proves this attempt ran", which was true of
+            // the old supervisor and is the sentence that produced the loop: workers wrote the
+            // mandated entry and returned, having proved they ran and done nothing. The lane now
+            // reads the pages a worker asked for (`WorkerFootprint`), so a session that only logs
+            // is a session that made no progress, and the brief says so where the worker reads it.
+            'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. That entry is for the NEXT worker to pick up from, NOT a report to the supervisor: a session that logs its plan and returns without doing it counts as no progress at all, and three of those in a row stop the lane serving this task.',
             'THEN do exactly what the ▶ NEXT STEP line on the work page says. If it needs several steps, they are the outline of this run.',
             progressRule,
             writingRule,
             noSubagentsRule,
-            'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when done or blocked.',
+            'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks — never merely because you have written down what you would do next.',
             'Park decisions as questions. Never ask the user directly.',
           ].join('\n')
         : [

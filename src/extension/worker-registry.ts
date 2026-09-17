@@ -35,6 +35,23 @@ import { dirname, join } from 'path';
 export interface WorkerClaim {
   /** The extension host that spawned it — `INSTANCE_ID` at the time of the spawn. */
   instance: string;
+  /**
+   * The PID OF THE HOST PROCESS that spawned it, which is what makes "orphan" decidable.
+   *
+   * A foreign `instance` alone does not mean the worker is abandoned — it means somebody else
+   * spawned it, and that somebody may be alive and watching it. The difference was invisible until
+   * a task worker ran `scripts/create-task-intent-probe.mjs`, which activates the built bundle in
+   * a plain node process: that activation minted its own `INSTANCE_ID`, read every live claim as
+   * an orphan of a previous window, and SIGTERMed the worker that had just started it. Measured
+   * 2026-09-17 on task:tmmhvmhc5ply524j9wp2 — 30 consecutive workers killed themselves by doing
+   * exactly what their task said to do, each inside a minute, and the registry was emptied under
+   * the running host every time. Two VS Code windows on one machine were killing each other's
+   * workers by the same rule.
+   *
+   * Absent on entries written by builds before this field existed; those fall back to the old
+   * behaviour, which is the safe direction for a stale file.
+   */
+  host?: number;
   pid: number;
   role: string;
   /**
@@ -114,6 +131,7 @@ export function claimWorker(
   claims.push({
     ...claim,
     instance: INSTANCE_ID,
+    host: process.pid,
     startedAt: new Date().toISOString(),
   });
   write(path, claims);
@@ -203,6 +221,19 @@ export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
   const reaped: WorkerClaim[] = [];
   for (const claim of read(path)) {
     if (claim.instance === INSTANCE_ID) {
+      kept.push(claim);
+      continue;
+    }
+    // A LIVE HOST'S WORKERS ARE NOT ORPHANS, whoever is asking. `host` is the process that spawned
+    // the worker: if it is still running and it is not this process, that worker has a parent
+    // watching it, and reaping it here is killing somebody else's live work — see `WorkerClaim.host`.
+    // The same pid under a different instance IS an orphan: this process reloaded in place, so the
+    // host that spawned it is gone even though its pid is not.
+    if (
+      claim.host !== undefined &&
+      claim.host !== process.pid &&
+      alive(claim.host)
+    ) {
       kept.push(claim);
       continue;
     }
