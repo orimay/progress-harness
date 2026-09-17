@@ -165,8 +165,13 @@ files, step.test.ts excluded — it is re-running in the background after the sc
 - Do not use the Agent tool, workflows, or deep-research unless asked.
 - Local time is **CEST (UTC+2)**; registry `startedAt` is UTC.
 
-## Nothing is committed
+## Committed
 
-No tree has been committed and no commit has been requested. `npm run build` syncs to
+All three trees were committed 2026-09-17 on the user's ask ("commit all via jj"), via
+`bin/jj-commit`, one commit per repo, every path verified to have landed:
+- `packages/guide-cli` — `guide-cli: mid-flight enrich, AC-gap plumbing, attachments, repeat-precedent` (21 paths)
+- `plugins/progress-guide` — `progress-guide: vscode capability, feedback rename, triage precedent rules` (8 paths)
+- `vscode-ext/progress-harness` — `progress-harness: validate lane, worker registry, board activity, mid-flight context` (114 paths)
+Each tree is clean. `npm run build` syncs to
 `~/.vscode/extensions/local.progress-harness-0.1.0`, so the user must reload the VS Code window to
 see UI changes.
