@@ -125,10 +125,12 @@ export interface TaskSupervisorDeps {
    * `task:jt19978c7ddrw7ji82qk is still servable after 3 attempts`, reached with two OTHER tasks
    * served in between, after which the lane painted "cannot start" with a full backlog.
    *
-   * AND ONLY FOOTPRINT-FREE ATTEMPTS COUNT: an attempt that moved the row resets the streak (see
-   * `taskMovedSince` at the end of `drainOnce`). A long task worked in sessions is served
-   * back-to-back BY DESIGN under resume-first, so counting attempts that did real work was the
-   * same "cannot start on a backlog" failure one level down — measured on task:tmmhvmhc5ply524j9wp2.
+   * WITHOUT MOVING IT means without leaving the state it was claimed in: an attempt that finished
+   * a session's unit of work — completed, parked a question, sent it back — resets the streak (see
+   * `taskMovedSince` at the end of `drainOnce`), because a long task worked in sessions is served
+   * back-to-back BY DESIGN under resume-first. A `work_log` line alone does not: a resumed worker
+   * writes one before it starts, so counting it as movement makes this cap unreachable, which is
+   * how task:tmmhvmhc5ply524j9wp2 was respawned 30 times in 45 minutes with nothing to show.
    */
   maxAttemptsPerTask?: number;
 }
@@ -238,19 +240,31 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   };
 
   /**
-   * Did serving this task actually MOVE it? Re-read the row and compare: a state change (done /
-   * questions / feedback / reopened) or a new `work_log` entry are both real footprints; anything
-   * else means the worker returned without leaving one, which is what a hold is for. A deleted
-   * row counts as moved — the lane has nothing left to serve, so the streak must not blame it.
+   * Did serving this task actually MOVE it, and HOW? Re-read the row and compare.
+   *
+   * `state` — the row left the state it was claimed in (done / questions / feedback / reopened),
+   * or the row is gone. That is a session that finished its unit of work, and the streak resets.
+   *
+   * `log` — the row is where it was, but the worker appended to the `work_log`. That is a
+   * footprint, so the held line must not claim the worker left none; it is NOT a reset. A resumed
+   * worker writes its "resumed here — next: X" line BEFORE doing the thing, so a log entry on its
+   * own is a plan, not a result. Treating it as a reset made the cap unreachable: observed
+   * 2026-09-17 on task:tmmhvmhc5ply524j9wp2, where 30 consecutive workers logged an almost
+   * identical next-step line, returned inside a minute and left the task exactly where it was —
+   * 45 minutes of respawning that no cap could stop, because every attempt "moved" the row.
+   *
+   * `none` — the worker returned having left nothing at all.
    */
   const taskMovedSince = async (
     db: Surreal,
     before: TaskRecord,
-  ): Promise<boolean> => {
+  ): Promise<'state' | 'log' | 'none'> => {
     const after = await getTask(db, before.id);
-    if (!after) return true;
-    if (after.state !== before.state) return true;
-    return (after.work_log?.length ?? 0) > (before.work_log?.length ?? 0);
+    if (!after) return 'state';
+    if (after.state !== before.state) return 'state';
+    return (after.work_log?.length ?? 0) > (before.work_log?.length ?? 0)
+      ? 'log'
+      : 'none';
   };
 
   /**
@@ -308,11 +322,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     const bits = [
       `${key} "${task.title ?? task.summary ?? 'untitled'}" is still servable after ${maxAttempts} back-to-back attempts — not respawning`,
     ];
-    if (streakOf.noProgress) {
-      bits.push(
-        'resumed workers returned without logging progress or moving the task',
-      );
-    }
+    bits.push(
+      streakOf.noProgress
+        ? 'resumed workers returned without logging progress or moving the task'
+        : 'resumed workers logged a next step but never moved the task out of the state they claimed it in',
+    );
     if (task.pending_review) {
       bits.push(
         'pending_review is set — a triage-lane change must be reconciled before complete is allowed',
@@ -455,17 +469,15 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       // Progress is sticky: one attempt that DID move the row means the streak is not a silent
       // spin, whatever the last attempt returned.
       //
-      // AND IT RESETS THE COUNT, not just the flag. A streak is only a spin while NOTHING moves:
-      // an attempt that completed a step, logged a finding or parked a decision did the thing a
-      // worker is spawned to do, and the next dispatch is the next step of that work, not the
-      // fourth try at the same wall. Counting it killed the lane on a task that was progressing —
-      // observed 2026-09-17 on task:tmmhvmhc5ply524j9wp2, which held after three attempts whose
-      // own held line carried a `work_log` entry and no no-progress clause, leaving "cannot start"
-      // on a backlog. Same failure the back-to-back fix above was written for, one level down.
-      // The cap it leaves intact is the one it was always for: `maxAttempts` footprint-free
-      // attempts IN A ROW and the lane stops respawning.
-      if (await taskMovedSince(db, claimed))
-        streak = { count: 0, key, noProgress: false };
+      // A STATE CHANGE resets the count; a log line only clears the flag. An attempt that took the
+      // row out of the state it was claimed in finished a unit of work, and the next dispatch is
+      // the next step of that work rather than the fourth try at the same wall. An attempt that
+      // only wrote to the `work_log` announced a next step — which is what a resuming worker does
+      // before it does anything — so it still counts toward the cap, and the held line stops
+      // saying the workers left no footprint when they left exactly one. See `taskMovedSince`.
+      const moved = await taskMovedSince(db, claimed);
+      if (moved === 'state') streak = { count: 0, key, noProgress: false };
+      else if (moved === 'log') streak = { ...streak, noProgress: false };
     }
   };
 

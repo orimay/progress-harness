@@ -377,12 +377,10 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   });
 
   it('does NOT give up on a task served back-to-back while every attempt MOVES it', async () => {
-    // THE REGRESSION, observed 2026-09-17 on task:tmmhvmhc5ply524j9wp2. A long task is worked in
-    // sessions: each worker logs what it found and hands the rest on, which under resume-first
-    // means the SAME row is served again immediately — a back-to-back streak made of real work.
-    // The cap counted those attempts too, so the fourth dispatch never happened and the lane
-    // painted "cannot start" with the task still open; its own held line proved it, carrying a
-    // `work_log` entry and none of the no-progress clause. A spin is attempts that move NOTHING.
+    // A long task is worked in sessions: each worker finishes its session by releasing the row,
+    // which under resume-first means the SAME task is served again immediately — a back-to-back
+    // streak made of real work. Counting those attempts painted "cannot start" with the task
+    // still open. A spin is attempts that leave the row in the state they claimed it in.
     const long = await insertTask(
       db,
       {
@@ -397,19 +395,19 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       connect: () => Promise.resolve(db),
       spawn: async task => {
         seen.push(String(task.id));
-        // What a real worker leaves behind on a session that advanced but did not finish.
+        // What a real worker leaves behind on a session that advanced but did not finish: a note
+        // of what it found, and the row handed back so the next session can claim it.
         await appendWorkLog(
           db,
           task.id as never,
           `session ${seen.length} — found one more thing`,
         );
-        if (seen.length >= 5)
-          await updateTaskFields(
-            db,
-            task.id as never,
-            { state: 'done' },
-            NO_EMBED,
-          );
+        await updateTaskFields(
+          db,
+          task.id as never,
+          { state: seen.length >= 5 ? 'done' : 'open' },
+          NO_EMBED,
+        );
         return TaskSpawn.worked;
       },
       onState: state => states.push(state),
@@ -422,6 +420,46 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     expect(seen).toEqual(Array.from({ length: 5 }, () => String(long.id)));
     await until(() => sup.state() === TaskState.idle);
     expect(states).not.toContain(TaskState.held);
+
+    await sup.stop();
+  });
+
+  it('gives up on a task whose workers only ever log what they would do next', async () => {
+    // OBSERVED 2026-09-17 on task:tmmhvmhc5ply524j9wp2: 30 consecutive workers resumed, wrote an
+    // almost identical "resumed here — next: run the probe" line, returned inside a minute and
+    // left the row exactly where it was. Counting a `work_log` entry as movement reset the streak
+    // every time, so the cap could never fire — 45 minutes of respawning on one task. A plan
+    // logged before the work is not the work.
+    const stuck = await insertTask(
+      db,
+      { title: 'a task whose workers only plan', summary: 'never moves' },
+      NO_EMBED,
+    );
+    const seen: string[] = [];
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        seen.push(String(task.id));
+        await appendWorkLog(
+          db,
+          task.id as never,
+          `resumed here — next: run the probe (attempt ${seen.length})`,
+        );
+        return TaskSpawn.worked;
+      },
+      onState: (state, detail) => {
+        if (state === TaskState.held) details.push(detail);
+      },
+      maxAttemptsPerTask: 2,
+    });
+    sup.start();
+
+    await until(() => details.length > 0);
+    expect(seen.length).toBe(2);
+    expect(seen.every(id => id === String(stuck.id))).toBe(true);
+    // And the board says what actually happened: they logged, they just never moved it.
+    expect(details[0]).toContain('logged a next step');
 
     await sup.stop();
   });
