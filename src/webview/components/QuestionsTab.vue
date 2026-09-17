@@ -15,6 +15,9 @@
       noteAsk: 'text-zinc-400',
       noteAnswer: 'text-zinc-200 whitespace-pre-wrap',
       ack: 'text-[11px] text-zinc-400 hover:text-zinc-100 underline underline-offset-2',
+      answered: 'text-xs bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3 space-y-1',
+      answeredWho: 'text-[11px] uppercase tracking-wide text-zinc-600',
+      more: 'text-[11px] text-zinc-600 mt-2',
     },
   });
 
@@ -53,7 +56,22 @@
       answer: payload.answer,
     });
 
+  /** THE OTHER END OF A QUESTION'S LIFE: resolved, unacknowledged, newest first. `questions`
+   * above is a queue the user works from the front of; this is a feed of decisions already made,
+   * so the most recent one reads first. Optional-safe for an older host, like `notes`. */
+  const answeredQuestions = computed(() =>
+    [...(props.snapshot.answeredQuestions ?? [])].sort((a, b) => {
+      const aMs = a.resolvedAt ? new Date(a.resolvedAt).getTime() : 0;
+      const bMs = b.resolvedAt ? new Date(b.resolvedAt).getTime() : 0;
+      if (aMs !== bMs) return bMs - aMs;
+      return a.id.localeCompare(b.id);
+    }),
+  );
+
   const onAcknowledge = (noteId: string) => props.send({ type: 'acknowledgeNote', noteId });
+
+  const onAcknowledgeQuestion = (payload: { questionId: string; taskId: string }) =>
+    props.send({ type: 'acknowledgeQuestion', ...payload });
 </script>
 
 <template>
@@ -100,6 +118,49 @@
           Acknowledge
         </button>
       </div>
+    </div>
+  </template>
+
+  <template v-if="answeredQuestions.length > 0">
+    <div
+      :class="ui.heading()"
+      title="Decisions already made — your own answers, and resolutions a worker settled on recorded evidence. Acknowledging one takes it off this board; the question and its answer stay readable in the tracker."
+    >
+      Answered questions
+    </div>
+    <div :class="ui.list()">
+      <div
+        v-for="q in answeredQuestions"
+        :key="q.id"
+        :class="ui.answered()"
+      >
+        <div :class="ui.noteAsk()">{{ q.ask }}</div>
+        <div
+          v-if="q.answer"
+          :class="ui.noteAnswer()"
+        >
+          {{ q.answer }}
+        </div>
+        <template v-if="q.settled">
+          <div :class="ui.answeredWho()">settled on evidence — not your words</div>
+          <div :class="ui.noteAnswer()">{{ q.settled }}</div>
+        </template>
+        <button
+          type="button"
+          :class="ui.ack()"
+          title="Take this off the board. Nothing is deleted — the question and its answer stay on their task."
+          @click="onAcknowledgeQuestion({ questionId: q.id, taskId: q.taskId })"
+        >
+          Acknowledge
+        </button>
+      </div>
+    </div>
+    <div
+      v-if="(snapshot.answeredQuestionsMore ?? 0) > 0"
+      :class="ui.more()"
+    >
+      {{ snapshot.answeredQuestionsMore }} older answered question(s) not shown — acknowledge these
+      to see the next ones.
     </div>
   </template>
 </template>

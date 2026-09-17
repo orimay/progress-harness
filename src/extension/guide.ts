@@ -11,7 +11,12 @@
  */
 import type { Surreal } from 'surrealdb';
 import type { GuideCounts } from '../engine/core.ts';
-import type { BoardNote, BoardQuestion, BoardTask } from '../shared/protocol.ts';
+import type {
+  BoardAnsweredQuestion,
+  BoardNote,
+  BoardQuestion,
+  BoardTask,
+} from '../shared/protocol.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { listAnsweredUnacknowledgedNotes } from '../tracker/db/notes.ts';
 import { shortId } from '../tracker/db/schema.ts';
@@ -19,6 +24,7 @@ import {
   activeTask,
   hasOpenQuestion,
   listActiveTasks,
+  listAnsweredUnacknowledgedQuestions,
   listOpenQuestions,
   nextLeaf,
 } from '../tracker/db/tasks.ts';
@@ -97,12 +103,31 @@ export function connectGuide(): Promise<Surreal> {
   return runtime.connect();
 }
 
+/**
+ * How many answered-unacknowledged questions one board read carries. A page, not the set: see
+ * `BoardData.answeredQuestions` for why the set is unbounded on any tracker with history.
+ */
+const ANSWERED_QUESTIONS_PAGE = 20;
+
 export interface BoardData {
   counts: GuideCounts | null;
   tasks: BoardTask[];
   questions: BoardQuestion[];
   /** Answered-but-unacknowledged Mechanism B notes — what the user still has to clear. */
   notes: BoardNote[];
+  /**
+   * Questions the user (or a worker's evidence) has ALREADY resolved and the user has not
+   * acknowledged — the answered list, which is a feed to read rather than a queue to work.
+   *
+   * CAPPED at `ANSWERED_QUESTIONS_PAGE`. This is not a rendering nicety: every question resolved
+   * before `TaskQuestion.acknowledged_at` existed counts as unacknowledged, and there are hundreds
+   * of them on a real tracker, so an uncapped list would open as a wall. Backfilling them
+   * acknowledged was the alternative and was rejected — it would record that the user read things
+   * they were never shown. `answeredQuestionsMore` carries what the cap hid.
+   */
+  answeredQuestions: BoardAnsweredQuestion[];
+  /** How many answered-unacknowledged questions exist BEYOND `answeredQuestions`. */
+  answeredQuestionsMore: number;
   liveLane: null | string;
   /**
    * The ONE task the task lane would serve next — `pickServable`'s answer, not `nextLeaf`'s.
@@ -180,6 +205,8 @@ export async function getBoardData(): Promise<BoardData> {
       tasks: [],
       questions: [],
       notes: [],
+      answeredQuestions: [],
+      answeredQuestionsMore: 0,
       workLogs: [],
       liveLane: null,
       nextTask: null,
@@ -189,6 +216,7 @@ export async function getBoardData(): Promise<BoardData> {
     const counts = await runtime.boardCounts(db);
     const open = await listOpenQuestions(db);
     const owed = await listAnsweredUnacknowledgedNotes(db);
+    const resolved = await listAnsweredUnacknowledgedQuestions(db, ANSWERED_QUESTIONS_PAGE);
     const active = await listActiveTasks(db);
     // The SAME two halves, in the SAME order, as `pickServable` in `task-supervisor.ts`: resume an
     // in-progress task the tracker is holding, unless it is parked on a question no worker can
@@ -234,6 +262,16 @@ export async function getBoardData(): Promise<BoardData> {
         verify: q.question.verify,
         askedAt: q.question.asked_at?.toString(),
       })),
+      answeredQuestions: resolved.page.map(({ question: q, task }) => ({
+        id: q.id,
+        taskId: shortId(task.id),
+        ask: q.ask,
+        answer: q.answer,
+        settled: q.settled,
+        settledBy: q.settled_by,
+        resolvedAt: (q.answered_at ?? q.settled_at)?.toString(),
+      })),
+      answeredQuestionsMore: resolved.total - resolved.page.length,
       notes: owed.map(n => ({
         id: shortId(n.id),
         ask: n.ask,
@@ -249,6 +287,8 @@ export async function getBoardData(): Promise<BoardData> {
       tasks: [],
       questions: [],
       notes: [],
+      answeredQuestions: [],
+      answeredQuestionsMore: 0,
       workLogs: [],
       liveLane: null,
       nextTask: null,

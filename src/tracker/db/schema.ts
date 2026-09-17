@@ -140,6 +140,22 @@ export interface TaskQuestion {
    * alone. */
   answer_retracted_by?: string;
   answer_retracted_at?: Timestamp;
+  /**
+   * Absent = the USER has not acknowledged this question's resolution yet, so it still belongs on
+   * the Progress Harness board's answered list. Set = they have read it and asked for it to leave
+   * the view.
+   *
+   * ONLY MEANINGFUL ON A RESOLVED QUESTION (`!isUnresolved`) — `acknowledgeQuestion` refuses an
+   * unresolved one, because there is nothing to have read yet. Acknowledging never DELETES and
+   * never touches `answer`/`settled`: the row keeps every word, and `listAcknowledgedQuestions`
+   * reads the acknowledged set back on demand. The requirement is that an acknowledged item leave
+   * the view, not that it stop existing — the same rule `ClaudeNoteRecord.acknowledged_at` states
+   * for the other direction.
+   *
+   * Deliberately NOT part of `isUnresolved`: acknowledging is a reading gesture by the user and
+   * must never change whether a question holds its task.
+   */
+  acknowledged_at?: Timestamp;
   /** Superseded ask/verify/summary texts, oldest first — `revisions[0]` is the ORIGINAL wording.
    * A question written from a diagnosis that was later disproved has to be correctable in place:
    * the alternatives were parking a SECOND question (asking the user twice) or moving the stale
@@ -768,6 +784,10 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS questions[*].answer_retracted_to ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS questions[*].answer_retracted_by ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS questions[*].answer_retracted_at ON task TYPE option<datetime>;
+    -- The USER has read the resolution and asked for it to leave the board (see
+    -- TaskQuestion.acknowledged_at). Never a delete, and never part of the resolved predicate the
+    -- event below evaluates: acknowledging must not change whether a question holds its task.
+  DEFINE FIELD IF NOT EXISTS questions[*].acknowledged_at ON task TYPE option<datetime>;
     -- Superseded wordings, oldest first (see TaskQuestion.revisions) — a corrected ask never
     -- destroys the one it replaced.
   DEFINE FIELD IF NOT EXISTS questions[*].revisions  ON task TYPE option<array<object>>;

@@ -116,13 +116,13 @@
     roots,
     error: null,
     counts: noroot
-      ? { open: 0, active: 0, parked: 0, questions: 0, doneToday: 0, triaging: 0, unprocessed: 0 }
+      ? { open: 0, active: 0, parked: 0, questions: 0, doneSession: 0, triaging: 0, unprocessed: 0 }
       : {
           open: 12,
           active: running ? 1 : 0,
           parked: 3,
           questions: 3,
-          doneToday: 4,
+          doneSession: 4,
           triaging: 0,
           unprocessed: 2,
         },
@@ -211,6 +211,30 @@
             askedAt: '2026-09-15T10:05:00.000Z',
           },
         ],
+    // The OTHER end of a question's life: decisions already made, waiting to be read and cleared.
+    // One answered by the user and one settled on evidence, because the two render differently —
+    // a settlement is never presented as the user's words.
+    answeredQuestions: noroot
+      ? []
+      : [
+          {
+            id: 'qw7p2kd',
+            taskId: 'r9pt3004xyyclml0andt',
+            ask: 'Should acknowledging an answer delete it, or only take it off the board?',
+            answer:
+              'Only take it off the board. I want to be able to go back and read what was decided.',
+            resolvedAt: '2026-09-16T11:20:00.000Z',
+          },
+          {
+            id: 'qk31vba',
+            taskId: '49izvw2ae79j5s64wg6t',
+            ask: 'Does the tracker already store the answers the user gave to embedded questions?',
+            settled: 'It does — every answer lives on its own question, on the task it is about.',
+            settledBy: 'TaskQuestion.answer in src/tracker/db/schema.ts',
+            resolvedAt: '2026-09-16T09:05:00.000Z',
+          },
+        ],
+    answeredQuestionsMore: noroot ? 0 : 3,
     agents: running
       ? [{ name: 'guide-worker', role: 'task', alive: true, briefed: 'wgsyhjqw4cnguul50x51' }]
       : [],

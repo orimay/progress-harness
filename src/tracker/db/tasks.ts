@@ -551,8 +551,32 @@ export function acKey(ac: string): string {
 /** Function words dropped before comparing two AC texts for restatement — they inflate token
  * overlap for unrelated sentences and dilute it for genuine paraphrases. */
 const AC_STOPWORDS = new Set([
-  'a', 'an', 'the', 'and', 'or', 'but', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
-  'to', 'of', 'in', 'on', 'for', 'with', 'that', 'this', 'it', 'as', 'at', 'by', 'from',
+  'a',
+  'an',
+  'the',
+  'and',
+  'or',
+  'but',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'being',
+  'to',
+  'of',
+  'in',
+  'on',
+  'for',
+  'with',
+  'that',
+  'this',
+  'it',
+  'as',
+  'at',
+  'by',
+  'from',
 ]);
 
 /** Crude suffix stripping so "renders"/"rendering"/"rendered" compare equal — just enough to
@@ -685,7 +709,6 @@ export async function appendAcAliasToTask(
 ): Promise<void> {
   await db.query('UPDATE $id SET ac_aliases = array::union(ac_aliases ?? [], [$ac])', { id, ac });
 }
-
 
 /**
  * Live tasks already contracted to deliver `ac` (matched via `acKey`) — the dedupe lookup behind
@@ -1148,7 +1171,10 @@ function recordLiterals(
   });
 }
 
-function recordLiteralList(table: 'context' | 'task', ids: readonly { toString(): string }[]): string {
+function recordLiteralList(
+  table: 'context' | 'task',
+  ids: readonly { toString(): string }[],
+): string {
   return `[${recordLiterals(table, ids).join(', ')}]`;
 }
 
@@ -1728,6 +1754,128 @@ export async function listOpenQuestions(db: Surreal): Promise<OpenQuestion[]> {
   );
 }
 
+/**
+ * A question whose resolution is waiting to be READ — the mirror of `OpenQuestion`, for the other
+ * end of a question's life. `question.answer` (the user's words) or `question.settled` (what
+ * recorded evidence determined) is what the reader is here for; both may be present on a row only
+ * if a later answer overrode a settlement, and a renderer should show whichever it has.
+ */
+export interface AnsweredQuestion {
+  task: TaskRecord;
+  index: number;
+  question: TaskQuestion;
+}
+
+/** When a question was resolved, in ms — the answer's stamp if the user answered, else the
+ * settlement's. Zero for rows resolved before either stamp existed, which sorts them oldest. */
+function resolvedMs(q: TaskQuestion): number {
+  if (q.answered_at) return msOf(q.answered_at);
+  if (q.settled_at) return msOf(q.settled_at);
+  return 0;
+}
+
+/**
+ * Every RESOLVED question the user has not acknowledged yet — the answered list the Progress
+ * Harness board renders, and exactly what an acknowledgement removes from it.
+ *
+ * NEWEST FIRST, unlike `listOpenQuestions`. An open question is a queue the user works from the
+ * front of, so it reads oldest-first; this is a feed of things that just happened, and the answer
+ * they care about is the last one recorded.
+ *
+ * NOT a `state = 'questions'` lookup. That index only finds tasks holding an UNRESOLVED question,
+ * and a resolved one by definition no longer holds its task — the rows wanted here are in every
+ * state including `done` and `archived`, so this has to scan the tasks that carry questions at
+ * all. Measured on the live store 2026-09-17: 163 of ~3,500 rows match `array::len(questions) > 0`
+ * in ~50 ms, carrying 254 resolved questions between them.
+ *
+ * `limit` is the board's flood guard and is the reason this returns a count as well as a page: the
+ * 254 already on disk were all resolved before this field existed, so without a cap the first
+ * render of the answered list would be a wall the user has to acknowledge their way out of. The
+ * caller renders `page` and says how many more are behind it. A limit of 0 or less means "all".
+ */
+export async function listAnsweredUnacknowledgedQuestions(
+  db: Surreal,
+  limit = 0,
+): Promise<{ page: AnsweredQuestion[]; total: number }> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task WHERE array::len(questions ?? []) > 0',
+  );
+  const out: AnsweredQuestion[] = [];
+  for (const task of rows ?? []) {
+    (task.questions ?? []).forEach((question, index) => {
+      if (isUnresolved(question)) return;
+      if (question.acknowledged_at !== undefined) return;
+      out.push({ task, index, question });
+    });
+  }
+  out.sort(
+    (a, b) =>
+      resolvedMs(b.question) - resolvedMs(a.question) ||
+      a.task.id.toString().localeCompare(b.task.id.toString()) ||
+      a.index - b.index,
+  );
+  return { page: limit > 0 ? out.slice(0, limit) : out, total: out.length };
+}
+
+/**
+ * Everything the user has already acknowledged — off the board, still readable. THE read-back
+ * route that makes acknowledging visibly not a delete (the same role `listAcknowledgedNotes` plays
+ * for the other direction), so nothing has to be taken on trust.
+ */
+export async function listAcknowledgedQuestions(db: Surreal): Promise<AnsweredQuestion[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task WHERE array::len(questions ?? []) > 0',
+  );
+  const out: AnsweredQuestion[] = [];
+  for (const task of rows ?? []) {
+    (task.questions ?? []).forEach((question, index) => {
+      if (question.acknowledged_at !== undefined) out.push({ task, index, question });
+    });
+  }
+  return out.sort(
+    (a, b) =>
+      msOf(a.question.acknowledged_at!) - msOf(b.question.acknowledged_at!) ||
+      a.task.id.toString().localeCompare(b.task.id.toString()) ||
+      a.index - b.index,
+  );
+}
+
+/**
+ * The USER acknowledges a resolved question: "I have read the answer, take it off my board."
+ *
+ * Refuses an UNRESOLVED question (there is nothing to have read yet) and a second acknowledgement,
+ * the same never-silently-overwrite rule `settleQuestion`, `answerNote` and `acknowledgeNote`
+ * apply. Writes `acknowledged_at` and NOTHING else: the ask, the answer, the settlement and every
+ * timestamp stay exactly as they were, and `listAcknowledgedQuestions` reads them back. It also
+ * cannot change whether the question holds its task — `isUnresolved` does not look at this field.
+ */
+export async function acknowledgeQuestion(
+  db: Surreal,
+  id: RecordId<'task'>,
+  questionId: string,
+): Promise<TaskQuestion> {
+  const { index, question, questions } = await loadQuestion(
+    db,
+    id,
+    questionId,
+    'acknowledgeQuestion',
+  );
+  if (isUnresolved(question)) {
+    throw new Error(
+      `acknowledgeQuestion: question ${questionId} on task ${id.toString()} is not answered or settled yet — there is nothing to acknowledge`,
+    );
+  }
+  if (question.acknowledged_at !== undefined) {
+    throw new Error(
+      `acknowledgeQuestion: question ${questionId} on task ${id.toString()} is already acknowledged`,
+    );
+  }
+  const updated = [...questions];
+  updated[index] = { ...question, acknowledged_at: new DateTime() };
+  await db.query('UPDATE $id SET questions = $questions', { id, questions: updated });
+  return updated[index];
+}
+
 /** The current in-progress task, if any (there should be at most one active task at a time). */
 export async function activeTask(db: Surreal): Promise<null | TaskRecord> {
   const [rows] = await db.query<[TaskRecord[]]>(
@@ -1992,9 +2140,7 @@ function dedupeById(rows: TaskRecord[]): TaskRecord[] {
  * unfiltered browse read display.ts's contract calls for — and as the reference the equivalence
  * tests measure the bounded readers against. */
 export async function listAllTasks(db: Surreal): Promise<TaskRecord[]> {
-  const [rows] = await db.query<[TaskRecord[]]>(
-    'SELECT * OMIT embedding FROM task ORDER BY id',
-  );
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task ORDER BY id');
   return rows ?? [];
 }
 
@@ -2322,7 +2468,13 @@ async function orphanCountdownExemptions(db: Surreal): Promise<Set<string>> {
   // Only rows that CARRY a retirement pointer can put anything (themselves or their relative) in
   // the set, so the scan names them instead of reading the table and discarding the rest.
   const [rows] = await db.query<
-    [{ id: RecordId<'context'>; supersedes?: RecordId<'context'>; corrects?: RecordId<'context'>[] }[]]
+    [
+      {
+        id: RecordId<'context'>;
+        supersedes?: RecordId<'context'>;
+        corrects?: RecordId<'context'>[];
+      }[],
+    ]
   >(
     'SELECT id, supersedes, corrects FROM context ' +
       'WHERE supersedes != NONE OR (corrects != [] AND corrects != NONE)',
@@ -2430,9 +2582,12 @@ async function scanStaleMentions(
 
 /** All ids in the subtree rooted at `id`, including `id` itself. Order is unspecified. */
 async function collectSubtreeIds(db: Surreal, id: RecordId<'task'>): Promise<RecordId<'task'>[]> {
-  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task WHERE parent = $id', {
-    id,
-  });
+  const [childRows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task WHERE parent = $id',
+    {
+      id,
+    },
+  );
   let ids = [id];
   for (const child of childRows ?? []) {
     ids = ids.concat(await collectSubtreeIds(db, child.id));
@@ -2442,9 +2597,12 @@ async function collectSubtreeIds(db: Surreal, id: RecordId<'task'>): Promise<Rec
 
 /** Deletes `id` and its whole subtree, children first (post-order) — matches the spec's one delete path. */
 async function deleteRecursive(db: Surreal, id: RecordId<'task'>): Promise<string[]> {
-  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task WHERE parent = $id', {
-    id,
-  });
+  const [childRows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task WHERE parent = $id',
+    {
+      id,
+    },
+  );
   let deleted: string[] = [];
   for (const child of childRows ?? []) {
     deleted = deleted.concat(await deleteRecursive(db, child.id));
@@ -2517,9 +2675,12 @@ export async function completeTask(
   const openQuestions = openQuestionCount(self);
   if (openQuestions > 0) throw new HasOpenQuestions(openQuestions);
 
-  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task WHERE parent = $id', {
-    id,
-  });
+  const [childRows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task WHERE parent = $id',
+    {
+      id,
+    },
+  );
   const openChildren = pendingChildren(childRows ?? []);
   if (openChildren.length > 0 && options.allowOpenChildren !== true)
     throw new HasOpenChildren(openChildren.length);
@@ -2552,7 +2713,7 @@ export async function completeTask(
       [{ id: RecordId<'task'>; summary: string; title: string }[]]
     >(
       'SELECT id, summary, title FROM (' +
-        "UPDATE task SET archive_counter = archive_counter - 1 " +
+        'UPDATE task SET archive_counter = archive_counter - 1 ' +
         "WHERE state = 'archived' AND archive_counter > 0 RETURN AFTER" +
         ') WHERE archive_counter <= 0',
     );
@@ -3861,7 +4022,7 @@ export async function listExpiringTasks(db: Surreal): Promise<TaskRecord[]> {
   // `archive_counter > -1e308` is the query-side spelling of the old `!== undefined` guard, and it
   // is not redundant next to `<= 0`: an UNSET counter must not compare its way into the pool.
   const [rows] = await db.query<[TaskRecord[]]>(
-    "SELECT * OMIT embedding FROM task " +
+    'SELECT * OMIT embedding FROM task ' +
       "WHERE state = 'archived' AND archive_counter > -1e308 AND archive_counter <= 0 ORDER BY id",
   );
   return rows ?? [];
@@ -3875,7 +4036,7 @@ export async function listExpiringTasks(db: Surreal): Promise<TaskRecord[]> {
  */
 export async function countExpiringTasks(db: Surreal): Promise<number> {
   const [rows] = await db.query<[{ n: number }[]]>(
-    "SELECT count() AS n FROM task " +
+    'SELECT count() AS n FROM task ' +
       "WHERE state = 'archived' AND archive_counter > -1e308 AND archive_counter <= 0 GROUP ALL",
   );
   return rows?.[0]?.n ?? 0;
@@ -3886,7 +4047,7 @@ export async function countExpiringTasks(db: Surreal): Promise<number> {
  * Counted in the database; nothing is transferred but the integer. */
 export async function countCountingDownTasks(db: Surreal): Promise<number> {
   const [rows] = await db.query<[{ n: number }[]]>(
-    "SELECT count() AS n FROM task " +
+    'SELECT count() AS n FROM task ' +
       "WHERE state = 'archived' AND archive_counter > -1e308 GROUP ALL",
   );
   return rows?.[0]?.n ?? 0;
@@ -3947,9 +4108,7 @@ export async function findStaleFormalLinks(db: Surreal): Promise<StaleFormalLink
   // wrote (only a direct DB edit can produce one — the case this sweep exists for), so it is
   // reported stale without being looked up; `recordLiteralList` would reject it anyway.
   const refs = [
-    ...new Set(
-      tasks.flatMap(t => [...(t.blocked_by ?? []), ...(t.related_to ?? [])].map(String)),
-    ),
+    ...new Set(tasks.flatMap(t => [...(t.blocked_by ?? []), ...(t.related_to ?? [])].map(String))),
   ];
   const lookupIds = refs.filter(ref => TASK_RECORD_SHAPE.test(ref));
   const [found] =

@@ -141,6 +141,8 @@ import {
   selectionViewFor,
   recordAcGaps,
   setTaskState,
+  acknowledgeQuestion,
+  listAcknowledgedQuestions,
   settleQuestion,
   stampChangeNotice,
   stripTablePrefix,
@@ -1001,7 +1003,17 @@ const PAGE_FIELDS = {
     'allMessages',
   ],
   'answer': ['task', 'question', 'answer'],
-  'question': ['task', 'ask', 'verify', 'summary', 'question', 'move_to', 'settled', 'evidence'],
+  'question': [
+    'task',
+    'ask',
+    'verify',
+    'summary',
+    'question',
+    'move_to',
+    'settled',
+    'evidence',
+    'acknowledge',
+  ],
   'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge'],
   'discovery': ['task', 'text'],
   'state': ['task', 'to'],
@@ -5906,6 +5918,9 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
  * and record WHAT determined it.
  */
 async function runQuestion(db: Surreal, state: StepState): Promise<number> {
+  // The read-back form of `acknowledge` names NO task (it lists every acknowledged question), so
+  // it has to run before the task lookup that would otherwise refuse it.
+  if (state.acknowledge === true && state.task === undefined) return runQuestionAcknowledged(db);
   const { task, error } = await resolveTask(db, state.task);
   if (!task)
     return promptError(
@@ -5915,6 +5930,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       '{"help":"question"} = park a user decision.',
     );
   const sid = shortId(task.id);
+  if (state.acknowledge === true) return runQuestionAcknowledge(db, state, task, sid);
   if (state.move_to !== undefined) return runQuestionMove(db, state, task, sid);
   if (state.settled !== undefined || state.evidence !== undefined) {
     return runQuestionSettle(db, state, task, sid);
@@ -6280,6 +6296,77 @@ async function runRetractAnswer(db: Surreal, state: StepState): Promise<number> 
   console.log(
     `${target.id} keeps its answer, so ${sid} is not re-parked on it — what replaces it carries the open decision. Park a fresh one if one is still needed: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
   );
+  return 0;
+}
+
+/**
+ * `{"page":"question","task":"<id>","question":"<qid>","acknowledge":true}` — the USER has READ a
+ * resolved question's answer and wants it off the Progress Harness board.
+ *
+ * The mirror of `{"page":"note","noteId":"<id>","acknowledge":true}` for the other direction, and
+ * deliberately NOT on the `answer` page: that page is the user's voice and nothing else ever
+ * writes there, while acknowledging says nothing about the decision.
+ *
+ * Never a delete. The row keeps its ask, its answer or settlement and every timestamp, and
+ * `{"page":"question","acknowledge":true}` (no task) reads the acknowledged set back — which is
+ * what makes "it left the view" checkable as distinct from "it was destroyed".
+ */
+async function runQuestionAcknowledge(
+  db: Surreal,
+  state: StepState,
+  task: TaskRecord,
+  sid: string,
+): Promise<number> {
+  const target = pickQuestion(state, task, sid, 'acknowledge');
+  if (!target) return 0;
+  if (isUnresolved(target))
+    return promptError(
+      { page: 'question', question: target.id, task: sid },
+      `${target.id} on ${sid} is not answered or settled yet — there is nothing to have read.`,
+      'Acknowledging is the USER saying they have read a resolution. An OPEN question leaves the board by being answered ({"page":"answer"}) or settled on evidence, never by being acknowledged.',
+      '{"help":"question"} = park / move / revise / settle a decision.',
+    );
+  if (target.acknowledged_at !== undefined)
+    return promptError(
+      { page: 'question', question: target.id, task: sid },
+      `${target.id} on ${sid} is already acknowledged — it is off the board.`,
+      'Read the acknowledged set back with {"page":"question","acknowledge":true}.',
+      '{"help":"question"} = park / move / revise / settle a decision.',
+    );
+  await acknowledgeQuestion(db, task.id, target.id);
+  console.log(stepLine({ page: 'question', task: sid, question: target.id, acknowledge: true }));
+  console.log(
+    `✓ ${target.id} on ${sid} is ACKNOWLEDGED — off the board, NOT deleted. Read it back any time with {"page":"question","acknowledge":true}.`,
+  );
+  console.log(`  ask:    "${target.ask}"`);
+  if (target.answer) console.log(`  answer: ${target.answer}`);
+  if (target.settled)
+    console.log(`  settled on evidence (NOT the user's words): ${target.settled}`);
+  return 0;
+}
+
+/**
+ * `{"page":"question","acknowledge":true}` with NO task — read back what the user has already
+ * acknowledged. This exists so acknowledging is VISIBLY not a delete: the requirement is that an
+ * acknowledged item leave the view, not that it stop existing, and a claim like that is worth
+ * nothing without a route that shows the rows still there.
+ */
+async function runQuestionAcknowledged(db: Surreal): Promise<number> {
+  const acked = await listAcknowledgedQuestions(db);
+  console.log(stepLine({ page: 'question', acknowledge: true }));
+  if (acked.length === 0) {
+    console.log('Step: question — no answered question has been acknowledged yet.');
+    return 0;
+  }
+  console.log(
+    `Step: question — ${acked.length} acknowledged question(s) (off the board, still readable):`,
+  );
+  for (const { task, question } of acked) {
+    console.log(`  ${question.id} on ${shortId(task.id)} — "${question.ask}"`);
+    if (question.answer) console.log(`    answer: ${question.answer}`);
+    if (question.settled)
+      console.log(`    settled on evidence (NOT the user's words): ${question.settled}`);
+  }
   return 0;
 }
 
@@ -11108,7 +11195,14 @@ const HELP_TOPICS: Record<string, string> = {
     'the original) and the question stays unanswered. Correct it here instead of parking a SECOND\n' +
     'question and asking the user the same thing twice, once wrongly. Refused once the question is\n' +
     'answered or settled — rewriting the ask would re-point words or evidence already recorded\n' +
-    'against it.',
+    'against it.\n' +
+    '\n' +
+    'ACKNOWLEDGE a question the USER has read the resolution of:\n' +
+    '{"page":"question","task":"<id>","question":"<qid>","acknowledge":true} — it leaves the\n' +
+    'Progress Harness answered list WITHOUT being deleted, and\n' +
+    '{"page":"question","acknowledge":true} (no task) reads the acknowledged ones back. This is the\n' +
+    "USER's gesture, not yours, and it is refused on a question that is still open: an open one\n" +
+    'leaves the board by being answered or settled, never by being acknowledged.',
 
   'answer':
     "Record the user's answer on an embedded question and reopen its task for work.\n" +

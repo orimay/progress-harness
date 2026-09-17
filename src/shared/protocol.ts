@@ -169,6 +169,13 @@ export interface CaptureAttachment {
 export type WebviewIntent =
   | { type: 'acknowledgeNote'; noteId: string }
   /**
+   * The USER has read a RESOLVED question's answer and wants it off the answered list. The mirror
+   * of `acknowledgeNote` for the other direction. Never a delete — the host routes it through the
+   * `question` step page, whose read-back route (`acknowledge` with no task) shows the row still
+   * there afterwards.
+   */
+  | { type: 'acknowledgeQuestion'; questionId: string; taskId: string }
+  /**
    * The USER adds context to a task from the dashboard — the mid-flight half of it especially:
    * a task nobody has started reads its notes when it is dispatched, and a task somebody IS
    * executing gets the note pushed into the running worker (see `StepState.fromUser` in the
@@ -249,6 +256,14 @@ export interface BoardSnapshot {
    *  acknowledged yet — the INVERSE direction from `questions`. Acknowledging one takes it off
    *  this list without deleting the row. */
   notes: BoardNote[];
+  /** Questions ALREADY RESOLVED — the user's own answers and workers' evidence-backed settlements
+   *  — that the user has not acknowledged yet. The other end of a question's life from
+   *  `questions`: that list is a queue to work, this one is a feed to read. Capped (see
+   *  `answeredQuestionsMore`) because the tracker carries hundreds of historical resolutions. */
+  answeredQuestions: BoardAnsweredQuestion[];
+  /** How many more answered-unacknowledged questions exist beyond the ones in
+   *  `answeredQuestions`. Zero = the list is complete. */
+  answeredQuestionsMore: number;
   agents: BoardAgent[];
   /**
    * What has happened so far this session, newest first — worker starts and returns, lane holds,
@@ -293,7 +308,13 @@ export interface BoardCounts {
   validating: number;
   parked: number;
   questions: number;
-  doneToday: number;
+  /**
+   * Tasks finished SINCE THIS WINDOW OPENED — not since midnight. It is counted by the host beside
+   * the activity feed (`extension/activity.ts`), has the feed's lifetime exactly (a reload or a
+   * root switch starts it at 0) and is never persisted. It used to be a literal `0` on every
+   * snapshot, so the one tile that could show movement always read zero.
+   */
+  doneSession: number;
   triaging: number;
   unprocessed: number;
 }
@@ -306,14 +327,7 @@ export interface BoardTask {
    *  holds it) nor finished (it can still come back). Both of the folds would have lied. */
   state: 'blocked' | 'done' | 'in_progress' | 'open' | 'validating';
   /** The tracker's own state, kept for precise labels (e.g. `questions`, `feedback`). */
-  stateRaw?:
-    | 'archived'
-    | 'done'
-    | 'feedback'
-    | 'in_progress'
-    | 'open'
-    | 'questions'
-    | 'validating';
+  stateRaw?: 'archived' | 'done' | 'feedback' | 'in_progress' | 'open' | 'questions' | 'validating';
   summary?: string;
   verify?: string;
   why?: string;
@@ -346,6 +360,29 @@ export interface BoardNote {
   answer: string;
   /** ISO timestamp string of when Claude answered it (for ordering oldest-first). */
   answeredAt?: string;
+}
+
+/**
+ * One question whose decision is already made, waiting to be READ. `answer` is the user's own
+ * words; `settled` is what recorded evidence determined, written by a worker — they are kept
+ * apart here exactly as they are in the tracker, so no surface can render an agent's reasoning as
+ * something the user said.
+ */
+export interface BoardAnsweredQuestion {
+  /** The `TaskQuestion.id` — `q` + 6 chars, the selector the acknowledge route accepts. */
+  id: string;
+  /** Short id of the task the question is parked on. */
+  taskId: string;
+  ask: string;
+  /** The USER's answer, verbatim. Absent when the question was settled rather than answered. */
+  answer?: string;
+  /** The resolution recorded EVIDENCE determined. Absent when the user answered. */
+  settled?: string;
+  /** What determined `settled` — present whenever `settled` is. */
+  settledBy?: string;
+  /** ISO timestamp of the resolution (the answer's, else the settlement's), for newest-first
+   *  ordering. */
+  resolvedAt?: string;
 }
 
 export interface BoardAgent {
@@ -424,6 +461,28 @@ export const LanePhase = {
 } as const;
 export type LanePhase = (typeof LanePhase)[keyof typeof LanePhase];
 
+/**
+ * A LANE WHOSE WORKER HAS GONE QUIET AND IS BEING JUDGED — not a lane of its own.
+ *
+ * A silent worker used to be killed on a timer, which is a bet that slow means stuck; the
+ * productive runs are the slow ones (a full test suite is minutes of silence by itself). Nothing
+ * is stopped on a clock any more: when a worker stops talking, the supervisor looks at what it is
+ * actually doing — the processes under it, the pages it has called, its own output — and rules.
+ *
+ * This is that ruling, shown ON the lane the worker holds, because "under supervision" is a state
+ * of THAT work and not a fourth lane to read.
+ */
+export interface LaneSupervision {
+  /** When the silence was first noticed (ISO). The row counts up from here. */
+  since: string;
+  /** How long the worker had been quiet when it was last looked at, in ms. */
+  quietMs: number;
+  /** The supervisor's own sentence: what it saw and what it decided. */
+  note: string;
+  /** True while a judge agent is reading the worker's transcript — a ruling is in flight. */
+  judging?: boolean;
+}
+
 export interface LaneState {
   /** The user's start/pause switch: true = no new worker will be spawned in either lane. */
   paused: boolean;
@@ -470,6 +529,12 @@ export interface LaneState {
    * was the attempt cap, on a lane whose profile was bound and whose workers had been running.
    */
   heldReason?: { task?: string; triage?: string; validate?: string };
+  /**
+   * Per-lane "under supervision" — present only while that lane's worker is silent and the
+   * supervisor is judging it. Absent the moment the worker speaks again or returns. See
+   * `LaneSupervision`: deliberately NOT a lane row of its own.
+   */
+  supervised?: { task?: LaneSupervision; triage?: LaneSupervision; validate?: LaneSupervision };
   waitingAgent: null | string;
   /**
    * What pressing "Continue work" would pick up FIRST, so the action can say what it will do
