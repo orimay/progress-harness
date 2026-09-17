@@ -550,6 +550,25 @@ export async function listUnaddressedMessages(db: Surreal): Promise<UnaddressedM
   }));
 }
 
+/**
+ * Unaddressed messages ready for a fulfillment verdict, oldest first: no pending (open /
+ * in-progress / blocked) linked tasks remain. Two shapes both qualify — (a) linked tasks that are
+ * ALL done, and (b) a message whose linked tasks were since archived or deleted, leaving zero LIVE
+ * links (excluding case (b) used to strand such messages as permanently unaddressed).
+ *
+ * THE SECOND HALF OF WHAT THE TRIAGE LANE OWNS, and it lives here rather than beside its renderer
+ * because two callers have to agree about it: the router serves this pool to a `"role":"triage"`
+ * worker after the unprocessed one, and `watch --role triage` answers that same worker's "is there
+ * an item for me right now?". While only the router knew about it, a worker was told the queue was
+ * empty and the very next call handed it a fulfillment board for a message that had been sitting
+ * there the whole time (task 71cd20ht71ytonzc71cp) — a fulfillment check has `processed_at` SET,
+ * so it is not in the unprocessed pool by construction and no amount of waiting surfaces it.
+ */
+export async function listFulfillmentReadyMessages(db: Surreal): Promise<MessageRecord[]> {
+  const unaddressed = await listUnaddressedMessages(db);
+  return unaddressed.filter(u => u.pendingTasks.length === 0).map(u => u.message);
+}
+
 /** Every task whose `messages` array references `messageId`, oldest first — the reverse lookup
  * behind the fulfillment check's trigger and the `chain` page's message view. */
 export async function getTasksLinkingMessage(

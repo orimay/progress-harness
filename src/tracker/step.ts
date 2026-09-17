@@ -45,7 +45,7 @@ import {
   getMessagesForTask,
   getTasksLinkingMessage,
   listClaudeMessages,
-  listUnaddressedMessages,
+  listFulfillmentReadyMessages,
   listUnprocessedMessages,
   markMessageAddressed,
   markMessageDuplicateOf,
@@ -3012,16 +3012,12 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
  * message whose linked tasks were since archived/deleted, leaving zero LIVE links. Case (b) used
  * to be excluded, which stranded such messages as permanently unaddressed (2026-07-08 bug: MSG
  * "vp check --fix" sat processed-but-unaddressed forever with no live tasks). Both now surface so
- * the agent gives an explicit verdict — fulfilled, or spawn fresh work. */
-async function fulfillmentReady(db: Surreal): Promise<MessageRecord[]> {
-  const unaddressed = await listUnaddressedMessages(db);
-  const ready: MessageRecord[] = [];
-  for (const u of unaddressed) {
-    if (u.pendingTasks.length > 0) continue;
-    ready.push(u.message);
-  }
-  return ready;
-}
+ * the agent gives an explicit verdict — fulfilled, or spawn fresh work.
+ *
+ * The selection itself is `db/messages.ts`'s `listFulfillmentReadyMessages`, shared with `watch`:
+ * the router and the lane check must agree about what the triage lane owns, or the check reports
+ * an empty queue for work the router would have served (task 71cd20ht71ytonzc71cp). */
+const fulfillmentReady = listFulfillmentReadyMessages;
 
 /**
  * What THIS message must be judged against: the AC board triage recorded on it. A message triaged

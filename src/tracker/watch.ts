@@ -1,7 +1,7 @@
 import type { Surreal, Uuid } from 'surrealdb';
 import type { MessageRecord, TaskRecord } from './db/schema.ts';
 import { isRetryableConflict } from './db/conflict.ts';
-import { listUnprocessedMessages } from './db/messages.ts';
+import { listFulfillmentReadyMessages, listUnprocessedMessages } from './db/messages.ts';
 import { nextLeaf } from './db/tasks.ts';
 
 /**
@@ -70,8 +70,18 @@ export interface WatchResult {
 
 /**
  * The ONE item this role would work right now, or null. Deliberately the same questions the rest
- * of the CLI already answers — the oldest untriaged user message, and the router's own next open
- * leaf — so a watching subagent can never be handed work the tracker would not have served it.
+ * of the CLI already answers — so a watching subagent can never be handed work the tracker would
+ * not have served it, and just as importantly is never told there is none when it would have.
+ *
+ * The triage lane owns MESSAGE work end to end, which is TWO pools in the same order the router
+ * serves them (`runRouter`, step.ts): the oldest untriaged user message first, then the oldest
+ * message whose linked tasks are all finished and which still owes a fulfillment verdict. Only the
+ * first was asked here until task 71cd20ht71ytonzc71cp — so a worker was told `empty`, returned,
+ * and the very next triage call handed it a fulfillment board for a message that had been eligible
+ * the whole time. A fulfillment check has `processed_at` SET, so it is not in the unprocessed pool
+ * by construction: this was never a race, and no amount of re-asking would have found it.
+ *
+ * The task lane stays one question — the router's own next open leaf.
  */
 export async function eligibleRow(
   db: Surreal,
@@ -79,7 +89,9 @@ export async function eligibleRow(
 ): Promise<MessageRecord | null | TaskRecord> {
   if (role === WatchRole.triage) {
     const unprocessed = await listUnprocessedMessages(db);
-    return unprocessed[0] ?? null;
+    if (unprocessed[0]) return unprocessed[0];
+    const fulfillmentReady = await listFulfillmentReadyMessages(db);
+    return fulfillmentReady[0] ?? null;
   }
   return nextLeaf(db);
 }
