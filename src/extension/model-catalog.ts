@@ -138,8 +138,8 @@ const HEADER_WORDS = /^(Model|Id|id|Name|Provider|Price|Pricing|Context|Cost|Tok
 const SEPARATOR_CELL = /^:?-{3,}:?$/;
 
 /** Parse a CLI's model listing. Handles JSON documents (`[...]`, `{"models":[...]}`, even fenced
- *  ```json blocks that span lines), markdown tables (the shape `claude models list` prints today),
- *  and bare id lists. Prose is never a model: a row only counts when it actually carries a model id
+ *  ```json blocks that span lines), markdown tables (the shape a chat reply falls into — no CLI
+ *  here prints one; `claude models list` is not a command), and bare id lists. Prose is never a model: a row only counts when it actually carries a model id
  *  (backticked or `looksLikeModelId`), so "I'm", "Ready", "Custom…" sentences can't pollute the
  *  roster. */
 export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[] {

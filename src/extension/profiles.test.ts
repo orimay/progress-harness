@@ -1,12 +1,17 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { looksLikeModelId, parseModels } from './model-catalog.ts';
 
-/** Test parseModels with real CLI output captured 2026-09-10. */
+/**
+ * Shapes `parseModels` has to survive, and what each one really is.
+ *
+ * Read the provenance lines literally. `claude models list` is NOT a command in Claude Code
+ * 2.1.220 — run, it is read as a prompt (timed 2026-09-15: 21.3s, exit 1, `Prompt is too long`),
+ * so nothing here is or can be its output. The Claude roster is read off the installed CLI
+ * instead; that path and its genuine inputs live in claude-roster.test.ts.
+ */
 
-// Extract parseModels as a testable function (it's currently not exported)
-// We'll test via the module's behavior by mocking execFileAsync
-const REAL_OPENCODE_OUTPUT = `opencode/big-pickle
+/** Bare id list, as `opencode models` prints it — captured 2026-09-10. */
+const OPENCODE_MODEL_LIST = `opencode/big-pickle
 opencode/ling-3.0-flash-fin-free
 opencode/mimo-v2.5-free
 opencode/muse-spark-1.2-contributor-free
@@ -41,7 +46,12 @@ opencode-go/qwen3.7-plus
 opencode-go/qwen3.8-flash
 opencode-go/qwen3.8-max`;
 
-const REAL_CLAUDE_OUTPUT = `Model list (Claude, current):
+/**
+ * NOT CLI output: this is a model's CHAT REPLY to the words "claude models list", kept because a
+ * markdown table wrapped in conversational prose is the worst case `parseModels` claims to handle
+ * — the ids must come out and the prose ("Switch model: `/model`", the closing question) must not.
+ */
+const CLAUDE_CHAT_REPLY = `Model list (Claude, current):
 
 | Model | ID |
 |---|---|
@@ -54,40 +64,14 @@ Switch model: \`/model\`. Faster Opus output: \`/fast\`.
 
 Want something else — model config in this repo, API pricing, agent model overrides? Say which.`;
 
-// Since parseModels is not exported, we'll test looksLikeModelId directly via string patterns
-// and verify the full integration by checking that the CLI outputs would be parsed correctly.
 describe('Model ID validation', () => {
   it('accepts opencode/ prefixed model IDs', () => {
-    const looksLikeModelId = (v: string): boolean => {
-      if (v.length < 3 || v.length > 80) return false;
-      if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
-      if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
-      return (
-        /[._:/]/.test(v) ||
-        /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(
-          v,
-        )
-      );
-    };
-
     expect(looksLikeModelId('opencode/big-pickle')).toBe(true);
     expect(looksLikeModelId('opencode-go/deepseek-flash')).toBe(true);
     expect(looksLikeModelId('opencode-go/glm-5.1')).toBe(true);
   });
 
   it('accepts claude model IDs', () => {
-    const looksLikeModelId = (v: string): boolean => {
-      if (v.length < 3 || v.length > 80) return false;
-      if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
-      if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
-      return (
-        /[._:/]/.test(v) ||
-        /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(
-          v,
-        )
-      );
-    };
-
     expect(looksLikeModelId('claude-fable-5')).toBe(true);
     expect(looksLikeModelId('claude-opus-5')).toBe(true);
     expect(looksLikeModelId('claude-sonnet-5')).toBe(true);
@@ -95,18 +79,6 @@ describe('Model ID validation', () => {
   });
 
   it('rejects prose that appears in CLI banners', () => {
-    const looksLikeModelId = (v: string): boolean => {
-      if (v.length < 3 || v.length > 80) return false;
-      if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
-      if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
-      return (
-        /[._:/]/.test(v) ||
-        /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(
-          v,
-        )
-      );
-    };
-
     expect(looksLikeModelId('Claude')).toBe(false);
     expect(looksLikeModelId('Ready')).toBe(false);
     expect(looksLikeModelId('Custom')).toBe(false);
@@ -114,31 +86,24 @@ describe('Model ID validation', () => {
   });
 });
 
-describe('Real CLI output parsing', () => {
-  it('parses opencode models output (bare list, captured 2026-09-10)', () => {
-    // The real CLI output contains 34 model IDs including opencode/big-pickle
-    const lines = REAL_OPENCODE_OUTPUT.split('\n').filter(Boolean);
-    expect(lines).toHaveLength(34);
-    expect(lines[0]).toBe('opencode/big-pickle');
-    expect(lines).toContain('opencode/big-pickle');
-    expect(lines).toContain('opencode-go/deepseek-flash');
-    expect(lines).toContain('opencode-go/glm-5.1');
+describe('parseModels on captured shapes', () => {
+  it('parses a bare id list from `opencode models`', () => {
+    const ids = parseModels(OPENCODE_MODEL_LIST, 'opencode').map(m => m.id);
+    expect(ids).toHaveLength(34);
+    expect(ids[0]).toBe('opencode/big-pickle');
+    expect(ids).toContain('opencode-go/deepseek-flash');
+    expect(ids).toContain('opencode-go/glm-5.1');
   });
 
-  it('parses claude models output (markdown table, captured 2026-09-10)', () => {
-    // The real CLI output is a markdown table with 4 models
-    const idPattern = /`([^`]+)`/g;
-    const ids: string[] = [];
-    let match: null | RegExpExecArray;
-    while ((match = idPattern.exec(REAL_CLAUDE_OUTPUT)) !== null) {
-      if (match[1] && match[1] !== '/model' && match[1] !== '/fast') {
-        ids.push(match[1]);
-      }
-    }
-    expect(ids).toHaveLength(4);
-    expect(ids).toContain('claude-fable-5');
-    expect(ids).toContain('claude-opus-5');
-    expect(ids).toContain('claude-sonnet-5');
-    expect(ids).toContain('claude-haiku-4-5-20251001');
+  it('pulls the ids out of a chat reply and leaves its prose behind', () => {
+    const ids = parseModels(CLAUDE_CHAT_REPLY, 'claude').map(m => m.id);
+    expect(ids).toEqual([
+      'claude-fable-5',
+      'claude-opus-5',
+      'claude-sonnet-5',
+      'claude-haiku-4-5-20251001',
+    ]);
+    expect(ids).not.toContain('/model');
+    expect(ids).not.toContain('/fast');
   });
 });
