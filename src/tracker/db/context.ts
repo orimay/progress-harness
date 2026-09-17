@@ -34,6 +34,18 @@ function contextEmbeddingText(t: { text: string; tags: string[] }): string {
  */
 const CONTEXT_OLDEST_FIRST = 'SELECT * FROM context ORDER BY created_at ASC, id ASC';
 
+/** Resolves a set of context ids in one primary-key lookup (`FROM $ids`, not `WHERE id IN $ids`
+ * — the latter degrades to a table scan). Ids with no row are simply absent from the result, which
+ * is what the callers' `if (row)` guards already expect. */
+async function contextsByIds(
+  db: Surreal,
+  ids: RecordId<'context'>[],
+): Promise<Map<string, ContextRecord>> {
+  if (ids.length === 0) return new Map();
+  const [rows] = await db.query<[ContextRecord[]]>('SELECT * OMIT embedding FROM $ids', { ids });
+  return new Map((rows ?? []).map(c => [c.id.toString(), c] as const));
+}
+
 export interface InsertContextOptions {
   /** Pre-computed embedding — lets tests skip loading the real model. */
   embedding?: number[];
@@ -231,7 +243,7 @@ export async function unlinkContext(
 
   const stillReferenced = (await getReferencingTasks(db, ctxId)).length > 0;
   if (!stillReferenced) {
-    await db.query('UPDATE $id SET counter = 1000', { id: ctxId });
+    await db.query('UPDATE $id SET counter = $counter', { counter: CONTEXT_ORPHAN_COUNTER, id: ctxId });
   }
 }
 
@@ -349,9 +361,11 @@ export async function uncorrectContext(
  * and `DEFINE FIELD` does not backfill, so every row written before the column existed reads it
  * as NONE: the `?? []` is load-bearing, not defensive. */
 export async function listContextCorrections(db: Surreal): Promise<CorrectionEntry[]> {
-  const [rows] = await db.query<[ContextRecord[]]>(CONTEXT_OLDEST_FIRST);
+  const [rows] = await db.query<[ContextRecord[]]>(
+    'SELECT * OMIT embedding FROM context WHERE corrects != [] AND corrects != NONE ORDER BY created_at ASC, id ASC',
+  );
   const all = rows ?? [];
-  const byId = new Map(all.map(c => [c.id.toString(), c] as const));
+  const byId = await contextsByIds(db, all.flatMap(c => c.corrects ?? []));
 
   const result: CorrectionEntry[] = [];
   for (const entry of all) {
@@ -405,7 +419,7 @@ export async function updateContextText(
  */
 export async function listContexts(db: Surreal): Promise<ContextRecord[]> {
   const [rows] = await db.query<[ContextRecord[]]>(
-    'SELECT * FROM context ORDER BY created_at DESC, id DESC',
+    'SELECT * OMIT embedding FROM context ORDER BY created_at DESC, id DESC',
   );
   return rows ?? [];
 }
@@ -413,11 +427,48 @@ export async function listContexts(db: Surreal): Promise<ContextRecord[]> {
 /** The `expiring` page's context review pool: every context entry with an active countdown (`counter IS NOT NONE` —
  * orphaned, ticking toward deletion), sorted ascending so the closest-to-expiry entry (including
  * any already at/below zero) reviews first. */
-export async function listCountingDownContexts(db: Surreal): Promise<ContextRecord[]> {
-  const [rows] = await db.query<[ContextRecord[]]>(CONTEXT_OLDEST_FIRST);
-  return (rows ?? [])
-    .filter(c => c.counter !== undefined)
-    .sort((a, b) => (a.counter ?? 0) - (b.counter ?? 0));
+/** The counter orphaning stamps on a context row (`counter = 1000`), and therefore the ceiling of
+ * every live countdown — a horizon of this value selects the whole counting-down pool. */
+export const CONTEXT_ORPHAN_COUNTER = 1000;
+
+export async function listCountingDownContexts(
+  db: Surreal,
+  within: number,
+): Promise<ContextRecord[]> {
+  // Filtered and sorted BY THE DATABASE, not by JS over the whole table. `created_at, id` trails
+  // `counter` so that entries sharing a countdown keep `CONTEXT_OLDEST_FIRST`'s order — which is
+  // what the old JS did, since `Array.prototype.sort` is stable over the order that query returned.
+  //
+  // `counter > -1e308` and NOT `counter != NONE`, though they select the same rows: only the range
+  // test can use the `context_counter` index. `!=` and `IS NOT NONE` both compile to a table scan
+  // (`EXPLAIN`), the same trap `LIVE_STATES` documents for `state` in db/tasks.ts. The bound is the
+  // bottom of the double range rather than `0`, so a counter that ever goes negative still counts
+  // as counting down instead of silently dropping out of the review pool.
+  //
+  // `counter <= $within` bounds the read to rows actually near expiry — a RANGE on the indexed
+  // column rather than a `LIMIT`, which would still sort the whole pool before throwing the tail
+  // away. The totals the `expiring` page prints come from `countCountingDownContexts` instead.
+  // `OMIT embedding` because none of these rows' 384 floats are read: the page prints a counter
+  // and a clamped snippet of `text`.
+  const [rows] = await db.query<[ContextRecord[]]>(
+    'SELECT * OMIT embedding FROM context WHERE counter > -1e308 AND counter <= $within ' +
+      'ORDER BY counter ASC, created_at ASC, id ASC',
+    { within },
+  );
+  return rows ?? [];
+}
+
+/** How many rows `listCountingDownContexts` is showing the head of, and how many of those are
+ * already at zero — the `expiring` page wants both as NUMBERS (a total and an "already expired"
+ * tally), so the database counts and the wire carries two integers. */
+export async function countCountingDownContexts(
+  db: Surreal,
+): Promise<{ atZero: number; total: number }> {
+  const [totals, zeros] = await db.query<[{ n: number }[], { n: number }[]]>(
+    'SELECT count() AS n FROM context WHERE counter > -1e308 GROUP ALL;' +
+      'SELECT count() AS n FROM context WHERE counter > -1e308 AND counter <= 0 GROUP ALL;',
+  );
+  return { atZero: zeros?.[0]?.n ?? 0, total: totals?.[0]?.n ?? 0 };
 }
 
 export interface SupersededEntry {
@@ -431,9 +482,14 @@ export interface SupersededEntry {
  * stored `is_superseded` flag) by finding, for each entry, whichever OTHER entry's `supersedes`
  * points back at it. */
 export async function listSupersededContexts(db: Surreal): Promise<SupersededEntry[]> {
-  const [rows] = await db.query<[ContextRecord[]]>(CONTEXT_OLDEST_FIRST);
+  const [rows] = await db.query<[ContextRecord[]]>(
+    'SELECT * OMIT embedding FROM context WHERE supersedes != NONE ORDER BY created_at ASC, id ASC',
+  );
   const all = rows ?? [];
-  const byId = new Map(all.map(c => [c.id.toString(), c] as const));
+  const byId = await contextsByIds(
+    db,
+    all.flatMap(c => (c.supersedes ? [c.supersedes] : [])),
+  );
 
   const result: SupersededEntry[] = [];
   for (const entry of all) {
@@ -597,8 +653,26 @@ export function olderFirst(pair: NearDuplicatePair): [ContextRecord, ContextReco
  * The guard lives HERE and not on the page because it is a property of the DATA, not of one
  * reader: every caller of `findNearDuplicateContextPairs` needs it, and a page that also has to
  * report how many rows were skipped must ask the same question with the same answer. */
-export function hasContextEmbedding(entry: ContextRecord): boolean {
-  return Array.isArray(entry.embedding) && entry.embedding.length > 0;
+export function hasContextEmbedding(
+  entry: ContextRecord,
+): entry is ContextRecord & { embedding: number[] } {
+  return Array.isArray(entry.embedding);
+}
+
+/** The same question as `hasContextEmbedding`, asked of the WHOLE TABLE as two numbers: how many
+ * rows exist and how many of them carry a vector the duplicates pass can compare. The `context`
+ * page prints exactly that ("Scanned N of M …"), and it must not read M rows to say it — the
+ * rows it would read are the 384-float embeddings themselves, which is the one column no reader
+ * of this line wants. `listContexts` cannot answer it either: that read `OMIT`s `embedding`, so
+ * every row comes back looking unscannable. */
+export async function countScannableContexts(
+  db: Surreal,
+): Promise<{ scannable: number; total: number }> {
+  const [totals, withVector] = await db.query<[{ n: number }[], { n: number }[]]>(
+    'SELECT count() AS n FROM context GROUP ALL;' +
+      'SELECT count() AS n FROM context WHERE embedding != NONE GROUP ALL;',
+  );
+  return { scannable: withVector?.[0]?.n ?? 0, total: totals?.[0]?.n ?? 0 };
 }
 
 /** Near-duplicate discovery pass (spec: "finds pairs of context entries with cosine similarity

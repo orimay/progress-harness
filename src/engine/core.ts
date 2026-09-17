@@ -9,6 +9,9 @@
 export interface GuideCounts {
   open: number;
   active: number;
+  /** Tasks awaiting an independent check (state `validating`). Optional because a tracker build
+   *  that predates the state simply never reports one — absent means 0. */
+  validating?: number;
   blocked: number;
   questions: number;
   feedback: number;
@@ -42,7 +45,7 @@ export interface GuideCounts {
  * worker must be gated by its own pool only — otherwise a triage worker is held hostage by the
  * tasks it just created, and a task worker by messages it must never touch.
  */
-export type WorkerRole = 'triage' | 'task';
+export type WorkerRole = 'task' | 'triage';
 
 export type GateDecision =
   | { action: 'done' }
@@ -132,7 +135,7 @@ export function decideGate(input: {
   // so a drained triage worker was told forever that a fulfillment page was pending and could
   // never stop (observed 11+ identical repeats in one session). The JSON page marker is the one
   // string only an actual fulfillment page emits.
-  if (/"page":"fulfillment"/.test(input.stepOut)) {
+  if (input.stepOut.includes('"page":"fulfillment"')) {
     return { action: 'fulfillment', nextContinues: input.continues + 1 };
   }
   return { action: 'done' };

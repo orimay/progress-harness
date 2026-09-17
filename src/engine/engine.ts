@@ -44,10 +44,10 @@ import {
   stepBlock,
   stepBlockFallback,
   taskChangedBlock,
+  waitReminderLine,
   workerAskGuardBlock,
   workerParentStagnantRelease,
   workerParentStepBlock,
-  waitReminderLine,
 } from './messages.ts';
 
 export interface StopInput {
@@ -160,7 +160,7 @@ type StopOutcome =
     }
   | {
       action: 'release';
-      reason: 'stagnant' | 'hard-ceiling' | 'worker-stagnant' | 'held-elsewhere';
+      reason: 'hard-ceiling' | 'held-elsewhere' | 'stagnant' | 'worker-stagnant';
       message: string;
       askMode: boolean;
     };
@@ -519,8 +519,8 @@ export interface TaskChangeInput {
 }
 
 export type TaskChangeResult =
-  | { action: 'silent'; reason: 'no-active-task' | 'other-task' }
-  | { action: 'notify'; task: string; message: string };
+  | { action: 'notify'; task: string; message: string }
+  | { action: 'silent'; reason: 'no-active-task' | 'other-task' };
 
 /** `task:abc` and `abc` are the same task — the tracker prints both forms. */
 function sameTask(a: string, b: string): boolean {

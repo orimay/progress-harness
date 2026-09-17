@@ -26,9 +26,9 @@ export interface LiveAgent {
   /** The Task call's description, or '' when the sentinel carries none. */
   description: string;
   /** Epoch SECONDS the agent was spawned; null when the sentinel is unreadable. */
-  startedAt: number | null;
+  startedAt: null | number;
   /** Process that spawned it; null when the sentinel recorded none (then it cannot be verified). */
-  pid: number | null;
+  pid: null | number;
 }
 
 /** Does this process exist? Any error other than "not permitted" means it does not. */
@@ -39,7 +39,7 @@ export function pidAlive(pid: number): boolean {
     return true;
   } catch (err) {
     // EPERM: it exists, it just is not ours to signal.
-    return (err as { code?: string } | null)?.code === 'EPERM';
+    return (err as null | { code?: string })?.code === 'EPERM';
   }
 }
 
@@ -113,7 +113,7 @@ export interface AgentWait {
   /** The task that agent was briefed with — the gate quiets for that task and no other. */
   task: string;
   /** Epoch SECONDS the assertion lapses at; null when unreadable (treated as long expired). */
-  expiresAt: number | null;
+  expiresAt: null | number;
 }
 
 /** Every wait the parent has recorded under `projectDir`. Never throws. */

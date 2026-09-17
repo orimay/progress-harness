@@ -6,7 +6,7 @@
  * original behaviour). Each harness wires its own profile at startup.
  */
 
-export type RuntimeId = 'claude' | 'opencode' | 'vscode' | 'unknown';
+export type RuntimeId = 'claude' | 'opencode' | 'unknown' | 'vscode';
 
 export interface Capability {
   runtime: RuntimeId;

@@ -57,22 +57,22 @@ describe('accountGroups', () => {
   it('groups by detected CLI and keeps every account of a CLI as its own row', () => {
     const groups = accountGroups(dev([]));
     expect(groups.map(g => g.backend)).toEqual(['claude', 'opencode']);
-    expect(groups[0]!.label).toBe('Claude Code CLI');
+    expect(groups[0].label).toBe('Claude Code CLI');
     // Two rows under ONE CLI — the case a single-account fixture cannot distinguish.
-    expect(groups[0]!.rows.map(r => r.account.label)).toEqual([PERSONAL, WORK]);
-    expect(groups[1]!.rows).toHaveLength(1);
+    expect(groups[0].rows.map(r => r.account.label)).toEqual([PERSONAL, WORK]);
+    expect(groups[1].rows).toHaveLength(1);
     // Nothing is in use before the user has picked an account, and no row invents a profile.
-    expect(groups[0]!.rows.every(r => !r.inUse && !r.profile)).toBe(true);
+    expect(groups[0].rows.every(r => !r.inUse && !r.profile)).toBe(true);
   });
 
   it('marks exactly the account whose profile is stored, and the one roles fall back to', () => {
     const stored: Profile[] = [
       { name: 'claude:work', backend: 'claude', claudeProfile: 'work', account: WORK, models: [] },
     ];
-    const rows = accountGroups(dev(stored, 'claude:work'))[0]!.rows;
+    const rows = accountGroups(dev(stored, 'claude:work'))[0].rows;
     expect(rows.map(r => r.inUse)).toEqual([false, true]);
     expect(rows.map(r => r.active)).toEqual([false, true]);
-    expect(rows[1]!.adopted).toBe(false);
+    expect(rows[1].adopted).toBe(false);
   });
 
   it('shows a profile from the tool-first era on the account it has always run as', () => {
@@ -80,14 +80,14 @@ describe('accountGroups', () => {
     const legacy: Profile[] = [
       { name: 'default', backend: 'claude', claudeProfile: '', account: PERSONAL, models: [] },
     ];
-    const rows = accountGroups(dev(legacy, 'default'))[0]!.rows;
-    expect(rows[0]!.inUse).toBe(true);
-    expect(rows[0]!.active).toBe(true);
+    const rows = accountGroups(dev(legacy, 'default'))[0].rows;
+    expect(rows[0].inUse).toBe(true);
+    expect(rows[0].active).toBe(true);
     // Flagged as kept from an older setup, so the panel can say why its key is not an account id.
-    expect(rows[0]!.adopted).toBe(true);
-    expect(rows[0]!.profile?.name).toBe('default');
+    expect(rows[0].adopted).toBe(true);
+    expect(rows[0].profile?.name).toBe('default');
     // And it does not bleed onto the OTHER claude account.
-    expect(rows[1]!.inUse).toBe(false);
+    expect(rows[1].inUse).toBe(false);
   });
 
   it('has no group for a CLI this machine does not report', () => {
@@ -99,7 +99,7 @@ describe('accountGroups', () => {
 
 describe('useAccountIntent', () => {
   it('names a discovered account and carries nothing else', () => {
-    expect(useAccountIntent(ACCOUNTS[1]!)).toEqual({
+    expect(useAccountIntent(ACCOUNTS[1])).toEqual({
       type: 'useAccount',
       accountId: 'claude:work',
     });

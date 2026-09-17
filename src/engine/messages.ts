@@ -49,7 +49,7 @@ export function injectedContext(opts: {
     '',
     'Task needs USER decision? Park it on the task, do not ask in chat:',
     '  step \'{"page":"question","task":"<task id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}\'',
-    `Write the ask to stand alone: decision, options, context in plain language. Each answer → record on task (reopens for work): step '{"page":"answer","task":"<id>","question":"<question id>","answer":"..."}'.`,
+    'Write the ask to stand alone: decision, options, context in plain language. Each answer → record on task (reopens for work): step \'{"page":"answer","task":"<id>","question":"<question id>","answer":"..."}\'.',
     '',
     `Once all else drained, remaining questions go out as back-to-back ${opts.askTool} calls of at most 4 questions each, one after another with no work in between, until ZERO questions remain parked.`,
     '',
@@ -435,7 +435,7 @@ export function heldElsewhereRelease(opts: { guideCmd: string; counts: GuideCoun
   return [
     `progress-guide: task lane held by a worker outside this session (${opts.counts.open} open, ` +
       `${opts.counts.active} in-progress) — nothing here to spawn or watch. Ending the turn; the next ` +
-      `real signal (a new message, or a task-notification from a worker this session spawned) is what ` +
+      'real signal (a new message, or a task-notification from a worker this session spawned) is what ' +
       `resumes it, not a check-back. ${opts.guideCmd} step '{"role":"task"}' re-surfaces the same task ` +
       'once it is free, if this session is what picks it back up.',
   ].join('\n');

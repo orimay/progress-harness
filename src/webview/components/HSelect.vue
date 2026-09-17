@@ -1,5 +1,5 @@
 <script lang="ts">
-  export type HSelectBadge = {
+  export interface HSelectBadge {
     label: string;
     /** Hover text explaining the chip (e.g. "USD per 1M tokens"). */
     title?: string;
@@ -8,16 +8,16 @@
     icon?: string;
     /** Extra Tailwind classes for the chip (colour coding: text + border tint). */
     chipClass?: string;
-  };
+  }
 
-  export type HSelectSubOption = {
+  export interface HSelectSubOption {
     value: string;
     label: string;
     detail?: string;
     disabled?: boolean;
-  };
+  }
 
-  export type HSelectOption = {
+  export interface HSelectOption {
     value: string;
     label: string;
     detail?: string;
@@ -30,7 +30,7 @@
      *  out — it never laps over the list. A row with children is a group header: hover/ArrowRight
      *  to reveal, clicks on the row itself are ignored. */
     children?: HSelectSubOption[];
-  };
+  }
 
   const BADGE_ICONS: Record<string, string> = {
     zap: '<polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
@@ -57,11 +57,11 @@
    */
   defineOptions({ inheritAttrs: false });
 
-  type Emit = {
+  interface Emit {
     change: [value: string];
     /** A nested child was picked: { group: the parent option's value, value: the child's value }. */
     subchange: [{ group: string; value: string }];
-  };
+  }
 
   const props = withDefaults(
     defineProps<{
@@ -78,8 +78,8 @@
       ariaLabel?: string;
       /** How many of the selected option's badges to show on the closed control (0 = all). */
       badgeLimit?: number;
-      size?: 'sm' | 'md' | 'lg';
-      width?: 'auto' | 'sm' | 'md' | 'lg' | 'fluid' | 'grow';
+      size?: 'lg' | 'md' | 'sm';
+      width?: 'auto' | 'fluid' | 'grow' | 'lg' | 'md' | 'sm';
     }>(),
     { placeholder: 'Select…', badgeLimit: 0, size: 'md', width: 'auto' },
   );
@@ -95,8 +95,8 @@
   const rowAnchor = (i: number): string => `${uid}-r${i}`;
 
   const open = ref(false);
-  const hoverSub = ref<string | null>(null);
-  let subTimer: ReturnType<typeof setTimeout> | null = null;
+  const hoverSub = ref<null | string>(null);
+  let subTimer: null | ReturnType<typeof setTimeout> = null;
   const rootEl = ref<HTMLDivElement | null>(null);
   const triggerEl = ref<HTMLButtonElement | null>(null);
   const panelEl = ref<HTMLDivElement | null>(null);

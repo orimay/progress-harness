@@ -40,23 +40,23 @@ describe('webview preview harness survives a build', () => {
     // Whatever lives in the publicDir, not just the two named above — a third preview asset must
     // be copied too, and this fails the day it is not.
     const sources = readdirSync(previewSrc, { withFileTypes: true })
-      .filter((e) => e.isFile())
-      .map((e) => e.name)
+      .filter(e => e.isFile())
+      .map(e => e.name)
       .sort();
     expect(sources.length).toBeGreaterThan(0);
 
-    const missing = sources.filter((name) => !existsSync(resolve(distWeb, name)));
+    const missing = sources.filter(name => !existsSync(resolve(distWeb, name)));
     expect(
       missing,
       `dist/web is missing preview asset(s) ${missing.join(', ')} — vite's publicDir/copyPublicDir ` +
-        `must keep src/webview/preview in the build output; re-run \`npm run build:web\``,
+        'must keep src/webview/preview in the build output; re-run `npm run build:web`',
     ).toEqual([]);
 
     for (const name of sources) {
       expect(
         sha256(resolve(distWeb, name)),
         `dist/web/${name} differs from src/webview/preview/${name} — the built copy has drifted ` +
-          `from the tracked source; re-run \`npm run build:web\``,
+          'from the tracked source; re-run `npm run build:web`',
       ).toBe(sha256(resolve(previewSrc, name)));
     }
   });

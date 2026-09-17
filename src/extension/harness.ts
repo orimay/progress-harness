@@ -1,7 +1,7 @@
 import type { Channel } from '../engine/messages.ts';
 import type { EffortLevel, Profile, WorkerRole } from '../shared/protocol.ts';
-import { VSCODE_CAPABILITY, type Capability } from '../engine/capability.ts';
-import { normalizeCounts, type GuideCounts } from '../engine/core.ts';
+import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
+import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
 import { planWorker } from './agent-runtime.ts';
 /**
@@ -34,9 +34,19 @@ export type WorkerReporter = (update: WorkerUpdate) => void;
 
 export interface WorkerUpdate {
   agent: string;
-  state: 'starting' | 'working' | 'waiting' | 'returned' | 'failed';
+  state: 'failed' | 'returned' | 'starting' | 'waiting' | 'working';
   message: string;
   lane?: WorkerRole;
+  /** The task this worker is on, when it is on one. Carried so the board can say WHAT the worker is
+   *  doing and link to it, instead of printing the brief line and nothing else. */
+  taskId?: string;
+  /**
+   * The worker's OWN last move — the `guide step` page it just called. The rest of an update is the
+   * host talking about the worker ("spawning", "running"); this is the worker talking about itself,
+   * and it is also the clock the board's staleness signal runs on: no step for N minutes is the
+   * difference between a worker that is busy and one that has stopped being anything.
+   */
+  step?: { page?: string; task?: string; at: string };
 }
 
 /** Which profile + model (and effort) runs a given kind of work (null = lane disabled / unconfigured). */
@@ -86,6 +96,37 @@ async function readCounts(): Promise<{ counts: GuideCounts | null; exit: number;
 async function readNext(): Promise<string> {
   try {
     return await runGuide(['step', JSON.stringify({ page: 'next', probe: true })], {
+      timeoutMs: 30_000,
+    });
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Read the full page index — `{"help":"all"}` is one in-process tracker call, and its output
+ * becomes part of the brief, so a worker never needs to spend a round trip (and its own tokens)
+ * discovering what pages exist. See the briefing below: this is load-bearing against the "the
+ * worker burns a turn on {"help":"all"}" loop every new agent starts with.
+ */
+async function readHelpIndex(): Promise<string> {
+  try {
+    return await runGuide(['step', JSON.stringify({ help: 'all' })], { timeoutMs: 30_000 });
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The actual WORK page of the in-progress task, rendered by the tracker as a resume brief — the
+ * equivalent of `readNext` for the RESUME case, so the brief can hand the resumed worker the full
+ * current contract (body, ACs, its own work log) without a first navigation call. `probe:true`
+ * keeps it read-only: the router's claim-on-read branch is what `next` feeds, and resume must
+ * never claim a second task — the one being resumed is already in_progress.
+ */
+async function readWorkPage(): Promise<string> {
+  try {
+    return await runGuide(['step', JSON.stringify({ page: 'work', role: 'task', probe: true })], {
       timeoutMs: 30_000,
     });
   } catch {
@@ -171,7 +212,10 @@ export async function runHarness(
       // The worker's final step page is the next gate's `stepOut` — the page that NAMES the next task.
       stepOut = workerRes.lastStepOut;
 
-      // Independent validation pass against the task the worker just finished.
+      // Independent validation pass against the task the worker just finished. INLINE here because
+      // this loop is the dead gate-exerciser above, and a sequential spawner is what it models —
+      // the LIVE path hands the id to the validate lane instead, and does not wait on it
+      // (`validate-supervisor.ts`).
       const validate = ctx.assignments.validate;
       if (role === 'task' && workerRes.workedTaskId && validate) {
         const v = await runWorker(ctx, validate, {
@@ -200,6 +244,14 @@ interface RunWorkerOpts {
   taskId?: string;
   /** The ONE message a triage worker is being spawned for, so its brief names its single unit. */
   messageId?: string;
+  /**
+   * True when the task handed off is ALREADY `in_progress` — a worker was interrupted mid-run and
+   * this spawn is the RESUME. The supervisor selects the active task before the next leaf (see
+   * `task-supervisor.ts`), so this is how the brief knows to re-read the work page and continue
+   * from the task's `work_log` instead of restarting it from scratch. `false`/unset = a fresh
+   * open task, worked from `start`.
+   */
+  resume?: boolean;
 }
 
 /** Run ONE worker to completion: a `claude -p` / `opencode run` subprocess doing one unit of work. */
@@ -208,15 +260,16 @@ export async function runWorker(
   asg: WorkerAssignment,
   opts: RunWorkerOpts,
 ): Promise<WorkerResult> {
-  const { role, taskId, messageId } = opts;
+  const { role, taskId, messageId, resume } = opts;
   ctx.onUpdate?.({
     agent: `worker-${taskId && role === 'validate' ? 'validate' : role}`,
     lane: role,
+    taskId,
     state: 'starting',
-    message: `spawning ${role} worker via ${asg.profile.backend} (${asg.model})${taskId ? ` on ${taskId}` : ''}`,
+    message: `spawning ${role} worker via ${asg.profile.backend} (${asg.model})${taskId ? ` on ${taskId}` : ''}${resume ? ' (resume)' : ''}`,
   });
 
-  const brief = await briefText(ctx, role, taskId, messageId);
+  const brief = await briefText(ctx, role, taskId, messageId, resume);
   const timeoutMs = ctx.workerTimeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
   const run = planWorker({
     role,
@@ -227,12 +280,25 @@ export async function runWorker(
     guideCliBin: ctx.guideCliBin,
     nodeBin: ctx.nodeBin,
     projectRoot: ctx.projectRoot,
+    subject: taskId ?? messageId,
     timeoutMs,
+    onStep: step =>
+      ctx.onUpdate?.({
+        agent: `worker-${role}`,
+        lane: role,
+        // A worker that started a task the dispatch did not name (the `next` pool case) tells us
+        // WHICH task on its own `start` call — so the row can link the task it is really on.
+        taskId: step.task ?? taskId,
+        state: 'working',
+        message: stepMessage(step),
+        step,
+      }),
   });
 
   ctx.onUpdate?.({
     agent: `worker-${role}`,
     lane: role,
+    taskId,
     state: 'working',
     message: `${asg.profile.backend} worker running (${asg.model})`,
   });
@@ -242,6 +308,7 @@ export async function runWorker(
     ctx.onUpdate?.({
       agent: `worker-${role}`,
       lane: role,
+      taskId,
       state: 'failed',
       message: `worker ${role} did not return before ${Math.round(timeoutMs / 1000)}s limit`,
     });
@@ -249,6 +316,7 @@ export async function runWorker(
     ctx.onUpdate?.({
       agent: `worker-${role}`,
       lane: role,
+      taskId,
       state: 'returned',
       message: `worker ${role} done (${Math.round(out.durationMs / 1000)}s)`,
     });
@@ -262,27 +330,103 @@ async function briefText(
   role: WorkerRole,
   taskId?: string,
   messageId?: string,
+  resume?: boolean,
 ): Promise<string> {
   const next = role === 'task' || role === 'triage' ? await readNext() : '';
+  const index = role === 'task' || role === 'triage' ? await readHelpIndex() : '';
+  const work = resume ? await readWorkPage() : '';
   const roleLine =
     role === 'triage'
       ? `TRIAGE worker: turn ONE unprocessed message into tasks. Never execute tasks.${messageId ? ` You were spawned for ${messageId} — work that message only.` : ''} One message per wake, then return.`
       : role === 'validate'
-        ? `VALIDATE worker: independently verify task ${taskId ?? '(see the dispatch page)'} was actually completed.`
-        : `TASK worker: execute exactly ONE task${taskId ? ` (${taskId})` : ''}, then return.`;
+        ? `VALIDATE worker: task ${taskId ?? '(see the dispatch page)'} is in state "validating" — its own worker called it finished and NOTHING has checked that yet. It is not done, and it does not become done unless you say so. Independently verify it.`
+        : resume
+          ? `TASK worker: RESUME task ${taskId ?? '(the in-progress one)'} where the previous worker left off, then return.`
+          : `TASK worker: execute exactly ONE task${taskId ? ` (${taskId})` : ''}, then return.`;
+  /** The progress-log mandate — the ONLY record a later resume or the validator has of this run. */
+  const progressRule =
+    'AFTER EACH REAL CHUNK OF WORK, record progress so a later resume picks up from there instead of restarting: ' +
+    '{"page":"progress","task":"<id>","text":"<what was actually accomplished>"}. Purely additive; append, never rewrite. ' +
+    'Keep entries concrete ("built X, wired Y, verified Z"), one per real step. ' +
+    // The cadence is what makes the board's quiet warning mean something. Without it, "no tracker
+    // call in 10 minutes" reads the same for a worker deep in a build and one that has stopped
+    // being anything — and the user gets the "working, nothing happening" board this fixes.
+    'Do not go longer than ~10 minutes of work without one: the board reads your tracker calls as the ' +
+    'signal that you are still going, and a long silence is shown to the user as a worker that may be stuck. ' +
+    'If a step is genuinely long (a build, a big read), log what you are about to do before you start it. ' +
+    'ALSO record the reasoning in the same log, prefixed inside "text": "[finding] <what you learned that was not obvious>" ' +
+    'when you discover something, and "[decision] <what you chose and why>" when you discard an approach or pick one. ' +
+    'A later resume and the validator read exactly these words, so write them for an engineer who was not in the room.';
+  /**
+   * How every piece of prose this worker writes must READ — stated as a POINTER, not a copy.
+   *
+   * Everything a worker puts in a tracker prose field (ask, verify, summary, acceptance criteria,
+   * evidence, progress/finding/decision lines) is rendered as MARKDOWN on the harness Board and
+   * Tasks panels, and questions are read by the user rather than by another agent. The rules for
+   * both live in ONE place — the tracker's `{"help":"writing"}` topic — because a rule repeated in
+   * the brief AND on five pages is a rule that drifts: the copies go stale and the worker obeys
+   * whichever it read last. The brief carries only the two facts that make a worker go and look:
+   * that a human reads this and that markdown is the display format.
+   */
+  const writingRule =
+    'EVERY prose field you send (ask, verify, summary, acceptance criteria, evidence, progress/finding/decision text) is rendered as MARKDOWN in a UI a HUMAN reads, and a question is read by the USER, not by an agent. ' +
+    'Read {"help":"writing"} before you write the first one — it is the one place the format and plain-language rules live.';
+  /**
+   * No nested agents, in the brief as well as on the pages.
+   *
+   * A lane worker IS the fresh agent: spawned for one unit of work and discarded after it. Handing
+   * that work to a subagent buys a second empty context inside an empty one, and costs everything
+   * the board can see — measured 2026-09-16, two lanes at "working" for 25 minutes while their
+   * subagents (7-10 minutes apiece) did the actual work, unlogged and unattributed. The tracker
+   * already has the mechanism for "too big for one go", and it leaves rows behind: decomposition.
+   * `{"page":"start"}` says the same thing (`subagentDispatchBlock`); the brief says it first,
+   * because the Agent tool is reached for before the first page is ever read.
+   */
+  const noSubagentsRule =
+    'Do NOT spawn subagents (the Agent/Task tool) for any part of this. You are the fresh agent for this unit of work. ' +
+    'Where you would have briefed subagents, file those briefs as CHILD TASKS instead — one call each: ' +
+    '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
+    'That hands your task back to the pool and ENDS YOUR RUN: the children are worked one at a time before it, ' +
+    'and the task itself comes back around once they are all done — to gather their results, file another round if it needs one, or finish.';
   const tail =
     role === 'validate'
       ? [
+          'You have ONE job and ONE task: the verdict on the task named above. You have no backlog. Do not start, pick up, or work any other task, and do not spawn subagents — if a page names another task, that is not an instruction to you.',
           'Read the task with {"page":"start","task":"<id>"}. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs). Do NOT trust the task worker.',
-          'If every criterion is genuinely met: re-send the completion check ({"page":"complete","task":"<id>",...}) with evidence so the task stays done.',
-          'If ANY criterion is not met: park an actionable review decision on the task with {"page":"question","task":"<id>","ask":"...","verify":"...","summary":"..."} naming exactly what is missing.',
+          'The work log on that page holds progress AND the worker\'s recorded findings/decisions ("[finding] ..." / "[decision] ...") — read them before judging an apparent gap; a recorded decision may be exactly why a change that looks missing is not.',
+          'AFTER EACH REAL CHUNK OF WORK, record what you established so a killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"} — purely additive; append, never rewrite.',
+          'If every criterion is genuinely met: send the completion check ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — that second completion is what moves the task from "validating" to done, and it is recorded as a separate, independent claim beside the worker\'s. Nothing else marks it done.',
+          // USER RULING, 2026-09-17: unfinished work is not a question. A validator that finds a
+          // gap and asks the user about it parks the task on a human for something no human has to
+          // decide — and if the finding is WRONG (one of the three that produced this ruling was:
+          // it claimed a prompt change was never made, and both copies carried it), the question
+          // hides the error behind a wait, where sending the task back would have had the next
+          // worker check. `reject` is the one call that records the gaps and reopens.
+          'If ANY criterion is not met: send the task BACK to a worker, do not ask the user. ONE call: {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}],"reason":"<one line>"} — it records each gap against its criterion and returns the task to "open". One entry per distinct gap; several may name the same "ac".',
+          'Write each "gap" as the missing THING, not as a failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): the next worker acts on those words, reads them under that criterion on its dispatch brief, and cannot re-run a check you did not describe.',
+          'A QUESTION is ONLY for a decision the USER genuinely has to make — a preference, a priority, a trade-off you cannot settle from the repo, the task and its log. "The work is not finished" is never that. If you are about to ask whether the task should stay open, you already have the answer: reject it.',
+          writingRule,
           "Never edit the task's prose. Never ask the user directly. Return when you have a verdict.",
         ].join('\n')
-      : [
-          `Start from this page:\n${next}`,
-          'Do the ONE unit of work, then return when done or blocked. Park decisions as questions.',
-          'Never ask the user directly.',
-        ].join('\n');
+      : resume
+        ? [
+            `RESUME — the task is already in_progress. Read its full current brief (body, ACs, and the work log of what was already done):\n${work || '{"page":"work","role":"task"}'}`,
+            'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. The supervisor treats a resumed worker that adds no progress entry as having made no progress; logging is what proves this attempt ran.',
+            'THEN do exactly what the ▶ NEXT STEP line on the work page says. If it needs several steps, they are the outline of this run.',
+            progressRule,
+            writingRule,
+            noSubagentsRule,
+            'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when done or blocked.',
+            'Park decisions as questions. Never ask the user directly.',
+          ].join('\n')
+        : [
+            `Start from this page:\n${next}`,
+            progressRule,
+            writingRule,
+            noSubagentsRule,
+            'Do the ONE unit of work, then return when done or blocked. Park decisions as questions.',
+            'Never ask the user directly.',
+          ].join('\n');
   return [
     '[progress-guide harness brief]',
     roleLine,
@@ -297,9 +441,42 @@ async function briefText(
       '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met"}\n' +
       '  JSON\n' +
       "  The quoted <<'JSON' is required (it stops the shell expanding $ and backticks), and the payload is still ONE JSON object.",
-    'Send {"page":"start","task":"<id>"} first to read the task.',
+    resume
+      ? 'Resume with the BARE {"page":"work","role":"task"} — it re-renders the in-progress task; never {"page":"start"} on a task already in_progress.'
+      : 'Send {"page":"start","task":"<id>"} first to read the task.',
     tail,
-  ].join('\n');
+    // The full page index, rendered in-process ONCE, so the worker never spends its own tokens on
+    // {"help":"all"} — that is the loop this replaces (each navigation round trip is a full agent
+    // call plus the echo). The index is load-bearing, not decoration: it is how a fresh worker
+    // knows {"page":"progress"}, {"page":"work"}, {"page":"complete"}, etc. exist AT ALL.
+    role === 'task' || role === 'triage'
+      ? `— TRACKER PAGES (this is the whole index — do NOT call {"help":"all"}) —\n${index}`
+      : '',
+  ]
+    .filter((line): line is string => line !== '')
+    .join('\n');
+}
+
+/**
+ * The step call, in the reader's words rather than the router's. A page name is an internal token
+ * (`ac`, `extend`, `park`); what the board has to answer is "what is the worker doing", so each
+ * known page is said as the act it performs and anything unknown falls back to the name itself —
+ * a page added later shows up as a page rather than as silence.
+ */
+export function stepMessage(step: { page?: string; task?: string }): string {
+  const PAGES: Record<string, string> = {
+    ac: 'checking off acceptance criteria',
+    complete: 'submitting the task as finished',
+    extend: 'filing child tasks',
+    next: 'looking for the next task',
+    park: 'parking a question',
+    progress: 'recording progress',
+    question: 'parking a question',
+    start: 'reading the task',
+    work: 'reading the work page',
+  };
+  const act = step.page ? (PAGES[step.page] ?? `on the ${step.page} page`) : 'running a guide step';
+  return step.task ? `${act} — ${step.task}` : act;
 }
 
 function countsActionLabel(counts: GuideCounts | null): string {

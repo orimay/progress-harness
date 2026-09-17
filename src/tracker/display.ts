@@ -41,10 +41,10 @@ function stateMarker(task: TaskRecord): string {
   if (blockedBy.length > 0) return `[blocked-by|${blockedBy.map(shortId).join(',')}] `;
 
   switch (task.state) {
-    case 'feedback':
-      return '[feedback] ';
     case 'done':
       return '[done] ';
+    case 'feedback':
+      return '[feedback] ';
     case 'in_progress':
       return '[in-progress] ';
     default:

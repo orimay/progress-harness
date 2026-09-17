@@ -13,7 +13,7 @@
  */
 
 export interface ChatMessage {
-  role: 'user' | 'assistant';
+  role: 'assistant' | 'user';
   content: string;
 }
 
@@ -47,11 +47,14 @@ export interface ExtraTool {
 export interface LlmTurn {
   text: string;
   calls: ToolCall[];
-  stopReason: 'end_turn' | 'tool_use' | 'max_tokens';
+  stopReason: 'end_turn' | 'max_tokens' | 'tool_use';
 }
 
 export class LlmError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
     super(message);
   }
 }
@@ -95,7 +98,7 @@ export async function complete(
           required: ['args'],
         },
       },
-      ...(extraTools ?? []).map((t) => ({
+      ...(extraTools ?? []).map(t => ({
         name: t.name,
         description: t.description,
         input_schema: t.inputSchema ?? { type: 'object' },
@@ -115,7 +118,10 @@ export async function complete(
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new LlmError(`llm request failed: ${err instanceof Error ? err.message : String(err)}`, 0);
+    throw new LlmError(
+      `llm request failed: ${err instanceof Error ? err.message : String(err)}`,
+      0,
+    );
   }
 
   if (!resp.ok) {
@@ -125,7 +131,7 @@ export async function complete(
 
   const data = (await resp.json()) as {
     stop_reason: string;
-    content: Array<
+    content: (
       | { type: 'text'; text: string }
       | {
           type: 'tool_use';
@@ -133,19 +139,19 @@ export async function complete(
           name: string;
           input: Record<string, unknown>;
         }
-    >;
+    )[];
   };
 
   const text = data.content
     .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
-    .map((c) => c.text)
+    .map(c => c.text)
     .join('\n');
   const calls: ToolCall[] = data.content
     .filter(
       (c): c is { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> } =>
         c.type === 'tool_use',
     )
-    .map((c) => ({ name: c.name, input: c.input ?? {} }));
+    .map(c => ({ name: c.name, input: c.input ?? {} }));
 
   return {
     text,

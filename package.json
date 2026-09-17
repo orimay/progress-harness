@@ -1,21 +1,45 @@
 {
   "name": "progress-harness",
   "displayName": "Progress Harness",
-  "description": "A VSCode harness over the progress tracker — spawn workers, drive the gate, and see the whole board (Vue + Tailwind + Tailwind Variants webview, SurrealDB-backed).",
   "version": "0.1.0",
   "private": true,
-  "publisher": "local",
+  "description": "A VSCode harness over the progress tracker — spawn workers, drive the gate, and see the whole board (Vue + Tailwind + Tailwind Variants webview, SurrealDB-backed).",
   "license": "UNLICENSED",
+  "publisher": "local",
   "type": "module",
-  "engines": {
-    "vscode": "^1.90.0"
-  },
   "main": "./dist/extension.cjs",
-  "activationEvents": [
-    "onView:progressHarness.board",
-    "onCommand:progress-harness.openPanel",
-    "onCommand:progress-harness.run"
-  ],
+  "scripts": {
+    "build:ext": "vite build --config vite.ext.config.ts",
+    "build:web": "vite build --config vite.webview.config.ts",
+    "build": "npm run build:web && npm run build:ext && node scripts/sync-installed.mjs",
+    "dev": "vite build --watch --config vite.webview.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "smoke": "node scripts/activation-smoke.mjs",
+    "package": "npm run build && vsce package"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@surrealdb/wasm": "^3.0.3",
+    "@tailwindcss/vite": "^4.0.0",
+    "@vscode/webview-ui-toolkit": "^1.4.0",
+    "class-variance-authority": "^0.7.1",
+    "surrealdb": "^2.0.8",
+    "tailwind-variants": "^0.3.1",
+    "tailwindcss": "^4.0.0",
+    "typebox": "^1.3.6",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/vscode": "^1.90.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^6.0.3",
+    "vite": "^6.0.0",
+    "vite-plus": "0.2.1",
+    "vitest": "^5.0.0"
+  },
   "contributes": {
     "commands": [
       {
@@ -59,11 +83,28 @@
           "items": {
             "type": "object",
             "properties": {
-              "name": { "type": "string" },
-              "backend": { "type": "string", "enum": ["claude", "opencode"] },
-              "claudeProfile": { "type": "string" },
-              "models": { "type": "array", "items": { "type": "string" } },
-              "account": { "type": "string" }
+              "name": {
+                "type": "string"
+              },
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "claude",
+                  "opencode"
+                ]
+              },
+              "claudeProfile": {
+                "type": "string"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "account": {
+                "type": "string"
+              }
             }
           },
           "markdownDescription": "Worker profiles. `claude` runs through your signed-in Claude Code CLI credential profile; `opencode` through the installed opencode CLI and its auth. Edit in the dashboard's Profiles tab."
@@ -73,10 +114,23 @@
           "items": {
             "type": "object",
             "properties": {
-              "role": { "type": "string", "enum": ["triage", "task", "validate"] },
-              "profile": { "type": "string" },
-              "model": { "type": "string" },
-              "effort": { "type": "string" }
+              "role": {
+                "type": "string",
+                "enum": [
+                  "triage",
+                  "task",
+                  "validate"
+                ]
+              },
+              "profile": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "effort": {
+                "type": "string"
+              }
             }
           },
           "markdownDescription": "Which profile (and its model/effort) does each kind of work: triage, task execution, and the independent validate pass. `effort` is one of the levels the bound model's CLI reports for it, passed through as Claude Code's `--effort <level>` or opencode's `--variant <level>`; empty = the CLI's default."
@@ -129,37 +183,13 @@
       }
     }
   },
-  "scripts": {
-    "build:ext": "vite build --config vite.ext.config.ts",
-    "build:web": "vite build --config vite.webview.config.ts",
-    "build": "npm run build:web && npm run build:ext && node scripts/sync-installed.mjs",
-    "dev": "vite build --watch --config vite.webview.config.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run",
-    "smoke": "node scripts/activation-smoke.mjs",
-    "package": "npm run build && vsce package"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "@surrealdb/wasm": "^3.0.3",
-    "@tailwindcss/vite": "^4.0.0",
-    "@vscode/webview-ui-toolkit": "^1.4.0",
-    "class-variance-authority": "^0.7.1",
-    "surrealdb": "^2.0.8",
-    "tailwind-variants": "^0.3.1",
-    "tailwindcss": "^4.0.0",
-    "typebox": "^1.3.6",
-    "vue": "^3.5.13"
-  },
-  "devDependencies": {
-    "@types/node": "^24.10.1",
-    "@types/vscode": "^1.90.0",
-    "@vitejs/plugin-vue": "^5.2.1",
-    "@vscode/vsce": "^3.9.2",
-    "typescript": "^6.0.3",
-    "vite": "^6.0.0",
-    "vite-plus": "0.2.1",
-    "vitest": "^5.0.0"
+  "activationEvents": [
+    "onCommand:progress-harness.openPanel",
+    "onCommand:progress-harness.run",
+    "onView:progressHarness.board"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
   },
   "packageManager": "pnpm@10.33.0"
 }

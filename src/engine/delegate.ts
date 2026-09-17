@@ -14,7 +14,7 @@
 
 import type { LiveAgent } from './liveness.ts';
 import type { Channel } from './messages.ts';
-import { type Capability, canDealWithSubagents } from './capability.ts';
+import { canDealWithSubagents, type Capability } from './capability.ts';
 import { decideGate, type GuideCounts, type WorkerRole } from './core.ts';
 import {
   workerAskAttemptBlock,
@@ -24,7 +24,7 @@ import {
   workerStepBlock,
 } from './messages.ts';
 
-export type WorkMode = 'worker' | 'inline';
+export type WorkMode = 'inline' | 'worker';
 
 export interface WorkModeInput {
   capability: Capability;
@@ -172,7 +172,7 @@ export function abandonedLanes(counts: GuideCounts, live: LiveAgent[] | undefine
  * harness that cannot probe (or found nothing) must never be mistaken for one that observed an
  * empty lane.
  */
-export function recordedLaneFromLive(live: LiveAgent[] | undefined): WorkerRole | null {
+export function recordedLaneFromLive(live: LiveAgent[] | undefined): null | WorkerRole {
   if (!live || live.length === 0) return null;
   let sawTriage = false;
   let sawTask = false;
@@ -219,7 +219,7 @@ export function laneAgentLive(
  * case a fresh spawn defaults to triage (the original single-worker priority: messages before
  * task work).
  */
-export function assignLane(recordedLane: WorkerRole | null): WorkerRole {
+export function assignLane(recordedLane: null | WorkerRole): WorkerRole {
   return recordedLane === 'triage' ? 'task' : 'triage';
 }
 
@@ -284,7 +284,7 @@ export interface SubagentStopInput {
  * This also supersedes the OLD draining contract, which blocked a triage worker back into the
  * queue for every remaining unprocessed message.
  */
-function laneCounts(counts: GuideCounts, role: WorkerRole | undefined): GuideCounts {
+function laneCounts(counts: GuideCounts, role: undefined | WorkerRole): GuideCounts {
   if (role === 'triage') return { ...counts, open: 0, active: 0, unprocessed: 0 };
   if (role === 'task') return { ...counts, unprocessed: 0, open: 0 };
   return counts;
@@ -294,13 +294,13 @@ export type SubagentStopResult =
   | { action: 'allow' }
   | {
       action: 'block';
-      reason: 'step' | 'fulfillment';
+      reason: 'fulfillment' | 'step';
       nextContinues: number;
       message: string;
     }
   | {
       action: 'release';
-      reason: 'defer-questions' | 'defer-fail-closed' | 'defer-stagnant';
+      reason: 'defer-fail-closed' | 'defer-questions' | 'defer-stagnant';
       message: string;
     };
 
@@ -359,7 +359,7 @@ export type SubagentStopResult =
  *      of a page the gate, not the parent, chose to render.
  */
 export function isDispatchPage(stepOut: string): boolean {
-  return /"page":"start"/.test(stepOut);
+  return stepOut.includes('"page":"start"');
 }
 
 /**
@@ -470,7 +470,10 @@ export function onSubagentStop(input: SubagentStopInput): SubagentStopResult {
   }
 }
 
-export type SubagentAskAttemptResult = { action: 'block'; message: string };
+export interface SubagentAskAttemptResult {
+  action: 'block';
+  message: string;
+}
 
 /**
  * A worker tried to ask the user. Workers can never ask (capability.subagentAsks is false on

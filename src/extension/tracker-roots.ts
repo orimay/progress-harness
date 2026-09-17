@@ -41,12 +41,12 @@ export const CHILD_SCAN_DEPTH = 3;
  * too (that includes `.guide` itself, which has no business being recursed).
  */
 export const SKIP_CHILD_DIRS: ReadonlySet<string> = new Set([
-  'node_modules',
-  'dist',
   'build',
+  'coverage',
+  'dist',
+  'node_modules',
   'out',
   'target',
-  'coverage',
   'tmp',
   'vendor',
 ]);
@@ -172,7 +172,7 @@ export function resolveRootChoice(sources: {
 }
 
 /** How far apart two folders are, for the log line a switch writes. `null` when unrelated. */
-export function relationOf(current: string, other: string): TrackerRootKind | null {
+export function relationOf(current: string, other: string): null | TrackerRootKind {
   if (current === other) return TrackerRootKind.current;
   if (other.startsWith(current + sep)) return TrackerRootKind.child;
   if (current.startsWith(other + sep)) return TrackerRootKind.parent;

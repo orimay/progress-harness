@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
 import { runCliOperation } from './cli.ts';
 import { pidAlive, readAgentWaits, readLiveAgents } from './liveness.ts';
 import { useTestTimeout } from './test-timeout.ts';
@@ -16,7 +16,7 @@ function projectDir(): string {
   return dir;
 }
 
-function sentinel(dir: string, name: string, lines: (string | number)[]): void {
+function sentinel(dir: string, name: string, lines: (number | string)[]): void {
   writeFileSync(join(dir, '.guide', name), `${lines.join('\n')}\n`);
 }
 

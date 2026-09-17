@@ -10,7 +10,7 @@
  *
  * No secrets are handled here: the subprocess brings its own session/auth.
  */
-import { spawn, type ChildProcess } from 'child_process';
+import { type ChildProcess, spawn } from 'child_process';
 import {
   chmodSync,
   existsSync,
@@ -24,6 +24,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type { EffortLevel, Profile } from '../shared/protocol.ts';
 import { resolveExecutable } from './exec.ts';
+import { claimWorker, releaseWorker } from './worker-registry.ts';
 
 export interface WorkerBrief {
   role: 'task' | 'triage' | 'validate';
@@ -36,16 +37,41 @@ export interface WorkerBrief {
   guideCliBin: string;
   nodeBin: string;
   projectRoot: string;
+  /** The task (or message) this worker is being spawned for — recorded in the worker registry so
+   *  a later host can tell which task a dead worker was holding. See `worker-registry.ts`. */
+  subject?: string;
   timeoutMs: number;
   onChunk?: (chunk: string) => void;
+  /**
+   * Called as the worker WORKS, once per `guide step` call it makes — the only account of what a
+   * running worker is doing that comes from the worker itself. Everything else the board knows
+   * about a live run is the host's own guesswork ("spawned it", "the process is alive"), which is
+   * how two lanes could read as "working" for 25 minutes with nothing to show. Each step call is
+   * the worker naming the page it just used, so the board can say "it is on `progress` for abc123"
+   * and, when the stream goes quiet, say THAT instead.
+   */
+  onStep?: (step: StepObservation) => void;
 }
+
+/** One `guide step` call, as the tee'd step log records it. */
+export interface StepObservation {
+  /** The page the worker asked for (`start`, `work`, `progress`, `complete`, …). */
+  page?: string;
+  /** The task the call named, when it named one. */
+  task?: string;
+  /** When the host SAW it — the shim appends after the call returns, so this trails by the call. */
+  at: string;
+}
+
+/** How often the step log is re-read while a worker runs. Cheap: a small append-only file. */
+const STEP_POLL_MS = 2_000;
 
 export interface WorkerOutcome {
   /** Last `guide step` stdout the worker produced (its Step gateway page). */
   stepOut: string;
   /** Short task id captured from the worker's `{"page":"start",...}` call, for the validator. */
   workedTaskId?: string;
-  code: number | null;
+  code: null | number;
   canceled: boolean;
   durationMs: number;
   log: string[];
@@ -97,12 +123,39 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       const log: string[] = [];
       let stdoutBuf = '';
       let child: ChildProcess | null = null;
-      const timer = setTimeout(() => child?.kill('SIGKILL'), brief.timeoutMs);
+      // Timeout: SIGTERM the worker's whole GROUP, so the tools it spawned go with it rather than
+      // outliving it. SIGTERM, not SIGKILL — a worker cut off mid-write is how half-applied tracker
+      // writes happen (see `dedupeById` in db/tasks.ts); one that ignores it is reaped at the next
+      // activation instead.
+      const timer = setTimeout(() => {
+        if (!child?.pid) return;
+        try {
+          process.kill(-child.pid, 'SIGTERM');
+        } catch {
+          child.kill('SIGTERM');
+        }
+      }, brief.timeoutMs);
+      // What the worker says it is doing, while it does it: the shim appends one block per `guide
+      // step` call, and this reads the ones that appeared since the last tick.
+      let consumed = 0;
+      const stepTimer = brief.onStep
+        ? setInterval(() => {
+            consumed = drainStepLog(stepLog, consumed, brief.onStep!);
+          }, STEP_POLL_MS)
+        : undefined;
       let settled = false;
       const finish = (patch: Partial<WorkerOutcome>) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (stepTimer) {
+          clearInterval(stepTimer);
+          // The last calls a worker makes are its most telling (`complete`, or a `question` it
+          // parked), and they land between the final tick and the exit — so drain once more before
+          // the shim dir is removed.
+          drainStepLog(stepLog, consumed, brief.onStep!);
+        }
+        if (child?.pid) releaseWorker(child.pid);
         const { stepOut, workedTaskId } = readStepLog(stepLog);
         cleanup(dir);
         resolve({
@@ -116,12 +169,25 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       };
 
       try {
-        child = spawn(cmd, args, { cwd: brief.projectRoot, env, stdio: ['pipe', 'pipe', 'pipe'] });
+        // `detached` makes the worker its own process-group leader, which is the only way to
+        // terminate the tools it spawns along with it — see `worker-registry.ts`. It is NOT
+        // unref'd: this parent stays attached to its stdio and awaits its exit exactly as before.
+        child = spawn(cmd, args, {
+          cwd: brief.projectRoot,
+          env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: true,
+        });
       } catch (err) {
         log.push(`spawn failed: ${err instanceof Error ? err.message : String(err)}`);
         finish({ code: null, canceled: true });
         return;
       }
+
+      // Claimed the moment it exists, released the moment it exits: between those two points this
+      // pid is on disk under this host's token, so a host that replaces this one can shut it down.
+      if (child.pid)
+        claimWorker({ pid: child.pid, role: brief.role, command: cmd, subject: brief.subject });
 
       child.stdin?.end(brief.brief + '\n');
       child.stdout?.on('data', (d: Buffer) => {
@@ -163,41 +229,88 @@ export function workerCommand(brief: WorkerBrief): { cmd: string; args: string[]
   // the subprocess timeout (see DEFAULT_WORKER_TIMEOUT_MS in harness.ts): a task worker spends
   // turns reading the tracker, the code and its checks long before it writes anything, so 40 cut
   // real work off mid-flight just as the 3-minute wall did.
-  args.push('--dangerously-skip-permissions', '--output-format', 'text', '--max-turns', '200');
+  // --exclude-dynamic-system-prompt-sections keeps the system prompt byte-identical across
+  // workers so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/git)
+  // move to the first user message instead. Only applies with the DEFAULT system prompt — so
+  // never add --system-prompt/--append-system-prompt to this command line, or the caching
+  // benefit (and the flag) silently stop applying.
+  args.push(
+    '--dangerously-skip-permissions',
+    '--output-format',
+    'text',
+    '--max-turns',
+    '200',
+    '--exclude-dynamic-system-prompt-sections',
+  );
   return { cmd: 'claude', args };
+}
+
+/** One tee'd `guide step` call: what was asked for, and what the tracker printed back. */
+export interface StepBlock {
+  page?: string;
+  task?: string;
+  body: string;
+}
+
+/** Split the tee'd step log into the calls it recorded, newest last. */
+export function parseStepBlocks(raw: string): StepBlock[] {
+  return raw.split('--end--\n').filter(Boolean).map(parseStepBlock);
+}
+
+function parseStepBlock(block: string): StepBlock {
+  let body = block;
+  const reqMatch = /^# req\s+([A-Za-z0-9+/=]+)$/m.exec(body);
+  let page: string | undefined;
+  let task: string | undefined;
+  if (reqMatch) {
+    try {
+      const req = JSON.parse(Buffer.from(reqMatch[1], 'base64').toString('utf8')) as {
+        page?: string;
+        task?: string;
+      };
+      page = req.page;
+      task = req.task;
+    } catch {
+      /* not a JSON payload */
+    }
+    body = body.replace(reqMatch[0], '').trimStart();
+  }
+  return { page, task, body: body.trim() };
 }
 
 /** Parse the tee'd step log for the worker's final step page + the task it started. */
 export function readStepLog(stepLog: string): { stepOut: string; workedTaskId?: string } {
   if (!existsSync(stepLog)) return { stepOut: '' };
-  const raw = readFileSync(stepLog, 'utf8');
-  const blocks = raw.split('--end--\n').filter(Boolean);
-
   let stepOut = '';
   let workedTaskId: string | undefined;
-  for (const block of blocks) {
-    let body = block;
-    const reqMatch = /^# req\s+([A-Za-z0-9+/=]+)$/m.exec(body);
-    let page: string | undefined;
-    let task: string | undefined;
-    if (reqMatch) {
-      try {
-        const req = JSON.parse(Buffer.from(reqMatch[1], 'base64').toString('utf8')) as {
-          page?: string;
-          task?: string;
-        };
-        page = req.page;
-        task = req.task;
-      } catch {
-        /* not a JSON payload */
-      }
-      body = body.replace(reqMatch[0], '').trimStart();
-    }
-    if (page === 'start' && task) workedTaskId = task;
-    const trimmed = body.trim();
-    if (trimmed) stepOut = trimmed;
+  for (const block of parseStepBlocks(readFileSync(stepLog, 'utf8'))) {
+    if (block.page === 'start' && block.task) workedTaskId = block.task;
+    if (block.body) stepOut = block.body;
   }
   return { stepOut, workedTaskId };
+}
+
+/**
+ * Report every NEW step call in the log since the last read. Returns the new count of consumed
+ * blocks, so the caller carries the cursor and this stays a pure read of an append-only file.
+ */
+export function drainStepLog(
+  stepLog: string,
+  consumed: number,
+  report: (step: StepObservation) => void,
+): number {
+  let blocks: StepBlock[];
+  try {
+    if (!existsSync(stepLog)) return consumed;
+    blocks = parseStepBlocks(readFileSync(stepLog, 'utf8'));
+  } catch {
+    // The shim appends while we read. A torn read is not worth a thrown error in a poll timer —
+    // the next tick sees the same blocks plus whatever landed since.
+    return consumed;
+  }
+  const at = new Date().toISOString();
+  for (const block of blocks.slice(consumed)) report({ page: block.page, task: block.task, at });
+  return blocks.length;
 }
 
 function cleanup(dir: string): void {

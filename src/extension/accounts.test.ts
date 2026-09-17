@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscoveredAccount, Profile } from '../shared/protocol.ts';
 import {
-  CLAUDE_DEFAULT_ID,
-  OPENCODE_ID,
+  type AccountScanIo,
   adoptStoredProfile,
+  CLAUDE_DEFAULT_ID,
   claudeAccountId,
   enumerateAccounts,
+  OPENCODE_ID,
   storedProfile,
-  type AccountScanIo,
 } from './accounts.ts';
 
 /**
@@ -44,19 +44,19 @@ describe('enumerateAccounts', () => {
     expect(claude.map(a => a.id)).toEqual([CLAUDE_DEFAULT_ID, 'claude:work']);
     expect(claude.map(a => a.claudeProfile)).toEqual(['', 'work']);
     // Each row says where it came from, in words — that text is the row's tooltip.
-    expect(claude[0]!.detail).toContain('signed in as right now');
-    expect(claude[1]!.detail).toContain('~/.claude/profiles');
+    expect(claude[0].detail).toContain('signed in as right now');
+    expect(claude[1].detail).toContain('~/.claude/profiles');
   });
 
   it('gives opencode exactly one row and says it reports no user account', () => {
     const accounts = enumerateAccounts(bothClis());
     const opencode = accounts.filter(a => a.backend === 'opencode');
     expect(opencode).toHaveLength(1);
-    expect(opencode[0]!.id).toBe(OPENCODE_ID);
+    expect(opencode[0].id).toBe(OPENCODE_ID);
     // No invented person-shaped account: the row's own words name the providers instead.
-    expect(opencode[0]!.detail).toContain('no user account');
-    expect(opencode[0]!.detail).toContain('opencode-go');
-    expect(opencode[0]!.claudeProfile).toBeUndefined();
+    expect(opencode[0].detail).toContain('no user account');
+    expect(opencode[0].detail).toContain('opencode-go');
+    expect(opencode[0].claudeProfile).toBeUndefined();
   });
 
   it('offers nothing for a CLI that is not installed', () => {
@@ -79,7 +79,7 @@ describe('storedProfile — the value that is persisted', () => {
   it('carries the account identity, and derives the key from the account rather than a typed name', () => {
     const [, work] = enumerateAccounts(bothClis()).filter(a => a.backend === 'claude');
     // This object IS what `useAccount` writes into `progressHarness.profiles`.
-    expect(storedProfile(work!)).toEqual({
+    expect(storedProfile(work)).toEqual({
       name: 'claude:work',
       backend: 'claude',
       claudeProfile: 'work',
@@ -131,7 +131,7 @@ describe('adoptStoredProfile — profiles stored before profiles were account-bo
   });
 
   it('refreshes the label of an account-bound profile without changing its key', () => {
-    const stored = storedProfile(accounts()[1]!);
+    const stored = storedProfile(accounts()[1]);
     const renamedEmail: DiscoveredAccount[] = accounts().map(a =>
       a.id === 'claude:work' ? { ...a, label: 'new-address@example-work.com' } : a,
     );

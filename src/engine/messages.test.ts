@@ -157,20 +157,20 @@ describe('ask-guard block prose keeps the literals the shell suites grep for', (
     renderer: string,
     phrase: string,
     shellRef: string,
-    how: 'greps for in' | 'asserts ABSENT from',
+    how: 'asserts ABSENT from' | 'greps for in',
     what: string,
   ) =>
     new Error(
       `WORDING DRIFT (not a behaviour change): ${renderer}() in shared/messages.ts ${what} the ` +
         `literal ${JSON.stringify(phrase)}, which ${shellRef} ${how} that renderer's output ` +
-        `with grep -qF. The guard's DECISION is probably still correct — only the prose moved, ` +
-        `and the shell suite will name the missing literal without naming this file. Fix BOTH ` +
+        "with grep -qF. The guard's DECISION is probably still correct — only the prose moved, " +
+        'and the shell suite will name the missing literal without naming this file. Fix BOTH ' +
         `ends: restore the wording here, or reword it and update the assertion at ${shellRef}.`,
     );
 
   // Derived by reading every `check()` call in hooks/ask-guard.test.sh that inspects a rendered
   // ask-guard block (the 4th argument is want_msg, the 5th is dont_msg) — not guessed.
-  const present: Array<[phrase: string, shellRef: string]> = [
+  const present: [phrase: string, shellRef: string][] = [
     // case 5b: the stale-askmode path is identified by this WORKER-branch-only sentence.
     ['keep workers going', 'hooks/ask-guard.test.sh:166'],
     // case 8: what the block PROMISES must match what the guard does.
@@ -195,23 +195,16 @@ describe('ask-guard block prose keeps the literals the shell suites grep for', (
   // other renderer: if `askGuardBlock`'s sentence is reworded, ask-guard.test.sh:166 keeps
   // passing but has stopped distinguishing the two branches at all — a silent loss of coverage,
   // which is the same class of failure as the drift above and invisible from the shell side.
-  const absent: Array<[phrase: string, from: string, text: string, alsoIn: string, other: string]> =
+  const absent: [phrase: string, from: string, text: string, alsoIn: string, other: string][] = [
     [
-      [
-        'Parking does NOT unlock this tool',
-        'workerAskGuardBlock',
-        worker,
-        'askGuardBlock',
-        'hooks/ask-guard.test.sh:166',
-      ],
-      [
-        'guide-worker',
-        'askGuardBlock',
-        inline,
-        'workerAskGuardBlock',
-        'hooks/ask-guard.test.sh:218',
-      ],
-    ];
+      'Parking does NOT unlock this tool',
+      'workerAskGuardBlock',
+      worker,
+      'askGuardBlock',
+      'hooks/ask-guard.test.sh:166',
+    ],
+    ['guide-worker', 'askGuardBlock', inline, 'workerAskGuardBlock', 'hooks/ask-guard.test.sh:218'],
+  ];
 
   for (const [phrase, from, text, alsoIn, shellRef] of absent) {
     it(`${from} still omits ${JSON.stringify(phrase)} (${shellRef} asserts its absence)`, () => {

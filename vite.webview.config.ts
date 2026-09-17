@@ -1,7 +1,7 @@
-import { defineConfig } from 'vite';
-import vue from '@vitejs/plugin-vue';
 import tailwindcss from '@tailwindcss/vite';
+import vue from '@vitejs/plugin-vue';
 import { resolve } from 'node:path';
+import { defineConfig } from 'vite';
 
 /**
  * Build the VSCode WEBVIEW (Vue SPA) to dist/web/main.js + style. The host loads this script via

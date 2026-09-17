@@ -18,7 +18,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { readFileSync, existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -127,7 +127,7 @@ export class McpSession {
     const bound = this.tools.get(name);
     if (!bound) throw new McpError(`no such MCP tool: ${name}`);
     const result = await bound.client.callTool({ name: bound.toolName, arguments: args });
-    const content = result.content as ReadonlyArray<Record<string, unknown>> | undefined;
+    const content = result.content as readonly Record<string, unknown>[] | undefined;
     return stringifyContent(content, result.isError as boolean | undefined);
   }
 
@@ -150,10 +150,7 @@ function toolNamespacedKey(server: string, tool: string): string {
   return `${server.replace(/[^a-zA-Z0-9_-]/g, '_')}__${tool}`;
 }
 
-async function connectServer(
-  serverName: string,
-  spec: McpServerSpec,
-): Promise<Client> {
+async function connectServer(serverName: string, spec: McpServerSpec): Promise<Client> {
   const client = new Client({ name: 'progress-harness', version: '0.1.0' }, { capabilities: {} });
   if (spec.command) {
     const env = resolveEnv(spec.env);
@@ -169,7 +166,7 @@ async function connectServer(
   const url = spec.url;
   if (!url) throw new McpError(`MCP server "${serverName}" has neither command nor url`);
   const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: spec.headers as Record<string, string> | undefined },
+    requestInit: { headers: spec.headers },
   });
   try {
     await client.connect(transport);
@@ -200,9 +197,9 @@ export function resolveMcpConfig(projectRoot?: string): Record<string, McpServer
     if (projectRoot && data.projects) {
       // Claude keys projects by the path prefix; match the deepest one that is a prefix.
       const keys = Object.keys(data.projects).sort((a, b) => b.length - a.length);
-      const match = keys.find((k) => projectRoot.startsWith(k));
+      const match = keys.find(k => projectRoot.startsWith(k));
       if (match && data.projects[match]?.mcpServers) {
-        mergeMcpServers(merged, data.projects[match].mcpServers!);
+        mergeMcpServers(merged, data.projects[match].mcpServers);
       }
     }
     if (data.mcpServers) mergeMcpServers(merged, data.mcpServers);
@@ -221,9 +218,7 @@ function parseProjectMcp(
     // `.mcp.json` supports `$CWD` in args/env to refer to the owning project dir.
     out[name] = {
       ...spec,
-      args: (spec.args ?? []).map((a) =>
-        projectRoot ? a.replace('$CWD', projectRoot) : a,
-      ),
+      args: (spec.args ?? []).map(a => (projectRoot ? a.replace('$CWD', projectRoot) : a)),
     };
   }
   return out;
@@ -256,19 +251,20 @@ function resolveEnv(env?: Record<string, string>): Record<string, string> {
 }
 
 function stringifyContent(
-  content: ReadonlyArray<Record<string, unknown>> | undefined,
+  content: readonly Record<string, unknown>[] | undefined,
   isError?: boolean,
 ): string {
-  if (!content || content.length === 0) return isError ? 'MCP tool failed with no output' : '(empty)';
-  const parts = content.map((block) => {
-    const resource = block.resource as { uri?: string; text?: string } | undefined;
+  if (!content || content.length === 0)
+    return isError ? 'MCP tool failed with no output' : '(empty)';
+  const parts = content.map(block => {
+    const resource = block.resource as undefined | { uri?: string; text?: string };
     switch (block.type) {
-      case 'text':
-        return String(block.text ?? '');
       case 'image':
         return `[image ${block.mimeType ?? 'application/octet-stream'} (${String(block.data ?? '').length} bytes)]`;
       case 'resource':
         return `[resource ${resource?.uri ?? ''}]\n${resource?.text ?? ''}`;
+      case 'text':
+        return String(block.text ?? '');
       default:
         return JSON.stringify(block);
     }

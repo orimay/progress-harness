@@ -27,6 +27,7 @@ const snap = (roots: TrackerRootOption[], current: string): BoardSnapshot => ({
   counts: {
     open: 0,
     active: 0,
+    validating: 0,
     parked: 0,
     questions: 0,
     doneToday: 0,
@@ -37,7 +38,14 @@ const snap = (roots: TrackerRootOption[], current: string): BoardSnapshot => ({
   questions: [],
   notes: [],
   agents: [],
-  lane: { paused: true, finishing: false, task: 'paused', triage: 'paused', waitingAgent: null },
+  lane: {
+    paused: true,
+    finishing: false,
+    task: 'paused',
+    triage: 'paused',
+    validate: 'paused',
+    waitingAgent: null,
+  },
 });
 
 describe('root picker rows', () => {

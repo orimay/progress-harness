@@ -6,7 +6,8 @@ import type {
   TaskRecord,
   TaskState,
 } from './schema.ts';
-import { embed, embeddingText } from '../embed.ts';
+import { cosineSimilarity, embed, embeddingText } from '../embed.ts';
+import { CONTEXT_ORPHAN_COUNTER } from './context.ts';
 import { isUnresolved, msOf, newQuestionId, shortId } from './schema.ts';
 
 /**
@@ -41,6 +42,156 @@ export const OPTIONAL_KEYS = [
   'priority',
 ] as const satisfies readonly (keyof TaskRecord)[];
 
+/**
+ * Which states are still WORK and which are finished — exhaustive over `TaskState`, so adding a
+ * state is a type error here rather than a row that silently falls out of every listing below.
+ */
+const TASK_STATE_KIND: Record<TaskState, 'live' | 'terminal'> = {
+  open: 'live',
+  in_progress: 'live',
+  feedback: 'live',
+  questions: 'live',
+  // Work is still owed on it — a check nobody has run yet. LIVE, so it is read by every board
+  // query and counted as unfinished; see TaskState in schema.ts for what puts a task here.
+  validating: 'live',
+  done: 'terminal',
+  archived: 'terminal',
+};
+
+/** The states of one kind as a SurrealQL list literal. Built from the constant above — never from
+ * caller input — so interpolating it into query text is not a hole. */
+function stateList(kind: 'live' | 'terminal'): string {
+  const states = (Object.keys(TASK_STATE_KIND) as TaskState[]).filter(
+    s => TASK_STATE_KIND[s] === kind,
+  );
+  return `[${states.map(s => `'${s}'`).join(', ')}]`;
+}
+
+/**
+ * Tasks that are still work, as `state IN ${LIVE_STATES}`.
+ *
+ * ALWAYS spell a state filter positively. `!=` and `NOT IN` cannot use the `task_state` index —
+ * `EXPLAIN` shows a bare table iteration with a `Filter` on top — while `IN` compiles to a
+ * `UnionIndexScan` over one `IndexScan` per listed state. Measured 2026-09-16 against the live
+ * tracker (3,503 task rows: 2,290 done, 1,149 archived, 64 live):
+ *
+ *   SELECT * FROM task                                       165 ms
+ *   SELECT * OMIT embedding FROM task                        101 ms
+ *   … OMIT embedding WHERE state != 'archived'                86 ms   full scan + filter
+ *   … OMIT embedding WHERE state NOT IN ['done', 'archived']  45 ms   full scan + filter
+ *   … OMIT embedding WHERE state IN <LIVE_STATES>             17 ms   UnionIndexScan
+ *
+ * The same measurement is why the whole-table walks below still cost what they do: reading the
+ * 3,439 finished rows costs 55-67 ms whatever the projection (`SELECT id, state` is no cheaper
+ * than five columns), because the price is VISITING the rows. Narrowing columns has a floor; only
+ * not reading them at all breaks it, and `nextLeaf`/`counts` genuinely need them (see each).
+ */
+export const LIVE_STATES = stateList('live');
+
+/**
+ * Every state except `archived`, as `state IN ${NON_ARCHIVED_STATES}` — the row set the five
+ * forest walks (`nextLeaf`, `outrankingLeaf`, `explainPick`, `firstOpenLeafUnder`,
+ * `prioritizeTask`) operate on.
+ *
+ * Each of them used to read the whole table and then drop the archived rows with a JS
+ * `.filter(t => t.state !== 'archived')`, i.e. ship 1,149 rows across the wire for the sole
+ * purpose of discarding them. Spelled positively for the reason `LIVE_STATES` documents: the `!=`
+ * they were written as cannot use the `task_state` index.
+ *
+ * `done` stays IN. A done task is still a NODE of the forest — it carries its live children's
+ * position and its subtree's priority mark — so dropping it would re-parent those children as
+ * roots (see `groupByParent`'s orphan adoption) and change the order selection serves them in.
+ * That is a semantic change, not an optimization, and it is not made here.
+ */
+const NON_ARCHIVED_STATES = `[${(Object.keys(TASK_STATE_KIND) as TaskState[])
+  .filter(s => s !== 'archived')
+  .map(s => `'${s}'`)
+  .join(', ')}]`;
+
+/** The forest the walks traverse: every non-archived task, read as such instead of filtered in JS. */
+async function listNonArchived(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE state IN ${NON_ARCHIVED_STATES}`,
+  );
+  return rows ?? [];
+}
+
+/**
+ * Below every finite `priority`, so `priority > ${MIN_FINITE_PRIORITY}` means "carries a mark" —
+ * the INDEXED spelling of `priority != NONE`.
+ *
+ * `!=` cannot use `task_priority` (`EXPLAIN`: `TableScan`, 41 ms for 21 rows) and neither can
+ * `IS NOT NONE`; a range test compiles to an `IndexScan` and costs 2.8 ms. The bound has to be a
+ * literal the planner can fold — `-math::inf` falls back to a table scan — and it cannot be `0` or
+ * `-1`, because `prioritize --first` inserts BELOW the current head and the live table already
+ * holds `-1` and `-0.5`. Ranks are floats, so this is the bottom of the double range rather than
+ * an integer sentinel.
+ */
+const MIN_FINITE_PRIORITY = '-1e308';
+
+/**
+ * The rows the SELECTION walks need — live work, plus exactly the finished rows that still change
+ * what those walks decide, and nothing else.
+ *
+ * `nextLeaf`, `outrankingLeaf` and `firstOpenLeafUnder` used to read every non-archived row: 2,354
+ * of them against 64 tasks that are actually work, because a `done` task is still a NODE (it holds
+ * its live children's place in the tree) and cannot simply be dropped. This computes the smallest
+ * set that is EQUIVALENT rather than approximate — 84 rows, measured, for the same picks:
+ *
+ * - every LIVE task — the only rows `dfsLeaf` can ever return, since it serves `open` and a
+ *   terminal task is never `open`;
+ * - every PRIORITY-MARKED task, whatever its state — `subtreePriorities` propagates a mark UP from
+ *   wherever it sits, so a mark on a finished row still orders its ancestors' siblings;
+ * - the ANCESTORS of both, so the tree above a retained row is intact and nothing is adopted as a
+ *   root that was not a root before.
+ *
+ * Archived rows are fetched when they sit on an ancestor path but are then DROPPED, which is what
+ * reproduces `groupByParent`'s orphan adoption exactly: a live task under an archived parent finds
+ * its parent absent and becomes a root, precisely as it did when the caller filtered archived rows
+ * out of a full read. The upward walk stops at them for the same reason — nothing above an
+ * archived ancestor can be reached through it.
+ *
+ * What is left out is provably inert: a `done` row that is not an ancestor of retained work and
+ * carries no mark contributes nothing to `subtreePriorities` (no mark below it either, or it would
+ * have been seeded), is never returned by `dfsLeaf`, and as a sibling only takes up a slot the sort
+ * skips. Removing an element from a sorted list does not reorder the rest.
+ */
+async function selectionForest(db: Surreal): Promise<TaskRecord[]> {
+  const [live] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES}`,
+  );
+  const [marked] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY}`,
+  );
+
+  const byKey = new Map<string, TaskRecord>();
+  for (const task of [...(live ?? []), ...(marked ?? [])]) byKey.set(task.id.toString(), task);
+
+  // One round-trip per level of tree ABOVE the retained rows (measured: a single hop here).
+  // `attempted` is what makes this terminate: a `parent` whose row no longer exists comes back
+  // empty and would otherwise be asked for again on every pass, forever.
+  const attempted = new Set<string>();
+  for (;;) {
+    const needed = new Map<string, RecordId<'task'>>();
+    for (const task of byKey.values()) {
+      if (task.state === 'archived') continue;
+      const parent = task.parent;
+      if (!parent) continue;
+      const key = parent.toString();
+      if (!byKey.has(key) && !attempted.has(key)) needed.set(key, parent);
+    }
+    if (needed.size === 0) break;
+    for (const key of needed.keys()) attempted.add(key);
+
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM $ids', {
+      ids: [...needed.values()],
+    });
+    for (const row of rows ?? []) byKey.set(row.id.toString(), row);
+  }
+
+  return [...byKey.values()].filter(t => t.state !== 'archived');
+}
+
 export interface InsertTaskOptions {
   /** Pre-computed embedding — lets tests skip loading the real model. Default: embed() is called. */
   embedding?: number[];
@@ -63,13 +214,24 @@ function sameParent(a: RecordId<'task'> | undefined, b: RecordId<'task'> | undef
   return a.toString() === b.toString();
 }
 
+/**
+ * Tail slot for a new child of `parent` — the highest sibling `sort_order` plus one, read as ONE
+ * row instead of scanning the table and filtering it in JS. `WHERE parent = $parent` hits the
+ * `task_parent` index, and a BOUND `undefined` compares equal to `NONE` (measured), so the root
+ * case needs no second query text.
+ *
+ * Deliberately `ORDER BY … DESC LIMIT 1` and NOT `math::max(sort_order) … GROUP ALL`: `GROUP ALL`
+ * emits a row even when nothing matched, and `math::max` over that empty group is **-Infinity**,
+ * which the next write then fails to coerce ("Expected `int` but found `-Infinity`") — i.e. every
+ * FIRST child of any parent. The top-1 read returns no row at all in that case, which is the
+ * honest shape, and `-1 + 1 = 0` reproduces the first slot the old `reduce` seed gave.
+ */
 async function nextSortOrder(db: Surreal, parent: RecordId<'task'> | undefined): Promise<number> {
-  const [rows] = await db.query<[{ parent?: RecordId<'task'>; sort_order: number }[]]>(
-    'SELECT parent, sort_order FROM task',
+  const [rows] = await db.query<[number[]]>(
+    'SELECT VALUE sort_order FROM task WHERE parent = $parent ORDER BY sort_order DESC LIMIT 1',
+    { parent },
   );
-  const siblings = (rows ?? []).filter(r => sameParent(r.parent, parent));
-  const maxSortOrder = siblings.reduce((max, r) => Math.max(max, r.sort_order), -1);
-  return maxSortOrder + 1;
+  return (rows?.[0] ?? -1) + 1;
 }
 
 /** `embedding`'s HNSW index (`schema.ts`'s `task_embedding`) enforces `DIMENSION 384` on every
@@ -347,12 +509,183 @@ export async function appendWorkLog(
   await db.query('UPDATE $id SET work_log = array::append(work_log ?? [], $entry)', { id, entry });
 }
 
+/**
+ * Record what a VALIDATE pass found unmet, APPENDING to whatever is already there — see
+ * `TaskRecord.ac_gaps`. Additive on purpose: a second validation of a task that was sent back once
+ * already adds what it found beside the earlier gaps rather than silently replacing them, so a
+ * criterion that keeps failing reads as a pattern instead of as one fresh complaint.
+ *
+ * NOT routed through `updateTaskFields`, for the same reason `appendWorkLog` is not: the append has
+ * to happen IN the database. A read-modify-write from here would lose one of two validators racing
+ * on the same row, and losing a recorded gap is losing the only reason the task was reopened.
+ */
+export async function recordAcGaps(
+  db: Surreal,
+  id: RecordId<'task'>,
+  gaps: { ac: number; gap: string }[],
+): Promise<void> {
+  if (gaps.length === 0) return;
+  const at = new Date();
+  await db.query('UPDATE $id SET ac_gaps = array::concat(ac_gaps ?? [], $gaps)', {
+    id,
+    gaps: gaps.map(g => ({ ...g, at })),
+  });
+}
+
+/**
+ * Drop every recorded gap. Called when a task is COMPLETED: the gaps named work that was still
+ * owed, and a task that passed its check owes none — leaving them would send the next reader of
+ * the row hunting for a hole that was filled. A task with no gaps is unaffected.
+ */
+export async function clearAcGaps(db: Surreal, id: RecordId<'task'>): Promise<void> {
+  await db.query('UPDATE $id SET ac_gaps = NONE', { id });
+}
+
 /** Whitespace/case-insensitive form of an AC text. The triage board is retyped by hand on every
  * call (the AC list is not persisted on the message), so identity across calls has to survive
  * re-typing — otherwise a re-ask reads as a brand-new AC and gets a paraphrase task minted. */
 export function acKey(ac: string): string {
   return ac.trim().toLowerCase().replace(/\s+/g, ' ');
 }
+
+/** Function words dropped before comparing two AC texts for restatement — they inflate token
+ * overlap for unrelated sentences and dilute it for genuine paraphrases. */
+const AC_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+  'to', 'of', 'in', 'on', 'for', 'with', 'that', 'this', 'it', 'as', 'at', 'by', 'from',
+]);
+
+/** Crude suffix stripping so "renders"/"rendering"/"rendered" compare equal — just enough to
+ * catch the verb-form variation a hand-retyped restatement introduces, not a real stemmer. */
+function stem(word: string): string {
+  if (word.length > 6 && word.endsWith('ing')) return word.slice(0, -3);
+  if (word.length > 5 && word.endsWith('ed')) return word.slice(0, -2);
+  if (word.length > 4 && word.endsWith('es')) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
+/** Lowercased, punctuation-stripped, stopword-filtered, stemmed word set of an AC text — the
+ * unit two texts are compared over in `acsRestate`. */
+function acTokens(ac: string): Set<string> {
+  return new Set(
+    ac
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(w => w.length > 2 && !AC_STOPWORDS.has(w))
+      .map(stem),
+  );
+}
+
+/** Fraction of `a`'s tokens (after stopword removal) that also appear in `b`, at whichever of
+ * the two token sets is smaller — chosen so a short restatement fully contained in a longer one
+ * ("empty state handled" inside "the empty state is now handled correctly") still scores 1, not
+ * a diluted Jaccard against the longer set. */
+function tokenOverlap(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  let hits = 0;
+  for (const t of small) if (large.has(t)) hits++;
+  return hits / small.size;
+}
+
+/** Threshold for `acsRestate` below which two ACs are treated as genuinely different demands
+ * rather than the same one reworded. Chosen loosely: false positives here (over-collapsing) are
+ * far cheaper than the bug this exists to close (silently accumulating N near-identical ACs on
+ * repeated re-asks of the same outcome). */
+const AC_RESTATE_THRESHOLD = 0.8;
+
+/**
+ * True when `a` and `b` are the same underlying acceptance criterion, whether byte-identical
+ * (`acKey` match) or a word-variant restatement of it (high token overlap). This is what a
+ * `"triage":"link"` of a repeated ask must check BEFORE `appendAcToTask` — the SQL-side
+ * `array::union` inside it only collapses exact strings, so retyping the same demand in
+ * different words on each re-ask (the triage board is hand-typed per call, see `acKey`) used to
+ * accumulate a duplicate AC per re-ask instead of covering the one already there.
+ */
+export function acsRestate(a: string, b: string): boolean {
+  if (acKey(a) === acKey(b)) return true;
+  return tokenOverlap(acTokens(a), acTokens(b)) >= AC_RESTATE_THRESHOLD;
+}
+
+/** First existing AC on `acs` that `ac` restates (see `acsRestate`), if any — the covering-AC
+ * check the link path runs before widening a task's contract, so a repeated re-ask of the same
+ * outcome enriches the one AC already there instead of appending a paraphrase beside it. */
+export function findRestatedAc(acs: string[], ac: string): string | undefined {
+  return acs.find(existing => acsRestate(existing, ac));
+}
+
+/** Cosine floor above which two AC texts are the same demand reworded, for `findRestatedAcDeep`.
+ *
+ * MEASURED 2026-09-17 against the live model (`Xenova/all-MiniLM-L6-v2`, the one `embed()` loads),
+ * over hand-typed restatements of one outcome versus genuinely different criteria of one task:
+ * restatements scored 0.713-0.907 (the three re-asks that reproduced this defect: 0.852-0.883),
+ * different demands 0.092-0.501. 0.65 sits in that gap — it catches the weakest restatement
+ * measured and still clears the strongest non-restatement by 0.15. `capture`'s whole-task
+ * duplicate gate uses 0.68 for the same job one level up.
+ */
+const AC_RESTATE_SIMILARITY = 0.65;
+
+/**
+ * The covering AC for `ac`, lexically (`acsRestate`) or SEMANTICALLY — what the `"triage":"link"`
+ * path asks before widening a task's contract.
+ *
+ * The lexical pass alone is not enough and the measurement says so: `the embedding model can be
+ * chosen` vs `user can choose the embedding model` shares 3 of 4 content words (0.75, under the
+ * lexical threshold) and `choosing the embedding model is supported` shares 2 of 4 (0.50) — three
+ * retyped versions of ONE demand, all three of which used to land as separate criteria. The
+ * embedding scores them 0.85-0.88.
+ *
+ * The lexical pass still runs FIRST because it is free: the model is only loaded when a link
+ * would otherwise append, which is the same call that `appendAcToTask` would load it in anyway.
+ * `embedFn` is the test seam — passing one keeps the real model out of a unit test.
+ */
+export async function findRestatedAcDeep(
+  acs: string[],
+  ac: string,
+  options: { embedFn?: (text: string) => Promise<number[]> } = {},
+): Promise<string | undefined> {
+  const lexical = findRestatedAc(acs, ac);
+  if (lexical !== undefined) return lexical;
+  if (acs.length === 0) return undefined;
+  const embedFn = options.embedFn ?? embed;
+  let target: number[];
+  try {
+    target = await embedFn(ac);
+  } catch {
+    // Same posture as `embedOrFallback`: an embedder that will not answer must not take the write
+    // down. Falling back to the lexical verdict (no match) appends a criterion that may be a
+    // duplicate — visible and fixable via `revise`'s `acDrops` — where throwing would lose the link.
+    return undefined;
+  }
+  for (const existing of acs) {
+    let score: number;
+    try {
+      score = cosineSimilarity(await embedFn(existing), target);
+    } catch {
+      continue;
+    }
+    if (Number.isFinite(score) && score >= AC_RESTATE_SIMILARITY) return existing;
+  }
+  return undefined;
+}
+
+/**
+ * Record `ac` as another wording of a criterion this task already carries (see
+ * `TaskRecord.ac_aliases`) — the write the link path makes INSTEAD of `appendAcToTask` when the
+ * re-ask restates something already contracted. `array::union`, so re-linking the same message
+ * twice is idempotent. No re-embed: an alias adds no meaning the task vector does not already
+ * have, and paying for one would defeat the point of not appending.
+ */
+export async function appendAcAliasToTask(
+  db: Surreal,
+  id: RecordId<'task'>,
+  ac: string,
+): Promise<void> {
+  await db.query('UPDATE $id SET ac_aliases = array::union(ac_aliases ?? [], [$ac])', { id, ac });
+}
+
 
 /**
  * Live tasks already contracted to deliver `ac` (matched via `acKey`) — the dedupe lookup behind
@@ -362,7 +695,7 @@ export function acKey(ac: string): string {
  */
 export async function findTasksCoveringAc(db: Surreal, ac: string): Promise<TaskRecord[]> {
   const [rows] = await db.query<[TaskRecord[]]>(
-    "SELECT * FROM task WHERE acs != NONE AND state != 'archived' AND state != 'done' ORDER BY created_at ASC, id ASC",
+    `SELECT * OMIT embedding FROM task WHERE acs != NONE AND state IN ${LIVE_STATES} ORDER BY created_at ASC, id ASC`,
   );
   const key = acKey(ac);
   return (rows ?? []).filter(t => (t.acs ?? []).some(a => acKey(a) === key));
@@ -421,10 +754,13 @@ export async function prioritizeTask(
   placement: PriorityPlacement = {},
   why?: string,
 ): Promise<TaskRecord> {
-  const [all] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const tasks = (all ?? []).filter(t => t.state !== 'archived');
+  // The ORDER is derived over non-archived rows; the existence check is a single-key read, not a
+  // linear search through a copy of the table. `getTask` deliberately, not `tasks.find`: the task
+  // being prioritized may itself be archived, and "not found" must stay reserved for a row that is
+  // genuinely absent.
+  const tasks = await listNonArchived(db);
   const key = id.toString();
-  const existing = (all ?? []).find(t => t.id.toString() === key);
+  const existing = await getTask(db, id);
   if (!existing) throw new Error(`prioritizeTask: task ${id.toString()} not found`);
 
   const hasPlacement =
@@ -512,7 +848,7 @@ export async function prioritizeTask(
  * router serves before anything else (page `prioritize` renders it back to the agent). */
 export async function listPrioritized(db: Surreal): Promise<TaskRecord[]> {
   const [rows] = await db.query<[TaskRecord[]]>(
-    'SELECT * FROM task WHERE priority != NONE ORDER BY priority',
+    `SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY} ORDER BY priority`,
   );
   return rows ?? [];
 }
@@ -528,7 +864,7 @@ export async function listPrioritized(db: Surreal): Promise<TaskRecord[]> {
  */
 export async function countUnprioritizedOpen(db: Surreal): Promise<number> {
   const [rows] = await db.query<[{ count: number }[]]>(
-    "SELECT count() FROM task WHERE priority = NONE AND state NOT IN ['archived', 'done'] GROUP ALL",
+    `SELECT count() FROM task WHERE priority = NONE AND state IN ${LIVE_STATES} GROUP ALL`,
   );
   return rows?.[0]?.count ?? 0;
 }
@@ -637,6 +973,39 @@ export function isBlocked(task: TaskRecord, byId?: Map<string, TaskRecord>): boo
   return openBlockers(task, byId).length > 0;
 }
 
+/**
+ * `tasks` plus the rows their `blocked_by` edges point at that are not already in `tasks` — the
+ * exact closure that lets a derivation run on a FILTERED set without `openBlockers` lying.
+ *
+ * `openBlockers` reads an id missing from its map as UNFINISHED, which is the right default for a
+ * partial SELECT ("not in the rows I was given" is not evidence the blocker landed) but is wrong
+ * the moment the filter is deliberate: drop the terminal rows and every live task blocked by a
+ * `done` task starts reporting `blocked`. Rather than weaken that default — the conservative read
+ * is what keeps a genuinely unknown blocker from being waved through — this fetches the missing
+ * blockers so the map is COMPLETE over the edges that exist, and the default never has to fire.
+ *
+ * Bounded by the edges live work actually carries, not by the table: it is one key lookup of a
+ * handful of ids (`FROM $ids`, the primary key — `WHERE id IN $ids` degrades to a scan), and no
+ * query at all when nothing is blocked. Read-only; it never adds a row to any caller's TALLY, only
+ * to the map `effectiveState`/`isBlocked` resolve against.
+ */
+async function withBlockers(db: Surreal, tasks: TaskRecord[]): Promise<TaskRecord[]> {
+  const present = new Set(tasks.map(t => t.id.toString()));
+  const missing = new Map<string, RecordId<'task'>>();
+  for (const task of tasks) {
+    for (const ref of task.blocked_by ?? []) {
+      const key = ref.toString();
+      if (!present.has(key)) missing.set(key, ref);
+    }
+  }
+  if (missing.size === 0) return tasks;
+
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM $ids', {
+    ids: [...missing.values()],
+  });
+  return [...tasks, ...(rows ?? [])];
+}
+
 /** `id.toString()` → row, the lookup every derivation above wants. */
 export function indexById(tasks: TaskRecord[]): Map<string, TaskRecord> {
   return new Map(tasks.map(t => [t.id.toString(), t]));
@@ -672,6 +1041,12 @@ export function pendingChildren(children: TaskRecord[]): TaskRecord[] {
     c =>
       c.state === 'open' ||
       c.state === 'in_progress' ||
+      // `validating` is pending for exactly the reason the state exists: the child's own worker
+      // called it finished and nothing has checked that yet, so its result is not a result the
+      // parent can build on — it may still be sent back. Omitting it made the router and the
+      // completion gate disagree about one row: `dfsLeaf` handed the parent out as servable while
+      // `runComplete`'s own gate (which counts anything not done/archived) would refuse it.
+      c.state === 'validating' ||
       c.state === 'feedback' ||
       hasOpenQuestion(c),
   );
@@ -731,6 +1106,157 @@ export function effectiveStates(tasks: TaskRecord[]): Map<string, EffectiveTaskS
   const map = new Map<string, EffectiveTaskState>();
   for (const task of tasks) {
     map.set(task.id.toString(), effectiveState(task, byParent.get(task.id.toString()) ?? [], byId));
+  }
+  return map;
+}
+
+/** The shape `recordLiteralList` accepts for a `task` id — used by the one caller that has to
+ * ASK before interpolating (`findStaleFormalLinks` reads ids that a direct DB edit wrote, and a
+ * malformed one is a finding, not a crash). */
+const TASK_RECORD_SHAPE = /^task:[A-Za-z0-9_]+$/;
+
+/**
+ * A record-id array spelled as a SurrealQL LITERAL list, `[task:a, task:b]`.
+ *
+ * Bound parameters are the default everywhere else in this file; this is the one place they are
+ * wrong. Measured on 21 ids against the live table under SurrealDB 3.0.0: `parent IN [<literals>]`
+ * compiles to a `UnionIndexScan` (one `IndexScan` per id) and costs 2.0 ms, while the identical
+ * `parent IN $ids` compiles to a `TableScan` and costs 46 ms — the planner cannot see through the
+ * bound array to pick `task_parent`. It runs deeper than the planner there, too:
+ * `array::find_index($ids, x)` answers `NONE` where the literal form answers the index.
+ *
+ * THE DAEMON NO LONGER NEEDS THIS — 3.2.4 plans `parent IN $ids` as a `UnionIndexScan` and
+ * `array::find_index($ids, x)` answers correctly (measured 2026-09-16) — but the TEST engine does:
+ * `@surrealdb/wasm` tops out at 3.0.3 on npm, so `mem://` still runs the old planner and every
+ * `src/db/*.test.ts` would regress to table scans, and the `find_index` form to a wrong answer.
+ * Delete this only when the wasm engine catches up; see `daemon.ts`'s `SURREAL_VERSION`.
+ *
+ * Ids therefore reach the query text, so the shape is asserted rather than trusted: SurrealDB's
+ * generated ids and this project's legacy ids are all `[A-Za-z0-9_]+` (verified across the whole
+ * live table), and anything else throws instead of being interpolated. `table` is checked against
+ * every id rather than assumed, so a `context:` id can never be spliced into a `task` query.
+ */
+function recordLiterals(
+  table: 'context' | 'task',
+  ids: readonly { toString(): string }[],
+): string[] {
+  const shape = new RegExp(`^${table}:[A-Za-z0-9_]+$`);
+  return ids.map(id => {
+    const text = id.toString();
+    if (!shape.test(text)) throw new Error(`unsafe record id: ${text}`);
+    return text;
+  });
+}
+
+function recordLiteralList(table: 'context' | 'task', ids: readonly { toString(): string }[]): string {
+  return `[${recordLiterals(table, ids).join(', ')}]`;
+}
+
+/** Ids per statement — see `recordEqualityOr`, which is where both bounds are measured. */
+const RECORD_PREDICATE_TERMS = 32;
+
+/**
+ * The same id list spelled as `field = a OR field = b …` instead of `field IN [a, b, …]`.
+ *
+ * 3.2.4 plans the two differently, and only this one uses the index. Measured 2026-09-16 on the
+ * live table (3,503 rows) against the pinned daemon:
+ *
+ *   WHERE parent IN [64 literals]    51.3 ms   full iteration + `pre_decode_filter`
+ *   WHERE parent = … OR parent = …    2.8 ms   UnionIndexScan over 64 IndexScans
+ *   WHERE parent IN [105 literals]   63.9 ms
+ *   WHERE parent = … (105 of them)   15.1 ms   — 410 rows, byte-identical to the `IN` form
+ *
+ * `recordLiteralList` documents the opposite result under 3.0.0, and it was true then: the
+ * regression arrived with the upgrade. The literal spelling is still what gets interpolated (the
+ * planner has to SEE the ids — a bound array defeats it on both engines, see that docblock), so
+ * this shares `recordLiterals` with it — the same asserted ids — and only changes the operator.
+ *
+ * Returns one clause PER CHUNK, never one long chain, for two reasons that meet in the middle: a
+ * chain of 124+ OR terms is a PARSE error ("this expression nests or chains operators too
+ * deeply", measured by bisection — the cap is 123), and `IN` itself stops being indexed somewhere
+ * between 32 and 64 ids (32 plans `UnionIndexScan`, 64 plans `TableScan`, in BOTH the literal and
+ * the `$ids` spelling — the regression is the id COUNT, not the binding). 32 terms per statement
+ * sits inside both limits; on all 186 distinct parents of the live table, six such statements in
+ * one round-trip answer in 21.2 ms where the single `IN` costs 76.7 ms, row-for-row identical.
+ */
+function recordEqualityOr(
+  field: string,
+  table: 'context' | 'task',
+  ids: readonly { toString(): string }[],
+): string[] {
+  const literals = recordLiterals(table, ids);
+  const clauses: string[] = [];
+  for (let i = 0; i < literals.length; i += RECORD_PREDICATE_TERMS) {
+    clauses.push(
+      literals
+        .slice(i, i + RECORD_PREDICATE_TERMS)
+        .map(id => `${field} = ${id}`)
+        .join(' OR '),
+    );
+  }
+  return clauses;
+}
+
+/**
+ * The children of each of `ids`, keyed by the PARENT's `id.toString()`.
+ *
+ * One indexed read of the child rows themselves, rather than a `count()` subquery per parent: the
+ * subquery form measured 2,270 ms against 3,503 rows (one index probe per row), and it would hand
+ * back a boolean where `effectiveState` wants the actual children. Note what is NOT in the
+ * `WHERE`: the "does this child still gate?" test (`pendingChildren`) is row-local but unindexed,
+ * and ANDing it onto `parent IN [...]` collapses the whole plan back to a `TableScan` — 48 ms
+ * against 2 ms. The gate is applied to the rows that come back.
+ */
+async function childrenByParent(
+  db: Surreal,
+  ids: RecordId<'task'>[],
+): Promise<Map<string, TaskRecord[]>> {
+  const map = new Map<string, TaskRecord[]>();
+  if (ids.length === 0) return map;
+  const results = await db.query<TaskRecord[][]>(
+    recordEqualityOr('parent', 'task', ids)
+      .map(where => `SELECT * OMIT embedding FROM task WHERE ${where};`)
+      .join(''),
+  );
+  for (const row of results.flat()) {
+    if (!row.parent) continue;
+    const key = row.parent.toString();
+    const bucket = map.get(key);
+    if (bucket) bucket.push(row);
+    else map.set(key, [row]);
+  }
+  return map;
+}
+
+/**
+ * `effectiveStates` for a BOUNDED set of rows — the same answer, without reading the table.
+ *
+ * `effectiveStates` demands every row precisely because it derives the parent/child link from the
+ * array it is handed: a task whose children are absent reads as a childless leaf, so a caller with
+ * twenty rows to print had to load all 3,503 (97 ms) to colour them. This version takes the two
+ * facts that are NOT row-local — the children, and the blocker states — from the database instead,
+ * so it is correct on any subset and costs ~4 ms for a page-sized one. It is strictly SAFER than
+ * the full-table form, not a weaker approximation: the children come from the table, so they
+ * cannot be missing from the caller's slice.
+ *
+ * Translating the whole derivation into SurrealQL was tried and rejected — it agreed on all 3,503
+ * rows but ran at 103 ms against the JS form's 97 ms, because the cost is visiting the rows, not
+ * computing over them. Not reading them is the only thing that wins.
+ */
+export async function effectiveStatesFor(
+  db: Surreal,
+  tasks: TaskRecord[],
+): Promise<Map<string, EffectiveTaskState>> {
+  if (tasks.length === 0) return new Map();
+  const ids = tasks.map(t => t.id);
+  const [byId, byParent] = await Promise.all([
+    withBlockers(db, tasks).then(indexById),
+    childrenByParent(db, ids),
+  ]);
+  const map = new Map<string, EffectiveTaskState>();
+  for (const task of tasks) {
+    const key = task.id.toString();
+    map.set(key, effectiveState(task, byParent.get(key) ?? [], byId));
   }
   return map;
 }
@@ -808,11 +1334,12 @@ function dfsLeaf(
  * children is the next leaf. Only non-archived tasks are considered.
  */
 export async function nextLeaf(db: Surreal): Promise<null | TaskRecord> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  // Indexed BEFORE the archived filter: the walk ignores archived rows, but an archived blocker
-  // still has to be resolvable, or its dependent would read as waiting on a missing id forever.
-  const byId = indexById(rows ?? []);
-  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const tasks = await selectionForest(db);
+  // An archived blocker still has to be RESOLVABLE, or its dependent reads as waiting on a missing
+  // id forever — that is why the whole table used to be read and only then filtered. `withBlockers`
+  // fetches exactly those blockers by key instead, so the archived rows nothing points at stay
+  // where they are.
+  const byId = indexById(await withBlockers(db, tasks));
   const byParent = groupByParent(tasks);
   return pickLeaf(byParent, subtreePriorities(byParent), byId);
 }
@@ -865,9 +1392,8 @@ export async function outrankingLeaf(
   db: Surreal,
   id: RecordId<'task'>,
 ): Promise<null | TaskRecord> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const byId = indexById(rows ?? []);
-  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const tasks = await selectionForest(db);
+  const byId = indexById(await withBlockers(db, tasks));
   const byParent = groupByParent(tasks);
   const leaf = pickLeaf(byParent, subtreePriorities(byParent), byId);
   if (!leaf || leaf.id.toString() === id.toString()) return null;
@@ -927,6 +1453,72 @@ export function selectionView(tasks: TaskRecord[]): SelectionView {
   return { prunedBy, ranks: effectiveRanks(byParent), unreachable };
 }
 
+/** `tasks` plus every row on their `parent` chains, read level by level: one query per DEPTH of
+ * the deepest chain (a handful), never one per row and never the table. The rows come back
+ * `OMIT embedding` like every other structural read — nothing here looks at the vector. */
+async function withAncestors(db: Surreal, tasks: TaskRecord[]): Promise<TaskRecord[]> {
+  const byKey = indexById(tasks);
+  let frontier = tasks;
+  for (;;) {
+    const wanted = new Map<string, RecordId<'task'>>();
+    for (const task of frontier) {
+      const parent = task.parent;
+      // Already held is already answered — and it is also what terminates a `parent` CYCLE: a row
+      // is fetched at most once, so a loop runs out of new ids instead of running forever.
+      if (parent && !byKey.has(parent.toString())) wanted.set(parent.toString(), parent);
+    }
+    if (wanted.size === 0) break;
+    // `FROM $ids` — the primary key, the same read `selectionForest` does one level at a time.
+    // A `parent` pointing at a deleted row simply returns nothing, which is the right treatment:
+    // `groupByParent` then ADOPTS the child as a root (`oly9s1t6x52wl16mcgpb`).
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM $ids', {
+      ids: [...wanted.values()],
+    });
+    frontier = rows ?? [];
+    if (frontier.length === 0) break;
+    for (const row of frontier) byKey.set(row.id.toString(), row);
+  }
+  return [...byKey.values()];
+}
+
+/** `selectionView` over a BOUNDED set of rows, plus the rows it was derived over. */
+export interface ScopedSelectionView extends SelectionView {
+  /** The given rows, their ancestor chains, the marked rows that donate precedence, and the
+   * blockers all of those point at — keyed by `id.toString()`. A caller that NAMES a culprit or
+   * a blocker resolves it here instead of re-reading the table. */
+  byId: Map<string, TaskRecord>;
+}
+
+/**
+ * `selectionView` for the rows a page actually prints — the same answers, without reading the
+ * table. It is the SAME derivation, not a second copy of the rule: this only assembles the
+ * bounded set of rows on which `selectionView` is provably answer-identical for `tasks`, then
+ * calls it.
+ *
+ * Three closures, each bounded by the data rather than the table:
+ * - the ANCESTOR chains of `tasks` (`withAncestors`) — `unreachable`/`prunedBy` are entirely an
+ *   upward question, and `groupByParent` adopts a row whose parent is absent as a root, so a
+ *   chain that is complete up to the root walks exactly as it does over the full table;
+ * - every MARKED row and ITS chain (`listPrioritized`) — `ranks` is the only downward-looking
+ *   field, and precedence can only ever originate at a row carrying `priority`, so the marked
+ *   rows plus their chains carry every subtree minimum and every inherited rank that applies to
+ *   anything in `tasks`;
+ * - the BLOCKERS those rows point at (`withBlockers`) — without them `openBlockers` reads a
+ *   finished blocker as unfinished and the prune fires on a wait that landed.
+ *
+ * Extra rows can only make the scope closer to the full table, never further: every field here is
+ * derived from links the rows carry, so a row that is present is one the full-table pass saw too.
+ */
+export async function selectionViewFor(
+  db: Surreal,
+  tasks: TaskRecord[],
+): Promise<ScopedSelectionView> {
+  const marked = await listPrioritized(db);
+  const scope = await withAncestors(db, [...indexById([...tasks, ...marked]).values()]);
+  const rows = await withBlockers(db, scope);
+  return { ...selectionView(rows), byId: indexById(rows) };
+}
+
 /** Why the router served a particular task — the answer to "why did you pick THIS one?", in the
  * only two currencies selection actually spends: rank, and unmet dependencies. */
 export interface PickExplanation {
@@ -956,8 +1548,7 @@ export async function explainPick(
   db: Surreal,
   id: RecordId<'task'>,
 ): Promise<null | PickExplanation> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const tasks = await listNonArchived(db);
   const key = id.toString();
   const pick = tasks.find(t => t.id.toString() === key);
   if (!pick) return null;
@@ -1023,20 +1614,31 @@ export async function explainPick(
  * lets it SAY what the wait is. Cycle-safe by visited set (the write path refuses cycles anyway).
  */
 export async function dependencyChain(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const byId = new Map((rows ?? []).map(t => [t.id.toString(), t] as const));
+  // Breadth-first over the edges that EXIST, one level per round-trip, instead of loading the whole
+  // table to follow a handful of them. `FROM $ids` is the primary-key lookup (`WHERE id IN $ids` is
+  // not — it degrades to a scan); an id with no row simply does not come back, which is the same
+  // silent skip the old `if (!task) continue` performed against the in-memory map.
+  const start = await getTask(db, id);
   const seen = new Set<string>([id.toString()]);
   const out: TaskRecord[] = [];
-  const queue = (byId.get(id.toString())?.blocked_by ?? []).map(b => b.toString());
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (current === undefined) break;
-    if (seen.has(current)) continue;
-    seen.add(current);
-    const task = byId.get(current);
-    if (!task) continue;
-    out.push(task);
-    for (const next of task.blocked_by ?? []) queue.push(next.toString());
+  let frontier = start?.blocked_by ?? [];
+
+  while (frontier.length > 0) {
+    const fresh: RecordId<'task'>[] = [];
+    for (const ref of frontier) {
+      const key = ref.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      fresh.push(ref);
+    }
+    if (fresh.length === 0) break;
+
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM $ids', {
+      ids: fresh,
+    });
+    const found = rows ?? [];
+    out.push(...found);
+    frontier = found.flatMap(t => t.blocked_by ?? []);
   }
   return out;
 }
@@ -1062,9 +1664,8 @@ export async function firstOpenLeafUnder(
   db: Surreal,
   id: RecordId<'task'>,
 ): Promise<null | TaskRecord> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const byId = indexById(rows ?? []);
-  const tasks = (rows ?? []).filter(t => t.state !== 'archived');
+  const tasks = await selectionForest(db);
+  const byId = indexById(await withBlockers(db, tasks));
   const byParent = groupByParent(tasks);
   const priorities = subtreePriorities(byParent);
   const children = sortSiblings(byParent.get(id.toString()) ?? [], priorities);
@@ -1092,7 +1693,26 @@ export interface OpenQuestion {
   question: TaskQuestion;
 }
 export async function listOpenQuestions(db: Surreal): Promise<OpenQuestion[]> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  // THE DATABASE ALREADY KNOWS WHICH TASKS HAVE AN OPEN QUESTION — that is what `state` is.
+  // `task_questions_state` (schema.ts) fires on every write and sets/clears `'questions'` off
+  // exactly `!$q.answer AND !$q.settled`, the same predicate `isUnresolved` below applies, and the
+  // startup repair sweep re-derives it for rows no write has touched since. So the pool is an
+  // indexed single-value lookup on `task_state`, not a scan.
+  //
+  // It used to be `WHERE array::len(questions ?? []) > 0`: a table scan matching every task that
+  // has EVER been asked anything (166 of 3,503 rows, 46 ms), whose answered and settled questions
+  // JS then dropped on the floor. The state lookup reads the 9 rows that actually have one, in
+  // 4 ms. Verified equivalent on the live store in both directions — rows carrying an unresolved
+  // question, grouped by state, are 9 rows all in 'questions'; rows in 'questions' carrying none
+  // are 0.
+  //
+  // The one row this cannot reach is a DONE or ARCHIVED task still holding an unanswered question,
+  // because the event and the sweep both exclude those three states by design ("a done/archived
+  // row stays closed whatever it still carries" — schema.ts). That is the intended reading of the
+  // pool, not a gap in it: a closed task's parked question is not open work. Zero such rows exist.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "SELECT * OMIT embedding FROM task WHERE state = 'questions'",
+  );
   const out: OpenQuestion[] = [];
   for (const task of rows ?? []) {
     (task.questions ?? []).forEach((question, index) => {
@@ -1111,7 +1731,7 @@ export async function listOpenQuestions(db: Surreal): Promise<OpenQuestion[]> {
 /** The current in-progress task, if any (there should be at most one active task at a time). */
 export async function activeTask(db: Surreal): Promise<null | TaskRecord> {
   const [rows] = await db.query<[TaskRecord[]]>(
-    "SELECT * FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
+    "SELECT * OMIT embedding FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
   );
   const inProgress = rows ?? [];
   if (inProgress.length === 0) return null;
@@ -1154,10 +1774,30 @@ export async function takeChangeNotice(db: Surreal, id: RecordId<'task'>): Promi
   return (rows?.[0]?.change_notice ?? '').trim();
 }
 
+/**
+ * Tasks a worker has finished and nobody has checked yet, OLDEST HAND-OFF FIRST.
+ *
+ * THIS is what makes validation survive a restart. The validate lane used to know its backlog only
+ * as an in-memory queue (persisted into extension storage), because a completed task was already
+ * `done` and no query could tell a checked one from an unchecked one. Anything queued when a window
+ * reloaded was therefore lost, and the task stayed `done` — unvalidated, and unfindable. With the
+ * state on the row, the backlog IS a query: whatever is in `validating` is owed a check, whoever
+ * asks, whenever they ask.
+ *
+ * `updated_at` orders it, so validation follows completion order — the receipt a user reads next is
+ * for the work they just watched finish.
+ */
+export async function listTasksAwaitingValidation(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "SELECT * OMIT embedding FROM task WHERE state = 'validating' ORDER BY updated_at, id",
+  );
+  return rows ?? [];
+}
+
 /** All tasks currently in `in_progress` state (enforcement: only 1 should exist at a time). */
 export async function allInProgressTasks(db: Surreal): Promise<TaskRecord[]> {
   const [rows] = await db.query<[TaskRecord[]]>(
-    "SELECT * FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
+    "SELECT * OMIT embedding FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
   );
   return rows ?? [];
 }
@@ -1170,6 +1810,11 @@ export interface TaskCounts {
   feedback: number;
   done: number;
   archived: number;
+  /** Tasks a worker has finished that are waiting on a validator, or being validated right now.
+   * Counted apart from `open`/`active` because nobody is building them and nobody should serve
+   * them as work — but they are NOT finished either, and folding them into `done` is exactly the
+   * lie the `validating` state was added to stop telling. */
+  validating: number;
   /** Every task that is neither `done` nor `archived` — the honest size of the pool, counted
    * straight off the state and independent of every bucket below it. This is the number the
    * SurrealQL `SELECT count() FROM task WHERE state NOT IN ['archived','done'] GROUP ALL`
@@ -1190,6 +1835,7 @@ const EFFECTIVE_COUNT_KEY: Record<EffectiveTaskState, keyof TaskCounts> = {
   feedback: 'feedback',
   blocked: 'blocked',
   questions: 'parked',
+  validating: 'validating',
   done: 'done',
   archived: 'archived',
 };
@@ -1223,8 +1869,22 @@ const EFFECTIVE_COUNT_KEY: Record<EffectiveTaskState, keyof TaskCounts> = {
  * (`nextLeaf` has always refused to serve one) yet was counted here as if it were.
  */
 export async function counts(db: Surreal): Promise<TaskCounts> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const tasks = rows ?? [];
+  // ---- The flat tallies: ONE aggregate pass, five rows on the wire ----------------------------
+  // `done`, `archived`, `remaining` and `questions` are counts over the WHOLE table, and a count is
+  // the one thing that must never be computed by shipping the rows. This used to `SELECT *` all
+  // 3,503 tasks and add them up in JS; the `GROUP BY state` below visits the same rows inside the
+  // database and returns one row per state.
+  //
+  // `questions` rides along in the SAME pass rather than a second query, since it is tallied over
+  // EVERY task (see the docblock — blocked and terminal included) and would otherwise re-walk the
+  // table. `questions[WHERE !answer AND !settled]` is `isUnresolved` in SurrealQL, character for
+  // character what the `task_questions_state` event evaluates, so the tally and the stored state
+  // cannot disagree. The `?? []` is NOT optional: against a legacy row whose `questions` was never
+  // written, the unguarded form does not error — it silently returns 1798 instead of 9 (measured).
+  const [tallyRows] = await db.query<[{ n: number; q: number; state: TaskState }[]]>(
+    'SELECT state, count() AS n, math::sum(array::len((questions ?? [])[WHERE !answer AND !settled])) AS q FROM task GROUP BY state',
+  );
+  const tally = tallyRows ?? [];
 
   const result: TaskCounts = {
     open: 0,
@@ -1234,14 +1894,35 @@ export async function counts(db: Surreal): Promise<TaskCounts> {
     feedback: 0,
     done: 0,
     archived: 0,
+    validating: 0,
     remaining: 0,
     parked: 0,
   };
+  for (const row of tally) {
+    result.questions += row.q;
+    if (row.state === 'done') result.done = row.n;
+    else if (row.state === 'archived') result.archived = row.n;
+    else result.remaining += row.n;
+  }
+
+  // ---- The derived buckets: only the rows a derivation can actually change ---------------------
+  // `open`/`active`/`feedback`/`blocked`/`parked` key off `effectiveState`, which for a terminal
+  // task returns its stored state and reads NOTHING else — no children, no blockers. So the 3,439
+  // done and archived rows cannot land in these buckets and never needed to be read.
+  //
+  // The live rows alone are not quite enough, for one reason: `openBlockers` treats a blocker
+  // MISSING from its map as unfinished, so a live task blocked by a `done` task would read as
+  // `blocked`. The second query below closes exactly that gap by fetching the referenced blockers
+  // by key. Nothing else is missing — `pendingChildren` only ever keeps children in `open`,
+  // `in_progress`, `feedback` or carrying a question, every one of which is a LIVE state, so a
+  // terminal child can never gate a parent and a live parent's gating children are all present.
+  const [liveRows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES}`,
+  );
+  const tasks = await withBlockers(db, liveRows ?? []);
+
   const states = effectiveStates(tasks);
-  for (const task of tasks) {
-    result.questions += openQuestionCount(task);
-    const terminal = task.state === 'done' || task.state === 'archived';
-    if (!terminal) result.remaining++;
+  for (const task of liveRows ?? []) {
     const effective = states.get(task.id.toString());
     // Guarded, not indexed blindly: an unguarded lookup buckets any row outside `TaskState` under
     // the literal key `undefined`, which then reaches the `--json` surface as `"undefined": null`
@@ -1266,10 +1947,33 @@ export async function counts(db: Surreal): Promise<TaskCounts> {
  * whole-table active dump. Kept, not deleted, per this task's scope; if a page ever needs the
  * active pool it should call this rather than re-filter `listAllTasks`. */
 export async function listActiveTasks(db: Surreal): Promise<TaskRecord[]> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  return (rows ?? [])
-    .filter(t => t.state !== 'done' && t.state !== 'archived')
-    .sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+  // `ORDER BY id` is the same order the old JS `localeCompare` on `id.toString()` produced: record
+  // ids share the `task:` prefix and SurrealDB's own generated keys are lowercase [a-z0-9], an
+  // alphabet on which locale collation, code-unit order and SurrealDB's ordering all agree
+  // (measured over 60 generated ids — all three orders identical).
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES} ORDER BY id`,
+  );
+  return dedupeById(rows ?? []);
+}
+
+/**
+ * ONE ROW PER TASK, whatever the index says. `state IN <list>` plans as a UnionIndexScan: one
+ * `task_state` scan per state, then ONE shared filter `state INSIDE <list>`. A STALE index entry —
+ * a state the task used to be in, left behind by a write the store never finished — is fetched by
+ * its own branch and then PASSES that shared filter, because the record's real state is also in the
+ * list. So the task is emitted once per stale entry. Measured 2026-09-16 on the live store: 65 rows
+ * for 59 tasks, three of them three times each, every one of them `open` with leftovers under the
+ * states they had passed through. A single-state query never shows it (its filter rejects the
+ * fetched record), which is why this only ever surfaced as duplicated rows on a board.
+ *
+ * `REBUILD INDEX task_state ON TABLE task` repairs the store; this keeps every reader honest in the
+ * meantime, because the entries come back whenever a write is cut off mid-flight.
+ */
+function dedupeById(rows: TaskRecord[]): TaskRecord[] {
+  const byId = new Map<string, TaskRecord>();
+  for (const row of rows) byId.set(row.id.toString(), row);
+  return [...byId.values()];
 }
 
 // `latestCreatedOpenTask` (most recently created open task — the cross-process meaning of a 'new'
@@ -1282,24 +1986,38 @@ export async function listActiveTasks(db: Surreal): Promise<TaskRecord[]> {
  * show-archived/show-done toggles, which `listActiveTasks` deliberately excludes. `compactList`'s
  * own `showArchived`/`showDone` options do the display-time filtering; this just supplies the
  * unfiltered set display.ts's contract calls for. Sorted by id, matching `listActiveTasks`'s
- * convention. Called by `step.ts`'s `effectiveStateMap` and `showDependencies` (the `depends`
- * page), and inside this module by the stale-reference sweeps `findStaleFormalLinks` and
- * `findStaleTextMentions`. */
+ * convention. No page reads it any more: `step.ts` asks `effectiveStatesFor`/`selectionViewFor`
+ * for the bounded pool it actually needs, and the stale-reference sweeps `findStaleFormalLinks`
+ * and `findStaleTextMentions` now select their candidate rows in the database. It stays as the
+ * unfiltered browse read display.ts's contract calls for — and as the reference the equivalence
+ * tests measure the bounded readers against. */
 export async function listAllTasks(db: Surreal): Promise<TaskRecord[]> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  return (rows ?? []).sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task ORDER BY id',
+  );
+  return rows ?? [];
 }
 
 /** Raw per-tag counts across every task — the source for the `triage`/`capture` pages' "pick from
  * existing" tag list (spec: "ui(14) filter(9) testing(7) ... [all DB tags, frequency desc]");
  * ordering/display formatting is the caller's job (see `step.ts`'s `renderTagFreq`). */
 export async function tagFrequencies(db: Surreal): Promise<Map<string, number>> {
-  const [rows] = await db.query<[{ tags: string[] }[]]>('SELECT tags FROM task');
-  const counts = new Map<string, number>();
-  for (const row of rows ?? []) {
-    for (const tag of row.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-  }
-  return counts;
+  // COUNTED BY THE DATABASE. `SPLIT tags` expands each task into one row per tag, the outer
+  // `GROUP BY` counts them, and the wire carries ~470 distinct tags instead of 3,503 arrays for JS
+  // to fold by hand. The subquery is not decoration: SurrealQL rejects `SPLIT` and `GROUP` in the
+  // same statement ("SPLIT and GROUP are mutually exclusive"), so the split has to finish in an
+  // inner SELECT before the outer one can group it.
+  //
+  // `tags != [] AND tags != NONE` — both halves. The empty-array half keeps 2,744 untagged tasks
+  // out of the split; the NONE half looks redundant but is the `array::len(questions)` lesson
+  // again: `NONE != []` is TRUE, so a legacy row whose `tags` was never written would survive the
+  // first test and split into a single NULL "tag" that the old `row.tags ?? []` silently dropped.
+  // No such row exists today (measured: 0) and no test DB can grow one, since `insertTask` always
+  // writes the column.
+  const [rows] = await db.query<[{ n: number; tag: string }[]]>(
+    'SELECT tags AS tag, count() AS n FROM (SELECT tags FROM task WHERE tags != [] AND tags != NONE SPLIT tags) GROUP BY tag',
+  );
+  return new Map((rows ?? []).map(r => [r.tag, r.n]));
 }
 
 /** Fetch a single task by its full record id, or `null` if it doesn't exist. */
@@ -1349,20 +2067,21 @@ export async function findTaskByShortId(db: Surreal, shortId: string): Promise<n
  * a follow-up naming that page (see this function's sibling gaps `getBlockedBy`/`getRelatedBy`,
  * which the same page needs for its pre-confirmation blast radius). */
 export async function getTasksByIds(db: Surreal, ids: string[]): Promise<TaskRecord[]> {
-  const tasks: TaskRecord[] = [];
-  for (const id of ids) {
-    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM type::record($id)', { id });
-    const task = rows?.[0];
-    if (task) tasks.push(task);
-  }
-  return tasks;
+  if (ids.length === 0) return [];
+  // ONE primary-key read of the whole list, not a round trip per id. A literal list is positional,
+  // so an id with no row comes back as an empty slot — which is precisely the "skips any id no
+  // longer resolvable" contract above, now expressed as a filter instead of an `if`.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM ${recordLiteralList('task', ids)}`,
+  );
+  return (rows ?? []).filter(Boolean);
 }
 
 /** Direct children of `id`, sibling-order (`sort_order` ascending) — the "this task already has
  * subitems" re-decompose check on the `split` page. */
 export async function getChildren(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord[]> {
   const [rows] = await db.query<[TaskRecord[]]>(
-    'SELECT * FROM task WHERE parent = $id ORDER BY sort_order',
+    'SELECT * OMIT embedding FROM task WHERE parent = $id ORDER BY sort_order',
     { id },
   );
   return rows ?? [];
@@ -1599,10 +2318,20 @@ async function stripBlockerAndReport(
  * correct, which is the exact state the feature exists to end, restored with no trace. Citation
  * cannot cure it from the outside either: `link-context` refuses a superseded row by design.
  */
-function contextsExemptFromOrphanCountdown(contexts: ContextRecord[]): Set<string> {
+async function orphanCountdownExemptions(db: Surreal): Promise<Set<string>> {
+  // Only rows that CARRY a retirement pointer can put anything (themselves or their relative) in
+  // the set, so the scan names them instead of reading the table and discarding the rest.
+  const [rows] = await db.query<
+    [{ id: RecordId<'context'>; supersedes?: RecordId<'context'>; corrects?: RecordId<'context'>[] }[]]
+  >(
+    'SELECT id, supersedes, corrects FROM context ' +
+      'WHERE supersedes != NONE OR (corrects != [] AND corrects != NONE)',
+  );
   const exempt = new Set<string>();
-  for (const c of contexts) {
-    const relatives = [c.supersedes, ...(c.corrects ?? [])].filter(r => r !== undefined);
+  for (const c of rows ?? []) {
+    // A NARROWED projection materializes an absent field as `null` where `SELECT *` omits it, so
+    // the guard has to be truthiness, not `!== undefined`.
+    const relatives = [c.supersedes, ...(c.corrects ?? [])].filter(r => !!r);
     if (relatives.length === 0) continue;
     exempt.add(c.id.toString());
     for (const r of relatives) exempt.add(r.toString());
@@ -1612,30 +2341,34 @@ function contextsExemptFromOrphanCountdown(contexts: ContextRecord[]): Set<strin
 
 /**
  * Context counter maintenance (spec "Counter maintenance"): any context entry with no
- * referencing task AND `counter IS NONE` starts its countdown at 1000. Scans the whole table —
- * cheap at guide-cli's scale, and reused by completion/delete/merge alike.
+ * referencing task AND `counter IS NONE` starts its countdown at 1000. Reads every context row
+ * (it has to decide about each one) but only the `context_refs` column of the task table, and is
+ * reused by completion/delete/merge alike.
  */
 async function orphanCheckContexts(db: Surreal): Promise<string[]> {
-  const [contextRows] = await db.query<[ContextRecord[]]>('SELECT * FROM context');
-  const [taskRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const contexts = contextRows ?? [];
-  const tasks = taskRows ?? [];
-
-  const exempt = contextsExemptFromOrphanCountdown(contexts);
-
-  const orphaned: string[] = [];
-  for (const ctx of contexts) {
-    if (ctx.counter !== undefined) continue;
-    if (exempt.has(ctx.id.toString())) continue;
-    const referenced = tasks.some(t =>
-      (t.context_refs ?? []).some(r => r.toString() === ctx.id.toString()),
-    );
-    if (!referenced) {
-      await db.query('UPDATE $id SET counter = 1000', { id: ctx.id });
-      orphaned.push(ctx.id.toString());
-    }
-  }
-  return orphaned;
+  // ONE statement decides and stamps. Nothing about "is this row still referenced" needs to come
+  // back to JS to be answered: `context_refs` is a REFERENCE field (schema.ts), so the reverse
+  // lookup `<~(task FIELD context_refs)` asks the question per row, in the database, from the
+  // context side — `array::len(...) = 0` IS "no task points here".
+  //
+  // What this replaces: two reads plus a round-trip per orphan. One read pulled every context row
+  // with no counter, the other pulled the `context_refs` column of EVERY task that has any (to
+  // rebuild, in JS, a set the database already indexes), and then each orphan got its own
+  // `UPDATE $id`. The reverse lookup is the same fact without the middle step.
+  //
+  // `counter = NONE` stays the lead predicate — only a row with no counter yet can start one —
+  // and the exemption is spelled as a literal list for the reason `recordLiteralList` documents.
+  // `NOT IN` rather than `NOT INSIDE`: both parse here, and this is the form used everywhere else.
+  const exempt = await orphanCountdownExemptions(db);
+  const notExempt =
+    exempt.size === 0 ? '' : ` AND id NOT IN ${recordLiteralList('context', [...exempt])}`;
+  const [orphaned] = await db.query<[RecordId<'context'>[]]>(
+    'UPDATE context SET counter = $counter ' +
+      `WHERE counter = NONE AND array::len(<~(task FIELD context_refs)) = 0${notExempt} ` +
+      'RETURN VALUE id',
+    { counter: CONTEXT_ORPHAN_COUNTER },
+  );
+  return (orphaned ?? []).map(id => id.toString());
 }
 
 const STALE_MENTION_FIELDS = [
@@ -1647,14 +2380,34 @@ const STALE_MENTION_FIELDS = [
   'answer',
 ] as const satisfies readonly (keyof TaskRecord)[];
 
-/** Scans every remaining task's text fields for human-written mentions of a deleted/merged id or legacy_id. */
+/**
+ * Scans every remaining task's text fields for human-written mentions of a deleted/merged id or
+ * legacy_id.
+ *
+ * The substring test itself runs in SurrealDB — one `CONTAINS` per (field, pattern) pair, OR-ed —
+ * so only rows that actually mention something come back, and only the six text columns of them.
+ * `CONTAINS` against a column that is UNSET on a row is not an error and simply does not match
+ * (measured), which is what lets the optional fields join the same disjunction as `title`.
+ * Patterns are BOUND, never interpolated: an id is not query text.
+ *
+ * The per-field loop below still runs, because the query answers "this row mentions SOMETHING" and
+ * the caller needs to know WHICH pattern — but it now runs over the handful of matches instead of
+ * the whole table.
+ */
 async function scanStaleMentions(
   db: Surreal,
   idStr: string,
   legacyId: string | undefined,
 ): Promise<{ taskId: string; mention: string }[]> {
   const patterns = legacyId ? [idStr, legacyId] : [idStr];
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
+  const vars = Object.fromEntries(patterns.map((p, i) => [`p${i}`, p]));
+  const where = patterns
+    .map((_, i) => STALE_MENTION_FIELDS.map(f => `${f} CONTAINS $p${i}`).join(' OR '))
+    .join(' OR ');
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT id, ${STALE_MENTION_FIELDS.join(', ')} FROM task WHERE ${where}`,
+    vars,
+  );
   const tasks = rows ?? [];
 
   const seen = new Set<string>();
@@ -1677,7 +2430,7 @@ async function scanStaleMentions(
 
 /** All ids in the subtree rooted at `id`, including `id` itself. Order is unspecified. */
 async function collectSubtreeIds(db: Surreal, id: RecordId<'task'>): Promise<RecordId<'task'>[]> {
-  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE parent = $id', {
+  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task WHERE parent = $id', {
     id,
   });
   let ids = [id];
@@ -1689,7 +2442,7 @@ async function collectSubtreeIds(db: Surreal, id: RecordId<'task'>): Promise<Rec
 
 /** Deletes `id` and its whole subtree, children first (post-order) — matches the spec's one delete path. */
 async function deleteRecursive(db: Surreal, id: RecordId<'task'>): Promise<string[]> {
-  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE parent = $id', {
+  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task WHERE parent = $id', {
     id,
   });
   let deleted: string[] = [];
@@ -1717,6 +2470,26 @@ async function deleteRecursive(db: Surreal, id: RecordId<'task'>): Promise<strin
  * inline; that only happens later, deliberately, in housekeeping). A row already at <=0 is left
  * alone: the counter floors there and the row is reported EXACTLY ONCE, on the completion that
  * ended its countdown.
+ *
+ * TWO COMPLETIONS, NOT ONE — this is the harness tree, which has a validate lane.
+ *
+ *   1. The first completion (from any live state) lands the task on `validating`, NOT `done`. The
+ *      work is built and its evidence is stamped, but nobody independent has checked it, and the
+ *      whole reason `validating` exists is that those two were the same state: a task waiting on a
+ *      validator was already `done`, so no query could find it again and a reload dropped the
+ *      pending check silently.
+ *   2. The second completion — the validator re-sending the check after verifying it itself — is
+ *      the verdict, and THAT is what lands `done`.
+ *
+ * The side effects (stripping this id from every `blocked_by`, the root-completion counter
+ * decrement) run on the FIRST completion only: the work really is finished at that point, so
+ * dependents are free to start, and running the decrement pass twice for one completion would
+ * double-tick every countdown. The second call therefore returns an empty result — nothing new was
+ * freed, because freeing already happened.
+ *
+ * The guide-cli tree keeps the single-step version (complete -> done): it has no validate lane, so
+ * routing its completions through `validating` would park them in a state nothing there ever
+ * clears (user ruling, 2026-09-17).
  */
 export async function completeTask(
   db: Surreal,
@@ -1728,43 +2501,64 @@ export async function completeTask(
   if (!self) throw new Error(`completeTask: task ${id.toString()} not found`);
   if (self.state === 'done') return { unblocked: [], expiring: [] };
 
+  // THE VALIDATOR'S VERDICT. Everything below already ran when this task landed on `validating`;
+  // all that is left is to say it passed. No gates are re-checked here on purpose — the validator
+  // reaching this line means it re-ran them itself, which is the entire point of the second pass.
+  if (self.state === 'validating') {
+    await setTaskState(db, id, 'done');
+    // Gaps named work still OWED. The validator reaching this line says none is — and a gap left
+    // on the row would send the next reader hunting for a hole that was filled. Cleared HERE
+    // rather than on the `validating` landing below: the worker's own word is not the verdict, so
+    // a task sent back once must carry its gaps through the next pass until a validator passes it.
+    await clearAcGaps(db, id);
+    return { unblocked: [], expiring: [] };
+  }
+
   const openQuestions = openQuestionCount(self);
   if (openQuestions > 0) throw new HasOpenQuestions(openQuestions);
 
-  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task WHERE parent = $id', {
+  const [childRows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task WHERE parent = $id', {
     id,
   });
   const openChildren = pendingChildren(childRows ?? []);
   if (openChildren.length > 0 && options.allowOpenChildren !== true)
     throw new HasOpenChildren(openChildren.length);
 
-  // State goes through `setTaskState`, not a raw UPDATE: reaching `done` also lifts the priority
-  // mark and clears the `started_at` liveness stamp, and a second copy of those rules here would
-  // drift.
-  await setTaskState(db, id, 'done');
+  // State goes through `setTaskState`, not a raw UPDATE: leaving `in_progress` clears the
+  // `started_at` liveness stamp, and a second copy of that rule here would drift. The landing is
+  // `validating`, not `done` — see the docblock: a worker's own word is not a verdict, and the
+  // priority mark is deliberately NOT lifted yet, so a task the validator sends back re-enters
+  // selection at the rank the user gave it.
+  await setTaskState(db, id, 'validating');
 
   const unblocked = await stripBlockerAndReport(db, id);
 
   const expiring: ExpiringItem[] = [];
   if (self.parent === undefined) {
-    const [archivedRows] = await db.query<[TaskRecord[]]>(
-      "SELECT * FROM task WHERE state = 'archived'",
+    // ONE statement for the whole tick, not a read plus a round-trip per row: the `UPDATE` IS the
+    // scan, and the rows it hands back are already the post-decrement state, so the wrapping
+    // `SELECT` can both pick out the ones that just reached zero and project only the three fields
+    // the receipt prints. The old shape read every counting-down row in full and then issued one
+    // `UPDATE $id` each — 1,148 round-trips after an `archive-done` sweep.
+    //
+    // `archive_counter > 0` is the whole candidate test, pushed into the indexed range scan.
+    // Rows already AT zero were reported on the completion that took them there and are now
+    // waiting for the deliberate housekeeping delete; excluding them is BOTH the floor (the
+    // counter can never go negative, so `stateMarker` cannot render "[archived|-37]") and the
+    // once-only guarantee — without it every later root completion re-pushed the same row, which
+    // is how one receipt came to list 163 long-dead rows. `<= 0` rather than `= 0` because the
+    // floor is an invariant this statement MAINTAINS, not one it may assume on the way in.
+    const [expiredTasks] = await db.query<
+      [{ id: RecordId<'task'>; summary: string; title: string }[]]
+    >(
+      'SELECT id, summary, title FROM (' +
+        "UPDATE task SET archive_counter = archive_counter - 1 " +
+        "WHERE state = 'archived' AND archive_counter > 0 RETURN AFTER" +
+        ') WHERE archive_counter <= 0',
     );
-    for (const t of archivedRows ?? []) {
-      if (t.archive_counter === undefined) continue;
-      // Already at the end of its countdown: it was reported on the completion that took it to
-      // zero and is now waiting for the deliberate housekeeping delete. Skipping it is BOTH the
-      // floor (the counter can never go negative, so `stateMarker` cannot render "[archived|-37]")
-      // and the once-only guarantee — without it every later root completion re-pushed the same
-      // row, which is how one receipt came to list 163 long-dead rows.
-      if (t.archive_counter <= 0) continue;
-      const next = t.archive_counter - 1;
-      await db.query('UPDATE $id SET archive_counter = $counter', { id: t.id, counter: next });
-      if (next <= 0)
-        expiring.push({ id: t.id.toString(), kind: 'task', summary: t.summary, title: t.title });
-    }
+    for (const t of expiredTasks ?? [])
+      expiring.push({ id: t.id.toString(), kind: 'task', summary: t.summary, title: t.title });
 
-    const [contextRows] = await db.query<[ContextRecord[]]>('SELECT * FROM context');
     // Same exemption `orphanCheckContexts` applies at STAMP time, applied to the DECREMENT too —
     // otherwise it only stops NEW counters and every counter stamped before it landed keeps
     // marching a retraction into the expiry review pool. Measured on the live store: nine
@@ -1773,16 +2567,23 @@ export async function completeTask(
     // refuses a superseded row by design, so a citation cannot take one off its countdown from the
     // outside either. Freeze, do not clear: the existing value is left exactly where it stands
     // rather than reset to NONE, so nothing rewrites live rows.
-    const exemptContexts = contextsExemptFromOrphanCountdown(contextRows ?? []);
-    for (const c of contextRows ?? []) {
-      if (c.counter === undefined) continue;
-      if (c.counter <= 0) continue;
-      if (exemptContexts.has(c.id.toString())) continue;
-      const next = c.counter - 1;
-      await db.query('UPDATE $id SET counter = $counter', { id: c.id, counter: next });
-      if (next <= 0)
-        expiring.push({ id: c.id.toString(), kind: 'context', summary: c.text, title: c.text });
-    }
+    //
+    // The exemption now rides INSIDE the same single statement as the decrement — `NOT IN` a
+    // literal list of the exempt ids — instead of being a `continue` in a per-row loop. The list is
+    // small by construction (only rows carrying a retirement pointer, and their targets: nine on
+    // the live store) and is spelled literally for the same reason `recordLiteralList` exists.
+    const exemptContexts = await orphanCountdownExemptions(db);
+    const notExempt =
+      exemptContexts.size === 0
+        ? ''
+        : ` AND id NOT IN ${recordLiteralList('context', [...exemptContexts])}`;
+    const [expiredContexts] = await db.query<[{ id: RecordId<'context'>; text: string }[]]>(
+      'SELECT id, text FROM (' +
+        `UPDATE context SET counter = counter - 1 WHERE counter > 0${notExempt} RETURN AFTER` +
+        ') WHERE counter <= 0',
+    );
+    for (const c of expiredContexts ?? [])
+      expiring.push({ id: c.id.toString(), kind: 'context', summary: c.text, title: c.text });
 
     await orphanCheckContexts(db);
   }
@@ -2462,11 +3263,13 @@ export async function mergeTasks(
   );
 
   // 4. Repoint any other task blocking on fold to block on the keeper instead.
+  // Asked of the REFERENCE index on `blocked_by` (schema.ts), not with `CONTAINS`, which cannot
+  // use an index and scans every task row to test one array each: 38.2 ms against 1.7 ms on the
+  // live 3,503-task store, same rows. The `(SELECT VALUE …)[0]` wrapper is required — a
+  // back-reference cannot be the FROM target directly (`getTasksLinkingMessage` documents why).
   const [blockerRows] = await db.query<[TaskRecord[]]>(
-    'SELECT * FROM task WHERE blocked_by CONTAINS $foldId',
-    {
-      foldId,
-    },
+    'SELECT * OMIT embedding FROM (SELECT VALUE <~(task FIELD blocked_by) FROM $foldId)[0]',
+    { foldId },
   );
   for (const blocker of blockerRows ?? []) {
     if (blocker.id.toString() === keepId.toString()) continue; // keeper's array already finalized in step 3
@@ -2479,7 +3282,7 @@ export async function mergeTasks(
   // repoint-not-drop treatment as step 4, so a `related_to` link survives the merge instead of
   // silently vanishing when the REFERENCE ON DELETE cascade strips fold from it in step 5.
   const [relatedRows] = await db.query<[TaskRecord[]]>(
-    'SELECT * FROM task WHERE related_to CONTAINS $foldId',
+    'SELECT * OMIT embedding FROM (SELECT VALUE <~(task FIELD related_to) FROM $foldId)[0]',
     { foldId },
   );
   for (const related of relatedRows ?? []) {
@@ -2539,45 +3342,91 @@ export async function mergeTasks(
  * `archived` get stamped; open/etc. relatives are left untouched. Returns the ids actually reset.
  */
 export async function recallReset(db: Surreal, text: string): Promise<string[]> {
-  const [archivedRows] = await db.query<[TaskRecord[]]>(
-    "SELECT * FROM task WHERE state = 'archived'",
+  // Four columns, not the row: the match test reads `id`/`legacy_id` and the relation walk reads
+  // `parent`/`blocked_by`. Nothing here needs a title, a body or a vector.
+  type RecallRow = Pick<TaskRecord, 'id' | 'legacy_id' | 'parent' | 'blocked_by'>;
+
+  // The two halves of the match are asked SEPARATELY because they are indexed differently, and
+  // together they replace a read of every archived row (1,149 of them, 24 ms) that existed only so
+  // JS could run `text.includes` against each one.
+  //
+  // Half one — ids. A record id mention is a LITERAL substring of the text, so the text names its
+  // own candidates: pull the `task:<id>` tokens out of it and look those up by primary key. That is
+  // `FROM [task:a, task:b]`, 1.9 ms regardless of how large the archive grows, and it is spelled as
+  // a literal list rather than `FROM $ids` because a narrow projection over a BOUND record array
+  // throws `InternalError: Specify a database to use` on the 3.0.3 wasm engine the tests run.
+  // (Strictly this is narrower than `includes` was: a text carrying `task:abcdef` no longer matches
+  // a task whose whole id is `task:abc`. Ids are fixed-length 20-char, so that only ever fired as a
+  // false positive.)
+  const idTokens = [...new Set(text.match(/task:[A-Za-z0-9_]+/g) ?? [])];
+  const byId =
+    idTokens.length === 0
+      ? []
+      : ((
+          await db.query<[RecallRow[]]>(
+            `SELECT id, legacy_id, parent, blocked_by FROM [${idTokens.join(', ')}] ` +
+              "WHERE state = 'archived'",
+          )
+        )[0] ?? []);
+
+  // Half two — legacy ids. These CANNOT be recovered from the text (an old PROGRESS.md id has no
+  // fixed shape), so the containment test goes the other way and runs in the database:
+  // `string::contains($text, legacy_id)` with the text BOUND. The lead predicate is `legacy_id > ''`
+  // rather than `!= NONE` — the positive form the `task_legacy` index can answer — so the pool is
+  // "rows that carry a legacy id at all", which on the live store is zero rows in 1.8 ms.
+  const [byLegacy] = await db.query<[RecallRow[]]>(
+    'SELECT id, legacy_id, parent, blocked_by FROM task ' +
+      "WHERE legacy_id > '' AND state = 'archived' AND string::contains($text, legacy_id)",
+    { text },
   );
-  const archived = archivedRows ?? [];
-  const matched = archived.filter(
-    t => text.includes(t.id.toString()) || (t.legacy_id && text.includes(t.legacy_id)),
-  );
+
+  const matchedById = new Map<string, RecallRow>();
+  for (const t of [...byId, ...(byLegacy ?? [])]) matchedById.set(t.id.toString(), t);
+  const matched = [...matchedById.values()];
   if (matched.length === 0) return [];
 
-  const [allRows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const all = allRows ?? [];
-  const byParent = groupByParent(all);
-  const byId = new Map(all.map(t => [t.id.toString(), t]));
-
-  function collectDescendantIds(taskId: RecordId<'task'>): string[] {
-    const children = byParent.get(taskId.toString()) ?? [];
-    return children.flatMap(c => [c.id.toString(), ...collectDescendantIds(c.id)]);
-  }
-
-  const candidateIds = new Set<string>();
+  const candidates = new Map<string, RecordId<'task'>>();
   for (const task of matched) {
-    candidateIds.add(task.id.toString());
-    for (const descId of collectDescendantIds(task.id)) candidateIds.add(descId);
-    if (task.parent) candidateIds.add(task.parent.toString());
-    for (const blockerId of task.blocked_by ?? []) candidateIds.add(blockerId.toString());
-    for (const dependent of all) {
-      if ((dependent.blocked_by ?? []).some(b => b.toString() === task.id.toString())) {
-        candidateIds.add(dependent.id.toString());
-      }
-    }
+    candidates.set(task.id.toString(), task.id);
+    if (task.parent) candidates.set(task.parent.toString(), task.parent);
+    for (const blockerId of task.blocked_by ?? []) candidates.set(blockerId.toString(), blockerId);
   }
 
-  const resetIds: string[] = [];
-  for (const idStr of candidateIds) {
-    if (byId.get(idStr)?.state !== 'archived') continue; // active tasks never carry a countdown
-    await db.query('UPDATE type::record($id) SET archive_counter = 100', { id: idStr });
-    resetIds.push(idStr);
+  // Dependents from the REFERENCE index on `blocked_by`, not a `CONTAINSANY` scan: the membership
+  // test cannot use an index and walks all 3,503 rows testing one array each (44.2 ms), while the
+  // back-reference answers from the edge itself (2.9 ms) — same ids, verified over every blocker
+  // the live table holds. One row per asked id, each carrying ITS dependents, hence the flatten.
+  const matchedIds = matched.map(t => t.id);
+  const [dependents] = await db.query<[RecordId<'task'>[][]]>(
+    `SELECT VALUE <~(task FIELD blocked_by) FROM ${recordLiteralList('task', matchedIds)}`,
+  );
+  for (const id of (dependents ?? []).flat()) candidates.set(id.toString(), id);
+
+  // Subtree by frontier — one indexed generation per level, instead of a whole-table `byParent`
+  // index built to walk a handful of branches. Spelled as OR'd equalities, not `IN $ids` and not
+  // `IN [literals]`: the planner cannot see through a bound record array to `task_parent` on
+  // either engine, and 3.2.4 no longer indexes the literal `IN` form either (`recordEqualityOr`).
+  // A frontier walk that table-scans per generation is the one thing this shape exists to avoid.
+  let frontier = matchedIds;
+  while (frontier.length > 0) {
+    const generations = await db.query<RecordId<'task'>[][]>(
+      recordEqualityOr('parent', 'task', frontier)
+        .map(where => `SELECT VALUE id FROM task WHERE ${where};`)
+        .join(''),
+    );
+    const children = generations.flat();
+    const fresh = (children ?? []).filter(id => !candidates.has(id.toString()));
+    for (const id of fresh) candidates.set(id.toString(), id);
+    frontier = fresh;
   }
-  return resetIds;
+
+  // Active tasks never carry a countdown, so the `archived` test rides along on the write instead
+  // of costing a second read of every candidate row.
+  const [resetIds] = await db.query<[RecordId<'task'>[]]>(
+    `UPDATE ${recordLiteralList('task', [...candidates.values()])} SET archive_counter = 100 ` +
+      "WHERE state = 'archived' RETURN VALUE id",
+  );
+  return (resetIds ?? []).map(id => id.toString());
 }
 
 /** Unarchive — active tasks never carry a countdown, so the counter is cleared, not zeroed.
@@ -2759,22 +3608,38 @@ export async function wouldCreateBlockCycle(
   taskId: RecordId<'task'>,
   newBlockerId: RecordId<'task'>,
 ): Promise<boolean> {
-  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM task');
-  const byId = new Map((rows ?? []).map(t => [t.id.toString(), t] as const));
-
+  // BFS that fetches only the rows it REACHES, one level per round-trip, instead of loading the
+  // whole table to walk a handful of edges. `FROM $ids` is a primary-key lookup of exactly the
+  // frontier — `WHERE id IN $ids` is NOT the same thing and measured 39 ms against 0.5 ms, because
+  // it degrades to a table scan with a membership filter.
+  //
+  // The projection stays `*`: `SELECT id, blocked_by FROM $ids` fails outright with "Specify a
+  // database to use" (SurrealDB 3.0.0 — a narrowed projection over a record-array source), while
+  // `SELECT *` over the same source is fine. `OMIT embedding` is what keeps the row cheap anyway.
+  //
+  // Blocker chains are a few links deep, so this is a few sub-millisecond queries against the 51 ms
+  // the full read cost, and it no longer grows with the table.
   const targetKey = taskId.toString();
   const visited = new Set<string>();
-  const queue: string[] = [newBlockerId.toString()];
+  let frontier: RecordId<'task'>[] = [newBlockerId];
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (current === undefined) break;
-    if (current === targetKey) return true;
-    if (visited.has(current)) continue;
-    visited.add(current);
-    for (const blockerId of byId.get(current)?.blocked_by ?? []) {
-      queue.push(blockerId.toString());
+  while (frontier.length > 0) {
+    // Cycle back onto the task being blocked ⇒ adding this edge closes a loop. Checked BEFORE the
+    // fetch so `newBlockerId === taskId` is caught without a query, as the old queue-pop did.
+    const fresh: RecordId<'task'>[] = [];
+    for (const id of frontier) {
+      const key = id.toString();
+      if (key === targetKey) return true;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      fresh.push(id);
     }
+    if (fresh.length === 0) return false;
+
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM $ids', {
+      ids: fresh,
+    });
+    frontier = (rows ?? []).flatMap(t => t.blocked_by ?? []);
   }
   return false;
 }
@@ -2846,21 +3711,42 @@ export async function setTaskState(
   return { task: row, otherInProgress };
 }
 
-/** Every direct child of `parent` (or every root task when `parent` is `null`), `sort_order`
- * ascending — the sibling set the `reorder` page validates against. Root case can't reuse
- * `getChildren`
- * (which queries `parent = $id` for a concrete record); it queries `parent = NONE` directly. */
+/**
+ * The LIVE direct children of `parent` (or the live root tasks when `parent` is `null`),
+ * `sort_order` ascending — the sibling set the `reorder` page renders and validates against.
+ *
+ * `state IN LIVE_STATES` is the load-bearing clause, and it is a narrowing of what this used to
+ * return. `parent = NONE` alone matches 2,392 of the 3,503 tasks — nearly every task ever
+ * captured is a root, and nearly all of them are done or archived — so the unfiltered root read
+ * cost 255 ms and the page printed a 2,392-line ordered list nobody can act on. The sort is the
+ * cost and it cannot be indexed away: a compound `DEFINE INDEX ... FIELDS parent, sort_order`
+ * still plans `IndexScan > SortByKey > SelectProject` at 235 ms in SurrealDB 3.0.0, and neither
+ * `NUMERIC` nor `COLLATE` changes that. The only fix is to ask for fewer rows, and the rows the
+ * page has any business reordering are the live ones: 62 roots, 39 ms.
+ *
+ * `reorderSiblings` applies the SAME filter, so the two halves of the page agree on what the
+ * sibling set is; a done or archived sibling keeps whatever `sort_order` it already had.
+ *
+ * The root case can't reuse `getChildren` (which queries `parent = $id` for a concrete record),
+ * so both branches are spelled out here.
+ */
 export async function getSiblings(
   db: Surreal,
   parent: null | RecordId<'task'>,
 ): Promise<TaskRecord[]> {
   if (parent === null) {
     const [rows] = await db.query<[TaskRecord[]]>(
-      'SELECT * FROM task WHERE parent = NONE ORDER BY sort_order',
+      `SELECT * OMIT embedding FROM task WHERE parent = NONE AND state IN ${LIVE_STATES} ` +
+        'ORDER BY sort_order',
     );
     return rows ?? [];
   }
-  return getChildren(db, parent);
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE parent = $id AND state IN ${LIVE_STATES} ` +
+      'ORDER BY sort_order',
+    { id: parent },
+  );
+  return rows ?? [];
 }
 
 /** Thrown by `reorderSiblings` when the provided id list doesn't exactly match the actual sibling
@@ -2899,15 +3785,22 @@ export async function reorderSiblings(
     throw new ReorderMismatchError(missing, unknown);
   }
 
-  const updated: TaskRecord[] = [];
-  for (let i = 0; i < orderedIds.length; i++) {
-    const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET sort_order = $sort_order', {
-      id: orderedIds[i],
-      sort_order: i,
-    });
-    if (rows?.[0]) updated.push(rows[0]);
-  }
-  return updated;
+  // ONE statement for the whole reorder, not one round-trip per sibling: the record list is the
+  // UPDATE's target AND the source of each row's new position — `array::find_index` is exactly the
+  // `i` the old sequential loop carried. Ordering by the new `sort_order` hands them back in the
+  // order the caller asked for, which is what that loop's push order happened to give.
+  //
+  // LITERAL list on both sides (`recordLiteralList`), not `$ids`. A bound record array is opaque
+  // to more than the index planner: `array::find_index([task:a, task:b], task:b)` returns 1, while
+  // the identical `array::find_index($ids, task:b)` returns NONE — which the schema then rejects
+  // as "Expected `int` but found `NONE`" rather than silently mis-ordering. `UPDATE $ids` is not
+  // an option either ("Cannot execute UPDATE statement using value"), so the target is literal too.
+  const list = recordLiteralList('task', orderedIds);
+  const [updated] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM (UPDATE ${list} SET sort_order = array::find_index(${list}, id) ` +
+      'RETURN AFTER) ORDER BY sort_order',
+  );
+  return updated ?? [];
 }
 
 /**
@@ -2965,10 +3858,38 @@ export async function archiveAllDone(db: Surreal): Promise<TaskRecord[]> {
  * (or passed) zero (spec "Root task completion trigger": "<=0 expiring"). NEVER deletes — the
  * reader decides, one at a time, via the `delete` page. */
 export async function listExpiringTasks(db: Surreal): Promise<TaskRecord[]> {
-  const [rows] = await db.query<[TaskRecord[]]>("SELECT * FROM task WHERE state = 'archived'");
-  return (rows ?? [])
-    .filter(t => t.archive_counter !== undefined && t.archive_counter <= 0)
-    .sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+  // `archive_counter > -1e308` is the query-side spelling of the old `!== undefined` guard, and it
+  // is not redundant next to `<= 0`: an UNSET counter must not compare its way into the pool.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    "SELECT * OMIT embedding FROM task " +
+      "WHERE state = 'archived' AND archive_counter > -1e308 AND archive_counter <= 0 ORDER BY id",
+  );
+  return rows ?? [];
+}
+
+/**
+ * How many rows `listExpiringTasks` would return — the `expiring` page only ever asked that pool
+ * for its SIZE (`expiredTasks.size`), so it gets a number instead of 1,148 rows it then threw
+ * away. Same WHERE as the list above, deliberately: the pool decides its own membership and this
+ * is the same membership test, counted by the database.
+ */
+export async function countExpiringTasks(db: Surreal): Promise<number> {
+  const [rows] = await db.query<[{ n: number }[]]>(
+    "SELECT count() AS n FROM task " +
+      "WHERE state = 'archived' AND archive_counter > -1e308 AND archive_counter <= 0 GROUP ALL",
+  );
+  return rows?.[0]?.n ?? 0;
+}
+
+/** How many tasks `listCountingDownTasks` is showing the head of — the page prints "N archived
+ * task(s) … are counting down" and "… X more", and both are this number minus what it rendered.
+ * Counted in the database; nothing is transferred but the integer. */
+export async function countCountingDownTasks(db: Surreal): Promise<number> {
+  const [rows] = await db.query<[{ n: number }[]]>(
+    "SELECT count() AS n FROM task " +
+      "WHERE state = 'archived' AND archive_counter > -1e308 GROUP ALL",
+  );
+  return rows?.[0]?.n ?? 0;
 }
 
 /**
@@ -2978,11 +3899,24 @@ export async function listExpiringTasks(db: Surreal): Promise<TaskRecord[]> {
  * whose `archive_counter` is unset never ticks (`completeTask`'s decrement pass skips it) and is
  * therefore not in the pool. NEVER deletes: the countdown is announced here, and ended by hand.
  */
-export async function listCountingDownTasks(db: Surreal): Promise<TaskRecord[]> {
-  const [rows] = await db.query<[TaskRecord[]]>("SELECT * FROM task WHERE state = 'archived'");
-  return (rows ?? [])
-    .filter(t => t.archive_counter !== undefined)
-    .sort((a, b) => (a.archive_counter ?? 0) - (b.archive_counter ?? 0));
+export async function listCountingDownTasks(db: Surreal, within: number): Promise<TaskRecord[]> {
+  // `id` is a tie-break the JS sort never had: `Array.prototype.sort` is stable, but it was stable
+  // over whatever order the unordered SELECT happened to return, so two rows sharing a counter
+  // could swap between calls. Ordering in the query makes equal counters deterministic instead.
+  //
+  // `archive_counter <= $within` is what keeps this small, and it is a RANGE on the indexed
+  // column, not a `LIMIT`. The distinction is the whole point: `LIMIT` would still make the
+  // database sort all 1,148 archived-with-a-counter rows before discarding all but the head,
+  // whereas the double-bounded range hands `SortByKey` only the rows that are genuinely near
+  // expiry. Unbounded this read was 46 ms; bounded at the default horizon it is a few, and it
+  // stays a few as the archive grows, which is the property a `LIMIT` does not give.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task ' +
+      "WHERE state = 'archived' AND archive_counter > -1e308 AND archive_counter <= $within " +
+      'ORDER BY archive_counter, id',
+    { within },
+  );
+  return rows ?? [];
 }
 
 export interface StaleFormalLink {
@@ -2997,8 +3931,37 @@ export interface StaleFormalLink {
  * REFERENCE cascade prevents this happening through normal writes — but h5 is exactly the safety
  * net for that case (spec: "catches direct DB edits, e.g. via Surrealist"). */
 export async function findStaleFormalLinks(db: Surreal): Promise<StaleFormalLink[]> {
-  const tasks = await listAllTasks(db);
-  const existingIds = new Set(tasks.map(t => t.id.toString()));
+  // Only rows that HAVE a formal link can carry a stale one, and only three columns of them are
+  // read — 190 narrow rows instead of all 1,230 whole ones (46 ms vs 162 ms, measured). The two
+  // `!= NONE` halves are not redundant with `!= []`: the arrays are `option<array<record<task>>>`,
+  // so a row written before the field existed reads NONE, which is neither `[]` nor iterable.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    'SELECT id, title, blocked_by, related_to FROM task ' +
+      'WHERE (blocked_by != NONE AND blocked_by != []) OR (related_to != NONE AND related_to != [])',
+  );
+  const tasks = rows ?? [];
+
+  // Which of the referenced ids EXIST, asked of the database as one primary-key lookup over the
+  // referenced ids alone — not by materialising every task id in the table to diff against.
+  // A ref whose text is not a well-formed `task:<token>` cannot be a record this package ever
+  // wrote (only a direct DB edit can produce one — the case this sweep exists for), so it is
+  // reported stale without being looked up; `recordLiteralList` would reject it anyway.
+  const refs = [
+    ...new Set(
+      tasks.flatMap(t => [...(t.blocked_by ?? []), ...(t.related_to ?? [])].map(String)),
+    ),
+  ];
+  const lookupIds = refs.filter(ref => TASK_RECORD_SHAPE.test(ref));
+  const [found] =
+    lookupIds.length === 0
+      ? [[]]
+      : await db.query<[RecordId<'task'>[]]>(
+          `SELECT VALUE id FROM ${recordLiteralList('task', lookupIds)}`,
+        );
+  // A literal list is positional: an id with no row yields an EMPTY slot rather than being
+  // skipped, so the nullish ones are dropped here — they are precisely the stale refs.
+  const existingIds = new Set((found ?? []).filter(Boolean).map(id => id.toString()));
+
   const findings: StaleFormalLink[] = [];
   for (const task of tasks) {
     for (const field of ['blocked_by', 'related_to'] as const) {
@@ -3055,11 +4018,45 @@ const LEGACY_MENTION_RE = /legacy:[\w.-]+/g;
  * old-id mentions). Reuses the same field list as `scanStaleMentions`'s post-delete scan, but
  * scans the *whole* table proactively rather than for one just-deleted id. */
 export async function findStaleTextMentions(db: Surreal): Promise<StaleTextMention[]> {
-  const tasks = await listAllTasks(db);
-  const existingIds = new Set(tasks.map(t => t.id.toString()));
-  const existingLegacyIds = new Set(
-    tasks.map(t => t.legacy_id).filter((v): v is string => v !== undefined),
+  // The substring test runs in SurrealDB, exactly as in `scanStaleMentions` above — one `CONTAINS`
+  // per (field, marker) pair, OR-ed — so only rows that mention SOMETHING come back, and only the
+  // six text columns plus the title of them. A row mentioning no id at all can produce no finding,
+  // and that is almost the whole table: 80 rows of 1,230 here (42 ms against 162 ms).
+  const markers = ['task:', 'legacy:'];
+  const where = markers
+    .map((_, i) => STALE_MENTION_FIELDS.map(f => `${f} CONTAINS $m${i}`).join(' OR '))
+    .join(' OR ');
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT id, title, ${STALE_MENTION_FIELDS.join(', ')} FROM task WHERE ${where}`,
+    Object.fromEntries(markers.map((m, i) => [`m${i}`, m])),
   );
+  const tasks = rows ?? [];
+
+  // Existence is then asked only of the ids actually MENTIONED, never of the whole table: the
+  // `task:` tokens by primary key, the `legacy:` ones against the indexed `legacy_id` column.
+  const mentionedIds = new Set<string>();
+  const mentionedLegacy = new Set<string>();
+  for (const task of tasks) {
+    for (const field of STALE_MENTION_FIELDS) {
+      const value = task[field];
+      if (typeof value !== 'string') continue;
+      for (const m of value.match(TASK_MENTION_RE) ?? []) mentionedIds.add(m);
+      for (const m of value.match(LEGACY_MENTION_RE) ?? [])
+        mentionedLegacy.add(m.slice('legacy:'.length));
+    }
+  }
+  const [foundIds, foundLegacy] = await db.query<[RecordId<'task'>[], string[]]>(
+    (mentionedIds.size === 0
+      ? 'SELECT VALUE id FROM [];'
+      : `SELECT VALUE id FROM ${recordLiteralList('task', [...mentionedIds])};`) +
+      'SELECT VALUE legacy_id FROM task WHERE legacy_id IN $legacy;',
+    { legacy: [...mentionedLegacy] },
+  );
+  // `.filter(Boolean)`: a literal list is positional, so an id with no row comes back as an
+  // empty slot rather than being skipped — which is exactly what makes the mention stale.
+  const existingIds = new Set((foundIds ?? []).filter(Boolean).map(id => id.toString()));
+  const existingLegacyIds = new Set(foundLegacy ?? []);
+
   const findings: StaleTextMention[] = [];
   for (const task of tasks) {
     for (const field of STALE_MENTION_FIELDS) {
@@ -3137,7 +4134,7 @@ export async function searchTasks(
   const emb = options.embedding ?? (await embed(text));
   const kInt = Math.max(1, Math.trunc(k));
   const [rows] = await db.query<[(TaskRecord & { similarity: number })[]]>(
-    `SELECT *, vector::similarity::cosine(embedding, $emb) AS similarity FROM task
+    `SELECT *, vector::similarity::cosine(embedding, $emb) AS similarity OMIT embedding FROM task
      WHERE embedding <|${kInt},COSINE|> $emb
      ORDER BY similarity DESC`,
     { emb },
@@ -3176,7 +4173,7 @@ export async function findPotentialDuplicates(
 ): Promise<TaskRecord[]> {
   const titleLower = title.toLowerCase();
   const [rows] = await db.query<[TaskRecord[]]>(
-    `SELECT * FROM task
+    `SELECT * OMIT embedding FROM task
      WHERE (
        (string::len($search) >= $minChars AND
          string::contains(string::lowercase(title), $search)) OR
@@ -3208,31 +4205,13 @@ export async function findTaskByExactAsk(
   fields: { title: string; summary: string; verify?: string },
 ): Promise<TaskRecord | undefined> {
   const [rows] = await db.query<[TaskRecord[]]>(
-    `SELECT * FROM task
-     WHERE title = $title AND summary = $summary AND state NOT IN ['done', 'archived']
+    `SELECT * OMIT embedding FROM task
+     WHERE title = $title AND summary = $summary AND state IN ${LIVE_STATES}
      ORDER BY created_at ASC, id ASC`,
     { title: fields.title, summary: fields.summary },
   );
   const want = fields.verify ?? '';
   return (rows ?? []).find(r => (r.verify ?? '') === want);
-}
-
-/** Display precedence for the exit summary — in-progress work is what the reader must act on, so
- * it leads. Explicit ranks, never a lexical ORDER BY on the state string: 'open' sorts after
- * 'in_progress' descending, which pushed every in-progress task past the ten-item display cap. */
-const SessionExitRank = {
-  in_progress: 0,
-  open: 1,
-} as const;
-
-/** Any state this summary was not built for sorts last, deterministically, instead of silently
- * re-breaking the order the way a lexical sort does when a state is added. */
-const UNRANKED_SESSION_EXIT_RANK = Object.keys(SessionExitRank).length;
-
-function sessionExitRank(state: TaskState): number {
-  return state in SessionExitRank
-    ? SessionExitRank[state as keyof typeof SessionExitRank]
-    : UNRANKED_SESSION_EXIT_RANK;
 }
 
 /**
@@ -3242,20 +4221,32 @@ function sessionExitRank(state: TaskState): number {
 export async function getSessionExitStatus(
   db: Surreal,
 ): Promise<{ canExit: boolean; openCount: number; inProgressCount: number; tasks: TaskRecord[] }> {
-  const [rows] = await db.query<[TaskRecord[]]>(
-    `SELECT * FROM task
-     WHERE state IN ['open', 'in_progress']
-     ORDER BY sort_order ASC`,
+  // The COUNTS come from an aggregate, not from measuring an array the caller never sees. This
+  // used to pull every open and in-progress row across the wire only to `.filter().length` two
+  // numbers out of it and throw all but ten rows away.
+  const [countRows] = await db.query<[{ n: number; state: TaskState }[]]>(
+    "SELECT state, count() AS n FROM task WHERE state IN ['open', 'in_progress'] GROUP BY state",
   );
-  // Precedence applied here, in one place, BEFORE the cap — sorting after the slice is too late.
-  // Array#sort is stable, so same-rank tasks keep the query's sort_order.
-  const tasks = (rows ?? []).sort((a, b) => sessionExitRank(a.state) - sessionExitRank(b.state));
-  const inProgressCount = tasks.filter(t => t.state === 'in_progress').length;
-  const openCount = tasks.filter(t => t.state === 'open').length;
+  const byState = new Map((countRows ?? []).map(r => [r.state, r.n]));
+  const inProgressCount = byState.get('in_progress') ?? 0;
+  const openCount = byState.get('open') ?? 0;
+
+  // The DISPLAY rows come back already ranked and already capped. `exit_rank` is `sessionExitRank`
+  // expressed in the query so `LIMIT 10` can be applied by the database — sorting after a slice is
+  // too late, and slicing after a full read is the thing being removed. Still explicit ranks and
+  // never a lexical `ORDER BY state`, for the reason `SessionExitRank` documents: 'open' sorts
+  // after 'in_progress' descending, which pushed every in-progress task past the ten-item cap.
+  // `OMIT` must follow the projections, aliases included — it is a clause, not a field.
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT *, IF state = 'in_progress' THEN 0 ELSE 1 END AS exit_rank OMIT embedding FROM task
+     WHERE state IN ['open', 'in_progress']
+     ORDER BY exit_rank ASC, sort_order ASC
+     LIMIT 10`,
+  );
   return {
-    canExit: tasks.length === 0,
+    canExit: inProgressCount + openCount === 0,
     openCount,
     inProgressCount,
-    tasks: tasks.slice(0, 10), // Return first 10 for display
+    tasks: rows ?? [],
   };
 }

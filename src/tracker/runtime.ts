@@ -5,16 +5,16 @@
  * and console output is captured so a command answer is exactly as parseable as the CLI's was.
  */
 
-import { format } from 'node:util';
 import type { Surreal } from 'surrealdb';
+import { format } from 'node:util';
+import type { GuideCounts } from '../engine/core.ts';
 import { CLI, ExitSignal, stdinFrom } from './cli-env.ts';
-import { cliMain } from './index.ts';
 import { connectDb } from './db/daemon.ts';
 import { createMemDb } from './db/engine.ts';
-import { counts } from './db/tasks.ts';
 import { countTriagingMessages, countUnprocessedMessages } from './db/messages.ts';
+import { counts } from './db/tasks.ts';
+import { cliMain } from './index.ts';
 import { readLiveLane } from './live-lane.ts';
-import type { GuideCounts } from '../engine/core.ts';
 
 export interface TrackerCommandResult {
   code: number;
@@ -22,9 +22,18 @@ export interface TrackerCommandResult {
   stderr: string;
 }
 
+/**
+ * A transition of the one shared tracker connection.
+ *
+ * `reconnecting`/`disconnected` come from the driver. `reopened` is this class's own: the cached
+ * client was thrown away and a NEW one opened, so every LIVE subscription taken on the old client
+ * is dead and its holder has to re-subscribe.
+ */
+export type LifecycleEvent = 'disconnected' | 'reconnecting' | 'reopened';
+
 export interface BoardCounts extends GuideCounts {
   /** The observed lane while workers run (read off the liveness sentinels). */
-  liveLane: string | null;
+  liveLane: null | string;
   taskCount: number;
 }
 
@@ -40,7 +49,28 @@ function formatArgs(args: unknown[]): string {
  */
 export class TrackerRuntime {
   readonly root: string;
-  private db: Surreal | null = null;
+  private db: null | Surreal = null;
+  /**
+   * A cached connection that can no longer carry LIVE queries, even if the driver itself thinks it
+   * is fine. MEASURED 2026-09-17: the driver reconnects by default (5 attempts, ~1 min of backoff)
+   * and its LIVE subscriptions do NOT survive that — so a laptop that slept left the extension
+   * holding a socket that answered reads and never delivered another event. Every board surface
+   * and every supervisor lane is event-driven, so the whole harness went quiet with no error line.
+   * The driver's own `reconnecting`/`disconnected` events set this, and the next `connect()`
+   * builds a NEW client — which the watchers notice, because they key their subscriptions on the
+   * client's identity.
+   */
+  private stale = false;
+  /** Unsubscribes for the lifecycle listeners on the current client. */
+  private lifecycle: (() => void)[] = [];
+  /** An in-flight `connect()` — two callers racing must not open two daemon clients. */
+  private opening: null | Promise<Surreal> = null;
+  /**
+   * Told about every connection transition, so a dropped socket is a visible line and an actionable
+   * event, not silence. `reopened` is the one that matters to a lane: it means a NEW client exists
+   * and every LIVE subscription taken on the old one is gone, so whoever held one must re-take it.
+   */
+  private observers: ((event: LifecycleEvent) => void)[] = [];
   /** Serializes `call`s: the CLI singleton (argv/stdin/env/console) is process-global, so two
    *  interleaved invocations would corrupt each other's state. Callers (a worker's in-flight step
    *  and the host's count reads) queue instead of failing. */
@@ -50,13 +80,28 @@ export class TrackerRuntime {
     this.root = root;
   }
 
+  /** Watch connection transitions. Returns the unsubscribe. */
+  observe(listener: (event: LifecycleEvent) => void): () => void {
+    this.observers.push(listener);
+    return () => {
+      this.observers = this.observers.filter(o => o !== listener);
+    };
+  }
+
+  private emit(event: LifecycleEvent): void {
+    for (const observer of this.observers) observer(event);
+  }
+
   /**
    * Run one tracker command (`counts`, `step '<json>'`, `status`, `watch`, …). Returns the exit
    * code and the captured stdout/stderr — the modern, promises-based shape of the subprocess call.
    */
   async call(argv: string[], stdin = ''): Promise<TrackerCommandResult> {
     const run = this.runOne(argv, stdin);
-    const result = this.tail.then(() => run, () => run);
+    const result = this.tail.then(
+      () => run,
+      () => run,
+    );
     // Swallow the tail's rejection so one failed command does not break the queue itself.
     this.tail = result.then(
       () => undefined,
@@ -112,10 +157,50 @@ export class TrackerRuntime {
     }
   }
 
-  /** One long-lived daemon connection for the board. Lazily resolved, cached, closed by `dispose`. */
+  /**
+   * One long-lived daemon connection for the board. Lazily resolved, cached, closed by `dispose` —
+   * and REPLACED whenever the cached one stopped being usable (`stale`, above). The replacement is
+   * a new object on purpose: `watchBoard` and the supervisors key their LIVE subscriptions on the
+   * client identity, so handing back a fresh client is what makes them re-subscribe.
+   */
   async connect(): Promise<Surreal> {
-    if (!this.db) this.db = await this.openDb();
-    return this.db;
+    const cached = this.db;
+    if (cached && !this.stale && cached.status === 'connected') return cached;
+    if (this.opening) return this.opening;
+    this.opening = this.reopen(cached).finally(() => {
+      this.opening = null;
+    });
+    return this.opening;
+  }
+
+  private async reopen(cached: null | Surreal): Promise<Surreal> {
+    const replacing = cached !== null;
+    if (cached) {
+      this.db = null;
+      this.stale = false;
+      this.detachLifecycle();
+      await cached.close().catch(() => undefined);
+    }
+    const db = await this.openDb();
+    // `reconnecting` fires BEFORE the driver's own retry, and a successful retry still loses the
+    // live queries, so both transitions have to invalidate — waiting for `disconnected` alone
+    // would keep a silently deaf connection whenever the driver's retry succeeded.
+    for (const event of ['reconnecting', 'disconnected'] as const) {
+      this.lifecycle.push(
+        db.subscribe(event, () => {
+          this.stale = true;
+          this.emit(event);
+        }),
+      );
+    }
+    this.db = db;
+    if (replacing) this.emit('reopened');
+    return db;
+  }
+
+  private detachLifecycle(): void {
+    for (const off of this.lifecycle) off();
+    this.lifecycle = [];
   }
 
   /**
@@ -132,33 +217,36 @@ export class TrackerRuntime {
     return connectDb(this.root);
   }
 
-  /** Board tallies straight from the shared connection — no second daemon, no serialization hop. */
-  async boardCounts(db: Surreal): Promise<BoardCounts | null> {
-    try {
-      const c = await counts(db);
-      const [unprocessed, triaging] = await Promise.all([
-        countUnprocessedMessages(db),
-        countTriagingMessages(db),
-      ]);
-      return {
-        open: c.open,
-        active: c.active,
-        blocked: c.blocked,
-        questions: c.questions,
-        feedback: c.feedback,
-        unprocessed,
-        triaging,
-        remaining: c.remaining,
-        parked: c.parked,
-        liveLane: readLiveLane(this.root),
-        taskCount: c.remaining,
-      };
-    } catch {
-      return null;
-    }
+  /**
+   * Board tallies straight from the shared connection — no second daemon, no serialization hop.
+   *
+   * THROWS on a tracker that cannot answer. It used to swallow everything and return null, which
+   * the board painted as a healthy, empty project — the exact reading the user reported as "the
+   * harness was showing no tasks". `getBoardData` turns the throw into the board's `error`.
+   */
+  async boardCounts(db: Surreal): Promise<BoardCounts> {
+    const c = await counts(db);
+    const [unprocessed, triaging] = await Promise.all([
+      countUnprocessedMessages(db),
+      countTriagingMessages(db),
+    ]);
+    return {
+      open: c.open,
+      active: c.active,
+      blocked: c.blocked,
+      questions: c.questions,
+      feedback: c.feedback,
+      unprocessed,
+      triaging,
+      remaining: c.remaining,
+      parked: c.parked,
+      liveLane: readLiveLane(this.root),
+      taskCount: c.remaining,
+    };
   }
 
   async dispose(): Promise<void> {
+    this.detachLifecycle();
     if (this.db) {
       await this.db.close().catch(() => undefined);
       this.db = null;

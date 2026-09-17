@@ -1,4 +1,4 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
 :root {
   color-scheme: dark;
@@ -12,7 +12,7 @@ body,
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   font-size: 13px;
   line-height: 1.5;
   overflow-x: hidden;
@@ -25,13 +25,41 @@ body {
 .md p {
   margin: 0.25em 0;
 }
-.md h1, .md-h1 { font-size: 1.1rem; font-weight: 700; margin: 0.6em 0 0.35em; }
-.md h2, .md-h2 { font-size: 1.05rem; font-weight: 600; margin: 0.6em 0 0.35em; }
-.md h3, .md-h3 { font-size: 0.95rem; font-weight: 600; margin: 0.5em 0 0.3em; }
-.md h4, .md-h4 { font-size: 0.9rem; font-weight: 600; margin: 0.5em 0 0.3em; }
-.md ul { list-style: disc; margin: 0.25em 0 0.25em 1.4em; }
-.md ol { list-style: decimal; margin: 0.25em 0 0.25em 1.4em; }
-.md li { margin: 0.15em 0; }
+.md h1,
+.md-h1 {
+  font-size: 1.1rem;
+  font-weight: 700;
+  margin: 0.6em 0 0.35em;
+}
+.md h2,
+.md-h2 {
+  font-size: 1.05rem;
+  font-weight: 600;
+  margin: 0.6em 0 0.35em;
+}
+.md h3,
+.md-h3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 0.5em 0 0.3em;
+}
+.md h4,
+.md-h4 {
+  font-size: 0.9rem;
+  font-weight: 600;
+  margin: 0.5em 0 0.3em;
+}
+.md ul {
+  list-style: disc;
+  margin: 0.25em 0 0.25em 1.4em;
+}
+.md ol {
+  list-style: decimal;
+  margin: 0.25em 0 0.25em 1.4em;
+}
+.md li {
+  margin: 0.15em 0;
+}
 .md blockquote {
   margin: 0.4em 0;
   padding-left: 0.8em;
@@ -60,7 +88,9 @@ body {
   padding: 0;
   display: block;
 }
-.md a { color: rgb(125 211 252); }
+.md a {
+  color: rgb(125 211 252);
+}
 
 /* The acceptance-criteria list used to be `.md-checklist`, whose ::before painted a ☐ that looked
    clickable and was not. Criteria are numbered in TaskRow.vue now, so the rule has no users. */

@@ -13,7 +13,6 @@
     heldTitle,
     LANE_COPY,
     ROLE_TITLE,
-    EXTERNAL_TITLE,
     quietFor,
     quietTitle,
     runningFor,
@@ -36,15 +35,40 @@
    */
   const props = defineProps<{ lane: LaneState; agents: BoardAgent[]; tasks: BoardTask[] }>();
 
-  defineEmits<{ setPaused: [boolean]; stopWorkers: [] }>();
+  defineEmits<{ setPaused: [boolean]; stopWorkers: []; stopOtherSessions: [] }>();
 
   /** Workers this host can still see running — the thing "Stop workers" is aimed at. */
   const stopTarget = computed(() => props.lane.workersAlive ?? 0);
+
+  /** Worker PROCESSES another window of this extension left running here. Only these can be
+   *  signalled; a claim with no registry entry (a plugin session, or a worker that was stopped)
+   *  can only have its task handed back. */
+  const foreignWorkers = computed(() => props.lane.foreignWorkers ?? 0);
 
   const stopLabel = computed(() =>
     props.lane.stopping
       ? `Stopping${stopTarget.value > 0 ? ` (${stopTarget.value} left)` : '…'}`
       : `Stop ${stopTarget.value} worker${stopTarget.value === 1 ? '' : 's'} now`,
+  );
+
+  /**
+   * "Pause" and "Stop" are SYNONYMS in English, and these two buttons sit side by side doing two
+   * different things to the worker that is running RIGHT NOW: pause lets it finish, stop ends it.
+   * Reported as "not sure what the difference between pause and stop" — and rightly, because the
+   * difference only existed in the hover text. Both faces now name the fate of the running worker,
+   * which IS the difference; with nothing running there is no fate to name, so it says what pause
+   * does on its own instead.
+   */
+  const pauseLabel = computed(() =>
+    stopTarget.value > 0
+      ? `Pause — let ${stopTarget.value === 1 ? 'it' : `all ${stopTarget.value}`} finish`
+      : 'Pause — start no new workers',
+  );
+
+  const pauseTitle = computed(() =>
+    stopTarget.value > 0
+      ? `Stop spawning new workers in every lane. The ${stopTarget.value === 1 ? 'worker' : `${stopTarget.value} workers`} running right now ${stopTarget.value === 1 ? 'is' : 'are'} left to finish — pause never interrupts work mid-edit. To end ${stopTarget.value === 1 ? 'it' : 'them'} now, use the Stop button beside this one.`
+      : 'Stop spawning new workers in every lane. Nothing is running, so nothing is interrupted.',
   );
 
   const stopTitle = computed(() =>
@@ -128,12 +152,14 @@
       'Automatic spawning is switched off for this lane — press the Continue work button above to start it.',
   };
 
-  /** The phase word as it is PAINTED. `paused`/`idle` are this tool's words; these are the user's. */
+  /** The phase word as it is PAINTED. `paused`/`idle` are this tool's words; these are the user's.
+   *  `paused` is NOT painted "stopped": that is the word on the button beside it that ends running
+   *  workers, and a paused lane has not ended anything — it just starts nothing new. */
   const PHASE_LABEL: Record<LanePhase, string> = {
     idle: 'watching for work',
     working: 'working',
     held: 'cannot start',
-    paused: 'stopped',
+    paused: 'starting nothing new',
   };
 
   /** Keep a task summary readable inside a button without hiding which task it names. */
@@ -151,12 +177,21 @@
     const messages = next?.messages ?? 0;
     const waiting = messages === 1 ? '1 waiting message' : `${messages} waiting messages`;
     if (next?.taskSummary) {
+      // A RESUME is worth saying out loud. The task is already `in_progress` and the board shows
+      // it as held by nobody; without the word, pressing this looked like it would start something
+      // else and leave that row stranded, when in fact this is exactly what picks it back up.
       return {
-        label: `Continue work on “${clamp(next.taskSummary)}”`,
+        label: next.resuming
+          ? `Resume “${clamp(next.taskSummary)}”`
+          : `Continue work on “${clamp(next.taskSummary)}”`,
         title:
-          `Start every lane. The task lane picks up ${next.taskId ?? 'the next servable task'} — ` +
-          `“${next.taskSummary}” — the triage lane takes any unprocessed message, and the ` +
-          'validate lane checks each task as it is finished. One worker at a time per lane.',
+          `Start every lane. The task lane ${next.resuming ? 'RESUMES' : 'picks up'} ` +
+          `${next.taskId ?? 'the next servable task'} — “${next.taskSummary}” — ` +
+          (next.resuming
+            ? 'which the tracker still has in progress from an earlier worker; the new worker reads its work log and continues from there rather than restarting. '
+            : '') +
+          'The triage lane takes any unprocessed message, and the validate lane checks each task ' +
+          'as it is finished. One worker at a time per lane.',
       };
     }
     if (messages > 0) {
@@ -188,14 +223,15 @@
     if (props.lane.finishing)
       return {
         tone: 'paused' as const,
-        text: 'Stopping — the worker already running is finishing first',
+        // Not "Stopping": the Stop button ends workers, and nothing here is being ended.
+        text: 'Paused — the worker already running is finishing first',
         title:
           'Pause never kills a worker mid-edit: it stops the NEXT one. The one already running is left to return on its own.',
       };
     if (props.lane.paused)
       return {
         tone: 'paused' as const,
-        text: 'Stopped — nothing is running',
+        text: 'Paused — nothing is running',
         title:
           'No worker is running and none will start on its own. Work begins when you press the button below.',
       };
@@ -252,10 +288,34 @@
    * Nothing is written from here. Whose claim it is cannot be known from this side, so the row says
    * what IS known: it is running according to the tracker, and not by us.
    */
+  /**
+   * THE TASK THE CONTINUE BUTTON WILL RESUME IS NOT LISTED HERE, and that is the point.
+   *
+   * Every in-progress task used to appear below as an unexplained claim, including the one the
+   * task lane serves FIRST the moment work starts (`pickServable` resumes before it selects). That
+   * row was pure noise: it named work that was about to become this board's own, while implying
+   * something elsewhere was holding it. What is left after the filter is the genuinely stuck case
+   * — in progress, and NOT what pressing the button picks up.
+   */
   const unattended = computed(() => {
     const held = new Set(props.agents.filter(a => a.alive && a.taskId).map(a => a.taskId));
-    return props.tasks.filter(t => t.state === 'in_progress' && !held.has(t.id));
+    const resuming = props.lane.nextUp?.resuming ? props.lane.nextUp.taskId : null;
+    return props.tasks.filter(
+      t => t.state === 'in_progress' && !held.has(t.id) && t.id !== resuming,
+    );
   });
+
+  /** Says which of the two jobs the press will actually do, because they are not the same act:
+   *  ending a process, or handing back a claim no process is behind. */
+  const otherLabel = computed(() =>
+    foreignWorkers.value > 0
+      ? `Stop ${foreignWorkers.value} other session${foreignWorkers.value === 1 ? '' : 's'}`
+      : `Hand ${unattended.value.length === 1 ? 'it' : 'them'} back to this board`,
+  );
+
+  /** One sentence for both the row badge and the button: what is known, and what is not. */
+  const UNATTENDED_TITLE =
+    'The tracker has this task in progress, no lane in this window is on it, and starting work here will NOT pick it up either — the lane resumes at most one in-progress task and this is not the one. That leaves another session working it (a Claude Code / OpenCode plugin run, or another window of this panel) or a claim a stopped worker left behind; nothing on this side can tell which. Handing it back puts it in this board’s pool and writes that on the task, so whoever takes it continues rather than restarts.';
 </script>
 
 <template>
@@ -290,15 +350,17 @@
       <button
         v-else
         :class="ui.button({ intent: 'primary' })"
-        title="Stop spawning new workers in every lane. A worker already running is left to finish — pause never interrupts work mid-edit."
-        aria-label="Pause workers — stop starting new ones"
+        :title="pauseTitle"
+        :aria-label="pauseLabel"
         @click="$emit('setPaused', true)"
       >
-        Pause workers
+        {{ pauseLabel }}
       </button>
       <!-- The other half of the pair, and a different act: pause stops the NEXT worker, this ends
-           the ones running now. Shown only when there is something to stop, disabled until they are
-           actually gone — the signal is a request, and the button must not claim more than that. -->
+           the ones running now. The two labels are written to be read TOGETHER — "let it finish"
+           beside "stop it now" — because that is the only question a reader has at this moment.
+           Shown only when there is something to stop, disabled until they are actually gone: the
+           signal is a request, and the button must not claim more than that. -->
       <button
         v-if="stopTarget > 0 || props.lane.stopping"
         type="button"
@@ -459,7 +521,7 @@
     >
       <div
         :class="ui.hint()"
-        :title="EXTERNAL_TITLE"
+        :title="UNATTENDED_TITLE"
       >
         in progress, but not in a lane here:
       </div>
@@ -482,12 +544,30 @@
         >
           {{ t.summary ?? t.ask }}
         </button>
+        <!-- NOT "other session": a worker stopped mid-task leaves this row behind with nothing
+             running, and claiming a session exists sent the user looking for one. -->
         <span
           :class="ui.pill({ tone: 'idle' })"
-          :title="EXTERNAL_TITLE"
-          >other session</span
+          :title="UNATTENDED_TITLE"
+          >not held here</span
         >
       </div>
+      <!-- DIRECTLY UNDER THE ROWS IT ACTS ON. It sat in the action row at the top of the panel,
+           four blocks away from the only thing that explains it, where "release" named no subject
+           and no source. Here the rows above it are the subject. -->
+      <button
+        type="button"
+        :class="ui.button({ intent: 'stop' })"
+        :title="
+          foreignWorkers > 0
+            ? 'Ends the workers another VS Code window left running against this tracker — each asked to stop (SIGTERM), never killed outright — and puts the tasks above back in this board’s pool. This window’s own workers are not touched: that is what Stop workers does.'
+            : 'Puts the tasks above back in this board’s pool, so the task lane can pick them up. Nothing is killed: no worker of this window is on them. The hand-back is written on each task’s work log, so whoever takes it continues from what the last attempt finished.'
+        "
+        :aria-label="otherLabel"
+        @click="$emit('stopOtherSessions')"
+      >
+        {{ otherLabel }}
+      </button>
     </div>
   </section>
 </template>

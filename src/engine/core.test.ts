@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { runCliOperation } from './cli.ts';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
 import type { AgentWait, LiveAgent } from './liveness.ts';
 import { CLAUDE_CAPABILITY, UNKNOWN_CAPABILITY } from './capability.ts';
+import { runCliOperation } from './cli.ts';
 import {
   decideFailClosed,
   decideGate,
@@ -16,8 +16,8 @@ import {
   accrueTokens,
   emptyFoldWindow,
   foldSize,
-  shouldFold,
   type FoldWindow,
+  shouldFold,
   type StepTokens,
 } from './core.ts';
 import { onAskGuard, onEditGuard, onStop, routeTaskChange } from './engine.ts';
@@ -231,25 +231,37 @@ describe('fold decision', () => {
   });
 
   it('measures the fold as what a fold would replace: input + cache read', () => {
-    const w = accrueTokens(emptyFoldWindow(), step({ input: 5_000, cache: { read: 20_000, write: 0 } }));
+    const w = accrueTokens(
+      emptyFoldWindow(),
+      step({ input: 5_000, cache: { read: 20_000, write: 0 } }),
+    );
     expect(foldSize(w)).toBe(25_000);
   });
 
   it('does not fold a one-turn exchange however large — summarize costs its equal', () => {
-    const oneBig = accrueTokens(emptyFoldWindow(), step({ input: 200_000, cache: { read: 100_000, write: 0 } }));
+    const oneBig = accrueTokens(
+      emptyFoldWindow(),
+      step({ input: 200_000, cache: { read: 100_000, write: 0 } }),
+    );
     expect(shouldFold(oneBig)).toBe(false);
   });
 
   it('folds once the window crosses the threshold with at least two turns', () => {
     const aa = accrueTokens(
-      accrueTokens(emptyFoldWindow(), step({ input: 6_000, cache: { read: 16_000, write: 1_000 } })),
+      accrueTokens(
+        emptyFoldWindow(),
+        step({ input: 6_000, cache: { read: 16_000, write: 1_000 } }),
+      ),
       step({ input: 6_000, cache: { read: 16_000, write: 1_000 } }),
     );
     expect(shouldFold(aa)).toBe(true);
   });
 
   it('does not fold below the threshold', () => {
-    const light = accrueTokens(accrueTokens(emptyFoldWindow(), step({ input: 10, cache: { read: 20, write: 0 } })), step({ input: 10, cache: { read: 20, write: 0 } }));
+    const light = accrueTokens(
+      accrueTokens(emptyFoldWindow(), step({ input: 10, cache: { read: 20, write: 0 } })),
+      step({ input: 10, cache: { read: 20, write: 0 } }),
+    );
     expect(shouldFold(light)).toBe(false);
   });
 
@@ -1277,7 +1289,11 @@ describe('two-worker parent context', () => {
 
 describe('workerFoldContext', () => {
   const card = (role: WorkerRole) =>
-    workerFoldContext({ guideCmd: 'vpx bun packages/guide-cli/src/index.ts', role, countsOut: '{"open":1}' });
+    workerFoldContext({
+      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      role,
+      countsOut: '{"open":1}',
+    });
 
   it('names the lane duty and role flag so the worker survives its own fold', () => {
     const text = card('task');
@@ -1951,7 +1967,7 @@ describe('a task lane whose worker is proven gone is spawned into, not waited on
   // the dead worker's calls landed — the inference that duplicated a task on 2026-08-31.
   it('points the replacement at the dead run landed writes, actor and all', () => {
     const text = msgOf(gate({ live: [], waitingOn: vouched }));
-    expect(text).toContain(`step '{"page":"writes","actor":"<dead session id>"}'`);
+    expect(text).toContain('step \'{"page":"writes","actor":"<dead session id>"}\'');
     expect(text).toContain('Every row there COMMITTED');
   });
 
@@ -2049,7 +2065,7 @@ describe('a triage lane whose worker is proven gone is spawned into, not waited 
     expect(text).not.toContain('A triage worker is ALREADY running');
     // The triage lane writes to the tracker too (that IS its whole duty), so its resume needs the
     // same reading of what the dead run landed.
-    expect(text).toContain(`step '{"page":"writes","actor":"<dead session id>"}'`);
+    expect(text).toContain('step \'{"page":"writes","actor":"<dead session id>"}\'');
   });
 
   it('still waits on a checkout a live triage agent is holding', () => {

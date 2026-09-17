@@ -19,7 +19,7 @@ export function ensureGuideDir(root: string): string {
     if (!creationAllowed)
       throw new GuideDirMissingError(
         `no tracker in ${root} — .guide/ is created only when you explicitly ask for one ` +
-          `(pick a different root, or add a task here)`,
+          '(pick a different root, or add a task here)',
         root,
       );
     mkdirSync(dir, { recursive: true });

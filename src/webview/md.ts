@@ -23,7 +23,10 @@ function inline(s: string): string {
   return out
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    .replace(
+      /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>',
+    );
 }
 
 function block(text: string, level: number): string {
@@ -35,12 +38,12 @@ export function renderMarkdown(src: string): string {
   const raw = src.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
   let i = 0;
-  let code: string[] | null = null;
-  let list: { ordered: boolean; items: string[] } | null = null;
+  let code: null | string[] = null;
+  let list: null | { ordered: boolean; items: string[] } = null;
 
   const flushList = () => {
     if (!list) return;
-    const items = list.items.map((it) => `<li>${inline(it.trim())}</li>`);
+    const items = list.items.map(it => `<li>${inline(it.trim())}</li>`);
     out.push(list.ordered ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
     list = null;
   };
@@ -107,7 +110,7 @@ export function previewOf(src: string, max = 220): string {
     .replace(/`([^`]*)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[#>*\-\d.\s]+/g, (m) => (m.trim() ? ' ' : m))
+    .replace(/[#>*\-\d.\s]+/g, m => (m.trim() ? ' ' : m))
     .replace(/\s+/g, ' ')
     .trim();
   return plain.length > max ? `${plain.slice(0, max)}…` : plain;

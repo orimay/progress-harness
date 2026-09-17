@@ -1,8 +1,9 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { ref } from 'vue';
+  import { nextTick, ref } from 'vue';
   import type { BoardQuestion } from '../../shared/protocol.ts';
   import { previewOf, renderMarkdown } from '../md';
+  import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
 
   const props = defineProps<{ question: BoardQuestion }>();
 
@@ -10,13 +11,25 @@
 
   const expanded = ref(false);
   const answer = ref('');
+  const answerRef = ref<HTMLTextAreaElement | null>(null);
 
   const submit = () => {
     const text = answer.value.trim();
     if (!text) return;
     emit('answer', { questionId: props.question.id, taskId: props.question.taskId, answer: text });
     answer.value = '';
+    nextTick(() => autoGrow(answerRef.value));
   };
+
+  // An answer is prose, often several sentences: Enter opens a line, the chord sends it. Same
+  // rule as the task capture box.
+  const handleKeydown = (e: KeyboardEvent) => {
+    if (!isSubmitChord(e)) return;
+    e.preventDefault();
+    submit();
+  };
+
+  const chord = submitChordLabel();
 
   const uiFn = tv({
     slots: {
@@ -30,9 +43,12 @@
       verifyLabel: 'text-[10px] font-semibold text-zinc-500 uppercase tracking-wide mb-1',
       verify: 'md text-xs',
       verifyBlock: 'mt-2 border-l-2 border-zinc-700 pl-2',
-      reply: 'flex gap-2 mt-2 min-w-0',
-      input: 'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm',
-      button: 'shrink-0 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-medium',
+      reply: 'flex gap-2 mt-2 min-w-0 items-start',
+      input:
+        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm resize-none overflow-y-auto',
+      replyHint: 'mt-1 text-[11px] text-zinc-500',
+      button:
+        'shrink-0 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-medium',
     },
     variants: {
       tone: {
@@ -95,13 +111,19 @@
     </div>
 
     <div :class="ui.reply()">
-      <input
+      <!-- A textarea, not a one-line input: answers here run to paragraphs, and a box that grows
+           as it is typed into shows what was written before it is sent. -->
+      <textarea
+        ref="answerRef"
         v-model="answer"
         :class="ui.input()"
         placeholder="Answer…"
+        rows="1"
+        style="min-height: 34px; max-height: 200px"
         aria-label="Your answer to this question"
-        title="Answer in your own words — a sentence is enough. It is recorded on the question and the task it holds becomes workable again."
-        @keyup.enter="submit"
+        :title="`Answer in your own words — a sentence is enough. It is recorded on the question and the task it holds becomes workable again. ${chord} sends it, Enter starts a new line.`"
+        @input="autoGrow(answerRef)"
+        @keydown="handleKeydown"
       />
       <button
         :class="ui.button()"
@@ -111,6 +133,13 @@
       >
         Answer
       </button>
+    </div>
+
+    <div
+      :class="ui.replyHint()"
+      :title="`${chord} records the answer; Enter adds a line, so a longer answer can be written out first.`"
+    >
+      <b>{{ chord }}</b> records it · <b>Enter</b> starts a new line
     </div>
   </article>
 </template>

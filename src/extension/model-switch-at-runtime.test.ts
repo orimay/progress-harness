@@ -143,6 +143,7 @@ describe('model + effort changed while a worker runs', () => {
       'text',
       '--max-turns',
       '200',
+      '--exclude-dynamic-system-prompt-sections',
     ]);
     await sup.stop();
   });

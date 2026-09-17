@@ -21,6 +21,21 @@ export interface CaptureIntent {
 }
 
 /**
+ * The message `capture-message` just filed, read off its own receipt line
+ * (`capture-message: msg:<id> captured (…)`). The host needs it to hang the pasted images on the
+ * message the words went into — there is no other handle: `runGuide` gives back stdout, and
+ * looking up "the latest message" instead would race any other lane capturing at the same moment.
+ *
+ * `null` when the line is absent, which is what a SKIPPED capture looks like (`capture-message:
+ * skipped — not user words`). The caller must then store nothing: attachments belong to a message,
+ * and there is no message.
+ */
+export function capturedMessageId(stdout: string): null | string {
+  const m = /^capture-message: msg:([a-z0-9]+) captured\b/m.exec(stdout);
+  return m?.[1] ?? null;
+}
+
+/**
  * The message text to file, or `''` when the intent carries nothing to say (the caller files
  * nothing rather than letting `capture-message` print its usage line).
  */

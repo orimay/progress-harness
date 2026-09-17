@@ -43,7 +43,30 @@ export function dateOf(value: Timestamp): Date {
  * maintained assignment — the old design here explicitly had NO such state (an unanswered question
  * was non-actionable by derivation only); the user demanded the visible state flip instead, so the
  * derivation now also drives this field, through the event, and nothing else. */
-export type TaskState = 'archived' | 'done' | 'feedback' | 'in_progress' | 'open' | 'questions';
+/** 'validating' is the state a task sits in between "a worker says it is finished" and "it counts
+ * as finished". It exists because the two were the SAME state: a task handed to the validate lane
+ * was already `done`, so nothing could tell a checked task from an unchecked one — not the board,
+ * not a query, and not the validator itself after a restart, which is how a pending validation was
+ * silently dropped whenever the window reloaded. It is a LIVE state (work is still owed on it) and
+ * it is SELECTABLE by the validator alone: the task lane never serves it, because there is nothing
+ * left to build.
+ *
+ * Only the harness tree's `complete` page lands a task here — the guide-cli/plugin tree has no
+ * validate lane, so a completion there goes straight to `done` and nothing waits for a validator
+ * that does not exist (user ruling, 2026-09-17). Both trees KNOW the state, so a row written by one
+ * is legible to the other.
+ *
+ * A question parked on a validating task flips it to 'questions' like any other live state (the
+ * `task_questions_state` event), and answering it lands on 'open' — a validator that found a real
+ * gap has, correctly, sent the work back rather than kept it waiting on a check it already failed. */
+export type TaskState =
+  | 'archived'
+  | 'done'
+  | 'feedback'
+  | 'in_progress'
+  | 'open'
+  | 'questions'
+  | 'validating';
 
 /** A decision the task needs resolved before it is worked again. LIVES ON the task it is about —
  * never a separate task row — so the answer can never be detached from the work (the legacy
@@ -223,6 +246,18 @@ export interface ClaudeNoteRecord {
   created_at: Timestamp;
 }
 
+/**
+ * One unmet acceptance criterion, as the VALIDATE lane recorded it — see `TaskRecord.ac_gaps`.
+ */
+export interface TaskAcGap {
+  /** 1-based index into `taskCriteria()` — the criterion this gap is against. */
+  ac: number;
+  /** What is still missing, in terms a fresh worker can act on without re-deriving the check. */
+  gap: string;
+  /** When the validator recorded it. */
+  at: Timestamp;
+}
+
 export interface TaskRecord {
   id: RecordId<'task'>;
   title: string;
@@ -245,6 +280,42 @@ export interface TaskRecord {
    * the wrong task was otherwise unrecoverable by any supported call.
    */
   acs?: string[];
+  /**
+   * Wordings of criteria this task ALREADY carries, collected from repeated re-asks — never shown
+   * as criteria and never counted by the completion gate.
+   *
+   * The triage board is retyped by hand on every pass (the AC list is not persisted on the
+   * message), so the same demand arrives in different words each time a user re-asks. A
+   * `"triage":"link"` of such a re-ask recognises the restatement (see `acsRestate`) and does NOT
+   * append it to `acs` — otherwise one outcome accumulates N near-identical criteria and the
+   * completion gate demands N separate acChecks answers for it (task hjgbyv256knbd2d0l4cg). The
+   * wording it declined to append is kept HERE instead, for one reason: coverage is read back off
+   * the task by the sync, model-free `coveredAcs`, so without the alias the board would report
+   * that AC uncovered on the very next render and `"triage":"done"` would refuse it as a bare
+   * claim.
+   */
+  ac_aliases?: string[];
+  /**
+   * UNMET criteria the VALIDATE lane found, one entry per distinct gap, appended in the order they
+   * were found — the record that lets a validator SEND A TASK BACK instead of asking the user
+   * whether it should stay open.
+   *
+   * USER RULING, 2026-09-17: a validator that finds a criterion unmet must record what is missing
+   * ON THE TASK and reopen it, so the next worker fixes what is left; a question is only for a
+   * decision the USER genuinely has to make. Before this field the only place a gap could go was
+   * `questions[]`, which stops the task dead waiting on a human for something no human needs to
+   * answer.
+   *
+   * Keyed by `ac`, the 1-based index into `taskCriteria()` — the SAME numbering `complete` takes
+   * an `acChecks` entry per — so a gap renders under its own criterion in the dispatch brief
+   * rather than as loose prose the worker has to re-associate. Several gaps may share one `ac`.
+   *
+   * Cleared when the task is completed: a gap that outlived the work it named would send the next
+   * reader looking for a hole that is no longer there. ABSENT on every row written before the
+   * field existed (`DEFINE FIELD` does not backfill) and on every task no validator sent back, so
+   * every read is `?? []`-guarded.
+   */
+  ac_gaps?: TaskAcGap[];
   why?: string;
   files: string[];
   /**
@@ -291,7 +362,15 @@ export interface TaskRecord {
   context_refs?: RecordId<'context'>[];
   messages?: RecordId<'message'>[];
   questions?: TaskQuestion[];
-  embedding: number[];
+  /**
+   * The 384-d semantic vector (`task_embedding`, HNSW). ALWAYS stored — the index's `DIMENSION
+   * 384` refuses a row without one — but OPTIONAL on this interface because the whole-table reads
+   * in `db/tasks.ts` deliberately `OMIT` it: only `searchTasks` ever looks at the vector, while
+   * `nextLeaf`, `counts`, `selectionView` and the rest need every ROW and none of its 384 floats.
+   * Shipping it on those scans put ~3 KB per task on the wire for a value no caller read. A reader
+   * that genuinely wants the vector must name it in its own SELECT.
+   */
+  embedding?: number[];
   created_at: Timestamp;
   updated_at: Timestamp;
   /**
@@ -340,6 +419,33 @@ export interface TaskRecord {
    * or invented. Each entry: `"[<ISO timestamp>] <what was done>"`.
    */
   work_log?: string[];
+  /**
+   * Durable per-AC verification, recorded DURING work (page `ac`, one entry per currently-satisfied
+   * criterion: `ac` is its 1-based index in `acs`/`taskCriteria`, `checked` what was actually run/
+   * read, `result` what that showed). The gap this closes: `complete`'s per-AC gate used to be the
+   * ONLY place a criterion could be verified, all-or-nothing at the end, so a worker that satisfied
+   * AC 1+2 and was then interrupted left nothing behind but work_log prose — the resume re-verified
+   * everything from scratch. Persisted checks SEED the `complete` gate (a criterion recorded as
+   * verified stays verified without being re-stated in the final call) and render on the work page,
+   * so a resumed worker sees exactly which ACs still need work. VOIDABLE, one criterion at a time,
+   * when something overturns the claim (rework, a false positive the validator caught): `{"page":
+   * "ac","task":"<id>","acChecks":[{"ac":N,"unverify":true}]}`. A deliberate reopen of a done task
+   * CLEARS the whole array — reopening says the prior done verdict was wrong, so its per-AC claims
+   * must not survive it. Entries are written already validated (`acCheckProblem` in step.ts); the
+   * `complete` gate re-runs the same check as its belt.
+   */
+  ac_checks?: PersistedAcCheck[];
+}
+
+/**
+ * One durable per-AC verification on a task (`TaskRecord.ac_checks`): criterion `ac` was CHECKED —
+ * `checked` names what was run/read, `result` what it showed — and the claim currently stands. The
+ * same shape `complete`'s transient `acChecks` uses, persisted so it survives an interrupted run.
+ */
+export interface PersistedAcCheck {
+  ac: number;
+  checked: string;
+  result: string;
 }
 
 /**
@@ -431,8 +537,33 @@ export interface MessageRecord {
   /** Shared context captured with the message (IDE selections, images) — see
    * `MessageContextEntry`. */
   context?: MessageContextEntry[];
+  /** Files that arrived WITH this message (a pasted screenshot above all) — see
+   * `AttachmentRecord` and `db/attachments.ts`. ABSENT on every message captured before
+   * attachments existed and on every message that carries none. */
+  attachments?: RecordId<'attachment'>[];
   /** Task active when this message was captured — lets agent traverse back for context. */
   task_context?: RecordId<'task'>;
+  created_at: Timestamp;
+}
+
+/**
+ * One stored file — today always an image pasted into a capture box. The BYTES ARE IN THE DB
+ * (user ruling `q9ia45k`), base64 in `data`; `description` is the describe-once record of what an
+ * agent got out of it, so later readers need not re-open it. See `db/attachments.ts`.
+ */
+export interface AttachmentRecord {
+  id: RecordId<'attachment'>;
+  /** Display name — `clipboard.png` when the clipboard carried no name. */
+  name: string;
+  /** MIME type as the source reported it. */
+  mime: string;
+  /** The file itself, base64, WITHOUT a `data:` prefix. */
+  data: string;
+  /** Decoded byte length, derived at write time — never trusted from the caller. */
+  size: number;
+  /** What an agent that opened this file reported seeing. ABSENT = nobody has looked yet. */
+  description?: string;
+  described_at?: Timestamp;
   created_at: Timestamp;
 }
 
@@ -443,7 +574,12 @@ export interface ContextRecord {
   supersedes?: RecordId<'context'>;
   corrects?: RecordId<'context'>[];
   counter?: number;
-  embedding: number[];
+  /**
+   * The 384-d semantic vector (`context_embedding`, HNSW). ALWAYS stored, but OPTIONAL here for
+   * the same reason as `TaskRecord.embedding`: every context reader except
+   * `findNearDuplicateContextPairs` `OMIT`s it, since none of them look at the floats.
+   */
+  embedding?: number[];
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -451,8 +587,8 @@ export interface ContextRecord {
 /**
  * DDL copied verbatim from docs/superpowers/specs/2026-07-01-interactive-progress-cli-design.md
  * § "DB Schema" (record REFERENCE clauses verified by spike/references.ts and spike/ddl.surql
- * on both the native v3.0.0 daemon and @surrealdb/wasm 3.0.3 mem:// — no capability flags,
- * no fallback needed). Only `IF NOT EXISTS`/`OVERWRITE` idempotency modifiers were added,
+ * on the native daemon — v3.0.0 originally, re-verified on the v3.2.4 it is now pinned to — and on
+ * @surrealdb/wasm 3.0.3 mem:// — no capability flags, no fallback needed). Only `IF NOT EXISTS`/`OVERWRITE` idempotency modifiers were added,
  * matching packages/memory-cli/src/schema.ts.
  */
 /**
@@ -553,7 +689,7 @@ const SCHEMA_DDL = `
 
   DEFINE FIELD IF NOT EXISTS title       ON task TYPE string;
   DEFINE FIELD OVERWRITE     state       ON task TYPE string
-    ASSERT $value IN ['open','in_progress','done','feedback','archived','questions'];
+    ASSERT $value IN ['open','in_progress','done','feedback','archived','questions','validating'];
     -- 'clarify' was RENAMED to 'feedback' (the old word read as an instruction — "go clarify
     -- this" — so agents filed user-facing decisions into it). It is GONE from this list on
     -- purpose: a row left behind in the old state would fail its next write instead of silently
@@ -584,6 +720,11 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS original    ON task TYPE option<string>;         -- verbatim user message
   DEFINE FIELD IF NOT EXISTS verify      ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS acs         ON task TYPE option<array<string>>;  -- AC texts this task was extracted for / linked to (see TaskRecord.acs)
+  DEFINE FIELD IF NOT EXISTS ac_aliases  ON task TYPE option<array<string>>;  -- re-ask wordings of ACs already carried; NOT criteria (see TaskRecord.ac_aliases)
+  DEFINE FIELD IF NOT EXISTS ac_gaps        ON task TYPE option<array<object>>;  -- unmet criteria the validate lane sent back (see TaskRecord.ac_gaps)
+  DEFINE FIELD IF NOT EXISTS ac_gaps[*].ac  ON task TYPE int;
+  DEFINE FIELD IF NOT EXISTS ac_gaps[*].gap ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS ac_gaps[*].at  ON task TYPE datetime;
   DEFINE FIELD IF NOT EXISTS why         ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS files       ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS dx_notes    ON task TYPE option<string>;
@@ -668,12 +809,22 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS change_notice ON task TYPE option<string>;       -- one-shot "changed while you worked it" notice (see TaskRecord.change_notice)
   DEFINE FIELD IF NOT EXISTS pending_review ON task TYPE option<bool>;        -- sticky reconcile-before-done flag (see TaskRecord.pending_review)
   DEFINE FIELD IF NOT EXISTS work_log      ON task TYPE option<array<string>>; -- handoff/progress log, append-only (see TaskRecord.work_log)
+  DEFINE FIELD IF NOT EXISTS ac_checks     ON task TYPE option<array<object>>; -- durable per-AC verification, record/void via the ac page (see TaskRecord.ac_checks)
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].ac       ON task TYPE number;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].checked  ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].result   ON task TYPE string;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;
   DEFINE INDEX IF NOT EXISTS task_tags      ON task FIELDS tags[*];
   DEFINE INDEX IF NOT EXISTS task_legacy    ON task FIELDS legacy_id;
   DEFINE INDEX IF NOT EXISTS task_creator   ON task FIELDS creator;
+  -- Priority marks are RARE (21 of 3,503 rows) and read on every router pick: selectionForest
+  -- (db/tasks.ts) seeds itself with them so a marked subtree keeps its lane, and without this
+  -- index that seed is a full table scan for twenty-odd rows.
+  DEFINE INDEX IF NOT EXISTS task_priority  ON task FIELDS priority;
+  -- The deletion-countdown pools (listExpiringTasks / listCountingDownTasks) filter on this.
+  DEFINE INDEX IF NOT EXISTS task_archive_counter ON task FIELDS archive_counter;
   DEFINE INDEX IF NOT EXISTS task_embedding ON task FIELDS embedding HNSW DIMENSION 384 DIST COSINE;
 
   -- Guard: a task can never block itself (mirrors memory-cli's prevent_self_ref event)
@@ -763,6 +914,9 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS updated_at  ON context TYPE datetime VALUE time::now();
 
   DEFINE INDEX IF NOT EXISTS context_tags      ON context FIELDS tags[*];
+  -- The "expiring" review pool reads counter on every pass (db/context.ts
+  -- listCountingDownContexts); 63 of 126 rows carry one.
+  DEFINE INDEX IF NOT EXISTS context_counter   ON context FIELDS counter;
   DEFINE INDEX IF NOT EXISTS context_embedding ON context FIELDS embedding HNSW DIMENSION 384 DIST COSINE;
 
   -- =====================================================================
@@ -878,10 +1032,28 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS context[*].text  ON message TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS context[*].path  ON message TYPE option<string>;
 
+  -- Files that arrived WITH this message — a pasted screenshot above all (see the attachment
+  -- table below). Record links, so the bytes are never re-read by the message reads that only
+  -- want the words. option<...> with no DEFAULT: every row written before this field existed
+  -- must read back ABSENT, and every reader guards with ?? [].
+  DEFINE FIELD IF NOT EXISTS attachments    ON message TYPE option<array<record<attachment>>>;
+  DEFINE FIELD IF NOT EXISTS attachments[*] ON message TYPE record<attachment>;
+
   DEFINE FIELD IF NOT EXISTS task_context ON message TYPE option<record<task>>;
     -- Task active when message was captured — agent travels messages back for context.
 
   DEFINE FIELD IF NOT EXISTS created_at   ON message TYPE datetime VALUE $before OR time::now();
+
+  -- The message table had NO index at all, so every lifecycle read — the unprocessed queue, the
+  -- triage-in-progress tally, the unaddressed pool, the chain successor — was a full scan of all
+  -- 2,245 rows to find the handful that are still open. These cover the four columns those reads
+  -- actually filter on. NOTE that only a POSITIVE predicate can use them (= NONE can; != NONE
+  -- and NOT IN fall back to a table scan — see LIVE_STATES in db/tasks.ts), which is why the
+  -- queue reads are spelled "processed_at = NONE".
+  DEFINE INDEX IF NOT EXISTS message_processed ON message FIELDS processed_at;
+  DEFINE INDEX IF NOT EXISTS message_addressed ON message FIELDS addressed_at;
+  DEFINE INDEX IF NOT EXISTS message_author    ON message FIELDS author;
+  DEFINE INDEX IF NOT EXISTS message_prev      ON message FIELDS prev;
 
   -- =====================================================================
   -- session_state table
@@ -914,6 +1086,28 @@ const SCHEMA_DDL = `
     -- to test that eviction discriminates at all. The hazard the explicit stamp introduces (a
     -- writer that updates the value and forgets, freezing the row at its creation time until
     -- eviction takes a live session) is guarded directly in db/session-state.test.ts.
+
+  -- =====================================================================
+  -- attachment table
+  -- =====================================================================
+  -- Binary context that arrived WITH an ask: the screenshot a user pastes into a capture box.
+  -- USER RULING (question q9ia45k on task pq48wvnxk2it1h64f4v0): the bytes live IN THE DATABASE,
+  -- not as loose files under .guide/ and not as a data URI inside the task text. Stored base64 in
+  -- a string field, because every door onto this store (JS SDK, the hooks curl to /sql, this
+  -- CLI's JSON argument) carries JSON and base64 is what all three round-trip unchanged.
+  -- Linked FROM message.attachments below; a task reaches them through its messages.
+  DEFINE TABLE IF NOT EXISTS attachment SCHEMAFULL;
+
+  DEFINE FIELD IF NOT EXISTS name        ON attachment TYPE string;
+  DEFINE FIELD IF NOT EXISTS mime        ON attachment TYPE string;
+  DEFINE FIELD IF NOT EXISTS data        ON attachment TYPE string;   -- base64, no data: prefix
+  DEFINE FIELD IF NOT EXISTS size        ON attachment TYPE int;      -- DECODED bytes
+  DEFINE FIELD IF NOT EXISTS description ON attachment TYPE option<string>;
+    -- DESCRIBE-ONCE (same ruling): what an agent that opened this file got out of it, stored next
+    -- to the bytes so the next reader spends no tokens re-opening it. option<...> with no DEFAULT:
+    -- ABSENCE IS THE SIGNAL that nobody has looked yet, and that is what the listing prompts on.
+  DEFINE FIELD IF NOT EXISTS described_at ON attachment TYPE option<datetime>;
+  DEFINE FIELD IF NOT EXISTS created_at  ON attachment TYPE datetime VALUE $before OR time::now();
 
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.

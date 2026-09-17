@@ -1,0 +1,288 @@
+/**
+ * What these pin down is the ONE dangerous thing the reaper does — it sends signals to pids. Every
+ * test below drives a real registry file and a fake process table: the rule is that a pid is
+ * signalled only when it is foreign, alive, AND still running the command that was recorded.
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  aliveClaims,
+  claimWorker,
+  INSTANCE_ID,
+  listClaims,
+  reapForeignWorkers,
+  registryPath,
+  signal,
+  stopAllWorkers,
+  stopWorkersFor,
+  releaseWorker,
+  type WorkerClaim,
+} from './worker-registry.ts';
+
+let dir: string;
+let file: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ph-registry-'));
+  file = join(dir, 'workers.json');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const foreign = (over: Partial<WorkerClaim> = {}): WorkerClaim => ({
+  instance: 'h-some-other-window',
+  pid: 4242,
+  role: 'task',
+  command: 'claude',
+  startedAt: '2026-09-16T08:00:00.000Z',
+  ...over,
+});
+
+const seed = (claims: WorkerClaim[]): void => writeFileSync(file, JSON.stringify(claims));
+
+describe('the worker registry', () => {
+  it('claims a worker under THIS host token and releases it again', () => {
+    claimWorker({ pid: 11, role: 'task', command: 'claude' }, file);
+    expect(listClaims(file)).toMatchObject([{ pid: 11, role: 'task', instance: INSTANCE_ID }]);
+    releaseWorker(11, file);
+    expect(listClaims(file)).toEqual([]);
+  });
+
+  it('survives a corrupt registry rather than failing the caller', () => {
+    writeFileSync(file, '{not json');
+    expect(listClaims(file)).toEqual([]);
+    expect(() => reapForeignWorkers({ file })).not.toThrow();
+  });
+});
+
+describe('reaping workers a previous window left running', () => {
+  it('terminates a live foreign worker and forgets it', () => {
+    seed([foreign()]);
+    const killed: number[] = [];
+    const reaped = reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([4242]);
+    expect(reaped).toHaveLength(1);
+    expect(listClaims(file)).toEqual([]);
+  });
+
+  it('NEVER touches a worker this host owns — that one is still being awaited', () => {
+    claimWorker({ pid: 77, role: 'triage', command: 'claude' }, file);
+    const killed: number[] = [];
+    reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ pid: 77 }]);
+  });
+
+  it('NEVER signals a recycled pid that is no longer the worker we recorded', () => {
+    seed([foreign({ command: 'claude' })]);
+    const killed: number[] = [];
+    reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => '/usr/sbin/cupsd -l', // the pid came back as something else entirely
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([]);
+  });
+
+  it('matches the recorded command by its base name, however it was resolved at spawn', () => {
+    seed([foreign({ command: '/opt/homebrew/bin/opencode' })]);
+    const killed: number[] = [];
+    reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => 'opencode run --model anthropic/claude-opus-4',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([4242]);
+  });
+
+  it('drops an entry whose process is already gone, silently and without a signal', () => {
+    seed([foreign()]);
+    const killed: number[] = [];
+    const reaped = reapForeignWorkers({
+      file,
+      alive: () => false,
+      commandOf: () => undefined,
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([]);
+    expect(reaped).toEqual([]);
+    expect(listClaims(file)).toEqual([]);
+  });
+
+  it('leaves a worker that refused the signal out of this host’s registry', () => {
+    seed([foreign()]);
+    const reaped = reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p',
+      terminate: () => false,
+    });
+    expect(reaped).toEqual([]);
+    expect(listClaims(file)).toEqual([]);
+  });
+
+  it('writes the registry where a process that has already died can still be read from', () => {
+    // The path matters: extension state dies with the host, and the whole point is to find entries
+    // written by a host that is gone.
+    expect(registryPath()).toContain('progress-harness');
+    expect(registryPath().endsWith('workers.json')).toBe(true);
+  });
+});
+
+describe('stopping every worker on request', () => {
+  it('signals this host’s own workers too — that is what pause does NOT do', () => {
+    claimWorker({ pid: 77, role: 'task', command: 'claude', subject: 'abc123' }, file);
+    const killed: number[] = [];
+    const stopped = stopAllWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p --model opus',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([77]);
+    expect(stopped).toMatchObject([{ pid: 77, subject: 'abc123' }]);
+    expect(listClaims(file)).toEqual([]);
+  });
+
+  it('still refuses a pid that came back as some other program', () => {
+    seed([foreign()]);
+    const killed: number[] = [];
+    expect(
+      stopAllWorkers({
+        file,
+        alive: () => true,
+        commandOf: () => '/usr/sbin/cupsd -l',
+        terminate: pid => (killed.push(pid), true),
+      }),
+    ).toEqual([]);
+    expect(killed).toEqual([]);
+  });
+
+  it('KEEPS a worker that refused the signal — it is still running and still ours', () => {
+    seed([foreign()]);
+    const stopped = stopAllWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p',
+      terminate: () => false,
+    });
+    expect(stopped).toEqual([]);
+    // Unlike the reap, this entry must survive: the caller polls `aliveClaims` to find out whether
+    // the machine actually went quiet, and forgetting the worker would make it answer "yes".
+    expect(listClaims(file)).toMatchObject([{ pid: 4242 }]);
+  });
+});
+
+describe('“are they gone yet?”', () => {
+  it('counts only the entries whose process is alive and still the recorded command', () => {
+    seed([foreign({ pid: 1 }), foreign({ pid: 2 }), foreign({ pid: 3 })]);
+    const live = aliveClaims({
+      file,
+      alive: pid => pid !== 2, // 2 exited
+      commandOf: pid => (pid === 3 ? '/usr/sbin/cupsd' : 'claude -p'), // 3 is a recycled pid
+    });
+    expect(live.map(c => c.pid)).toEqual([1]);
+  });
+
+  it('reads without changing anything — polling must not evict entries', () => {
+    seed([foreign()]);
+    aliveClaims({ file, alive: () => false, commandOf: () => undefined });
+    expect(listClaims(file)).toHaveLength(1);
+  });
+});
+
+describe('the signal the reaper sends', () => {
+  /** Catch the pid argument instead of signalling anything on the machine running the tests. */
+  const killSpy = () => vi.spyOn(process, 'kill').mockImplementation(() => true);
+
+  it('signals the whole GROUP when the pid still leads its own group', () => {
+    const kill = killSpy();
+    expect(signal(4242, () => 4242)).toBe(true);
+    expect(kill).toHaveBeenCalledWith(-4242, 'SIGTERM');
+  });
+
+  it('signals ONLY the process when the pid does not lead its group', () => {
+    // The pid belongs to the extension host's group (a worker spawned without `detached`, or a
+    // recycled pid). `kill(-pid)` there is a signal to somebody else's group — the editor's.
+    const kill = killSpy();
+    expect(signal(4242, () => 44325)).toBe(true);
+    expect(kill).toHaveBeenCalledWith(4242, 'SIGTERM');
+    expect(kill).not.toHaveBeenCalledWith(-4242, 'SIGTERM');
+  });
+
+  it('never falls back to the group form when the single-process signal fails', () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw new Error('ESRCH');
+    });
+    // Gone (no group reading) — the failure means the process is not there, never a reason to
+    // widen the blast radius to a group this pid does not lead.
+    expect(signal(4242, () => undefined)).toBe(false);
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(kill).toHaveBeenCalledWith(4242, 'SIGTERM');
+  });
+
+  it('is SIGTERM only — nothing in this module may SIGKILL a worker mid-write', () => {
+    const src = readFileSync(join(__dirname, 'worker-registry.ts'), 'utf8');
+    // The prose says the word (it explains why), so what is banned is SIGKILL as a signal ARGUMENT.
+    expect(src).not.toMatch(/'SIGKILL'|"SIGKILL"/);
+    expect(src).toContain("'SIGTERM'");
+  });
+});
+
+describe('stopping the workers on ONE task', () => {
+  it('signals only the claims for that subject, this host’s own included', () => {
+    claimWorker({ pid: 21, role: 'task', command: 'claude', subject: 'task:abc' }, file);
+    claimWorker({ pid: 22, role: 'triage', command: 'claude', subject: 'msg:xyz' }, file);
+    const killed: number[] = [];
+    const stopped = stopWorkersFor('task:abc', {
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p --model opus',
+      terminate: pid => (killed.push(pid), true),
+    });
+    expect(killed).toEqual([21]);
+    expect(stopped).toMatchObject([{ pid: 21, subject: 'task:abc' }]);
+    // The other lane's worker is untouched AND still registered.
+    expect(listClaims(file)).toMatchObject([{ pid: 22, subject: 'msg:xyz' }]);
+  });
+
+  it('never signals a pid the kernel handed to some other program', () => {
+    seed([foreign({ pid: 31, subject: 'task:abc' })]);
+    const killed: number[] = [];
+    expect(
+      stopWorkersFor('task:abc', {
+        file,
+        alive: () => true,
+        commandOf: () => '/usr/sbin/cupsd -l',
+        terminate: pid => (killed.push(pid), true),
+      }),
+    ).toEqual([]);
+    expect(killed).toEqual([]);
+  });
+
+  it('KEEPS a worker that refused the signal, so the next event can ask again', () => {
+    claimWorker({ pid: 41, role: 'task', command: 'claude', subject: 'task:abc' }, file);
+    expect(
+      stopWorkersFor('task:abc', {
+        file,
+        alive: () => true,
+        commandOf: () => 'claude -p',
+        terminate: () => false,
+      }),
+    ).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ pid: 41 }]);
+  });
+});

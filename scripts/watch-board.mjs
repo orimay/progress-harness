@@ -108,7 +108,9 @@ const targetList = await waitForReady();
 
 // Open the Board: activation is lazy, so manually click the activity bar item
 // Trap 6: Must call Page.bringToFront on the workbench target before clicks work
-const workbench = targetList.find(t => t.type === 'page' && t.title?.includes('[Extension Development Host]'));
+const workbench = targetList.find(
+  t => t.type === 'page' && t.title?.includes('[Extension Development Host]'),
+);
 if (!workbench) {
   console.error('FAIL: no workbench target found');
   process.exit(1);
@@ -123,7 +125,7 @@ async function cdpEval(wsUrl, expression) {
     let msgId = 1;
     const pending = new Map();
 
-    ws.onmessage = (event) => {
+    ws.onmessage = event => {
       const msg = JSON.parse(event.data);
       if (msg.id && pending.has(msg.id)) {
         const { resolve: res, reject: rej } = pending.get(msg.id);
@@ -136,7 +138,9 @@ async function cdpEval(wsUrl, expression) {
       }
     };
 
-    ws.onerror = (err) => reject(err);
+    ws.onerror = err => {
+      reject(err);
+    };
 
     ws.onopen = () => {
       const send = (method, params = {}) => {
@@ -151,11 +155,13 @@ async function cdpEval(wsUrl, expression) {
       send('Page.bringToFront')
         .then(() => send('Runtime.enable'))
         // Trap 13: Use `var` or IIFE to avoid global scope pollution across calls
-        .then(() => send('Runtime.evaluate', {
-          expression: `(function() { ${expression} })()`,
-          returnByValue: true,
-        }))
-        .then((result) => {
+        .then(() =>
+          send('Runtime.evaluate', {
+            expression: `(function() { ${expression} })()`,
+            returnByValue: true,
+          }),
+        )
+        .then(result => {
           ws.close();
           resolve(result);
         })
@@ -257,7 +263,9 @@ cleanup = () => {
   // Find and kill the surreal daemon for this workspace
   try {
     const portFile = resolve(WORKSPACE, '.guide', 'port');
-    const surrealProcs = execSync(`lsof -ti :$(cat "${portFile}" 2>/dev/null || echo 0)`, { encoding: 'utf8' }).trim();
+    const surrealProcs = execSync(`lsof -ti :$(cat "${portFile}" 2>/dev/null || echo 0)`, {
+      encoding: 'utf8',
+    }).trim();
     if (surrealProcs) {
       for (const pid of surrealProcs.split('\n')) {
         try {

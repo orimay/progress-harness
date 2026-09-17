@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { accessSync, constants, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { accessSync, constants, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -31,17 +31,17 @@ import type {
   WorkerRole,
 } from '../shared/protocol.ts';
 import {
+  type AccountScanIo,
   adoptStoredProfile,
   enumerateAccounts,
   storedProfile,
-  type AccountScanIo,
 } from './accounts.ts';
 import { resolveExecutable } from './exec.ts';
 import {
-  FALLBACK_MODELS,
   claudeHelpListsModels,
   claudeRoster,
   extractClaudeModelIds,
+  FALLBACK_MODELS,
   parseClaudeAccountOptions,
   parseClaudeEffortLevels,
   parseModels,
@@ -62,9 +62,15 @@ const MODEL_TIMEOUT_MS = 8_000;
  *  opencode probes get their own generous budget. */
 const OPENCODE_PROBE_TIMEOUT_MS = 30_000;
 const MODEL_CACHE_MS = 60_000;
-type Discovered = Pick<ModelChoice, 'source' | 'models' | 'sourceNote'>;
-let modelCache: { at: number; claude: Discovered; opencode: Discovered } | null = null;
-let modelPromise: Promise<void> | null = null;
+type Discovered = Pick<ModelChoice, 'models' | 'source' | 'sourceNote'>;
+/** What a probe found, and — in the user's words — WHERE it read it, so the dashboard can say which
+ *  source each picker is showing instead of naming a command that may never have run. */
+interface Probed {
+  models: ModelInfo[];
+  note: string;
+}
+let modelCache: null | { at: number; claude: Discovered; opencode: Discovered } = null;
+let modelPromise: null | Promise<void> = null;
 
 /** Drop the model roster cache (after the opencode binary changes, so discovery re-probes). */
 export function invalidateModelCache(): void {
@@ -73,14 +79,14 @@ export function invalidateModelCache(): void {
 
 /** Explicit path to the opencode binary, set via the dashboard's Locate picker (or settings).
  *  Empty = rely on automatic lookup (PATH + conventional install dirs). */
-export function configuredOpencodeBin(): string | null {
+export function configuredOpencodeBin(): null | string {
   return (
     vscode.workspace.getConfiguration('progressHarness').get<string>('opencodeBin')?.trim() || null
   );
 }
 
 /** Persist a user-picked opencode binary path; pass `null` to clear back to automatic lookup. */
-export async function setOpencodeBin(path: string | null): Promise<void> {
+export async function setOpencodeBin(path: null | string): Promise<void> {
   await vscode.workspace
     .getConfiguration('progressHarness')
     .update('opencodeBin', path ?? '', vscode.ConfigurationTarget.Global);
@@ -140,11 +146,11 @@ async function discoverAll(): Promise<void> {
     modelCache = {
       at: Date.now(),
       claude:
-        claude.status === 'fulfilled' && claude.value.length
+        claude.status === 'fulfilled' && claude.value.models.length
           ? {
               source: 'cli',
-              models: withEffortLevels(claude.value, claudeEffort),
-              sourceNote: 'Live list from claude models list',
+              models: withEffortLevels(claude.value.models, claudeEffort),
+              sourceNote: claude.value.note,
             }
           : {
               source: 'fallback',
@@ -152,8 +158,8 @@ async function discoverAll(): Promise<void> {
               sourceNote: fallbackNote('claude'),
             },
       opencode:
-        opencode.status === 'fulfilled' && opencode.value.length
-          ? { source: 'cli', models: opencode.value, sourceNote: 'Live list from opencode models' }
+        opencode.status === 'fulfilled' && opencode.value.models.length
+          ? { source: 'cli', models: opencode.value.models, sourceNote: opencode.value.note }
           : {
               source: 'fallback',
               models: FALLBACK_MODELS.opencode,
@@ -177,28 +183,82 @@ async function discoverAll(): Promise<void> {
   }
 }
 
-async function probeClaudeModels(): Promise<ModelInfo[]> {
+/**
+ * The Claude roster, read from the installed CLI.
+ *
+ * Claude Code has NO model listing command (2.1.220 here): `claude models list` is not a command,
+ * it is read as a PROMPT and starts a real session — measured on this machine 2026-09-15 it ran
+ * 21.3s and exited 1 with `Prompt is too long`, i.e. it blew past MODEL_TIMEOUT_MS and dropped the
+ * picker into the hardcoded fallback every single time. So the listing commands are only attempted
+ * when `--help` actually advertises them, and the roster otherwise comes off the installed CLI
+ * itself: the model options this account has cached in `~/.claude.json` (labels, descriptions and
+ * the CLI's own disabled reasons) plus every model id the binary carries. Both move when the CLI
+ * or the account moves, which is the whole point — nothing here is hand-typed.
+ */
+async function probeClaudeModels(): Promise<Probed> {
   const exe = resolveExecutable('claude');
-  if (!exe) return [];
-  // `claude models list --output json` (rich) and a few older shapes, done first-come.
-  for (const args of [
-    ['models', 'list', '--output', 'json'],
-    ['models', 'list'],
-    ['model', 'list'],
-    ['models'],
-  ]) {
-    try {
-      const { stdout } = await execFileAsync(exe, args, {
-        timeout: MODEL_TIMEOUT_MS,
-        encoding: 'utf8',
-      });
-      const models = parseModels(stdout, 'claude');
-      if (models.length) return models;
-    } catch {
-      /* try the next invocation shape */
+  if (!exe) return { models: [], note: '' };
+  if (await claudeListsModels(exe)) {
+    // `claude models list --output json` (rich) and a few older shapes, done first-come.
+    for (const args of [
+      ['models', 'list', '--output', 'json'],
+      ['models', 'list'],
+      ['model', 'list'],
+      ['models'],
+    ]) {
+      try {
+        const { stdout } = await execFileAsync(exe, args, {
+          timeout: MODEL_TIMEOUT_MS,
+          encoding: 'utf8',
+        });
+        const models = parseModels(stdout, 'claude');
+        if (models.length) return { models, note: `Live list from claude ${args.join(' ')}` };
+      } catch {
+        /* try the next invocation shape */
+      }
     }
   }
-  return [];
+  const options = claudeAccountOptions();
+  const binaryIds = claudeBinaryIds(exe);
+  const models = claudeRoster(options, binaryIds);
+  return {
+    models,
+    note: `Read from the installed claude CLI — ${options.length} model option(s) this account has cached in ~/.claude.json, plus ${binaryIds.length} model id(s) carried by the binary. Claude Code has no model listing command.`,
+  };
+}
+
+/** Does the installed Claude Code advertise a `models` command? Asked before ever running one,
+ *  because an unrecognised claude subcommand is charged as a prompt rather than refused. */
+async function claudeListsModels(exe: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync(exe, ['--help'], {
+      timeout: MODEL_TIMEOUT_MS,
+      encoding: 'utf8',
+    });
+    return claudeHelpListsModels(stdout);
+  } catch {
+    return false;
+  }
+}
+
+/** The model options Claude Code cached for the signed-in account (`~/.claude.json`). */
+function claudeAccountOptions(): ModelInfo[] {
+  try {
+    return parseClaudeAccountOptions(readFileSync(join(homedir(), '.claude.json'), 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+/** Every model id the installed claude executable itself carries. `claude` on PATH is a symlink to
+ *  the versioned build, so the real file is read through `realpathSync` (a ~250MB Mach-O: measured
+ *  ~220ms to read and scan here, well inside the discovery budget). */
+function claudeBinaryIds(exe: string): string[] {
+  try {
+    return extractClaudeModelIds(readFileSync(realpathSync(exe), 'latin1'));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -249,9 +309,9 @@ async function probeClaudeEffortLevels(): Promise<Map<string, EffortLevel[]>> {
   });
 }
 
-async function probeOpencodeModels(): Promise<ModelInfo[]> {
+async function probeOpencodeModels(): Promise<Probed> {
   const exe = opencodeCmd();
-  if (!exe) return [];
+  if (!exe) return { models: [], note: '' };
   // `--verbose` first: it is the only shape that reports each model's own `variants` (its effort
   // levels) along with the capabilities and limits opencode knows.
   try {
@@ -261,7 +321,7 @@ async function probeOpencodeModels(): Promise<ModelInfo[]> {
       maxBuffer: 8 * 1024 * 1024,
     });
     const models = parseOpencodeVerbose(stdout);
-    if (models.length) return models;
+    if (models.length) return { models, note: 'Live list from opencode models --verbose' };
   } catch {
     /* fall through to the plainer listing shapes */
   }
@@ -272,12 +332,12 @@ async function probeOpencodeModels(): Promise<ModelInfo[]> {
         encoding: 'utf8',
       });
       const models = parseModels(stdout, 'opencode');
-      if (models.length) return models;
+      if (models.length) return { models, note: `Live list from opencode ${args.join(' ')}` };
     } catch {
       /* try the next invocation shape */
     }
   }
-  return [];
+  return { models: [], note: '' };
 }
 
 const LEGACY_KEY = 'apiKey';
@@ -285,7 +345,7 @@ const LEGACY_KEY = 'apiKey';
 export function loadProfiles(): Profile[] {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const raw = cfg.get<unknown>('profiles');
-  const profiles = Array.isArray(raw) ? (raw.filter(isProfile) as Profile[]) : [];
+  const profiles = Array.isArray(raw) ? raw.filter(isProfile) : [];
   if (profiles.length === 0) {
     // Back-compat: turn a legacy single key into a default profile so existing users aren't empty.
     const legacy = cfg.get<string>(LEGACY_KEY) ?? process.env.ANTHROPIC_API_KEY;
@@ -304,10 +364,10 @@ export function loadProfiles(): Profile[] {
 export function loadRoles(): RoleBinding[] {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const raw = cfg.get<unknown>('roles');
-  const roles = Array.isArray(raw) ? (raw.filter(isRoleBinding) as RoleBinding[]) : [];
+  const roles = Array.isArray(raw) ? raw.filter(isRoleBinding) : [];
   // Default: everything through the first profile (or the migrated default), Sonnet.
   if (roles.length === 0 && loadProfiles()[0]) {
-    const def = loadProfiles()[0]!.name;
+    const def = loadProfiles()[0].name;
     return ALL_ROLES.map(role => ({ role, profile: def, model: DEFAULT_MODELS[0] }));
   }
   return roles;
@@ -368,7 +428,7 @@ export async function setRoleBinding(
 
 /** The CLI name this machine runs opencode as. Honors an explicit `opencodeBin` setting (picked via
  *  the dashboard's Locate action); otherwise auto-looks up PATH and conventional install dirs. */
-export function opencodeCmd(): string | null {
+export function opencodeCmd(): null | string {
   try {
     const configured = configuredOpencodeBin();
     if (configured) {
@@ -411,7 +471,7 @@ export function claudeProfileAccounts(): { name: string; email?: string }[] {
  * CLI because a snapshot is built on every tracker write and must not spawn a process to paint a
  * label. Returns null when signed out.
  */
-export function claudeSignIn(): { email?: string; org?: string } | null {
+export function claudeSignIn(): null | { email?: string; org?: string } {
   const d = readJson<{ oauthAccount?: { emailAddress?: string; organizationName?: string } }>(
     join(homedir(), '.claude.json'),
   );
@@ -457,7 +517,7 @@ function readdirSyncSafe(dir: string): string[] {
   }
 }
 
-function readJson<T>(file: string): T | null {
+function readJson<T>(file: string): null | T {
   try {
     return JSON.parse(readFileSync(file, 'utf8')) as T;
   } catch {

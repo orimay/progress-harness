@@ -1,9 +1,9 @@
-import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TrackerRuntime } from './runtime.ts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { daemonPidsForStore } from './db/daemon.ts';
+import { TrackerRuntime } from './runtime.ts';
 
 /**
  * The in-process command surface that replaced the subprocess bridge. Runs against the same
@@ -57,6 +57,37 @@ describe('TrackerRuntime (in-process)', () => {
     expect(board!.questions).toBe(0);
     expect(typeof board!.liveLane).toBe('object');
     await db.close();
+  });
+
+  /**
+   * THE OVERNIGHT-SILENCE REGRESSION (measured 2026-09-17). The board and all three lanes are
+   * driven by LIVE SELECTs taken on ONE cached client. That client used to be cached forever: when
+   * the machine slept and the socket died, every surface kept the dead client, painted an empty
+   * project and reported nothing, and only a window reload recovered. A replacement client is what
+   * the watchers detect (they key their subscriptions on its identity), so `connect` has to hand
+   * one back — and say so, because nobody else can see the swap.
+   */
+  describe('a connection that stopped working is replaced, not reused', () => {
+    it('hands back a NEW client once the old one is gone, and reports the swap', async () => {
+      const events: string[] = [];
+      const off = runtime.observe(event => events.push(event));
+      const first = await runtime.connect();
+      expect(await runtime.connect()).toBe(first);
+
+      await first.close(); // what a slept laptop leaves behind: a client that is no longer connected
+
+      const second = await runtime.connect();
+      expect(second).not.toBe(first);
+      expect(second.status).toBe('connected');
+      expect(events).toContain('reopened');
+      off();
+    });
+
+    it('board tallies THROW on a dead connection rather than reading as an empty project', async () => {
+      const db = await runtime.connect();
+      await db.close();
+      await expect(runtime.boardCounts(db)).rejects.toThrow();
+    });
   });
 
   it('a connect under mem strands no surreal daemon on the temp store', async () => {

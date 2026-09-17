@@ -1,0 +1,164 @@
+import type { Surreal } from 'surrealdb';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ArgvKind } from './argv.ts';
+import {
+  attachmentListing,
+  attachmentsForMessage,
+  attachmentsForTask,
+  captureAttachments,
+  describeAttachment,
+  insertAttachment,
+} from './db/attachments.ts';
+import { createMemDb } from './db/engine.ts';
+import { insertMessage } from './db/messages.ts';
+import type { MessageRecord, TaskRecord } from './db/schema.ts';
+import { insertTask } from './db/tasks.ts';
+import { shortId } from './display.ts';
+import { runStep } from './step.ts';
+
+/**
+ * ATTACHMENTS: an image pasted into the board's capture box travels to the tracker and is stored
+ * IN THE DATABASE (user ruling `q9ia45k` on task `pq48wvnxk2it1h64f4v0`), then LISTED to whoever
+ * reads the task — agent or user — with the description an earlier reader recorded, so the bytes
+ * are re-opened only when that description is not enough.
+ *
+ * Twin of `packages/guide-cli/src/db/attachments.test.ts`: the db helpers are shared code and land
+ * in both trees. What is tested HERE and not there is the `show` render, because this tree's
+ * `step.ts` is the one the extension host executes in-process.
+ */
+
+const ZERO_EMBEDDING = new Array<number>(384).fill(0);
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-attachments-root-'));
+
+/** A one-pixel PNG — small, but a REAL image, so decoding what came back is a real check. */
+const PNG_1PX =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+let db: Surreal;
+
+beforeEach(async () => {
+  process.env.GUIDE_PROJECT_ROOT = ROOT;
+  ({ db } = await createMemDb());
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await db.close();
+});
+
+/** Run one step and return its exit code plus every line printed to stdout. */
+async function step(payload: unknown): Promise<{ code: number; out: string[] }> {
+  const out: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.map(a => String(a)).join(' '));
+  });
+  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  log.mockRestore();
+  return { code, out };
+}
+
+/** A task carrying a message that carries a pasted screenshot — the whole capture shape. */
+async function seedTaskWithImage(): Promise<{
+  task: TaskRecord;
+  message: MessageRecord;
+  attachmentSid: string;
+}> {
+  const message = await insertMessage(db, 'make it look like this');
+  const [stored] = await captureAttachments(db, message.id, [
+    { name: 'clipboard.png', mime: 'image/png', data: PNG_1PX },
+  ]);
+  const task = await insertTask(
+    db,
+    { title: 'make it look like this', summary: 'match the pasted screenshot' },
+    { embedding: ZERO_EMBEDDING },
+  );
+  await db.query('UPDATE $id SET messages = [$message]', { id: task.id, message: message.id });
+  return { task, message, attachmentSid: shortId(stored.id) };
+}
+
+describe('attachment storage (the bytes live in the database)', () => {
+  it('round-trips the image bytes unchanged', async () => {
+    const row = await insertAttachment(db, {
+      name: 'clipboard.png',
+      mime: 'image/png',
+      data: PNG_1PX,
+    });
+    expect(row.size).toBe(Buffer.from(PNG_1PX, 'base64').length);
+    const [read] = await db.query<[{ data: string }[]]>('SELECT * FROM $id', { id: row.id });
+    expect(read[0].data).toBe(PNG_1PX);
+  });
+
+  it('reaches a task through the message the image arrived with', async () => {
+    const { task, message, attachmentSid } = await seedTaskWithImage();
+    const [msgRows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id: message.id });
+    expect((await attachmentsForMessage(db, msgRows[0])).map(r => shortId(r.id))).toEqual([
+      attachmentSid,
+    ]);
+    const [taskRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+    expect((await attachmentsForTask(db, taskRows[0])).map(r => shortId(r.id))).toEqual([
+      attachmentSid,
+    ]);
+  });
+});
+
+describe('the show page tells a reader what came with the ask', () => {
+  it('lists the attachment, with the way to open it', async () => {
+    const { task, attachmentSid } = await seedTaskWithImage();
+    const shown = await step({ page: 'show', task: shortId(task.id) });
+    expect(shown.code).toBe(0);
+    const text = shown.out.join('\n');
+    expect(text).toContain(`att:${attachmentSid}`);
+    expect(text).toContain('clipboard.png');
+    expect(text).toContain(`attachment open ${attachmentSid} --out`);
+    expect(text).toContain('not described yet');
+  });
+
+  it('hands over the DESCRIPTION once one is recorded, instead of the prompt to record one', async () => {
+    const { task, attachmentSid } = await seedTaskWithImage();
+    await describeAttachment(db, attachmentSid, 'A dark board with three columns; middle is empty.');
+    const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
+    expect(text).toContain('A dark board with three columns; middle is empty.');
+    expect(text).not.toContain('not described yet');
+  });
+
+  it('says nothing at all about attachments on a task that has none', async () => {
+    const task = await insertTask(
+      db,
+      { title: 'a task with no pictures', summary: 'no pictures' },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
+    expect(text).not.toContain('Attachments');
+    expect(attachmentListing([])).toBe('');
+  });
+});
+
+describe('the triage page tells the FIRST reader what came with the ask', () => {
+  it('lists the pasted image on the message it is triaging', async () => {
+    const message = await insertMessage(db, 'make it look like this');
+    const [stored] = await captureAttachments(db, message.id, [
+      { name: 'clipboard-1.png', mime: 'image/png', data: PNG_1PX },
+    ]);
+    const sid = shortId(stored.id);
+    const triaged = await step({ page: 'triage', message: shortId(message.id), role: 'triage' });
+    expect(triaged.code).toBe(0);
+    const text = triaged.out.join('\n');
+    // Triage writes the task and its ACs from this message: without the listing it reads the words
+    // alone and the picture never reaches the task it becomes.
+    expect(text).toContain(`att:${sid}`);
+    expect(text).toContain('clipboard-1.png');
+    expect(text).toContain(`attachment open ${sid} --out`);
+  });
+
+  it('says nothing about attachments when the message came with none', async () => {
+    const message = await insertMessage(db, 'just words, no picture');
+    const text = (
+      await step({ page: 'triage', message: shortId(message.id), role: 'triage' })
+    ).out.join('\n');
+    expect(text).toContain('just words, no picture');
+    expect(text).not.toContain('Attachments');
+  });
+});

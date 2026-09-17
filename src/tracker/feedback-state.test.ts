@@ -28,7 +28,9 @@ const TEST_TIMEOUT_MS = 30_000;
 
 const root = mkdtempSync(join(tmpdir(), 'harness-feedback-root-'));
 mkdirSync(join(root, '.guide'), { recursive: true });
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
 
 function step(payload: unknown) {
   const result = spawnSync('bun', [CLI, 'step', JSON.stringify(payload)], {

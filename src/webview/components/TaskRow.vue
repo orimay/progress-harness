@@ -1,8 +1,9 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { computed, ref } from 'vue';
-  import type { BoardTask } from '../../shared/protocol.ts';
+  import { computed, nextTick, ref, watch } from 'vue';
+  import type { BoardTask, WebviewIntent } from '../../shared/protocol.ts';
   import { renderMarkdown } from '../md';
+  import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import {
     acLabel,
     acTitle,
@@ -30,10 +31,29 @@
    * linked and files counts, the created stamp and the full id are all still here, each behind a
    * label that names it.
    */
-  const props = defineProps<{ task: BoardTask }>();
+  const props = defineProps<{
+    task: BoardTask;
+    focused?: boolean;
+    send: (i: WebviewIntent) => void;
+  }>();
 
-  const open = ref(false);
+  const open = ref(!!props.focused);
   const toggle = () => (open.value = !open.value);
+
+  /** The card itself, so a task the reader was SENT to can bring itself on screen. */
+  const card = ref<HTMLElement | null>(null);
+
+  // Following a link from a worker row or a feed line lands on this task: expand it and scroll it
+  // into view. `immediate` covers the case where the Tasks tab is mounted by that same navigation.
+  watch(
+    () => props.focused,
+    isFocused => {
+      if (!isFocused) return;
+      open.value = true;
+      void nextTick(() => card.value?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+    },
+    { immediate: true },
+  );
 
   /** The one-liner the summary/title ends up as the collapsed heading; falls back to the full ask. */
   const titleText = (props.task.summary?.trim() || props.task.ask).trim();
@@ -50,10 +70,45 @@
       : 'Full task text',
   );
 
+  /**
+   * ADD CONTEXT — the user's own note on this task, at any point in its life.
+   *
+   * Here rather than on a tab of its own because context is about ONE task and this is the one
+   * place a task is read in full. For a task nobody has started the note is simply waiting in the
+   * dispatch brief; for one being executed right now the host's `fromUser` flag pushes it into the
+   * running worker (see `addTaskContext` in the extension host).
+   */
+  const note = ref('');
+  const noteBox = ref<HTMLTextAreaElement | null>(null);
+  const sendNote = () => {
+    const text = note.value.trim();
+    if (!text) return;
+    props.send({ type: 'addTaskContext', taskId: props.task.id, note: text });
+    note.value = '';
+    void nextTick(() => autoGrow(noteBox.value));
+  };
+  const onNoteKeydown = (e: KeyboardEvent) => {
+    if (!isSubmitChord(e)) return;
+    e.preventDefault();
+    sendNote();
+  };
+  const chord = submitChordLabel();
+  /** Said on the box, because WHERE the note goes depends on whether the task is being worked. */
+  const noteTitle = computed(() =>
+    (props.task.stateRaw ?? props.task.state) === 'in_progress'
+      ? `Add context to this task. It is being worked right now, so the note is pushed to the agent executing it as well as recorded on the task. ${chord} sends it.`
+      : `Add context to this task. It is recorded on the task and read by whichever agent picks it up. ${chord} sends it.`,
+  );
+
   const uiFn = tv({
     slots: {
+      noteRow: 'flex gap-2 min-w-0 items-start',
+      noteBox:
+        'flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-800 text-[13px] resize-none overflow-y-auto',
+      noteSend:
+        'shrink-0 px-2.5 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-[11px] font-medium',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden',
+      card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden scroll-mt-4',
       header:
         'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
       chevron: 'text-[10px] text-zinc-500 w-3 text-center shrink-0',
@@ -75,6 +130,11 @@
         'text-[10px] font-semibold text-zinc-400 uppercase tracking-wide cursor-pointer select-none',
     },
     variants: {
+      // The row the reader was sent to is ringed, so it is findable again after the scroll settles.
+      focused: {
+        true: { card: 'border-sky-500/60 ring-1 ring-sky-500/30' },
+        false: {},
+      },
       tone: {
         open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
         active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
@@ -83,14 +143,17 @@
         neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
       },
     },
-    defaultVariants: { tone: 'neutral' },
+    defaultVariants: { tone: 'neutral', focused: false },
   });
 
   const ui = uiFn();
 </script>
 
 <template>
-  <article :class="ui.card()">
+  <article
+    ref="card"
+    :class="ui.card({ focused: !!props.focused })"
+  >
     <!-- A real <button>, not a clickable div: it has a name, a pressed state and a keyboard. -->
     <button
       type="button"
@@ -255,6 +318,38 @@
           :title="filesTitle(props.task.files)"
           >{{ props.task.files }} files</span
         >
+      </div>
+
+      <div>
+        <div
+          :class="ui.sectionLabel()"
+          title="Background, a correction, something you just learned — anything the agent working this task should know. It never changes the acceptance criteria."
+        >
+          Add context
+        </div>
+        <div :class="ui.noteRow()">
+          <textarea
+            ref="noteBox"
+            v-model="note"
+            :class="ui.noteBox()"
+            placeholder="Tell the agent something about this task…"
+            rows="1"
+            style="min-height: 34px; max-height: 160px"
+            aria-label="Add context to this task"
+            :title="noteTitle"
+            @input="autoGrow(noteBox)"
+            @keydown="onNoteKeydown"
+          />
+          <button
+            type="button"
+            :class="ui.noteSend()"
+            :title="noteTitle"
+            aria-label="Add this context to the task"
+            @click="sendNote"
+          >
+            Add
+          </button>
+        </div>
       </div>
 
       <div :class="ui.footer()">

@@ -2,7 +2,7 @@
 
 ## `src/tracker/` is a SECOND COPY — fix shared behaviour in `packages/guide-cli` too
 
-`src/tracker/` is a vendored copy of the tracker whose original lives at `/Users/dmitriibaranov/Projects/private/packages/guide-cli/src/`. **Both are maintained in parallel; neither is frozen.** User decision, 2026-09-15 (answer to tracker question `q7obqk8` on task `6hbnlaush4oqseke1tqu`), verbatim: *"Support BOTH in parallel. The harness is where the user wants to end up, but it does not work yet and they keep using the plugin right now, so the plugin and guide-cli are NOT frozen and NOT off-limits. A change that applies to both places lands in both."*
+`src/tracker/` is a vendored copy of the tracker whose original lives at `/Users/dmitriibaranov/Projects/private/packages/guide-cli/src/`. **Both are maintained in parallel; neither is frozen.** User decision, 2026-09-15 (answer to tracker question `q7obqk8` on task `6hbnlaush4oqseke1tqu`), verbatim: _"Support BOTH in parallel. The harness is where the user wants to end up, but it does not work yet and they keep using the plugin right now, so the plugin and guide-cli are NOT frozen and NOT off-limits. A change that applies to both places lands in both."_
 
 - **A harness-only fix to shared tracker behaviour is INCOMPLETE work, not done work.** Nothing at runtime loads `src/tracker/` today: every hook in `plugins/progress-guide/hooks/` and every agent brief — including this repo's own `src/agents/guide-worker.md` and `src/agents/guide-triage-worker.md` — invokes `packages/guide-cli/src/index.ts`. Five tasks landed here, green and verified, with zero effect on any running lane. If your change alters tracker behaviour, land it in `packages/guide-cli` as well (that one is a **jj** repo — commit with `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`), and say in your evidence that both landed.
 - **A change with no counterpart in the other tree lands where it exists**, plus a note on the task naming which tree got it and why there is no twin. Host-only code — `src/extension/`, `src/webview/`, and `src/tracker/{cli-main,cli-env,runtime}.ts` — has no twin by construction; a change to those is complete here.
@@ -109,6 +109,7 @@ kill -TERM <surreal-pid>  # NEVER use SIGKILL
 ### Tracker daemon HTTP /sql access
 
 The throwaway tracker daemon comes up on extension activation:
+
 - Port: read from `<workspace>/.guide/port`
 - Namespace: read from `<workspace>/.guide/namespace`
 - Database: `guide`
@@ -175,6 +176,7 @@ node scripts/watch-board.mjs
 This script launches VS Code with the built extension loaded against a throwaway workspace and tracker, opens the Board view via Chrome DevTools Protocol, and prints what the Board currently shows. The workspace uses a fake profile (backend=opencode, bin=/usr/bin/false) so worker spawns return immediately without calling any real model.
 
 Optional arguments:
+
 - `--workspace /tmp/custom-ws` — use a specific workspace directory instead of a random one
 - `--port 9345` — use a specific debug port (default 9345)
 

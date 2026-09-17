@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
@@ -13,6 +13,16 @@ import type {
 import type { WatchResult } from './watch.ts';
 import { ArgvKind, resolveArgvRequests, shellDamagePrompt } from './argv.ts';
 import { CLI, ExitSignal } from './cli-env.ts';
+import {
+  type AttachmentInput,
+  attachmentBySid,
+  attachmentListing,
+  attachmentsForMessage,
+  attachmentsForTask,
+  captureAttachments,
+  describeAttachment,
+  humanSize,
+} from './db/attachments.ts';
 import { isRetryableConflict } from './db/conflict.ts';
 import { insertContext, linkContext, supersedeContext } from './db/context.ts';
 import { connectDb, findProjectRoot } from './db/daemon.ts';
@@ -754,6 +764,90 @@ async function main(): Promise<void> {
         JSON.stringify({ notice, task: notice !== '' && active ? shortId(active.id) : '' }),
       );
     } else console.log(notice === '' ? 'push-notice: nothing pending.' : notice);
+    throw new ExitSignal(0);
+  }
+
+  // `attachment` — the files that arrived WITH an ask (a pasted screenshot above all). The bytes
+  // live in the DB (user ruling q9ia45k); this is the door that lists them, writes one back out to
+  // a path something can actually OPEN, and records what an agent got out of it so the next reader
+  // does not pay to look again. Not a step page: it moves bytes, and the step protocol is words.
+  if (cmd === 'attachment') {
+    const sub = CLI.argv[3] ?? '';
+    const arg = CLI.argv[4] ?? '';
+    if (sub === '' || arg === '') {
+      console.log('attachment: usage —');
+      console.log('  guide attachment list <task-or-message-id>');
+      console.log('  guide attachment open <attachment-id> --out <path>');
+      console.log('  guide attachment describe <attachment-id> "<what you saw>"');
+      console.log('  guide attachment add <message-id> <json-file>   # [{name,mime,data}]');
+      throw new ExitSignal(0);
+    }
+    const db = await connectForCli();
+    const bare = arg.replace(/^(att|attachment|task|msg|message):/, '');
+    if (sub === 'list') {
+      const [tasks] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', {
+        id: new RecordId('task', bare),
+      });
+      const [messages] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', {
+        id: new RecordId('message', bare),
+      });
+      const rows = tasks?.[0]
+        ? await attachmentsForTask(db, tasks[0])
+        : messages?.[0]
+          ? await attachmentsForMessage(db, messages[0])
+          : null;
+      if (rows === null) console.log(`attachment: no task or message ${bare}.`);
+      else console.log(rows.length === 0 ? 'No attachments.' : attachmentListing(rows));
+      await db.close();
+      throw new ExitSignal(0);
+    }
+    if (sub === 'open') {
+      const outFlag = CLI.argv.indexOf('--out');
+      const out = outFlag === -1 ? '' : (CLI.argv[outFlag + 1] ?? '');
+      const row = await attachmentBySid(db, bare);
+      if (!row) console.log(`attachment: no attachment ${bare}.`);
+      else if (out === '') console.log('attachment open: --out <path> is required.');
+      else {
+        writeFileSync(out, Buffer.from(row.data, 'base64'));
+        console.log(`attachment: wrote ${row.name} (${humanSize(row.size)}) to ${out}`);
+        console.log('  Read that path to see it, then record what you got:');
+        console.log(`  guide attachment describe ${bare} "<everything you got from it>"`);
+      }
+      await db.close();
+      throw new ExitSignal(0);
+    }
+    if (sub === 'describe') {
+      const text = CLI.argv[5] ?? '';
+      if (text.trim() === '') console.log('attachment describe: no description given.');
+      else {
+        const row = await describeAttachment(db, bare, text);
+        console.log(row ? `attachment: described ${bare}.` : `attachment: no attachment ${bare}.`);
+      }
+      await db.close();
+      throw new ExitSignal(0);
+    }
+    if (sub === 'add') {
+      const file = CLI.argv[5] ?? '';
+      // A file, never an argv payload: a screenshot base64 is megabytes and argv is capped at ~1 MB.
+      if (file === '') console.log('attachment add: <json-file> is required.');
+      else {
+        const inputs = JSON.parse(readFileSync(file, 'utf8')) as AttachmentInput[];
+        const [messages] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', {
+          id: new RecordId('message', bare),
+        });
+        const message = messages?.[0];
+        if (!message) console.log(`attachment: no message ${bare}.`);
+        else {
+          const rows = await captureAttachments(db, message.id, inputs);
+          console.log(`attachment: stored ${rows.length} on msg:${bare}.`);
+          console.log(attachmentListing(rows));
+        }
+      }
+      await db.close();
+      throw new ExitSignal(0);
+    }
+    console.log(`attachment: unknown subcommand "${sub}".`);
+    await db.close();
     throw new ExitSignal(0);
   }
 

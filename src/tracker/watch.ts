@@ -116,11 +116,13 @@ export function watchFailure(error: unknown, role: WatchRole): WatchResult {
  * The tables every Board surface is painted from. `task` carries the task rows AND the embedded
  * `questions` array (schema.ts defines no `question` table — `listOpenQuestions` walks `task`
  * rows), so parking and answering a question are UPDATEs on `task`, not writes to a table of their
- * own. `message` backs the unprocessed/triaging counts. `liveLane` comes off the filesystem
- * sentinels, not the store, so it is NOT live here — it is refreshed by whatever snapshot a store
- * write triggers.
+ * own. `message` backs the unprocessed/triaging counts. `claude_note` backs the notes list
+ * (`listAnsweredUnacknowledgedNotes`) — a worker answering a Mechanism B note (`answerNote`) is a
+ * write to `claude_note`, so without it the Notes surface repaints only when some OTHER board
+ * table happens to change. `liveLane` comes off the filesystem sentinels, not the store, so it is
+ * NOT live here — it is refreshed by whatever snapshot a store write triggers.
  */
-export const BOARD_TABLES = ['task', 'message'] as const;
+export const BOARD_TABLES = ['task', 'message', 'claude_note'] as const;
 
 /** A set of live queries, killed together. Never leave these behind on the shared daemon. */
 export interface TableWatch {

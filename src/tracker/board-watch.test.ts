@@ -2,6 +2,7 @@ import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from './db/engine.ts';
 import { insertMessage } from './db/messages.ts';
+import { insertNote } from './db/notes.ts';
 import { insertTask, updateTaskFields } from './db/tasks.ts';
 import { BOARD_TABLES, watchTables } from './watch.ts';
 
@@ -69,6 +70,23 @@ describe('watchTables — the board is pushed, not polled', () => {
     await insertMessage(db, 'a live message');
     await settle();
     expect(seen).toContain('message:CREATE');
+
+    await watch.kill();
+  });
+
+  it('announces a claude_note CREATE — the write behind the notes list', async () => {
+    const seen: string[] = [];
+    const watch = await watchTables(db, BOARD_TABLES, (table, action) => {
+      seen.push(`${table}:${action}`);
+    });
+
+    // `listAnsweredUnacknowledgedNotes` reads `claude_note`, and a worker answering a Mechanism B
+    // note writes it there (`answerNote` / an insert carrying the answer up front) — NOT to `task`
+    // or `message`. Without `claude_note` in BOARD_TABLES the Notes surface would repaint only when
+    // some UNRELATED board table happened to write. This pins the coverage that closes that.
+    await insertNote(db, { ask: 'a live note', answer: 'answered by a worker elsewhere' });
+    await settle();
+    expect(seen).toContain('claude_note:CREATE');
 
     await watch.kill();
   });

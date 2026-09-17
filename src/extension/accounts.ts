@@ -43,7 +43,7 @@ export interface AccountScanIo {
   /** Whether this backend's CLI resolves on this machine. Undetected CLIs are not offered at all. */
   detected: (backend: ProfileBackend) => boolean;
   /** The claude CLI's CURRENT sign-in, or null when it is signed out. Identity fields only. */
-  claudeSignIn: () => { email?: string; org?: string } | null;
+  claudeSignIn: () => null | { email?: string; org?: string };
   /** Named claude credential profiles (`~/.claude/profiles/*`), identity fields only. */
   claudeProfiles: () => { name: string; email?: string }[];
   /** Provider keys opencode is authenticated to — the KEYS of `auth.json`, never its values. */

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -120,7 +120,7 @@ const templateOf = (src: string): string => {
 const elementsOf = (template: string, tag: string): { attrs: string; inner: string }[] => {
   const out: { attrs: string; inner: string }[] = [];
   const open = new RegExp(`<${tag}(\\s|>)`, 'g');
-  let m: RegExpExecArray | null;
+  let m: null | RegExpExecArray;
   while ((m = open.exec(template))) {
     // Walk to the end of the opening tag, respecting quoted attribute values.
     let i = m.index + tag.length + 1;
@@ -143,7 +143,7 @@ const elementsOf = (template: string, tag: string): { attrs: string; inner: stri
 const has = (attrs: string, name: string) =>
   new RegExp(`(^|\\s)(:|v-bind:)?${name}=`).test(attrs) ||
   // `v-bind="$attrs"` forwards whatever the caller wrote, and every caller is checked below.
-  /v-bind="\$attrs"/.test(attrs);
+  attrs.includes('v-bind="$attrs"');
 
 /** Text a user can read inside a control: prose, an interpolation, or a slot. */
 const readableText = (inner: string) =>
@@ -173,7 +173,7 @@ describe('every button and control in the panel carries a name and a purpose', (
         // offered, and the purpose of choosing it comes from the listbox's own name, which the
         // `every dropdown is named by its caller` case below enforces. Everything else on the
         // page has to explain itself where it stands.
-        .filter(b => !/role="option"/.test(b.attrs))
+        .filter(b => !b.attrs.includes('role="option"'))
         .filter(b => !has(b.attrs, 'title') && !has(b.attrs, 'aria-label'))
         .map(b => b.attrs.slice(0, 120));
       expect(
@@ -197,7 +197,9 @@ describe('every button and control in the panel carries a name and a purpose', (
       const bare = elementsOf(template, 'svg')
         .filter(
           s =>
-            !/aria-hidden/.test(s.attrs) && !has(s.attrs, 'aria-label') && !has(s.attrs, 'title'),
+            !s.attrs.includes('aria-hidden') &&
+            !has(s.attrs, 'aria-label') &&
+            !has(s.attrs, 'title'),
         )
         .map(s => s.attrs.slice(0, 120));
       expect(bare, `${file.name}: ${bare.length} <svg> with no aria-hidden and no label`).toEqual(
@@ -245,9 +247,9 @@ describe('the parser this guard depends on', () => {
       'button',
     );
     expect(els).toHaveLength(1);
-    expect(readableText(els[0]!.inner)).toBe('Go');
-    expect(has(els[0]!.attrs, 'title')).toBe(true);
-    expect(has(els[0]!.attrs, 'aria-label')).toBe(false);
+    expect(readableText(els[0].inner)).toBe('Go');
+    expect(has(els[0].attrs, 'title')).toBe(true);
+    expect(has(els[0].attrs, 'aria-label')).toBe(false);
   });
 
   it('is not fooled by a > inside an attribute value', () => {
@@ -256,7 +258,7 @@ describe('the parser this guard depends on', () => {
       'button',
     );
     expect(els).toHaveLength(1);
-    expect(readableText(els[0]!.inner)).toBe('Go');
+    expect(readableText(els[0].inner)).toBe('Go');
   });
 
   it('actually reaches this tree: the board paints buttons and dropdowns', () => {

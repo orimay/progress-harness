@@ -57,9 +57,7 @@ mkdirSync(join(staging, 'media'), { recursive: true });
 // Minimal manifest: same metadata/contribs, but `dependencies` trimmed to the runtime deps so
 // vsce packs exactly what we materialize below (no vue/tailwind/build-time churn).
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-manifest.dependencies = Object.fromEntries(
-  RUNTIME_DEPS.map((d) => [d, manifest.dependencies?.[d]]),
-);
+manifest.dependencies = Object.fromEntries(RUNTIME_DEPS.map(d => [d, manifest.dependencies?.[d]]));
 for (const key of ['scripts', 'devDependencies', 'packageManager']) delete manifest[key];
 writeFileSync(join(staging, 'package.json'), JSON.stringify(manifest, null, 2));
 
@@ -87,6 +85,9 @@ for (const dep of RUNTIME_DEPS) {
 }
 
 console.error('[package] deps staged:', RUNTIME_DEPS);
-run(`"${join(root, 'node_modules', '.bin', 'vsce')}" package --allow-missing-repository --out "${out}"`, { cwd: staging });
+run(
+  `"${join(root, 'node_modules', '.bin', 'vsce')}" package --allow-missing-repository --out "${out}"`,
+  { cwd: staging },
+);
 
 console.error(`[package] wrote ${out}`);

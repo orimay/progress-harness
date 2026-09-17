@@ -8,10 +8,8 @@
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import TasksTab from './components/TasksTab.vue';
+  import { activeTab, openTab, type TabName } from './nav';
   import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
-
-  const TAB_NAMES = ['board', 'tasks', 'questions', 'profiles'] as const;
-  type TabName = (typeof TAB_NAMES)[number];
 
   /** The tabs as they are PAINTED: sentence-case label plus the sentence that says what is on the
    *  tab. They used to render as bare lowercase keys (`board`, `tasks`) with no hover text at all. */
@@ -40,16 +38,23 @@
     questions: [],
     notes: [],
     agents: [],
-    lane: { paused: false, finishing: false, task: 'idle', triage: 'idle', waitingAgent: null },
+    activity: [],
+    lane: {
+      paused: false,
+      finishing: false,
+      task: 'idle',
+      triage: 'idle',
+      validate: 'idle',
+      waitingAgent: null,
+    },
   };
 
   const snapshot = ref<BoardSnapshot>(empty);
-  const activeTab = ref<TabName>('board');
 
   // ---------- Boot & diagnostics state ----------
   const receivedSnapshot = ref(false);
   const bootStalled = ref(false);
-  const liveError = ref<string | null>(null);
+  const liveError = ref<null | string>(null);
   const displayError = computed(() => snapshot.value.error ?? liveError.value);
 
   onMounted(() => {
@@ -132,14 +137,23 @@
       tab: 'px-3 py-1.5 rounded-lg text-[13px] font-medium capitalize transition-colors shrink-0',
       tabBadgeClass: 'ml-1 text-[10px]',
       page: 'min-h-screen bg-zinc-950 text-zinc-100 font-sans',
-      header:
-        'sticky top-0 z-10 bg-zinc-950/95 backdrop-blur border-b border-zinc-800/70 px-4 py-3',
+      /**
+       * THE TABS ARE ALWAYS REACHABLE. Header and nav are pinned TOGETHER — the header alone used
+       * to be `sticky` and the nav scrolled away under it, so on any tab long enough to scroll
+       * (Tasks, Activity) the only way back to another tab was to scroll all the way up. The bar is
+       * one sticky element rather than two so the nav never has to know the header's height, which
+       * changes on its own as the status pills wrap.
+       */
+      bar: 'sticky top-0 z-10 bg-zinc-950/95 backdrop-blur',
+      header: 'border-b border-zinc-800/70 px-4 py-3',
       headerRow: 'flex items-center justify-between gap-2 flex-wrap',
       brand: 'flex items-center gap-2 min-w-0',
       title: 'text-base font-bold tracking-tight whitespace-nowrap',
       subtitle: 'text-xs text-zinc-500 truncate min-w-0 hidden sm:inline',
       pills: 'flex items-center gap-2 flex-wrap',
-      nav: 'flex gap-1 px-4 pt-3',
+      // `overflow-x-auto`: this same shell also renders in the activity-bar view, which is narrow
+      // enough that the four tabs do not fit — there they scroll sideways instead of disappearing.
+      nav: 'flex gap-1 px-4 py-3 overflow-x-auto border-b border-zinc-800/70',
       main: 'px-4 py-4 space-y-4',
     },
     variants: {
@@ -170,58 +184,60 @@
 
 <template>
   <div :class="ui.page()">
-    <header :class="ui.header()">
-      <div :class="ui.headerRow()">
-        <div :class="ui.brand()">
-          <h1
-            :class="ui.title()"
-            title="Progress Harness — runs agent workers against the task tracker of one folder on this machine, and shows what they are doing."
-          >
-            Progress Harness
-          </h1>
-          <span
-            :class="ui.subtitle()"
-            :title="snapshot.projectDir ?? ''"
-            >{{ snapshot.projectDir }}</span
-          >
+    <div :class="ui.bar()">
+      <header :class="ui.header()">
+        <div :class="ui.headerRow()">
+          <div :class="ui.brand()">
+            <h1
+              :class="ui.title()"
+              title="Progress Harness — runs agent workers against the task tracker of one folder on this machine, and shows what they are doing."
+            >
+              Progress Harness
+            </h1>
+            <span
+              :class="ui.subtitle()"
+              :title="snapshot.projectDir ?? ''"
+              >{{ snapshot.projectDir }}</span
+            >
+          </div>
+          <div :class="ui.pills()">
+            <span
+              v-for="p in headerPills"
+              :key="p.key"
+              :class="ui.pill({ tone: p.tone })"
+              :title="p.title"
+            >
+              {{ p.text }}
+            </span>
+          </div>
         </div>
-        <div :class="ui.pills()">
-          <span
-            v-for="p in headerPills"
-            :key="p.key"
-            :class="ui.pill({ tone: p.tone })"
-            :title="p.title"
-          >
-            {{ p.text }}
-          </span>
-        </div>
-      </div>
-    </header>
+      </header>
 
-    <nav
-      :class="ui.nav()"
-      aria-label="Sections of the Progress Harness panel"
-    >
-      <button
-        v-for="t in tabs"
-        :key="t.name"
-        :class="ui.tab({ active: activeTab === t.name })"
-        :title="t.title"
-        :aria-label="
-          badge(t.name).show ? `${t.label} — ${badge(t.name).count}: ${t.badgeTitle}` : t.label
-        "
-        :aria-current="activeTab === t.name ? 'page' : undefined"
-        @click="activeTab = t.name"
+      <nav
+        :class="ui.nav()"
+        aria-label="Sections of the Progress Harness panel"
       >
-        {{ t.label }}
-        <span
-          v-if="badge(t.name).show"
-          :class="ui.tabBadgeClass({ kind: badge(t.name).tone })"
-          :title="t.badgeTitle"
-          >{{ badge(t.name).count }}</span
+        <button
+          v-for="t in tabs"
+          :key="t.name"
+          :class="ui.tab({ active: activeTab === t.name })"
+          :title="t.title"
+          :aria-label="
+            badge(t.name).show ? `${t.label} — ${badge(t.name).count}: ${t.badgeTitle}` : t.label
+          "
+          :aria-current="activeTab === t.name ? 'page' : undefined"
+          @click="openTab(t.name)"
         >
-      </button>
-    </nav>
+          {{ t.label }}
+          <span
+            v-if="badge(t.name).show"
+            :class="ui.tabBadgeClass({ kind: badge(t.name).tone })"
+            :title="t.badgeTitle"
+            >{{ badge(t.name).count }}</span
+          >
+        </button>
+      </nav>
+    </div>
 
     <main :class="ui.main()">
       <ErrorBanner

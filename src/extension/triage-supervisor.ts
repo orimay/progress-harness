@@ -34,7 +34,7 @@
 import type { Surreal } from 'surrealdb';
 import type { MessageRecord } from '../tracker/db/schema.ts';
 import { listUnprocessedMessages } from '../tracker/db/messages.ts';
-import { watchTables, type TableWatch } from '../tracker/watch.ts';
+import { type TableWatch, watchTables } from '../tracker/watch.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TriageSpawn = {
@@ -97,9 +97,9 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
   let started = false;
   let stopped = false;
   let state: TriageState = TriageState.stopped;
-  let attached: { db: Surreal; watch: TableWatch } | null = null;
+  let attached: null | { db: Surreal; watch: TableWatch } = null;
   let attaching = false;
-  let draining: Promise<void> | null = null;
+  let draining: null | Promise<void> = null;
   /**
    * THE ONE VARIABLE THIS LANE REACTS TO: the messages waiting to be triaged right now.
    *
@@ -128,7 +128,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     deps.onState?.(next, detail);
   };
 
-  const ensureAttached = async (): Promise<Surreal | null> => {
+  const ensureAttached = async (): Promise<null | Surreal> => {
     if (stopped || attaching) return attached?.db ?? null;
     attaching = true;
     try {

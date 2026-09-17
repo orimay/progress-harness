@@ -11,7 +11,7 @@
 
 import { type GuideCounts, normalizeCounts, type WorkerRole } from './core.ts';
 import { chooseWorkers, chooseWorkMode, type WorkModeInput } from './delegate.ts';
-import { type SubagentStopInput, onSubagentAskAttempt, onSubagentStop } from './delegate.ts';
+import { onSubagentAskAttempt, onSubagentStop, type SubagentStopInput } from './delegate.ts';
 import {
   type AskGuardInput,
   type EditGuardInput,
@@ -37,8 +37,7 @@ function fail(msg: string): never {
 }
 
 type Request =
-  | ({ op: 'ask-guard' } & AskGuardInput)
-  | ({ op: 'edit-guard' } & EditGuardInput)
+  | (AskGuardInput & { op: 'ask-guard' })
   | {
       op: 'context';
       captured?: string;
@@ -50,13 +49,14 @@ type Request =
       marker?: string;
       roles?: WorkerRole[];
     }
-  | { op: 'task-changed'; notice: string; channel: { guideCmd: string; askTool: string } }
-  | { op: 'message-captured'; ids: string[]; channel: { guideCmd: string } }
-  | ({ op: 'stop' } & StopInput)
+  | (EditGuardInput & { op: 'edit-guard' })
   | { op: 'liveness'; projectDir?: string }
-  | ({ op: 'subagent-stop' } & SubagentStopInput)
-  | ({ op: 'subagent-ask-attempt' } & { channel: { guideCmd: string; askTool: string } })
-  | ({ op: 'mode' } & WorkModeInput);
+  | { op: 'message-captured'; ids: string[]; channel: { guideCmd: string } }
+  | (WorkModeInput & { op: 'mode' })
+  | (StopInput & { op: 'stop' })
+  | ({ channel: { guideCmd: string; askTool: string } } & { op: 'subagent-ask-attempt' })
+  | (SubagentStopInput & { op: 'subagent-stop' })
+  | { op: 'task-changed'; notice: string; channel: { guideCmd: string; askTool: string } };
 
 /** Dispatch one request JSON, returning the one-line JSON answer the CLI printed to stdout. */
 export function runCliOperation(raw: string): string {
@@ -82,9 +82,6 @@ export function runCliOperation(raw: string): string {
   switch (op) {
     case 'ask-guard': {
       return JSON.stringify(onAskGuard(req as AskGuardInput));
-    }
-    case 'edit-guard': {
-      return JSON.stringify(onEditGuard(req as EditGuardInput));
     }
     case 'context': {
       const r = req as {
@@ -118,6 +115,52 @@ export function runCliOperation(raw: string): string {
             }),
       });
     }
+    case 'edit-guard': {
+      return JSON.stringify(onEditGuard(req as EditGuardInput));
+    }
+    case 'liveness': {
+      // The on-demand answer to "is a background agent running right now?", for a user who cannot
+      // wait for the next stop notice (or who is looking at a session from another terminal).
+      const r = req as { projectDir?: string };
+      const live = readLiveAgents(r.projectDir || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+      return JSON.stringify({ running: live.length > 0, live });
+    }
+    case 'message-captured': {
+      const r = req as { ids?: string[]; channel?: { guideCmd?: string } };
+      return JSON.stringify({
+        text: messageCapturedBlock({
+          ids: (r.ids ?? []).filter(id => typeof id === 'string' && id !== ''),
+          guideCmd: r.channel?.guideCmd || '(guide-cli unavailable)',
+        }),
+      });
+    }
+    case 'mode': {
+      const r = req as WorkModeInput;
+      // `roles` rides along so the harness spawns the right lanes off ONE engine call.
+      return JSON.stringify({ mode: chooseWorkMode(r), roles: chooseWorkers(r) });
+    }
+    case 'stop': {
+      const r = req as StopInput;
+      // The bash hook cannot parse the liveness sentinels, so the probe is taken HERE — the status
+      // readout then reports an agent that is really alive instead of inferring one from a held
+      // task. Only when the project root is known: without it we would probe an empty directory and
+      // report a healthy run as a crash.
+      const root = process.env.CLAUDE_PROJECT_DIR;
+      const live = r.live ?? (root ? readLiveAgents(root) : undefined);
+      // Same reason, different store: the parent's own record of WHICH agent it is waiting on, which
+      // is what lets the wait block drop its resume path (see `readAgentWaits`). Read here rather
+      // than in bash for the same reason `live` is — and without a project root it stays undefined,
+      // so a harness that cannot look is never mistaken for one that looked and found nothing.
+      const waitingOn = r.waitingOn ?? (root ? readAgentWaits(root) : undefined);
+      return JSON.stringify(onStop({ ...r, live, waitingOn }));
+    }
+    case 'subagent-ask-attempt': {
+      const r = req as { channel: { guideCmd: string; askTool: string } };
+      return JSON.stringify(onSubagentAskAttempt(r));
+    }
+    case 'subagent-stop': {
+      return JSON.stringify(onSubagentStop(req as SubagentStopInput));
+    }
     case 'task-changed': {
       const r = req as {
         notice: string;
@@ -141,49 +184,6 @@ export function runCliOperation(raw: string): string {
       return JSON.stringify({
         text: taskChangedBlock({ notice: r.notice, guideCmd, task: (r.touched ?? [])[0] }),
       });
-    }
-    case 'message-captured': {
-      const r = req as { ids?: string[]; channel?: { guideCmd?: string } };
-      return JSON.stringify({
-        text: messageCapturedBlock({
-          ids: (r.ids ?? []).filter(id => typeof id === 'string' && id !== ''),
-          guideCmd: r.channel?.guideCmd || '(guide-cli unavailable)',
-        }),
-      });
-    }
-    case 'stop': {
-      const r = req as StopInput;
-      // The bash hook cannot parse the liveness sentinels, so the probe is taken HERE — the status
-      // readout then reports an agent that is really alive instead of inferring one from a held
-      // task. Only when the project root is known: without it we would probe an empty directory and
-      // report a healthy run as a crash.
-      const root = process.env.CLAUDE_PROJECT_DIR;
-      const live = r.live ?? (root ? readLiveAgents(root) : undefined);
-      // Same reason, different store: the parent's own record of WHICH agent it is waiting on, which
-      // is what lets the wait block drop its resume path (see `readAgentWaits`). Read here rather
-      // than in bash for the same reason `live` is — and without a project root it stays undefined,
-      // so a harness that cannot look is never mistaken for one that looked and found nothing.
-      const waitingOn = r.waitingOn ?? (root ? readAgentWaits(root) : undefined);
-      return JSON.stringify(onStop({ ...r, live, waitingOn }));
-    }
-    case 'liveness': {
-      // The on-demand answer to "is a background agent running right now?", for a user who cannot
-      // wait for the next stop notice (or who is looking at a session from another terminal).
-      const r = req as { projectDir?: string };
-      const live = readLiveAgents(r.projectDir || process.env.CLAUDE_PROJECT_DIR || process.cwd());
-      return JSON.stringify({ running: live.length > 0, live });
-    }
-    case 'subagent-stop': {
-      return JSON.stringify(onSubagentStop(req as SubagentStopInput));
-    }
-    case 'subagent-ask-attempt': {
-      const r = req as { channel: { guideCmd: string; askTool: string } };
-      return JSON.stringify(onSubagentAskAttempt(r));
-    }
-    case 'mode': {
-      const r = req as WorkModeInput;
-      // `roles` rides along so the harness spawns the right lanes off ONE engine call.
-      return JSON.stringify({ mode: chooseWorkMode(r), roles: chooseWorkers(r) });
     }
     default:
       fail(

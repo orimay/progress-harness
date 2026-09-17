@@ -5,12 +5,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { TrackerRootKind } from '../shared/protocol.ts';
 import {
   CHILD_SCAN_DEPTH,
-  SKIP_CHILD_DIRS,
   enumerateRoots,
   fsScanIo,
   relationOf,
   resolveRootChoice,
   type RootScanIo,
+  SKIP_CHILD_DIRS,
 } from './tracker-roots.ts';
 
 /**
@@ -134,7 +134,9 @@ describe('enumerateRoots', () => {
 
 describe('enumerateRoots over a real directory tree', () => {
   const base = mkdtempSync(join(tmpdir(), 'ph-roots-'));
-  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  afterAll(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
 
   mkdirSync(join(base, 'repo', '.guide'), { recursive: true });
   mkdirSync(join(base, 'repo', 'apps', 'pwa'), { recursive: true });

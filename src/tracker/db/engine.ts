@@ -11,7 +11,7 @@ let dbCounter = 0;
 // package ships an ESM-only exports map) are reliable, so the installed file is located by
 // walking `node_modules` upward from the cwd. Best effort: could not find it → `fetch` is left
 // untouched and the mem engine (test-only here) simply fails at connect.
-function surrealdbWasmPath(): string | null {
+function surrealdbWasmPath(): null | string {
   let dir = process.cwd();
   for (let i = 0; i < 10; i++) {
     const candidate = join(dir, 'node_modules', '@surrealdb', 'wasm', 'wasm', 'surrealdb_bg.wasm');

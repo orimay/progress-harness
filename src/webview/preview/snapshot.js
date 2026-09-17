@@ -219,6 +219,8 @@
       finishing: false,
       task: running ? 'working' : paused ? 'paused' : 'idle',
       triage: paused ? 'paused' : 'idle',
+      validate: paused ? 'paused' : 'idle',
+      validatePending: 0,
       waitingAgent: running ? 'guide-worker' : null,
       // A root with no tracker has nothing to continue: the board must not offer a task it
       // cannot have read.

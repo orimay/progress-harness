@@ -7,11 +7,9 @@ import { accessSync, constants } from 'fs';
 import { join } from 'path';
 import { cwd } from 'process';
 
-export function resolveExecutable(name: string): string | null {
+export function resolveExecutable(name: string): null | string {
   const candidates: string[] = [];
-  const pathEnv = (process.env.PATH ?? '')
-    .split(':')
-    .filter(Boolean);
+  const pathEnv = (process.env.PATH ?? '').split(':').filter(Boolean);
   for (const dir of pathEnv) candidates.push(join(dir, name));
 
   const home = process.env.HOME;
@@ -26,10 +24,7 @@ export function resolveExecutable(name: string): string | null {
     );
   }
   // Conventional multi-user locations (e.g. Homebrew on Apple Silicon).
-  candidates.push(
-    join('/opt/homebrew', 'bin', name),
-    join('/usr/local', 'bin', name),
-  );
+  candidates.push(join('/opt/homebrew', 'bin', name), join('/usr/local', 'bin', name));
   // Best-effort fallback into this repo, in case a vendored copy exists.
   try {
     candidates.push(join(cwd(), 'node_modules', '.bin', name));

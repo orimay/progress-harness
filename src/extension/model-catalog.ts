@@ -10,18 +10,91 @@ import type { EffortLevel, ModelInfo, ProfileBackend } from '../shared/protocol.
 /** Curated known specs for the models our user-base hits most — used to annotate CLI rows that
  *  report only an id, and to enrich the fallback roster. Confidence matters: only specs we're
  *  sure of are listed; everything else is left undefined and simply not shown. */
-const KNOWN: Record<string, { label?: string; contextWindow?: number; maxOutput?: number; pricing?: { input: number; output: number }; capabilities?: string[] }> = {
-  'claude-fable-5': { label: 'Fable 5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 5, output: 25 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-opus-5': { label: 'Claude Opus 5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 8, output: 40 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-sonnet-5': { label: 'Claude Sonnet 5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 3, output: 15 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-haiku-4-5-20251001': { label: 'Claude Haiku 4.5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 0.8, output: 4 }, capabilities: ['tool use', 'vision', 'extended thinking'] },
-  'claude-opus-4-6': { label: 'Claude Opus 4.6', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 8, output: 40 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-opus-4-5': { label: 'Claude Opus 4.5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 5, output: 25 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-sonnet-4-6': { label: 'Claude Sonnet 4.6', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 3, output: 15 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-sonnet-4-5': { label: 'Claude Sonnet 4.5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 3, output: 15 }, capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'] },
-  'claude-haiku-4-6': { label: 'Claude Haiku 4.6', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 1, output: 5 }, capabilities: ['tool use', 'vision', 'extended thinking'] },
-  'claude-haiku-4-5': { label: 'Claude Haiku 4.5', contextWindow: 200_000, maxOutput: 64_000, pricing: { input: 0.8, output: 4 }, capabilities: ['tool use', 'vision', 'extended thinking'] },
-  'grok-code-fast': { label: 'Grok Code Fast', contextWindow: 256_000, capabilities: ['tool use', 'vision'] },
+const KNOWN: Record<
+  string,
+  {
+    label?: string;
+    contextWindow?: number;
+    maxOutput?: number;
+    pricing?: { input: number; output: number };
+    capabilities?: string[];
+  }
+> = {
+  'claude-fable-5': {
+    label: 'Fable 5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 5, output: 25 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-opus-5': {
+    label: 'Claude Opus 5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 8, output: 40 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-sonnet-5': {
+    label: 'Claude Sonnet 5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 3, output: 15 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-haiku-4-5-20251001': {
+    label: 'Claude Haiku 4.5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 0.8, output: 4 },
+    capabilities: ['tool use', 'vision', 'extended thinking'],
+  },
+  'claude-opus-4-6': {
+    label: 'Claude Opus 4.6',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 8, output: 40 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-opus-4-5': {
+    label: 'Claude Opus 4.5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 5, output: 25 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-sonnet-4-6': {
+    label: 'Claude Sonnet 4.6',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 3, output: 15 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-sonnet-4-5': {
+    label: 'Claude Sonnet 4.5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 3, output: 15 },
+    capabilities: ['tool use', 'vision', 'extended thinking', 'computer use'],
+  },
+  'claude-haiku-4-6': {
+    label: 'Claude Haiku 4.6',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 1, output: 5 },
+    capabilities: ['tool use', 'vision', 'extended thinking'],
+  },
+  'claude-haiku-4-5': {
+    label: 'Claude Haiku 4.5',
+    contextWindow: 200_000,
+    maxOutput: 64_000,
+    pricing: { input: 0.8, output: 4 },
+    capabilities: ['tool use', 'vision', 'extended thinking'],
+  },
+  'grok-code-fast': {
+    label: 'Grok Code Fast',
+    contextWindow: 256_000,
+    capabilities: ['tool use', 'vision'],
+  },
   'grok-code': { label: 'Grok Code', contextWindow: 256_000, capabilities: ['tool use', 'vision'] },
   'gpt-5.2': { label: 'GPT-5.2', capabilities: ['tool use', 'vision', 'extended thinking'] },
   'gpt-5.1': { label: 'GPT-5.1', capabilities: ['tool use', 'vision', 'extended thinking'] },
@@ -30,7 +103,10 @@ const KNOWN: Record<string, { label?: string; contextWindow?: number; maxOutput?
   'o3': { label: 'OpenAI o3', capabilities: ['tool use', 'extended thinking'] },
   'deepseek-v3': { label: 'DeepSeek V3', capabilities: ['tool use'] },
   'qwen-coder-plus': { label: 'Qwen Coder+', capabilities: ['tool use'] },
-  'gemini-2.5-pro': { label: 'Gemini 2.5 Pro', capabilities: ['tool use', 'vision', 'extended thinking'] },
+  'gemini-2.5-pro': {
+    label: 'Gemini 2.5 Pro',
+    capabilities: ['tool use', 'vision', 'extended thinking'],
+  },
 };
 
 /** Effort levels Claude Code reports for every model that supports them (Haiku carries none).
@@ -47,12 +123,16 @@ export const FALLBACK_MODELS: Record<ProfileBackend, ModelInfo[]> = {
     { id: 'claude-haiku-4-5-20251001' },
     { id: 'claude-opus-4-6', effortLevels: CLAUDE_FALLBACK_EFFORT },
     { id: 'claude-sonnet-4-6', effortLevels: CLAUDE_FALLBACK_EFFORT },
-  ].map((m) => enrich(m, 'claude')),
+  ].map(m => enrich(m, 'claude')),
   opencode: [
-    'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-opus-4-6', 'grok-code-fast', 'gpt-5.2', 'gpt-5.1',
-  ].map((id) => enrich({ id }, 'opencode')),
+    'claude-sonnet-4-6',
+    'claude-sonnet-4-5',
+    'claude-opus-4-6',
+    'grok-code-fast',
+    'gpt-5.2',
+    'gpt-5.1',
+  ].map(id => enrich({ id }, 'opencode')),
 };
-
 
 const HEADER_WORDS = /^(Model|Id|id|Name|Provider|Price|Pricing|Context|Cost|Token)\b/;
 const SEPARATOR_CELL = /^:?-{3,}:?$/;
@@ -80,18 +160,28 @@ export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[
   }
 
   // 2) Line-based shapes: single-line JSON, markdown tables, bare id lists.
-  const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = stdout
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
   for (const line of lines) {
     if (HEADER_WORDS.test(line)) continue;
-    let rec: Record<string, unknown> | null = null;
+    let rec: null | Record<string, unknown> = null;
     if (line.startsWith('{')) {
-      try { rec = JSON.parse(line) as Record<string, unknown>; } catch { /* fallback to text */ }
+      try {
+        rec = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        /* fallback to text */
+      }
     }
     if (!rec && line.startsWith('[')) {
       try {
-        for (const item of JSON.parse(line) as unknown[]) push(recordToModel(item as Record<string, unknown>, backend));
+        for (const item of JSON.parse(line) as unknown[])
+          push(recordToModel(item as Record<string, unknown>, backend));
         continue;
-      } catch { /* fallback to text */ }
+      } catch {
+        /* fallback to text */
+      }
     }
     if (rec) {
       push(recordToModel(rec, backend));
@@ -106,9 +196,9 @@ export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[
     const w = line.replace(/^[*\-+\d.\s]+/, '').trim();
     if (!w) continue;
     const tokens = w.split(/\s+/);
-    const id = unwrap(tokens[0]!);
+    const id = unwrap(tokens[0]);
     if (!looksLikeModelId(id)) continue;
-    const rest = w.slice(w.indexOf(tokens[0]!) + tokens[0]!.length);
+    const rest = w.slice(w.indexOf(tokens[0]) + tokens[0].length);
     const ctx = firstNumberLike(rest);
     const maxOut = secondNumberLike(rest);
     push(enrich({ id, contextWindow: ctx, maxOutput: maxOut }, backend));
@@ -127,8 +217,9 @@ function parseModelsDocument(stdout: string): Record<string, unknown>[] {
     const parsed = JSON.parse(text) as unknown;
     const arr = Array.isArray(parsed)
       ? parsed
-      : (parsed as Record<string, unknown>)?.models ?? (parsed as Record<string, unknown>)?.data;
-    if (Array.isArray(arr)) return arr.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+      : ((parsed as Record<string, unknown>)?.models ?? (parsed as Record<string, unknown>)?.data);
+    if (Array.isArray(arr))
+      return arr.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
   } catch {
     /* not a JSON document — fall back to line shapes */
   }
@@ -139,12 +230,12 @@ function parseModelsDocument(stdout: string): Record<string, unknown>[] {
 function markdownRowToModel(line: string, backend: ProfileBackend): ModelInfo | null {
   const cells = line
     .split('|')
-    .map((c) => c.trim())
+    .map(c => c.trim())
     .filter(Boolean);
   if (!cells.length) return null;
   // Separator (`|---|---|`) and header (`| Model | ID |`) rows carry no models.
-  if (cells.every((c) => SEPARATOR_CELL.test(c))) return null;
-  if (cells.every((c) => HEADER_WORDS.test(c))) return null;
+  if (cells.every(c => SEPARATOR_CELL.test(c))) return null;
+  if (cells.every(c => HEADER_WORDS.test(c))) return null;
 
   let id: string | undefined;
   let label: string | undefined;
@@ -154,7 +245,7 @@ function markdownRowToModel(line: string, backend: ProfileBackend): ModelInfo | 
       id = unwrap(backticked[1]);
       continue;
     }
-    const token = unwrap(cell.split(/\s+/)[0]!);
+    const token = unwrap(cell.split(/\s+/)[0]);
     if (!id && token && looksLikeModelId(token)) id = token;
     else if (label === undefined && token && !HEADER_WORDS.test(token)) label = cell;
   }
@@ -170,26 +261,48 @@ function recordToModel(rec: Record<string, unknown>, backend: ProfileBackend): M
   if (!rec || typeof rec !== 'object') return null;
   const id = firstString(rec, ['id', 'model', 'name', 'model_id']);
   if (!id || !looksLikeModelId(id)) return null;
-  return enrich({
-    id,
-    label: firstString(rec, ['display_name', 'displayName', 'label', 'title']),
-    provider: firstString(rec, ['provider', 'vendor', 'channel']),
-    capabilities: stringList(rec, ['capabilities', 'features', 'feature']),
-    contextWindow: firstNumber(rec, ['context_window', 'contextWindow', 'context_length', 'context', 'contextWindowTokens']),
-    maxOutput: firstNumber(rec, ['max_output_tokens', 'maxOutput', 'max_tokens', 'max_output', 'maxOutputTokens']),
-    pricing: pricingOf(rec),
-  }, backend);
+  return enrich(
+    {
+      id,
+      label: firstString(rec, ['display_name', 'displayName', 'label', 'title']),
+      provider: firstString(rec, ['provider', 'vendor', 'channel']),
+      capabilities: stringList(rec, ['capabilities', 'features', 'feature']),
+      contextWindow: firstNumber(rec, [
+        'context_window',
+        'contextWindow',
+        'context_length',
+        'context',
+        'contextWindowTokens',
+      ]),
+      maxOutput: firstNumber(rec, [
+        'max_output_tokens',
+        'maxOutput',
+        'max_tokens',
+        'max_output',
+        'maxOutputTokens',
+      ]),
+      pricing: pricingOf(rec),
+    },
+    backend,
+  );
 }
 
 export function enrich(info: ModelInfo, backend: ProfileBackend): ModelInfo {
   const known = KNOWN[info.id];
   info.label ??= known?.label ?? derivedLabel(info.id);
-  info.provider ??= info.id.toLowerCase().includes('claude') ? 'Anthropic' : info.id.toLowerCase().includes('grok') ? 'xAI' : info.id.toLowerCase().startsWith('gpt') || info.id.startsWith('o') ? 'OpenAI' : backend;
+  info.provider ??= info.id.toLowerCase().includes('claude')
+    ? 'Anthropic'
+    : info.id.toLowerCase().includes('grok')
+      ? 'xAI'
+      : info.id.toLowerCase().startsWith('gpt') || info.id.startsWith('o')
+        ? 'OpenAI'
+        : backend;
   if (!info.contextWindow) info.contextWindow = known?.contextWindow;
   if (!info.maxOutput) info.maxOutput = known?.maxOutput;
-  if (info.pricing?.input == null && info.pricing?.output == null && known?.pricing) info.pricing = known.pricing;
+  if (info.pricing?.input == null && info.pricing?.output == null && known?.pricing)
+    info.pricing = known.pricing;
   const caps = known?.capabilities ?? heuristicCaps(info.id, backend);
-  info.capabilities = Array.from(new Set([...(info.capabilities ?? []), ...caps])) as string[];
+  info.capabilities = Array.from(new Set([...(info.capabilities ?? []), ...caps]));
   return info;
 }
 
@@ -202,7 +315,8 @@ function heuristicCaps(id: string, backend: ProfileBackend): string[] {
   }
   if (s.includes('grok')) return ['tool use', 'vision'];
   if (s.includes('gpt') || s.includes('gemini')) return ['tool use', 'vision', 'extended thinking'];
-  if (s.includes('o3') || s.includes('o4') || s.includes('reasoning')) return ['tool use', 'extended thinking'];
+  if (s.includes('o3') || s.includes('o4') || s.includes('reasoning'))
+    return ['tool use', 'extended thinking'];
   return ['tool use'];
 }
 
@@ -215,7 +329,10 @@ export function looksLikeModelId(v: string): boolean {
   if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
   if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
   // A real model id carries a provider prefix, dotted/colon'd hints, or a known family prefix.
-  return /[._:/]/.test(v) || /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(v);
+  return (
+    /[._:/]/.test(v) ||
+    /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(v)
+  );
 }
 
 function firstString(rec: Record<string, unknown>, keys: string[]): string | undefined {
@@ -242,17 +359,25 @@ function stringList(rec: Record<string, unknown>, keys: string[]): string[] | un
       const out: string[] = [];
       for (const item of v) {
         if (typeof item === 'string') out.push(item);
-        else if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).name === 'string') out.push((item as Record<string, unknown>).name as string);
+        else if (
+          item &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).name === 'string'
+        )
+          out.push((item as Record<string, unknown>).name as string);
       }
       if (out.length) return out;
     } else if (typeof v === 'string' && v.trim()) {
-      return v.split(',').map((s) => s.trim()).filter(Boolean);
+      return v
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
     }
   }
   return undefined;
 }
 
-function pricingOf(rec: Record<string, unknown>): { input?: number; output?: number } | undefined {
+function pricingOf(rec: Record<string, unknown>): undefined | { input?: number; output?: number } {
   const v = rec.pricing;
   if (!v) return undefined;
   if (typeof v === 'object') {
@@ -262,7 +387,7 @@ function pricingOf(rec: Record<string, unknown>): { input?: number; output?: num
     if (input != null || output != null) return { input, output };
   }
   if (typeof v === 'string') {
-    const nums = (v.match(/([\d.]+)/g) ?? []).map(Number).filter((n) => n > 0);
+    const nums = (v.match(/([\d.]+)/g) ?? []).map(Number).filter(n => n > 0);
     if (nums.length) return { input: nums[0], output: nums[1] };
   }
   return undefined;
@@ -279,13 +404,17 @@ function num(v: unknown): number | undefined {
 /** For rendered tables: the first and second "N K / N M / NNNNNN" token runs in a row. */
 function firstNumberLike(rest: string): number | undefined {
   const m = /(\d{1,3}(?:,\d{3})*|\d+(?:\.\d+)?)\s*([kKmM])\b/.exec(rest);
-  return m ? tokensToNumber(m[1], m[2]) : /\b(\d{3,7})\b/.exec(rest) ? Number(/\b(\d{3,7})\b/.exec(rest)![1]) : undefined;
+  return m
+    ? tokensToNumber(m[1], m[2])
+    : /\b(\d{3,7})\b/.exec(rest)
+      ? Number(/\b(\d{3,7})\b/.exec(rest)![1])
+      : undefined;
 }
 function secondNumberLike(rest: string): number | undefined {
   const matches = [...rest.matchAll(/(\d{1,3}(?:,\d{3})*|\d+(?:\.\d+)?)\s*([kKmM])\b/g)];
-  if (matches.length > 1) return tokensToNumber(matches[1][1]!, matches[1][2]!);
+  if (matches.length > 1) return tokensToNumber(matches[1][1], matches[1][2]);
   const plain = [...rest.matchAll(/\b(\d{3,7})\b/g)];
-  if (plain.length > 1) return Number(plain[1][1]!);
+  if (plain.length > 1) return Number(plain[1][1]);
   return undefined;
 }
 function tokensToNumber(digits: string, unit: string): number {
@@ -300,11 +429,14 @@ function derivedLabel(id: string): string | undefined {
   const wide = /\[1m\]$/.test(bare);
   const m = /^claude-([a-z][a-z0-9]*)-(\d+(?:-\d+)*)/.exec(bare.replace(/\[1m\]$/, ''));
   if (!m) return undefined;
-  const family = m[1]!;
+  const family = m[1];
   // Drop a trailing release date (`-20251001`): it is part of the id, not of the name.
-  const version = m[2]!.split('-').filter((p) => p.length < 8).join('.');
+  const version = m[2]
+    .split('-')
+    .filter(p => p.length < 8)
+    .join('.');
   const named = `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}`;
-  const label = ['opus', 'sonnet', 'haiku'].includes(family) ? `Claude ${named}` : named;
+  const label = ['haiku', 'opus', 'sonnet'].includes(family) ? `Claude ${named}` : named;
   return wide ? `${label} (1M context)` : label;
 }
 
@@ -315,7 +447,7 @@ export function parseOpencodeVerbose(stdout: string): ModelInfo[] {
   const out: ModelInfo[] = [];
   const seen = new Set<string>();
   const lines = stdout.split(/\r?\n/);
-  let buf: string[] | null = null;
+  let buf: null | string[] = null;
   for (const line of lines) {
     if (buf === null) {
       if (line === '{') buf = [line];
@@ -334,7 +466,7 @@ export function parseOpencodeVerbose(stdout: string): ModelInfo[] {
   return out;
 }
 
-function tryJson(text: string): Record<string, unknown> | null {
+function tryJson(text: string): null | Record<string, unknown> {
   try {
     const v = JSON.parse(text) as unknown;
     return v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
@@ -363,7 +495,10 @@ function verboseRecordToModel(rec: Record<string, unknown>): ModelInfo | null {
   const output = optPriceNum(cost.output);
   // opencode's per-model `variants` ARE its effort levels (`--variant <name>`, "provider-specific
   // reasoning effort"): each model reports its own names, and `{}` means the model has none.
-  const variants = rec.variants && typeof rec.variants === 'object' ? Object.keys(rec.variants as Record<string, unknown>) : [];
+  const variants =
+    rec.variants && typeof rec.variants === 'object'
+      ? Object.keys(rec.variants as Record<string, unknown>)
+      : [];
   return {
     id: full,
     label: typeof rec.name === 'string' && rec.name ? rec.name : derivedLabel(full),
@@ -428,9 +563,12 @@ export function normalizeModelId(id: string): string {
 
 /** Stamp each model with the effort levels the CLI reported for it; models it said nothing about
  *  keep none, which is what makes the dashboard hide the selector instead of guessing. */
-export function withEffortLevels(models: ModelInfo[], levels: Map<string, EffortLevel[]>): ModelInfo[] {
+export function withEffortLevels(
+  models: ModelInfo[],
+  levels: Map<string, EffortLevel[]>,
+): ModelInfo[] {
   if (!levels.size) return models;
-  return models.map((m) => {
+  return models.map(m => {
     const found = m.effortLevels ?? levels.get(m.id) ?? levels.get(normalizeModelId(m.id));
     return found?.length ? { ...m, effortLevels: found } : m;
   });
@@ -454,11 +592,11 @@ export function extractClaudeModelIds(blob: string): string[] {
   const found = new Set<string>();
   for (const m of blob.matchAll(/claude-[a-z][a-z0-9]*-\d+(?:-\d+)*/g)) {
     const id = m[0];
-    const family = id.split('-')[1]!;
+    const family = id.split('-')[1];
     if (!NON_MODEL_CLAUDE_FAMILIES.has(family)) found.add(id);
   }
   // A dated id (`claude-opus-4-1-20250805`) is the same model as its undated alias; keep one row.
-  const ids = [...found].filter((id) => {
+  const ids = [...found].filter(id => {
     const undated = id.replace(/-\d{8}$/, '');
     return undated === id || !found.has(undated);
   });
@@ -501,14 +639,18 @@ export function parseClaudeAccountOptions(configJson: string): ModelInfo[] {
 
 /** The Claude roster: the account's own options first, then every model id the installed CLI
  *  carries, with anything the CLI reports as unusable sorted last (so it is visible but never the
- *  default pick). */
+ *  default pick). Rows are deduplicated on the NORMALIZED id, because the account options carry
+ *  context-window markers the binary's ids do not (`claude-fable-5[1m]` is the account's own entry
+ *  for the same model the binary calls `claude-fable-5`) — listing both would read as two models.
+ *  The account's row wins, since it is the one carrying the CLI's label and description. */
 export function claudeRoster(accountOptions: ModelInfo[], binaryIds: string[]): ModelInfo[] {
   const out: ModelInfo[] = [];
   const seen = new Set<string>();
-  for (const m of [...accountOptions, ...binaryIds.map((id) => enrich({ id }, 'claude'))]) {
-    if (seen.has(m.id)) continue;
-    seen.add(m.id);
+  for (const m of [...accountOptions, ...binaryIds.map(id => enrich({ id }, 'claude'))]) {
+    const key = normalizeModelId(m.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(m);
   }
-  return [...out.filter((m) => m.available !== false), ...out.filter((m) => m.available === false)];
+  return [...out.filter(m => m.available !== false), ...out.filter(m => m.available === false)];
 }

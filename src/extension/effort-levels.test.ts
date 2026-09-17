@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { parseClaudeEffortLevels, parseOpencodeVerbose, withEffortLevels } from './model-catalog.ts';
+import {
+  parseClaudeEffortLevels,
+  parseOpencodeVerbose,
+  withEffortLevels,
+} from './model-catalog.ts';
 
 /**
  * Which models have an effort setting is DISCOVERED, never guessed: opencode reports each model's
@@ -68,8 +72,8 @@ const CLAUDE_INIT = `${JSON.stringify({
 describe('effort levels come from the CLIs, per model', () => {
   it("reads opencode's per-model variants as its effort levels", () => {
     const models = parseOpencodeVerbose(OPENCODE_VERBOSE);
-    const ling = models.find((m) => m.id === 'opencode/ling-3.0-flash-fin-free');
-    const pickle = models.find((m) => m.id === 'opencode/big-pickle');
+    const ling = models.find(m => m.id === 'opencode/ling-3.0-flash-fin-free');
+    const pickle = models.find(m => m.id === 'opencode/big-pickle');
     expect(ling?.effortLevels).toEqual(['low', 'medium', 'high']);
     // `variants: {}` is a model with no effort setting — no levels, so no selector.
     expect(pickle?.effortLevels).toBeUndefined();
@@ -77,8 +81,14 @@ describe('effort levels come from the CLIs, per model', () => {
 
   it("keeps a free model's 0/0 price so the dashboard can say 'free' instead of hiding it", () => {
     const models = parseOpencodeVerbose(OPENCODE_VERBOSE);
-    expect(models.find((m) => m.id === 'opencode/big-pickle')?.pricing).toEqual({ input: 0, output: 0 });
-    expect(models.find((m) => m.id === 'opencode/ling-3.0-flash-fin-free')?.pricing).toEqual({ input: 0, output: 0 });
+    expect(models.find(m => m.id === 'opencode/big-pickle')?.pricing).toEqual({
+      input: 0,
+      output: 0,
+    });
+    expect(models.find(m => m.id === 'opencode/ling-3.0-flash-fin-free')?.pricing).toEqual({
+      input: 0,
+      output: 0,
+    });
   });
 
   it("reads Claude Code's supportedEffortLevels out of its initialize response", () => {
@@ -96,6 +106,6 @@ describe('effort levels come from the CLIs, per model', () => {
       [{ id: 'claude-opus-5' }, { id: 'claude-fable-5' }, { id: 'claude-haiku-4-5-20251001' }],
       parseClaudeEffortLevels(CLAUDE_INIT),
     );
-    expect(roster.map((m) => m.effortLevels?.length ?? 0)).toEqual([5, 5, 0]);
+    expect(roster.map(m => m.effortLevels?.length ?? 0)).toEqual([5, 5, 0]);
   });
 });

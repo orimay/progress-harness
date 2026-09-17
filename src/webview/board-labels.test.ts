@@ -1,12 +1,19 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { COUNT_GROUPS, heldTitle, LANE_COPY, NAV_TABS, workerAliveTitle } from './useBoard';
+import {
+  COUNT_GROUPS,
+  heldTitle,
+  LANE_COPY,
+  NAV_TABS,
+  workerAliveTitle,
+} from './useBoard';
 import {
   filesTitle,
   linkedTitle,
   priorityTitle,
   ROLE_TITLE,
+  runningFor,
   STATE_TITLE,
   tagTitle,
   TASK_ID_TITLE,
@@ -29,7 +36,10 @@ import {
 
 /** A tooltip has to be a sentence that explains, not a restatement of the label. */
 const explains = (label: string, title: string) => {
-  expect(title.trim().length, `"${label}" has an empty explanation`).toBeGreaterThan(24);
+  expect(
+    title.trim().length,
+    `"${label}" has an empty explanation`,
+  ).toBeGreaterThan(24);
   expect(
     title.trim().toLowerCase(),
     `"${label}" explains itself with its own words only — that is not an explanation`,
@@ -75,7 +85,16 @@ describe('the counts, one figure at a time', () => {
   it('paints every count the host sends, including doneToday', () => {
     // The old grid dropped `doneToday` silently: the host has always sent it and nothing showed it.
     expect([...seen].sort()).toEqual(
-      ['active', 'doneToday', 'open', 'parked', 'questions', 'triaging', 'unprocessed'].sort(),
+      [
+        'active',
+        'doneToday',
+        'open',
+        'parked',
+        'questions',
+        'triaging',
+        'validating',
+        'unprocessed',
+      ].sort(),
     );
   });
 });
@@ -89,8 +108,12 @@ describe('the lanes', () => {
     });
   }
 
-  it('covers every lane the board paints a row for', () => {
-    expect(LANE_COPY.map(l => l.role)).toEqual(['task', 'triage']);
+  it('covers every lane the board paints a row for, IN PIPELINE ORDER', () => {
+    // `validate` joined the list on 2026-09-16: it is a lane in its own right, running beside the
+    // task lane rather than inside it, so it gets its own row instead of borrowing the task row.
+    // The order is the path work takes — a message is triaged, the task is worked, the finished
+    // task is validated — so the rows read top to bottom as the pipeline, not in arrival order.
+    expect(LANE_COPY.map(l => l.role)).toEqual(['triage', 'task', 'validate']);
   });
 });
 
@@ -101,9 +124,13 @@ describe('the small things that used to be bare', () => {
     expect(workerAliveTitle(true)).not.toBe(workerAliveTitle(false));
   });
 
-  it('the short task id says what it is', () => explains('task id', TASK_ID_TITLE));
+  it('the short task id says what it is', () => {
+    explains('task id', TASK_ID_TITLE);
+  });
 
-  it('a tag pill says what a tag is', () => explains('ui', tagTitle('ui')));
+  it('a tag pill says what a tag is', () => {
+    explains('ui', tagTitle('ui'));
+  });
 
   it('the priority pill explains which direction is sooner', () => {
     const title = priorityTitle('-1.10');
@@ -122,11 +149,15 @@ describe('the small things that used to be bare', () => {
   });
 
   for (const [role, title] of Object.entries(ROLE_TITLE)) {
-    it(`the "${role}" worker-role pill explains the role`, () => explains(role, title));
+    it(`the "${role}" worker-role pill explains the role`, () => {
+      explains(role, title);
+    });
   }
 
   for (const [state, title] of Object.entries(STATE_TITLE)) {
-    it(`the "${state}" task-state pill explains the state`, () => explains(state, title));
+    it(`the "${state}" task-state pill explains the state`, () => {
+      explains(state, title);
+    });
   }
 });
 
@@ -134,7 +165,8 @@ describe('a held lane is explained by the reason it was actually held for', () =
   // The board had ONE sentence for `held` ("bind it to a profile"), so the observed hold — the
   // supervisor's own "task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts",
   // on a lane whose profile WAS bound — was painted with a cause that had not happened.
-  const reason = 'task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts';
+  const reason =
+    'task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts';
 
   it("repeats the supervisor's own words when the host sends them", () => {
     const title = heldTitle(reason);
@@ -149,7 +181,10 @@ describe('a held lane is explained by the reason it was actually held for', () =
   });
 
   it('the source-guarded panel passes the reason through instead of hardcoding one', () => {
-    const src = readFileSync(resolve(import.meta.dirname, 'components/RightNowPanel.vue'), 'utf8');
+    const src = readFileSync(
+      resolve(import.meta.dirname, 'components/RightNowPanel.vue'),
+      'utf8',
+    );
     expect(src).toContain('heldTitle(reason)');
     expect(src).toContain('heldReason');
   });
@@ -169,7 +204,9 @@ describe('no pill is painted without an explanation attached to it', () => {
       const src = readFileSync(resolve(dir, file), 'utf8');
       const template = src.slice(src.indexOf('<template>'));
       // Every opening tag that paints a pill or tag slot, with its whole attribute list.
-      const tags = [...template.matchAll(/<(\w+)\b[^>]*ui\.(pill|tag)\([^>]*>/g)];
+      const tags = [
+        ...template.matchAll(/<(\w+)\b[^>]*ui\.(pill|tag)\([^>]*>/g),
+      ];
       expect(
         tags.length,
         `${file}: no pills found — the matcher may have gone stale`,
@@ -183,4 +220,70 @@ describe('no pill is painted without an explanation attached to it', () => {
       ).toEqual([]);
     });
   }
+});
+
+/**
+ * THE COUNTER HAS TO MOVE. The user's report was that an elapsed time "must update accurately, up
+ * to a second — we should see it ticking". Two halves: the number is re-read every second (the
+ * `clock.ts` interval, asserted here as source, since a timer in a module is not unit-testable
+ * without owning the whole scheduler), and the seconds are always PRINTED, which is the half that
+ * used to be wrong — rounding to "4m" made a live counter look frozen for a full minute.
+ */
+describe('the elapsed counter', () => {
+  const START = '2026-09-16T10:00:00.000Z';
+  const at = (secs: number): number => Date.parse(START) + secs * 1000;
+
+  it('shows the seconds at every magnitude, so a running worker is visibly running', () => {
+    expect(runningFor(START, at(7))).toBe('7s');
+    expect(runningFor(START, at(59))).toBe('59s');
+    expect(runningFor(START, at(60))).toBe('1m 00s');
+    expect(runningFor(START, at(4 * 60 + 9))).toBe('4m 09s');
+    expect(runningFor(START, at(3600))).toBe('1h 00m 00s');
+    expect(runningFor(START, at(3 * 3600 + 12 * 60 + 5))).toBe('3h 12m 05s');
+  });
+
+  it('ticks every second between them — one shared clock, not one timer per row', () => {
+    expect(runningFor(START, at(41))).not.toBe(runningFor(START, at(42)));
+    const src = readFileSync(resolve(import.meta.dirname, 'clock.ts'), 'utf8');
+    expect(src).toMatch(/setInterval\([\s\S]*?1_?000\)/);
+    expect([...src.matchAll(/setInterval\(/g)]).toHaveLength(1);
+  });
+
+  it('says nothing at all when there is no start time or the clock is behind it', () => {
+    expect(runningFor(undefined, at(10))).toBe('');
+    expect(runningFor(START, at(-5))).toBe('');
+    expect(runningFor('not a date', at(10))).toBe('');
+  });
+});
+
+/**
+ * THE TABS ARE ALWAYS REACHABLE. A panel whose only way back to another tab is "scroll to the top
+ * of a long Tasks list" is a panel with no navigation at the moment you want it. The header used to
+ * be the only pinned thing; the nav sat below it in normal flow and scrolled away.
+ *
+ * Asserted on the source rather than a render because what makes it true is a CSS relationship —
+ * the nav inside the one `sticky` element — and that is exactly what a later refactor drops.
+ */
+describe('the tab bar stays pinned', () => {
+  const app = readFileSync(resolve(import.meta.dirname, 'App.vue'), 'utf8');
+
+  it('pins header and nav together in ONE sticky bar', () => {
+    expect(app).toMatch(/bar:\s*'sticky top-0/);
+    // The nav must not be pinned on its own: it would have to know the header's height, which the
+    // status pills change by wrapping.
+    expect(app).not.toMatch(/nav:\s*'[^']*sticky/);
+  });
+
+  it('puts the <nav> INSIDE that bar, not after it', () => {
+    const bar = app.indexOf('ui.bar()');
+    const nav = app.indexOf('<nav');
+    const barClose = app.indexOf('<main');
+    expect(bar).toBeGreaterThan(-1);
+    expect(nav).toBeGreaterThan(bar);
+    expect(nav).toBeLessThan(barClose);
+  });
+
+  it('lets the tabs scroll sideways instead of vanishing in the narrow sidebar view', () => {
+    expect(app).toMatch(/nav:\s*'[^']*overflow-x-auto/);
+  });
 });

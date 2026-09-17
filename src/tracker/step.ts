@@ -459,6 +459,9 @@ interface StepState {
   duplicateTarget?: string;
   allMessages?: boolean;
   role?: 'task' | 'triage';
+  /** `enrich` only — see the schema field: the write is the USER's, so it always reaches the
+   *  worker holding the task, which an unlabelled (holder-shaped) caller deliberately does not. */
+  fromUser?: boolean;
   /**
    * READ-ONLY CALL: render the page, claim nothing. The stop gates run a bare `step` on EVERY stop
    * purely to build their block message (`hooks/nonstop.sh`, `hooks/subagent.sh`) — and both of the
@@ -506,8 +509,14 @@ const $AcCheck = Type.Object({
   unverify: Type.Optional(Type.Boolean()),
 });
 // `gap` optional in the SCHEMA for the same reason as $AcCheck's fields — see `AcGapDraft`.
+/**
+ * No `minimum` on purpose, unlike its `$AcCoverage` neighbour: `runReject` range-checks `ac`
+ * against THIS task's criteria and answers with every bad index at once plus the numbered criteria
+ * board. A schema bound would intercept `0` first and answer "must be >= 1" — true, useless, and it
+ * hides the other bad entries in the same payload behind one round trip each.
+ */
 const $AcGapDraft = Type.Object({
-  ac: Type.Integer({ minimum: 1 }),
+  ac: Type.Integer(),
   gap: Type.Optional(Type.String()),
 });
 const $AcCoverage = Type.Object({
@@ -603,6 +612,18 @@ const StepSchema = Type.Object(
     duplicateTarget: Type.Optional(Type.String()),
     allMessages: Type.Optional(Type.Boolean()),
     role: Type.Optional(Type.Enum({ task: 'task', triage: 'triage' })),
+    /**
+     * "This enrich is from the USER (or the host acting for them), not from an agent" — the one
+     * thing `role` cannot say, because `role` names a LANE and the user is not a lane.
+     *
+     * It exists because `notifyRunningAgent` treats an unlabelled caller as the HOLDER and stays
+     * silent (a self-write is never news, see its docblock), which is right for a worker and wrong
+     * for the user: context the user adds mid-flight is the one kind that ALWAYS has to reach the
+     * running worker. A separate boolean rather than a third `role` value on purpose — `role` is
+     * read as the lane by `work`, `next`, `start` and the dispatch echo, and a "user" lane would
+     * have to be excluded from every one of them.
+     */
+    fromUser: Type.Optional(Type.Boolean()),
     probe: Type.Optional(Type.Boolean()),
     actor: Type.Optional(Type.String()),
     limit: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -977,7 +998,7 @@ const PAGE_FIELDS = {
   'session-status': [],
   'next': [],
   'extend': ['task', 'ask', 'summary', 'verify'],
-  'enrich': ['task', 'note'],
+  'enrich': ['task', 'note', 'fromUser'],
   'show': ['task'],
   'writes': ['actor'],
   'progress': ['task', 'text'],
@@ -1344,8 +1365,16 @@ async function notifyRunningAgent(
   /** The lane that wrote the change. Defaults to what the caller declared in `role`; the triage
    *  pages pass `'triage'` because the page itself, not the field, proves the lane. */
   lane: StepState['role'] = state.role,
+  /**
+   * Send the notice even though the caller named no lane. The USER is the caller this exists for:
+   * they are not a lane and never will be, so the holder-shaped default above would swallow the
+   * one write that is never a self-write — context the user adds to a task mid-flight (see
+   * `StepState.fromUser`).
+   */
+  forceNotify = false,
 ): Promise<void> {
-  if (task.state !== 'in_progress' || lane !== 'triage') return;
+  if (task.state !== 'in_progress') return;
+  if (!forceNotify && lane !== 'triage') return;
   await stampChangeNotice(db, task.id, notice);
   // Sticky counterpart to the one-shot notice above: `change_notice` clears the instant it is
   // displayed, so a worker that never re-reads `work`/`start` before calling `complete` could
@@ -4350,7 +4379,7 @@ function validateLaneStop(page: string): null | number {
     "  You were spawned to check ONE task and return one verdict. Taking anything else on means the task you were spawned for stays unchecked while you do another lane's work.",
   );
   console.log(
-    '  Finish your verdict: {"page":"complete","task":"<the task you were given>","evidence":"<what YOU checked>",...} if it holds up, or park a question naming the gap if it does not.',
+    '  Finish your verdict: {"page":"complete","task":"<the task you were given>","evidence":"<what YOU checked>",...} if it holds up, or {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}]} if it does not — that records the gaps and sends it back to a worker.',
   );
   console.log('  Then STOP. Your run is over; the parent spawns whoever works next.');
   return 0;
@@ -4714,7 +4743,11 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       ),
     );
     console.log(
-      'Its own worker called it finished and nothing has checked that. Verify the artifact yourself, then send {"page":"complete",...} to make it done, or park a question naming the gap.',
+      // USER RULING, 2026-09-17: unfinished work is sent BACK, not asked about. This line is the
+      // first thing a validator reads on the task, so it is where the wrong habit was learned.
+      'Its own worker called it finished and nothing has checked that. Verify the artifact yourself, then send {"page":"complete",...} to make it done, or {"page":"reject","task":"' +
+        sid +
+        '","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}]} to send it back to a worker with the gaps recorded. A question is only for a decision the USER has to make.',
     );
     return 0;
   }
@@ -6937,7 +6970,14 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     db,
     task,
     state,
-    `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
+    state.fromUser === true
+      ? `THE USER added context to this task while you were working it: "${clampNotice(state.note)}" — ` +
+          `it is not optional background, act on it before you finish.`
+      : `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
+    undefined, // lane: whatever the caller declared; `fromUser` is what carries the user's write
+    // forceNotify: the user is not a lane, so the lane gate would drop this notice on the floor —
+    // and the user's own mid-flight context is precisely the write that must reach the worker.
+    state.fromUser === true,
   );
   console.log(clampVerdict(`✓ enriched ${shortId(task.id)} "${orderText(task)}".`));
   // The handle, HERE, because not printing it is what forced an extra `show` on the caller who
@@ -7275,6 +7315,7 @@ const PROSE_FIELDS = new Set([
   'checked',
   'constraints',
   'evidence',
+  'gap',
   'note',
   'reason',
   'result',
@@ -10908,6 +10949,10 @@ const HELP_TOPICS: Record<string, string> = {
     "is never done through enrich. If new context also means the task's TITLE/SUMMARY/TAGS no\n" +
     'longer describe it, enrich does not touch those either — use {"page":"revise"}. See\n' +
     '{"help":"contract"} for the acs-vs-context split this rests on.\n' +
+    'Mid-flight: a note on a task somebody is EXECUTING reaches that worker only if the write is\n' +
+    'not holder-shaped — the triage lane ("role":"triage") or the user\'s own host ("fromUser":\n' +
+    'true, which the dashboard sends). An unlabelled enrich is read as the holder writing its own\n' +
+    'note and stays silent on purpose.\n' +
     'Read the notes back with {"page":"show","task":"<short-id>"} — check what a task already\n' +
     'carries BEFORE appending, so the same point is not recorded twice and a later note that\n' +
     'overturns an earlier one is written knowing what it overturns. Wrote one wrong?\n' +

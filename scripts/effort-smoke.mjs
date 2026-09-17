@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 /**
  * Headless RUNNING harness for the per-stage effort selector: the BUILT extension host (real model
  * discovery, real settings writes) wired to the BUILT webview (real Vue dashboard) over HTTP, so a
@@ -15,7 +16,6 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import Module from 'node:module';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,24 +30,26 @@ const ROOT = arg('root', '/Users/dmitriibaranov/Projects/private');
 
 // ---------- settings: a real file, read on boot, written on every update ----------
 const DEFAULTS = {
-  profiles: [
+  'profiles': [
     { name: 'claude-default', backend: 'claude', claudeProfile: '', models: [] },
     { name: 'opencode', backend: 'opencode', models: [] },
   ],
-  roles: [
+  'roles': [
     { role: 'triage', profile: 'claude-default' },
     { role: 'task', profile: 'claude-default' },
     { role: 'validate', profile: 'off' },
   ],
-  activeProfile: 'claude-default',
-  watchEnabled: false,
-  workerTimeoutMs: 180000,
+  'activeProfile': 'claude-default',
+  'watchEnabled': false,
+  'workerTimeoutMs': 180000,
   'mcp.enabled': false,
 };
-let settings = existsSync(SETTINGS)
+const settings = existsSync(SETTINGS)
   ? { ...DEFAULTS, ...JSON.parse(readFileSync(SETTINGS, 'utf8')) }
   : { ...DEFAULTS };
-const persist = () => writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+const persist = () => {
+  writeFileSync(SETTINGS, JSON.stringify(settings, null, 2));
+};
 persist();
 
 // ---------- fake vscode ----------
@@ -64,7 +66,7 @@ const webview = {
     intake = fn;
     return disposable;
   },
-  asWebviewUri: (uri) => `/asset${uri.path ?? uri.fsPath ?? ''}`,
+  asWebviewUri: uri => `/asset${uri.path ?? uri.fsPath ?? ''}`,
   cspSource: "'self'",
 };
 const registry = new Map();
@@ -78,7 +80,9 @@ const vscode = {
   },
   window: {
     createOutputChannel: () => ({
-      appendLine: (line) => console.error(`[host] ${line}`),
+      appendLine: line => {
+        console.error(`[host] ${line}`);
+      },
       clear() {},
       show() {},
       dispose() {},
@@ -108,7 +112,14 @@ const vscode = {
     onDidChangeConfiguration: () => disposable,
   },
   ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
-  Uri: { joinPath: (...parts) => ({ path: `/${parts.map((p) => (typeof p === 'string' ? p : (p.path ?? p.fsPath ?? ''))).join('/')}`.replace(/\/+/g, '/') }) },
+  Uri: {
+    joinPath: (...parts) => ({
+      path: `/${parts.map(p => (typeof p === 'string' ? p : (p.path ?? p.fsPath ?? ''))).join('/')}`.replace(
+        /\/+/g,
+        '/',
+      ),
+    }),
+  },
   ViewColumn: { One: 1 },
 };
 
@@ -124,7 +135,10 @@ const state = new Map();
 ext.activate({
   extensionUri: { fsPath: HERE },
   subscriptions: [],
-  workspaceState: { get: (k, d) => state.get(k) ?? d, update: (k, v) => (state.set(k, v), Promise.resolve()) },
+  workspaceState: {
+    get: (k, d) => state.get(k) ?? d,
+    update: (k, v) => (state.set(k, v), Promise.resolve()),
+  },
   globalState: { get: (k, d) => d, update: () => Promise.resolve() },
 });
 registry.get('progress-harness.openPanel')?.();
@@ -152,7 +166,8 @@ const SHELL = `<!doctype html>
 </body></html>`;
 
 const latest = () => {
-  for (let i = frames.length - 1; i >= 0; i--) if (frames[i]?.type === 'snapshot') return { index: i, frame: frames[i] };
+  for (let i = frames.length - 1; i >= 0; i--)
+    if (frames[i]?.type === 'snapshot') return { index: i, frame: frames[i] };
   return { index: -1, frame: null };
 };
 
@@ -160,7 +175,7 @@ createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'POST' && url.pathname === '/intent') {
     let body = '';
-    req.on('data', (d) => (body += d));
+    req.on('data', d => (body += d));
     req.on('end', () => {
       try {
         intake?.(JSON.parse(body));
@@ -182,7 +197,9 @@ createServer((req, res) => {
   if (url.pathname.startsWith('/web/')) {
     const file = resolve(HERE, 'dist', url.pathname.slice(1));
     if (!existsSync(file)) return void res.writeHead(404).end();
-    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file));
+    res
+      .writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' })
+      .end(readFileSync(file));
     return;
   }
   res.writeHead(200, { 'content-type': 'text/html' }).end(SHELL);

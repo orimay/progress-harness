@@ -151,18 +151,56 @@ export interface TrackerRootOption {
   rel: string;
 }
 
+/**
+ * One file pasted into the capture box and travelling WITH the new task. The bytes cross this
+ * channel base64 (postMessage carries JSON), and the host puts them in the tracker DATABASE —
+ * user ruling `q9ia45k`: not a loose file on disk, not a data URI buried in the task text.
+ */
+export interface CaptureAttachment {
+  /** Display name. The clipboard rarely names a screenshot, so the box mints `clipboard-1.png`. */
+  name: string;
+  /** MIME type as the clipboard reported it (`image/png`, `image/jpeg`, …). */
+  mime: string;
+  /** The file itself, base64, WITHOUT the `data:` prefix. */
+  data: string;
+}
+
 /** Webview -> host intents (user actions from the dashboard). */
 export type WebviewIntent =
-  | { type: 'boot' }
-  | { type: 'createTask'; ask: string; verify?: string; summary?: string }
-  | { type: 'deleteProfile'; name: string }
   | { type: 'acknowledgeNote'; noteId: string }
+  /**
+   * The USER adds context to a task from the dashboard — the mid-flight half of it especially:
+   * a task nobody has started reads its notes when it is dispatched, and a task somebody IS
+   * executing gets the note pushed into the running worker (see `StepState.fromUser` in the
+   * tracker's `step.ts`, which is what makes the notice fire for a caller that is not a lane).
+   */
+  | { type: 'addTaskContext'; taskId: string; note: string }
+  | { type: 'boot' }
+  | {
+      type: 'createTask';
+      ask: string;
+      verify?: string;
+      summary?: string;
+      /** Images pasted into the capture box. Absent/empty on an ordinary typed task. */
+      attachments?: CaptureAttachment[];
+    }
+  | { type: 'deleteProfile'; name: string }
   | { type: 'parkAnswer'; taskId: string; questionId: string; answer: string }
   | { type: 'pickOpencode' }
   | { type: 'refreshAccounts' }
   | { type: 'resubscribe' }
   | { type: 'setActiveProfile'; name: string }
   | { type: 'setPaused'; paused: boolean }
+  /** Stop every worker NOW — distinct from pause, which only stops the next one. Also pauses, so
+   *  the lanes do not immediately spawn replacements for the ones just stopped. */
+  | { type: 'stopWorkers' }
+  /**
+   * Stop the workers ANOTHER extension host left running against this tracker, and hand the tasks
+   * they were holding back to the pool. Neither pause nor "Stop workers" is this: pause governs
+   * this window's lanes, and Stop is about work this board can see. A worker from a window that
+   * was reloaded answers to nothing here and keeps its task `in_progress` forever.
+   */
+  | { type: 'stopOtherSessions' }
   | {
       type: 'setRoleBinding';
       role: WorkerRole;
@@ -177,8 +215,8 @@ export type WebviewIntent =
    *  stored shape from that account (see `storedProfile`). Replaces the old `upsertProfile`, which
    *  carried a hand-built `Profile` and was how a typed slot name got in. */
   | { type: 'useAccount'; accountId: string }
-  | { type: 'webviewError'; message: string; stack?: string }
-  | { type: 'webviewEcho' };
+  | { type: 'webviewEcho' }
+  | { type: 'webviewError'; message: string; stack?: string };
 
 /** Host -> webview state pushes. */
 export type HostMessage =
@@ -212,6 +250,12 @@ export interface BoardSnapshot {
    *  this list without deleting the row. */
   notes: BoardNote[];
   agents: BoardAgent[];
+  /**
+   * What has happened so far this session, newest first — worker starts and returns, lane holds,
+   * and the workers' own progress/finding/decision lines. Session-scoped and not persisted: the
+   * durable record is each task's `work_log`, which this reads rather than duplicates.
+   */
+  activity?: ActivityEvent[];
   lane: LaneState;
   dev?: {
     guideCmd: string;
@@ -244,6 +288,9 @@ export interface BoardSnapshot {
 export interface BoardCounts {
   open: number;
   active: number;
+  /** Tasks whose own worker called them finished, waiting on an independent check. Counted apart
+   *  from both `active` and finished work: nobody is working them, and they are not done. */
+  validating: number;
   parked: number;
   questions: number;
   doneToday: number;
@@ -254,9 +301,19 @@ export interface BoardCounts {
 export interface BoardTask {
   id: string;
   ask: string;
-  state: 'blocked' | 'done' | 'in_progress' | 'open';
+  /** `validating` is its own board state rather than folded into `in_progress` or `done`: a worker
+   *  called it finished and nothing has checked that yet, so it is neither being worked (no lane
+   *  holds it) nor finished (it can still come back). Both of the folds would have lied. */
+  state: 'blocked' | 'done' | 'in_progress' | 'open' | 'validating';
   /** The tracker's own state, kept for precise labels (e.g. `questions`, `feedback`). */
-  stateRaw?: 'archived' | 'feedback' | 'done' | 'in_progress' | 'open' | 'questions';
+  stateRaw?:
+    | 'archived'
+    | 'done'
+    | 'feedback'
+    | 'in_progress'
+    | 'open'
+    | 'questions'
+    | 'validating';
   summary?: string;
   verify?: string;
   why?: string;
@@ -297,6 +354,55 @@ export interface BoardAgent {
   role: WorkerRole;
   alive: boolean;
   briefed: null | string;
+  /**
+   * The SHORT id of the task this worker is on, when it is on one (a triage worker is on a message
+   * instead and has none). It is what the board turns into a link: "what is this worker doing" is
+   * only answerable by opening the task, and before this the row printed the id as dead text.
+   */
+  taskId?: string;
+  /** The task's one-line summary, so the row says what the work IS and not only which id it has. */
+  taskSummary?: string;
+  /** When this worker started, ISO — the board prints how long it has been running. */
+  startedAt?: string;
+  /**
+   * The tracker page the worker itself last asked for (`start`, `progress`, `complete`, …). The
+   * only line on the row that comes from the WORKER rather than from the host watching it.
+   */
+  lastStep?: string;
+  /**
+   * ISO stamp of that last step. With it the board can tell a busy worker from one that has gone
+   * quiet — "alive" is a fact about a process, not about progress, and the two came apart badly
+   * enough to be reported as lanes "working with nothing happening".
+   */
+  lastStepAt?: string;
+}
+
+/**
+ * What kind of line this is in the activity feed. `progress`, `finding` and `decision` are the
+ * WORKERS' own words (the three things the brief asks them to log); `worker`, `lane` and `system`
+ * are the host's observations about the run itself.
+ */
+export type ActivityKind = 'decision' | 'finding' | 'lane' | 'progress' | 'system' | 'worker';
+
+/** One timestamped line in the activity feed. See `extension/activity.ts` for where each comes from. */
+export interface ActivityEvent {
+  /** Stable list key. Not meaningful beyond this session. */
+  id: string;
+  /** ISO stamp of when it happened — the worker's own stamp for a work-log line. */
+  at: string;
+  kind: ActivityKind;
+  /** The lane it belongs to, when the host knew one. */
+  lane?: WorkerRole;
+  /** Short id of the task the line is about, when there is one. The board links it. */
+  taskId?: string;
+  /**
+   * True when NO harness lane has held this task in this session — the line was written by somebody
+   * else against the same tracker (a Claude Code / OpenCode session with the plugin, or a worker
+   * from a previous window). Without this the feed reads as "the harness did this", which is how a
+   * task nobody here is working came to look like the lane's current work.
+   */
+  external?: boolean;
+  text: string;
 }
 
 /**
@@ -327,8 +433,33 @@ export interface LaneState {
    * still on screen after pressing pause reads as the button not working.
    */
   finishing: boolean;
+  /**
+   * True from the moment "Stop workers" is pressed until the last worker process is actually gone.
+   * The button is a request to the OS, not an instant: a SIGTERM'd worker takes as long as it takes
+   * to unwind. The board has to hold the control disabled and say "stopping" for exactly that
+   * window, or a worker still on screen reads as a button that did nothing.
+   */
+  stopping?: boolean;
+  /** Worker processes this host can still see running — what `stopping` is waiting to reach zero. */
+  workersAlive?: number;
+  /**
+   * Workers spawned by ANOTHER extension host (a window that was reloaded or is still open
+   * elsewhere) that are still running against this tracker. Zero means the "Stop other sessions"
+   * control is not rendered at all: a button for a situation that does not exist is noise, and
+   * this one signals processes no lane on this board can account for.
+   */
+  foreignWorkers?: number;
   task: LanePhase;
   triage: LanePhase;
+  /**
+   * The validate lane — a lane in its own right since 2026-09-16, not a step inside `task`. It runs
+   * concurrently with the task lane (one validates the finished task while the other starts the
+   * next one), so its phase genuinely differs from `task`'s and the Board paints its own row.
+   */
+  validate: LanePhase;
+  /** Task ids handed to the validate lane and not yet validated, the running one included. The
+   * validate row prints it, because an idle-looking lane with a backlog behind it reads as done. */
+  validatePending?: number;
   /**
    * THE SUPERVISOR'S OWN REASON for a `held` lane, per lane, as it was logged — e.g. "no task
    * worker could be started for task:x — the task lane has no profile bound" or "<id> is still
@@ -338,13 +469,23 @@ export interface LaneState {
    * profile"), which explained a held lane with a cause that had not happened: the observed hold
    * was the attempt cap, on a lane whose profile was bound and whose workers had been running.
    */
-  heldReason?: { task?: string; triage?: string };
+  heldReason?: { task?: string; triage?: string; validate?: string };
   waitingAgent: null | string;
   /**
    * What pressing "Continue work" would pick up FIRST, so the action can say what it will do
-   * instead of being a bare switch. The task half is the tracker's own next-task walk
-   * (`nextLeaf`); `messages` is the count of unprocessed messages the triage lane would take.
-   * Null task + zero messages = nothing to continue, and the board says so.
+   * instead of being a bare switch. The task half is the task lane's own `pickServable` rule —
+   * RESUME an in-progress task before walking the open backlog — so a task the tracker is already
+   * holding is named here rather than being silently skipped in favour of the next open leaf.
+   * `messages` is the count of unprocessed messages the triage lane would take. Null task + zero
+   * messages = nothing to continue, and the board says so.
+   *
+   * `resuming` says which of the two halves produced it, because "carry on where a stopped worker
+   * left off" and "start the next thing" are different promises to make on a button.
    */
-  nextUp?: { taskId: null | string; taskSummary: null | string; messages: number };
+  nextUp?: {
+    taskId: null | string;
+    taskSummary: null | string;
+    resuming?: boolean;
+    messages: number;
+  };
 }

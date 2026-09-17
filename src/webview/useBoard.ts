@@ -3,7 +3,7 @@
  * components stay presentational — each maps these predicates into its own local `tv` variants.
  */
 import {
-  TrackerRootKind,
+  type ActivityKind,
   type BoardCounts,
   type BoardSnapshot,
   type DiscoveredAccount,
@@ -11,13 +11,14 @@ import {
   type ModelInfo,
   type Profile,
   type ProfileBackend,
+  TrackerRootKind,
   type TrackerRootOption,
   type WebviewIntent,
   type WorkerRole,
 } from '../shared/protocol.ts';
 
 /** The tones components paint with; each component maps these into its own tv variants. */
-export type Tone = 'open' | 'active' | 'done' | 'blocked' | 'question' | 'ok' | 'warn' | 'neutral';
+export type Tone = 'active' | 'blocked' | 'done' | 'neutral' | 'ok' | 'open' | 'question' | 'warn';
 
 const NEEDED: WorkerRole[] = ['triage', 'task'];
 
@@ -42,6 +43,7 @@ export const STATE_LABEL: Record<string, string> = {
   in_progress: 'running',
   questions: 'parked',
   feedback: 'feedback',
+  validating: 'checking',
 };
 
 /** Plain-language explanations for task states, shown on hover. */
@@ -49,6 +51,8 @@ export const STATE_TITLE: Record<string, string> = {
   open: 'Task ready to work, not yet picked up by a worker',
   in_progress: 'Task currently being worked on by a worker',
   done: 'Task completed and verified',
+  validating:
+    'Its own worker called it finished — the validate lane is checking that independently. Not done until it passes, and it can still come back.',
   archived: 'Task completed and archived from the active list',
   questions: 'Task paused waiting for a decision — answer the question to resume work',
   feedback: 'Parked for the user — feedback (a decision or an answer) is owed before it proceeds',
@@ -170,6 +174,14 @@ export const COUNT_GROUPS: CountGroup[] = [
         tone: 'active',
       },
       {
+        key: 'validating',
+        label: 'Being checked',
+        hint: 'finished, not verified',
+        title:
+          'Tasks a worker called finished that are waiting on an independent check. They are not done — if the check fails they come back as work.',
+        tone: 'active',
+      },
+      {
         key: 'parked',
         label: 'Waiting on you',
         hint: 'blocked by a question',
@@ -221,7 +233,13 @@ export const COUNT_GROUPS: CountGroup[] = [
   },
 ];
 
-/** What each lane is for, in the user's words — the sentence a lane row carries under its name. */
+/**
+ * What each lane is for, in the user's words — the sentence a lane row carries under its name.
+ *
+ * ORDER IS THE PIPELINE: triage → task → validate. A message becomes tasks, a task is worked, the
+ * finished task is checked. Reading the rows top to bottom is reading the path work takes through
+ * the harness, so a lane's neighbours are the lanes it hands to and receives from.
+ */
 export interface LaneCopy {
   role: WorkerRole;
   label: string;
@@ -231,6 +249,13 @@ export interface LaneCopy {
 
 export const LANE_COPY: LaneCopy[] = [
   {
+    role: 'triage',
+    label: 'Triage lane',
+    does: 'reads your messages and files them as tasks and questions',
+    title:
+      'The lane that reads your inbox: it takes the oldest unprocessed message and turns it into tasks and questions. One message at a time. First in the pipeline — what it files is what the task lane works.',
+  },
+  {
     role: 'task',
     label: 'Task lane',
     does: 'picks up the next ready task and works it to done',
@@ -238,11 +263,11 @@ export const LANE_COPY: LaneCopy[] = [
       'The lane that does the actual work: it takes one ready task, works it, records what it verified, and returns. One worker at a time.',
   },
   {
-    role: 'triage',
-    label: 'Triage lane',
-    does: 'reads your messages and files them as tasks and questions',
+    role: 'validate',
+    label: 'Validate lane',
+    does: 'independently checks the task a worker just finished',
     title:
-      'The lane that reads your inbox: it takes the oldest unprocessed message and turns it into tasks and questions. One message at a time.',
+      'The lane that checks the work: when the task lane finishes a task it hands the id here, and a second worker — its own profile and model — verifies the claim. It runs BESIDE the task lane, so the next task starts without waiting for the check. One task at a time.',
   },
 ];
 
@@ -258,8 +283,8 @@ export const LANE_COPY: LaneCopy[] = [
  */
 export function heldTitle(reason?: string): string {
   return reason
-    ? `This lane cannot start a worker: ${reason}. Fix that, then press Refresh board.`
-    : 'This lane cannot start a worker — bind it to a profile on the Profiles tab, then press Refresh board.';
+    ? `This lane cannot start a worker: ${reason}. Fix that and the lane picks the work up on its own — the board repaints itself, there is nothing to press.`
+    : 'This lane cannot start a worker — bind it to a profile on the Profiles tab. The lane starts on its own once it is bound; the board repaints itself.';
 }
 
 /** The alive/dead dot next to a worker name is a colour and nothing else — this is what it means. */
@@ -299,7 +324,7 @@ export function stateTitle(raw?: string): string {
 }
 
 export function stateTone(raw?: string): Tone {
-  if (raw === 'in_progress') return 'active';
+  if (raw === 'in_progress' || raw === 'validating') return 'active';
   if (raw === 'done' || raw === 'archived') return 'done';
   if (raw === 'questions' || raw === 'feedback' || raw === 'blocked') return 'blocked';
   return 'open';
@@ -309,7 +334,7 @@ export function stateTone(raw?: string): Tone {
 export function tabBadge(
   activeTab: string,
   snapshot: BoardSnapshot,
-): { show: boolean; count: number; tone: 'prompt' | 'count' } {
+): { show: boolean; count: number; tone: 'count' | 'prompt' } {
   if (activeTab === 'questions')
     return {
       show: snapshot.questions.length > 0,
@@ -477,7 +502,7 @@ export function modelTitle(m: ModelInfo): string {
  *  the words. */
 export function modelBadges(
   m: ModelInfo,
-  effort?: string | null,
+  effort?: null | string,
 ): { label: string; title?: string; icon?: string; chipClass?: string }[] {
   const chips: { label: string; title?: string; icon?: string; chipClass?: string }[] = [];
   const cap = (icon: string, chipClass: string) => ({ icon, chipClass });
@@ -544,7 +569,7 @@ export function modelIntent(
   dev: BoardSnapshot['dev'] | undefined,
   role: WorkerRole,
   model: string,
-): WebviewIntent | null {
+): null | WebviewIntent {
   const b = bindingFor(dev, role);
   if (!b || b.profile === 'off') return null;
   const levels = optionsFor(dev, role).find(m => m.id === model)?.effortLevels ?? [];
@@ -568,7 +593,7 @@ export function effortIntent(
   dev: BoardSnapshot['dev'] | undefined,
   role: WorkerRole,
   pick: { model: string; effort: string },
-): WebviewIntent | null {
+): null | WebviewIntent {
   const b = bindingFor(dev, role);
   if (!b || b.profile === 'off') return null;
   return {
@@ -576,7 +601,7 @@ export function effortIntent(
     role,
     profile: b.profile,
     model: pick.model,
-    ...(pick.effort ? { effort: pick.effort as EffortLevel } : {}),
+    ...(pick.effort ? { effort: pick.effort } : {}),
   };
 }
 
@@ -662,7 +687,7 @@ export function rootOptions(snapshot: BoardSnapshot): {
  * is already on is null on purpose: the host would tear the live subscription down and rebuild it
  * against the same folder, which reads as the board blinking for no reason.
  */
-export function rootIntent(snapshot: BoardSnapshot, dir: string): WebviewIntent | null {
+export function rootIntent(snapshot: BoardSnapshot, dir: string): null | WebviewIntent {
   if (!dir || dir === snapshot.root) return null;
   return { type: 'setTrackerRoot', dir };
 }
@@ -736,4 +761,161 @@ export function acLabel(index: number): string {
 
 export function acTitle(index: number, total: number): string {
   return `Acceptance criterion ${index + 1} of ${total}. Each one is closed on its own, with its own evidence — this number is how a worker closes it.`;
+}
+
+/**
+ * THE ACTIVITY FEED'S VOCABULARY.
+ *
+ * Every line has a kind, and a bare word like "decision" next to a sentence explains nothing about
+ * where that sentence came from. Each kind therefore carries a label (what it is) and a title (who
+ * wrote it and why it is here) — the same rule every other control on this board follows.
+ */
+export const ACTIVITY_KIND_COPY: Record<
+  ActivityKind,
+  { label: string; title: string; tone: Tone }
+> = {
+  progress: {
+    label: 'progress',
+    title:
+      'A worker’s own note of what it just finished, written to the task’s work log. It is what a later resume — and the validate lane — read to know what was actually done.',
+    tone: 'active',
+  },
+  finding: {
+    label: 'finding',
+    title:
+      'Something a worker learned that was not obvious, recorded in the task’s work log so nobody has to discover it twice.',
+    tone: 'question',
+  },
+  decision: {
+    label: 'decision',
+    title:
+      'An approach a worker chose or discarded, and why. Recorded so a change that looks missing can be judged against the reason it was not made.',
+    tone: 'open',
+  },
+  worker: {
+    label: 'worker',
+    title:
+      'A worker subprocess starting, returning or failing. Observed by the extension itself, not written by the worker.',
+    tone: 'neutral',
+  },
+  lane: {
+    label: 'lane',
+    title:
+      'A lane changing what it is doing — taking work, handing a task to the validate lane, or being unable to start a worker.',
+    tone: 'done',
+  },
+  system: {
+    label: 'harness',
+    title: 'The harness itself: your pause and resume, and the folder the board is pointed at.',
+    tone: 'neutral',
+  },
+};
+
+/** Clock time of a feed line, in the reader's own timezone. The date is in the hover text — the
+ *  feed is a session's worth of work, so the time of day is the part that distinguishes lines. */
+export function activityTime(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime())
+    ? '--:--:--'
+    : d.toLocaleTimeString(undefined, { hour12: false });
+}
+
+/** The full stamp, for the hover — an ISO instant nobody has to translate in their head. */
+export function activityTimeTitle(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? at : `${d.toLocaleString()} (${at})`;
+}
+
+/**
+ * How long a worker has been running — TO THE SECOND, always, and always showing the seconds digit.
+ *
+ * It used to round to the coarsest honest unit ("4m", "1h 12m"), which made a running counter look
+ * stopped: a worker sat on "4m" for a full minute, and a worker on a long task sat on "1h 12m" for
+ * an hour's worth of repaints. The seconds are the part that proves the thing is alive, so they are
+ * never dropped; the minutes and hours are prefixed only once they exist.
+ *
+ * Pass `now` from the ticking clock (`clock.ts`) to get a counter that moves; the `Date.now()`
+ * default is for the one-shot callers (titles, tests).
+ */
+export function runningFor(startedAt: string | undefined, now = Date.now()): string {
+  if (!startedAt) return '';
+  const ms = now - Date.parse(startedAt);
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const secs = Math.floor(ms / 1000);
+  const mins = Math.floor(secs / 60);
+  const hours = Math.floor(mins / 60);
+  if (secs < 60) return `${secs}s`;
+  if (mins < 60) return `${mins}m ${String(secs % 60).padStart(2, '0')}s`;
+  return `${hours}h ${String(mins % 60).padStart(2, '0')}m ${String(secs % 60).padStart(2, '0')}s`;
+}
+
+/**
+ * How long a worker may go without saying anything before the board stops calling it busy.
+ *
+ * A worker talks by calling `guide step` — reading its task, recording progress, checking a
+ * criterion off. Between two of those it is thinking, reading files, running a build: minutes of
+ * legitimate silence. Ten of them is not. The number is a reporting threshold only — nothing is
+ * killed, nothing is respawned — so it is set where a human would start to wonder rather than where
+ * a worker is provably dead.
+ *
+ * The clock runs on tracker calls and NOT on the worker's stdout: a `claude -p --output-format text`
+ * worker prints nothing until it exits, so "the transcript grew" is not available while it matters.
+ */
+export const QUIET_AFTER_MS = 10 * 60 * 1000;
+
+/**
+ * "Alive" is a fact about a PROCESS. This is the fact people actually wanted: when did this worker
+ * last do something. Returns an empty string while the worker is still within the quiet threshold —
+ * a silence that is not worth mentioning must not be mentioned, or the warning stops meaning
+ * anything.
+ *
+ * Falls back to `startedAt` because a worker that has not made a single step call since it spawned
+ * is the WORST case of this, not an exempt one.
+ */
+export function quietFor(
+  agent: { alive: boolean; lastStepAt?: string; startedAt?: string },
+  now = Date.now(),
+): string {
+  if (!agent.alive) return '';
+  // The floor is the SPAWN. The two stamps come from different clocks — `startedAt` is host-stamped
+  // on the lifecycle update, `lastStepAt` from the step-log poll — and a silence attributed to this
+  // worker that is older than this worker is always the wrong number, never a longer silence. It is
+  // what the user saw: "quiet 17m" against a run 13m 45s old (fixed at source in `agents.ts`, kept
+  // here because only one of these two files can be wrong at a time).
+  const stamps = [agent.lastStepAt, agent.startedAt]
+    .map(s => (s ? Date.parse(s) : Number.NaN))
+    .filter(n => Number.isFinite(n));
+  if (stamps.length === 0) return '';
+  const ms = now - Math.max(...stamps);
+  if (!Number.isFinite(ms) || ms < QUIET_AFTER_MS) return '';
+  return `${Math.floor(ms / 60000)}m`;
+}
+
+/** Hover sentence for the quiet warning — what it does and does NOT claim. */
+export function quietTitle(agent: { lastStepAt?: string }): string {
+  return (
+    (agent.lastStepAt
+      ? 'The last thing this worker did through the tracker was that long ago. '
+      : 'This worker has not touched the tracker at all since it started. ') +
+    'It may still be reading, editing or running a check — this is a silence, not a verdict, and nothing is killed because of it. ' +
+    'If it stays quiet, its own work log is the record of what it got done, and Stop workers ends it.'
+  );
+}
+
+/**
+ * What "other session" means on a feed line, and on a task the lanes are not holding.
+ *
+ * The tracker is one shared database. A Claude Code or OpenCode session running the progress-guide
+ * plugin writes to the same tasks this panel is watching, and so did any previous window of this
+ * extension. Those lines and those claims are real work — they are just not THIS harness's, and the
+ * board said nothing, so a task no lane had touched read as the lane's current work.
+ */
+export const EXTERNAL_TITLE =
+  'Written by something other than this harness — a Claude Code or OpenCode session using the same tracker, or a worker from an earlier window of this panel. It is real work on this task; no lane here is doing it.';
+
+/** The link on a worker row and on a feed line. Says where it goes BEFORE it is clicked. */
+export function taskLinkTitle(taskId: string, summary?: string): string {
+  return summary
+    ? `Open task ${taskId} on the Tasks tab — “${summary}”. It is expanded and scrolled to.`
+    : `Open task ${taskId} on the Tasks tab, expanded and scrolled to.`;
 }

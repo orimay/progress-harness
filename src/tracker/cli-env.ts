@@ -36,7 +36,7 @@ export class ExitSignal extends Error {
 export function stdinFrom(text: string): CliEnv['stdin'] {
   return {
     isTTY: false,
-    async *[Symbol.asyncIterator](): AsyncIterator<Buffer | string> {
+    async* [Symbol.asyncIterator](): AsyncIterator<Buffer | string> {
       yield Buffer.from(text, 'utf8');
     },
   };

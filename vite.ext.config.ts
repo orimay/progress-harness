@@ -1,5 +1,5 @@
-import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
+import { defineConfig } from 'vite';
 
 /**
  * Build the VSCode EXTENSION HOST (Node side) into CJS bundles at `dist/`:
@@ -17,7 +17,7 @@ export default defineConfig({
     ssr: true,
     lib: {
       entry: {
-        extension: resolve(__dirname, 'src/extension/index.ts'),
+        'extension': resolve(__dirname, 'src/extension/index.ts'),
         'guide-cli': resolve(__dirname, 'src/tracker/cli-main.ts'),
       },
       formats: ['cjs'],

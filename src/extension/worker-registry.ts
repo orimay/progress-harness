@@ -1,0 +1,312 @@
+/**
+ * WHO OWNS A RUNNING WORKER — and how a worker whose owner is gone gets shut down.
+ *
+ * A worker is a `claude -p` / `opencode run` SUBPROCESS of the extension host. Nothing on macOS or
+ * Linux kills a child when its parent dies, and the harness deliberately does not kill running
+ * workers on `deactivate` either ("no call here touches a worker that is already running"). So a
+ * window reload, an extension-host crash, or a `Developer: Reload Window` leaves a worker ALIVE
+ * with nobody watching it. It keeps going: it holds a task `in_progress`, writes work-log lines,
+ * and finishes (or does not) against the same tracker the new window is now reading. That is what
+ * a board showing "task X running" with no lane on X actually is — not another person's session,
+ * one of ours that outlived its owner.
+ *
+ * THE TOKEN. Each extension host mints `INSTANCE_ID` once, at load. Every worker it spawns is
+ * written to a registry file with that token and its pid. On activation the new host reaps: any
+ * entry whose token is NOT the current one, whose pid is still alive, and whose process still looks
+ * like the worker we recorded, is signalled and dropped. Mismatch = orphan = shut down, which is
+ * exactly the holder-token check the user asked for, resolved locally instead of through the
+ * tracker — a worker holds a PROCESS, and the thing that can prove it is still the same process is
+ * the machine it runs on, not a row in a shared database.
+ *
+ * SIGTERM, NEVER SIGKILL. A worker cut off mid-write is how the tracker ends up with half-applied
+ * writes — `listActiveTasks`' `dedupeById` exists because stale `task_state` index entries do
+ * survive a killed writer. A worker that ignores SIGTERM stays in the registry and is signalled
+ * again by the next reap, which is strictly better than corrupting the store to be rid of it.
+ *
+ * The registry is a FILE, not extension state, because the reaper has to see entries written by a
+ * host process that no longer exists (and may have died without running any teardown at all).
+ */
+import { execFileSync } from 'child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+
+/** One spawned worker, as the registry records it. */
+export interface WorkerClaim {
+  /** The extension host that spawned it — `INSTANCE_ID` at the time of the spawn. */
+  instance: string;
+  pid: number;
+  role: string;
+  /**
+   * Short task/message id the worker was spawned on, when there is one. Not decoration: it is how
+   * a later host knows WHICH task a dead worker was holding, and therefore which one to hand back
+   * to the pool — see `stranded-tasks.ts`. Without it the tracker keeps a task `in_progress`
+   * forever behind a process that no longer exists.
+   */
+  subject?: string;
+  /** Executable name the spawn used (`claude`, `opencode`, an absolute path). Checked against the
+   *  live process before anything is signalled — pids are reused, and a recycled pid belonging to
+   *  something else must never be killed on the strength of a stale entry. */
+  command: string;
+  startedAt: string;
+}
+
+/**
+ * This extension host's token. Minted once per process: a reload gets a new host, therefore a new
+ * token, therefore every entry the old host left behind reads as foreign.
+ */
+export const INSTANCE_ID = `h${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 6)
+  .toString(36)
+  .padStart(6, '0')}`;
+
+/** Where the registry lives. Under the temp dir on purpose: a reboot clears it, and a reboot also
+ *  clears every process it could possibly describe. */
+export function registryPath(): string {
+  return join(tmpdir(), 'progress-harness', 'workers.json');
+}
+
+/** Injection seam — the tests drive real files but never real processes. */
+export interface ReapDeps {
+  file?: string;
+  /** Is this pid a live process? */
+  alive?: (pid: number) => boolean;
+  /** The live process's command line, or undefined if it is gone. */
+  commandOf?: (pid: number) => string | undefined;
+  /** Signal it. Returns whether the signal was delivered. */
+  terminate?: (pid: number) => boolean;
+}
+
+function read(file: string): WorkerClaim[] {
+  try {
+    if (!existsSync(file)) return [];
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as WorkerClaim[]) : [];
+  } catch {
+    // A truncated or hand-edited registry is not worth failing activation over: the cost of
+    // treating it as empty is that one round of orphans survives, and the next spawn rewrites it.
+    return [];
+  }
+}
+
+/**
+ * Read-modify-write, atomically renamed into place. Two windows spawning in the same instant can
+ * still lose one entry — the loser's worker then goes unreaped until it exits on its own, which is
+ * the behaviour before this file existed. Locking would buy a rarer version of a recoverable miss.
+ */
+function write(file: string, claims: WorkerClaim[]): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(claims, null, 2));
+    renameSync(tmp, file);
+  } catch {
+    /* best-effort: the registry is an aid to cleanup, never a precondition for running work */
+  }
+}
+
+/** Record a worker this host just spawned. */
+export function claimWorker(
+  claim: Omit<WorkerClaim, 'instance' | 'startedAt'>,
+  file?: string,
+): void {
+  const path = file ?? registryPath();
+  const claims = read(path).filter(c => c.pid !== claim.pid);
+  claims.push({
+    ...claim,
+    instance: INSTANCE_ID,
+    startedAt: new Date().toISOString(),
+  });
+  write(path, claims);
+}
+
+/** Drop a worker that has exited. */
+export function releaseWorker(pid: number, file?: string): void {
+  const path = file ?? registryPath();
+  write(
+    path,
+    read(path).filter(c => c.pid !== pid),
+  );
+}
+
+/** Everything the registry currently holds — for the log line and for tests. */
+export function listClaims(file?: string): WorkerClaim[] {
+  return read(file ?? registryPath());
+}
+
+function liveCommand(pid: number): string | undefined {
+  try {
+    return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2000,
+    }).trim();
+  } catch {
+    return undefined; // `ps` exits non-zero when the pid is gone
+  }
+}
+
+/** The process group a live pid belongs to, or undefined when the pid is gone. */
+function liveGroup(pid: number): number | undefined {
+  try {
+    const out = execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2000,
+    }).trim();
+    const pgid = Number.parseInt(out, 10);
+    return Number.isNaN(pgid) ? undefined : pgid;
+  } catch {
+    return undefined; // `ps` exits non-zero when the pid is gone
+  }
+}
+
+export function signal(
+  pid: number,
+  groupOf: (pid: number) => number | undefined = liveGroup,
+): boolean {
+  // GROUP-SIGNAL ONLY A GROUP WE LEAD. A worker is spawned `detached`, so it IS its own group
+  // leader and `-pid` is exactly its own tools (see agent-runtime.ts) — but that is a property of
+  // the live process, not of the registry entry, and the entry can be older than that spawn flag,
+  // or name a pid the kernel has since recycled. `kill(-pid)` does not ask whose group it is: it
+  // signals whatever group carries that id, which for a non-leader pid is some other process's
+  // group — the extension host's own, if the worker inherited it. Terminating the group of the
+  // editor that spawned us is not a recoverable mistake, so the group form is used only when the
+  // process table still says this pid leads its group, and the single process otherwise.
+  const grouped = groupOf(pid) === pid;
+  try {
+    process.kill(grouped ? -pid : pid, 'SIGTERM');
+    return true;
+  } catch {
+    if (!grouped) return false;
+    try {
+      process.kill(pid, 'SIGTERM');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * Shut down every worker some OTHER extension host left running, and forget them.
+ *
+ * Returns the ones actually signalled, so the caller can say so in the log and in the activity feed
+ * — a worker disappearing from under a task is exactly the kind of thing that must not happen
+ * silently. Entries whose process is already gone are dropped without a word: that is the normal
+ * case, a clean exit the owner never got to record.
+ */
+export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
+  const path = deps.file ?? registryPath();
+  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const commandOf = deps.commandOf ?? liveCommand;
+  const terminate = deps.terminate ?? signal;
+
+  const kept: WorkerClaim[] = [];
+  const reaped: WorkerClaim[] = [];
+  for (const claim of read(path)) {
+    if (claim.instance === INSTANCE_ID) {
+      kept.push(claim);
+      continue;
+    }
+    if (!alive(claim.pid)) continue; // already gone — nothing to kill, nothing to keep
+    // PID REUSE GUARD. The recorded command must still be visible in the live process's command
+    // line; otherwise this pid now belongs to something else and killing it would be a bug far
+    // worse than the orphan it was meant to clean up.
+    const cmd = commandOf(claim.pid);
+    if (!cmd || !cmd.includes(baseName(claim.command))) continue;
+    if (terminate(claim.pid)) reaped.push(claim);
+    // A worker that refused the signal stays out of `kept` on purpose: the entry is foreign, and
+    // the next activation re-reads the process table anyway. It is not this host's to own.
+  }
+  write(path, kept);
+  return reaped;
+}
+
+/**
+ * STOP EVERY WORKER, including this host's own — the user asking for the machine to go quiet NOW,
+ * which pause deliberately does not do (pause stops the NEXT worker and lets the running one
+ * finish). Same two guards as the reap: a pid that is gone is skipped, and a pid whose live command
+ * no longer matches what we recorded is somebody else's process and is never signalled.
+ *
+ * SIGTERM, still. A worker is asked to stop, not cut down: its progress is durable only as far as
+ * the `guide step` pages it has already sent, and killing it between the edit and the page is how
+ * work disappears from the tracker while surviving on disk. A worker that ignores the signal keeps
+ * its entry — `aliveClaims` is what the caller watches to know whether the machine is actually
+ * quiet, and it is allowed to still say "not yet".
+ */
+export function stopAllWorkers(deps: ReapDeps = {}): WorkerClaim[] {
+  const path = deps.file ?? registryPath();
+  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const commandOf = deps.commandOf ?? liveCommand;
+  const terminate = deps.terminate ?? signal;
+
+  const kept: WorkerClaim[] = [];
+  const stopped: WorkerClaim[] = [];
+  for (const claim of read(path)) {
+    if (!alive(claim.pid)) continue;
+    const cmd = commandOf(claim.pid);
+    if (!cmd || !cmd.includes(baseName(claim.command))) continue;
+    if (terminate(claim.pid)) stopped.push(claim);
+    else kept.push(claim); // refused the signal: still ours, still running, try again next time
+  }
+  write(path, kept);
+  return stopped;
+}
+
+/**
+ * STOP THE WORKERS SPAWNED ON ONE SUBJECT — the enforcement behind "a worker only runs while its
+ * task is in_progress" (`task-supervisor.ts`).
+ *
+ * A task worker has exactly one unit of work, and the tracker state of that unit is what says the
+ * work is still outstanding. The moment the row leaves `in_progress` — completed into `validating`,
+ * parked on a question, handed back to the pool — there is nothing left for that process to do, and
+ * everything it does from then on is done against a task somebody else now owns. MEASURED
+ * 2026-09-17 on `task:hjgbyv256knbd2d0l4cg`: the worker finished at 08:49:40Z and was still running
+ * 24 minutes later, holding the lane's one-worker-at-a-time slot with 55 tasks open and the board
+ * showing nothing at all.
+ *
+ * This host's OWN workers are included — unlike `reapForeignWorkers`, the point here is not
+ * ownership but the task: our own finished worker is exactly the one to stop. Same two guards as the
+ * other sweeps (dead pid skipped, live command must still match) and the same SIGTERM-only rule.
+ */
+export function stopWorkersFor(subject: string, deps: ReapDeps = {}): WorkerClaim[] {
+  const path = deps.file ?? registryPath();
+  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const commandOf = deps.commandOf ?? liveCommand;
+  const terminate = deps.terminate ?? signal;
+
+  const kept: WorkerClaim[] = [];
+  const stopped: WorkerClaim[] = [];
+  for (const claim of read(path)) {
+    if (claim.subject !== subject) {
+      kept.push(claim);
+      continue;
+    }
+    if (!alive(claim.pid)) continue;
+    const cmd = commandOf(claim.pid);
+    if (!cmd || !cmd.includes(baseName(claim.command))) {
+      kept.push(claim);
+      continue;
+    }
+    if (terminate(claim.pid)) stopped.push(claim);
+    else kept.push(claim); // refused the signal: still running, still ours to try again
+  }
+  write(path, kept);
+  return stopped;
+}
+
+/** The workers the registry lists that are STILL running — what "are they gone yet?" reads. */
+export function aliveClaims(deps: ReapDeps = {}): WorkerClaim[] {
+  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const commandOf = deps.commandOf ?? liveCommand;
+  return read(deps.file ?? registryPath()).filter(claim => {
+    if (!alive(claim.pid)) return false;
+    const cmd = commandOf(claim.pid);
+    return Boolean(cmd && cmd.includes(baseName(claim.command)));
+  });
+}
+
+/** `/opt/homebrew/bin/claude` -> `claude`, so the reuse guard compares the part a `ps` line shows
+ *  whichever way the executable was resolved at spawn time. */
+function baseName(command: string): string {
+  const cut = command.lastIndexOf('/');
+  return cut === -1 ? command : command.slice(cut + 1);
+}

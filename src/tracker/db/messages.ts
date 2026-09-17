@@ -1,7 +1,6 @@
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import type { MessageAcMet, MessageContextEntry, MessageRecord, TaskRecord } from './schema.ts';
-import { msOf } from './schema.ts';
-import { stripTablePrefix } from './tasks.ts';
+import { LIVE_STATES, stripTablePrefix } from './tasks.ts';
 
 /**
  * `message` table write/read helpers (schema.ts's "message table" section). Every user message
@@ -19,10 +18,19 @@ import { stripTablePrefix } from './tasks.ts';
  * (observed in tests) and then tie-break arbitrarily — which would both mis-order recency
  * listings and corrupt the next insert's `prev`. The `ORDER BY` remains only as a tie-break if
  * the chain ever has multiple heads (corruption that no current flow can produce).
+ *
+ * "No message's `prev` points at me" is asked of the REFERENCE index on `message.prev`
+ * (schema.ts: `REFERENCE ON DELETE UNSET`), not as a `NOTINSIDE (SELECT VALUE prev …)`
+ * subquery. The subquery form is CORRELATED — it re-runs the inner scan once per candidate
+ * row, which measured **21.3 s** on a 2,245-message store; the back-reference form answers
+ * the same thing in **28 ms**. (Hoisting the subquery into a `LET` also fixes the blow-up —
+ * 275 ms — but still materialises every taken `prev`.) Verified identical answers on the
+ * pinned 3.2.4 daemon and on @surrealdb/wasm 3.0.3 `mem://`.
  */
 export async function latestMessage(db: Surreal): Promise<MessageRecord | null> {
   const [rows] = await db.query<[MessageRecord[]]>(
-    'SELECT * FROM message WHERE id NOTINSIDE (SELECT VALUE prev FROM message WHERE prev != NONE) ORDER BY created_at DESC, id DESC LIMIT 1',
+    'SELECT * FROM message WHERE array::len(<~(message FIELD prev)) = 0 ' +
+      'ORDER BY created_at DESC, id DESC LIMIT 1',
   );
   return rows?.[0] ?? null;
 }
@@ -128,6 +136,31 @@ export async function findIdenticalMessage(
     { text, author },
   );
   return rows?.[0] ?? null;
+}
+
+/**
+ * Every EARLIER message with this exact text from the same author, oldest first.
+ *
+ * The READER's half of the same equality `findIdenticalMessage` uses for capture-time dedupe, and
+ * deliberately free of that door's `DEDUPE_MIN_CHARS` floor: a short repeat is exactly the case
+ * this serves. It shows a triage run what the identical earlier arrivals were dispositioned as,
+ * so the same body cannot collect two different verdicts by accident — it never collapses
+ * anything itself, because a bare word means whatever the message above it asked.
+ */
+export async function findIdenticalMessages(
+  db: Surreal,
+  message: MessageRecord,
+): Promise<MessageRecord[]> {
+  const author = message.author ?? 'user';
+  const authorClause =
+    author === 'user' ? "(author = NONE OR author = 'user')" : 'author = $author';
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `SELECT * FROM message
+     WHERE text = $text AND ${authorClause} AND id != $self AND created_at < $created
+     ORDER BY created_at ASC, id ASC`,
+    { text: message.text, author, self: message.id, created: message.created_at },
+  );
+  return rows ?? [];
 }
 
 /**
@@ -385,25 +418,53 @@ export interface UnaddressedMessage {
 
 /**
  * Every processed message whose fulfillment is still unconfirmed (`addressed_at = NONE`), oldest
- * first, each with its not-done linked tasks (spec message lifecycle, gate 2). The reason is
- * app-layer-joined rather than a nested query: the tables are small, single-writer, and the
- * caller needs full `TaskRecord`s for display anyway. Unprocessed messages are deliberately
- * EXCLUDED — they surface via `listUnprocessedMessages` (different failure mode, different fix).
+ * first, each with its not-done linked tasks (spec message lifecycle, gate 2). Unprocessed
+ * messages are deliberately EXCLUDED — they surface via `listUnprocessedMessages` (different
+ * failure mode, different fix).
+ *
+ * TWO queries, never one-per-message. This used to call `getTasksLinkingMessage` in a loop, so
+ * every unaddressed message paid its own full `task` scan; measured 2026-09-16 against the live
+ * tracker (3,503 tasks, 22 unaddressed messages) that loop cost **831 ms** and grew LINEARLY with
+ * the pool it exists to drain — the slowest read in this folder. The one `CONTAINSANY` below
+ * returns the same rows in **11 ms** and is flat in message count, because `state IN` drives a
+ * `UnionIndexScan` on `task_state` (64 live rows) that the membership test then filters, instead
+ * of walking all 3,503 rows 22 times.
+ *
+ * The state filter now runs IN THE QUERY rather than as a JS `.filter` on the result: only live
+ * tasks can be pending, so the finished ones never need to leave the database. The grouping stays
+ * app-side — one pass over the tasks, not a query per message — and preserves each message's
+ * `created_at ASC, id ASC` task order because it reads a result already sorted that way.
  */
 export async function listUnaddressedMessages(db: Surreal): Promise<UnaddressedMessage[]> {
   // USER messages only — same provenance filter (and rationale) as `listUnprocessedMessages`.
   const [rows] = await db.query<[MessageRecord[]]>(
     "SELECT * FROM message WHERE processed_at != NONE AND addressed_at = NONE AND (author = NONE OR author != 'claude') ORDER BY created_at ASC, id ASC",
   );
-  const result: UnaddressedMessage[] = [];
-  for (const message of rows ?? []) {
-    const linked = await getTasksLinkingMessage(db, message.id);
-    result.push({
-      message,
-      pendingTasks: linked.filter(t => t.state !== 'done' && t.state !== 'archived'),
-    });
+  const messages = rows ?? [];
+  if (messages.length === 0) return [];
+
+  const ids = messages.map(m => m.id);
+  const [taskRows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task
+     WHERE state IN ${LIVE_STATES} AND messages CONTAINSANY $ids
+     ORDER BY created_at ASC, id ASC`,
+    { ids },
+  );
+
+  const pendingByMessage = new Map<string, TaskRecord[]>();
+  for (const task of taskRows ?? []) {
+    for (const messageId of task.messages ?? []) {
+      const key = messageId.toString();
+      const bucket = pendingByMessage.get(key);
+      if (bucket) bucket.push(task);
+      else pendingByMessage.set(key, [task]);
+    }
   }
-  return result;
+
+  return messages.map(message => ({
+    message,
+    pendingTasks: pendingByMessage.get(message.id.toString()) ?? [],
+  }));
 }
 
 /** Every task whose `messages` array references `messageId`, oldest first — the reverse lookup
@@ -412,8 +473,19 @@ export async function getTasksLinkingMessage(
   db: Surreal,
   messageId: RecordId<'message'>,
 ): Promise<TaskRecord[]> {
+  // Asked of the REFERENCE index on `task.messages` (schema.ts: `REFERENCE ON DELETE THEN …`),
+  // not as `WHERE messages CONTAINS $id` — which cannot use an index and scans every task row to
+  // test one array each: 39.4 ms against this form's 1.8 ms on the live 3,503-task store, for a
+  // lookup the `chain` page runs once PER message it walks. Identical ids, identical order.
+  //
+  // The `(SELECT VALUE … )[0]` wrapper is not decoration: `FROM $id.<~(task FIELD messages)` is a
+  // parse error on both engines, so the back-reference has to be read as a projection first and
+  // the resulting id array then used as the outer FROM.
+  //
+  // `OMIT embedding`: the reverse lookup wants the task's fields, never its 384-float vector.
   const [rows] = await db.query<[TaskRecord[]]>(
-    'SELECT * FROM task WHERE messages CONTAINS $id ORDER BY created_at ASC, id ASC',
+    'SELECT * OMIT embedding FROM (SELECT VALUE <~(task FIELD messages) FROM $id)[0] ' +
+      'ORDER BY created_at ASC, id ASC',
     { id: messageId },
   );
   return rows ?? [];
@@ -445,15 +517,22 @@ export async function countMessages(db: Surreal): Promise<number> {
  * sorting by `created_at`: same-millisecond inserts tie on timestamps (see `latestMessage`), but
  * the chain order is exact by construction. */
 export async function listRecentMessages(db: Surreal, limit: number): Promise<MessageRecord[]> {
-  const result: MessageRecord[] = [];
-  let current = await latestMessage(db);
-  while (current && result.length < limit) {
-    result.push(current);
-    if (!current.prev) break;
-    const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id: current.prev });
-    current = rows?.[0] ?? null;
-  }
-  return result.reverse();
+  if (limit < 1) return [];
+  // The walk runs IN the database: `LET` pins the head, and the recursive link idiom
+  // `.{..N+collect}(.prev)` follows `prev` up to N times and returns the rows it passed, IN ORDER
+  // (verified — a record-array source preserves its array order), and `array::reverse` flips the
+  // newest-first walk into the chronological order this returns. That is ONE round-trip for what
+  // used to be one `SELECT * FROM $id` per link, i.e. `limit` sequential round-trips.
+  // The depth is interpolated, not bound: it is recursion SYNTAX, not a value, so `$depth` does
+  // not parse there. `limit` is an integer floor'd below, so nothing else can reach the string.
+  const depth = Math.floor(limit) - 1;
+  const results = await db.query<unknown[]>(
+    `LET $head = (SELECT * FROM message WHERE array::len(<~(message FIELD prev)) = 0
+                  ORDER BY created_at DESC, id DESC LIMIT 1)[0];
+     RETURN IF $head = NONE THEN []
+            ELSE array::reverse(array::concat([$head], (SELECT * FROM $head.id.{..${depth}+collect}(.prev)))) END;`,
+  );
+  return (results[results.length - 1] ?? []) as MessageRecord[];
 }
 
 /** Resolves a display-form short id (or the full `message:<id>` record form — see
@@ -511,13 +590,15 @@ export async function getMessagesForTask(
     { id: taskId },
   );
   const ids = rows?.[0]?.messages ?? [];
-  const messages: MessageRecord[] = [];
-  for (const id of ids) {
-    const [msgRows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id });
-    const row = msgRows?.[0];
-    if (row) messages.push(row);
-  }
-  return messages.sort((a, b) => msOf(a.created_at) - msOf(b.created_at));
+  if (ids.length === 0) return [];
+  // ONE fetch for the whole list, ordered by the database. `FROM $ids` takes the array of record
+  // ids directly; it was a round-trip PER id plus a JS sort. Ids with no record simply do not come
+  // back, which is the same silent skip the loop's `if (row)` performed.
+  const [messages] = await db.query<[MessageRecord[]]>(
+    'SELECT * FROM $ids ORDER BY created_at ASC, id ASC',
+    { ids },
+  );
+  return messages ?? [];
 }
 
 // ---------------------------------------------------------------------------
@@ -614,6 +695,7 @@ const NON_USER_PREFIXES = [
   '<task-notification>', // background-task completion notice
   '[Request interrupted', // interruption stub, not words the user chose
   '[SYSTEM NOTIFICATION', // background-agent notice the harness itself labels as not user input
+  '[progress-guide harness brief]', // worker spawn brief — harness text addressed to an agent
 ];
 
 export function isNonUserPrompt(raw: string): boolean {

@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 /**
  * Spec for `test-timeout.ts` — in the vendored copy the module is a no-op because vitest reads
  * `testTimeout` from its config, so the upstream bun `setDefaultTimeout` proof does not apply.
@@ -5,9 +8,6 @@
  * `useTestTimeout()`, found rather than listed so a new one cannot slip in.
  */
 import { describe, expect, it } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { TEST_TIMEOUT_MS } from './test-timeout.ts';
 
 const ENGINE_ROOT = dirname(fileURLToPath(import.meta.url));

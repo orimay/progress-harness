@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
 
 /** Test parseModels with real CLI output captured 2026-09-10. */
 
@@ -62,7 +62,12 @@ describe('Model ID validation', () => {
       if (v.length < 3 || v.length > 80) return false;
       if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
       if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
-      return /[._:/]/.test(v) || /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(v);
+      return (
+        /[._:/]/.test(v) ||
+        /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(
+          v,
+        )
+      );
     };
 
     expect(looksLikeModelId('opencode/big-pickle')).toBe(true);
@@ -75,7 +80,12 @@ describe('Model ID validation', () => {
       if (v.length < 3 || v.length > 80) return false;
       if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
       if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
-      return /[._:/]/.test(v) || /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(v);
+      return (
+        /[._:/]/.test(v) ||
+        /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(
+          v,
+        )
+      );
     };
 
     expect(looksLikeModelId('claude-fable-5')).toBe(true);
@@ -89,7 +99,12 @@ describe('Model ID validation', () => {
       if (v.length < 3 || v.length > 80) return false;
       if (!/^[a-z0-9][a-z0-9._:/-]*$/.test(v)) return false;
       if (/^(none|unknown|n\/a|model|provider)$/i.test(v)) return false;
-      return /[._:/]/.test(v) || /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(v);
+      return (
+        /[._:/]/.test(v) ||
+        /^(claude|grok|gpt|[2345]o|gemini|deepseek|qwen|llama|mistral|command|jamba|nemotron)/i.test(
+          v,
+        )
+      );
     };
 
     expect(looksLikeModelId('Claude')).toBe(false);
@@ -114,7 +129,7 @@ describe('Real CLI output parsing', () => {
     // The real CLI output is a markdown table with 4 models
     const idPattern = /`([^`]+)`/g;
     const ids: string[] = [];
-    let match: RegExpExecArray | null;
+    let match: null | RegExpExecArray;
     while ((match = idPattern.exec(REAL_CLAUDE_OUTPUT)) !== null) {
       if (match[1] && match[1] !== '/model' && match[1] !== '/fast') {
         ids.push(match[1]);

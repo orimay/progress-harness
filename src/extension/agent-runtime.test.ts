@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { planWorker, workerCommand, type WorkerBrief } from './agent-runtime.ts';
+import { planWorker, type WorkerBrief, workerCommand } from './agent-runtime.ts';
 
 /**
  * Does the per-stage effort level REACH the worker process? Presence in a dropdown proves nothing,
@@ -51,7 +51,10 @@ describe('worker command carries the chosen effort level', () => {
 
   it('omits --variant for opencode when no effort is set', () => {
     const { args } = workerCommand(
-      briefOf({ model: 'opencode-go/glm-5.3', profile: { name: 'oc', backend: 'opencode', models: [] } }),
+      briefOf({
+        model: 'opencode-go/glm-5.3',
+        profile: { name: 'oc', backend: 'opencode', models: [] },
+      }),
     );
     expect(args).not.toContain('--variant');
   });
@@ -61,7 +64,10 @@ describe('worker command carries the chosen effort level', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-effort-argv-'));
     const argvFile = join(dir, 'argv.txt');
     const stub = join(dir, 'claude');
-    writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argvFile)}\ncat > /dev/null\n`);
+    writeFileSync(
+      stub,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argvFile)}\ncat > /dev/null\n`,
+    );
     chmodSync(stub, 0o755);
 
     const previousPath = process.env.PATH;

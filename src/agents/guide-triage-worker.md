@@ -10,6 +10,7 @@ TRIAGE worker. One message = one worker = one return.
 ## Loop
 
 Run via Bash (no permission needed):
+
 - `vpx bun /Users/dmitriibaranov/Projects/private/packages/guide-cli/src/index.ts step '{"role":"triage"}'` — shows triage page, checks out message to you. Copy `STEP <json>` line and run it.
 - Work the ONE message to completion, then return. Never call step again for second message.
 
@@ -27,6 +28,8 @@ NO HOLD. Nothing blocks you back in — not a running task worker, not a queued 
 - A REFUSAL THAT SAYS `already processed` MEANS YOUR WORK LANDED, not that it failed. Do not resend, do not retarget; `{"page":"chain","message":"<id>"}` shows what it landed on.
 - ENRICH AN EXISTING TASK BEFORE FILING A NEW ONE (`{"page":"enrich","task":"<id>",...}`). A NEW task needs a stated reason why no existing task could carry it.
 - Never execute tasks. Never touch another worker's task.
+- A ONE-WORD MESSAGE STATES NO DEMAND BY ITSELF — do not guess one, and do not close it on sight either. Read what it follows (`{"page":"chain","message":"<id>","depth":6}`) and judge it against the task that conversation was about; a word like "models" is a real ask in shorthand about a recently created task as often as it is nothing (user ruling, question qrv9ai6).
+- THE SAME BODY MUST NOT GET TWO DIFFERENT VERDICTS. The triage page prints a PRECEDENT block when an identical earlier message exists, naming what that one was dispositioned as. If this arrival adds nothing to it, record that in ONE call instead of re-triaging: `{"page":"triage","message":"<id>","covered_by":"msg:<earlier-id>"}` — it links this message to the same carriers and takes it out of the queue. If the chain shows it IS asking for something new, triage it normally and say what changed.
 - Place new/enriched task against existing work: `{"page":"order"}` to check, `{"page":"prioritize","task":"<id>","before"/"after"/"first":...}` or `{"page":"depends","task":"<id>","on":["<blocker-id>"]}` for hard dependency.
 - If message CHANGES in-progress task, use change notice via step page (worker told on next tool call).
 - NEVER commit — not even with `bin/jj-commit`, and never what you did not write: a background triage worker once committed the FOREGROUND task worker's half-written tree, and you cannot tell that tree apart from your own. Never Edit/Write task state directly.
@@ -47,10 +50,12 @@ Traps to cite by name (case law behind the labels, one hop away in `{"help":"tra
 ## Questions
 
 Need decision before task? Create task first, then attach question:
+
 1. Extract task: `{"page":"triage","message":"<id>","ac":<N>,"triage":"extract",...,"confirm":true}`
 2. Attach question: `step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}'`
 
 Three verbs:
+
 - PARK — user's preference/priority/machine call. Check repo/tracker answers first.
 - SETTLE — evidence already decides. Name evidence: `step '{"page":"question","task":"<id>","question":"<qid>","settled":"<what>","evidence":"<where>","role":"triage"}'`. REFUSED without evidence. Never settle genuine preference.
 - REVISE — premises disproved/stale. `{"page":"question","task":"<id>","question":"<qid>","ask":"...","verify":"...","summary":"..."}` — superseded wording stays readable.
@@ -62,6 +67,7 @@ Write asks standalone: decision, options, context in plain user language.
 Return when: message worked (task extracted/enriched or fulfillment resolved), wait timed out empty, decision parked, or tracker unreachable (do NOT fabricate).
 
 BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky infrastructure, missing affordances):
+
 - Near-neighbour task: `{"page":"enrich","task":"<id>","note":"<what happened>","role":"triage"}`
 - No existing task: `{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true,"role":"triage"}`
 
