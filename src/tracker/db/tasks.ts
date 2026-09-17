@@ -2770,12 +2770,60 @@ export const MERGE_CANDIDATE_THRESHOLD = 0.75;
  * affirmative, knows what to merge into without any extra lookup table. */
 const MERGE_CANDIDATE_MARKER = '[merge-candidate:';
 
-function encodeMergeCandidateAsk(otherSid: string, otherTitle: string, similarity: number): string {
-  return (
-    `${MERGE_CANDIDATE_MARKER}${otherSid}] This task may be the same work as ${otherSid} ` +
-    `"${otherTitle}" (similarity ${similarity.toFixed(2)}). Reply "yes"/"merge" to fold this ` +
-    'task into it, or "no" to keep them separate.'
-  );
+/** Longest plain line the merge prompt prints per task — enough to tell the two apart, short
+ * enough that the whole prompt reads in a couple of sentences. */
+const MERGE_CANDIDATE_LINE_LEN = 90;
+
+/** Hard ceiling on a merge-candidate ask. A prompt that asks for a DECISION has to be readable in
+ * one pass, so the generator clamps its own output rather than trusting every input to be short.
+ * Measured cause of the 2026-09-15 complaint: the old generator interpolated `task.title`, which
+ * in this tracker is the whole FILING (routinely thousands of characters of paths, line numbers
+ * and shell snippets — see step.ts's `orderText`), so the user was handed ~2000 characters of
+ * engineering prose as the context for a yes/no. */
+const MERGE_CANDIDATE_ASK_MAX = 600;
+
+/** One plain sentence naming a task, for a prompt a human reads: the `summary` every task stores
+ * if there is one, the first sentence of the filing otherwise — never the filing itself. Code
+ * spans, newlines and quotes are flattened, since the reader needs to know WHAT the ticket is
+ * about, not how it is implemented. */
+function mergeCandidateLine(task: { summary?: string; title: string }): string {
+  const source = (task.summary ?? '').trim() || task.title;
+  const flat = source
+    .replace(/`[^`]*`/g, '')
+    .replace(/["`\n\r]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sentence = /^(.*?[.!?])(\s|$)/.exec(flat)?.[1] ?? flat;
+  const line = sentence.replace(/[.!?]+$/, '');
+  return line.length > MERGE_CANDIDATE_LINE_LEN
+    ? `${line.slice(0, MERGE_CANDIDATE_LINE_LEN - 1).trimEnd()}…`
+    : line;
+}
+
+/**
+ * The merge prompt: each task in ONE plain sentence, and — since this generator is code and
+ * cannot read two filings and judge whether they are the same piece of work — a plain-words
+ * statement of why it is not deciding for itself, so whoever reads it knows the decision is
+ * theirs and what it rests on. A similarity number alone is NOT that judgement: it measures how
+ * alike the wording is, which is why the reader (a worker first, the user only if the worker
+ * genuinely cannot tell) has to open both tickets.
+ *
+ * Nothing here quotes a task body. The whole string is clamped to `MERGE_CANDIDATE_ASK_MAX` as a
+ * belt-and-braces guarantee that no future long input can turn this back into a wall of prose.
+ */
+function encodeMergeCandidateAsk(
+  otherSid: string,
+  other: { summary?: string; title: string },
+  self: { summary?: string; title: string },
+): string {
+  const ask =
+    `${MERGE_CANDIDATE_MARKER}${otherSid}] Two tickets may be the same piece of work. ` +
+    `This one: ${mergeCandidateLine(self)}. The other, ${otherSid}: ${mergeCandidateLine(other)}. ` +
+    'Their wording is close, but that alone does not say whether they are one job — read both ' +
+    `and decide: reply "yes" to fold this one into ${otherSid}, or "no" to keep them separate.`;
+  return ask.length > MERGE_CANDIDATE_ASK_MAX
+    ? `${ask.slice(0, MERGE_CANDIDATE_ASK_MAX - 1).trimEnd()}…`
+    : ask;
 }
 
 /** Extracts the other task's short id from a `MERGE_CANDIDATE_MARKER`-flagged ask, or `null` if
@@ -2833,7 +2881,10 @@ export async function findMergeCandidates(
 
 /** Parks a merge-candidate question on `task` flagging `candidate` — the safer default over
  * auto-merging (design decision: merging is destructive and hard to reverse on a shared tracker,
- * so overlap SURFACES for a human "yes"/"no" rather than silently collapsing two tasks). Skips if
+ * so overlap SURFACES for a "yes"/"no" rather than silently collapsing two tasks). The reader of
+ * that prompt is a WORKER first: it reads both tickets and either merges them or settles the flag
+ * as separate work, and escalates to the user only when it genuinely cannot tell (user ruling,
+ * 2026-09-15: "you better check yourself the both tickets and decide"). Skips if
  * `task` already carries an unanswered flag for the very same candidate, so re-answering other
  * questions on a task already flagged for this pair never piles up duplicate asks. */
 export async function parkMergeCandidate(
@@ -2850,10 +2901,12 @@ export async function parkMergeCandidate(
     ...(task.questions ?? []),
     {
       id: newQuestionId(),
-      ask: encodeMergeCandidateAsk(otherSid, candidate.task.title, candidate.similarity),
+      ask: encodeMergeCandidateAsk(otherSid, candidate.task, task),
       asked_at: new DateTime(),
-      verify: 'user replies "yes"/"merge" (fold this task into the other) or "no" (keep separate)',
-      summary: `possible merge with ${otherSid} "${candidate.task.title}"`,
+      verify:
+        'both tickets were read and the call was made: merged, or recorded as separate work — ' +
+        'the user is asked only when a reader of both genuinely cannot tell',
+      summary: `possible merge with ${otherSid}: ${mergeCandidateLine(candidate.task)}`,
     },
   ];
   await db.query('UPDATE $id SET questions = $questions', { id: task.id, questions });
