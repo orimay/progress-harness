@@ -1,8 +1,25 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
-  import { LanePhase, type BoardAgent, type LaneState } from '../../shared/protocol.ts';
-  import { heldTitle, LANE_COPY, ROLE_TITLE, workerAliveTitle } from '../useBoard';
+  import {
+    type BoardAgent,
+    type BoardTask,
+    LanePhase,
+    type LaneState,
+  } from '../../shared/protocol.ts';
+  import { now } from '../clock';
+  import { openTask } from '../nav';
+  import {
+    heldTitle,
+    LANE_COPY,
+    ROLE_TITLE,
+    EXTERNAL_TITLE,
+    quietFor,
+    quietTitle,
+    runningFor,
+    taskLinkTitle,
+    workerAliveTitle,
+  } from '../useBoard';
 
   /**
    * "IS ANYTHING HAPPENING RIGHT NOW?" — the first question anyone opening this panel has, and
@@ -17,9 +34,24 @@
    *
    * Behaviour is unchanged: the same two emits the old `LanePanel` had, with the same meanings.
    */
-  const props = defineProps<{ lane: LaneState; agents: BoardAgent[] }>();
+  const props = defineProps<{ lane: LaneState; agents: BoardAgent[]; tasks: BoardTask[] }>();
 
-  defineEmits<{ resubscribe: []; setPaused: [boolean] }>();
+  defineEmits<{ setPaused: [boolean]; stopWorkers: [] }>();
+
+  /** Workers this host can still see running — the thing "Stop workers" is aimed at. */
+  const stopTarget = computed(() => props.lane.workersAlive ?? 0);
+
+  const stopLabel = computed(() =>
+    props.lane.stopping
+      ? `Stopping${stopTarget.value > 0 ? ` (${stopTarget.value} left)` : '…'}`
+      : `Stop ${stopTarget.value} worker${stopTarget.value === 1 ? '' : 's'} now`,
+  );
+
+  const stopTitle = computed(() =>
+    props.lane.stopping
+      ? 'Asked every worker to stop (SIGTERM) and waiting for the processes to go. Nothing is killed harder than that: a worker cut off between an edit and the tracker page that records it would lose the work it just did.'
+      : 'End the workers that are running right now, and pause the lanes so nothing replaces them. Each one is asked to stop — what it already recorded on its task stays, and the task goes back to the pool for the next worker.',
+  );
 
   const uiFn = tv({
     slots: {
@@ -28,7 +60,11 @@
       title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
       status: 'text-[13px] font-medium',
       actions: 'flex gap-2 flex-wrap items-center',
-      button: 'rounded-lg text-xs font-medium shrink-0 px-3 py-1.5',
+      // NOT `shrink-0`, and NOT one line. The primary button's label carries a task summary, and a
+      // long summary used to push the button past the panel edge — a nowrap pill wider than its
+      // own container. It wraps inside the panel now and never grows past it.
+      button:
+        'rounded-lg text-xs font-medium px-3 py-1.5 min-w-0 max-w-full text-left whitespace-normal break-words',
       hint: 'text-[11px] text-zinc-500',
       finishing: 'text-[11px] text-amber-300',
       reason: 'text-[11px] text-rose-300',
@@ -42,6 +78,12 @@
       dot: 'w-2 h-2 rounded-full shrink-0',
       workerName: 'font-mono text-zinc-300 shrink-0',
       brief: 'min-w-0 truncate',
+      taskLink:
+        'min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
+      elapsed: 'shrink-0 text-zinc-600 tabular-nums',
+      doing: 'min-w-0 truncate text-zinc-300',
+      quiet: 'shrink-0 text-amber-300',
+      unattended: 'space-y-1 border-t border-zinc-800/70 pt-2',
     },
     variants: {
       tone: {
@@ -60,6 +102,10 @@
         resume: { button: 'bg-emerald-600 hover:bg-emerald-500' },
         primary: { button: 'bg-sky-600 hover:bg-sky-500' },
         secondary: { button: 'bg-zinc-700 hover:bg-zinc-600' },
+        stop: {
+          button:
+            'bg-rose-700 hover:bg-rose-600 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-progress',
+        },
       },
       alive: {
         true: { dot: 'bg-emerald-400' },
@@ -91,7 +137,7 @@
   };
 
   /** Keep a task summary readable inside a button without hiding which task it names. */
-  function clamp(text: string, max = 52): string {
+  function clamp(text: string, max = 80): string {
     return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
   }
 
@@ -108,23 +154,23 @@
       return {
         label: `Continue work on “${clamp(next.taskSummary)}”`,
         title:
-          `Start both lanes. The task lane picks up ${next.taskId ?? 'the next servable task'} — ` +
-          `“${next.taskSummary}” — and the triage lane takes any unprocessed message. ` +
-          'One worker at a time per lane.',
+          `Start every lane. The task lane picks up ${next.taskId ?? 'the next servable task'} — ` +
+          `“${next.taskSummary}” — the triage lane takes any unprocessed message, and the ` +
+          'validate lane checks each task as it is finished. One worker at a time per lane.',
       };
     }
     if (messages > 0) {
       return {
         label: `Continue work — triage ${waiting}`,
         title:
-          `Start both lanes. No task is servable right now, so the triage lane goes first on the ${waiting}; ` +
+          `Start every lane. No task is servable right now, so the triage lane goes first on the ${waiting}; ` +
           'the task lane starts the moment triage files something servable.',
       };
     }
     return {
       label: 'Start watching for work',
       title:
-        'Start both lanes. Nothing is servable and no message is waiting, so no worker spawns yet — ' +
+        'Start every lane. Nothing is servable and no message is waiting, so no worker spawns yet — ' +
         'the lanes attach and the first task or message to arrive is picked up on its own.',
     };
   });
@@ -157,31 +203,59 @@
       tone: 'idle' as const,
       text: 'Watching for work — nothing to pick up yet',
       title:
-        'Both lanes are attached and will pick work up by themselves as soon as a task or a message arrives.',
+        'Every lane is attached and will pick work up by itself as soon as a task or a message arrives.',
     };
   });
 
   /** One row per lane, carrying what the lane is for, what it is doing, and who is doing it. */
   const lanes = computed(() =>
     LANE_COPY.map(copy => {
-      const role = copy.role === 'task' ? 'task' : 'triage';
-      const phase = props.lane[role];
+      const role = copy.role;
+      const phase = props.lane[role] ?? LanePhase.idle;
       // The supervisor's own sentence, only while this lane is the one that is held.
       const reason = phase === LanePhase.held ? props.lane.heldReason?.[role] : undefined;
+      // The validate lane is the one lane that can be IDLE with work behind it: its queue is the
+      // task ids the task lane handed over. Said on the row, because an idle pill over a backlog
+      // reads as "everything is checked" when the opposite is true.
+      const queued = copy.role === 'validate' ? (props.lane.validatePending ?? 0) : 0;
       return {
         ...copy,
         phase,
         reason,
+        queued:
+          queued > 0
+            ? queued === 1
+              ? '1 finished task waiting to be checked'
+              : `${queued} finished tasks waiting to be checked`
+            : '',
         phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
         agents: props.agents.filter(a => a.role === copy.role),
       };
     }),
   );
 
-  /** Workers in a role no lane row shows (today: `validate`), so none is ever silently dropped. */
+  /** Workers in a role no lane row shows, so none is ever silently dropped. Empty today — every
+   *  role has a lane row — and kept because a new role must not vanish from the board. */
   const otherAgents = computed(() =>
     props.agents.filter(a => !LANE_COPY.some(l => l.role === a.role)),
   );
+
+  /**
+   * TASKS THE TRACKER CALLS `in_progress` THAT NO LANE HERE IS HOLDING.
+   *
+   * The reported confusion, exactly: the tracker showed one task running, the lanes showed two
+   * other task ids, and nothing on screen reconciled them. The tracker is shared — a Claude Code or
+   * OpenCode session with the plugin claims tasks in the same database, and a claim from a killed
+   * worker is never released by itself (there is no in_progress reaper) — so "in progress" and
+   * "a lane here is on it" are two different facts and the board now prints both.
+   *
+   * Nothing is written from here. Whose claim it is cannot be known from this side, so the row says
+   * what IS known: it is running according to the tracker, and not by us.
+   */
+  const unattended = computed(() => {
+    const held = new Set(props.agents.filter(a => a.alive && a.taskId).map(a => a.taskId));
+    return props.tasks.filter(t => t.state === 'in_progress' && !held.has(t.id));
+  });
 </script>
 
 <template>
@@ -216,19 +290,25 @@
       <button
         v-else
         :class="ui.button({ intent: 'primary' })"
-        title="Stop spawning new workers in both lanes. A worker already running is left to finish — pause never interrupts work mid-edit."
+        title="Stop spawning new workers in every lane. A worker already running is left to finish — pause never interrupts work mid-edit."
         aria-label="Pause workers — stop starting new ones"
         @click="$emit('setPaused', true)"
       >
         Pause workers
       </button>
+      <!-- The other half of the pair, and a different act: pause stops the NEXT worker, this ends
+           the ones running now. Shown only when there is something to stop, disabled until they are
+           actually gone — the signal is a request, and the button must not claim more than that. -->
       <button
-        :class="ui.button({ intent: 'secondary' })"
-        title="Re-read the tracker and rebuild this board from scratch. Use it if the numbers look stale, or after binding a lane on the Profiles tab."
-        aria-label="Refresh board — re-read the tracker and repaint"
-        @click="$emit('resubscribe')"
+        v-if="stopTarget > 0 || props.lane.stopping"
+        type="button"
+        :disabled="props.lane.stopping"
+        :class="ui.button({ intent: 'stop' })"
+        :title="stopTitle"
+        :aria-label="stopLabel"
+        @click="$emit('stopWorkers')"
       >
-        Refresh board
+        {{ stopLabel }}
       </button>
     </div>
 
@@ -250,8 +330,9 @@
       v-else
       :class="ui.hint()"
     >
-      Both lanes run by themselves — one triage worker per unprocessed message, one task worker per
-      ready task, one at a time in each lane.
+      All three lanes run by themselves — one triage worker per unprocessed message, one task
+      worker per ready task, one validate worker per finished task — one at a time WITHIN a lane,
+      but the lanes run beside each other: a task can be validated while the next one is worked.
     </div>
 
     <div :class="ui.lanes()">
@@ -274,6 +355,13 @@
         </div>
         <div :class="ui.does()">{{ l.does }}</div>
         <div
+          v-if="l.queued"
+          :class="ui.hint()"
+          title="Handed over by the task lane and not checked yet. They are validated oldest first, one at a time, and the queue survives a window reload."
+        >
+          {{ l.queued }}
+        </div>
+        <div
           v-if="l.reason"
           :class="ui.reason()"
           :title="l.phaseTitle"
@@ -295,10 +383,46 @@
             :title="ROLE_TITLE[a.role]"
             >{{ a.name }}</span
           >
+          <!-- WHAT IT IS ON, and a way in. The row used to print the brief line and stop there, so
+               the one thing a reader wants next — the task itself — was a hunt through the Tasks
+               tab by eye. -->
+          <button
+            v-if="a.taskId"
+            type="button"
+            :class="ui.taskLink()"
+            :title="taskLinkTitle(a.taskId, a.taskSummary)"
+            :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
+            @click="openTask(a.taskId)"
+          >
+            {{ a.taskSummary ?? a.taskId }}
+          </button>
           <span
+            v-else
             :class="ui.brief()"
-            :title="`This worker was briefed with task ${a.briefed ?? '(none)'} and works only on it until it returns.`"
-            >briefed on {{ a.briefed ?? 'nothing yet' }}</span
+            :title="`This worker was briefed with: ${a.briefed ?? '(nothing yet)'}. It is not on a single task — a triage worker works one waiting message.`"
+            >{{ a.briefed ?? 'nothing yet' }}</span
+          >
+          <!-- THE WORKER'S OWN LAST MOVE. Everything else on this row is the host describing a
+               process it spawned; this is the page the worker itself asked the tracker for. -->
+          <span
+            v-if="a.taskId && a.briefed"
+            :class="ui.doing()"
+            :title="`What this worker last did through the tracker${a.lastStep ? ` (the ${a.lastStep} page` + (a.lastStepAt ? `, at ${a.lastStepAt}` : '') + ')' : ''}. It comes from the worker's own guide calls, not from watching the process.`"
+            >{{ a.briefed }}</span
+          >
+          <span
+            v-if="runningFor(a.startedAt, now) && a.alive"
+            :class="ui.elapsed()"
+            :title="`This worker started at ${a.startedAt} and has been running that long. The counter ticks every second. Workers are given a long ceiling — a real task takes tens of minutes.`"
+            >{{ runningFor(a.startedAt, now) }}</span
+          >
+          <!-- Busy and stopped-being-anything look identical from the process table; they do not
+               look identical here. -->
+          <span
+            v-if="quietFor(a, now)"
+            :class="ui.quiet()"
+            :title="quietTitle(a)"
+            >quiet {{ quietFor(a, now) }}</span
           >
         </div>
         <div
@@ -324,6 +448,46 @@
       ></span>
       <span :class="ui.workerName()">{{ a.name }}</span>
       <span :class="ui.brief()">{{ a.role }} · briefed on {{ a.briefed ?? 'nothing yet' }}</span>
+    </div>
+
+    <!-- The tracker says these are running; no lane here is on them. Both facts, on one line, so
+         a claim held by another session (or left behind by a killed worker) is never read as this
+         harness's current work. -->
+    <div
+      v-if="unattended.length"
+      :class="ui.unattended()"
+    >
+      <div
+        :class="ui.hint()"
+        :title="EXTERNAL_TITLE"
+      >
+        in progress, but not in a lane here:
+      </div>
+      <div
+        v-for="t in unattended"
+        :key="t.id"
+        :class="ui.worker()"
+      >
+        <span
+          :class="ui.dot({ alive: false })"
+          :title="workerAliveTitle(false)"
+          :aria-label="workerAliveTitle(false)"
+        ></span>
+        <button
+          type="button"
+          :class="ui.taskLink()"
+          :title="taskLinkTitle(t.id, t.summary ?? t.ask)"
+          :aria-label="`Open task ${t.id}, which the tracker marks in progress with no lane here holding it`"
+          @click="openTask(t.id)"
+        >
+          {{ t.summary ?? t.ask }}
+        </button>
+        <span
+          :class="ui.pill({ tone: 'idle' })"
+          :title="EXTERNAL_TITLE"
+          >other session</span
+        >
+      </div>
     </div>
   </section>
 </template>
