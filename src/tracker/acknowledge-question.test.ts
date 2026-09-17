@@ -73,8 +73,13 @@ async function park(db: Surreal, task: TaskRecord, ask: string): Promise<string>
 
 describe('acknowledging an answered question', () => {
   let db: Surreal;
+  // Restored in afterEach: `bun test` runs every file in ONE process, so a left-behind
+  // GUIDE_PROJECT_ROOT reaches the next file — it is what made db/tasks.test.ts's
+  // "neither options nor GUIDE_PROJECT_ROOT supply one" case read this file's temp dir.
+  let priorProjectRoot: string | undefined;
 
   beforeEach(async () => {
+    priorProjectRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
   });
@@ -82,6 +87,8 @@ describe('acknowledging an answered question', () => {
   afterEach(async () => {
     await db.close();
     vi.restoreAllMocks();
+    if (priorProjectRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = priorProjectRoot;
   });
 
   it('carries answered and settled questions, and never the still-open ones', async () => {
