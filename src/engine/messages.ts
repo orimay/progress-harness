@@ -260,6 +260,14 @@ export function workerParentStepBlock(opts: {
    */
   taskLaneAbandoned?: boolean;
   /**
+   * A real task worker was OBSERVED alive by the liveness probe (`taskWorkerLive` in delegate.ts),
+   * even though no wait record names the task it holds. That is the incident this exists for: the
+   * parent never ran the `printf` that writes the record, so an in-progress task with a worker
+   * mid-implementation rendered identically to an abandoned one and the next lane was briefed that
+   * the previous run had died. See `taskLaneRunningLines`.
+   */
+  taskWorkerLive?: boolean;
+  /**
    * Same reading for the TRIAGE lane: the checked-out message's triage run was PROVEN gone. Without
    * it the block says "A triage worker is ALREADY running" over a checkout nobody holds, and asks
    * the parent to work out from the outside whether that is true.
@@ -283,6 +291,7 @@ export function workerParentStepBlock(opts: {
         stepOut: opts.stepOut,
         heldBy: opts.heldBy,
         taskLaneAbandoned: opts.taskLaneAbandoned,
+        taskWorkerLive: opts.taskWorkerLive,
         triageLaneAbandoned: opts.triageLaneAbandoned,
       }),
     );
@@ -592,6 +601,8 @@ function laneSpawnLines(opts: {
   heldBy?: AgentWait;
   /** Liveness proved the in-progress task has NO worker on it: the lane is spawnable after all. */
   taskLaneAbandoned?: boolean;
+  /** Liveness OBSERVED a task worker running, though no record names its task. See `taskLaneRunningLines`. */
+  taskWorkerLive?: boolean;
   /** The same, for the checked-out message: no triage agent is alive, so the lane is spawnable. */
   triageLaneAbandoned?: boolean;
 }): string[] {
@@ -704,7 +715,7 @@ function laneSpawnLines(opts: {
   if (taskLaneHeld) {
     lines.push(
       ...(lines.length > 0 ? [''] : []),
-      ...taskLaneRunningLines(opts.guideCmd, opts.heldBy),
+      ...taskLaneRunningLines(opts.guideCmd, opts.heldBy, opts.taskWorkerLive),
     );
   }
   if (triageLaneHeld) {
@@ -721,7 +732,11 @@ function laneSpawnLines(opts: {
  * worker never ran (or returned without completing) must still be recoverable — by ONE fresh worker
  * briefed with that same task, which is a resume, not a second worker.
  */
-function taskLaneRunningLines(guideCmd: string, heldBy?: AgentWait): string[] {
+function taskLaneRunningLines(
+  guideCmd: string,
+  heldBy?: AgentWait,
+  taskWorkerLive?: boolean,
+): string[] {
   return [
     'A task worker is ALREADY running — wait for it and spend the wait on messages. No second task worker: one task, one worker.',
     ...(heldBy
@@ -730,12 +745,21 @@ function taskLaneRunningLines(guideCmd: string, heldBy?: AgentWait): string[] {
           `  HELD BY ${heldBy.agent} (working ${heldBy.task}, Task call not returned) — live worker, not abandoned. Renew on each hold ` +
             `(lapses on own): ${WAIT_RECORD_COMMAND(heldBy.agent, heldBy.task)}`,
         ]
-      : [
-          '  RESUME PATH — no wait record vouches for a running task worker: task abandoned, not worked. ' +
-            `Spawn ONE fresh "${WORKER_AGENT.task}" now, brief with that task (${guideCmd} step '{"role":"task"}' names it). Not a second worker.`,
-          '  RECORD THE WAIT so gate stops repeating this: `active` is tracker checkout, not liveness. ' +
-            `Say who you spawned on which task, then hold: ${WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>')}`,
-        ]),
+      : taskWorkerLive === true
+        ? [
+            `  ${HOLD_INSTRUCTION(guideCmd)}`,
+            `  OWNER ALIVE — a "${WORKER_AGENT.task}" process is running RIGHT NOW (liveness sentinel in .guide/, owner pid answers signal 0). ` +
+              'No wait record names the task, so the gate cannot say WHICH task it holds — but it is a live worker, not a corpse. ' +
+              'Do NOT brief anyone to resume this task: two workers in one tree interleave edits and one commits the other half-written.',
+            '  RECORD THE WAIT so the gate can name it (and so a worker that dies is detectable): ' +
+              `${WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>')}`,
+          ]
+        : [
+            '  RESUME PATH — no wait record vouches for a running task worker, and no live one was observed: task abandoned, not worked. ' +
+              `Spawn ONE fresh "${WORKER_AGENT.task}" now, brief with that task (${guideCmd} step '{"role":"task"}' names it). Not a second worker.`,
+            '  RECORD THE WAIT so gate stops repeating this: `active` is tracker checkout, not liveness. ' +
+              `Say who you spawned on which task, then hold: ${WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>')}`,
+          ]),
   ];
 }
 

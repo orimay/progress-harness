@@ -17,6 +17,7 @@ import {
   onSubagentStop,
   recordedLaneFromLive,
   type SubagentStopInput,
+  taskWorkerLive,
 } from './delegate.ts';
 import { onStop } from './engine.ts';
 import { TRIAGE_ONE_ITEM_RULE } from './messages.ts';
@@ -1005,5 +1006,40 @@ describe('the both-trees landing rule lives in the doc the task worker reads', (
     const text = laneDoc('../agents/guide-worker.md');
     expect(text).toContain('DRIFTED FORK');
     expect(text).toContain('Neither side is a superset');
+  });
+});
+
+// The POSITIVE liveness claim, which is the one that silences the RESUME PATH — so it is allowlisted
+// rather than read off `laneOfAgentType`'s "not triage, therefore task". Under that rule any
+// subagent at all (an `Explore` fan-out, a code reviewer) would vouch for the task lane, and a task
+// whose worker really did die would then have nothing left to recover it.
+describe('taskWorkerLive', () => {
+  const live = (type: string) => [{ type, description: '', startedAt: null, pid: 1 }];
+
+  it('is true for the task worker under both spellings it spawns as', () => {
+    expect(taskWorkerLive(live('progress-guide:guide-worker'))).toBe(true);
+    expect(taskWorkerLive(live('guide-worker'))).toBe(true);
+  });
+
+  it('is false for the triage worker, whose type CONTAINS guide-worker', () => {
+    expect(taskWorkerLive(live('progress-guide:guide-triage-worker'))).toBe(false);
+    expect(taskWorkerLive(live('guide-triage-worker'))).toBe(false);
+  });
+
+  it('is false for any subagent that is not a worker', () => {
+    for (const type of ['Explore', 'general-purpose', 'superpowers:code-reviewer', 'Plan']) {
+      expect(taskWorkerLive(live(type))).toBe(false);
+    }
+  });
+
+  it('is false for a probe that looked and found nothing, undefined for one that could not look', () => {
+    expect(taskWorkerLive([])).toBe(false);
+    expect(taskWorkerLive(undefined)).toBeUndefined();
+  });
+
+  it('finds the worker among other live agents', () => {
+    expect(
+      taskWorkerLive([...live('Explore'), ...live('progress-guide:guide-worker')]),
+    ).toBe(true);
   });
 });

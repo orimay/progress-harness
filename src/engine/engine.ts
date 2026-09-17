@@ -24,6 +24,7 @@ import {
 } from './core.ts';
 import {
   abandonedLanes,
+  taskWorkerLive,
   chooseWorkers,
   chooseWorkMode,
   heldLanes,
@@ -242,6 +243,14 @@ function decideStop(input: StopInput): StopOutcome {
   // whichever lane it sits in.
   const abandoned = abandonedLanes(counts, input.live);
   const taskLaneAbandoned = abandoned.includes('task');
+  // The state between "a record vouches for the holder" and "the holder was proven gone": the probe
+  // saw an actual task worker running, but no wait record names the task it is on. Before this the
+  // block read the missing record as death and briefed the next lane to RESUME a task a live worker
+  // was mid-implementation on — two agents editing one tree, which is how a peer lane came to commit
+  // another's half-written files. Allowlisted (`taskWorkerLive` in delegate.ts) rather than
+  // `laneAgentLive`, because this silences the resume path and a stray `Explore` subagent must not
+  // be able to do that.
+  const taskWorkerObservedLive = taskWorkerLive(input.live) === true;
   const taskLaneHeld = held.includes('task') && !taskLaneAbandoned;
   // Both pools at once: the parent re-spawns exactly the lanes that still have work — minus the
   // held one, which is the running worker's and must not be spawned into (or budget-reset).
@@ -301,6 +310,7 @@ function decideStop(input: StopInput): StopOutcome {
           stepOut: input.stepOut,
           heldBy,
           taskLaneAbandoned,
+          taskWorkerLive: taskWorkerObservedLive,
           triageLaneAbandoned: abandoned.includes('triage'),
         }),
     askMode: false,

@@ -210,6 +210,34 @@ export function laneAgentLive(
 }
 
 /**
+ * Is an actual TASK WORKER observed alive — the POSITIVE claim, which needs stricter evidence than
+ * `laneAgentLive` above can give.
+ *
+ * `laneOfAgentType` classifies by negation ("not triage, therefore task"), which is right for the
+ * questions that already use it: holding a lane and orphaning a checkout both fail SAFE under it —
+ * an unrelated `Explore`/`general-purpose` subagent only ever makes the gate *less* willing to
+ * release. The question this answers fails the other way. It is what silences the RESUME PATH, so
+ * reading a stray subagent as "the owner is alive" would leave a genuinely abandoned task with
+ * nobody on it and no prose left to recover it. So this is an ALLOWLIST — the same one
+ * `packages/guide-cli/src/live-lane.ts` and `other_lane_live()` in `hooks/subagent.sh` keep, for
+ * exactly this reason (classifying by negation there printed "WORKING — a worker holds a task" over
+ * an empty tracker).
+ *
+ * Matched as a substring so both spawn spellings count: the plugin agent resolves scoped
+ * (`progress-guide:guide-worker`) while a `~/.claude/agents/` copy spawns under its bare name. The
+ * triage worker's type contains `guide-worker` as a substring of `guide-triage-worker`, so triage is
+ * excluded first. `undefined` (harness cannot probe) stays `undefined`: no evidence, not an empty
+ * lane.
+ */
+export function taskWorkerLive(live: LiveAgent[] | undefined): boolean | undefined {
+  if (live === undefined) return undefined;
+  return live.some(agent => {
+    const type = agent.type.toLowerCase();
+    return !type.includes('triage') && type.includes('guide-worker');
+  });
+}
+
+/**
  * At most one agent is EVER in the triage lane at a time (msg:iklnqunxdvxgmgrbq7bx: "I see green
  * and gray agents both triage. Only one should triage at a time! The other must work, not
  * triage!"). A second spawn arriving while the triage lane is already held is routed to TASK work

@@ -2024,6 +2024,87 @@ describe('a task lane whose worker is proven gone is spawned into, not waited on
   });
 });
 
+// AND THE STATE BETWEEN THE TWO: a task worker is OBSERVED ALIVE, but no wait record names the task
+// it holds. The wait record is written by the PARENT, by hand, from prose the gate prints — so every
+// parent that had not yet run that `printf` (a fresh orchestrator, a compacted one, one that never
+// read the line) produced a block that read the missing record as DEATH. Measured incident: a second
+// worker was briefed verbatim "a previous run died without a live worker. You are RESUMING it, not
+// racing a sibling" while the first was mid-implementation — two files it had not written appeared in
+// the tree during a 45s wait. The damage is not the wasted worker, it is the TREE: two agents editing
+// one checkout interleave, and either one committing sweeps up the other half-written files.
+// The evidence that settles it was already in the input and used only NEGATIVELY (to veto a stale
+// lease): `live`, the per-spawn sentinels lifecycle.sh keeps with the owner pid. Read positively it
+// says "a worker process exists RIGHT NOW", which is enough to refuse the resume even when nothing
+// can say which task it is on.
+describe('an observed-live task worker is never briefed away as a dead run', () => {
+  const started = Math.floor(Date.now() / 1000) - 120;
+  const agent = (type: string): LiveAgent[] => [
+    { type, description: 'task lane', startedAt: started, pid: 4242 },
+  ];
+  const gate = (opts: { live?: LiveAgent[]; counts?: GuideCounts }) =>
+    onStop({
+      counts: opts.counts ?? { ...done, open: 75, active: 1, unprocessed: 2 },
+      countsExit: 0,
+      countsOutput: '',
+      continues: 0,
+      stepOut: 'Work: tsk123 "Alpha work"',
+      channel,
+      capability: CLAUDE_CAPABILITY,
+      subagentsEnabled: true,
+      marker: '[marker]',
+      live: opts.live,
+    });
+  const msgOf = (r: ReturnType<typeof gate>) =>
+    r.action === 'block' || r.action === 'release' ? r.message : `(${r.action})`;
+
+  // THE REPRODUCTION: lane one holds tsk123 in progress with a live worker on it and no wait record;
+  // lane two ends a turn and asks the gate what to do. It must not be told to resume.
+  it('says the owner is ALIVE instead of the RESUME PATH when no record names the task', () => {
+    const text = msgOf(gate({ live: agent('progress-guide:guide-worker') }));
+    expect(text).not.toContain('RESUME PATH');
+    expect(text).toContain('A task worker is ALREADY running');
+    expect(text).toContain('OWNER ALIVE');
+    // The two things the brief got wrong, named as such: it is not dead, and it is not resumable.
+    expect(text).toContain('Do NOT brief anyone to resume this task');
+  });
+
+  it('keeps the task lane out of the spawn list while its worker is observed alive', () => {
+    const r = gate({ live: agent('progress-guide:guide-worker') });
+    expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual(['triage']);
+    expect(r.action === 'block' ? r.waiting : undefined).toBe(true);
+  });
+
+  // Same agent spawned from `~/.claude/agents/` resolves under its BARE name; the hook stores
+  // whichever was passed, so both spellings have to count as the same worker.
+  it('recognises the worker under its bare agent name too', () => {
+    expect(msgOf(gate({ live: agent('guide-worker') }))).toContain('OWNER ALIVE');
+  });
+
+  // THE ALLOWLIST, and why it is not `laneAgentLive`: that one classifies by negation, so ANY
+  // subagent the session happens to be running would silence the resume path and strand a task that
+  // really was abandoned. Only a worker is evidence of a worker.
+  it('does not let a stray non-worker subagent vouch for the lane', () => {
+    for (const type of ['Explore', 'general-purpose', 'superpowers:code-reviewer']) {
+      expect(msgOf(gate({ live: agent(type) }))).toContain('RESUME PATH');
+    }
+  });
+
+  // HOW STALE THE EVIDENCE MAY GET, asserted rather than asserted-in-prose: a sentinel is only as
+  // fresh as the probe that verified its pid, and a harness that cannot probe at all supplies none.
+  // "Could not look" must stay on the loud block — the pre-existing behaviour, unchanged.
+  it('keeps the RESUME PATH for a harness that cannot probe at all', () => {
+    expect(msgOf(gate({}))).toContain('RESUME PATH');
+  });
+
+  // Looked, and found nobody: that is the abandoned case, which spawns rather than waits — the
+  // resume path is gone from here because the lane is FREE, not because anyone is holding it.
+  it('still spawns the lane when the probe looked and found no worker', () => {
+    const r = gate({ live: [] });
+    expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual(['triage', 'task']);
+    expect(msgOf(r)).toContain('NO worker on it');
+  });
+});
+
 // THE SAME READING FOR THE TRIAGE LANE, which had none. A message checked out to a triage run that
 // never existed (a diagnostic probe pointed at the real engine did exactly this on 2026-08-29, and
 // the tracker then sat at triaging:1 with no triage worker anywhere) pinned the lane HELD: the
