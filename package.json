@@ -145,10 +145,10 @@
           "markdownDescription": "Automatically run the gate + workers when the tracker has work, without pressing buttons.",
           "default": true
         },
-        "progressHarness.workerTimeoutMs": {
+        "progressHarness.workerIdleMs": {
           "type": "number",
-          "markdownDescription": "Per-worker subprocess ceiling in milliseconds. A task worker needs tens of minutes; at 180000 every one of them was killed mid-work.",
-          "default": 1800000
+          "markdownDescription": "How long a worker may stay SILENT — no `guide step` call, no output — before it is stopped, in milliseconds. This is not a run limit: a worker that keeps working keeps running, because a run cut off mid-task loses everything it has not logged. Replaces the old `workerTimeoutMs` ceiling, which killed workers for being slow.",
+          "default": 600000
         },
         "progressHarness.model": {
           "type": "string",

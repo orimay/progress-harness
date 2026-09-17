@@ -67,7 +67,7 @@ import {
   listUnreportedAnsweredNotes,
   markNotesReported,
 } from './db/notes.ts';
-import { isUnresolved, newQuestionId } from './db/schema.ts';
+import { isUnresolved, msOf, newQuestionId } from './db/schema.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
 import {
   acKey,
@@ -1372,10 +1372,27 @@ async function notifyRunningAgent(
    * `StepState.fromUser`).
    */
   forceNotify = false,
+  /**
+   * Also set `pending_review`, the sticky gate that makes `complete` demand `acknowledgeReview`.
+   * TRUE for every write that CHANGED the task — a new AC, a revision, a note the holder has not
+   * read — because there the holder really does owe a reconcile.
+   *
+   * FALSE for a notice about a call that was REFUSED and wrote nothing (the non-holder park
+   * guard). Nothing changed, so there is nothing to reconcile against, and the sticky flag would
+   * charge the holder an extra `acknowledgeReview` round-trip for a stranger's rejected payload —
+   * measured in guide-cli on task 9k83sgv4adfljkyezuta, where a refusal's own notice set
+   * `pending_review` on the holder's task and its next `complete` was refused by a second gate it
+   * had not been told about.
+   */
+  sticky = true,
 ): Promise<void> {
   if (task.state !== 'in_progress') return;
   if (!forceNotify && lane !== 'triage') return;
   await stampChangeNotice(db, task.id, notice);
+  if (!sticky) {
+    ringChangeBellForProject();
+    return;
+  }
   // Sticky counterpart to the one-shot notice above: `change_notice` clears the instant it is
   // displayed, so a worker that never re-reads `work`/`start` before calling `complete` could
   // still slide a stale run through. `pending_review` survives every read and is a hard gate on
@@ -4560,6 +4577,70 @@ async function precedenceRefusal(
   );
 }
 
+/**
+ * How long a task may hold the one in-progress lane before another lane is allowed to take it.
+ *
+ * `started_at` is declared (db/schema.ts) as "start of the CURRENT in-progress run" — the liveness
+ * stamp — but nothing ever read it to expire a holder, so a worker that died, was killed, or
+ * simply returned without completing left its task `in_progress` FOREVER: every later `start` was
+ * refused with "one task at a time" over a lane nobody was in, and the subagent stop gate handed
+ * that leftover task to whichever worker returned next (measured three times on task
+ * 9k83sgv4adfljkyezuta, notes dx87eee1 / dxdd6881 / dx1381b9).
+ *
+ * Thirty minutes, and NOT cross-checked against the live-agent sentinels in `.guide`
+ * (`readLiveLane`): the lane asking to start is itself a `guide-worker` with a live sentinel of its
+ * own, so "is a task worker running?" is always true at exactly the moment this question is asked
+ * and the sentinels cannot tell the asker apart from the holder (subagents share the parent session
+ * id, pid and environment). The clock is the only signal left that distinguishes them, and the
+ * orchestrator runs one task worker at a time, so a SECOND lane asking for a lane held for half an
+ * hour is already evidence the first one is gone.
+ */
+const HOLDER_LIVENESS_MS = 30 * 60 * 1000;
+
+/**
+ * The holder's last sign of life: its own `start` stamp, or a later `progress` entry.
+ *
+ * NOT `started_at` alone. A worker is stopped for SILENCE, not for duration (the harness window is
+ * `DEFAULT_WORKER_IDLE_MS` in vscode-ext/progress-harness/src/extension/harness.ts), so a run that
+ * keeps logging can legitimately hold a task for hours — and measuring from the claim would declare
+ * the most productive runs dead mid-sentence, handing their task to a second worker. Entries older
+ * than `started_at` belong to a PREVIOUS holder, so they never count towards this one.
+ */
+function lastHolderBeat(active: TaskRecord, startedAt: number): number {
+  const last = active.work_log?.[active.work_log.length - 1];
+  const stamped = last?.match(/^\[([^\]]+)\]/)?.[1];
+  const beat = stamped ? Date.parse(stamped) : Number.NaN;
+  return Number.isNaN(beat) ? startedAt : Math.max(startedAt, beat);
+}
+
+/** Has the in-progress lane been held past `HOLDER_LIVENESS_MS` with nothing to show for it? */
+function holderIsStale(active: TaskRecord, now = Date.now()): boolean {
+  // No stamp at all on an in_progress row breaks the schema's own invariant, so there is no run to
+  // protect — treat it as abandoned rather than as an immortal holder.
+  if (!active.started_at) return true;
+  return now - lastHolderBeat(active, msOf(active.started_at)) >= HOLDER_LIVENESS_MS;
+}
+
+/**
+ * Release a lane whose holder is gone, so the caller can take it. Returns true when it reaped.
+ *
+ * Deliberately LOUD: this is the tracker overruling a state a worker wrote, and a silent reap would
+ * read as "the ban is flaky". `setTaskState(…, 'open')` clears `started_at` with the state, which is
+ * what makes the next `start` a clean claim rather than a second holder on the same row.
+ */
+async function reapStaleHolder(db: Surreal, active: TaskRecord): Promise<boolean> {
+  if (!holderIsStale(active)) return false;
+  await setTaskState(db, active.id, 'open');
+  console.log(
+    clampVerdict(
+      `⚠ ${shortId(active.id)} "${orderText(active)}" has been in-progress with no progress logged for over ${Math.round(
+        HOLDER_LIVENESS_MS / 60000,
+      )} minutes — its holder is gone, so the lane was released and it is back to open.`,
+    ),
+  );
+  return true;
+}
+
 async function runStart(db: Surreal, state: StepState): Promise<number> {
   // The lane rides in every echo this page prints: `start` is reached both by a worker's explicit
   // call and by the task lane's router (which starts the pick instead of recommending it), and a
@@ -4608,7 +4689,9 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     // is exactly what the user stops runs over; the way out is to finish the active one or to
     // `interrupt` (which pauses it in the same call), never to quietly open a second front.
     const active = await activeTask(db);
-    if (active && shortId(active.id) !== sid) {
+    // …unless the lane is held by nobody: a holder past its liveness window is reaped here rather
+    // than standing in the way of the next worker forever (see `reapStaleHolder`).
+    if (active && shortId(active.id) !== sid && !(await reapStaleHolder(db, active))) {
       return promptError(
         { page: 'start', task: sid, ...lane },
         clampVerdict(
@@ -5755,6 +5838,59 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     console.log('{"help":"question"} = full guidance.');
     return 0;
   }
+  // ─── Non-holder park guard ─────────────────────────────────────────────────────────────────
+  // Parking a question RELEASES the task: the `questions[]` write below flips effective state to
+  // 'questions' through the `task_questions_state` DB event, which also clears `started_at`. That
+  // is exactly right when the HOLDER parks its own decision — it is the holder pausing itself —
+  // and exactly wrong when anybody else does it, because nothing in the park path looked at WHO
+  // was calling. Measured on task 9k83sgv4adfljkyezuta (twice): a validator lane parked a question
+  // on a task whose worker was mid-edit; the holder was evicted, the freed lane was taken by
+  // another worker forty seconds later, and the evicted worker could then neither re-start ("one
+  // task at a time") nor write a file (the edit-guard hook refuses every write with no task
+  // in_progress). It had no page left to send.
+  //
+  // The holder cannot be identified per-worker — subagents share the parent session id, pid and
+  // environment — so the only thing a caller can offer is the lane it DECLARES, and this guard
+  // reads it in the strict direction: only `"role":"task"` — the task lane, the one lane that can
+  // be the holder — may park on an in-progress task; every other caller, INCLUDING one that
+  // declares nothing, is refused. (guide-cli's first shape of this guard fired on `"role":"triage"`
+  // alone and treated an unlabelled caller as the holder, which left the eviction reachable by any
+  // lane that simply omitted the field — measured on task r99nea6rr5930k5zu2zh, note dx93e5c3.)
+  //
+  // Refusing rather than parking-without-release is deliberate, and not a preference: an unanswered
+  // question implies `state = 'questions', started_at = NONE` in THREE independent places in
+  // db/schema.ts — the `task_questions_state` event, the repair sweep that re-derives it on every
+  // connect, and `schemaRepairsPending`'s invariant probe — so "park it but keep the holder
+  // in_progress" would be undone by the next connection even if this function wrote it.
+  //
+  // And the case that produced the measurement was never a user decision in the first place: a
+  // validation FINDING belongs on the task as a note or a new task, neither of which touches the
+  // holder's lane.
+  if (task.state === 'in_progress' && state.role !== 'task') {
+    const callerLane = state.role ? { role: state.role } : {};
+    // Not silent — the holder learns a stranger tried to park on its run. `sticky: false`: this
+    // call is REFUSED and writes nothing, so there is nothing for the holder to reconcile against
+    // (see `notifyRunningAgent`'s `sticky` parameter for the measured cost of the other choice).
+    await notifyRunningAgent(
+      db,
+      task,
+      state,
+      'A question park from another lane arrived while you are working this task. It was refused — ' +
+        'nothing was parked and you still hold the task.',
+      state.role,
+      true, // forceNotify: this notice is for the holder whatever lane the caller declared
+      false,
+    );
+    return promptError(
+      { page: 'question', task: sid, ...callerLane },
+      clampVerdict(
+        `${sid} "${orderText(task)}" is in-progress and you have not declared the lane holding it — parking a question here would evict that worker mid-run.`,
+      ),
+      `If you ARE the worker holding ${sid}, say so and re-send the same payload with "role": "task" — parking your OWN decision pauses your own task, which is what that page is for.\n` +
+        `If you are not: a FINDING is not a user decision — record it ({"page":"enrich","task":"${sid}","note":"<what you found>"}) or file it ({"page":"capture","ask":"<one sentence>","summary":"<~10 words>","verify":"<done-when>"}). If it genuinely is the user's call, wait for the holder to finish and park it then.`,
+      '{"help":"question"} = park a user decision · {"help":"enrich"} = tell the working agent something.',
+    );
+  }
   const questionId = newQuestionId();
   const questions = [
     ...(task.questions ?? []),
@@ -6498,7 +6634,9 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
   if (state.to === 'in-progress') {
     if (hasOpenQuestion(task)) return parkedRefusal({ page: 'state', task: sid }, sid);
     const active = await activeTask(db);
-    if (active && shortId(active.id) !== sid)
+    // Same reap `start` applies, asked of the same helper — otherwise this page would still refuse
+    // over a dead holder that `start` has been taught to release.
+    if (active && shortId(active.id) !== sid && !(await reapStaleHolder(db, active)))
       return promptError(
         { page: 'state', task: sid },
         clampVerdict(
@@ -10824,6 +10962,13 @@ const HELP_TOPICS: Record<string, string> = {
     'meantime). The stop gate asks the USER via AskUserQuestion; the answer is recorded with\n' +
     '{"page":"answer","task":"<id>","question":"<question id>","answer":"..."} and reopens the task.\n' +
     'The decision can never be lost or detached from the work it belongs to.\n' +
+    '\n' +
+    'ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: "role": "task". Parking releases the task, so a\n' +
+    'park by anyone other than the worker holding it EVICTS that worker mid-run (it can then\n' +
+    'neither re-start — "one task at a time" — nor edit a file, since the edit guard needs a task\n' +
+    'in-progress). Only a caller that declares the task lane may park on an in-progress task;\n' +
+    'every other caller is refused and the holder is told it happened. Parking your OWN decision\n' +
+    'pauses your OWN task, which is what this page is for.\n' +
     '\n' +
     'PARK ONLY WHAT IS ACTUALLY THEIRS. Before parking, check whether the codebase or the tracker\n' +
     'already answers it — read the components, tests, docs and task bodies that touch it. Park a\n' +

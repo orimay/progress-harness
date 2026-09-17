@@ -40,7 +40,10 @@ export interface WorkerBrief {
   /** The task (or message) this worker is being spawned for — recorded in the worker registry so
    *  a later host can tell which task a dead worker was holding. See `worker-registry.ts`. */
   subject?: string;
-  timeoutMs: number;
+  /** How long a worker may stay SILENT — no `guide step` call, no output — before it is stopped.
+   *  It is NOT a run limit: a worker that keeps working keeps running, however long that takes,
+   *  because everything it has not logged dies with it when it is cut off. */
+  idleMs: number;
   onChunk?: (chunk: string) => void;
   /**
    * Called as the worker WORKS, once per `guide step` call it makes — the only account of what a
@@ -65,6 +68,9 @@ export interface StepObservation {
 
 /** How often the step log is re-read while a worker runs. Cheap: a small append-only file. */
 const STEP_POLL_MS = 2_000;
+
+/** How often the silence watchdog looks; the window itself is `WorkerBrief.idleMs`. */
+const IDLE_CHECK_MS = 5_000;
 
 export interface WorkerOutcome {
   /** Last `guide step` stdout the worker produced (its Step gateway page). */
@@ -125,38 +131,46 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       const log: string[] = [];
       let stdoutBuf = '';
       let child: ChildProcess | null = null;
-      // Timeout: SIGTERM the worker's whole GROUP, so the tools it spawned go with it rather than
-      // outliving it. SIGTERM, not SIGKILL — a worker cut off mid-write is how half-applied tracker
-      // writes happen (see `dedupeById` in db/tasks.ts); one that ignores it is reaped at the next
+      // Liveness, not a stopwatch. A wall-clock limit stops the productive runs — the ones deep
+      // enough in a task to be slow — and everything the worker has not written down goes with it.
+      // So the only thing that ends a run early is SILENCE: no `guide step` call and no output for
+      // `idleMs`, which is a worker that is wedged rather than working.
+      // SIGTERM the worker's whole GROUP, so the tools it spawned go with it rather than outliving
+      // it. SIGTERM, not SIGKILL — a worker cut off mid-write is how half-applied tracker writes
+      // happen (see `dedupeById` in db/tasks.ts); one that ignores it is reaped at the next
       // activation instead.
-      const timer = setTimeout(() => {
+      let lastBeat = Date.now();
+      let silenced = false;
+      const timer = setInterval(() => {
+        if (Date.now() - lastBeat < brief.idleMs) return;
         if (!child?.pid) return;
+        silenced = true;
+        log.push(`no step call or output for ${Math.round(brief.idleMs / 1000)}s — stopping worker`);
         try {
           process.kill(-child.pid, 'SIGTERM');
         } catch {
           child.kill('SIGTERM');
         }
-      }, brief.timeoutMs);
+      }, IDLE_CHECK_MS);
       // What the worker says it is doing, while it does it: the shim appends one block per `guide
-      // step` call, and this reads the ones that appeared since the last tick.
+      // step` call, and this reads the ones that appeared since the last tick. It runs whether or
+      // not anyone is listening, because a step call is also this run's heartbeat.
       let consumed = 0;
-      const stepTimer = brief.onStep
-        ? setInterval(() => {
-            consumed = drainStepLog(stepLog, consumed, brief.onStep!);
-          }, STEP_POLL_MS)
-        : undefined;
+      const stepTimer = setInterval(() => {
+        const next = drainStepLog(stepLog, consumed, brief.onStep ?? (() => undefined));
+        if (next !== consumed) lastBeat = Date.now();
+        consumed = next;
+      }, STEP_POLL_MS);
       let settled = false;
       const finish = (patch: Partial<WorkerOutcome>) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        if (stepTimer) {
-          clearInterval(stepTimer);
-          // The last calls a worker makes are its most telling (`complete`, or a `question` it
-          // parked), and they land between the final tick and the exit — so drain once more before
-          // the shim dir is removed.
-          drainStepLog(stepLog, consumed, brief.onStep!);
-        }
+        clearInterval(timer);
+        clearInterval(stepTimer);
+        // The last calls a worker makes are its most telling (`complete`, or a `question` it
+        // parked), and they land between the final tick and the exit — so drain once more before
+        // the shim dir is removed.
+        drainStepLog(stepLog, consumed, brief.onStep ?? (() => undefined));
         if (child?.pid) releaseWorker(child.pid);
         const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
         cleanup(dir);
@@ -195,12 +209,14 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       child.stdin?.end(brief.brief + '\n');
       child.stdout?.on('data', (d: Buffer) => {
         const s = d.toString();
+        lastBeat = Date.now();
         stdoutBuf += s;
         if (stdoutBuf.length > 200_000) stdoutBuf = stdoutBuf.slice(-200_000);
         brief.onChunk?.(s);
       });
       child.stderr?.on('data', (d: Buffer) => {
         const s = d.toString();
+        lastBeat = Date.now();
         log.push('stderr: ' + s.split('\n').slice(0, 4).join('\n'));
       });
       child.on('error', err => {
@@ -208,7 +224,9 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
         finish({ code: null, canceled: true });
       });
       child.on('close', code => {
-        finish({ code, canceled: false });
+        // A worker we stopped for silence exits like any other; `silenced` is the only thing that
+        // tells this exit apart from a worker that finished and said so.
+        finish({ code, canceled: silenced });
       });
     });
 }

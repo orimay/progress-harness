@@ -26,7 +26,7 @@ const briefOf = (over: Partial<WorkerBrief>): WorkerBrief => ({
   guideCliBin: '/fake/guide',
   nodeBin: '/fake/node',
   projectRoot: process.cwd(),
-  timeoutMs: 30_000,
+  idleMs: 30_000,
   ...over,
 });
 
@@ -91,6 +91,61 @@ describe('worker command carries the chosen effort level', () => {
     expect(argv[argv.indexOf('--effort') + 1]).toBe('max');
     expect(argv[argv.indexOf('--model') + 1]).toBe('claude-opus-5');
   });
+});
+
+describe('a run ends on silence, never on duration', () => {
+  /** A stub `claude` that lives for `lifeMs`, ticking a real step block every `beatMs` (0 = never
+   *  makes a sound). It writes blocks in the shim's own format, so the heartbeat is measured
+   *  through `drainStepLog` rather than through a test-only signal. */
+  const stubWorker = (dir: string, lifeMs: number, beatMs: number): string => {
+    const req = Buffer.from(
+      JSON.stringify({ page: 'progress', task: 'task:a' }),
+      'utf8',
+    ).toString('base64');
+    const beat =
+      beatMs > 0
+        ? `  printf '# req ${req}\\nlogged\\n--end--\\n' >> "$GUIDE_STEP_LOG"\n  sleep ${beatMs / 1000}\n`
+        : `  sleep ${lifeMs / 1000}\n`;
+    const rounds = beatMs > 0 ? Math.ceil(lifeMs / beatMs) : 1;
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      `#!/bin/sh\ncat > /dev/null\nfor i in $(seq ${rounds}); do\n${beat}done\nexit 0\n`,
+    );
+    chmodSync(stub, 0o755);
+    return stub;
+  };
+
+  const withStubbedPath = async <T>(dir: string, fn: () => Promise<T>): Promise<T> => {
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    try {
+      return await fn();
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  };
+
+  it('lets a worker outlive the window as long as it keeps calling the tracker', async () => {
+    // MEASURED 2026-09-17: under a wall-clock ceiling, a worker 30 minutes into a task — logging
+    // all the way — was SIGTERMed for being slow, and everything it had not written down went with
+    // it. Talking is what proves a run is alive; taking a long time is not evidence of anything.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-idle-live-'));
+    stubWorker(dir, 3_000, 500);
+    const out = await withStubbedPath(dir, () => planWorker(briefOf({ idleMs: 1_500 }))());
+    expect(out.canceled).toBe(false);
+    expect(out.code).toBe(0);
+    expect(out.durationMs).toBeGreaterThan(1_500);
+  }, 20_000);
+
+  it('stops a worker that has said nothing at all for the whole window', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-idle-wedged-'));
+    stubWorker(dir, 30_000, 0);
+    const out = await withStubbedPath(dir, () => planWorker(briefOf({ idleMs: 1_000 }))());
+    expect(out.canceled).toBe(true);
+    // Stopped on ITS silence, not on some fixed run length: far short of the 30s it wanted.
+    expect(out.durationMs).toBeLessThan(15_000);
+  }, 40_000);
 });
 
 describe('what a worker DID, read from the calls it made', () => {

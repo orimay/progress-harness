@@ -71,7 +71,8 @@ export interface HarnessContext {
   /** Project root the tracker data lives in (also the agents' working directory). */
   projectRoot: string;
   /** Per-worker subprocess ceiling. Default 3 minutes. */
-  workerTimeoutMs?: number;
+  /** Silence window, not a run ceiling — see `WorkerBrief.idleMs`. */
+  workerIdleMs?: number;
   onUpdate?: WorkerReporter;
 }
 
@@ -281,7 +282,7 @@ export async function runWorker(
   });
 
   const brief = await briefText(ctx, role, taskId, messageId, resume);
-  const timeoutMs = ctx.workerTimeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+  const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
   const run = planWorker({
     role,
     model: asg.model,
@@ -292,7 +293,7 @@ export async function runWorker(
     nodeBin: ctx.nodeBin,
     projectRoot: ctx.projectRoot,
     subject: taskId ?? messageId,
-    timeoutMs,
+    idleMs,
     onStep: step =>
       ctx.onUpdate?.({
         agent: `worker-${role}`,
@@ -321,7 +322,7 @@ export async function runWorker(
       lane: role,
       taskId,
       state: 'failed',
-      message: `worker ${role} did not return before ${Math.round(timeoutMs / 1000)}s limit`,
+      message: `worker ${role} went silent for ${Math.round(idleMs / 1000)}s and was stopped`,
     });
   } else {
     ctx.onUpdate?.({
@@ -367,9 +368,11 @@ async function briefText(
     // The cadence is what makes the board's quiet warning mean something. Without it, "no tracker
     // call in 10 minutes" reads the same for a worker deep in a build and one that has stopped
     // being anything — and the user gets the "working, nothing happening" board this fixes.
-    'Do not go longer than ~10 minutes of work without one: the board reads your tracker calls as the ' +
-    'signal that you are still going, and a long silence is shown to the user as a worker that may be stuck. ' +
-    'If a step is genuinely long (a build, a big read), log what you are about to do before you start it. ' +
+    'There is NO time limit on your run — take as long as the task genuinely needs — but do not go longer ' +
+    'than ~10 minutes without a tracker call: those calls are the only signal that you are still going, and ' +
+    'a worker silent for longer than that is treated as wedged and STOPPED, losing everything it has not logged. ' +
+    'If a step is genuinely long (a build, a big read, a long test run), log what you are about to do BEFORE you ' +
+    'start it, and log again as soon as it returns. ' +
     'ALSO record the reasoning in the same log, prefixed inside "text": "[finding] <what you learned that was not obvious>" ' +
     'when you discover something, and "[decision] <what you chose and why>" when you discard an approach or pick one. ' +
     'A later resume and the validator read exactly these words, so write them for an engineer who was not in the room.';
@@ -512,17 +515,20 @@ function sleep(ms: number): Promise<void> {
 const HARD_GATE_BOUND = 50;
 const HARNESS_POLL_MS = 5_000;
 /**
- * Per-worker subprocess ceiling. NOT a tuning knob — it is what makes the task lane livable.
+ * How long a worker may stay SILENT before it is stopped. NOT a run ceiling — that distinction is
+ * what makes the task lane livable.
  *
- * MEASURED 2026-09-15 (task kcuqddl50xvkwpxtawxa): at the old 180_000 this killed EVERY task
- * worker mid-work. Six consecutive harness task/validate sessions that day ran 118s, 148s, 172s,
- * 173s, 176s, 177s — all pinned against the 3-minute wall, none of them able to reach a
- * completion. The task therefore never left `open`, so the supervisor re-served the same row,
- * hit its back-to-back attempt cap and painted `held` — which is exactly the "I don't see task
- * workers doing anything" the user reported. A real task worker reads a tracker page, the code,
- * runs a check and commits: tens of minutes, not three.
+ * MEASURED 2026-09-15 (task kcuqddl50xvkwpxtawxa): a 180_000 ceiling killed EVERY task worker
+ * mid-work — six consecutive sessions at 118s, 148s, 172s, 173s, 176s, 177s, all pinned against
+ * the wall, none able to reach a completion, so the row never left `open` and the lane painted
+ * `held`. Raising the wall to 1_800_000 moved the problem rather than fixing it: MEASURED
+ * 2026-09-17, a worker on task r99nea6rr5930k5zu2zh spent 30 minutes implementing both halves of
+ * its task across two trees, was SIGTERMed at the wall, and the next worker resumed from a log
+ * that could only describe what was done, not carry it. A wall-clock limit is a bet that slow
+ * means stuck, and the productive runs are the slow ones.
  *
- * The ceiling still exists, because a hung subprocess must not own the lane forever — it is just
- * set where only a genuinely stuck worker can reach it.
+ * So what ends a run early is silence, not duration: no `guide step` call and no output for this
+ * long is a worker that is wedged, and the brief tells workers to log progress well inside the
+ * window (see `progressRule`). A hung subprocess still cannot own the lane forever.
  */
-const DEFAULT_WORKER_TIMEOUT_MS = 1_800_000;
+const DEFAULT_WORKER_IDLE_MS = 600_000;

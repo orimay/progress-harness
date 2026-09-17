@@ -85,7 +85,7 @@ function laneSpawner(roles: RoleBinding[], gate?: Promise<void>) {
       guideCliBin: '/tmp/guide-cli.cjs',
       nodeBin: process.execPath,
       projectRoot: '/tmp',
-      timeoutMs: 1_000,
+      idleMs: 1_000,
     });
     const worker: SpawnedWorker = { argv: [cmd, ...args], killed: false, finished: false };
     workers.push(worker);
@@ -221,7 +221,7 @@ describe('model + effort changed while a worker runs', () => {
       guideCliBin: '/tmp/guide-cli.cjs',
       nodeBin: process.execPath,
       projectRoot: '/tmp',
-      timeoutMs: 1_000,
+      idleMs: 1_000,
     });
     expect(args).not.toContain('--effort');
   });

@@ -663,7 +663,7 @@ function buildHarnessContext(context: vscode.ExtensionContext): HarnessContext |
     guideCliBin: join(context.extensionUri.fsPath, 'dist', 'guide-cli.cjs'),
     nodeBin: process.execPath,
     projectRoot,
-    workerTimeoutMs: cfg.get<number>('workerTimeoutMs', 1_800_000),
+    workerIdleMs: cfg.get<number>('workerIdleMs', 600_000),
     onUpdate: upd => {
       applyWorkerUpdate(upd);
       // `working` is the same run as `starting` seen a moment later — one line per worker per
