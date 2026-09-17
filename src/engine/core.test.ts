@@ -993,7 +993,14 @@ describe('normalizeCounts', () => {
         feedback: 0,
         unprocessed_messages: 2,
       }),
-    ).toEqual({ ...done, unprocessed: 2, triaging: 0, remaining: 0, parked: 0 });
+    ).toEqual({
+      ...done,
+      unprocessed: 2,
+      triaging: 0,
+      remaining: 0,
+      parked: 0,
+      stopRequested: false,
+    });
   });
 
   it('makes raw guide-cli counts with only unprocessed messages actionable', () => {
@@ -1017,6 +1024,7 @@ describe('normalizeCounts', () => {
       triaging: 0,
       remaining: 0,
       parked: 0,
+      stopRequested: false,
     });
     expect(normalizeCounts({ ...done, unprocessed: 3, triaging: 1 })).toEqual({
       ...done,
@@ -1024,6 +1032,7 @@ describe('normalizeCounts', () => {
       triaging: 1,
       remaining: 0,
       parked: 0,
+      stopRequested: false,
     });
   });
 
@@ -1033,8 +1042,15 @@ describe('normalizeCounts', () => {
       remaining: 35,
       parked: 12,
       triaging: 0,
+      stopRequested: false,
     });
-    expect(normalizeCounts({ ...done })).toEqual({ ...done, remaining: 0, parked: 0, triaging: 0 });
+    expect(normalizeCounts({ ...done })).toEqual({
+      ...done,
+      remaining: 0,
+      parked: 0,
+      triaging: 0,
+      stopRequested: false,
+    });
   });
 
   it('returns null for non-object input so callers fail closed', () => {
@@ -1262,12 +1278,18 @@ describe('two-worker parent context', () => {
     for (const text of texts) {
       // The cost is named, not deleted.
       expect(text).toContain('ties you up for its whole run');
-      // …and each of the three things that keep messages moving anyway.
-      // NOT the PreToolUse sweep, which was the old claim and was false — hooks do not fire inside
-      // a subagent, and a parent held in a Task call makes no tool calls of its own. The resident
-      // triage worker is what actually captures mid-run.
-      expect(text).toContain('captured into the tracker by the resident triage worker');
-      expect(text).toContain('TRIAGE lane keeps converting the queue alongside the running worker');
+      // …and the honest account of what does and does not keep messages moving. TWO wrong claims
+      // have stood here: the PreToolUse sweep (hooks do not fire inside a subagent, and a parent
+      // held in a Task call makes no tool calls of its own) and then the RESIDENT TRIAGE WORKER,
+      // which was true only while a residency wait kept one alive to sweep. Task
+      // e8psvvpneuj8kpyyx6bx removed that wait, so nothing captures mid-run and the sentence must
+      // say so — a gap named is a gap the next reader does not close by reviving the waiter.
+      expect(text).toContain('NOT captured while you are held');
+      expect(text).toContain('swept the moment your turn ends');
+      expect(text).not.toContain('resident triage worker');
+      expect(text).toContain(
+        'TRIAGE lane keeps converting whatever is ALREADY queued alongside the running worker',
+      );
       expect(text).toContain('push channel tells that worker alone');
       // The user's conditional policy, both halves.
       expect(text).toContain('WAITS by default');
@@ -1464,11 +1486,18 @@ describe('task lane while a task is already in progress', () => {
 
   it('keeps the spawn instruction when tasks are open and none is in progress', () => {
     const text = gate({ ...done, open: 75 });
-    // BOTH lanes: dispatching the foreground task worker is the last moment the parent is free, so
-    // the triage worker that will have to capture and triage mid-run goes out in the same message.
-    expect(text).toContain('Spawn a FRESH worker for BOTH lanes CONCURRENTLY');
+    // The TASK lane alone: the queue is empty, and an empty triage lane is no longer dispatched
+    // alongside the task worker (task gh4c48g6k711mimdsp71 — a spawn over nothing is the green
+    // lane the user reported). With a message queued this reads "BOTH lanes CONCURRENTLY" again,
+    // which the case below pins.
+    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
     expect(text).toContain('EXACTLY ONE task');
     expect(text).not.toContain('ALREADY running');
+  });
+
+  it('names BOTH lanes as soon as the queue is not empty', () => {
+    const text = gate({ ...done, open: 75, unprocessed: 1 });
+    expect(text).toContain('Spawn a FRESH worker for BOTH lanes CONCURRENTLY');
   });
 
   it("leaves the triage lane's spawn instruction untouched while a task runs", () => {
@@ -1719,7 +1748,7 @@ describe('quiet repeat-wait while a task worker runs', () => {
 
   it('never quiets a stop that is not a wait at all', () => {
     const text = msgOf(gate({ counts: { ...done, open: 75 }, repeatWait: true }));
-    expect(text).toContain('Spawn a FRESH worker for BOTH lanes CONCURRENTLY');
+    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
   });
 
   // The quiet line SPEAKS for the task lane, so it may only stand in for the task lane's block. A
@@ -2717,5 +2746,56 @@ describe('cli round-trip — in-process (vendored cli.ts replaces the upstream b
       }),
     ) as { mode: string };
     expect(out.mode).toBe('inline');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The graceful stop — "stop both lanes after they are done with the current triage/task"
+// (msg:gffch5tvjwgv2jh6z1pj). the tracker owns the state (`.guide/stop-requested`, reported as
+// `stop_requested`); everything below is the half that decides, and the promise it has to keep is
+// narrow: WITHHOLD THE NEXT SPAWN, touch nothing that is already running.
+// ---------------------------------------------------------------------------
+describe('stop_requested', () => {
+  const stopped: GuideCounts = { ...done, open: 3, unprocessed: 2, stopRequested: true };
+
+  it('is read off raw counts in either spelling, and absent means not stopped', () => {
+    expect(normalizeCounts({ ...done, stop_requested: true })?.stopRequested).toBe(true);
+    expect(normalizeCounts({ ...done, stopRequested: true })?.stopRequested).toBe(true);
+    expect(normalizeCounts({ ...done })?.stopRequested).toBe(false);
+    // A truthy non-boolean is NOT a stop: only guide-cli writes this field, and a lane that
+    // quiesces on a malformed tracker read is a session that silently stops working.
+    expect(normalizeCounts({ ...done, stop_requested: 'yes' })?.stopRequested).toBe(false);
+  });
+
+  const stop = (counts: GuideCounts) =>
+    onStop({
+      counts,
+      countsExit: 0,
+      countsOutput: '',
+      continues: 0,
+      stepOut: 'STEP {"page":"start"}',
+      channel,
+      capability: CLAUDE_CAPABILITY,
+    });
+
+  it('ends the session idle even with open tasks and unprocessed messages left', () => {
+    const r = stop(stopped);
+    expect(r).toMatchObject({ action: 'release', reason: 'stopped' });
+    // A release, not an allow: the harness still runs its commit gate and still prints, so a
+    // stopped session reads as deliberate rather than as one that died.
+    expect(r.action === 'release' && r.message).toContain('GRACEFUL STOP');
+    expect(r.action === 'release' && r.message).toContain('resume');
+  });
+
+  it('demands both lanes again the moment the request is cleared', () => {
+    const r = stop({ ...stopped, stopRequested: false });
+    expect(r.action).toBe('block');
+    expect(r.action === 'block' && r.respawnRoles).toEqual(['triage', 'task']);
+  });
+
+  it('carries no spawn demand while stopped — the release has no roles to refill', () => {
+    const r = stop(stopped);
+    expect((r as { respawnRoles?: WorkerRole[] }).respawnRoles).toBeUndefined();
+    expect((r as { respawnWorker?: boolean }).respawnWorker).toBeUndefined();
   });
 });

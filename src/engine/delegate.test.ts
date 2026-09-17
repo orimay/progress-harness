@@ -90,20 +90,42 @@ describe('chooseWorkers', () => {
     ).toEqual(['triage']);
   });
 
-  // The task lane is spawned in the FOREGROUND, which holds the parent for the whole run: no
-  // UserPromptSubmit for a message typed meanwhile (Claude Code queues it), and no hooks (none fire
-  // inside a subagent). So a triage worker has to already be waiting when the parent blocks, or the
-  // message is captured by nobody until the turn ends — the regression this pair pins.
-  it('spawns a triage worker with the task lane it dispatches, even with an empty queue', () => {
+  // THE EMPTY-QUEUE DECISION, and the report it answers (task gh4c48g6k711mimdsp71, user verbatim:
+  // "i see 0 messages to triage, but triage lane is green. must go gray (dead) when nothing to
+  // triage"). NO RE-DISPATCH: an empty queue gets no triage worker, at the dispatch moment or at
+  // any other, so there is no run to show green over nothing.
+  //
+  // What this replaces: the lane WAS spawned empty alongside every task dispatch, because a
+  // foreground task worker holds the parent for its whole run (no UserPromptSubmit for a message
+  // typed meanwhile — Claude Code queues it — and no hooks, none fire inside a subagent), so the
+  // idea was to have a triage worker already in place before the parent went dark. That only
+  // worked while a RESIDENCY WAIT kept it alive to sweep; task e8psvvpneuj8kpyyx6bx removed the
+  // wait, after which the pre-spawned worker read the empty queue and returned within seconds —
+  // covering nothing, and putting a green agent on screen once per dispatch. Do not bring it back:
+  // whatever lands while the parent is blocked is the supervisor's LIVE SELECT to notice.
+  it('spawns NO triage worker with an empty queue, not even at the task-lane dispatch moment', () => {
     expect(chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: { ...done, open: 1 } })).toEqual([
-      'triage',
       'task',
     ]);
+    // …and not with a backlog either, at any open/active shape the dispatch moment could take.
+    expect(chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: { ...done, open: 9 } })).toEqual([
+      'task',
+    ]);
+    expect(
+      chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: { ...done, open: 2, active: 1 } }),
+    ).toEqual(['task']);
+    // The queue is the ONLY thing that spawns the lane: one message is enough, on its own.
+    expect(
+      chooseWorkers({
+        capability: CLAUDE_CAPABILITY,
+        counts: { ...done, open: 1, unprocessed: 1 },
+      }),
+    ).toEqual(['triage', 'task']);
   });
 
   // Once the foreground worker IS running, the parent is inside its Task call and can act on
-  // nothing — the resident triage worker is kept alive from there by its own SubagentStop gate
-  // (`triageResidentWait`), not by asking a blocked parent to spawn one.
+  // nothing — a triage worker spawned there works its one item and returns like any other; nothing
+  // keeps it resident (task e8psvvpneuj8kpyyx6bx).
   it('asks for no triage worker on a stop the blocked parent cannot act on', () => {
     expect(
       chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: { ...done, active: 1 } }),
@@ -209,6 +231,31 @@ describe('onSubagentStop', () => {
     expect(residentStop(true)).toEqual({ action: 'allow' });
     expect(residentStop(false)).toEqual({ action: 'allow' });
     expect(residentStop(undefined)).toEqual({ action: 'allow' });
+  });
+
+  // THE WHOLE EMPTY-QUEUE DECISION, in one case, because the defect needs BOTH halves to be true
+  // at once (task gh4c48g6k711mimdsp71, user verbatim: "i see 0 messages to triage, but triage lane
+  // is green. must go gray (dead) when nothing to triage"). A lane goes gray when no run is alive
+  // in it, so an empty queue must produce NO HOLD on the worker that is finishing and NO
+  // RE-DISPATCH of a fresh one behind it — either half alone leaves the lane green.
+  it('ends a triage run on an empty queue and dispatches nothing behind it', () => {
+    const emptyQueue: GuideCounts = { ...done, open: 4, unprocessed: 0, triaging: 0 };
+    // NO HOLD — the finishing worker is let go, whatever else the tracker is doing. `allow` is the
+    // only result that ends the run: `block` keeps it turning, which is what shows green.
+    const stopped = onSubagentStop({
+      counts: emptyQueue,
+      countsExit: 0,
+      countsOutput: '',
+      continues: 0,
+      stepOut: 'STEP {"page":"triage","role":"triage"}\n\nNothing to triage.',
+      channel,
+      role: 'triage',
+      taskLaneLive: true,
+    });
+    expect(stopped).toEqual({ action: 'allow' });
+    // NO RE-DISPATCH — and the task lane is untouched, so this is the triage lane going quiet, not
+    // the gate going quiet.
+    expect(chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: emptyQueue })).toEqual(['task']);
   });
 
   // The tracker's own checkout used to hold the lane too, as a second signal when the liveness
@@ -529,11 +576,19 @@ describe('spawn instructions the running session can follow', () => {
     expect(gateMessage({ ...done, unprocessed: 1 })).toMatch(/start|restart/i);
   });
 
-  // Task work with an EMPTY queue used to name the task lane alone. It now names both, because a
-  // triage worker that is not already waiting when the parent blocks cannot be spawned later: the
-  // parent is inside its Task call for the whole run.
-  it('spawns the triage lane alongside the task lane even with nothing queued', () => {
+  // The PROSE half of the empty-queue decision (task gh4c48g6k711mimdsp71). The gate names the lanes
+  // the parent is to spawn, so naming the triage lane over an empty queue IS the re-dispatch, in
+  // the one place the parent actually reads. Task work with nothing queued names the task lane
+  // alone, as it did before the pre-spawn was added.
+  it('does not name the triage lane when nothing is queued', () => {
     const msg = gateMessage({ ...done, open: 2 });
+    expect(msg).toContain('progress-guide:guide-worker');
+    expect(msg).not.toContain('progress-guide:guide-triage-worker');
+  });
+
+  // …and it is still named the moment there IS a message, so this cannot silently kill the lane.
+  it('still names the triage lane alongside the task lane once a message is queued', () => {
+    const msg = gateMessage({ ...done, open: 2, unprocessed: 1 });
     expect(msg).toContain('progress-guide:guide-worker');
     expect(msg).toContain('progress-guide:guide-triage-worker');
   });
@@ -1038,8 +1093,38 @@ describe('taskWorkerLive', () => {
   });
 
   it('finds the worker among other live agents', () => {
+    expect(taskWorkerLive([...live('Explore'), ...live('progress-guide:guide-worker')])).toBe(true);
+  });
+});
+
+describe('the graceful stop and the two lanes', () => {
+  const stopped: GuideCounts = { ...openWork, unprocessed: 2, stopRequested: true };
+
+  it('refuses to delegate at all — no lane worker is spawned', () => {
+    expect(chooseWorkMode({ capability: CLAUDE_CAPABILITY, counts: stopped })).toBe('inline');
+    expect(chooseWorkers({ capability: CLAUDE_CAPABILITY, counts: stopped })).toEqual([]);
+    // Both lanes, not just the one with the bigger pool: unprocessed messages would normally put
+    // triage on the list next to task.
     expect(
-      taskWorkerLive([...live('Explore'), ...live('progress-guide:guide-worker')]),
-    ).toBe(true);
+      chooseWorkers({
+        capability: CLAUDE_CAPABILITY,
+        counts: { ...stopped, stopRequested: false },
+      }),
+    ).toEqual(['triage', 'task']);
+  });
+
+  it('does NOT cut a running worker loose mid-unit', () => {
+    // AC2, and the reason the flag is read here and nowhere else: a worker released while it still
+    // holds a checked-out task leaves exactly the abandoned checkout a graceful stop exists to
+    // avoid. The in-flight unit finishes on its own gate, and the stop only bites at the next spawn.
+    const r = onSubagentStop({
+      counts: stopped,
+      countsExit: 0,
+      countsOutput: '',
+      continues: 0,
+      stepOut: 'STEP 7 …',
+      channel,
+    });
+    expect(r).toMatchObject({ action: 'block', reason: 'step' });
   });
 });

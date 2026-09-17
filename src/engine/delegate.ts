@@ -42,6 +42,11 @@ export interface WorkModeInput {
  * the LLM (inline). Questions and broken-tracker states are never delegated.
  */
 export function chooseWorkMode(input: WorkModeInput): WorkMode {
+  // THE GRACEFUL STOP, at the one place every lane spawn is decided: `chooseWorkers` returns []
+  // for any mode that is not `worker`, so refusing the mode here is refusing every spawn — the
+  // parent's stop gate and the prompt-time context switch alike. It is not a kill: a worker that
+  // is already running is never consulted about this, so its unit finishes and its writes land.
+  if (input.counts?.stopRequested === true) return 'inline';
   if (!canDealWithSubagents(input.capability, { enabled: input.subagentsEnabled })) return 'inline';
   if (input.askMode === true) return 'inline';
   if (!input.counts) return 'inline';
@@ -65,26 +70,31 @@ export function chooseWorkers(input: WorkModeInput): WorkerRole[] {
   if (chooseWorkMode(input) !== 'worker' || !input.counts) return [];
   const roles: WorkerRole[] = [];
   const taskWork = input.counts.open > 0 || input.counts.active > 0;
-  // The DISPATCH moment: a task worker is about to be spawned (open work, nothing in progress yet).
-  const taskLaneDispatch = input.counts.open > 0 && input.counts.active === 0;
-  // The triage lane is spawned for work it HAS — and also, with an empty queue, whenever the task
-  // lane is about to run. A foreground task worker holds the parent for its whole run, and a
-  // message typed during that run reaches neither UserPromptSubmit (Claude Code queues it) nor any
-  // hook (none fire inside a subagent): the only thing still running our code is a worker, so if
-  // the triage lane is empty at spawn time there is nobody left to capture or triage that message
-  // until the turn ends — measured 3m24s to 31m48s of pure capture latency on the session that
-  // produced this rule. Spawning the lane BEFORE the parent blocks costs one backgrounded worker
-  // sitting in a bounded LIVE SELECT wait, and buys the user the "triaged the moment I send it"
-  // behaviour they asked for. Occupancy still gates it: a held triage lane is not spawned into
-  // (heldLanes), so this can never produce a second triage worker.
+  // THE TRIAGE LANE IS SPAWNED FOR WORK IT HAS, AND FOR NOTHING ELSE (task gh4c48g6k711mimdsp71,
+  // the user's own report: "i see 0 messages to triage, but triage lane is green. must go gray
+  // (dead) when nothing to triage").
   //
-  // It is tied to the DISPATCH moment rather than to "a task worker exists", because that is the
-  // last moment the parent is free: once the foreground worker is running, the parent's own gate is
-  // a quiet wait it can do nothing about, and asking it to spawn there would only add noise to a
-  // stop it cannot act on. That worker then works its one item and RETURNS — it is never kept
-  // resident (task e8psvvpneuj8kpyyx6bx); whatever arrives after it is the supervisor's live
-  // subscription to notice, not an idle agent's to sit and wait for.
-  if (input.counts.unprocessed > 0 || taskLaneDispatch) roles.push('triage');
+  // What used to stand here: an EMPTY triage lane was also spawned at the DISPATCH moment (open
+  // work, nothing in progress yet), i.e. the last moment the parent is free before a FOREGROUND
+  // task worker holds it for its whole run. The premise was capture latency — a message typed
+  // during that run reaches neither UserPromptSubmit (Claude Code queues it) nor any hook (none
+  // fire inside a subagent), measured at 3m24s to 31m48s before anything picked it up — so the
+  // lane was put in place BEFORE the parent blocked, to be the one thing still running our code.
+  //
+  // THAT PREMISE IS DEAD, and it died in this file. It only ever worked because the pre-spawned
+  // worker STAYED ALIVE, parked in a bounded residency wait that swept the transcript while it
+  // waited. Task e8psvvpneuj8kpyyx6bx removed the wait outright ("if there's nothing to triage,
+  // the agent must die, not wait!" — see the docblock above `isDispatchPage`), so what this clause
+  // actually spawned afterwards was a worker that read an empty queue and returned within seconds,
+  // covering none of a run that lasts minutes. It bought nothing and cost exactly the symptom the
+  // user filed: a green triage agent over an empty queue, once per task dispatch.
+  //
+  // Nothing replaces it here, deliberately: whatever arrives while the parent is blocked is the
+  // supervisor's live subscription to notice (`extension/triage-supervisor.ts` holds a LIVE SELECT
+  // on the `message` table and spawns a FRESH worker on the write), not an idle agent's to sit and
+  // wait for. An empty lane gets no worker, so an empty lane reads as dead — which is the whole
+  // point of the report.
+  if (input.counts.unprocessed > 0) roles.push('triage');
   if (taskWork) roles.push('task');
   return roles;
 }

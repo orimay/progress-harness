@@ -330,10 +330,24 @@ export function workerParentStepBlock(opts: {
 const ONE_TASK_PER_WORKER =
   '  Task worker executes THAT ONE task and returns. Returning while other work open = NORMAL, not stall — keep spawning a fresh worker while open tasks remain; one at a time.';
 
+/**
+ * WHAT THIS SENTENCE USED TO CLAIM, AND WHY IT NO LONGER MAY (task gh4c48g6k711mimdsp71).
+ *
+ * It told the parent that a mid-run message is "captured into the tracker by the resident triage
+ * worker (its wait sweeps transcript)". There is no resident triage worker: task
+ * e8psvvpneuj8kpyyx6bx removed the residency wait, and with it the sweep that wait performed. The
+ * sentence outlived the mechanism it described, and it is the prose half of the same defect —
+ * it is what told a parent the triage lane legitimately sits alive over an empty queue.
+ *
+ * The honest cost is stated instead: while you are held in a foreground Task call nothing of ours
+ * is running that can capture, so the message waits for your turn to end. That is a real gap, not
+ * a comfortable one, and naming it is what keeps the next reader from re-inventing a resident
+ * waiter to close it.
+ */
 const TASK_LANE_FOREGROUND_TRADEOFF =
   '  Foreground ties you up for its whole run — user sees the worker. Mid-run messages: ' +
-  'captured into the tracker by the resident triage worker (its wait sweeps transcript, hooks dont fire in subagent); ' +
-  'TRIAGE lane keeps converting the queue alongside the running worker; push channel tells that worker alone if triage changes its task. ' +
+  'NOT captured while you are held — hooks dont fire in a subagent and you make no tool calls of your own, so the client queues them and they are swept the moment your turn ends; ' +
+  'TRIAGE lane keeps converting whatever is ALREADY queued alongside the running worker; push channel tells that worker alone if triage changes its task. ' +
   'New message WAITS by default unless it updates the running task (then re-read + re-plan); unrelated message lets the worker finish.';
 
 function taskBriefLines(guideCmd: string, stepOut?: string): string[] {
@@ -451,6 +465,23 @@ export function heldElsewhereRelease(opts: { guideCmd: string; counts: GuideCoun
 }
 
 /** Stop-hook visible release at the pre-tracker HARD_MAX ceiling. */
+/**
+ * The graceful stop, announced. The user asked for one (the stop button in the Progress Harness
+ * UI, or `guide pause`), so the turn ends with open work still on the board ON PURPOSE — and that
+ * is the one state where a silent allow would read as a crash. It names the tallies it is leaving
+ * behind and the exact command that starts the lanes again, because a switch nobody can find how
+ * to clear is a halt, not a pause.
+ */
+export function stopRequestedRelease(opts: { guideCmd: string; counts: GuideCounts }): string {
+  return [
+    'progress-guide: GRACEFUL STOP requested — not spawning any lane worker. Whatever was in ' +
+      'flight finishes and lands its own writes; nothing was interrupted. Left on the board: ' +
+      `${opts.counts.open} open, ${opts.counts.active} in-progress, ${opts.counts.unprocessed} ` +
+      'unprocessed message(s). Ending the turn idle. Resume the lanes with ' +
+      `\`${opts.guideCmd} resume\` (or the stop button in the Progress Harness UI).`,
+  ].join('\n');
+}
+
 export function hardCeilingRelease(opts: { guideCmd: string; continues: number }): string {
   return [
     `progress-guide NON-STOP: hard ceiling (${opts.continues} blocked stops this turn, ` +
