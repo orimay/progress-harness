@@ -834,8 +834,10 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
       // handoff and the query cannot produce two entries for one task.
       return (await listTasksAwaitingValidation(db)).map(t => String(t.id));
     },
-    // What the row says RIGHT NOW, for `enforceClaim`. `gone` for a deleted row: there is no task
-    // left to validate either way, so it stops the validator just the same.
+    // What the row says RIGHT NOW — read before a validator is spawned (an id queued while the row
+    // was `validating` may have been sent back and re-picked-up since) and again by `enforceClaim`
+    // while one runs. `gone` for a deleted row: there is no task left to validate either way, so it
+    // drops the id and stops the validator just the same.
     taskState: async taskId => {
       const db = await connectGuide();
       return (await findTaskByShortId(db, taskId))?.state ?? 'gone';

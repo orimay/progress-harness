@@ -85,7 +85,7 @@ export interface ValidateSupervisorDeps {
   /**
    * What the tracker says about this task RIGHT NOW — `validating` while the validator still holds
    * it, the word the row moved to otherwise, and `gone` for a row that no longer exists. Used by
-   * `enforceClaim` and by nothing else; a lane with no reader simply never enforces.
+   * the pre-spawn gate in `drainOnce` and by `enforceClaim`; a lane with no reader does neither.
    */
   taskState?: (taskId: string) => Promise<string>;
   /** Stop the validator running on this task — it no longer has one. See `enforceClaim`. */
@@ -115,7 +115,9 @@ export interface ValidateSupervisor {
 
 const DEFAULT_MAX_ATTEMPTS = 3;
 
-export function createValidateSupervisor(deps: ValidateSupervisorDeps): ValidateSupervisor {
+export function createValidateSupervisor(
+  deps: ValidateSupervisorDeps,
+): ValidateSupervisor {
   const maxAttempts = deps.maxAttemptsPerTask ?? DEFAULT_MAX_ATTEMPTS;
 
   let started = false;
@@ -183,12 +185,16 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
     } catch {
       return;
     }
-    for (const id of rows) if (!queue.includes(id) && !abandoned.has(id)) queue.push(id);
+    for (const id of rows)
+      if (!queue.includes(id) && !abandoned.has(id)) queue.push(id);
   };
 
   // Only (state, detail) transitions reach `onState` — the same de-duplication the other two lanes
   // do, so a burst of handoffs does not replay one line into the log and re-push a settled snapshot.
-  let last: { state: ValidateState; detail: string } = { state: ValidateState.stopped, detail: '' };
+  let last: { state: ValidateState; detail: string } = {
+    state: ValidateState.stopped,
+    detail: '',
+  };
   const setState = (next: ValidateState, detail: string): void => {
     if (last.state === next && last.detail === detail) return;
     last = { state: next, detail };
@@ -251,6 +257,29 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         continue;
       }
 
+      // IS IT STILL VALIDATING? The queue is a record of what WAS awaiting a verdict — an id is put
+      // there by the task lane's handoff or by a `backlog()` read, both of which describe a moment
+      // that has since passed. By the time the id reaches the head the row may be `in_progress`
+      // again (a previous pass sent it back and a task worker picked it up), `done`, or gone, and
+      // spawning a validator on it puts TWO agents on one task: the user saw exactly that on
+      // 2026-09-17 — task:tmmhvmhc5ply524j9wp2 painted in the task lane and the validate lane at
+      // once, one second apart. `enforceClaim` is the same rule applied a moment too late; it can
+      // only SIGTERM a validator that is already running. This is the gate at the front.
+      //
+      // A lane with no `taskState` reader cannot ask, and keeps the old behaviour — the dep is
+      // optional and its absence must not silence the lane.
+      if (deps.taskState) {
+        const now = await deps.taskState(next).catch(() => undefined);
+        if (now !== undefined && now !== 'validating') {
+          queue.shift();
+          setState(
+            ValidateState.working,
+            `dropped ${next} — it is "${now}" now, not awaiting validation; nothing to check`,
+          );
+          continue;
+        }
+      }
+
       attempts.set(next, tried + 1);
       setState(ValidateState.working, `validate worker on ${next}`);
       // Claimed from here until the process is gone: `enforceClaim` needs to know WHICH task the
@@ -269,7 +298,10 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         // The lane cannot run right now (no profile bound). The id STAYS at the head — this is a
         // configuration the user fixes and then `retry()`s — and the drain stops rather than
         // spinning on it.
-        setState(ValidateState.held, `${next} is waiting — no validate worker could be started`);
+        setState(
+          ValidateState.held,
+          `${next} is waiting — no validate worker could be started`,
+        );
         return;
       }
 

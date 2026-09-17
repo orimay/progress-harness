@@ -37,6 +37,36 @@ describe('the validate lane serves its own queue', () => {
     await sup.stop();
   });
 
+  it('does not spawn on a task that is no longer awaiting validation', async () => {
+    // OBSERVED 2026-09-17: task:tmmhvmhc5ply524j9wp2 painted in the task lane AND the validate lane
+    // at once, their workers one second apart. The queue is a record of a moment that has passed —
+    // this id had been sent back and a task worker had picked it up again — and nothing re-asked
+    // the tracker before spawning. Two agents on one task is the thing every lane here forbids.
+    const seen: string[] = [];
+    const states: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.worked;
+      },
+      taskState: async id =>
+        id === 'task:reopened' ? 'in_progress' : 'validating',
+      onState: (_state, detail) => states.push(detail),
+    });
+    sup.start();
+    sup.enqueue('task:reopened');
+    sup.enqueue('task:real');
+    await settle();
+    // The reopened one is dropped and said out loud; the queue moves on to the one that IS waiting.
+    expect(seen).toEqual(['task:real']);
+    expect(
+      states.some(
+        d => d.includes('task:reopened') && d.includes('"in_progress"'),
+      ),
+    ).toBe(true);
+    await sup.stop();
+  });
+
   it('never runs two validate workers at once — the second waits for the first to return', async () => {
     const first = deferred();
     const running: string[] = [];
@@ -151,7 +181,8 @@ describe('the validate lane serves its own queue', () => {
         seen.push(id);
         return ValidateSpawn.worked;
       },
-      backlog: async () => (seen.includes('task:before') ? [] : ['task:before']),
+      backlog: async () =>
+        seen.includes('task:before') ? [] : ['task:before'],
     });
     sup.enqueue('task:after');
     sup.start();
@@ -253,12 +284,16 @@ describe('a validator only runs while its task is `validating`', () => {
   it('signals a given worker at most once, however often the board repaints', async () => {
     const running = deferred();
     const stopped: string[] = [];
+    // `validating` until the worker is spawned, then the row moves — the pre-spawn gate would
+    // rightly drop an id the tracker already says is finished, so the move has to happen after it.
+    let state = 'validating';
     const sup = createValidateSupervisor({
       spawn: async () => {
+        state = 'done';
         await running.promise;
         return ValidateSpawn.worked;
       },
-      taskState: async () => 'done',
+      taskState: async () => state,
       stopWorker: id => stopped.push(id),
     });
     sup.start();
@@ -276,12 +311,14 @@ describe('a validator only runs while its task is `validating`', () => {
   it('says on the board what it is waiting for instead of naming work that is over', async () => {
     const running = deferred();
     const lines: string[] = [];
+    let state = 'validating';
     const sup = createValidateSupervisor({
       spawn: async () => {
+        state = 'feedback';
         await running.promise;
         return ValidateSpawn.worked;
       },
-      taskState: async () => 'feedback',
+      taskState: async () => state,
       stopWorker: () => undefined,
       onState: (_s, detail) => lines.push(detail),
     });
