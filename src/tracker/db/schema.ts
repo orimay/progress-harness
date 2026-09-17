@@ -499,6 +499,10 @@ export interface MessageRecord {
    * lane holds a message and never a task. Only meaningful while `processed_at` is NONE — see
    * db/messages.ts `markMessageTriageStarted` / `countTriagingMessages`. */
   triage_started_at?: Timestamp;
+  /** WHICH lane holds the checkout — the token in db/messages.ts `triageLaneToken`. Written in
+   * the same conditional UPDATE as `triage_started_at`, so the two together are an exclusive
+   * claim rather than a heartbeat anyone may overwrite. ABSENT = unheld. */
+  triage_lane?: string;
   /** NONE/absent = fulfillment not yet confirmed; set ONLY by the explicit "request fulfilled in
    * full?" check (the `complete` page, or a `state` page toggle to done) or the `fulfillment`
    * page's no-work verdict — see db/messages.ts `markMessageAddressed` and the spec's
@@ -971,6 +975,13 @@ const SCHEMA_DDL = `
     -- the triage lane holds a MESSAGE and never a task (db/messages.ts markMessageTriageStarted).
     -- Re-stamped on every triage render (a heartbeat), and only meaningful while processed_at
     -- is NONE: a processed message is a finished run.
+  DEFINE FIELD IF NOT EXISTS triage_lane ON message TYPE option<string>;
+    -- WHICH lane holds the checkout above (db/messages.ts claimMessageForTriage). Written with
+    -- triage_started_at in ONE conditional UPDATE, so the pair is the claim: a lane may take a
+    -- message nobody holds, one it already holds, or one whose heartbeat has gone stale, and a
+    -- second lane asking inside that window is REFUSED instead of being handed the same row.
+    -- NONE on every row written before the field existed, and NONE is "unheld" — the only safe
+    -- reading, since no pre-existing row is held by a run that still exists.
   DEFINE FIELD IF NOT EXISTS addressed_at ON message TYPE option<datetime>;
     -- NONE = fulfillment not yet confirmed. Set ONLY by the explicit fulfillment check
     -- ("request fulfilled in full?" at completion) or the no-work verdict (f→t op p) — the

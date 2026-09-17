@@ -1,5 +1,11 @@
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
-import type { MessageAcMet, MessageContextEntry, MessageRecord, TaskRecord } from './schema.ts';
+import type {
+  MessageAcMet,
+  MessageContextEntry,
+  MessageRecord,
+  TaskRecord,
+  Timestamp,
+} from './schema.ts';
 import { LIVE_STATES, stripTablePrefix } from './tasks.ts';
 
 /**
@@ -381,6 +387,83 @@ export async function markMessageTriageStarted(
 }
 
 /**
+ * WHO is asking, as far as anything a guide-cli process can observe: the session it runs under
+ * plus that session's pid. Every `guide` call a lane makes is a fresh short-lived process, so the
+ * token has to come from the environment the harness sets, and this is all of it — a subagent
+ * shares its parent's `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` and messaging socket verbatim, and
+ * the only per-subagent field the runtime ships (`agent_type`) reaches HOOKS, never the command
+ * they run.
+ *
+ * So the separation this buys is between SESSIONS, which is the case that was actually observed:
+ * the 2026-09-15 double triage had two live lanes in two different sessions (transcripts 963d64bb
+ * and b46b6f58). Two triage lanes inside ONE session share a token and are NOT told apart — that
+ * is a limit of what is knowable here, not a policy, and the refusal message says as much rather
+ * than claiming an exclusivity it cannot deliver.
+ *
+ * `GUIDE_LANE` overrides it, which is how a test (or a deliberately separated lane) states its
+ * own identity.
+ */
+export function triageLaneToken(): string {
+  const explicit = (process.env.GUIDE_LANE ?? '').trim();
+  if (explicit !== '') return explicit;
+  const session = process.env.CLAUDE_CODE_SESSION_ID ?? 'no-session';
+  const pid = process.env.CLAUDE_PID ?? String(process.pid);
+  return `${session}:${pid}`;
+}
+
+/**
+ * How long a checkout keeps other lanes out before it is assumed dead. A triage lane legitimately
+ * goes quiet while it reads the codebase and writes a task — the supervisor only starts looking
+ * into a run after ~10 minutes of silence — so a shorter lease would hand a live lane's message
+ * away mid-run. Nothing clears the claim on the way out: the message becomes `processed`, and
+ * every triage read is scoped to unprocessed messages.
+ */
+export const TRIAGE_LEASE_MS = 15 * 60 * 1000;
+
+/** The outcome of a claim: whether this lane may work the message, and (when it may not) who holds
+ * it and since when, so the refusal can say something the caller can act on. */
+export interface TriageClaim {
+  held: boolean;
+  holder?: string;
+  since?: Timestamp;
+}
+
+/**
+ * Checks a message out EXCLUSIVELY to one triage lane — the claim half of the heartbeat above.
+ *
+ * `markMessageTriageStarted` re-stamps unconditionally, so two lanes rendering the triage page for
+ * the same message both got it and both triaged it: on 2026-09-15 that put criteria 3 and 4 on
+ * task l4v3ngx5jx13ugcqc163 as verbatim copies of 1 and 2. Triage is head-only by design (the
+ * oldest unprocessed message is the ONLY processable one), so there is no second message to hand
+ * the loser — the fix is to refuse it, not to route it elsewhere.
+ *
+ * ONE conditional `UPDATE` does the whole thing, and that is what makes it atomic: SurrealDB
+ * evaluates the `WHERE` and the `SET` as a single statement, so of two concurrent callers exactly
+ * one matches and the other comes back empty-handed. A lane may take a message that nobody holds,
+ * one it ALREADY holds (re-entrant — a lane renders this page several times across one triage
+ * run), or one whose holder has been silent longer than `TRIAGE_LEASE_MS`.
+ */
+export async function claimMessageForTriage(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+  lane: string = triageLaneToken(),
+  leaseMs: number = TRIAGE_LEASE_MS,
+): Promise<TriageClaim> {
+  const stale = new Date(Date.now() - leaseMs);
+  const [won] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET triage_lane = $lane, triage_started_at = time::now()
+     WHERE triage_lane = NONE OR triage_lane = $lane OR triage_started_at = NONE
+        OR triage_started_at < $stale
+     RETURN AFTER`,
+    { id: messageId, lane, stale },
+  );
+  if ((won?.length ?? 0) > 0) return { held: true };
+  const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id: messageId });
+  const holder = rows?.[0];
+  return { held: false, holder: holder?.triage_lane, since: holder?.triage_started_at };
+}
+
+/**
  * How many messages a triage run currently holds — the triage lane's `active`. Counts only
  * UNPROCESSED messages, so it can never exceed `countUnprocessedMessages`, and a finished triage
  * drops out of it without any clearing write.
@@ -696,6 +779,7 @@ const NON_USER_PREFIXES = [
   '[Request interrupted', // interruption stub, not words the user chose
   '[SYSTEM NOTIFICATION', // background-agent notice the harness itself labels as not user input
   '[progress-guide harness brief]', // worker spawn brief — harness text addressed to an agent
+  '<agent-message', // subagent hand-back — model output the frame itself labels as not the user
 ];
 
 export function isNonUserPrompt(raw: string): boolean {

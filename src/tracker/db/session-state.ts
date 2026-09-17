@@ -63,6 +63,37 @@ export async function writeSessionState(
   });
 }
 
+/**
+ * Take a key ONCE, atomically: `true` to the caller that created it, `false` to every other.
+ *
+ * `writeSessionState` is an UPSERT and every read-then-write built on it is a race — two
+ * processes both read "absent", both write, and both believe they were first. That race is what
+ * duplicated the user's words: the transcript sweep read its swept-uuid set, and two lanes
+ * sweeping the same transcript inside one window each captured the SAME entry (measured
+ * 2026-09-15: one `queued_command` entry, two message rows 16s apart).
+ *
+ * The atomicity comes from SurrealDB, not from a check here: `CREATE` on a record id that
+ * already exists raises `AlreadyExistsError` instead of overwriting (verified on @surrealdb/wasm
+ * `mem://`), so the record id IS the lock. Only that error means "someone else has it" — anything
+ * else is a real failure and is re-thrown, because a claim that silently reports `false` on a
+ * broken connection would drop the very message it is protecting.
+ */
+export async function claimSessionState(
+  db: Surreal,
+  scope: string,
+  name: string,
+): Promise<boolean> {
+  try {
+    await db.query("CREATE $id SET value = '', updated_at = time::now()", {
+      id: key(scope, name),
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof Error && /already exists/i.test(error.message)) return false;
+    throw error;
+  }
+}
+
 /** Consume a one-shot marker: its value, and gone. The `worker-returned-task` handoff. */
 export async function takeSessionState(db: Surreal, scope: string, name: string): Promise<string> {
   const [rows] = await db.query<[{ value: string }[]]>('DELETE $id RETURN BEFORE', {

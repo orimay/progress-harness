@@ -10,7 +10,12 @@ import {
   isNonUserPrompt,
   stripIdeNoise,
 } from './messages.ts';
-import { readSessionState, SWEPT_KEY, writeSessionState } from './session-state.ts';
+import {
+  claimSessionState,
+  readSessionState,
+  SWEPT_KEY,
+  writeSessionState,
+} from './session-state.ts';
 import { activeTask } from './tasks.ts';
 
 /**
@@ -251,6 +256,38 @@ export async function writeSwept(
   await writeSessionState(db, sweptScope(transcriptPath), SWEPT_KEY, JSON.stringify([...uuids]));
 }
 
+/**
+ * The per-entry claim key, beside the swept SET in the same scope: `swept:<uuid>`.
+ *
+ * The set stays the cheap filter (one row read, whatever the transcript's size); this is the
+ * atomic one, taken immediately before the insert. They answer different questions and both are
+ * needed — the set says "this transcript has been swept past here", the claim says "THIS entry is
+ * mine to capture, right now".
+ */
+function claimKey(uuid: string): string {
+  return `${SWEPT_KEY}:${uuid}`;
+}
+
+/**
+ * Claim one transcript entry for capture: `true` exactly once per (transcript, uuid), to the
+ * caller that will write the message row.
+ *
+ * The set alone cannot do this. `planSweep` reads it, `captureSweptPrompts` inserts, and only
+ * then is the set written back, so two lanes planning inside that window both see the entry as
+ * unswept and both insert it. That is not a hypothesis: on 2026-09-15 the single
+ * `queued_command` entry 89b26c54 ("why do you go for gpg? It's only for core project") became
+ * message rows nm2qa11a20f7bz2lbpbj and 1w4yd1i7k6fdai49f7c0, 16 seconds apart, and each was
+ * triaged in full — the second copy put criteria 3 and 4 on task l4v3ngx5jx13ugcqc163 as verbatim
+ * duplicates of 1 and 2. A full-history scan of the same store found 57 such adjacent pairs.
+ *
+ * Keyed on the transcript ENTRY, never on the text: the tracker counts a repeat as a deliberate
+ * re-ask, so two entries saying the same thing are two messages and both are kept. What is
+ * refused here is one entry being stored twice.
+ */
+async function claimPrompt(db: Surreal, transcriptPath: string, uuid: string): Promise<boolean> {
+  return await claimSessionState(db, sweptScope(transcriptPath), claimKey(uuid));
+}
+
 export interface SweepPlan {
   /** Prompts to capture now. */
   prompts: TranscriptPrompt[];
@@ -326,6 +363,10 @@ export async function captureSweptPrompts(
     // Same dedupe door as `guide capture-message`: the swept-uuid set only stops the SAME
     // transcript entry being ingested twice, so a user who pastes the same log again arrives as a
     // fresh uuid and used to become a fresh queue item (measured: one paste, four queue items).
+    // The claim, not the plan, is what decides: another lane sweeping the same transcript may have
+    // taken this entry since the plan was made (see `claimPrompt`). A lost claim is not an error —
+    // the entry IS captured, by the lane that won.
+    if (!(await claimPrompt(db, transcriptPath, prompt.uuid))) continue;
     const { message, duplicateOf } = await captureMessage(
       db,
       text,

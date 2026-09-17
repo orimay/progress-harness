@@ -39,6 +39,7 @@ import { findProjectRoot } from './db/daemon.ts';
 import { ringChangeBell } from './db/guide-dir.ts';
 import {
   appendMessageToTask,
+  claimMessageForTriage,
   findIdenticalMessages,
   findMessageByShortId,
   getMessagesForTask,
@@ -55,6 +56,7 @@ import {
   recordMessageVerdictBy,
   recordMessageVerdictReason,
   saveMessageAcs,
+  TRIAGE_LEASE_MS,
 } from './db/messages.ts';
 import {
   acknowledgeNote,
@@ -2221,6 +2223,26 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     return await answerOffHeadMessage(db, state, msgSid);
   }
   const pinned = state.message !== undefined;
+
+  // ONE LANE PER MESSAGE. Triage is head-only, so two lanes asking at once both used to be handed
+  // this very row and both triaged it — measured 2026-09-15, where the second pass copied criteria
+  // 1 and 2 onto task l4v3ngx5jx13ugcqc163 as criteria 3 and 4. There is no other message to offer
+  // the loser (everything behind the head is processed, everything ahead of it waits), so the
+  // loser is REFUSED. A probe never claims, for the same reason it never stamps the heartbeat.
+  if (state.probe !== true) {
+    const claim = await claimMessageForTriage(db, message.id);
+    if (!claim.held) {
+      const heldFor = claim.since
+        ? ` — checked out ${Math.max(0, Math.round((Date.now() - msOf(claim.since)) / 60000))} min ago`
+        : '';
+      return promptError(
+        { page: 'triage', message: msgSid },
+        `msg:${msgSid} is checked out to another triage lane${heldFor}. Nothing was written.`,
+        'Return and let that lane finish: the queue is worked one message at a time, and the head is the only processable message, so there is nothing else to pick up.',
+        `The checkout lapses after ${Math.round(TRIAGE_LEASE_MS / 60000)} minutes of silence, and any lane may take it then — a dead lane cannot hold the queue.`,
+      );
+    }
+  }
 
   // Validate acs shape early — a malformed board corrupts everything downstream.
   if (state.acs !== undefined) {
