@@ -382,9 +382,25 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    */
   const drain = (): Promise<void> => {
     if (draining) return draining;
-    draining = drainOnce().finally(() => {
-      draining = null;
-    });
+    // A FAILED PASS IS REPORTED HERE, because every caller hands this promise to the floor
+    // (`void drain()` on the live event and in `attachAndSelect`). USER REPORT, 2026-09-15:
+    // "i clicked continue work on harness, but no worker started" — and the board said nothing.
+    // An error raised while the lane looked for its task (the SELECT, the claim write, the
+    // unclaim) was an unobserved rejection: the lane kept painting the state it was already in,
+    // nothing reached the output channel or the feed, and the press looked like it had worked.
+    // A lane that cannot start says why, in the same place every other reason is said.
+    draining = drainOnce()
+      .catch((err: unknown) => {
+        setState(
+          TaskState.held,
+          `the task lane stopped on an error and started nothing: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      })
+      .finally(() => {
+        draining = null;
+      });
     return draining;
   };
 

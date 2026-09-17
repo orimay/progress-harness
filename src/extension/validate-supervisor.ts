@@ -222,9 +222,21 @@ export function createValidateSupervisor(
         wake = false;
         await drainOnce();
       } while (wake && !stopped && started);
-    })().finally(() => {
-      draining = null;
-    });
+    })()
+      // See the task lane's twin: every caller discards this promise (`void drain()`), so a pass
+      // that throws is reported here or nowhere at all — and a lane that goes quiet looks exactly
+      // like a lane with nothing to do.
+      .catch((err: unknown) => {
+        setState(
+          ValidateState.held,
+          `the validate lane stopped on an error and started nothing: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      })
+      .finally(() => {
+        draining = null;
+      });
     return draining;
   };
 

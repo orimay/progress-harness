@@ -159,9 +159,21 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
    */
   const drain = (): Promise<void> => {
     if (draining) return draining;
-    draining = drainOnce().finally(() => {
-      draining = null;
-    });
+    // See the task lane's twin: every caller discards this promise (`void drain()`), so a pass that
+    // throws is reported here or nowhere at all — and "nowhere at all" is a lane that silently
+    // starts nothing while the board keeps painting the state it was already in.
+    draining = drainOnce()
+      .catch((err: unknown) => {
+        setState(
+          TriageState.held,
+          `the triage lane stopped on an error and started nothing: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      })
+      .finally(() => {
+        draining = null;
+      });
     return draining;
   };
 

@@ -1010,3 +1010,62 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
     await sup.stop();
   });
 });
+
+/**
+ * USER REPORT, 2026-09-15: "i clicked continue work on harness, but no worker started" — and the
+ * board said nothing at all. The press itself reaches `start()`, but every lane hands its drain to
+ * the floor: `void drain()` in the live-event callback and in `attachAndSelect`. A rejection there
+ * was observed by NOBODY — the lane stayed painted `idle — task supervisor started`, no line
+ * reached the output channel or the activity feed, and the user got a button that looked like it
+ * had worked beside a tracker that never spawned anything.
+ *
+ * A press that cannot start a lane has to SAY so. This case breaks the tracker read the drain
+ * depends on and asserts the lane reports it instead of falling silent.
+ */
+describe('a lane that fails mid-drain says so instead of going quiet', () => {
+  it('reports the failure that stopped it, and names the reason', async () => {
+    const states: { state: TaskState; detail: string }[] = [];
+    const rejections: unknown[] = [];
+    const onRejection = (err: unknown): void => void rejections.push(err);
+    process.on('unhandledRejection', onRejection);
+
+    // Reads succeed while the lane attaches, then fail — the shape of a tracker connection that
+    // drops (or a store that errors) between the subscription and the next drain.
+    let breakReads = false;
+    const flaky = new Proxy(db, {
+      get(target, prop: string | symbol) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (prop === 'query' && breakReads)
+          return () => Promise.reject(new Error('tracker read failed: connection closed'));
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    }) as Surreal;
+
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(flaky),
+      // Never reached: the error lands while the lane looks for the servable task.
+      spawn: async () => TaskSpawn.skipped,
+      onState: (state, detail) => void states.push({ state, detail }),
+    });
+    // Attach on an empty pool: the lane subscribes and settles on "nothing to do".
+    sup.start();
+    await until(() => states.some(s => s.state === TaskState.idle));
+
+    // Now the tracker stops answering, and the lane is asked to look again — which is exactly
+    // what pressing "Continue work" does (`applyPaused` calls `start()` then `retry()`).
+    states.length = 0;
+    breakReads = true;
+    sup.retry();
+    await until(() => states.some(s => s.state === TaskState.held));
+
+    const held = states.find(s => s.state === TaskState.held);
+    expect(
+      held,
+      `the lane went quiet instead of reporting; states: ${JSON.stringify(states)}`,
+    ).toBeDefined();
+    expect(held?.detail).toContain('tracker read failed');
+    process.off('unhandledRejection', onRejection);
+    expect(rejections).toEqual([]);
+    await sup.stop();
+  });
+});
