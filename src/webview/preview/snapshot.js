@@ -3,10 +3,13 @@
 //   ?running=1 -> a task worker is alive in the task lane (exercises the runtime-switch wording)
 //   ?noroot=1  -> the board is pointed at a nested folder that has NO tracker (empty counts, and
 //                 the root picker offering the ancestors/descendants that do have one)
+//   ?long=1    -> the next task has a very long summary (the Continue work button's worst case at
+//                 sidebar width — it must stay inside the panel)
 (function () {
   const q = new URLSearchParams(location.search);
   const paused = q.get('paused') !== '0';
   const running = q.get('running') === '1';
+  const longSummary = q.get('long') === '1';
   // The root picker's list, in the order the host enumerates it: the current folder, then parents
   // that hold a .guide (nearest first), then children that hold one (nearest first).
   const noroot = q.get('noroot') === '1';
@@ -116,10 +119,27 @@
     roots,
     error: null,
     counts: noroot
-      ? { open: 0, active: 0, parked: 0, questions: 0, doneSession: 0, triaging: 0, unprocessed: 0 }
+      ? {
+          open: 0,
+          active: 0,
+          validating: 0,
+          blocked: 0,
+          remaining: 0,
+          parked: 0,
+          questions: 0,
+          doneSession: 0,
+          triaging: 0,
+          unprocessed: 0,
+        }
       : {
           open: 12,
           active: running ? 1 : 0,
+          // `validating` and `blocked` are real tiles the fixture used to leave out, so they painted
+          // "—" ("not read") in the preview and the Flow tab's summary sentence had no total to say.
+          validating: 1,
+          blocked: 2,
+          // The breakdown's own total: everything neither done nor archived.
+          remaining: 12 + (running ? 1 : 0) + 1 + 2 + 3,
           parked: 3,
           questions: 3,
           doneSession: 4,
@@ -235,8 +255,28 @@
           },
         ],
     answeredQuestionsMore: noroot ? 0 : 3,
+    // Two worker rows, because there are two cases to look at: a worker on a task the Tasks tab
+    // holds (its chip is a link), and a worker whose task has left that list — finished, or from
+    // another tracker altogether (its chip is printed, not linked). The fixture used to carry
+    // neither: the row had no `taskId` at all, so the link was never drawn in the preview.
     agents: running
-      ? [{ name: 'guide-worker', role: 'task', alive: true, briefed: 'wgsyhjqw4cnguul50x51' }]
+      ? [
+          {
+            name: 'worker-task',
+            role: 'task',
+            alive: true,
+            taskId: 'wgsyhjqw4cnguul50x51',
+            briefed: 'reading the task',
+            startedAt: new Date(Date.now() - 619_000).toISOString(),
+          },
+          {
+            name: 'worker-validate',
+            role: 'validate',
+            alive: false,
+            taskId: 'e4i700l5r32dsx0mwort',
+            briefed: 'worker validate done (69s)',
+          },
+        ]
       : [],
     lane: {
       paused,
@@ -252,7 +292,9 @@
         ? { taskId: null, taskSummary: null, messages: 0 }
         : {
             taskId: 'wgsyhjqw4cnguul50x51',
-            taskSummary: 'Model and effort must be one-click and switchable while workers run',
+            taskSummary: longSummary
+              ? 'Model and effort must be one-click and switchable while workers run, without restarting the extension host or losing the lane that is already holding a task'
+              : 'Model and effort must be one-click and switchable while workers run',
             messages: 2,
           },
     },
@@ -265,7 +307,7 @@
         {
           name: 'default',
           backend: 'claude',
-          claudeProfile: '',
+          claudeConfigDir: '',
           models: [],
           account: 'personal@example.com',
         },
@@ -284,14 +326,15 @@
           id: 'claude:default',
           label: 'personal@example.com',
           detail: 'the account Claude Code is signed in as right now',
-          claudeProfile: '',
+          claudeConfigDir: '',
         },
         {
           backend: 'claude',
           id: 'claude:work',
           label: 'work@example-team.com',
-          detail: 'Claude Code credential profile \u201cwork\u201d in ~/.claude/profiles',
-          claudeProfile: 'work',
+          detail:
+            'a second Claude account, signed in under its own config directory ~/.claude-accounts/work — workers run as it with CLAUDE_CONFIG_DIR set to that directory',
+          claudeConfigDir: '/Users/you/.claude-accounts/work',
         },
         {
           backend: 'opencode',

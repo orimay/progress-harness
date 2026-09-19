@@ -156,7 +156,49 @@ export function heldLanes(counts: GuideCounts, live?: LiveAgent[]): WorkerRole[]
  * the same either way.
  */
 export function abandonedLanes(counts: GuideCounts, live: LiveAgent[] | undefined): WorkerRole[] {
-  return heldLanes(counts, live).filter(role => laneAgentLive(live, role) === false);
+  return heldLanes(counts, live).filter(
+    role => laneAgentLive(live, role) === false && !withinStartGrace(counts, role),
+  );
+}
+
+/**
+ * How long after a task enters `in_progress` its lane is off limits to the dispatcher no matter
+ * what a liveness probe says. Minutes, not seconds: a fresh worker writes its `.guide/agent-live-*`
+ * sentinel from `lifecycle.sh` after the runtime has actually spawned it, and the start page it
+ * calls first is a tracker round-trip on the same machine — so the gap being covered is short, and
+ * the cost of erring long is only that a genuinely dead lane waits a few minutes for its resume,
+ * while the cost of erring short is two agents editing one tree.
+ */
+export const TASK_START_GRACE_SECONDS = 180;
+
+/**
+ * Was this lane's unit of work checked out SO RECENTLY that "no agent is alive on it" is more
+ * likely a worker still coming up than a worker that died?
+ *
+ * THE DISPATCH RULE THIS IS (task joe15rx2fm9kpbua2fu5, the user's own report: several workers were
+ * dispatched onto one in-progress task within moments of each other, each ran its own copy of the
+ * same repro script, and five-plus orphaned zsh/surreal processes on different ports were left
+ * mid-test with nobody to reap them). Everything upstream was already working as designed: the task
+ * was `in_progress`, so `heldLanes` reported the lane held and `engine.ts` filtered it out of
+ * `respawnRoles`. What overrode that is `abandonedLanes` — a checkout with no live agent behind it
+ * is released back to a fresh worker, which is exactly right for a run that died and exactly wrong
+ * for one that has not finished starting. A worker that has just rendered the start page presents
+ * with the same two signals as a corpse: the task is already `in_progress` (the page wrote it) and
+ * no sentinel is on disk yet. AGE IS THE ONLY THING THAT TELLS THEM APART, so it is what this reads.
+ *
+ * TASK LANE ONLY, and deliberately: the triage lane's checkout (`triage_started_at`) is a bare
+ * re-stamped timestamp carrying no run identity and nothing ever clears it, so an age taken from it
+ * would say "fresh" about a message re-stamped by a probe rather than about a live run. `counts`
+ * carries no triage age at all, so triage keeps its existing behaviour unchanged.
+ *
+ * FAIL OPEN ON MISSING DATA: no reported age (an older tracker build, or a lane nobody has started)
+ * grants no grace. This may only ever ADD a reason to leave a lane alone; it must never become a new
+ * way to hold one.
+ */
+export function withinStartGrace(counts: GuideCounts, role: WorkerRole): boolean {
+  if (role !== 'task') return false;
+  const age = counts.activeStartedSecondsAgo;
+  return typeof age === 'number' && age >= 0 && age < TASK_START_GRACE_SECONDS;
 }
 
 /**

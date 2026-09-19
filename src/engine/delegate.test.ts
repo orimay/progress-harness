@@ -17,7 +17,9 @@ import {
   onSubagentStop,
   recordedLaneFromLive,
   type SubagentStopInput,
+  TASK_START_GRACE_SECONDS,
   taskWorkerLive,
+  withinStartGrace,
 } from './delegate.ts';
 import { onStop } from './engine.ts';
 import { TRIAGE_ONE_ITEM_RULE } from './messages.ts';
@@ -690,6 +692,63 @@ describe('abandonedLanes (a checkout with nobody on it)', () => {
 
   it('orphans nothing when no lane is checked out in the first place', () => {
     expect(abandonedLanes({ ...done, unprocessed: 2 }, [])).toEqual([]);
+  });
+});
+
+describe('the start grace window (task joe15rx2fm9kpbua2fu5 — double-dispatch onto one task)', () => {
+  // The REPORTED failure, reproduced as counts: a worker rendered the start page moments ago, so
+  // the task is in_progress, and the probe ran before the worker's liveness sentinel existed. Left
+  // to the liveness rule alone the lane reads as orphaned and the parent dispatches a second worker
+  // onto the task the first is mid-way through — which is how two lanes came to run the same repro
+  // script and strand five surreal processes nobody reaped.
+  it('refuses to orphan a task lane whose run started seconds ago', () => {
+    expect(abandonedLanes({ ...done, open: 1, active: 1, activeStartedSecondsAgo: 4 }, [])).toEqual(
+      [],
+    );
+  });
+
+  // The same counts without the grace: the lane is released, a spawn follows. Dead-implementation
+  // sensitive — deleting the grace check makes the test above equal this one.
+  it('still orphans a task lane whose run started long ago', () => {
+    expect(
+      abandonedLanes({ ...done, open: 1, active: 1, activeStartedSecondsAgo: 3600 }, []),
+    ).toEqual(['task']);
+  });
+
+  it('grants no grace when the tracker reported no age at all', () => {
+    expect(abandonedLanes({ ...done, open: 1, active: 1 }, [])).toEqual(['task']);
+  });
+
+  // The window is the TASK lane's. `triaging` carries no run identity and `counts` reports no age
+  // for it, so a fresh task must not quietly shield a triage checkout sitting beside it.
+  it('does not extend the window to a triage checkout', () => {
+    expect(
+      abandonedLanes(
+        { ...done, open: 1, active: 1, unprocessed: 1, triaging: 1, activeStartedSecondsAgo: 4 },
+        [],
+      ),
+    ).toEqual(['triage']);
+  });
+
+  it('is a window, so the boundary belongs to the side that releases', () => {
+    expect(withinStartGrace({ ...done, activeStartedSecondsAgo: 0 }, 'task')).toBe(true);
+    expect(
+      withinStartGrace({ ...done, activeStartedSecondsAgo: TASK_START_GRACE_SECONDS - 1 }, 'task'),
+    ).toBe(true);
+    expect(
+      withinStartGrace({ ...done, activeStartedSecondsAgo: TASK_START_GRACE_SECONDS }, 'task'),
+    ).toBe(false);
+  });
+
+  // A live worker already holds its lane through `heldLanes`; the grace must not be the only thing
+  // standing between it and a second spawn, and must not survive as a hold once it expires.
+  it('leaves the observed-live path untouched', () => {
+    const liveTask = [
+      { type: 'progress-guide:guide-worker', description: '', startedAt: null, pid: null },
+    ];
+    expect(
+      abandonedLanes({ ...done, open: 1, active: 1, activeStartedSecondsAgo: 3600 }, liveTask),
+    ).toEqual([]);
   });
 });
 

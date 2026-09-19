@@ -191,6 +191,58 @@ describe('the validate lane serves its own queue', () => {
     await sup.stop();
   });
 
+  it("re-runs its backlog SELECT when a tracker row changes — the lane's LIVE half", async () => {
+    // The lane holds no subscription of its own: the host calls `wake()` off the `task` LIVE
+    // SELECT the board watch already holds. Without that call the only wake was THIS window's own
+    // `enqueue`, so a task another window moved to `validating` was never picked up — it is the
+    // one harness surface that had a SELECT and no live half. The row here appears only AFTER the
+    // lane has started and gone idle, and nothing hands it over.
+    const seen: string[] = [];
+    let waiting: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.worked;
+      },
+      backlog: async () => waiting.filter(id => !seen.includes(id)),
+    });
+    sup.start();
+    await settle();
+    expect(seen).toEqual([]);
+    expect(sup.state()).toBe(ValidateState.idle);
+
+    // Somebody else's write: the row exists, and no handoff will ever mention it.
+    waiting = ['task:validating-elsewhere'];
+    await settle();
+    expect(seen).toEqual([]);
+
+    sup.wake();
+    await settle();
+    expect(seen).toEqual(['task:validating-elsewhere']);
+    await sup.stop();
+  });
+
+  it('ignores a wake before start and after stop', async () => {
+    const seen: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.worked;
+      },
+      backlog: async () => (seen.includes('task:x') ? [] : ['task:x']),
+    });
+    sup.wake();
+    await settle();
+    expect(seen).toEqual([]);
+    sup.start();
+    await settle();
+    expect(seen).toEqual(['task:x']);
+    await sup.stop();
+    sup.wake();
+    await settle();
+    expect(seen).toEqual(['task:x']);
+  });
+
   it('never re-picks a task it already gave up on, however often the backlog offers it', async () => {
     // A row this lane could not validate is STILL `validating`, so the query keeps returning it.
     // Without the give-up set that is an infinite respawn loop on one poisoned task.

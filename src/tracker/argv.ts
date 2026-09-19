@@ -173,3 +173,19 @@ export function shellDamagePrompt(resolved: ArgvResolution): string {
   }
   return lines.join('\n');
 }
+
+/**
+ * The refusal for `step -` that read an EMPTY stdin. Routing an empty payload would answer with
+ * the default work page at exit 0, which reads as success while the caller's write is gone —
+ * measured 2026-09-17 against the vendored standalone entry, whose `CLI.stdin` was pinned to the
+ * test-only empty sink so EVERY heredoc payload was swallowed exactly that way. The silence is the
+ * bug, so this is a hard error even when nothing is wrong with the tracker itself.
+ */
+export function emptyStdinPrompt(): string {
+  return [
+    '⚠ `step -` read an EMPTY payload from stdin — nothing was routed and NOTHING WAS WRITTEN.',
+    '  Refused rather than routed: an empty request would have answered with the default page at exit 0, and you would have read that as your write succeeding.',
+    '  Cause: stdin was closed, empty, or never connected — `guide step -` typed with no redirect, a heredoc whose body went somewhere else, or a wrapper that runs the CLI without passing its stdin through.',
+    "  Fix: send the payload on stdin as ONE JSON object — `guide step - <<'JSON'` … `JSON` (the quoted marker stops the shell expanding `$` and backticks), or `guide step - < payload.json`.",
+  ].join('\n');
+}

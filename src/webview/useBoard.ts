@@ -4,6 +4,7 @@
  */
 import {
   type ActivityKind,
+  type BoardAgent,
   type BoardCounts,
   type BoardSnapshot,
   type DiscoveredAccount,
@@ -107,6 +108,13 @@ export const NAV_TABS: NavTab[] = [
     badgeTitle: '',
   },
   {
+    name: 'flow',
+    label: 'Flow',
+    title:
+      'The same numbers as the Board, laid out as the path work takes: where it is piling up, and what moves it on. Click a stop to see which tasks are standing there.',
+    badgeTitle: '',
+  },
+  {
     name: 'tasks',
     label: 'Tasks',
     title:
@@ -132,7 +140,7 @@ export const NAV_TABS: NavTab[] = [
 /**
  * THE COUNTS, REGROUPED AND SPELLED OUT. The old grid was six bare numbers under one-word labels
  * (`Parked`, `Triaging`, `Unprocessed`) with no explanation anywhere on screen, and it dropped
- * `doneToday` entirely even though the host sends it. Each figure now carries the plain-language
+ * `doneToday` entirely, which the host in turn only ever sent as a literal 0. Each figure now carries the plain-language
  * label, a one-line `hint` under the number, and a full sentence on hover.
  */
 export interface CountItem {
@@ -182,6 +190,14 @@ export const COUNT_GROUPS: CountGroup[] = [
         tone: 'active',
       },
       {
+        key: 'blocked',
+        label: 'Waiting on other tasks',
+        hint: 'children or blockers first',
+        title:
+          'Tasks that cannot be picked up yet because something else has to finish first — an unfinished task they are blocked by, or their own children (a parent is blocked by its children, always). They are not stuck on you and nothing is wrong with them; they become ready to work on their own as the work under them finishes.',
+        tone: 'neutral',
+      },
+      {
         key: 'parked',
         label: 'Waiting on you',
         hint: 'blocked by a question',
@@ -190,11 +206,19 @@ export const COUNT_GROUPS: CountGroup[] = [
         tone: 'question',
       },
       {
-        key: 'doneToday',
-        label: 'Finished today',
-        hint: 'completed since midnight',
+        key: 'remaining',
+        label: 'Not finished yet',
+        hint: 'everything above, added up',
         title:
-          'Tasks marked complete today, in this folder’s tracker. It resets at midnight — it is a sign of progress, not a total.',
+          'Every task in this tracker that is neither done nor archived. The tiles above are a breakdown of this one number, so a folder full of work can never read as empty because each single lane happens to be at zero.',
+        tone: 'neutral',
+      },
+      {
+        key: 'doneSession',
+        label: 'Finished here',
+        hint: 'since this window opened',
+        title:
+          'Tasks the tracker recorded as finished while this window has been open — the same stretch of time the activity feed covers. It starts again at 0 on a reload or a folder switch: it is a sign of progress, not a total.',
         tone: 'done',
       },
     ],
@@ -272,6 +296,30 @@ export const LANE_COPY: LaneCopy[] = [
 ];
 
 /**
+ * WHICH ROW EACH RUNNING WORKER IS PAINTED ON — the one split, made once, for the whole panel.
+ *
+ * Two facts have to hold together and used to be two separate filters that could drift apart: a
+ * worker whose role HAS a lane row belongs on that row, and a worker whose role has none is still
+ * painted, below the lanes, rather than silently dropped. `role` is a closed union on this side,
+ * but the snapshot crosses the webview bridge from a host that can be newer than the bundle it is
+ * talking to, so an unrecognised role is a real arrival and not an impossible one.
+ *
+ * The result is a PARTITION: every agent handed in comes back exactly once.
+ */
+export function laneAgents(agents: BoardAgent[]): {
+  byRole: Record<WorkerRole, BoardAgent[]>;
+  other: BoardAgent[];
+} {
+  const byRole = Object.fromEntries(LANE_COPY.map(l => [l.role, [] as BoardAgent[]])) as Record<
+    WorkerRole,
+    BoardAgent[]
+  >;
+  const other: BoardAgent[] = [];
+  for (const agent of agents) (byRole[agent.role] ?? other).push(agent);
+  return { byRole, other };
+}
+
+/**
  * WHY A HELD LANE IS HELD, in the supervisor's own words.
  *
  * The board used to explain every `held` lane with one hardcoded sentence ("bind it to a profile
@@ -283,9 +331,22 @@ export const LANE_COPY: LaneCopy[] = [
  */
 export function heldTitle(reason?: string): string {
   return reason
-    ? `This lane cannot start a worker: ${reason}. Fix that and the lane picks the work up on its own — the board repaints itself, there is nothing to press.`
-    : 'This lane cannot start a worker — bind it to a profile on the Profiles tab. The lane starts on its own once it is bound; the board repaints itself.';
+    ? `This lane cannot start a worker: ${reason}. Most causes clear themselves — fix the cause and the lane picks the work up on its own. The one that does NOT is the attempt cap: a lane that gave up on a task after several back-to-back attempts stays held until it is told to look again, which is what the Look again button on this row does.`
+    : 'This lane cannot start a worker — bind it to a profile on the Profiles tab. The lane starts on its own once it is bound; if it does not, Look again on this row makes it re-read the pool.';
 }
+
+/**
+ * WHAT PRESSING "LOOK AGAIN" DOES, said without promising a worker.
+ *
+ * The press forgets the per-task attempt counts and re-selects; whether anything spawns depends on
+ * whether the cause is still there. A button that claimed "starts the worker" would be wrong every
+ * time the cause had not been fixed, which is most of the times it gets pressed.
+ */
+export const LOOK_AGAIN_TITLE =
+  'Make this lane look at the pool again. It forgets the attempts that made it give up, so the task ' +
+  'it stopped on becomes servable to it once more — the one hold nothing else on this board can ' +
+  'clear. If the cause is still there the lane just goes back to being held and says so again; ' +
+  'nothing is stopped and no worker already running is touched.';
 
 /** The alive/dead dot next to a worker name is a colour and nothing else — this is what it means. */
 export function workerAliveTitle(alive: boolean): string {
@@ -374,7 +435,7 @@ export function profileLabel(p: Profile | undefined): string {
  * Grouping is derived from the wire, never re-discovered: `dev.accounts` already holds only the
  * CLIs that are installed (see `enumerateAccounts`), so an absent group means an absent tool rather
  * than a UI branch. A row is `inUse` when a stored profile resolves to that account, matched BOTH
- * by the stored key and by (backend, claudeProfile) — the second clause is what makes a profile
+ * by the stored key and by (backend, claudeConfigDir) — the second clause is what makes a profile
  * from the tool-first era (a typed name, no account) show up on the row of the account it has
  * always actually run as, instead of appearing to have vanished.
  */
@@ -406,7 +467,7 @@ export function accountGroups(dev: BoardSnapshot['dev'] | undefined): AccountGro
       p =>
         p.name === account.id ||
         (p.backend === account.backend &&
-          (p.claudeProfile ?? '') === (account.claudeProfile ?? '')),
+          (p.claudeConfigDir ?? '') === (account.claudeConfigDir ?? '')),
     );
     const row: AccountRow = {
       account,
@@ -912,6 +973,21 @@ export function quietTitle(agent: { lastStepAt?: string }): string {
  */
 export const EXTERNAL_TITLE =
   'Written by something other than this harness — a Claude Code or OpenCode session using the same tracker, or a worker from an earlier window of this panel. It is real work on this task; no lane here is doing it.';
+
+/**
+ * The same id when the Tasks tab CANNOT show it — so it is printed, not offered as a link.
+ *
+ * USER REPORT, 2026-09-19: worker rows linked tasks that are not on the Tasks tab, and clicking one
+ * moved to a list that does not contain it. The tab paints `snapshot.tasks`, which is the LIVE set:
+ * a task the worker finished (now `done`) has left it, and so has anything that was never in this
+ * folder's tracker at all. A link that leads to a list without the row is worse than no link.
+ */
+export function offBoardTaskTitle(taskId: string): string {
+  return (
+    `Task ${taskId} — the worker is on it, but the Tasks tab cannot show it: that list holds this ` +
+    'folder’s unfinished tasks, and this one is either finished, archived, or from another tracker.'
+  );
+}
 
 /** The link on a worker row and on a feed line. Says where it goes BEFORE it is clicked. */
 export function taskLinkTitle(taskId: string, summary?: string): string {

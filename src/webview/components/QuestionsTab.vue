@@ -2,7 +2,11 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { sendTyped } from '../board-store';
+  import { boardReady, NOT_READ_TITLE } from '../boot';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import QuestionCard from './QuestionCard.vue';
+  import SkeletonRows from './SkeletonRows.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
@@ -14,7 +18,7 @@
       note: 'text-xs bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3 space-y-1',
       noteAsk: 'text-zinc-400',
       noteAnswer: 'text-zinc-200 whitespace-pre-wrap',
-      ack: 'text-[11px] text-zinc-400 hover:text-zinc-100 underline underline-offset-2',
+      ack: 'text-[11px] text-zinc-400 hover:text-zinc-100 underline underline-offset-2 disabled:opacity-40 disabled:no-underline disabled:cursor-progress',
       answered: 'text-xs bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3 space-y-1',
       answeredWho: 'text-[11px] uppercase tracking-wide text-zinc-600',
       more: 'text-[11px] text-zinc-600 mt-2',
@@ -48,13 +52,22 @@
     }),
   );
 
-  const onAnswer = (payload: { questionId: string; taskId: string; answer: string }) =>
-    props.send({
-      type: 'parkAnswer',
-      taskId: payload.taskId,
-      questionId: payload.questionId,
-      answer: payload.answer,
-    });
+  const onAnswer = (payload: {
+    questionId: string;
+    taskId: string;
+    answer: string;
+    restore: (text: string) => void;
+  }) =>
+    sendTyped(
+      {
+        type: 'parkAnswer',
+        taskId: payload.taskId,
+        questionId: payload.questionId,
+        answer: payload.answer,
+      },
+      payload.answer,
+      payload.restore,
+    );
 
   /** THE OTHER END OF A QUESTION'S LIFE: resolved, unacknowledged, newest first. `questions`
    * above is a queue the user works from the front of; this is a feed of decisions already made,
@@ -70,13 +83,35 @@
 
   const onAcknowledge = (noteId: string) => props.send({ type: 'acknowledgeNote', noteId });
 
+  /**
+   * KEYED BY THE ROW, not by the list. Acknowledging removes the row optimistically, so the only
+   * moment this state is visible is a host slow to answer — and then exactly one row has to say it
+   * is waiting, not every Acknowledge button on the tab.
+   */
+  const noteBusy = (noteId: string) => isBusy(controlKey('acknowledgeNote', noteId));
+  const questionBusy = (questionId: string) =>
+    isBusy(controlKey('acknowledgeQuestion', questionId));
+
   const onAcknowledgeQuestion = (payload: { questionId: string; taskId: string }) =>
     props.send({ type: 'acknowledgeQuestion', ...payload });
 </script>
 
 <template>
+  <!-- Not-read-yet is not the same as nothing-to-answer; see the same split on the Tasks tab. -->
+  <template v-if="!boardReady">
+    <div
+      :class="ui.empty()"
+      :title="NOT_READ_TITLE"
+    >
+      Reading this folder’s tracker…
+    </div>
+    <SkeletonRows
+      :count="2"
+      label="Reading the questions waiting on you"
+    />
+  </template>
   <div
-    v-if="snapshot.questions.length === 0"
+    v-else-if="snapshot.questions.length === 0"
     :class="ui.empty()"
     title="No worker is waiting on a decision from you right now. When one parks a question, it appears here and its task stops until you answer."
   >
@@ -112,10 +147,21 @@
         <button
           type="button"
           :class="ui.ack()"
-          title="Take this off the board. The answer is not deleted — it stays readable in the tracker."
+          :disabled="noteBusy(n.id)"
+          :aria-busy="noteBusy(n.id)"
+          :title="
+            noteBusy(n.id)
+              ? BUSY_TITLE
+              : 'Take this off the board. The answer is not deleted — it stays readable in the tracker.'
+          "
+          :aria-label="
+            noteBusy(n.id)
+              ? 'Taking this answer off the board — waiting for the board'
+              : 'Acknowledge'
+          "
           @click="onAcknowledge(n.id)"
         >
-          Acknowledge
+          {{ noteBusy(n.id) ? 'Acknowledging…' : 'Acknowledge' }}
         </button>
       </div>
     </div>
@@ -148,10 +194,21 @@
         <button
           type="button"
           :class="ui.ack()"
-          title="Take this off the board. Nothing is deleted — the question and its answer stay on their task."
+          :disabled="questionBusy(q.id)"
+          :aria-busy="questionBusy(q.id)"
+          :title="
+            questionBusy(q.id)
+              ? BUSY_TITLE
+              : 'Take this off the board. Nothing is deleted — the question and its answer stay on their task.'
+          "
+          :aria-label="
+            questionBusy(q.id)
+              ? 'Taking this question off the board — waiting for the board'
+              : 'Acknowledge'
+          "
           @click="onAcknowledgeQuestion({ questionId: q.id, taskId: q.taskId })"
         >
-          Acknowledge
+          {{ questionBusy(q.id) ? 'Acknowledging…' : 'Acknowledge' }}
         </button>
       </div>
     </div>

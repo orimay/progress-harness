@@ -7,14 +7,17 @@
  *   GUIDE_PROJECT_ROOT   project root the tracker data lives in (default: cwd)
  *   GUIDE_DB_DIR         same as above for the DB directory
  */
-import { CLI, ExitSignal, stdinFrom } from './cli-env.ts';
+import { CLI, ExitSignal } from './cli-env.ts';
 import { cliMain } from './index.ts';
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   CLI.argv = ['<host>', '<tracker>', ...argv];
   CLI.isTTY = false;
-  CLI.stdin = stdinFrom('');
+  // This is a REAL process, so `step -` must read the real pipe. It used to be wired to
+  // `stdinFrom('')` — the test-only sink — which made every heredoc payload arrive EMPTY and
+  // route to the default work page at exit 0, silently discarding the write the caller sent.
+  CLI.stdin = process.stdin;
   if (!process.env.GUIDE_PROJECT_ROOT) {
     process.env.GUIDE_PROJECT_ROOT = process.cwd();
     process.env.GUIDE_DB_DIR = process.cwd();

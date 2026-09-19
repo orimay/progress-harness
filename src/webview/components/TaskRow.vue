@@ -2,6 +2,8 @@
   import { tv } from 'tailwind-variants';
   import { computed, nextTick, ref, watch } from 'vue';
   import type { BoardTask, WebviewIntent } from '../../shared/protocol.ts';
+  import { sendTyped } from '../board-store';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import {
@@ -35,7 +37,13 @@
     task: BoardTask;
     focused?: boolean;
     send: (i: WebviewIntent) => void;
+    /** False at a group edge — there is nothing for this task to be placed next to that way. The
+     *  arrow is still PAINTED, disabled, so the control does not shift as rows move past it. */
+    canMoveUp?: boolean;
+    canMoveDown?: boolean;
   }>();
+
+  const emit = defineEmits<{ moveDown: []; moveUp: [] }>();
 
   const open = ref(!!props.focused);
   const toggle = () => (open.value = !open.value);
@@ -83,7 +91,10 @@
   const sendNote = () => {
     const text = note.value.trim();
     if (!text) return;
-    props.send({ type: 'addTaskContext', taskId: props.task.id, note: text });
+    sendTyped({ type: 'addTaskContext', taskId: props.task.id, note: text }, text, restored => {
+      note.value = restored;
+      void nextTick(() => autoGrow(noteBox.value));
+    });
     note.value = '';
     void nextTick(() => autoGrow(noteBox.value));
   };
@@ -100,15 +111,28 @@
       : `Add context to this task. It is recorded on the task and read by whichever agent picks it up. ${chord} sends it.`,
   );
 
+  /**
+   * PER ROW, not per board: the keys carry this task's id, so reordering one row leaves every other
+   * row's arrows live. Both arrows share the `moveTask` key — they are two faces of one placement
+   * and a second press while the first is unanswered would be made against a rank the board has
+   * not been told about yet.
+   */
+  const moveBusy = computed(() => isBusy(controlKey('moveTask', props.task.id)));
+  const noteBusy = computed(() => isBusy(controlKey('addTaskContext', props.task.id)));
+
   const uiFn = tv({
     slots: {
       noteRow: 'flex gap-2 min-w-0 items-start',
       noteBox:
         'flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-800 text-[13px] resize-none overflow-y-auto',
       noteSend:
-        'shrink-0 px-2.5 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-[11px] font-medium',
+        'shrink-0 px-2.5 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-[11px] font-medium disabled:opacity-40 disabled:cursor-progress',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden scroll-mt-4',
+      headerRow: 'flex items-center min-w-0',
+      moveCol: 'flex flex-col shrink-0 pl-1.5 py-1',
+      moveBtn:
+        'leading-none text-[9px] px-1 py-px rounded text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-zinc-500 disabled:cursor-default',
       header:
         'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
       chevron: 'text-[10px] text-zinc-500 w-3 text-center shrink-0',
@@ -135,15 +159,30 @@
         true: { card: 'border-sky-500/60 ring-1 ring-sky-500/30' },
         false: {},
       },
+      /**
+       * WAITING IS NOT DISAPPEARING. USER REPORT, 2026-09-19: after changing a task's priority the
+       * arrows "temporarily vanish". They were swapped for a `·` for as long as the host had not
+       * answered — both of them at once, since the two share one in-flight key — so the control the
+       * reader had just aimed at blinked out from under the pointer, and a second nudge had to wait
+       * for a target to come back. The arrow now STAYS an arrow and merely says it is working:
+       * dimmed, pulsing, and with the cursor that means "in progress", which also keeps it apart
+       * from the flat `disabled` of an arrow at the edge of its group.
+       */
+      moving: {
+        true: { moveBtn: 'text-sky-400 disabled:opacity-70 cursor-progress animate-pulse' },
+        false: {},
+      },
       tone: {
         open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
         active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
-        done: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        done: {
+          pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+        },
         blocked: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
         neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
       },
     },
-    defaultVariants: { tone: 'neutral', focused: false },
+    defaultVariants: { tone: 'neutral', focused: false, moving: false },
   });
 
   const ui = uiFn();
@@ -154,40 +193,87 @@
     ref="card"
     :class="ui.card({ focused: !!props.focused })"
   >
-    <!-- A real <button>, not a clickable div: it has a name, a pressed state and a keyboard. -->
-    <button
-      type="button"
-      :class="ui.header()"
-      :aria-expanded="open"
-      :title="
-        open
-          ? `Collapse this task — hide its body, acceptance criteria and done-when. (${titleText})`
-          : `Expand this task — read its summary, done-when, acceptance criteria and full body. (${titleText})`
-      "
-      :aria-label="`${open ? 'Collapse' : 'Expand'} task: ${titleText}`"
-      @click="toggle"
-    >
-      <span
-        :class="ui.chevron()"
-        aria-hidden="true"
-        >{{ open ? '▾' : '▸' }}</span
+    <div :class="ui.headerRow()">
+      <!-- WHERE THIS TASK SITS IN THE QUEUE, changed one step at a time. Outside the header
+           button, because a control nested in another button is not clickable by keyboard. What
+           moves is the tracker's own precedence rank, so the change is what the LANE serves next,
+           not a view setting. -->
+      <div :class="ui.moveCol()">
+        <button
+          type="button"
+          :class="ui.moveBtn({ moving: moveBusy })"
+          :disabled="!props.canMoveUp || moveBusy"
+          :aria-busy="moveBusy"
+          aria-label="Move this task one place earlier in the queue"
+          :title="
+            moveBusy
+              ? BUSY_TITLE
+              : props.canMoveUp
+                ? 'Move this task one place earlier — it is ranked just ahead of the task above it, and workers serve it sooner.'
+                : 'Already first among tasks in this state — there is nothing above it to move ahead of.'
+          "
+          @click="emit('moveUp')"
+        >
+          ▲
+        </button>
+        <button
+          type="button"
+          :class="ui.moveBtn({ moving: moveBusy })"
+          :disabled="!props.canMoveDown || moveBusy"
+          :aria-busy="moveBusy"
+          aria-label="Move this task one place later in the queue"
+          :title="
+            moveBusy
+              ? BUSY_TITLE
+              : props.canMoveDown
+                ? 'Move this task one place later — it is ranked just behind the task below it, and workers serve that one first.'
+                : 'Already last among tasks in this state — there is nothing below it to move behind.'
+          "
+          @click="emit('moveDown')"
+        >
+          ▼
+        </button>
+      </div>
+
+      <!-- A real <button>, not a clickable div: it has a name, a pressed state and a keyboard. -->
+      <button
+        type="button"
+        :class="ui.header()"
+        :aria-expanded="open"
+        :title="
+          open
+            ? `Collapse this task — hide its body, acceptance criteria and done-when. (${titleText})`
+            : `Expand this task — read its summary, done-when, acceptance criteria and full body. (${titleText})`
+        "
+        :aria-label="`${open ? 'Collapse' : 'Expand'} task: ${titleText}`"
+        @click="toggle"
       >
-      <span
-        :class="ui.pill({ tone: stateTone(props.task.stateRaw ?? props.task.state) })"
-        :title="stateTitle(props.task.stateRaw ?? props.task.state)"
-        >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
-      >
-      <span
-        :class="ui.title()"
-        :title="titleText"
-        >{{ titleText }}</span
-      >
-      <span
-        :class="ui.id()"
-        :title="TASK_ID_TITLE"
-        >{{ props.task.id?.slice(0, 6) }}</span
-      >
-    </button>
+        <span
+          :class="ui.chevron()"
+          aria-hidden="true"
+          >{{ open ? '▾' : '▸' }}</span
+        >
+        <span
+          :class="
+            ui.pill({
+              tone: stateTone(props.task.stateRaw ?? props.task.state),
+            })
+          "
+          :title="stateTitle(props.task.stateRaw ?? props.task.state)"
+          >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
+        >
+        <span
+          :class="ui.title()"
+          :title="titleText"
+          >{{ titleText }}</span
+        >
+        <span
+          :class="ui.id()"
+          :title="TASK_ID_TITLE"
+          >{{ props.task.id?.slice(0, 6) }}</span
+        >
+      </button>
+    </div>
 
     <div
       v-if="open"
@@ -343,11 +429,17 @@
           <button
             type="button"
             :class="ui.noteSend()"
-            :title="noteTitle"
-            aria-label="Add this context to the task"
+            :disabled="noteBusy"
+            :aria-busy="noteBusy"
+            :title="noteBusy ? BUSY_TITLE : noteTitle"
+            :aria-label="
+              noteBusy
+                ? 'Sending the context — waiting for the board'
+                : 'Add this context to the task'
+            "
             @click="sendNote"
           >
-            Add
+            {{ noteBusy ? 'Sending…' : 'Add' }}
           </button>
         </div>
       </div>

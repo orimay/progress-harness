@@ -1,0 +1,415 @@
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  closeSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, relative } from 'node:path';
+import { runCheck, type CheckResult, type CheckSpawn, CHECK_TIMEOUT_MS } from './gate.ts';
+
+/**
+ * WHERE A CHECK RUNS — a COPY of the tree, or the tree itself.
+ *
+ * The problem this exists for: one worker is editing the files while something else wants to run
+ * the tests over them. A suite run against a tree mid-edit fails for a reason that has nothing to
+ * do with the work, and a red that means nothing is worse than no red at all — it is evidence the
+ * gate will happily stamp in. The fix is not a lock (nothing can lock the user's own editor):
+ * it is to stop reading the moving tree. The check runs in a COPY, which nobody is editing.
+ *
+ * But a copy is not always the right place. A check that reaches OUTSIDE the tree — docker, a
+ * port, a database socket, a browser — is bound to the real paths and to the one port the machine
+ * has; in a copy it either fails to start or fights the real run. Those run in the tree itself,
+ * and the isolation is bought differently: the harness holds the next spawn and runs them in the
+ * window it made. That half lives in the extension; this module answers WHERE, prepares the copy,
+ * and runs the command there.
+ *
+ * Three rules hold the design together:
+ *   - a misjudged place is never a failed check. If the copy turns out to have been wrong (the
+ *     command wanted docker and said so), the run is thrown away, the command is REMEMBERED as
+ *     one that needs the real tree, and it is re-run there. The worker sees one verdict.
+ *   - degradation costs throughput, never correctness: no jj, no git, no rsync, no free copy —
+ *     every one of those falls back to the real tree, which is exactly what happens today.
+ *   - `node_modules` is ALWAYS a symlink, never a copy. Copying it breaks pnpm's symlink farm and
+ *     the suite dies with MODULE_NOT_FOUND (measured 2026-09-19); linking it ran 21/21.
+ */
+
+/** Markers that a command reaches outside the tree, and the words to explain it with. */
+const REAL_TREE_MARKERS: { re: RegExp; why: string }[] = [
+  { re: /\bdocker\b|\bdocker-compose\b|\bpodman\b/, why: 'it drives containers' },
+  { re: /\bcompose\s+(up|run|exec|build)\b/, why: 'it drives containers' },
+  { re: /\bkubectl\b|\bminikube\b/, why: 'it drives a cluster' },
+  { re: /\b(psql|mysql|redis-cli|mongosh)\b/, why: 'it talks to a database' },
+  { re: /\bplaywright\b|\bcypress\b|\bselenium\b/, why: 'it drives a browser' },
+  { re: /(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/, why: 'it binds a port' },
+  { re: /--port[= ]\d+|\bPORT=\d+/, why: 'it binds a port' },
+  { re: /\bvp (?:dev|serve|preview)\b|\bnpm run (?:dev|start|serve)\b/, why: 'it starts a server' },
+];
+
+/**
+ * The reason this command must run in the real tree, or null when a copy will do.
+ *
+ * Deliberately a word-match rather than anything clever: getting it wrong in this direction costs
+ * one wasted run (see `isolationMisfire`), and getting it wrong in the other costs nothing at all —
+ * the real tree is where every check runs today.
+ */
+export function needsRealTree(cmd: string): null | string {
+  for (const m of REAL_TREE_MARKERS) if (m.re.test(cmd)) return m.why;
+  return null;
+}
+
+/** What a failed run looks like when the COPY was the wrong place, not the code. */
+const MISFIRE_MARKERS: { re: RegExp; why: string }[] = [
+  { re: /EADDRINUSE|address already in use/i, why: 'the port it wants is already taken' },
+  { re: /cannot connect to the docker daemon|docker: command not found/i, why: 'it needs docker' },
+  { re: /ECONNREFUSED/, why: 'it expects a service that is not running beside it' },
+  {
+    re: /no such container|network .* not found/i,
+    why: 'it expects containers that live elsewhere',
+  },
+];
+
+/**
+ * Why this output says the copy was the wrong place, or null when the failure is about the code.
+ *
+ * This is the self-correction: the word-match above cannot know every command, so the FIRST run
+ * that fails this way re-classifies the command for good. One wasted run, once per command, and
+ * never a false red — that is the whole trade.
+ */
+export function isolationMisfire(output: string): null | string {
+  for (const m of MISFIRE_MARKERS) if (m.re.test(output)) return m.why;
+  return null;
+}
+
+/** Everything the copy machinery keeps, under the tracker's own folder so cleanup is one path. */
+function spaceRoot(root: string): string {
+  return join(root, '.guide', 'checkspace');
+}
+
+/** Commands learnt to need the real tree, one per line — the memory `isolationMisfire` writes. */
+function learntFile(root: string): string {
+  return join(spaceRoot(root), 'real-tree.txt');
+}
+
+/** Has this exact command already proved it cannot run in a copy? */
+export function learntRealTree(root: string, cmd: string): boolean {
+  try {
+    return readFileSync(learntFile(root), 'utf8').split('\n').includes(cmd.trim());
+  } catch {
+    return false;
+  }
+}
+
+/** Remember that it cannot, so the wasted run happens once and never again. */
+export function learnRealTree(root: string, cmd: string): void {
+  try {
+    mkdirSync(spaceRoot(root), { recursive: true });
+    const held = (() => {
+      try {
+        return readFileSync(learntFile(root), 'utf8');
+      } catch {
+        return '';
+      }
+    })();
+    if (held.split('\n').includes(cmd.trim())) return;
+    writeFileSync(
+      learntFile(root),
+      `${held}${held.endsWith('\n') || held === '' ? '' : '\n'}${cmd.trim()}\n`,
+    );
+  } catch {
+    // A memory that cannot be written costs one repeated run, not a wrong verdict.
+  }
+}
+
+/** Run a command for its stdout, or null when it is not installed / fails. */
+function ask(cmd: string, args: string[], cwd: string): null | string {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  if (r.error || r.status !== 0) return null;
+  return r.stdout;
+}
+
+/**
+ * THE FILE LIST THE COPY IS MADE OF — the tree as its VCS understands it, which is the only
+ * definition of "the tree" that excludes build output and caches without a hand-written list.
+ * jj first because this monorepo is jj; git second; null when neither answers, and null is not a
+ * failure — see `fileListFallback`, which is what a folder under no VCS at all copies by.
+ */
+export function trackedFiles(root: string): null | string[] {
+  const jj = ask('jj', ['file', 'list'], root);
+  const git = jj === null ? ask('git', ['ls-files'], root) : null;
+  const out = jj ?? git;
+  if (out === null) return null;
+  const files = out
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l !== '' && !l.startsWith('.guide/'));
+  return files.length > 0 ? files : null;
+}
+
+/** What a tree with no VCS never copies. Without a VCS nothing else defines "the tree". */
+export const NEVER_COPIED = [
+  '.git',
+  '.jj',
+  '.guide',
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  '.venv',
+  '.next',
+  '.cache',
+  'coverage',
+];
+
+/** `rsync` arguments for a tree with no file list: everything but the fixed ignore set. */
+export function fileListFallback(): string[] {
+  return NEVER_COPIED.flatMap(name => ['--exclude', name]);
+}
+
+/**
+ * NOBODY WAITS FOR THE FIRST COPY.
+ *
+ * The first sync of a big tree is not cheap — measured on this monorepo: 53s for 133M, and every
+ * sync after it under a second, because rsync only moves what moved. Paying those 53s inside a
+ * worker's first `complete` is not acceptable (it read as a hung check: two guide-cli tests timed
+ * out at 25s on exactly this), and it is not necessary either. So a sync gets a BUDGET. If the
+ * copy is already warm the budget is generous and the sync is the incremental one; if it is not,
+ * the budget is short, and a sync that overruns it is handed to a detached warmer that finishes in
+ * the background while this check runs in the real tree — today's behaviour, at today's speed.
+ * The next check finds the copy warm.
+ */
+const FIRST_SYNC_BUDGET_MS = 5000;
+const SYNC_BUDGET_MS = 30_000;
+
+/** The copy is warm once a full sync has finished for it. Kept BESIDE the copy, never inside it:
+ *  `--delete` prunes anything in the destination that the file list does not name. */
+function warmMarker(dir: string): string {
+  return `${dir}.warm`;
+}
+
+/** The rsync arguments and stdin for this tree — one definition for the foreground sync and the
+ *  background warmer alike. */
+function syncCommand(root: string, dir: string): { args: string[]; input?: string } {
+  const files = trackedFiles(root);
+  const args = [
+    '-a',
+    '--delete',
+    ...(files ? ['--files-from=-'] : fileListFallback()),
+    `${root}/`,
+    `${dir}/`,
+  ];
+  return { args, input: files ? `${files.join('\n')}\n` : undefined };
+}
+
+/**
+ * Bring `dir` up to date with `root` within the budget. NOT a fresh copy: the copy is kept between
+ * runs and only what moved is moved. Returns false when the budget ran out or rsync refused — both
+ * mean "run in the real tree this time", and neither loses anything already copied.
+ */
+function syncCopy(root: string, dir: string, budgetMs: number): boolean {
+  mkdirSync(dir, { recursive: true });
+  const { args, input } = syncCommand(root, dir);
+  const r = spawnSync('rsync', args, {
+    cwd: root,
+    encoding: 'utf8',
+    input,
+    timeout: budgetMs,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  if (r.error || r.status !== 0) return false;
+  linkModules(root, dir);
+  return true;
+}
+
+/**
+ * Finish the copy out of band, and mark it warm when it is done. One warmer per copy: the lock is
+ * the same `O_EXCL` claim the pool uses, so a stream of checks arriving while the first copy is
+ * still being made starts exactly one.
+ */
+function warmInBackground(root: string, dir: string): void {
+  const lock = `${dir}.warming`;
+  try {
+    const age = Date.now() - statSync(lock).mtimeMs;
+    if (age < STALE_WARM_MS) return;
+    rmSync(lock, { force: true });
+  } catch {
+    // No warmer running — this call starts one.
+  }
+  try {
+    closeSync(openSync(lock, 'wx'));
+  } catch {
+    return;
+  }
+  try {
+    const { args, input } = syncCommand(root, dir);
+    const listFile = `${dir}.files`;
+    const rsyncArgs = input
+      ? args.map(a => (a === '--files-from=-' ? `--files-from=${listFile}` : a))
+      : args;
+    if (input) writeFileSync(listFile, input);
+    const child = spawn(
+      'sh',
+      [
+        '-c',
+        `rsync "$@" && touch ${JSON.stringify(warmMarker(dir))}; rm -f ${JSON.stringify(lock)}`,
+        'sh',
+        ...rsyncArgs,
+      ],
+      { cwd: root, detached: true, stdio: 'ignore' },
+    );
+    child.unref();
+  } catch {
+    rmSync(lock, { force: true });
+  }
+}
+
+/** A warmer older than this died without cleaning up — a full copy of a huge tree, generously. */
+const STALE_WARM_MS = 10 * 60_000;
+
+/**
+ * EVERY `node_modules` IN THE TREE, LINKED RATHER THAN COPIED — including the nested ones, because
+ * a pnpm workspace puts one in every package and a package whose own is missing resolves nothing.
+ * `--delete` above removes a link whose target went away, so this runs after every sync.
+ */
+function linkModules(root: string, dir: string): void {
+  const found = ask(
+    'find',
+    [
+      '.',
+      '-maxdepth',
+      '4',
+      '-type',
+      'd',
+      '-name',
+      'node_modules',
+      '-not',
+      '-path',
+      '*/node_modules/*',
+    ],
+    root,
+  );
+  for (const line of (found ?? '').split('\n')) {
+    const rel = relative('.', line.trim());
+    if (rel === '' || rel.startsWith('..')) continue;
+    const target = join(root, rel);
+    const link = join(dir, rel);
+    if (existsSync(link)) continue;
+    try {
+      mkdirSync(join(link, '..'), { recursive: true });
+      symlinkSync(target, link);
+    } catch {
+      // A package whose modules could not be linked fails loudly in the run itself, which is
+      // caught as a misfire and re-run in the real tree. Nothing is silently half-copied.
+    }
+  }
+}
+
+/** How many copies the pool holds. Two: one lane completing while another validates is the whole
+ *  concurrency this harness has, and a third would buy nothing but disk. */
+const POOL = ['a', 'b'];
+/** A lock older than this is not held by anyone — its owner died. Wider than the check ceiling. */
+const STALE_LOCK_MS = CHECK_TIMEOUT_MS + 60_000;
+
+/** Take one copy out of the pool, or null when both are busy. `O_EXCL` is the whole mutual
+ *  exclusion: creating the lock file IS the claim, and it cannot half-succeed. */
+function claimCopy(root: string): null | { dir: string; lock: string } {
+  for (const name of POOL) {
+    const dir = join(spaceRoot(root), name);
+    const lock = `${dir}.lock`;
+    try {
+      const age = Date.now() - statSync(lock).mtimeMs;
+      if (age > STALE_LOCK_MS) rmSync(lock, { force: true });
+    } catch {
+      // No lock file at all — the copy is free, which is what the claim below finds out.
+    }
+    try {
+      mkdirSync(spaceRoot(root), { recursive: true });
+      closeSync(openSync(lock, 'wx'));
+      return { dir, lock };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+export interface CheckRun extends CheckResult {
+  /** Where the command really ran — the worker is told, because an app-relative check depends on it. */
+  cwd: string;
+  /** `copy` = a private copy of the tree; `real` = the tree itself. */
+  place: 'copy' | 'real';
+  /** One line saying why it ran there, for the refusal text and for the completion stamp. */
+  why: string;
+}
+
+/**
+ * RUN THE CHECK IN THE RIGHT PLACE, AND SAY WHICH IT WAS.
+ *
+ * The order is the design: a command known to reach outside runs in the tree; anything else runs
+ * in a copy when one can be had; and a copy run that fails BECAUSE it was a copy is discarded,
+ * remembered, and re-run in the tree. Every fallback lands on the real tree, which is where every
+ * check ran before this module existed — so the worst case is today's behaviour, never a wrong red.
+ */
+export function runCheckSomewhere(
+  cmd: string,
+  root: string,
+  timeoutMs = CHECK_TIMEOUT_MS,
+  spawn?: CheckSpawn,
+): CheckRun {
+  const real = (why: string): CheckRun => ({
+    ...runCheck(cmd, root, timeoutMs, spawn),
+    cwd: root,
+    place: 'real',
+    why,
+  });
+
+  // A check that NAMES the tree by absolute path has already chosen its place: a copy would sync
+  // the files and the command would read straight past it, back into the tree being edited. Better
+  // to run it where it says than to pretend it was isolated.
+  if (cmd.includes(root)) return real('in the project root — the check names it by absolute path');
+
+  const outside = needsRealTree(cmd);
+  if (outside) return real(`in the project root, because ${outside}`);
+  if (learntRealTree(root, cmd))
+    return real('in the project root — this check has needed it before');
+
+  const claimed = claimCopy(root);
+  if (!claimed) return real('in the project root — both copies of the tree were busy');
+  try {
+    const warm = existsSync(warmMarker(claimed.dir));
+    if (!syncCopy(root, claimed.dir, warm ? SYNC_BUDGET_MS : FIRST_SYNC_BUDGET_MS)) {
+      if (!warm) {
+        warmInBackground(root, claimed.dir);
+        return real('in the project root — its private copy is still being made');
+      }
+      return real('in the project root — a copy of the tree could not be made');
+    }
+    if (!warm) writeFileSync(warmMarker(claimed.dir), '');
+    const result = runCheck(cmd, claimed.dir, timeoutMs, spawn);
+    const misfire = result.ok ? null : isolationMisfire(result.output);
+    if (misfire) {
+      // NOT a failed check — a check run in the wrong place. Thrown away, learnt from, re-run.
+      learnRealTree(root, cmd);
+      return real(`in the project root, because ${misfire}`);
+    }
+    return {
+      ...result,
+      cwd: claimed.dir,
+      place: 'copy',
+      why: 'in a private copy of the tree, so nobody editing the real one could affect it',
+    };
+  } finally {
+    rmSync(claimed.lock, { force: true });
+  }
+}
+
+/** Drop the pool. Called when the window closes or the tracker root changes — never during a run,
+ *  and never outside the folder this module made. */
+export function clearCheckspace(root: string): void {
+  rmSync(spaceRoot(root), { recursive: true, force: true });
+}

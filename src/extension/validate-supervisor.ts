@@ -18,6 +18,12 @@
  * a round trip on the task the lane just finished. Everything it is asked to validate is a row the
  * backlog query would have found anyway.
  *
+ * SO THE LANE IS PAIRED LIKE ITS TWINS: `backlog()` is its SELECT and `wake()` is its LIVE half —
+ * called by the host off the `task` LIVE SELECT the board watch already holds, rather than from a
+ * fourth subscription of this lane's own. Before that pairing existed the only wake was this
+ * window's own `enqueue`, so a task another window (or a plugin session on the same store) moved
+ * to `validating` sat there unheard until a reload or a `retry()`.
+ *
  * The invariants, deliberately the same shape as its two twins:
  *
  *   - ONE validate worker alive at a time. One `draining` promise, checked and set without an
@@ -97,6 +103,21 @@ export interface ValidateSupervisor {
   start: () => void;
   /** The task lane handing over a task it just finished. Wakes the lane. */
   enqueue: (taskId: string) => void;
+  /**
+   * A TRACKER ROW CHANGED — re-run the backlog SELECT. This is the LIVE half of this lane, and it
+   * is why the lane is not the one surface that only ever hears about its work second-hand: the
+   * host calls it on the `task` LIVE SELECT it already holds for the board (`scheduleLivePush` in
+   * `index.ts`), so a task moved to `validating` by ANOTHER window, another terminal or a plugin
+   * session wakes this lane on the write. Without it the only wake was a local `enqueue` — this
+   * window's own task lane — and a validating row nobody here handed over sat untouched until a
+   * reload or a `retry()`.
+   *
+   * Deliberately NOT a fourth LIVE SELECT of its own: the board watch already subscribes to
+   * `task`, and a second subscription would be a second thing to keep attached across a runtime
+   * swap. Safe at any rate the board repaints — an already-draining pass absorbs it, and an idle
+   * pass is one backlog query.
+   */
+  wake: () => void;
   /** Forget the attempt counts and look again — the fix-the-config path, as in the other lanes. */
   retry: () => void;
   /** Stop spawning. Any worker already running is left to finish. */
@@ -340,6 +361,9 @@ export function createValidateSupervisor(
       // second pass because the lane was told about it twice.
       if (queue.includes(taskId) || abandoned.has(taskId)) return;
       queue.push(taskId);
+      if (started && !stopped) void drain();
+    },
+    wake: () => {
       if (started && !stopped) void drain();
     },
     retry: () => {

@@ -1,10 +1,13 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed, onMounted, ref } from 'vue';
-  import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
-  import { send } from './bridge';
+  import type { HostMessage } from '../shared/protocol.ts';
+  import { applyFrame, board, send } from './board-store';
+  import { boardReady } from './boot';
+  import { acceptHostMessage, onIntentFailure } from './bridge';
   import BoardTab from './components/BoardTab.vue';
   import ErrorBanner from './components/ErrorBanner.vue';
+  import FlowTab from './components/FlowTab.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import TasksTab from './components/TasksTab.vue';
@@ -17,41 +20,17 @@
 
   const TAB_COMPONENTS: Record<TabName, unknown> = {
     board: BoardTab,
+    flow: FlowTab,
     tasks: TasksTab,
     questions: QuestionsTab,
     profiles: ProfilesTab,
   };
 
-  const empty: BoardSnapshot = {
-    connected: false,
-    projectDir: null,
-    counts: {
-      open: 0,
-      active: 0,
-      parked: 0,
-      questions: 0,
-      doneSession: 0,
-      triaging: 0,
-      unprocessed: 0,
-    },
-    tasks: [],
-    questions: [],
-    notes: [],
-    answeredQuestions: [],
-    answeredQuestionsMore: 0,
-    agents: [],
-    activity: [],
-    lane: {
-      paused: false,
-      finishing: false,
-      task: 'idle',
-      triage: 'idle',
-      validate: 'idle',
-      waitingAgent: null,
-    },
-  };
+  // What is PAINTED: the host's last snapshot with the user's unanswered changes folded over it.
+  const snapshot = board;
 
-  const snapshot = ref<BoardSnapshot>(empty);
+  /** See the comment at its use: the host's cold-open budget is 12s, so this must exceed it. */
+  const BOOT_STALL_MS = 15_000;
 
   // ---------- Boot & diagnostics state ----------
   const receivedSnapshot = ref(false);
@@ -60,20 +39,33 @@
   const displayError = computed(() => snapshot.value.error ?? liveError.value);
 
   onMounted(() => {
+    // A refusal that no caller is awaiting still has to be seen: the host answers a tracked intent
+    // with `intentFailed` instead of the old `error` frame, so the banner is fed from here.
+    onIntentFailure(message => {
+      liveError.value = message;
+    });
     window.addEventListener('message', (ev: MessageEvent<HostMessage>) => {
-      if (ev.data.type === 'snapshot') {
+      acceptHostMessage(ev.data);
+      // Both board frames go through one door: a whole snapshot, or a patch on top of the last one
+      // (see `applyFrame` — a patch that cannot be trusted asks for a whole board instead of being
+      // folded, and the board stays as it was until that arrives).
+      if (ev.data.type === 'snapshot' || ev.data.type === 'patch') {
+        if (!applyFrame(ev.data)) return;
         receivedSnapshot.value = true;
+        boardReady.value = true;
         bootStalled.value = false;
-        if (!ev.data.payload.error) liveError.value = null;
-        snapshot.value = ev.data.payload;
+        if (!snapshot.value.error) liveError.value = null;
       } else if (ev.data.type === 'error') {
         liveError.value = ev.data.message;
       }
     });
     send({ type: 'boot' });
+    // LONGER THAN THE HOST'S OWN BUDGET. `boundedSnapshot()` gives a cold daemon open 12s before it
+    // gives up and sends a snapshot carrying the reason; a webview that cried "stalled" at 8s was
+    // calling a normal cold start a failure, every time.
     window.setTimeout(() => {
       if (!receivedSnapshot.value) bootStalled.value = true;
-    }, 8000);
+    }, BOOT_STALL_MS);
   });
 
   const retryBoot = () => {

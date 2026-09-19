@@ -38,6 +38,34 @@ export interface GuideCounts {
    * `remaining`.
    */
   parked?: number;
+  /**
+   * The ALL-TIME number of `done` tasks (guide-cli's `TaskCounts.done`). Not a per-day figure and
+   * not meant to be painted raw: the board turns RISES in it into "finished since this window
+   * opened" (`extension/activity.ts`). Optional on the same absent-means-0 rule as the fields
+   * above — a counts literal that predates it still normalizes.
+   */
+  done?: number;
+  /**
+   * THE GRACEFUL STOP: someone asked for both lanes to quiesce (the stop button in the Progress
+   * Harness UI, or `guide pause` — the tracker's `.guide/stop-requested` sentinel, reported as
+   * `stop_requested`). It withholds the SPAWN of the next lane worker and nothing else: whatever
+   * is in flight runs to its normal end and lands its tracker writes, because no gate here is
+   * consulted mid-unit. Absent (every pre-sentinel tracker build) means not stopped.
+   */
+  /**
+   * How many seconds ago the in-progress run was STARTED (`task.started_at`, emitted by the
+   * tracker as `active_started_seconds_ago`). `undefined` when nothing is in progress, or when the
+   * tracker build predates the field — and `undefined` grants no grace, so an older CLI simply
+   * behaves the way it always did.
+   *
+   * It exists for ONE decision (`abandonedLanes` in delegate.ts): a checkout that a liveness probe
+   * cannot account for is orphaned ONLY if it has also been sitting long enough that a live worker
+   * would have registered by now. Without the age, a worker that has just rendered the start page
+   * — task already `in_progress`, liveness sentinel not yet on disk — is indistinguishable from a
+   * worker that died holding the lane, and the parent dispatches a SECOND worker onto it.
+   */
+  activeStartedSecondsAgo?: number;
+  stopRequested?: boolean;
 }
 
 /**
@@ -83,6 +111,19 @@ export function normalizeCounts(raw: unknown): GuideCounts | null {
     triaging: num(c.triaging),
     remaining: num(c.remaining),
     parked: num(c.parked),
+    // The tracker emits it snake_cased, like `unprocessed_messages` above; the camel spelling is
+    // accepted too so a literal written in these tests reads the way the interface does.
+    stopRequested: c.stop_requested === true || c.stopRequested === true,
+    // The age of the in-progress run, in seconds. Passed through ONLY when the tracker actually
+    // reported a number: `null` (nothing in progress) and a missing field (an older tracker) must
+    // both stay `undefined`, because 0 would read as "started this instant" and grant a grace
+    // window over a lane nobody is on.
+    activeStartedSecondsAgo:
+      typeof c.active_started_seconds_ago === 'number'
+        ? c.active_started_seconds_ago
+        : typeof c.activeStartedSecondsAgo === 'number'
+          ? c.activeStartedSecondsAgo
+          : undefined,
   };
 }
 

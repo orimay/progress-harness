@@ -1,13 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import {
-  COUNT_GROUPS,
-  heldTitle,
-  LANE_COPY,
-  NAV_TABS,
-  workerAliveTitle,
-} from './useBoard';
+import { COUNT_GROUPS, heldTitle, LANE_COPY, NAV_TABS, workerAliveTitle } from './useBoard';
 import {
   filesTitle,
   linkedTitle,
@@ -36,10 +30,7 @@ import {
 
 /** A tooltip has to be a sentence that explains, not a restatement of the label. */
 const explains = (label: string, title: string) => {
-  expect(
-    title.trim().length,
-    `"${label}" has an empty explanation`,
-  ).toBeGreaterThan(24);
+  expect(title.trim().length, `"${label}" has an empty explanation`).toBeGreaterThan(24);
   expect(
     title.trim().toLowerCase(),
     `"${label}" explains itself with its own words only — that is not an explanation`,
@@ -82,12 +73,16 @@ describe('the counts, one figure at a time', () => {
     }
   }
 
-  it('paints every count the host sends, including doneToday', () => {
-    // The old grid dropped `doneToday` silently: the host has always sent it and nothing showed it.
+  it('paints every count the host sends, including doneSession', () => {
+    // The old grid dropped this figure silently, and the host then sent it as a hard-coded 0.
     expect([...seen].sort()).toEqual(
       [
         'active',
-        'doneToday',
+        // `blocked` and `remaining` were counted by the tracker and painted nowhere, which is how a
+        // tracker holding 37 unfinished tasks could show a tile grid of zeros (2026-09-18).
+        'blocked',
+        'remaining',
+        'doneSession',
         'open',
         'parked',
         'questions',
@@ -165,8 +160,7 @@ describe('a held lane is explained by the reason it was actually held for', () =
   // The board had ONE sentence for `held` ("bind it to a profile"), so the observed hold — the
   // supervisor's own "task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts",
   // on a lane whose profile WAS bound — was painted with a cause that had not happened.
-  const reason =
-    'task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts';
+  const reason = 'task:jt19978c7ddrw7ji82qk is still servable after 3 back-to-back attempts';
 
   it("repeats the supervisor's own words when the host sends them", () => {
     const title = heldTitle(reason);
@@ -181,10 +175,7 @@ describe('a held lane is explained by the reason it was actually held for', () =
   });
 
   it('the source-guarded panel passes the reason through instead of hardcoding one', () => {
-    const src = readFileSync(
-      resolve(import.meta.dirname, 'components/RightNowPanel.vue'),
-      'utf8',
-    );
+    const src = readFileSync(resolve(import.meta.dirname, 'components/RightNowPanel.vue'), 'utf8');
     expect(src).toContain('heldTitle(reason)');
     expect(src).toContain('heldReason');
   });
@@ -204,9 +195,7 @@ describe('no pill is painted without an explanation attached to it', () => {
       const src = readFileSync(resolve(dir, file), 'utf8');
       const template = src.slice(src.indexOf('<template>'));
       // Every opening tag that paints a pill or tag slot, with its whole attribute list.
-      const tags = [
-        ...template.matchAll(/<(\w+)\b[^>]*ui\.(pill|tag)\([^>]*>/g),
-      ];
+      const tags = [...template.matchAll(/<(\w+)\b[^>]*ui\.(pill|tag)\([^>]*>/g)];
       expect(
         tags.length,
         `${file}: no pills found — the matcher may have gone stale`,

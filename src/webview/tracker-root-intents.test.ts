@@ -28,6 +28,8 @@ const snap = (roots: TrackerRootOption[], current: string): BoardSnapshot => ({
     open: 0,
     active: 0,
     validating: 0,
+    blocked: 0,
+    remaining: 0,
     parked: 0,
     questions: 0,
     doneSession: 0,

@@ -12,7 +12,7 @@
  */
 import { ref } from 'vue';
 
-export const TAB_NAMES = ['board', 'tasks', 'questions', 'profiles'] as const;
+export const TAB_NAMES = ['board', 'flow', 'tasks', 'questions', 'profiles'] as const;
 export type TabName = (typeof TAB_NAMES)[number];
 
 /** The tab currently painted. */

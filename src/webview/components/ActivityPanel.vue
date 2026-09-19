@@ -2,6 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed, ref } from 'vue';
   import type { ActivityEvent, ActivityKind } from '../../shared/protocol.ts';
+  import { boardReady } from '../boot';
   import { renderMarkdown } from '../md';
   import { openTask } from '../nav';
   import {
@@ -11,6 +12,7 @@
     EXTERNAL_TITLE,
     taskLinkTitle,
   } from '../useBoard';
+  import SkeletonRows from './SkeletonRows.vue';
 
   /**
    * WHAT THE WORKERS HAVE BEEN DOING — the running account of the session, newest first.
@@ -138,8 +140,15 @@
       </button>
     </div>
 
+    <!-- The feed is session-scoped, so "empty" is the normal state of a fresh window — but only
+         once the board has actually read one. Before that it is unknown, like every other list. -->
+    <SkeletonRows
+      v-if="!boardReady"
+      :count="2"
+      label="Reading what has happened so far"
+    />
     <div
-      v-if="visible.length === 0"
+      v-else-if="visible.length === 0"
       :class="ui.empty()"
       title="No worker has done anything yet in this window. Lines appear here on their own as soon as a lane picks work up — there is nothing to press."
     >

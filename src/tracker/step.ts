@@ -11,6 +11,7 @@ import type {
   TaskState,
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
+import { runCheckSomewhere } from './checkspace.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
   CONTEXT_ORPHAN_COUNTER,
@@ -96,6 +97,7 @@ import {
   explainPick,
   findMergeCandidates,
   findPotentialDuplicates,
+  findQuestionById,
   findRestatedAc,
   findRestatedAcDeep,
   findTaskByExactAsk,
@@ -166,7 +168,7 @@ import {
   questionsBlock,
   shortId,
 } from './display.ts';
-import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck, runCheck } from './gate.ts';
+import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
 
 /**
  * `guide step '<json>'` — the STATELESS agent protocol, guide-cli's ONLY agent interface
@@ -1036,6 +1038,7 @@ const PAGE_FIELDS = {
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
+  'questions': ['question'],
   'expiring': ['limit'],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
@@ -4443,8 +4446,11 @@ function checkCwd(): string {
  * check refusal) cannot drift apart. */
 function checkCwdNote(): string {
   return (
-    `checks run in ${checkCwd()} — the PROJECT ROOT, not the task's app directory. ` +
-    'A check that needs another directory must carry it: prefix `cd <absolute dir> && `.'
+    `checks run in ${checkCwd()} — the PROJECT ROOT, not the task's app directory ` +
+    '(or in a file-for-file copy of it, which the tracker makes so that nobody editing the real ' +
+    'tree can turn your check red; a path relative to the root works in both). ' +
+    'A check that needs another directory must carry it: prefix `cd <absolute dir> && ` — an ' +
+    'absolute path pins the check to the real tree, which is exactly right when it needs one.'
   );
 }
 
@@ -5583,7 +5589,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
   }
   const root = findProjectRoot();
-  const result = runCheck(state.check, root, state.timeoutMs);
+  // WHERE it runs is decided for it — see checkspace.ts. An ordinary check runs in a private copy
+  // of the tree, so a worker editing the real one cannot turn its own half-finished state into a
+  // red that means nothing; a check that reaches outside (docker, a port, a database) runs in the
+  // tree itself, because a container is bound to the real paths and there is only one port.
+  const result = runCheckSomewhere(state.check, root, state.timeoutMs);
   if (!result.ok) {
     console.log(stepLine({ ...acEcho, evidence: state.evidence }));
     console.log('');
@@ -5595,7 +5605,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     console.log(`  check: ${state.check}`);
     // The cwd the command really got. Without it an app-relative command fails with a message
     // about its PATH and the reader re-writes the path instead of prefixing a `cd`.
-    console.log(`  cwd: ${root} — the project ROOT, not the task's app directory.`);
+    console.log(`  cwd: ${result.cwd} — ${result.why}.`);
+    if (result.place === 'copy')
+      console.log(
+        '  That copy is the project root, file for file — a path relative to the root still works; ' +
+          'an absolute path into your working tree does NOT.',
+      );
     console.log('  Needs another directory? prefix an absolute `cd <dir> && ` to the check.');
     if (result.unreported) console.log(`  ${result.unreported}`);
     if (result.output) console.log(`  output:\n${clampOutput(result.output)}`);
@@ -5638,9 +5653,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const isValidationVerdict = task.state === 'validating';
   const stamp = `${isValidationVerdict ? 'Validated (independent re-check)' : 'Verified'}: ${
     state.evidence
-  }\ncheck: ${state.check} → exit 0${
-    result.output ? `\n${clampOutput(result.output, 8)}` : ''
-  }${acStamp}${subtreeStamp}`;
+  }\ncheck: ${state.check} → exit 0 (${
+    result.place === 'copy' ? 'run in a clean copy of the tree' : 'run in the project root'
+  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}`;
   // `completeTask`, NOT a bare `setTaskState(done)`. Completion is not deletion, so the finished
   // id has to be stripped from every dependent's `blocked_by` BY HAND, so the stored rows stay
   // tidy. This used to be the ONLY thing standing between a finished blocker and a dependent
@@ -6363,6 +6378,133 @@ async function runQuestionAcknowledged(db: Surreal): Promise<number> {
     if (question.settled)
       console.log(`    settled on evidence (NOT the user's words): ${question.settled}`);
   }
+  return 0;
+}
+
+/**
+ * `questions` — every unresolved question in the tracker, in ONE read-only listing, and the route
+ * BACK from a question id to the task it is parked on.
+ *
+ * The gap this closes: a question only ever existed hanging off a task. `questionsBlock` renders a
+ * task's questions once you already know the task, and all five `question` verbs (plus `answer`)
+ * require `task` AND `question`. Nothing enumerated them — `counts` reported `questions: N` and
+ * stopped there — so the only way to see what was parked tracker-wide was a raw HTTP /sql read
+ * against the daemon, and a holder of just a question id (the user quoting one back, an
+ * orchestrator that logged one) had no route to its task at all. Navigation ran task → question
+ * only.
+ *
+ * Two forms, selected by whether `question` is present:
+ *   list    `{"page":"questions"}`                  every unresolved question, oldest first
+ *   read    `{"page":"questions","question":"<id>"}` resolve one id to its owning task, full ask
+ *
+ * Every line printed carries the ready-to-send JSON for the next hop, because a listing whose
+ * entries have to be reassembled by hand into another page's payload is a listing that costs a
+ * round trip per jump. The list prints the read form; the read form prints `show` (go to the task)
+ * and `answer` (resolve it), both with the task id already filled in.
+ *
+ * Read-only and writes NOTHING: answering is `answer`, settling/moving/revising is `question`.
+ */
+async function runQuestions(db: Surreal, state: StepState): Promise<number> {
+  if (state.question !== undefined && state.question.trim() !== '')
+    return runQuestionsRead(db, state.question.trim());
+
+  const open = await listOpenQuestions(db);
+  console.log(stepLine({ page: 'questions' }));
+  console.log('');
+  if (open.length === 0) {
+    console.log('Step: questions — nothing is parked: no task is holding an unresolved question.');
+    return 0;
+  }
+  console.log(
+    `Step: questions — ${open.length} unresolved question(s) across the tracker, oldest first:`,
+  );
+  console.log('');
+  for (const { task, question } of open) {
+    const sid = shortId(task.id);
+    console.log(`  ${question.id}  on ${sid}  "${orderText(task)}"  [${effectiveState(task)}]`);
+    console.log(`    ask: ${clampNotice(question.ask)}`);
+    if (question.verify) console.log(`    verify: ${clampNotice(question.verify)}`);
+    console.log(`    read:   ${JSON.stringify({ page: 'questions', question: question.id })}`);
+    console.log(
+      `    answer: ${JSON.stringify({
+        page: 'answer',
+        task: sid,
+        question: question.id,
+        answer: "<the user's words, verbatim>",
+      })}`,
+    );
+  }
+  console.log('');
+  console.log(
+    'Read-only. Only the USER answers a question; a worker that finds recorded evidence already ' +
+      'determines one settles it: {"page":"question","task":"<id>","question":"<qid>",' +
+      '"settled":"<what it is>","evidence":"<what determined it>"}.',
+  );
+  return 0;
+}
+
+/** The read form of `questions`: one question id → its owning task, its FULL ask, and the two
+ *  payloads that act on it. Deliberately unclamped — this page is reached because somebody wants
+ *  the whole ask, and the listing above is where the short form lives. */
+async function runQuestionsRead(db: Surreal, questionId: string): Promise<number> {
+  const found = await findQuestionById(db, questionId);
+  if (!found) {
+    const open = await listOpenQuestions(db);
+    return promptError(
+      { page: 'questions', question: questionId },
+      `no question "${questionId}" exists on any task.`,
+      open.length === 0
+        ? 'Nothing is parked at all — send {"page":"questions"} to confirm.'
+        : `Open question ids right now: ${open.map(q => q.question.id).join(', ')}. ` +
+            'List them with their tasks: {"page":"questions"}.',
+      '{"help":"questions"} = list every open question, or resolve one id to its task.',
+    );
+  }
+  const { task, question } = found;
+  const sid = shortId(task.id);
+  console.log(stepLine({ page: 'questions', question: question.id }));
+  console.log('');
+  console.log(
+    clampVerdict(
+      `Step: questions — ${question.id} is parked on ${sid} "${orderText(task)}" ` +
+        `[${effectiveState(task)}].`,
+    ),
+  );
+  console.log('');
+  console.log(`ask: ${question.ask}`);
+  if (question.verify) console.log(`verify: ${question.verify}`);
+  if (question.summary) console.log(`summary: ${question.summary}`);
+  for (const [i, revision] of (question.revisions ?? []).entries()) {
+    console.log(`revised ${i + 1}×, previously: "${revision.ask}"`);
+  }
+  console.log('');
+  // The status line answers the reader's real first question — is this still waiting on me? — and
+  // it has to distinguish a settlement from an answer, because a settlement is a worker's
+  // conclusion and must never be read back as something the user said.
+  if (question.answer !== undefined && question.answer_retracted_to) {
+    console.log(`status: ANSWERED, then RETRACTED — do not act on it: ${question.answer}`);
+    console.log(`        replaced by: ${question.answer_retracted_to}`);
+  } else if (question.answer !== undefined) {
+    console.log(`status: answered by the user: ${question.answer}`);
+  } else if (question.settled) {
+    console.log(`status: settled on evidence (NOT the user's words): ${question.settled}`);
+    console.log(`        determined by: ${question.settled_by ?? '(unrecorded)'}`);
+  } else {
+    console.log('status: OPEN — waiting on the user, and holding its task out of the pool.');
+  }
+  console.log('');
+  console.log(`Go to the task:  ${JSON.stringify({ page: 'show', task: sid })}`);
+  if (isUnresolved(question)) {
+    console.log(
+      `Answer it:       ${JSON.stringify({
+        page: 'answer',
+        task: sid,
+        question: question.id,
+        answer: "<the user's words, verbatim>",
+      })}`,
+    );
+  }
+  console.log(`Its task's other questions: ${JSON.stringify({ page: 'work', task: sid })}`);
   return 0;
 }
 
@@ -11551,6 +11693,18 @@ const HELP_TOPICS: Record<string, string> = {
     'one is told about the other. One correcting row can be pointed at several stale rows.\n' +
     'Nothing is rewritten: the original wording stays exactly as it was recorded.',
 
+  'questions':
+    'Every UNRESOLVED question in the tracker, in one read-only listing, and the route back from a\n' +
+    'question id to the task it is parked on. Questions are embedded ON a task, so until this page\n' +
+    'every route ran task -> question only: holding just an id left you with no way to find the task.\n' +
+    '  {"page":"questions"}                    list them all, oldest first — each entry names the\n' +
+    "                                          question id, its task's id and title, and the ask\n" +
+    '  "question": "<qid>"                     resolve ONE id to its owning task and print the full ask\n' +
+    'Every entry prints the ready-to-send JSON for the next hop, so question -> task is one\n' +
+    'copy-paste. The read form also works on an ANSWERED or SETTLED question — that is how you read\n' +
+    'a resolution back. This page writes NOTHING: only the USER answers ({"page":"answer"}), and\n' +
+    'moving, revising or settling is {"page":"question"}.',
+
   'expiring':
     'Everything a deletion COUNTDOWN is running out on, in one read-only listing, closest to\n' +
     'expiry first: archived tasks (counter stamped by {"page":"archive-done"}) and shared-context\n' +
@@ -11799,6 +11953,7 @@ const HELP_TOPICS: Record<string, string> = {
     '  correct-context Flag ONE point in a shared-context row as corrected (row stays live)\n' +
     '  correct-note Replace the text of ONE note on a task (addressed by its printed id)\n' +
     '  supersede-note Retire one note into a later one (both stay readable, retired is marked)\n' +
+    '  questions   Read-only: every open question tracker-wide; resolve a question id to its task\n' +
     '  expiring    Read-only: what a countdown is about to expire (archived + orphaned rows)\n' +
     '  archive-done Bulk archive done tasks\n' +
     '  chain       Read message context; also message→task provenance (dup-check for "extend X")\n' +
@@ -11888,6 +12043,10 @@ function runHelp(state: StepState): number {
       [
         'link-context',
         'Cite an EXISTING shared-context row from a task (stops its orphan countdown)',
+      ],
+      [
+        'questions',
+        'Read-only: every open question tracker-wide; resolve a question id to its owning task',
       ],
       ['expiring', 'Read-only: what a countdown is about to expire (archived + orphaned rows)'],
       ['archive-done', 'Bulk archive done tasks'],
@@ -12498,6 +12657,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'retract-answer': runRetractAnswer,
   'link-context': runLinkContext,
   'context': runContext,
+  'questions': runQuestions,
   'expiring': runExpiring,
   'archive-done': runArchiveDone,
   'interrupt': runInterrupt,
@@ -12651,6 +12811,17 @@ export async function runStep(
     );
   }
   state = validated.state as StepState;
+
+  // A RECORD-PREFIXED message id is the same id. Harness briefs print message ids as `msg:<id>`
+  // and the db prints them as `message:<id>`, so both forms arrive here verbatim — and the triage
+  // page compares the pin to the bare head sid (`runTriage`), which no prefixed form can ever
+  // equal. Measured 2026-09-16 (task mmaklspqpjb4auw8b2iv): pinning the HEAD as
+  // `{"page":"triage","message":"message:<head>"}` fell into the off-head answer, which resolves
+  // the prefix happily via `findMessageByShortId` and printed a page that named the same id as
+  // the head AND as #1-of-6 still waiting for it — a fix line telling the reader to finish msg:X
+  // so that msg:X can become the head. Stripping on INPUT (not at that one comparison) is what
+  // makes the two forms interchangeable on every page that reads `message`.
+  if (state.message !== undefined) state.message = state.message.replace(/^(message|msg):/, '');
 
   const page = state.page;
   // A request that ASKS FOR HELP gets help, whatever it named as its page. `help` is not a page,

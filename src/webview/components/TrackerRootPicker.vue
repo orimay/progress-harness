@@ -2,6 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { BUSY_TITLE, isAnyBusy } from '../in-flight';
   import { rootIntent, rootOptions, rootTitle, rootWhere } from '../useBoard';
   import HSelect from './HSelect.vue';
 
@@ -38,6 +39,14 @@
     if (intent) props.send(intent);
   };
 
+  /**
+   * `isAnyBusy` rather than a key: the key carries the folder being switched TO, and this one
+   * control can switch to any of them — it has nothing to name until the click has happened. The
+   * whole board is about to be re-read against another tracker, so there is nothing here that a
+   * second choice mid-switch could mean.
+   */
+  const switching = computed(() => isAnyBusy('setTrackerRoot'));
+
   const uiFn = tv({
     slots: {
       panel: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-2',
@@ -53,6 +62,7 @@
     variants: {
       tone: {
         ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        switching: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
         none: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
         neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
       },
@@ -89,9 +99,21 @@
         :title="rootTitle(current)"
         >{{ rootWhere(current) }}</span
       >
+      <!-- Switching root re-reads the whole board from another folder, which is the slowest thing
+           this panel can ask for — and until the new snapshot lands every number on screen is still
+           the OLD folder's. This says so while that is true. -->
+      <span
+        v-if="switching"
+        :class="ui.pill({ tone: 'switching' })"
+        :title="BUSY_TITLE"
+        >switching folder…</span
+      >
     </div>
 
-    <div :class="ui.row()">
+    <div
+      :class="ui.row()"
+      :aria-busy="switching"
+    >
       <span
         :class="ui.caption()"
         title="Pick which folder's tracker to work on: this folder, a folder above it that has a tracker (nearest first), or a folder inside it that has one (nearest first)."
@@ -101,9 +123,15 @@
         width="fluid"
         :value="snapshot.root ?? ''"
         :options="options"
-        placeholder="no folder resolved yet…"
+        :placeholder="switching ? 'switching folder…' : 'no folder resolved yet…'"
+        :disabled="switching"
+        :aria-busy="switching"
         aria-label="Tracker folder this board is showing"
-        title="Switch which folder's tracker this whole board reads: this folder, a folder above it that has one, or a folder inside it that has one. Every count, task and question on screen changes with it."
+        :title="
+          switching
+            ? BUSY_TITLE
+            : `Switch which folder's tracker this whole board reads: this folder, a folder above it that has one, or a folder inside it that has one. Every count, task and question on screen changes with it.`
+        "
         @change="pick"
       />
       <span

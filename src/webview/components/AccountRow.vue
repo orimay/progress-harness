@@ -10,12 +10,24 @@
    */
   import { computed } from 'vue';
   import type { AccountRow } from '../useBoard';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
 
   const props = defineProps<{ row: AccountRow; backendLabel: string; backendOk: boolean }>();
 
   defineEmits<{ use: []; setActive: []; remove: [] }>();
 
   const initial = computed(() => (props.row.account.label.trim().charAt(0) || '?').toUpperCase());
+
+  /**
+   * THE SAME SUBJECT THE PARENT SENDS. `ProfilesTab` turns each emit into an intent naming this row
+   * — the account id for `useAccount`, the profile's stored name (falling back to the account id)
+   * for the two profile writes — so the keys are built from exactly those values here. A row keyed
+   * on anything else would leave the pressed button live and grey a different account's.
+   */
+  const profileName = computed(() => props.row.profile?.name ?? props.row.account.id);
+  const useBusy = computed(() => isBusy(controlKey('useAccount', props.row.account.id)));
+  const activeBusy = computed(() => isBusy(controlKey('setActiveProfile', profileName.value)));
+  const removeBusy = computed(() => isBusy(controlKey('deleteProfile', profileName.value)));
 
   const uiFn = tv({
     slots: {
@@ -27,7 +39,8 @@
       name: 'text-sm font-semibold break-all',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       actions: 'flex items-center gap-1.5 ml-auto',
-      button: 'rounded-md text-[11px] font-medium px-2 py-1 transition-colors',
+      button:
+        'rounded-md text-[11px] font-medium px-2 py-1 transition-colors disabled:opacity-40 disabled:cursor-progress',
       detail: 'text-[11px] text-zinc-500',
     },
     variants: {
@@ -107,26 +120,53 @@
           <button
             v-if="!row.inUse"
             :class="ui.button({ intent: 'primary' })"
-            :title="`Create a worker profile bound to this exact account (${row.account.label}) on the ${backendLabel}. Nothing to name — the model and effort are picked per lane on the Board.`"
+            :disabled="useBusy"
+            :aria-busy="useBusy"
+            :title="
+              useBusy
+                ? BUSY_TITLE
+                : `Create a worker profile bound to this exact account (${row.account.label}) on the ${backendLabel}. Nothing to name — the model and effort are picked per lane on the Board.`
+            "
+            :aria-label="
+              useBusy ? 'Setting this account up — waiting for the board' : 'Use this account'
+            "
             @click="$emit('use')"
           >
-            Use this account
+            {{ useBusy ? 'Setting up…' : 'Use this account' }}
           </button>
           <button
             v-if="row.inUse && !row.active"
             :class="ui.button({ intent: 'primary' })"
-            title="Make this the account that roles with no binding of their own run as"
+            :disabled="activeBusy"
+            :aria-busy="activeBusy"
+            :title="
+              activeBusy
+                ? BUSY_TITLE
+                : 'Make this the account that roles with no binding of their own run as'
+            "
+            :aria-label="
+              activeBusy ? 'Making this the default — waiting for the board' : 'Make default'
+            "
             @click="$emit('setActive')"
           >
-            Make default
+            {{ activeBusy ? 'Making default…' : 'Make default' }}
           </button>
           <button
             v-if="row.inUse"
             :class="ui.button({ intent: 'danger' })"
-            title="Stop using this account for workers. The account itself is untouched — it stays signed in to its CLI and can be used again with one click."
+            :disabled="removeBusy"
+            :aria-busy="removeBusy"
+            :title="
+              removeBusy
+                ? BUSY_TITLE
+                : 'Stop using this account for workers. The account itself is untouched — it stays signed in to its CLI and can be used again with one click.'
+            "
+            :aria-label="
+              removeBusy ? 'Dropping this account — waiting for the board' : 'Stop using'
+            "
             @click="$emit('remove')"
           >
-            Stop using
+            {{ removeBusy ? 'Stopping…' : 'Stop using' }}
           </button>
         </span>
       </div>

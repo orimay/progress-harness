@@ -45,6 +45,7 @@ import {
   stepBlock,
   stepBlockFallback,
   taskChangedBlock,
+  stopRequestedRelease,
   waitReminderLine,
   workerAskGuardBlock,
   workerParentStagnantRelease,
@@ -161,7 +162,7 @@ type StopOutcome =
     }
   | {
       action: 'release';
-      reason: 'hard-ceiling' | 'held-elsewhere' | 'stagnant' | 'worker-stagnant';
+      reason: 'hard-ceiling' | 'held-elsewhere' | 'stagnant' | 'stopped' | 'worker-stagnant';
       message: string;
       askMode: boolean;
     };
@@ -203,6 +204,25 @@ function decideStop(input: StopInput): StopOutcome {
       nextContinues: input.continues + 1,
       message: countsErrorBlock({ countsExit: input.countsExit, countsOutput: input.countsOutput }),
       askMode: input.askMode ?? false,
+    };
+  }
+
+  // THE GRACEFUL STOP, decided before anything else this gate does. Every other outcome below
+  // either demands a fresh worker or forces the parent to keep going, and a stop request is the
+  // user saying they want neither — so it is answered here rather than woven into the tree, where
+  // it would have to be re-stated in each branch. A RELEASE, not a silent allow: the harness's
+  // `release` path still runs the commit gate (uncommitted work is not abandoned by stopping) and
+  // still prints, so the turn does not just go quiet with open tasks on the board.
+  //
+  // Nothing in flight is touched. The worker gate is `onSubagentStop` (delegate.ts) and it is not
+  // consulted here, so a running triage message or task reaches its own normal end and lands its
+  // tracker writes; only the SPAWN of the next unit is withheld.
+  if (counts.stopRequested === true) {
+    return {
+      action: 'release',
+      reason: 'stopped',
+      message: stopRequestedRelease({ guideCmd: channel.guideCmd, counts }),
+      askMode: false,
     };
   }
 

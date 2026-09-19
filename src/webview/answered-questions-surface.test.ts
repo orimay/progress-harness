@@ -23,9 +23,12 @@ const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf8');
 describe('the answered-questions surface is wired end to end', () => {
   it('projects the answered list onto the board snapshot', () => {
     const guide = read('src/extension/guide.ts');
-    expect(guide).toContain('listAnsweredUnacknowledgedQuestions');
     expect(guide).toContain('answeredQuestions:');
     expect(guide).toContain('answeredQuestionsMore:');
+    // The list is READ in the board's one transaction, with the same page cap the projection
+    // above documents — so the "and N more" line counts against the instant the board describes.
+    expect(guide).toContain('readBoard(db, ANSWERED_QUESTIONS_PAGE)');
+    expect(read('src/tracker/db/board-read.ts')).toContain('foldAnsweredUnacknowledged');
   });
 
   it('keeps the user’s answer and a worker’s settlement in separate fields', () => {

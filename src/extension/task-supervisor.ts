@@ -68,7 +68,8 @@
  * one of those events rather than burning a tick a second on it.
  */
 import type { Surreal } from 'surrealdb';
-import type { TaskRecord } from '../tracker/db/schema.ts';
+import type { WorkerFootprint } from './agent-runtime.ts';
+import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
 import {
   activeTask,
   getTask,
@@ -77,7 +78,6 @@ import {
   setTaskState,
 } from '../tracker/db/tasks.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
-import type { WorkerFootprint } from './agent-runtime.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -102,9 +102,7 @@ export type TaskSpawn = (typeof TaskSpawn)[keyof typeof TaskSpawn];
  * or writing down an intention, is not. See `WorkerFootprint` in `agent-runtime.ts`.
  */
 export function spawnFor(footprint: WorkerFootprint): TaskSpawn {
-  return footprint === 'ended' || footprint === 'changed'
-    ? TaskSpawn.worked
-    : TaskSpawn.stalled;
+  return footprint === 'ended' || footprint === 'changed' ? TaskSpawn.worked : TaskSpawn.stalled;
 }
 
 /** Coarse supervisor state, for logs and for the Board's lane panel. */
@@ -172,6 +170,15 @@ export interface TaskSupervisor {
   state: () => TaskState;
 }
 
+/**
+ * How long a task that went `in_progress` under someone else counts as "a worker is coming up on
+ * it" rather than "a worker died on it". See `foreignFreshClaim`. Minutes, not seconds: an agent
+ * process takes its time to start and reach its first tracker write, and the two errors are not
+ * symmetric — erring long means an abandoned task waits a few minutes for its resume, erring short
+ * means two agents editing one tree.
+ */
+export const FOREIGN_CLAIM_GRACE_MS = 180_000;
+
 const DEFAULT_MAX_ATTEMPTS = 3;
 
 export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
@@ -195,6 +202,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * is how "more work → a FRESH agent, otherwise idle" falls out without anybody scheduling it.
    */
   let servable: null | TaskRecord = null;
+  /**
+   * Every task THIS supervisor has handed to a worker, for the lifetime of the process. Read by
+   * `foreignFreshClaim` alone, to tell our own resume-first re-serve from another lane's brand-new
+   * claim. Kept rather than cleared on completion: a task served once is ours for the rest of the
+   * run, and the set is bounded by the number of tasks one window works.
+   */
+  const dispatched = new Set<string>();
   /**
    * The CONSECUTIVE attempt streak on one task — the anti-spin cap, see `maxAttemptsPerTask`.
    * Reset the moment a different task is served, so only a true back-to-back spin can reach it.
@@ -279,10 +293,50 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * `resume` is decided from the row as it was READ, before this runs, so a freshly claimed open
    * task is still briefed as a fresh start and not as a resume.
    */
-  const claimForDispatch = async (
-    db: Surreal,
-    task: TaskRecord,
-  ): Promise<TaskRecord> => {
+  /**
+   * THE FOREIGN FRESH CLAIM — the one reason this lane refuses a task it would otherwise resume
+   * (task joe15rx2fm9kpbua2fu5, the user's own report: several workers were dispatched onto one
+   * in-progress task within moments of each other, each ran its own copy of the same surrealkv
+   * repro, and five-plus orphaned zsh/surreal processes on different ports were left mid-test with
+   * nobody to reap them).
+   *
+   * The RESUME half of `pickServable` serves an `in_progress` task FIRST, and it must: an
+   * interrupted worker's task is otherwise walked past forever. What it cannot tell apart is an
+   * interrupted run from a run that started a moment ago in ANOTHER lane. The "one task worker at
+   * a time" invariant above is a single in-process `inFlight` promise, which is exactly as wide as
+   * this extension host — so a second host, a reload, or a lane driven by the plugin's hooks sees
+   * a bare `in_progress` row and reads it as work to resume.
+   *
+   * The two facts that separate them are both already here. OWNERSHIP: `dispatched` is every task
+   * THIS supervisor has spawned a worker for, so a task we claimed and are still serving is never
+   * refused by this rule — resume-first across back-to-back sessions is untouched, which matters
+   * because `started_at` is stamped once at the claim and a long task stays young for its first
+   * minutes. AGE: `started_at` is stamped `time::now()` on entry to `in_progress` and cleared on
+   * every exit (`setTaskState`), so it dates the CURRENT run. A claim that is not ours and is only
+   * seconds old is another lane's worker still coming up, not a corpse.
+   *
+   * Returns the held line to show, or `null` to serve the task normally. Refusing is safe to
+   * recover from and needs no timer: the live subscription re-runs the drain on every `task` write,
+   * so the other lane's first progress entry re-asks the question, and once the window has passed
+   * the resume happens as it always did.
+   */
+  const foreignFreshClaim = (task: TaskRecord): null | string => {
+    if (task.state !== 'in_progress') return null;
+    if (dispatched.has(String(task.id))) return null;
+    if (!task.started_at) return null;
+    const ageMs = Date.now() - msOf(task.started_at);
+    // A negative age is a clock skew between this host and the tracker, not a fresh claim; it is
+    // read as "no evidence" rather than as an infinitely young run.
+    if (ageMs < 0 || ageMs >= FOREIGN_CLAIM_GRACE_MS) return null;
+    const secs = Math.round(ageMs / 1000);
+    return (
+      `${String(task.id)} went in-progress ${secs}s ago and this lane did not start it — another ` +
+      `lane's worker is coming up on it, so no second worker is being dispatched. The lane looks ` +
+      `again on the next write to that task.`
+    );
+  };
+
+  const claimForDispatch = async (db: Surreal, task: TaskRecord): Promise<TaskRecord> => {
     if (task.state === 'in_progress') return task;
     await setTaskState(db, task.id, 'in_progress');
     // Re-read, because this row is also the BASELINE the no-progress check compares against: left
@@ -293,13 +347,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
 
   /** Hand a claim back when no worker will run after all — an unworked `in_progress` row is a
    *  hold nobody is holding, and the next reader has no way to tell that from live work. */
-  const unclaim = async (
-    db: Surreal,
-    claimed: TaskRecord,
-    original: TaskRecord,
-  ): Promise<void> => {
-    if (original.state === 'in_progress' || claimed.state !== 'in_progress')
-      return;
+  const unclaim = async (db: Surreal, claimed: TaskRecord, original: TaskRecord): Promise<void> => {
+    if (original.state === 'in_progress' || claimed.state !== 'in_progress') return;
     await setTaskState(db, claimed.id, 'open').catch(() => undefined);
   };
 
@@ -307,11 +356,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * The held line, so a human can see what actually blocked the lane — not just the task id and a
    * count. The board renders this verbatim (RightNowPanel's reason line / useBoard's heldTitle).
    */
-  const heldDetail = (
-    task: TaskRecord,
-    key: string,
-    streakOf: { noProgress: boolean },
-  ): string => {
+  const heldDetail = (task: TaskRecord, key: string, streakOf: { noProgress: boolean }): string => {
     const bits = [
       `${key} "${task.title ?? task.summary ?? 'untitled'}" is still servable after ${maxAttempts} back-to-back attempts — not respawning`,
     ];
@@ -424,13 +469,17 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       servable = await pickServable(db);
       const next = servable;
       if (!next) {
-        setState(
-          TaskState.idle,
-          'no servable task — waiting on the live subscription',
-        );
+        setState(TaskState.idle, 'no servable task — waiting on the live subscription');
         return;
       }
       const key = String(next.id);
+      // Refuse a claim that is not ours and is seconds old — see `foreignFreshClaim`. Checked
+      // before the attempt streak so another lane's worker never burns this lane's attempt budget.
+      const foreign = foreignFreshClaim(next);
+      if (foreign) {
+        setState(TaskState.held, foreign);
+        return;
+      }
       // A fresh streak STARTs "no progress yet seen" and flips to false the first time an attempt
       // moves the row — so the flag means "every worked attempt so far left nothing", which is the
       // thing a human reading the held line cares about.
@@ -445,6 +494,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       // A spawn that THREW is not a spawn that declined: folding both into `skipped` made every
       // crash read as "lane unconfigured?" on the board, an explanation for a cause that did not
       // happen. Each holds, and each says which one it was.
+      dispatched.add(key);
       const claimed = await claimForDispatch(db, next);
       let outcome: TaskSpawn;
       inFlight = claimed;
@@ -455,10 +505,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         inFlight = null;
         await unclaim(db, claimed, next);
         const why = err instanceof Error ? err.message : String(err);
-        setState(
-          TaskState.held,
-          `the task worker for ${key} failed to start: ${why}`,
-        );
+        setState(TaskState.held, `the task worker for ${key} failed to start: ${why}`);
         return;
       }
       inFlight = null;

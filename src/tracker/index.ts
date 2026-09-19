@@ -11,7 +11,7 @@ import type {
   TaskState,
 } from './db/schema.ts';
 import type { WatchResult } from './watch.ts';
-import { ArgvKind, resolveArgvRequests, shellDamagePrompt } from './argv.ts';
+import { ArgvKind, emptyStdinPrompt, resolveArgvRequests, shellDamagePrompt } from './argv.ts';
 import { CLI, ExitSignal } from './cli-env.ts';
 import {
   type AttachmentInput,
@@ -27,7 +27,7 @@ import { isRetryableConflict } from './db/conflict.ts';
 import { insertContext, linkContext, supersedeContext } from './db/context.ts';
 import { connectDb, findProjectRoot } from './db/daemon.ts';
 import { createMemDb } from './db/engine.ts';
-import { clearChangeBell } from './db/guide-dir.ts';
+import { clearChangeBell, clearStopRequest, requestStop, stopRequested } from './db/guide-dir.ts';
 import {
   appendMessageToTask,
   captureMessage,
@@ -45,6 +45,7 @@ import { insertNote, listUnreportedAnsweredNotes, markNotesReported } from './db
 import { dateOf, newQuestionId } from './db/schema.ts';
 import { printChildTakeovers, stampPresence } from './db/takeover.ts';
 import {
+  activeRunAgeSeconds,
   activeTask,
   counts,
   insertTask,
@@ -63,6 +64,7 @@ import {
 } from './db/transcript.ts';
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
+import { withStepLog } from './step-log.ts';
 import { printObstaclePrompt, routedAllClear, runStep } from './step.ts';
 import { watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
 
@@ -634,8 +636,31 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8').trim();
 }
 
+const STOP_REQUESTED_LINE =
+  '[STOP REQUESTED] graceful stop pending — in-flight work finishes, no new lane worker is ' +
+  'spawned. Clear it with `guide resume`.';
+
 async function main(): Promise<void> {
   const cmd = CLI.argv[2];
+
+  // THE GRACEFUL STOP (db/guide-dir.ts). Both lanes quiesce at their next safe boundary: nothing
+  // running is interrupted, nothing new is spawned. No database is touched on purpose — the switch
+  // has to work when the daemon is the thing that is wedged.
+  if (cmd === 'pause' || cmd === 'resume') {
+    const root = process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot();
+    if (cmd === 'pause') {
+      requestStop(root);
+      console.log(
+        'graceful stop REQUESTED — the in-flight triage message and task finish normally, then ' +
+          'no further lane worker is spawned and the session is allowed to end idle. Clear it ' +
+          'with `guide resume`.',
+      );
+    } else {
+      clearStopRequest(root);
+      console.log('graceful stop CLEARED — lanes are spawned as normal again.');
+    }
+    throw new ExitSignal(0);
+  }
 
   if (cmd === 'counts') {
     const db = await connectForCli();
@@ -645,11 +670,16 @@ async function main(): Promise<void> {
     // reported `active: 0` for its whole run — indistinguishable from a tracker nobody is working.
     // `triaging` is that lane's own in-progress record (db/messages.ts).
     const triaging = await countTriagingMessages(db);
+    // How long ago the in-progress run was STARTED, so the dispatch engine can tell a lane whose
+    // worker has not written its liveness sentinel yet from one whose worker is gone (db/tasks.ts
+    // `activeRunAgeSeconds`). `null` when nothing is in progress.
+    const activeAge = await activeRunAgeSeconds(db);
     // The OBSERVED lane, read straight off the liveness sentinels — independent of the message/
     // task checkouts above, so a live triage agent doing lane work that never checks one out
     // (verifying a fulfillment page) still reports as running instead of IDLE. See
     // `OrchestrationCounts.liveLane`'s doc comment in display.ts.
     const liveLane = readLiveLane(process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot());
+    const stopped = stopRequested(process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot());
     const blocked = c.open > 0 || c.active > 0 || unprocessed > 0 || c.questions > 0;
     const jsonFlag = CLI.argv.includes('--json');
     if (jsonFlag) {
@@ -657,9 +687,13 @@ async function main(): Promise<void> {
         JSON.stringify({
           ...c,
           triaging,
+          active_started_seconds_ago: activeAge,
           unprocessed_messages: unprocessed,
           summary_blocked: blocked,
           live_lane: liveLane,
+          // The graceful stop, read for the decision engine and the webview's stop button. It says
+          // nothing about the board — a stopped tracker still reports every open task it has.
+          stop_requested: stopped,
           // The project these counts were read from. Each project now gets its own isolated
           // daemon/namespace (packages/guide-cli/src/db/daemon.ts `resolveProjectDaemon`), but a
           // caller may still be running from a different cwd than the one this connection
@@ -672,6 +706,7 @@ async function main(): Promise<void> {
       // Named orchestration state, not a bare `active: 0` — the same zero is reported by a healthy
       // triage run and by the main thread between dispatches (display.ts `orchestrationState`).
       console.log(countsStatusLine({ ...c, triaging, unprocessed, liveLane }));
+      if (stopped) console.log(STOP_REQUESTED_LINE);
     }
     await db.close();
     throw new ExitSignal(0);
@@ -982,6 +1017,7 @@ async function main(): Promise<void> {
     const triaging = await countTriagingMessages(db);
     // OBSERVED lane, same read `counts` takes — see the comment there.
     const liveLane = readLiveLane(process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot());
+    const stopped = stopRequested(process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot());
     // The exit code is the non-stop loop's branch, and it is deliberately NARROWER than the
     // `[BLOCKED]` marker `countsStatusLine` prints: questions alone still exit 0. Reporting more
     // must not move it, so it is computed from exactly the three tallies it always was.
@@ -998,10 +1034,14 @@ async function main(): Promise<void> {
           unprocessed_messages: unprocessed,
           summary_blocked: c.open > 0 || c.active > 0 || unprocessed > 0 || c.questions > 0,
           live_lane: liveLane,
+          stop_requested: stopped,
         }),
       );
     } else {
       console.log(countsStatusLine({ ...c, triaging, unprocessed, liveLane }));
+      // Reported, never folded into `hasWork`: the exit code answers "is there work left", and a
+      // stop does not finish anything.
+      if (stopped) console.log(STOP_REQUESTED_LINE);
     }
     await db.close();
     throw new ExitSignal(hasWork ? 1 : 0);
@@ -1157,12 +1197,21 @@ async function main(): Promise<void> {
     console.log(shellDamagePrompt(resolved));
     throw new ExitSignal(1);
   }
+  // `step -` that read NOTHING is a transport failure, never a request to be routed. Falling
+  // through to the default page would answer with the work page at exit 0 and silently drop the
+  // payload the caller believed it sent, so it is refused loudly instead.
+  if (resolved.kind === ArgvKind.stdin) {
+    const piped = await readStdin();
+    if (piped === '') {
+      console.log(emptyStdinPrompt());
+      throw new ExitSignal(1);
+    }
+    resolved.requests = [piped];
+  }
+  // `resolved.requests` is now the whole story: the stdin branch above filled it, and an empty
+  // argv means "no payload — route me", which the router answers with the default page.
   const requests: (string | undefined)[] =
-    resolved.kind === ArgvKind.stdin
-      ? [await readStdin()]
-      : resolved.requests.length > 0
-        ? resolved.requests
-        : [undefined];
+    resolved.requests.length > 0 ? resolved.requests : [undefined];
   if (requests.length > 1 && process.env.GUIDE_ENGINE !== 'mem') {
     console.log(
       '⚠ one request per invocation — process one page at a time. Send the first request alone, read the response, then send the next.',
@@ -1208,7 +1257,7 @@ async function main(): Promise<void> {
     const before = chained ? await taskShortIds(db) : undefined;
     // The door's verdict travels with the payload: only it knows stdin from argv, and the
     // invalid-JSON refusal is wrong without it (e20420nem7dn0im8n59w).
-    code = await runStep(db, payload, resolved.kind);
+    code = await withStepLog(payload, () => runStep(db, payload, resolved.kind));
     if (code !== 0) {
       notRun = requests.length - index - 1;
       break;

@@ -1,0 +1,438 @@
+import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  descendantsOf,
+  heuristicVerdict,
+  judgeCommand,
+  judgePrompt,
+  parseVerdict,
+  transcriptHints,
+  type SilenceFacts,
+  subjectTask,
+  superviseSilence,
+} from './supervisor.ts';
+
+/**
+ * THE EDGE CASES, which are the whole design. A supervisor that guesses wrong in the stopping
+ * direction throws away a worker's unlogged work — the exact failure the timer it replaces caused.
+ * So every case where the evidence is thin has to come out as "wait", and these say so one by one.
+ */
+
+const factsOf = (over: Partial<SilenceFacts>): SilenceFacts => ({
+  role: 'task',
+  subject: 'task:a',
+  pid: 1234,
+  quietMs: 600_000,
+  runningMs: 900_000,
+  steps: [],
+  stdoutTail: '',
+  log: [],
+  backend: 'claude',
+  cwd: '/repo',
+  descendants: [],
+  ...over,
+});
+
+describe('the heuristics rule only where the evidence is unambiguous', () => {
+  it('leaves a worker alone while a test run is going under it', () => {
+    const verdict = heuristicVerdict(
+      factsOf({
+        quietMs: 720_000,
+        descendants: [{ pid: 2, command: 'node /repo/node_modules/.bin/vitest run' }],
+      }),
+    );
+    expect(verdict?.action).toBe('wait');
+    // The command is IN the sentence: "quiet for 12 minutes" and "vitest is running" are the same
+    // fact read two ways, and only one of them is worth showing a person.
+    expect(verdict?.reason).toContain('vitest');
+  });
+
+  it('escalates a long silence EVEN WITH children — a hung tool keeps the group populated forever', () => {
+    expect(
+      heuristicVerdict(
+        factsOf({ quietMs: 3_600_000, descendants: [{ pid: 2, command: 'docker build .' }] }),
+      ),
+    ).toBeNull();
+  });
+
+  it('never reads an unreadable process group as "nothing is running"', () => {
+    // `ps` can fail. Treating that as an empty group is how a busy worker gets killed.
+    expect(heuristicVerdict(factsOf({ quietMs: 7_200_000, descendants: null }))).toBeNull();
+  });
+
+  it('escalates an empty group at twenty minutes instead of ruling on it', () => {
+    // An agent between tool calls looks EXACTLY like a wedged one from the process table: with
+    // `--output-format text` the CLI prints nothing until the run ends.
+    expect(heuristicVerdict(factsOf({ quietMs: 1_200_000, descendants: [] }))).toBeNull();
+  });
+
+  it('stops — and FREEZES, never releases — a worker silent past the wedge cap with nothing running', () => {
+    const verdict = heuristicVerdict(factsOf({ quietMs: 7_200_000, descendants: [] }));
+    expect(verdict?.action).toBe('stop');
+    // Handing the task back to the pool says "this will work next time", which is a judgement the
+    // heuristics have just established they cannot make. A question takes it out of the pool until
+    // the user answers, so no lane retries the same wall.
+    expect(verdict?.question?.ask).toBeTruthy();
+  });
+
+  it('says on the frozen task whether anything was recorded, because a resume depends on it', () => {
+    const wrote = heuristicVerdict(
+      factsOf({ quietMs: 7_200_000, steps: [{ page: 'progress', task: 'task:a', at: 'now' }] }),
+    );
+    expect(wrote?.question?.ask).toContain('work log');
+    const silent = heuristicVerdict(factsOf({ quietMs: 7_200_000, steps: [] }));
+    expect(silent?.question?.ask).toContain('never reached the tracker');
+  });
+});
+
+describe('escalation, and every way it can fail', () => {
+  it('asks the judge when the heuristics cannot tell, and returns its ruling', async () => {
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () => '{"action":"release","reason":"its shell was killed by a reboot"}',
+    });
+    expect(verdict.action).toBe('release');
+    expect(verdict.judged).toBe(true);
+  });
+
+  it('waits when there is no judge configured at all', async () => {
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {});
+    expect(verdict.action).toBe('wait');
+    expect(verdict.reason).toContain('no judge');
+  });
+
+  it('waits when the judge cannot be run or times out', async () => {
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () => {
+        throw new Error('the judge did not answer within 180s');
+      },
+    });
+    expect(verdict.action).toBe('wait');
+    expect(verdict.reason).toContain('180s');
+  });
+
+  it('waits when the judge answers something that is not a verdict', async () => {
+    for (const reply of ['', 'I think it is probably fine?', '{"action":"maybe"}', '{}']) {
+      const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+        judge: async () => reply,
+      });
+      expect(verdict.action).toBe('wait');
+    }
+  });
+
+  it('carries the judge’s note and question through', async () => {
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () =>
+        'Here is my ruling:\n```json\n{"action":"stop","reason":"it is waiting on a prompt nobody will answer","note":"the migration needs --yes","question":"should this task run migrations at all?"}\n```',
+    });
+    expect(verdict.action).toBe('stop');
+    expect(verdict.note).toBe('the migration needs --yes');
+    expect(verdict.question?.ask).toBe('should this task run migrations at all?');
+  });
+});
+
+describe('the case file and the judge’s own command line', () => {
+  it('hands the judge what it needs and tells it that silence is not evidence', () => {
+    const prompt = judgePrompt(
+      factsOf({
+        steps: [{ page: 'progress', task: 'task:a', at: '2026-09-17T15:00:00Z' }],
+        descendants: [{ pid: 2, command: 'npx vitest run' }],
+        stdoutTail: 'running the suite',
+      }),
+    );
+    expect(prompt).toContain('npx vitest run');
+    expect(prompt).toContain('progress');
+    expect(prompt).toContain('running the suite');
+    expect(prompt).toContain('Silence is NOT evidence of a wedge');
+  });
+
+  it('runs the judge as a plain one-shot read — no permission bypass, no tracker shim', () => {
+    const { cmd, args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'claude-opus-5');
+    expect(cmd).toBe('claude');
+    expect(args).not.toContain('--dangerously-skip-permissions');
+    expect(args[args.indexOf('--model') + 1]).toBe('claude-opus-5');
+  });
+
+  it('judges an opencode lane with opencode, resolved the way its workers are', () => {
+    const { cmd, args } = judgeCommand(
+      { name: 'p', backend: 'opencode', models: [] },
+      'anthropic/claude-opus-5',
+    );
+    // A bare `opencode` would be spawned out of an extension host PATH that often lacks it, and a
+    // judge that cannot start is a silence nobody rules on.
+    expect(cmd.endsWith('opencode')).toBe(true);
+    expect(args).toEqual(['run', '--model', 'anthropic/claude-opus-5']);
+    // No claude-only flags leak into the other backend's command line.
+    expect(args).not.toContain('--output-format');
+    expect(args).not.toContain('-p');
+  });
+});
+
+describe('reading the run', () => {
+  it('names the task the worker last touched, not only the one it was handed', () => {
+    expect(
+      subjectTask(
+        [
+          { page: 'next', at: 'a' },
+          { page: 'start', task: 'task:b', at: 'b' },
+        ],
+        'task:a',
+      ),
+    ).toBe('task:b');
+    expect(subjectTask([], 'task:a')).toBe('task:a');
+  });
+
+  it('lists a real process group without counting the leader, and answers null for a dead one', () => {
+    const own = descendantsOf(process.pid);
+    expect(own === null || own.every(p => p.pid !== process.pid)).toBe(true);
+    expect(descendantsOf(-1)).toBeNull();
+    expect(descendantsOf(0)).toBeNull();
+  });
+});
+
+describe('a verdict is read strictly', () => {
+  it('rejects an action it does not know and a verdict with no reason', () => {
+    expect(parseVerdict('{"action":"kill","reason":"x"}')).toBeNull();
+    expect(parseVerdict('{"action":"stop","reason":"  "}')).toBeNull();
+    expect(parseVerdict('not json at all')).toBeNull();
+  });
+
+  it('takes the LAST object, so a preamble cannot be read as the ruling', () => {
+    const verdict = parseVerdict(
+      'I considered {"action":"wait"} first.\n{"action":"stop","reason":"it is wedged"}',
+    );
+    expect(verdict?.action).toBe('stop');
+  });
+});
+
+describe('the judge decides instead of asking', () => {
+  it('takes a split, with its parts, as a ruling of its own', async () => {
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () =>
+        JSON.stringify({
+          action: 'split',
+          reason: 'the task names three separate migrations and the run died in the first',
+          parts: [
+            { title: 'migrate the schema', verify: 'npx vitest run src/db' },
+            { title: 'backfill the rows', verify: 'select count(*) = 0 where done_at is none' },
+          ],
+        }),
+    });
+    expect(verdict.action).toBe('split');
+    expect(verdict.parts).toHaveLength(2);
+    expect(verdict.question).toBeUndefined();
+  });
+
+  it('keeps only note handles the tracker could accept', async () => {
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () =>
+        JSON.stringify({
+          action: 'split',
+          reason: 'too big',
+          parts: [{ title: 'a', verify: 'b', notes: ['dx1a2b3c', 'the second note', 'DX9F8E7D'] }],
+        }),
+    });
+    // A hallucinated handle sent to the tracker is a refused split; a real one dropped is a note
+    // that lands on no part, which is ALSO a refused split. Only the shape it mints survives.
+    expect(verdict.parts?.[0].notes).toEqual(['dx1a2b3c', 'DX9F8E7D']);
+  });
+
+  it('ends the run anyway when a split names no usable part', async () => {
+    // The judge has decided the run is over; only the decomposition is unusable. Continuing to
+    // wait would ignore the half of the ruling that WAS readable.
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () =>
+        JSON.stringify({ action: 'split', reason: 'it is far too big', parts: [{ title: 'no verify' }] }),
+    });
+    expect(verdict.action).toBe('stop');
+    expect(verdict.parts).toBeUndefined();
+  });
+
+  it('is told to decide, and told that asking "retry or split" is the wrong answer', () => {
+    const prompt = judgePrompt(factsOf({}));
+    expect(prompt).toContain('YOU ARE THE JUDGE');
+    expect(prompt).toContain('"split"');
+    expect(prompt).toContain('asking it is the one answer that is always wrong');
+  });
+
+  it('names the task in the one question the heuristics can still park', () => {
+    // The user, 2026-09-17, on a question that named only a short id: "why no context? I have no
+    // idea what that task is."
+    const verdict = heuristicVerdict(
+      factsOf({
+        quietMs: 7_200_000,
+        taskView: 'Work: 9k83sgv4adfljkyezuta "The stale-lane guard added to runComplete" [open]',
+      }),
+    );
+    expect(verdict?.question?.ask).toContain('The stale-lane guard added to runComplete');
+  });
+});
+
+describe('the judge is told the worker is alive', () => {
+  it('rules out "it crashed" — the run is live by construction', () => {
+    // A ruling is only ever requested from inside a live run. MEASURED 2026-09-17: the judge read
+    // another session's finished transcript and stopped a working task worker as "a
+    // crashed/orphaned session, not a live one".
+    const prompt = judgePrompt(factsOf({ pid: 4321 }));
+    expect(prompt).toContain('pid 4321) IS RUNNING RIGHT NOW');
+    expect(prompt).toContain('It has not crashed, it is not an orphan');
+    expect(prompt).toContain('your');
+    expect(prompt).toContain('evidence is about some other session');
+  });
+});
+
+describe('a judge that can actually finish', () => {
+  const claude = () => judgeCommand({ backend: 'claude', name: 'p' } as never, 'claude-opus-5', { cwd: '/repo' });
+
+  it('denies what it is not allowed rather than waiting for someone to ask', () => {
+    // `--permission-prompts host` (the default) routes a tool outside the allow-list to an SDK host
+    // this spawn does not have, and the judge waits there until the timeout kills it. MEASURED
+    // 2026-09-17: a `-p` run asked to `cat` a file with Bash disallowed never returned.
+    const { args } = claude();
+    expect(args).toContain('--permission-prompts');
+    expect(args[args.indexOf('--permission-prompts') + 1]).toBe('none');
+  });
+
+  it('runs with every workspace plugin off', () => {
+    // The reason both judges timed out at 420s: the tracker's own plugin has a Stop hook that
+    // refuses to end a turn while there is open work, and the judge is judging open work by
+    // definition. Measured with the plugin disabled: 7s.
+    const dir = mkdtempSync(join(tmpdir(), 'judge-settings-'));
+    mkdirSync(join(dir, '.claude'));
+    writeFileSync(
+      join(dir, '.claude', 'settings.json'),
+      JSON.stringify({ enabledPlugins: { 'progress-guide@focus-tools': true } }),
+    );
+    const { args } = judgeCommand({ backend: 'claude', name: 'p' } as never, 'm', { cwd: dir });
+    const settings = args[args.indexOf('--settings') + 1];
+    expect(JSON.parse(settings).enabledPlugins['progress-guide@focus-tools']).toBe(false);
+  });
+});
+
+describe('the run’s own progress reports', () => {
+  it('pastes the work log in and tells the judge to read it', () => {
+    // The user, 2026-09-17: "i hope judge reads progress reports on tasks, they may have important
+    // info, e.g. why it is taking so long". They are `work_log` entries, and the tracker's work
+    // page prints them in full — so the page goes in whole, and the prompt points at them.
+    const view = 'Work: abc "migrate the store"\nWork log so far (1 entry):\n  [t] halfway through the migration';
+    const prompt = judgePrompt(factsOf({ taskView: view }));
+    expect(prompt).toContain('halfway through the migration');
+    expect(prompt).toContain('READ ITS WORK LOG');
+  });
+});
+
+describe('the case file is not a message from the user', () => {
+  it('opens with the marker the tracker filters harness text on', () => {
+    // A judge reads its prompt on stdin, inside a project the tracker sweeps for user messages.
+    // Without this prefix the sweep files the case file as something the user wrote and spawns a
+    // triage worker to answer it ("i didn't write any messages", 2026-09-17). `isNonUserPrompt`
+    // in the tracker's `db/messages.ts` drops anything starting with this exact marker.
+    expect(judgePrompt(factsOf({}))).toMatch(/^\[progress-guide harness brief\]/);
+  });
+});
+
+describe('whose transcript is it', () => {
+  // Every session working in the same directory writes its JSONL here — other lanes, other windows,
+  // the user's own. A `-p` worker opens a NEW one, so BIRTH time is what identifies it. Birth time
+  // cannot be set from a test, so the two branches are driven from the run's start instead: a run
+  // that started before these files were made owns them, one that started after cannot.
+  const dirWith = (...names: string[]) => {
+    const home = mkdtempSync(join(tmpdir(), 'judge-tx-'));
+    const dir = join(home, '.claude', 'projects', '-repo');
+    mkdirSync(dir, { recursive: true });
+    for (const n of names) writeFileSync(join(dir, n), '{}');
+    return home;
+  };
+
+  it('says which files are this run\u2019s own', () => {
+    const home = dirWith('mine.jsonl');
+    const hints = transcriptHints({ backend: 'claude', cwd: '/repo', startedAt: Date.now(), home }).join('\n');
+    expect(hints).toContain('mine.jsonl');
+    expect(hints).toContain('created after this run started, so one of them is its own');
+  });
+
+  it('warns when every candidate predates the run — they belong to somebody else', () => {
+    // MEASURED 2026-09-17: the judge read a stranger's finished session out of this directory and
+    // ruled a live worker "a crashed/orphaned session", which stopped it mid-task. That file looked
+    // exactly like this one: written seconds ago (so freshness keeps it), opened long before the
+    // run began (so it cannot be the run's own).
+    const home = dirWith('stranger.jsonl');
+    const started = Date.now();
+    const hints = transcriptHints({
+      backend: 'claude',
+      cwd: '/repo',
+      startedAt: started,
+      home,
+      statFile: () => ({ at: started, born: started - 3_600_000 }),
+    }).join('\n');
+    expect(hints).toContain('NONE of these was created after this run started');
+    expect(hints).toContain('rule on the tracker and the process list alone');
+  });
+
+  it('never lets a finished transcript stand for a running worker', () => {
+    const hints = transcriptHints({
+      backend: 'claude',
+      cwd: '/repo',
+      startedAt: Date.now(),
+      home: dirWith('mine.jsonl'),
+    }).join('\n');
+    expect(hints).toContain('CONFIRM THE FILE IS THIS RUN');
+    expect(hints).toContain('is a FINISHED session');
+  });
+});
+
+describe('finding the run’s own transcript', () => {
+  it('points at the claude JSONL for this working directory, newest first, and only at fresh ones', () => {
+    const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
+    const dir = join(home, '.claude', 'projects', '-repo-under-test');
+    mkdirSync(dir, { recursive: true });
+    const started = Date.now();
+    for (const [name, at] of [
+      ['new.jsonl', started + 60_000],
+      ['old.jsonl', started - 86_400_000],
+    ] as const) {
+      writeFileSync(join(dir, name), '{}\n');
+      utimesSync(join(dir, name), new Date(at), new Date(at));
+    }
+    const hints = transcriptHints({ backend: 'claude', cwd: '/repo/under/test', startedAt: started, home });
+    expect(hints.join('\n')).toContain('new.jsonl');
+    expect(hints.join('\n')).not.toContain('old.jsonl');
+    expect(hints.join('\n')).toContain('tool_use');
+  });
+
+  it('says nothing rather than something wrong when there is no such directory', () => {
+    const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
+    expect(transcriptHints({ backend: 'claude', cwd: '/nope', startedAt: Date.now(), home })).toEqual([]);
+    expect(transcriptHints({ backend: 'opencode', cwd: '/nope', startedAt: Date.now(), home })).toEqual([]);
+  });
+
+  it('hands the opencode judge the sqlite database its sessions really live in', () => {
+    const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
+    const dir = join(home, '.local', 'share', 'opencode');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'opencode.db'), '');
+    const hints = transcriptHints({ backend: 'opencode', cwd: '/repo', startedAt: Date.now(), home });
+    expect(hints.join('\n')).toContain('opencode.db');
+    expect(hints.join('\n')).toContain('FROM part p JOIN message m');
+  });
+
+  it('puts whatever it found into the case file, and says so when it found nothing', () => {
+    expect(judgePrompt(factsOf({ transcripts: ['/tmp/a.jsonl'] }))).toContain('/tmp/a.jsonl');
+    expect(judgePrompt(factsOf({ transcripts: [] }))).toContain('could not be located');
+  });
+});
+
+describe('what the judge may touch', () => {
+  it('can read the repo and its history — including jj — and can write nothing', () => {
+    const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'claude-opus-5');
+    const allowed = args[args.indexOf('--allowedTools') + 1];
+    for (const tool of ['Read', 'Grep', 'Bash(tail:*)', 'Bash(sqlite3:*)', 'Bash(jj log:*)', 'Bash(jj diff:*)'])
+      expect(allowed).toContain(tool);
+    // Not one of these, and not a bare Bash that would be all of them.
+    for (const forbidden of ['Write', 'Edit', 'Bash(guide', 'Bash(jj squash', 'Bash(jj new'])
+      expect(allowed).not.toContain(forbidden);
+    expect(allowed.split(',')).not.toContain('Bash');
+    expect(args).not.toContain('--dangerously-skip-permissions');
+  });
+});

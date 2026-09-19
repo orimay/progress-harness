@@ -11,10 +11,13 @@
    * THE BOARD, in the order the questions actually get asked:
    *
    *   1. WHERE am I?        — which folder's tracker this is (every number below is read in it)
-   *   2. WHAT is happening? — is a worker running, and the one control that starts or stops it
-   *   3. WHAT has been done?— the activity feed: every worker start/return and the workers' own
+   *   2. HOW MUCH is there? — the tracker's counts, each one saying what it counts, starting with
+   *                            the task split. It sits above the lanes because it is the state the
+   *                            lanes are working ON: how big the pool is, and how much of it this
+   *                            window has finished, is the question a glance at the board asks.
+   *   3. WHAT is happening? — is a worker running, and the one control that starts or stops it
+   *   4. WHAT has been done?— the activity feed: every worker start/return and the workers' own
    *                            progress, findings and decisions, stamped and newest first
-   *   4. WHAT is waiting?   — the tracker's counts, each one saying what it counts
    *
    * There is no "model for the next worker" block any more: model and effort are chosen per lane on
    * the Profiles tab, and a second set of pickers here was the same setting painted twice.
@@ -53,6 +56,8 @@
       account, and bind the <b>triage</b> and <b>task</b> lanes.
     </section>
 
+    <CountsGrid :counts="snapshot.counts" />
+
     <RightNowPanel
       :lane="snapshot.lane"
       :agents="snapshot.agents"
@@ -60,10 +65,9 @@
       @set-paused="send({ type: 'setPaused', paused: $event })"
       @stop-workers="send({ type: 'stopWorkers' })"
       @stop-other-sessions="send({ type: 'stopOtherSessions' })"
+      @look-again="send({ type: 'lookAgain', role: $event })"
     />
 
     <ActivityPanel :events="snapshot.activity ?? []" />
-
-    <CountsGrid :counts="snapshot.counts" />
   </div>
 </template>

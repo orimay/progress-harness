@@ -26,26 +26,31 @@ import {
 const PERSONAL = 'personal@example.com';
 const WORK = 'dmitrii@example-work.com';
 
-/** A machine with claude signed in as one account and holding a second as a credential profile,
- *  plus an installed opencode authenticated to one provider. */
+const WORK_DIR = '/Users/x/.claude-accounts/work';
+
+/** A machine with claude signed in as one account and holding a second in its own config
+ *  directory, plus an installed opencode authenticated to one provider. */
 const bothClis = (): AccountScanIo => ({
   detected: () => true,
   claudeSignIn: () => ({ email: PERSONAL, org: 'Personal' }),
-  claudeProfiles: () => [{ name: 'work', email: WORK }],
+  claudeConfigDirs: () => [{ name: 'work', dir: WORK_DIR, email: WORK, org: 'Work Inc' }],
   opencodeProviders: () => ['opencode-go'],
 });
 
 describe('enumerateAccounts', () => {
-  it('reports every claude account — the current sign-in AND each credential profile', () => {
+  it('reports every claude account — the current sign-in AND each config directory', () => {
     const accounts = enumerateAccounts(bothClis());
     const claude = accounts.filter(a => a.backend === 'claude');
     expect(claude.map(a => a.label)).toEqual([PERSONAL, WORK]);
     // Two accounts under ONE CLI is the whole point: the ids differ, so each gets its own profile.
     expect(claude.map(a => a.id)).toEqual([CLAUDE_DEFAULT_ID, 'claude:work']);
-    expect(claude.map(a => a.claudeProfile)).toEqual(['', 'work']);
+    // The second account is a CONFIG DIRECTORY, not a flag: the CLI has none (claude 2.1.275
+    // answers `unknown option '--profile'`), so this path is the only thing that can run it.
+    expect(claude.map(a => a.claudeConfigDir)).toEqual(['', WORK_DIR]);
     // Each row says where it came from, in words — that text is the row's tooltip.
     expect(claude[0].detail).toContain('signed in as right now');
-    expect(claude[1].detail).toContain('~/.claude/profiles');
+    expect(claude[1].detail).toContain(WORK_DIR);
+    expect(claude[1].detail).toContain('CLAUDE_CONFIG_DIR');
   });
 
   it('gives opencode exactly one row and says it reports no user account', () => {
@@ -56,7 +61,21 @@ describe('enumerateAccounts', () => {
     // No invented person-shaped account: the row's own words name the providers instead.
     expect(opencode[0].detail).toContain('no user account');
     expect(opencode[0].detail).toContain('opencode-go');
-    expect(opencode[0].claudeProfile).toBeUndefined();
+    expect(opencode[0].claudeConfigDir).toBeUndefined();
+  });
+
+  it('still lists an account directory nobody has signed in yet, and says so', () => {
+    const io: AccountScanIo = {
+      ...bothClis(),
+      claudeConfigDirs: () => [{ name: 'work', dir: WORK_DIR }],
+    };
+    const [, pending] = enumerateAccounts(io).filter(a => a.backend === 'claude');
+    // Labelled by its directory name, because there is no email to label it with YET. Hiding the
+    // row would hide the one step only the user can do.
+    expect(pending.label).toBe('work');
+    expect(pending.id).toBe('claude:work');
+    expect(pending.claudeConfigDir).toBe(WORK_DIR);
+    expect(pending.detail).toContain('nobody has signed in yet');
   });
 
   it('offers nothing for a CLI that is not installed', () => {
@@ -68,7 +87,7 @@ describe('enumerateAccounts', () => {
     const io: AccountScanIo = {
       detected: b => b === 'claude',
       claudeSignIn: () => null,
-      claudeProfiles: () => [],
+      claudeConfigDirs: () => [],
       opencodeProviders: () => [],
     };
     expect(enumerateAccounts(io)).toEqual([]);
@@ -82,7 +101,7 @@ describe('storedProfile — the value that is persisted', () => {
     expect(storedProfile(work)).toEqual({
       name: 'claude:work',
       backend: 'claude',
-      claudeProfile: 'work',
+      claudeConfigDir: WORK_DIR,
       account: WORK,
       models: [],
     });
@@ -97,7 +116,7 @@ describe('storedProfile — the value that is persisted', () => {
       account: opencode.label,
       models: [],
     });
-    expect('claudeProfile' in stored).toBe(false);
+    expect('claudeConfigDir' in stored).toBe(false);
   });
 
   it('gives the user all three of their accounts, each as its own profile', () => {
@@ -118,9 +137,9 @@ describe('adoptStoredProfile — profiles stored before profiles were account-bo
     // The name is the join key every RoleBinding/activeProfile points at — renaming it would
     // silently unbind the user's roles, so it is kept exactly.
     expect(adopted.name).toBe('default');
-    // It is bound to the account it was ALREADY running as: no `--profile` flag = the current
-    // sign-in (see `workerCommand`).
-    expect(adopted.claudeProfile).toBe('');
+    // It is bound to the account it was ALREADY running as: no CLAUDE_CONFIG_DIR = the CLI's own
+    // default config, i.e. the current sign-in (see `workerCommand`).
+    expect(adopted.claudeConfigDir).toBe('');
     expect(adopted.account).toBe(PERSONAL);
     expect(adopted.models).toEqual(['claude-sonnet-4-5']);
   });
@@ -147,7 +166,7 @@ describe('adoptStoredProfile — profiles stored before profiles were account-bo
 });
 
 describe('claudeAccountId', () => {
-  it('names the current sign-in without pretending it is a credential profile', () => {
+  it('names the current sign-in without pretending it has a config directory of its own', () => {
     expect(claudeAccountId('')).toBe(CLAUDE_DEFAULT_ID);
     expect(claudeAccountId('work')).toBe('claude:work');
   });

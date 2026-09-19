@@ -21,14 +21,15 @@ const ACCOUNTS: DiscoveredAccount[] = [
     id: 'claude:default',
     label: PERSONAL,
     detail: 'the account Claude Code is signed in as right now',
-    claudeProfile: '',
+    claudeConfigDir: '',
   },
   {
     backend: 'claude',
     id: 'claude:work',
     label: WORK,
-    detail: 'Claude Code credential profile “work” in ~/.claude/profiles',
-    claudeProfile: 'work',
+    detail:
+      'a second Claude account, signed in under its own config directory /Users/x/.claude-accounts/work — workers run as it with CLAUDE_CONFIG_DIR set to that directory',
+    claudeConfigDir: '/Users/x/.claude-accounts/work',
   },
   {
     backend: 'opencode',
@@ -67,7 +68,13 @@ describe('accountGroups', () => {
 
   it('marks exactly the account whose profile is stored, and the one roles fall back to', () => {
     const stored: Profile[] = [
-      { name: 'claude:work', backend: 'claude', claudeProfile: 'work', account: WORK, models: [] },
+      {
+        name: 'claude:work',
+        backend: 'claude',
+        claudeConfigDir: '/Users/x/.claude-accounts/work',
+        account: WORK,
+        models: [],
+      },
     ];
     const rows = accountGroups(dev(stored, 'claude:work'))[0].rows;
     expect(rows.map(r => r.inUse)).toEqual([false, true]);
@@ -78,7 +85,7 @@ describe('accountGroups', () => {
   it('shows a profile from the tool-first era on the account it has always run as', () => {
     // A typed slot with no account on it, adopted by the host onto the current sign-in.
     const legacy: Profile[] = [
-      { name: 'default', backend: 'claude', claudeProfile: '', account: PERSONAL, models: [] },
+      { name: 'default', backend: 'claude', claudeConfigDir: '', account: PERSONAL, models: [] },
     ];
     const rows = accountGroups(dev(legacy, 'default'))[0].rows;
     expect(rows[0].inUse).toBe(true);

@@ -227,6 +227,47 @@ describe('triage: a message that is not the queue head', () => {
     },
     TEST_TIMEOUT_MS,
   );
+
+  /**
+   * A RECORD-PREFIXED pin names the same message (task mmaklspqpjb4auw8b2iv, OBSERVED live
+   * 2026-09-16). Harness briefs print message ids as `msg:<id>` and the db prints them as
+   * `message:<id>`, so both forms are sent verbatim — and before the fix the head comparison in
+   * `runTriage` was against the BARE sid, so a prefixed head fell through to the off-head answer,
+   * which resolved the prefix anyway and printed a page naming the same id as the head AND as
+   * still waiting for itself. These assert the PREFIXED form takes the same head-checkout path
+   * the bare one does, on the rows as well as the words.
+   */
+  for (const pin of ['message:msgfirst01', 'msg:msgfirst01']) {
+    it(
+      `checks the head out normally when it is pinned as "${pin}"`,
+      () => {
+        const result = step([`{"page":"triage","message":"${pin}","role":"triage"}`], THREE_QUEUED);
+
+        expect(result.status).toBe(0);
+        // The head was really OPENED: its body is on the page and the heartbeat is stamped.
+        expect(result.stdout).toContain('the oldest ask, and the head');
+        expect(message(result.stdout ?? '', 'msgfirst01').triage_started_at).toBeDefined();
+        // ...and NOT sent down the not-your-turn branch, which is the self-contradiction.
+        expect(result.stdout).not.toContain('is NOT open');
+      },
+      TEST_TIMEOUT_MS,
+    );
+  }
+
+  it(
+    'a prefixed NON-head pin still gets the non-head page, not an unknown-message refusal',
+    () => {
+      const result = step(
+        ['{"page":"triage","message":"message:msgthird003","role":"triage"}'],
+        THREE_QUEUED,
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('covered_by');
+      expect(result.stdout).toContain('is NOT open');
+      expect(message(result.stdout ?? '', 'msgthird003').triage_started_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
 });
 
 describe('capture: an identical body does not become a second queue item', () => {

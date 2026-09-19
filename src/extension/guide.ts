@@ -18,16 +18,9 @@ import type {
   BoardTask,
 } from '../shared/protocol.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
-import { listAnsweredUnacknowledgedNotes } from '../tracker/db/notes.ts';
+import { type BoardRead, readBoard } from '../tracker/db/board-read.ts';
 import { shortId } from '../tracker/db/schema.ts';
-import {
-  activeTask,
-  hasOpenQuestion,
-  listActiveTasks,
-  listAnsweredUnacknowledgedQuestions,
-  listOpenQuestions,
-  nextLeaf,
-} from '../tracker/db/tasks.ts';
+import { hasOpenQuestion } from '../tracker/db/tasks.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
 
@@ -45,6 +38,8 @@ let runtime: null | TrackerRuntime = null;
 /** Connection watchers that outlive a runtime swap — see `observeGuideConnection`. */
 let connectionObservers: ((event: LifecycleEvent) => void)[] = [];
 let unbindRuntimeObserver: null | (() => void) = null;
+/** Watchers that have to re-attach when `setGuideRuntime` swaps the runtime — see `watchBoard`. */
+let runtimeObservers: (() => void)[] = [];
 
 function bindConnectionObservers(): void {
   unbindRuntimeObserver?.();
@@ -66,12 +61,27 @@ export function observeGuideConnection(listener: (event: LifecycleEvent) => void
   };
 }
 
+/**
+ * Watch the bridge being pointed at a DIFFERENT runtime. No connection lifecycle event covers a
+ * swap: the old runtime is disposed (so every LIVE subscription taken on it is dead) and the new
+ * one has not connected yet, so `reopened` never fires for it. A holder of a live query therefore
+ * has no other way to learn its subscription now belongs to a tracker nobody reads from. Returns
+ * the unsubscribe.
+ */
+export function observeGuideRuntime(listener: () => void): () => void {
+  runtimeObservers.push(listener);
+  return () => {
+    runtimeObservers = runtimeObservers.filter(o => o !== listener);
+  };
+}
+
 /** Point the bridge at the vendored tracker for `root`. Disposes any previous runtime. */
 export function setGuideRuntime(root: string): void {
   if (runtime?.root === root) return;
   void runtime?.dispose().catch(() => undefined);
   runtime = new TrackerRuntime(root);
   bindConnectionObservers();
+  for (const observer of runtimeObservers) observer();
 }
 
 /** Convenience alias for the extension host's activation; `setGuideRuntime` is the real entry. */
@@ -187,10 +197,35 @@ function sortTasks(a: BoardTask, b: BoardTask): number {
   };
   const ra = rank[a.state] - rank[b.state];
   if (ra !== 0) return ra;
-  const pa = a.priority === undefined ? 1 : parseFloat(a.priority);
-  const pb = b.priority === undefined ? 1 : parseFloat(b.priority);
+  // The EXACT rank, and unmarked LAST — the tracker's own rule is that a marked task and its
+  // subtree come before other work, whatever the number is, and `prioritizeTask` appends at
+  // `max + 1`, so treating "no mark" as 1 put every rank past 1 behind the unmarked pile.
+  const pa = a.rank ?? Infinity;
+  const pb = b.rank ?? Infinity;
   if (pa !== pb) return pa - pb;
   return (b.createdAt ?? '').localeCompare(a.createdAt ?? '');
+}
+
+/**
+ * A board with NOTHING on it — no work, no history, no queue. The one reading that cannot be told
+ * apart from a read taken by a connection that lost its root session, and therefore the one
+ * reading worth a second question before it is painted (see `getBoardData`).
+ *
+ * `done` is in here deliberately: it is the all-time total, so a tracker anyone has ever finished
+ * a task on fails this test and pays nothing. Only a genuinely untouched tracker — or a blinded
+ * connection — gets as far as the probe.
+ */
+function isBlankBoard(board: BoardRead): boolean {
+  return (
+    board.tasks.length === 0 &&
+    board.questions.length === 0 &&
+    board.notes.length === 0 &&
+    board.answered.total === 0 &&
+    board.unprocessed === 0 &&
+    board.triaging === 0 &&
+    board.counts.remaining === 0 &&
+    board.counts.done === 0
+  );
 }
 
 /**
@@ -213,17 +248,31 @@ export async function getBoardData(): Promise<BoardData> {
     };
   try {
     const db = await runtime.connect();
-    const counts = await runtime.boardCounts(db);
-    const open = await listOpenQuestions(db);
-    const owed = await listAnsweredUnacknowledgedNotes(db);
-    const resolved = await listAnsweredUnacknowledgedQuestions(db, ANSWERED_QUESTIONS_PAGE);
-    const active = await listActiveTasks(db);
+    // ONE transaction for the whole board: the tallies, the list, the questions, the notes and the
+    // next pick all describe the SAME instant. Read one at a time, a worker finishing mid-read put
+    // a count and the list it summarises out of step — see `readBoard`.
+    let board = await readBoard(db, ANSWERED_QUESTIONS_PAGE);
+    // NOTHING AT ALL IS A QUESTION, NOT AN ANSWER. A session that is no longer root reads exactly
+    // like a tracker with no work in it — empty sets, status OK, no error (`sessionIsRoot`). So a
+    // board that comes back blank is checked rather than painted, and a connection that turns out
+    // to have lost its session is REPLACED and read again in this same pass. Without this the
+    // window stayed blank until the user switched `.guide` folders and back, which was the only
+    // thing that ever threw the client away.
+    if (isBlankBoard(board)) {
+      const revived = await runtime.reviveIfDeauthenticated(db);
+      if (revived) board = await readBoard(revived, ANSWERED_QUESTIONS_PAGE);
+    }
+    const counts = runtime.boardCountsFrom(board.counts, board.unprocessed, board.triaging);
+    const open = board.questions;
+    const owed = board.notes;
+    const resolved = board.answered;
+    const active = board.tasks;
     // The SAME two halves, in the SAME order, as `pickServable` in `task-supervisor.ts`: resume an
     // in-progress task the tracker is holding, unless it is parked on a question no worker can
     // answer, and only then walk the open backlog. Re-deriving readiness here would be a second,
-    // drifting definition — this call is a read of the lane's own rule, not a guess at it.
-    const resume = await activeTask(db);
-    const next = resume && !hasOpenQuestion(resume) ? resume : await nextLeaf(db);
+    // drifting definition — this is a read of the lane's own rule, not a guess at it.
+    const resume = board.resume;
+    const next = resume && !hasOpenQuestion(resume) ? resume : board.next;
     return {
       counts: counts as GuideCounts,
       liveLane: counts.liveLane,
@@ -247,6 +296,7 @@ export async function getBoardData(): Promise<BoardData> {
           tags: t.tags?.length ? t.tags : undefined,
           acsTotal: t.acs?.length ?? 0,
           priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
+          rank: t.priority !== undefined ? Number(t.priority) : undefined,
           linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
           files: t.files?.length ?? 0,
           createdAt: t.created_at?.toString(),
@@ -324,35 +374,53 @@ export function runGuide(
 /** A running board subscription. Disposing kills its live queries and stops re-attaching. */
 export interface BoardWatch {
   dispose: () => void;
+  /**
+   * Look again NOW. The recovery path for a watch that could not attach — the tracker was not up
+   * when it was created, so it holds no subscription and no event will arrive to tell it the
+   * tracker came back. The host calls this from the same place it restarts the lanes.
+   */
+  retry: () => void;
 }
 
 /**
  * Push side of the board: call `onChange` whenever the tracker writes something the board paints.
  *
  * Opens a SurrealDB LIVE SELECT per board table over the SAME shared runtime connection the reads
- * use (no second daemon, no second connection), and re-attaches when `setGuideRuntime` swaps the
- * runtime under us, when the CONNECTION was replaced under the runtime, or when attaching failed.
- * The `checkMs` tick is NOT a poll of tracker state — it never reads a row; it only asks "is a
- * live query still attached to the current connection?", so the repaint latency is the live
- * query's, not the tick's.
+ * use (no second daemon, no second connection).
+ *
+ * NO TIMER. This used to re-check every 5s whether the subscription was still attached — the last
+ * tick left in the extension after the lane supervisors lost theirs (see task-supervisor.ts's
+ * header for the same removal). It is now driven by the two events that actually invalidate a
+ * subscription, and nothing else:
+ *
+ *   - `observeGuideRuntime` — `setGuideRuntime` pointed the bridge at another tracker, so the
+ *     connection this watch subscribed on has been disposed and its live queries are dead;
+ *   - `observeGuideConnection` / `reopened` — the driver dropped the socket and the runtime handed
+ *     out a NEW client, which a live query does not survive.
  *
  * Keying on the connection rather than on the runtime object is what makes a dropped socket
- * recoverable without a window reload: a live query does not survive the driver's reconnect, and
- * the runtime hands out a NEW client after one (see `TrackerRuntime.connect`), so the identity
- * check below fails and the subscriptions are rebuilt on the next tick.
+ * recoverable without a window reload: the runtime hands out a new client after a reconnect (see
+ * `TrackerRuntime.connect`), so the identity check below fails and the subscriptions are rebuilt.
+ * An attach that FAILED outright raises no event at all — `retry()` is that case's way back.
  */
-export function watchBoard(onChange: () => void, opts?: { checkMs?: number }): BoardWatch {
-  const checkMs = opts?.checkMs ?? 5_000;
+export function watchBoard(onChange: () => void): BoardWatch {
   let disposed = false;
   let attached: null | { db: Surreal; runtime: TrackerRuntime; watch: TableWatch } = null;
   let attaching = false;
+  /** A swap that arrived while we were connecting — the attach in flight is already stale. */
+  let again = false;
 
   const ensureAttached = async (): Promise<void> => {
-    if (disposed || attaching) return;
-    const target = runtime;
-    if (!target) return;
+    if (disposed) return;
+    if (attaching) {
+      again = true;
+      return;
+    }
     attaching = true;
+    again = false;
     try {
+      const target = runtime;
+      if (!target) return;
       const db = await target.connect();
       if (attached?.runtime === target && attached.db === db) return;
       if (attached) {
@@ -372,24 +440,33 @@ export function watchBoard(onChange: () => void, opts?: { checkMs?: number }): B
       }
     } finally {
       attaching = false;
+      // A swap landed mid-attach: what we just built (or skipped) is for the wrong runtime, and
+      // the event that said so has already been consumed, so nothing else would come back for it.
+      if (again && !disposed) void ensureAttached().catch(() => undefined);
     }
   };
 
-  const tick = (): void => {
+  const reattach = (): void => {
     void ensureAttached().catch(() => {
-      // Tracker not up yet (or the daemon went away): the next tick tries again.
+      // Tracker not up (or the daemon went away): a swap, a reopened connection or `retry()` is
+      // what brings this watch back — see the header.
     });
   };
 
-  tick();
-  const timer = setInterval(tick, checkMs);
+  reattach();
+  const offRuntime = observeGuideRuntime(reattach);
+  const offConnection = observeGuideConnection(event => {
+    if (event === 'reopened') reattach();
+  });
   return {
     dispose: () => {
       disposed = true;
-      clearInterval(timer);
+      offRuntime();
+      offConnection();
       const stale = attached;
       attached = null;
       void stale?.watch.kill().catch(() => undefined);
     },
+    retry: reattach,
   };
 }

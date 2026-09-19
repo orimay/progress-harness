@@ -130,7 +130,9 @@ describe('model + effort changed while a worker runs', () => {
     release();
     await until(() => lane.workers.length === 2, 8_000);
 
-    const next = lane.workers[1].argv;
+    // Sliced to the model-bearing head: a worker also carries `--settings` disabling this
+    // machine's plugins (see `worker-plugins.test.ts`), which says nothing about the model.
+    const next = lane.workers[1].argv.slice(0, 12);
     expect(next).toEqual([
       'claude',
       '-p',

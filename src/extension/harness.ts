@@ -3,7 +3,12 @@ import type { EffortLevel, Profile, WorkerRole } from '../shared/protocol.ts';
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
-import { planWorker, type WorkerFootprint } from './agent-runtime.ts';
+import {
+  planWorker,
+  type SilenceReport,
+  type SilenceRuling,
+  type WorkerFootprint,
+} from './agent-runtime.ts';
 /**
  * The harness parent loop. Structure mirrors the two-runtime design: a PARENT that runs the shared
  * Stop gate (`engine.onStop`) and WORKERS that do guide steps, one unit at a time. Workers are now
@@ -70,9 +75,26 @@ export interface HarnessContext {
   nodeBin: string;
   /** Project root the tracker data lives in (also the agents' working directory). */
   projectRoot: string;
-  /** Per-worker subprocess ceiling. Default 3 minutes. */
-  /** Silence window, not a run ceiling — see `WorkerBrief.idleMs`. */
+  /** How often a QUIET worker is looked at — not a ceiling and not a deadline. See
+   *  `WorkerBrief.idleMs` and `supervisor.ts`: nothing is stopped when it elapses. */
   workerIdleMs?: number;
+  /**
+   * THE SUPERVISOR, injected by the host. Called when a worker has been quiet for `workerIdleMs`;
+   * its ruling is the only thing that ends a run early. Unset = a quiet worker is left to run.
+   */
+  onSilence?: (report: SilenceReport) => Promise<SilenceRuling> | SilenceRuling;
+  /**
+   * A run the supervisor ended, reported once the PROCESS IS ACTUALLY GONE — which is the only
+   * moment the task may be touched. Parking a question or releasing a task while its worker is
+   * still alive evicts that worker mid-write (see `runQuestion` in the tracker), so everything the
+   * ruling implies for the task happens here rather than at the moment of the ruling.
+   */
+  onStopped?: (stop: {
+    lane: WorkerRole;
+    taskId?: string;
+    reason: string;
+    release: boolean;
+  }) => Promise<void> | void;
   onUpdate?: WorkerReporter;
 }
 
@@ -294,13 +316,22 @@ export async function runWorker(
     projectRoot: ctx.projectRoot,
     subject: taskId ?? messageId,
     idleMs,
+    onSilence: ctx.onSilence,
     onStep: step =>
       ctx.onUpdate?.({
         agent: `worker-${role}`,
         lane: role,
         // A worker that started a task the dispatch did not name (the `next` pool case) tells us
         // WHICH task on its own `start` call — so the row can link the task it is really on.
-        taskId: step.task ?? taskId,
+        //
+        // THE DISPATCHED ID WINS. USER REPORT, 2026-09-19: the task lane row linked
+        // `midflight000000000001`, a task that exists in no tracker on this machine but in a
+        // guide-cli TEST — the worker was running that test suite, its `guide` calls against the
+        // suite's throwaway tracker were tee'd into the same step log, and the row adopted the
+        // first task id it saw there. A step line is a good enough source only when nothing better
+        // exists; when the harness itself named the task, that is the fact, and a line from
+        // whatever the worker happens to be running cannot move the row onto another task.
+        taskId: taskId ?? step.task,
         state: 'working',
         message: stepMessage(step),
         step,
@@ -322,8 +353,22 @@ export async function runWorker(
       lane: role,
       taskId,
       state: 'failed',
-      message: `worker ${role} went silent for ${Math.round(idleMs / 1000)}s and was stopped`,
+      // The supervisor's own sentence, not a stopwatch reading. "went silent for 600s and was
+      // stopped" was the whole story when a timer did the stopping; now the only thing that ends a
+      // run is a ruling, and the ruling is what the board has to print.
+      message: out.stopped
+        ? `worker ${role} stopped by the supervisor — ${out.stopped.reason}`
+        : `worker ${role} ended without returning a result`,
     });
+    // AFTER THE EXIT, never before: see `HarnessContext.onStopped`.
+    if (out.stopped) {
+      await ctx.onStopped?.({
+        lane: role,
+        taskId: out.workedTaskId ?? taskId,
+        reason: out.stopped.reason,
+        release: out.stopped.release,
+      });
+    }
   } else {
     ctx.onUpdate?.({
       agent: `worker-${role}`,
@@ -368,11 +413,16 @@ async function briefText(
     // The cadence is what makes the board's quiet warning mean something. Without it, "no tracker
     // call in 10 minutes" reads the same for a worker deep in a build and one that has stopped
     // being anything — and the user gets the "working, nothing happening" board this fixes.
-    'There is NO time limit on your run — take as long as the task genuinely needs — but do not go longer ' +
-    'than ~10 minutes without a tracker call: those calls are the only signal that you are still going, and ' +
-    'a worker silent for longer than that is treated as wedged and STOPPED, losing everything it has not logged. ' +
-    'If a step is genuinely long (a build, a big read, a long test run), log what you are about to do BEFORE you ' +
-    'start it, and log again as soon as it returns. ' +
+    'There is NO time limit on your run — take as long as the task genuinely needs — and nothing stops you for being slow. ' +
+    'But going quiet is expensive: after ~10 minutes with no tracker call a SUPERVISOR starts looking into your run — ' +
+    'what is running under it, the pages you have called, your output, YOUR OWN TRANSCRIPT and the task itself — and it ' +
+    'decides whether you are working or wedged. ' +
+    'It leaves a working run alone. What it cannot see, it may stop, and a stopped run loses everything it has not logged: ' +
+    'the supervisor then decides what happens to the task — it may split it into subtasks, hand it back, or freeze it with ' +
+    'a question until the user answers. ' +
+    'So if a step is genuinely long (a build, a big read, a long test run), log what you are about to do BEFORE you start ' +
+    'it, and log again as soon as it returns — that one line is the difference between a supervisor that sees a test run ' +
+    'and one that sees nothing at all. ' +
     'ALSO record the reasoning in the same log, prefixed inside "text": "[finding] <what you learned that was not obvious>" ' +
     'when you discover something, and "[decision] <what you chose and why>" when you discard an approach or pick one. ' +
     'A later resume and the validator read exactly these words, so write them for an engineer who was not in the room.';
@@ -515,8 +565,8 @@ function sleep(ms: number): Promise<void> {
 const HARD_GATE_BOUND = 50;
 const HARNESS_POLL_MS = 5_000;
 /**
- * How long a worker may stay SILENT before it is stopped. NOT a run ceiling — that distinction is
- * what makes the task lane livable.
+ * How long a worker may stay SILENT before the SUPERVISOR LOOKS AT IT. Not a run ceiling, and no
+ * longer a deadline of any kind — that distinction is what makes the task lane livable.
  *
  * MEASURED 2026-09-15 (task kcuqddl50xvkwpxtawxa): a 180_000 ceiling killed EVERY task worker
  * mid-work — six consecutive sessions at 118s, 148s, 172s, 173s, 176s, 177s, all pinned against
@@ -527,8 +577,11 @@ const HARNESS_POLL_MS = 5_000;
  * that could only describe what was done, not carry it. A wall-clock limit is a bet that slow
  * means stuck, and the productive runs are the slow ones.
  *
- * So what ends a run early is silence, not duration: no `guide step` call and no output for this
- * long is a worker that is wedged, and the brief tells workers to log progress well inside the
- * window (see `progressRule`). A hung subprocess still cannot own the lane forever.
+ * Silence was the next bet, and it is a bet too: a worker running the test suite is ten quiet
+ * minutes by itself, and that is what this window used to kill. So this is no longer a verdict —
+ * it is how often a quiet worker gets INVESTIGATED (`supervisor.ts`): what is running under it,
+ * which pages it called, what it was saying. The ruling ends the run, or leaves it alone; the brief
+ * tells workers to log progress well inside the window (see `progressRule`) because that log is
+ * most of what the supervisor has to read.
  */
 const DEFAULT_WORKER_IDLE_MS = 600_000;

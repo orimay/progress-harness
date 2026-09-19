@@ -1,0 +1,317 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BoardSnapshot, WebviewIntentBody } from '../shared/protocol.ts';
+import { EMPTY_BOARD } from '../shared/empty-board.ts';
+
+/**
+ * A CLICK HAS TO SHOW SOMETHING BEFORE THE HOST ANSWERS.
+ *
+ * Two things, in fact, and this file proves both against the same click:
+ *   1. the control that was pressed goes busy — disabled, `aria-busy`, and a face that says it is
+ *      waiting — and nothing else on the board does;
+ *   2. where the outcome is predictable the value is ALREADY on screen, before any snapshot, and
+ *      goes back to what the host says when the host refuses.
+ *
+ * The board webview is not mounted here: this tree has no component renderer under vitest (see
+ * `vitest.config.ts`), so the behaviour half drives the real modules a click handler calls, and the
+ * painted half is a SOURCE walk over every `.vue` template — the same division `board-controls.test.ts`
+ * uses, and for the same reason. The walk is what makes this about EVERY control rather than the
+ * ones that happened to be wired today: a control added later with no busy binding fails it.
+ */
+
+const posted: (WebviewIntentBody & { id: string })[] = [];
+vi.stubGlobal('acquireVsCodeApi', () => ({
+  postMessage: (msg: WebviewIntentBody & { id: string }) => posted.push(msg),
+}));
+
+const { acceptHostMessage } = await import('./bridge.ts');
+const { applySnapshot, board, resetBoard, send, sendIntent } = await import('./board-store.ts');
+const { controlKey, controlKeyFor, isAnyBusy, isBusy, resetInFlight } =
+  await import('./in-flight.ts');
+
+const lastId = () => posted[posted.length - 1].id;
+const paused = (on: boolean): BoardSnapshot => ({
+  ...EMPTY_BOARD,
+  connected: true,
+  lane: { ...EMPTY_BOARD.lane, paused: on },
+});
+
+beforeEach(() => {
+  posted.length = 0;
+  resetBoard();
+  resetInFlight();
+});
+
+describe('the control that was clicked, while its write is in flight', () => {
+  it('is busy from the click, and only it', () => {
+    applySnapshot(paused(true));
+    // Exactly what the template's handler runs: `@click="$emit('setPaused', false)"`, which
+    // `BoardTab` turns into this intent.
+    const done = sendIntent({ type: 'setPaused', paused: false });
+
+    // SYNCHRONOUSLY — not after an await. A handler that returns with the button still live is a
+    // handler the user can press twice.
+    expect(isBusy(controlKey('setPaused'))).toBe(true);
+    // The button beside it is untouched: one global "saving…" would grey out the whole board.
+    expect(isBusy(controlKey('stopWorkers'))).toBe(false);
+
+    acceptHostMessage({ type: 'intentSettled', id: lastId() });
+    return done.then(() => {
+      expect(isBusy(controlKey('setPaused'))).toBe(false);
+    });
+  });
+
+  it('comes back when the host refuses, not only when it succeeds', async () => {
+    const done = sendIntent({ type: 'refreshAccounts' });
+    expect(isBusy(controlKey('refreshAccounts'))).toBe(true);
+    acceptHostMessage({ type: 'intentFailed', id: lastId(), message: 'no CLI found' });
+    await expect(done).rejects.toThrow('no CLI found');
+    expect(isBusy(controlKey('refreshAccounts'))).toBe(false);
+  });
+
+  it('keys a row by its own subject, so one row waiting leaves the others live', () => {
+    void sendIntent({ type: 'acknowledgeNote', noteId: 'note-a' });
+    expect(isBusy(controlKey('acknowledgeNote', 'note-a'))).toBe(true);
+    expect(isBusy(controlKey('acknowledgeNote', 'note-b'))).toBe(false);
+  });
+
+  it('stays busy until the LAST press of the same control has answered', async () => {
+    const first = sendIntent({ type: 'moveTask', taskId: 't1', before: 't0' });
+    const second = sendIntent({ type: 'moveTask', taskId: 't1', before: 't0' });
+    expect(isBusy(controlKey('moveTask', 't1'))).toBe(true);
+
+    acceptHostMessage({ type: 'intentSettled', id: posted[0].id });
+    await first;
+    // A count, not a boolean: the first answer must not un-stick a write still in flight.
+    expect(isBusy(controlKey('moveTask', 't1'))).toBe(true);
+    acceptHostMessage({ type: 'intentSettled', id: posted[1].id });
+    await second;
+    expect(isBusy(controlKey('moveTask', 't1'))).toBe(false);
+  });
+
+  it('answers for the one control whose subject the click chooses', () => {
+    // The tracker-root picker cannot name its key before the click — the folder IS the key.
+    expect(isAnyBusy('setTrackerRoot')).toBe(false);
+    void sendIntent({ type: 'setTrackerRoot', dir: '/repo/packages/x' });
+    expect(isAnyBusy('setTrackerRoot')).toBe(true);
+    expect(isBusy(controlKey('setTrackerRoot', '/repo/packages/x'))).toBe(true);
+  });
+});
+
+describe('the value the click promised', () => {
+  it('is on screen before any snapshot arrives, and survives a stale one', () => {
+    applySnapshot(paused(true));
+    void sendIntent({ type: 'setPaused', paused: false });
+
+    // No host frame has been accepted at all at this point.
+    expect(posted.filter(p => p.type === 'setPaused')).toHaveLength(1);
+    expect(board.value.lane.paused).toBe(false);
+    expect(isBusy(controlKey('setPaused'))).toBe(true);
+  });
+
+  it('goes back to what the host says when an error frame follows, and the control comes back', async () => {
+    applySnapshot(paused(true));
+    const done = sendIntent({ type: 'setPaused', paused: false });
+    expect(board.value.lane.paused).toBe(false);
+
+    acceptHostMessage({ type: 'intentFailed', id: lastId(), message: 'the lane refused to start' });
+    await expect(done).rejects.toThrow('the lane refused to start');
+
+    expect(board.value).toEqual(paused(true));
+    expect(isBusy(controlKey('setPaused'))).toBe(false);
+  });
+
+  it('is shown for a control with no optimistic version too — as busy, with nothing invented', () => {
+    // `stopWorkers` is deliberately pessimistic (`optimistic.ts`): a stop is a request. The click
+    // still has to show something, and busy is the whole of what it can honestly show.
+    send({ type: 'stopWorkers' });
+    expect(isBusy(controlKey('stopWorkers'))).toBe(true);
+    expect(board.value.lane.workersAlive ?? 0).toBe(EMPTY_BOARD.lane.workersAlive ?? 0);
+  });
+});
+
+describe('the key a component builds and the key the store builds', () => {
+  // The two are minted in different places — a component knows what it is ABOUT to send, the store
+  // knows the intent — so they can only agree by construction. Each case below is the pair.
+  const cases: { built: string; intent: WebviewIntentBody }[] = [
+    { built: controlKey('setPaused'), intent: { type: 'setPaused', paused: true } },
+    { built: controlKey('stopWorkers'), intent: { type: 'stopWorkers' } },
+    { built: controlKey('stopOtherSessions'), intent: { type: 'stopOtherSessions' } },
+    { built: controlKey('createTask'), intent: { type: 'createTask', ask: 'anything' } },
+    { built: controlKey('refreshAccounts'), intent: { type: 'refreshAccounts' } },
+    { built: controlKey('pickOpencode'), intent: { type: 'pickOpencode' } },
+    { built: controlKey('resubscribe'), intent: { type: 'resubscribe' } },
+    {
+      built: controlKey('moveTask', 't1'),
+      intent: { type: 'moveTask', taskId: 't1', after: 't2' },
+    },
+    {
+      built: controlKey('addTaskContext', 't1'),
+      intent: { type: 'addTaskContext', taskId: 't1', note: 'n' },
+    },
+    {
+      built: controlKey('acknowledgeNote', 'n1'),
+      intent: { type: 'acknowledgeNote', noteId: 'n1' },
+    },
+    {
+      built: controlKey('acknowledgeQuestion', 'q1'),
+      intent: { type: 'acknowledgeQuestion', questionId: 'q1', taskId: 't1' },
+    },
+    {
+      built: controlKey('parkAnswer', 'q1'),
+      intent: { type: 'parkAnswer', questionId: 'q1', taskId: 't1', answer: 'yes' },
+    },
+    { built: controlKey('useAccount', 'a1'), intent: { type: 'useAccount', accountId: 'a1' } },
+    {
+      built: controlKey('setActiveProfile', 'p1'),
+      intent: { type: 'setActiveProfile', name: 'p1' },
+    },
+    { built: controlKey('deleteProfile', 'p1'), intent: { type: 'deleteProfile', name: 'p1' } },
+    {
+      built: controlKey('setRoleBinding', 'task'),
+      intent: { type: 'setRoleBinding', role: 'task', profile: 'p1' },
+    },
+    { built: controlKey('setTrackerRoot', '/r'), intent: { type: 'setTrackerRoot', dir: '/r' } },
+    // Keyed on the LANE, not on a value: one held lane being told to look again must not grey out
+    // the same button on another held lane.
+    { built: controlKey('lookAgain', 'task'), intent: { type: 'lookAgain', role: 'task' } },
+  ];
+
+  for (const c of cases) {
+    it(`${c.intent.type} agrees`, () => {
+      expect(controlKeyFor(c.intent)).toBe(c.built);
+    });
+  }
+
+  it('keys a swapping control on its identity, never on the value it is sending', () => {
+    // Continue and Pause are ONE button that changes face. Keyed on `paused`, the pressed button
+    // would stay live and a button that is not even on screen would be marked busy.
+    expect(controlKeyFor({ type: 'setPaused', paused: true })).toBe(
+      controlKeyFor({ type: 'setPaused', paused: false }),
+    );
+    // Same for a role row: the profile being chosen is the VALUE, the role is the control.
+    expect(controlKeyFor({ type: 'setRoleBinding', role: 'task', profile: 'a' })).toBe(
+      controlKeyFor({ type: 'setRoleBinding', role: 'task', profile: 'b' }),
+    );
+    expect(controlKeyFor({ type: 'setRoleBinding', role: 'task', profile: 'a' })).not.toBe(
+      controlKeyFor({ type: 'setRoleBinding', role: 'triage', profile: 'a' }),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SOURCE-SHAPE WALK — "every control", kept honest between browser runs
+// ---------------------------------------------------------------------------
+
+const webviewDir = import.meta.dirname;
+const componentsDir = resolve(webviewDir, 'components');
+const files = [
+  { name: 'App.vue', path: resolve(webviewDir, 'App.vue') },
+  ...readdirSync(componentsDir)
+    .filter(f => f.endsWith('.vue'))
+    .map(f => ({ name: f, path: resolve(componentsDir, f) })),
+]
+  // HSelect is the PRIMITIVE the dropdowns are built from: its own `@click` opens its list, and the
+  // busy state belongs to whoever uses it (it forwards `$attrs` onto its trigger, which is how
+  // `:aria-busy` from a caller reaches the real button).
+  .filter(f => f.name !== 'HSelect.vue');
+
+const templateOf = (src: string): string => {
+  const at = src.indexOf('<template>');
+  return at === -1 ? '' : src.slice(at).replace(/<!--[\s\S]*?-->/g, '');
+};
+
+/** Every opening tag in a template, as its raw text — enough to read its attributes off. */
+const openingTags = (template: string): string[] => {
+  const out: string[] = [];
+  const open = /<[A-Za-z][\w-]*(\s|>)/g;
+  let m: null | RegExpExecArray;
+  while ((m = open.exec(template))) {
+    let i = m.index;
+    let quote = '';
+    for (; i < template.length; i++) {
+      const c = template[i];
+      if (quote) {
+        if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") quote = c;
+      else if (c === '>' && i > m.index) break;
+    }
+    out.push(template.slice(m.index, i + 1));
+  }
+  return out;
+};
+
+/** The handler expression of the first `@click`/`@change` on this tag, normalised to one line. */
+const handlerOf = (tag: string): undefined | string => {
+  const m = /@(?:click|change)(?:\.\w+)*="([^"]*)"/.exec(tag);
+  return m ? m[1].replace(/\s+/g, ' ').trim() : undefined;
+};
+
+/**
+ * Handlers that change only what is ALREADY on screen — a disclosure, a tab, an image taken back
+ * off a capture that has not been filed yet. They cross nothing and answer instantly, so there is
+ * no window for them to report. Listed one at a time, with the file they are in, so a NEW handler
+ * cannot join this list by looking vaguely like one of them.
+ */
+const LOCAL_HANDLERS: Record<string, string[]> = {
+  'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)', 'expanded = !expanded'],
+  'App.vue': ['openTab(t.name)'],
+  'ErrorBanner.vue': ["emit('dismiss')"],
+  // The flow board writes NOTHING: a stop is selected, a task is opened on the Tasks tab, and the
+  // parked stop hands the reader to the Questions tab. All three only move the view.
+  'FlowTab.vue': ['openTask(t.id)', "openTab('questions')"],
+  'QuestionCard.vue': ['expanded = true'],
+  'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)'],
+  'TaskRow.vue': ['toggle'],
+  'TasksTab.vue': ['removeAttachment(i)'],
+};
+
+describe('every control that writes something reports it on the click', () => {
+  for (const file of files) {
+    const tags = openingTags(templateOf(readFileSync(file.path, 'utf8')));
+    const local = LOCAL_HANDLERS[file.name] ?? [];
+
+    it(`${file.name}: every click that reaches the host is disabled and aria-busy while it does`, () => {
+      const unreported = tags
+        .filter(tag => {
+          const handler = handlerOf(tag);
+          return handler !== undefined && !local.includes(handler);
+        })
+        .filter(tag => !/(^|\s):aria-busy=/.test(tag))
+        .map(tag => handlerOf(tag));
+      expect(
+        unreported,
+        `${file.name}: ${unreported.length} control(s) with no :aria-busy — ${unreported.join(' | ')}`,
+      ).toEqual([]);
+    });
+
+    it(`${file.name}: and cannot be pressed a second time while it waits`, () => {
+      const pressable = tags
+        .filter(tag => {
+          const handler = handlerOf(tag);
+          return handler !== undefined && !local.includes(handler);
+        })
+        .filter(tag => !/(^|\s):disabled=/.test(tag))
+        .map(tag => handlerOf(tag));
+      expect(
+        pressable,
+        `${file.name}: ${pressable.length} control(s) with no :disabled — ${pressable.join(' | ')}`,
+      ).toEqual([]);
+    });
+
+    it(`${file.name}: nothing is exempted that is no longer there`, () => {
+      // A stale exemption is how this guard would quietly stop covering a control: the handler is
+      // renamed, the entry keeps matching nothing, and the renamed control is never checked.
+      const handlers = tags.map(handlerOf).filter((h): h is string => h !== undefined);
+      for (const entry of local) expect(handlers, `${file.name}: "${entry}"`).toContain(entry);
+    });
+  }
+
+  it('actually reaches this tree', () => {
+    const all = files.flatMap(f =>
+      openingTags(templateOf(readFileSync(f.path, 'utf8'))).map(handlerOf),
+    );
+    expect(all.filter(h => h !== undefined).length).toBeGreaterThan(15);
+  });
+});

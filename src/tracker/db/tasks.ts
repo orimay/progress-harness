@@ -129,6 +129,28 @@ async function listNonArchived(db: Surreal): Promise<TaskRecord[]> {
  */
 const MIN_FINITE_PRIORITY = '-1e308';
 
+export const TALLY_QUERY =
+  'SELECT state, count() AS n, math::sum(array::len((questions ?? [])[WHERE !answer AND !settled])) AS q FROM task GROUP BY state';
+
+/**
+ * Every live task, oldest id first. ONE text for the three readers of that set (`counts`,
+ * `listActiveTasks` and the harness board read), so none of them can come to disagree about what
+ * "live" selects. See `listActiveTasks` for why `ORDER BY id` and a JS sort on `id.toString()`
+ * produce the same order.
+ */
+export const LIVE_TASKS_QUERY = `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES} ORDER BY id`;
+
+/** The in-progress rows `activeTask` picks from, in the order it picks in. */
+export const IN_PROGRESS_QUERY =
+  "SELECT * OMIT embedding FROM task WHERE state = 'in_progress' ORDER BY created_at, id";
+
+/** The pool `listOpenQuestions` reads — see there for why this is a `state` lookup, not a scan. */
+export const OPEN_QUESTIONS_QUERY = "SELECT * OMIT embedding FROM task WHERE state = 'questions'";
+
+/** Every task carrying a question at all, in any state — the pool the ANSWERED lists need. */
+export const QUESTIONED_TASKS_QUERY =
+  'SELECT * OMIT embedding FROM task WHERE array::len(questions ?? []) > 0';
+
 /**
  * The rows the SELECTION walks need — live work, plus exactly the finished rows that still change
  * what those walks decide, and nothing else.
@@ -155,41 +177,76 @@ const MIN_FINITE_PRIORITY = '-1e308';
  * carries no mark contributes nothing to `subtreePriorities` (no mark below it either, or it would
  * have been seeded), is never returned by `dfsLeaf`, and as a sibling only takes up a slot the sort
  * skips. Removing an element from a sorted list does not reorder the rest.
+ *
+ * ONE QUERY, ONE INSTANT. The ancestors used to be climbed a level at a time, one round trip per
+ * level, each seeing a DIFFERENT state of the table — a `move` landing between two of them could
+ * hand the walk a forest that never existed. `{..+collect}.parent` follows the whole `parent`
+ * chain inside the database, so the seeds and everything above them are read together; the levels
+ * are then rebuilt in JS by `assembleSelectionForest`, which is also what reproduces the
+ * archived-stop rule, since the recursive walk goes THROUGH an archived parent and this must not.
  */
-async function selectionForest(db: Surreal): Promise<TaskRecord[]> {
-  const [live] = await db.query<[TaskRecord[]]>(
-    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES}`,
-  );
-  const [marked] = await db.query<[TaskRecord[]]>(
-    `SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY}`,
-  );
+export const SELECTION_FOREST_STATEMENTS = `
+LET $live = (${LIVE_TASKS_QUERY});
+LET $marked = (SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY});
+LET $seed = array::concat($live, $marked)[WHERE state != 'archived'];
+LET $above = array::distinct(array::flatten($seed.map(|$t| $t.{..+collect}.parent ?? []))).filter(|$p| $p != NONE);
+LET $ancestors = (SELECT * OMIT embedding FROM $above);`;
 
+/** The three row sets `assembleSelectionForest` folds into the forest. */
+export interface SelectionRows {
+  live: TaskRecord[];
+  marked: TaskRecord[];
+  /** The whole `parent` closure above the non-archived seeds — a SUPERSET: it walks through
+   * archived rows, which the assembly then stops at. */
+  ancestors: TaskRecord[];
+}
+
+/**
+ * The statements behind `selectionForest`, plus the `RETURN` that hands them back, as ONE query.
+ * Exported so a caller that needs the forest inside ITS OWN transaction (the harness board read)
+ * can inline the same text rather than grow a second, drifting definition of what selection reads.
+ */
+export const SELECTION_FOREST_QUERY = `${SELECTION_FOREST_STATEMENTS}
+RETURN { live: $live, marked: $marked, ancestors: $ancestors };`;
+
+/**
+ * Seeds first, then the tree above them a level at a time — the SAME order the round-trip version
+ * produced, so a sort that ties between two rows still breaks the tie the way it did.
+ *
+ * `attempted` is what makes this terminate: a `parent` whose row is not in the closure (deleted, or
+ * cut off by an archived row below it) would otherwise be asked for on every pass, forever.
+ */
+export function assembleSelectionForest(rows: SelectionRows): TaskRecord[] {
   const byKey = new Map<string, TaskRecord>();
-  for (const task of [...(live ?? []), ...(marked ?? [])]) byKey.set(task.id.toString(), task);
+  for (const task of [...(rows.live ?? []), ...(rows.marked ?? [])])
+    byKey.set(task.id.toString(), task);
+  const above = new Map<string, TaskRecord>();
+  for (const task of rows.ancestors ?? []) above.set(task.id.toString(), task);
 
-  // One round-trip per level of tree ABOVE the retained rows (measured: a single hop here).
-  // `attempted` is what makes this terminate: a `parent` whose row no longer exists comes back
-  // empty and would otherwise be asked for again on every pass, forever.
   const attempted = new Set<string>();
   for (;;) {
-    const needed = new Map<string, RecordId<'task'>>();
+    const needed = new Set<string>();
     for (const task of byKey.values()) {
       if (task.state === 'archived') continue;
       const parent = task.parent;
       if (!parent) continue;
       const key = parent.toString();
-      if (!byKey.has(key) && !attempted.has(key)) needed.set(key, parent);
+      if (!byKey.has(key) && !attempted.has(key)) needed.add(key);
     }
     if (needed.size === 0) break;
-    for (const key of needed.keys()) attempted.add(key);
-
-    const [rows] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM $ids', {
-      ids: [...needed.values()],
-    });
-    for (const row of rows ?? []) byKey.set(row.id.toString(), row);
+    for (const key of needed) {
+      attempted.add(key);
+      const row = above.get(key);
+      if (row) byKey.set(key, row);
+    }
   }
 
   return [...byKey.values()].filter(t => t.state !== 'archived');
+}
+
+async function selectionForest(db: Surreal): Promise<TaskRecord[]> {
+  const results = await db.query<unknown[]>(SELECTION_FOREST_QUERY);
+  return assembleSelectionForest(results[results.length - 1] as SelectionRows);
 }
 
 export interface InsertTaskOptions {
@@ -1365,8 +1422,16 @@ export async function nextLeaf(db: Surreal): Promise<null | TaskRecord> {
   // id forever — that is why the whole table used to be read and only then filtered. `withBlockers`
   // fetches exactly those blockers by key instead, so the archived rows nothing points at stay
   // where they are.
-  const byId = indexById(await withBlockers(db, tasks));
-  const byParent = groupByParent(tasks);
+  return foldNextLeaf(tasks, await withBlockers(db, tasks));
+}
+
+/**
+ * The JS half of `nextLeaf`, over a forest somebody else read (see `foldCounts` for why). `blockers`
+ * is the forest plus whatever `blocked_by` points at outside it — rows in both are harmless.
+ */
+export function foldNextLeaf(forest: TaskRecord[], blockers: TaskRecord[]): null | TaskRecord {
+  const byId = indexById([...forest, ...blockers]);
+  const byParent = groupByParent(forest);
   return pickLeaf(byParent, subtreePriorities(byParent), byId);
 }
 
@@ -1736,9 +1801,12 @@ export async function listOpenQuestions(db: Surreal): Promise<OpenQuestion[]> {
   // because the event and the sweep both exclude those three states by design ("a done/archived
   // row stays closed whatever it still carries" — schema.ts). That is the intended reading of the
   // pool, not a gap in it: a closed task's parked question is not open work. Zero such rows exist.
-  const [rows] = await db.query<[TaskRecord[]]>(
-    "SELECT * OMIT embedding FROM task WHERE state = 'questions'",
-  );
+  const [rows] = await db.query<[TaskRecord[]]>(OPEN_QUESTIONS_QUERY);
+  return foldOpenQuestions(rows ?? []);
+}
+
+/** The JS half of `listOpenQuestions`, over rows somebody else read (see `foldCounts` for why). */
+export function foldOpenQuestions(rows: TaskRecord[]): OpenQuestion[] {
   const out: OpenQuestion[] = [];
   for (const task of rows ?? []) {
     (task.questions ?? []).forEach((question, index) => {
@@ -1752,6 +1820,49 @@ export async function listOpenQuestions(db: Surreal): Promise<OpenQuestion[]> {
       a.task.id.toString().localeCompare(b.task.id.toString()) ||
       a.index - b.index,
   );
+}
+
+/**
+ * The owning task of a question addressed BY ID ALONE — the reverse of every other question path,
+ * which requires the caller to already know the task.
+ *
+ * A question id is the only stable handle a question has (`TaskQuestion.id`), and it is what every
+ * surface prints and what a user or an orchestrator quotes back. But the questions themselves are
+ * EMBEDDED on their task, so until this existed a holder of just an id had no route to the task it
+ * is parked on: `loadQuestion` and all five `question` verbs take a task id first, and the only
+ * tracker-wide read was a raw HTTP /sql query against the daemon.
+ *
+ * Scans `QUESTIONED_TASKS_QUERY` (every task carrying a question in ANY state), not the
+ * `state = 'questions'` index `listOpenQuestions` uses — an ANSWERED question's task no longer sits
+ * in that state, and looking up a resolved question's owner to read the answer back is exactly as
+ * legitimate as looking up an open one. Measured cost of the wider pool on the live store
+ * 2026-09-17: 163 of ~3,500 rows in ~50 ms.
+ *
+ * Returns null for an id nothing carries. Ids are minted random (`newQuestionId`), so a collision
+ * across two tasks is possible in principle; the first match in task-id order wins, deterministically.
+ */
+export async function findQuestionById(
+  db: Surreal,
+  questionId: string,
+): Promise<null | OpenQuestion> {
+  const [rows] = await db.query<[TaskRecord[]]>(QUESTIONED_TASKS_QUERY);
+  return foldQuestionById(rows ?? [], questionId);
+}
+
+/** The JS half of `findQuestionById`, over rows somebody else read (see `foldCounts` for why). */
+export function foldQuestionById(rows: TaskRecord[], questionId: string): null | OpenQuestion {
+  const wanted = questionId.trim();
+  if (wanted === '') return null;
+  const hits: OpenQuestion[] = [];
+  for (const task of rows ?? []) {
+    (task.questions ?? []).forEach((question, index) => {
+      if (question.id === wanted) hits.push({ task, index, question });
+    });
+  }
+  hits.sort(
+    (a, b) => a.task.id.toString().localeCompare(b.task.id.toString()) || a.index - b.index,
+  );
+  return hits[0] ?? null;
 }
 
 /**
@@ -1797,9 +1908,15 @@ export async function listAnsweredUnacknowledgedQuestions(
   db: Surreal,
   limit = 0,
 ): Promise<{ page: AnsweredQuestion[]; total: number }> {
-  const [rows] = await db.query<[TaskRecord[]]>(
-    'SELECT * OMIT embedding FROM task WHERE array::len(questions ?? []) > 0',
-  );
+  const [rows] = await db.query<[TaskRecord[]]>(QUESTIONED_TASKS_QUERY);
+  return foldAnsweredUnacknowledged(rows ?? [], limit);
+}
+
+/** The JS half of `listAnsweredUnacknowledgedQuestions` (see `foldCounts` for why). */
+export function foldAnsweredUnacknowledged(
+  rows: TaskRecord[],
+  limit = 0,
+): { page: AnsweredQuestion[]; total: number } {
   const out: AnsweredQuestion[] = [];
   for (const task of rows ?? []) {
     (task.questions ?? []).forEach((question, index) => {
@@ -1878,10 +1995,12 @@ export async function acknowledgeQuestion(
 
 /** The current in-progress task, if any (there should be at most one active task at a time). */
 export async function activeTask(db: Surreal): Promise<null | TaskRecord> {
-  const [rows] = await db.query<[TaskRecord[]]>(
-    "SELECT * OMIT embedding FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
-  );
-  const inProgress = rows ?? [];
+  const [rows] = await db.query<[TaskRecord[]]>(IN_PROGRESS_QUERY);
+  return pickActiveTask(rows ?? []);
+}
+
+/** The JS half of `activeTask`, over rows somebody else read (see `foldCounts` for why). */
+export function pickActiveTask(inProgress: TaskRecord[]): null | TaskRecord {
   if (inProgress.length === 0) return null;
   // Decomposing a task (the `split` page) can leave the umbrella parent `in_progress` alongside a
   // child leaf also `in_progress` — the leaf being actively worked is always the right target,
@@ -1948,6 +2067,44 @@ export async function allInProgressTasks(db: Surreal): Promise<TaskRecord[]> {
     "SELECT * OMIT embedding FROM task WHERE state = 'in_progress' ORDER BY created_at, id",
   );
   return rows ?? [];
+}
+
+/**
+ * How long ago the MOST RECENT in-progress run was started, in whole seconds — `null` when no task
+ * is in progress (or an in-progress row carries no stamp, which only a raw state write can leave).
+ *
+ * THE RACE THIS EXISTS FOR (task joe15rx2fm9kpbua2fu5, the user's own report: several workers were
+ * dispatched onto the same in-progress task within moments of each other and each ran its own copy
+ * of the same repro, leaving orphaned processes nobody reaped). The dispatch engine already refuses
+ * to spawn into a HELD lane, but it releases one it can prove ABANDONED — a liveness probe that
+ * looked and found no task-lane agent (`abandonedLanes` in the engine's delegate). A worker that has
+ * just rendered the start page is exactly that shape for a moment: the task is already `in_progress`
+ * because the page wrote it, while the worker's `.guide/agent-live-*` sentinel is not on disk yet.
+ * The probe therefore reports an empty lane, the checkout reads as orphaned, and the parent spawns a
+ * SECOND worker onto the task the first one is mid-way through.
+ *
+ * The age is what tells those two apart, and the tracker has always recorded it: `started_at` is
+ * stamped `time::now()` on entry to `in_progress` and cleared on every exit (`setTaskState`), so it
+ * is the start of the CURRENT run and nothing else. Computed inside the database rather than by
+ * comparing a returned timestamp in JS — `started_at` comes back as a SurrealDB `DateTime`, which
+ * has no `getTime` and mis-orders under `<` (it coerces to a trimmed-ms ISO string), and the
+ * database's clock is the one both lanes are stamped against.
+ *
+ * MOST RECENT, not oldest: the question is "did a start happen just now", so a long-running task
+ * must never mask a fresh one. Only one task should be in progress at a time anyway; the ordering
+ * makes the answer right when that invariant is momentarily broken, which is the very case here.
+ */
+export async function activeRunAgeSeconds(db: Surreal): Promise<null | number> {
+  // `started_at` is SELECTED and not merely ordered by, which is not cosmetic: `SELECT VALUE <expr>
+  // ... ORDER BY started_at` is accepted by the 3.0.0 daemon guide-cli spawns and REJECTED by the
+  // in-process engine the harness and these tests run on ("Missing order idiom `started_at` in
+  // statement selection"), so the terse form passes a live probe and fails everywhere else.
+  const [rows] = await db.query<[{ age: number }[]]>(
+    'SELECT started_at, duration::secs(time::now() - started_at) AS age FROM task ' +
+      "WHERE state = 'in_progress' AND started_at != NONE ORDER BY started_at DESC LIMIT 1",
+  );
+  const age = rows?.[0]?.age;
+  return typeof age === 'number' ? age : null;
 }
 
 export interface TaskCounts {
@@ -2029,11 +2186,31 @@ export async function counts(db: Surreal): Promise<TaskCounts> {
   // character what the `task_questions_state` event evaluates, so the tally and the stored state
   // cannot disagree. The `?? []` is NOT optional: against a legacy row whose `questions` was never
   // written, the unguarded form does not error — it silently returns 1798 instead of 9 (measured).
-  const [tallyRows] = await db.query<[{ n: number; q: number; state: TaskState }[]]>(
-    'SELECT state, count() AS n, math::sum(array::len((questions ?? [])[WHERE !answer AND !settled])) AS q FROM task GROUP BY state',
-  );
-  const tally = tallyRows ?? [];
+  const [tallyRows] = await db.query<[TaskTallyRow[]]>(TALLY_QUERY);
+  const [liveRows] = await db.query<[TaskRecord[]]>(LIVE_TASKS_QUERY);
+  return foldCounts(tallyRows ?? [], liveRows ?? [], await withBlockers(db, liveRows ?? []));
+}
 
+/** The one aggregate row per state `TALLY_QUERY` returns. */
+export interface TaskTallyRow {
+  n: number;
+  q: number;
+  state: TaskState;
+}
+
+/**
+ * The JS half of `counts`, over rows somebody else read — so a caller that needs the tallies to
+ * agree with the rest of a board rendered from ONE transaction can read them in that transaction
+ * and fold them here, instead of asking again at a later instant.
+ *
+ * `blockers` is `liveRows` plus whatever `blocked_by` points at outside it; rows appearing in both
+ * are harmless (the index keys by id).
+ */
+export function foldCounts(
+  tally: TaskTallyRow[],
+  liveRows: TaskRecord[],
+  blockers: TaskRecord[],
+): TaskCounts {
   const result: TaskCounts = {
     open: 0,
     active: 0,
@@ -2060,17 +2237,17 @@ export async function counts(db: Surreal): Promise<TaskCounts> {
   //
   // The live rows alone are not quite enough, for one reason: `openBlockers` treats a blocker
   // MISSING from its map as unfinished, so a live task blocked by a `done` task would read as
-  // `blocked`. The second query below closes exactly that gap by fetching the referenced blockers
-  // by key. Nothing else is missing — `pendingChildren` only ever keeps children in `open`,
+  // `blocked`. The `blockers` rows close exactly that gap — the referenced blockers, fetched by
+  // key (`withBlockers`, or the caller's own transaction). Nothing else is missing — `pendingChildren` only ever keeps children in `open`,
   // `in_progress`, `feedback` or carrying a question, every one of which is a LIVE state, so a
   // terminal child can never gate a parent and a live parent's gating children are all present.
-  const [liveRows] = await db.query<[TaskRecord[]]>(
-    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES}`,
-  );
-  const tasks = await withBlockers(db, liveRows ?? []);
-
-  const states = effectiveStates(tasks);
-  for (const task of liveRows ?? []) {
+  // ONE ROW PER TASK. A stale `task_state` index entry makes `LIVE_TASKS_QUERY` emit the same task
+  // once per leftover state (`dedupeById` explains the mechanism), and every one of those copies
+  // used to be counted: measured 2026-09-18 on the live store, 39 "Ready to work" over 37 live
+  // tasks. The tally half is a GROUP BY and cannot double-count; only this fold could.
+  const rows = dedupeById(liveRows);
+  const states = effectiveStates([...rows, ...blockers]);
+  for (const task of rows) {
     const effective = states.get(task.id.toString());
     // Guarded, not indexed blindly: an unguarded lookup buckets any row outside `TaskState` under
     // the literal key `undefined`, which then reaches the `--json` surface as `"undefined": null`
@@ -2099,9 +2276,7 @@ export async function listActiveTasks(db: Surreal): Promise<TaskRecord[]> {
   // ids share the `task:` prefix and SurrealDB's own generated keys are lowercase [a-z0-9], an
   // alphabet on which locale collation, code-unit order and SurrealDB's ordering all agree
   // (measured over 60 generated ids — all three orders identical).
-  const [rows] = await db.query<[TaskRecord[]]>(
-    `SELECT * OMIT embedding FROM task WHERE state IN ${LIVE_STATES} ORDER BY id`,
-  );
+  const [rows] = await db.query<[TaskRecord[]]>(LIVE_TASKS_QUERY);
   return dedupeById(rows ?? []);
 }
 
@@ -2118,7 +2293,7 @@ export async function listActiveTasks(db: Surreal): Promise<TaskRecord[]> {
  * `REBUILD INDEX task_state ON TABLE task` repairs the store; this keeps every reader honest in the
  * meantime, because the entries come back whenever a write is cut off mid-flight.
  */
-function dedupeById(rows: TaskRecord[]): TaskRecord[] {
+export function dedupeById(rows: TaskRecord[]): TaskRecord[] {
   const byId = new Map<string, TaskRecord>();
   for (const row of rows) byId.set(row.id.toString(), row);
   return [...byId.values()];

@@ -1,0 +1,26 @@
+import { GuideError } from './guide.ts';
+
+/**
+ * WHY THE THING THE USER JUST DID DID NOT HAPPEN, in words they can act on.
+ *
+ * A refused `step` page throws `GuideError('guide-cli exited 2', 2, <the page text>)`. The message
+ * is the exit code; the REASON is the output — "before task \"abc123\" not found", "both before and
+ * after given", "this question is already answered". Reporting the message alone tells the user a
+ * number, so the output wins whenever there is one.
+ *
+ * The page prints its refusal first and its usage hints after, and a banner is not a terminal: only
+ * the leading lines are kept, which is the sentence that says what went wrong.
+ */
+const KEPT_LINES = 3;
+
+export function intentFailureMessage(err: unknown): string {
+  if (err instanceof GuideError && err.output.trim()) {
+    const lines = err.output
+      .trim()
+      .split('\n')
+      .map(l => l.trim())
+      .filter(l => l !== '');
+    return lines.slice(0, KEPT_LINES).join(' ');
+  }
+  return err instanceof Error ? err.message : String(err);
+}

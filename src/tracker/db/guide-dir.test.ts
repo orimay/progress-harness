@@ -8,8 +8,12 @@ import {
   guideDirCreationAllowed,
   GuideDirMissingError,
   guideDirPath,
+  clearStopRequest,
   hasGuideDir,
+  requestStop,
   setGuideDirCreation,
+  stopRequested,
+  stopRequestPath,
 } from './guide-dir.ts';
 
 /**
@@ -83,5 +87,44 @@ describe('guide-dir creation gate', () => {
     expect(existsSync(join(base, '.guide'))).toBe(false);
     createGuideDir(base);
     expect(hasGuideDir(base)).toBe(true);
+  });
+});
+
+/**
+ * THE GRACEFUL STOP — "stop both lanes after they are done with the current triage/task, to stop
+ * safe in between runs". A file rather than a row, so the switch still works when the daemon is
+ * the thing that is wedged, and so the per-turn hook path reads it without a round trip.
+ */
+describe('the graceful-stop sentinel', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'guide-stop-'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('is absent until it is requested, and readable the moment it is', () => {
+    expect(stopRequested(root)).toBe(false);
+    requestStop(root);
+    expect(stopRequested(root)).toBe(true);
+    expect(existsSync(stopRequestPath(root))).toBe(true);
+  });
+
+  it('is clearable, and clearing an absent one is a no-op rather than a throw', () => {
+    requestStop(root);
+    clearStopRequest(root);
+    expect(stopRequested(root)).toBe(false);
+    expect(() => clearStopRequest(root)).not.toThrow();
+    expect(stopRequested(root)).toBe(false);
+  });
+
+  it('records the request in a folder that has no tracker yet', () => {
+    // The state a stop button is most often reached for: nothing is answering. Recording the
+    // request must not need a daemon, a namespace or a connection.
+    requestStop(root);
+    expect(stopRequested(root)).toBe(true);
   });
 });

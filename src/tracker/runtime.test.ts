@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Surreal } from 'surrealdb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { daemonPidsForStore } from './db/daemon.ts';
 import { TrackerRuntime } from './runtime.ts';
@@ -41,6 +42,26 @@ describe('TrackerRuntime (in-process)', () => {
     // `help` is not a page: the CLI answers with a refusal prompt (exit 1) rather than throwing.
     expect(code).toBe(1);
     expect(stderr).toBe('');
+  });
+
+  it('`step -` with an EMPTY stdin is refused, never routed to the default page', async () => {
+    // 1gh5ars2faofk435fn6m: `cli-main.ts` pinned `CLI.stdin` to the test-only empty sink, so every
+    // heredoc payload the standalone `dist/guide-cli.cjs` was sent arrived as '' and got ROUTED —
+    // answering with the work page at exit 0 while the caller's write was silently gone. An empty
+    // request must be a hard error, because to the caller a routed page is indistinguishable
+    // from a successful write.
+    const { code, stdout } = await runtime.call(['step', '-'], '');
+    expect(code).toBe(1);
+    expect(stdout).toContain('read an EMPTY payload from stdin');
+    expect(stdout).toContain('NOTHING WAS WRITTEN');
+    expect(stdout).not.toContain('STEP {');
+  });
+
+  it('`step -` routes a payload that actually arrived on stdin', async () => {
+    const { code, stdout } = await runtime.call(['step', '-'], '{"page":"totally-bogus-page-xyz"}');
+    // Proof the payload was READ rather than swallowed: the router got far enough to name the page.
+    expect(code).toBe(1);
+    expect(stdout).toContain('totally-bogus-page-xyz');
   });
 
   it('the tracker enforces one request per invocation (non-mem) — but mem chains', async () => {
@@ -98,5 +119,102 @@ describe('TrackerRuntime (in-process)', () => {
     await runtime.connect();
     await runtime.dispose();
     expect(daemonPidsForStore(root)).toEqual([]);
+  });
+});
+
+/**
+ * THE BLANK BOARD THAT ONLY A FOLDER SWITCH CURED (user report, 2026-09-16; reproduced twice in
+ * `.guide/harness.log` on 2026-09-19, both times 59 minutes after activation).
+ *
+ * A root session lasts an hour. When it lapses the socket stays up and the driver stays
+ * `connected`, so NOTHING here fires: no `reconnecting`, no `disconnected`, no replacement. Every
+ * read answers with empty sets and no error, every LIVE SELECT goes quiet, and the cached client
+ * is handed out unchanged for the rest of the window — which is why pointing the board at another
+ * `.guide` folder and back, the one path that threw the client away, was the only cure.
+ *
+ * So a blank read is checked rather than trusted, and a connection that fails the check is
+ * replaced exactly as a dropped socket is.
+ */
+describe('a connection that lost its root session is replaced, not read again', () => {
+  const prevEngine = process.env.GUIDE_ENGINE;
+  /** One runtime PER CASE: the one-rebuild-per-client latch is state, and a shared runtime would
+   *  let one case arm or disarm the next one's. */
+  const made: { runtime: TrackerRuntime; root: string }[] = [];
+
+  beforeAll(() => {
+    process.env.GUIDE_ENGINE = 'mem';
+  });
+
+  afterAll(async () => {
+    for (const { runtime, root } of made) {
+      await runtime.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+    if (prevEngine === undefined) delete process.env.GUIDE_ENGINE;
+    else process.env.GUIDE_ENGINE = prevEngine;
+  });
+
+  function newRuntime(): TrackerRuntime {
+    const root = mkdtempSync(join(tmpdir(), 'harness-deauth-'));
+    const runtime = new TrackerRuntime(root);
+    made.push({ runtime, root });
+    return runtime;
+  }
+
+  /**
+   * Make THIS client answer `INFO FOR DB` the way an unauthenticated session does — by refusing.
+   *
+   * The real client is blinded in place rather than wrapped: `reviveIfDeauthenticated` remembers
+   * the client it rebuilt BY IDENTITY, and the caller (`getBoardData`) hands it the very object
+   * `connect()` returned, so a wrapper would quietly defeat the one-rebuild-per-client latch the
+   * cases below are about.
+   */
+  function blind(db: Surreal): Surreal {
+    Object.defineProperty(db, 'query', {
+      configurable: true,
+      value: () => Promise.reject(new Error('IAM error: Not enough permissions')),
+    });
+    return db;
+  }
+
+  it('leaves a healthy connection alone — an empty tracker that really is empty', async () => {
+    const runtime = newRuntime();
+    const db = await runtime.connect();
+    expect(await runtime.reviveIfDeauthenticated(db)).toBeNull();
+    expect(await runtime.connect()).toBe(db);
+  });
+
+  it('hands back a NEW client and reports the swap, so the LIVE SELECTs are re-taken', async () => {
+    const runtime = newRuntime();
+    const events: string[] = [];
+    const off = runtime.observe(event => events.push(event));
+    const stale = await runtime.connect();
+
+    const fresh = await runtime.reviveIfDeauthenticated(blind(stale));
+
+    expect(fresh).not.toBeNull();
+    expect(fresh).not.toBe(stale);
+    expect(fresh!.status).toBe('connected');
+    // `reopened` is what `watchBoard` and the three lanes key on; without it the replacement
+    // would be invisible and the board would stay as quiet as it was before.
+    expect(events).toContain('reopened');
+    off();
+  });
+
+  it('rebuilds a given client at most ONCE — the repaint it triggers must not loop', async () => {
+    const runtime = newRuntime();
+    // The rebuild emits `reopened`, which queues a repaint, which reads the board again. If that
+    // read were blank and rebuilt again, every blank read would mint another client forever.
+    expect(await runtime.reviveIfDeauthenticated(blind(await runtime.connect()))).not.toBeNull();
+    const rebuilt = await runtime.connect();
+    expect(await runtime.reviveIfDeauthenticated(blind(rebuilt))).toBeNull();
+  });
+
+  it('is armed again once a probe comes back healthy — an hour later is a new lapse', async () => {
+    const runtime = newRuntime();
+    expect(await runtime.reviveIfDeauthenticated(blind(await runtime.connect()))).not.toBeNull();
+    const rebuilt = await runtime.connect();
+    expect(await runtime.reviveIfDeauthenticated(rebuilt)).toBeNull(); // healthy: clears the latch
+    expect(await runtime.reviveIfDeauthenticated(blind(rebuilt))).not.toBeNull();
   });
 });

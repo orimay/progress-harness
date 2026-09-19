@@ -28,6 +28,8 @@ export const PORT = 27184;
 const HOST = '127.0.0.1';
 const DB_NAME = 'guide';
 const RPC_TIMEOUT_MS = 3000;
+/** The second handshake attempt's budget — a busy daemon answers late, not never. */
+const RPC_RETRY_TIMEOUT_MS = 10_000;
 /**
  * Ceiling on how long a freshly spawned daemon may take to answer a query. Opening a large
  * surrealkv store is genuinely slow (the recovered tracker store took far longer than the 5s this
@@ -660,8 +662,47 @@ async function adoptRunningDaemon(
   const candidatePort = recordedPort ?? defaultPort();
   if (!(await isPortOpen(candidatePort))) return undefined;
   if (!(await portServesNamespace(candidatePort, namespace))) return undefined;
+  if (!servesThisStore(root, candidatePort)) return undefined;
   if (recordedPort === null) writeRecordedPort(root, candidatePort);
   return { namespace, port: candidatePort };
+}
+
+/**
+ * THE NAMESPACE IS NOT AN IDENTITY.
+ *
+ * `portServesNamespace` was the whole of step 4, and a namespace is not unique to a project: every
+ * tracker created before per-project namespaces got the legacy name `agent`, so three roots on
+ * this machine (`Projects/private`, `Projects/vibe`, `Projects/core`) all carry it AND all recorded
+ * the shared default port 27184. Whichever of them spawns first owns that port; the other two then
+ * saw "something is listening and it serves `agent`" and adopted a daemon holding SOMEBODY ELSE'S
+ * store. Every query then succeeded — the schema applies, `USE agent` works — and answered with
+ * empty row sets, which is a board of zeros with an empty task list, an empty questions tab and no
+ * error at all. USER REPORT, 2026-09-19: "доска снова потеряла все актуальные таски".
+ *
+ * A daemon is ours only if a process serving THIS root's store is the one listening there — the
+ * same evidence `adoptStoreDaemon` already trusts, read from the holder's own command line.
+ *
+ * Inconclusive is not a rejection: when `lsof` cannot say which ports a holder listens on, this
+ * accepts, which is the behaviour that existed before. What it refuses is the case it was written
+ * for — a store with NO daemon of its own, next to a port that something else is answering on.
+ */
+export function servesThisStore(
+  root: string,
+  port: number,
+  pidsForStore: (root: string) => number[] = daemonPidsForStore,
+  portsForPid: (pid: number) => number[] | undefined = pid => listeningPortsForPid(pid),
+): boolean {
+  let pids: number[];
+  try {
+    pids = pidsForStore(root);
+  } catch {
+    return true;
+  }
+  if (pids.length === 0) return false;
+  return pids.some(pid => {
+    const ports = portsForPid(pid);
+    return ports === undefined || ports.includes(port);
+  });
 }
 
 /**
@@ -1100,31 +1141,141 @@ export function acquireWizardLock(root: string): void {
   });
 }
 
+/** Does the daemon on this port answer at all? A 1s HTTP probe, used only to word a failure. */
+async function daemonAnswers(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://${HOST}:${port}/health`, {
+      signal: AbortSignal.timeout(1_000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What to tell someone whose RPC handshake did not land — which is NOT always "the daemon is bad".
+ *
+ * MEASURED 2026-09-17: the board showed this failure while the daemon on the port was healthy and
+ * answering `/health` in 8ms and a fresh websocket connect+query in 21ms. The old text said, in
+ * every case, to kill whatever is listening on the port — here that was the live tracker holding
+ * the project's own store, so the advice would have destroyed the working half of the system to
+ * fix a handshake that had already recovered.
+ */
+export function connectFailureMessage(port: number, daemonReachable: boolean): string {
+  if (daemonReachable)
+    return (
+      `The tracker daemon on port ${port} IS RUNNING and answering — do NOT kill it. What failed ` +
+      `is this process's websocket handshake, within ${RPC_TIMEOUT_MS + RPC_RETRY_TIMEOUT_MS}ms ` +
+      'across two attempts, which is what a loaded machine looks like (a full test suite, many ' +
+      'CLI lanes, or stray daemons from earlier runs competing for CPU). Nothing is wrong with ' +
+      'the store. Retry; if it keeps happening, look at what else is running before touching ' +
+      'this daemon.'
+    );
+  return (
+    'SurrealDB connection failed. Recovery: ask any orphaned surreal process to shut down ' +
+    'cleanly (SIGTERM — never `kill -9`, a SIGKILL mid-write corrupts the surrealkv store), ' +
+    'wait for it to disappear, then try again.\n' +
+    `  lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill\n` +
+    `  until ! lsof -ti tcp:${port} -sTCP:LISTEN; do sleep 0.5; done`
+  );
+}
+
+/**
+ * WHAT THE LAST CONNECTION ACTUALLY OPENED — root, port and namespace, recorded because a board of
+ * zeros over a tracker full of work is ALWAYS one of those three being wrong, and nothing used to
+ * say which. Read by the board's own diagnostics (`board-diagnostics.ts`), never by logic.
+ */
+let opened: null | { root: string; port: number; namespace: string } = null;
+
+/** The identity of the connection every board read is answered by, or null before the first one. */
+/**
+ * A ROOT SESSION EXPIRES, AND AN EXPIRED SESSION READS AS AN EMPTY TRACKER.
+ *
+ * `signin` mints a token that lasts ONE HOUR. When it runs out the websocket stays up, the driver
+ * reports `connected`, every query still succeeds — and returns NOTHING, because no table here
+ * defines PERMISSIONS, so anything but root sees an empty set rather than an error. That is a board
+ * of zeros with `error=none`, which is exactly the shape the user reported twice on 2026-09-19:
+ * `WENT EMPTY … connected=yes … done=0`, 59 minutes after activation both times. Measured against
+ * the live daemon: after `invalidate()`, the tally query answers `[[]]` and throws nothing.
+ *
+ * So the session is renewed from inside, well before the hour is out. The timer is unref'd (it must
+ * never hold the process open) and stops itself once the client is no longer connected — the
+ * reconnect path builds a fresh client, which signs in again on its own.
+ */
+const AUTH_REFRESH_MS = 20 * 60_000;
+
+export function keepRootAuth(
+  db: Pick<Surreal, 'signin' | 'status'>,
+  everyMs = AUTH_REFRESH_MS,
+): () => void {
+  const timer = setInterval(() => {
+    if (db.status !== 'connected') {
+      clearInterval(timer);
+      return;
+    }
+    void db.signin({ username: 'root', password: 'root' }).catch(() => undefined);
+  }, everyMs);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+  };
+}
+
+export function openedConnection(): null | { root: string; port: number; namespace: string } {
+  return opened;
+}
+
+/**
+ * IS THIS CONNECTION STILL ROOT? The question a blank board cannot answer from its own rows.
+ *
+ * A session whose token has lapsed answers every `SELECT` with an empty set and no error (see
+ * `keepRootAuth` above), so "no tasks" and "no longer allowed to see the tasks" are the same
+ * bytes. `INFO FOR DB` is the one statement that separates them: root gets the definitions, and
+ * anything else gets `IAM error: Not enough permissions to perform this action`. MEASURED against
+ * the live daemon on 27184 — unauthenticated, `SELECT count() FROM task GROUP ALL` answers
+ * `result: [] status: OK`, while `INFO FOR DB` answers `status: ERR`.
+ *
+ * Only ever asked about a board that came back EMPTY, so a healthy tracker never pays for it.
+ */
+export async function sessionIsRoot(db: Pick<Surreal, 'query'>): Promise<boolean> {
+  try {
+    await db.query('INFO FOR DB');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function connectDb(root: string): Promise<Surreal> {
   const { port, namespace } = await resolveProjectDaemon(root);
 
-  const db = new Surreal();
-  try {
-    await Promise.race([
-      db.connect(`ws://${HOST}:${port}/rpc`),
-      new Promise((_, reject) => {
-        setTimeout(() => {
-          reject(new Error('timeout'));
-        }, RPC_TIMEOUT_MS);
-      }),
-    ]);
-  } catch {
-    await db.close().catch(() => undefined);
-    throw new Error(
-      'SurrealDB connection failed. Recovery: ask any orphaned surreal process to shut down ' +
-        'cleanly (SIGTERM — never `kill -9`, a SIGKILL mid-write corrupts the surrealkv store), ' +
-        'wait for it to disappear, then try again.\n' +
-        `  lsof -ti tcp:${port} -sTCP:LISTEN | xargs kill\n` +
-        `  until ! lsof -ti tcp:${port} -sTCP:LISTEN; do sleep 0.5; done`,
-    );
+  // TWO attempts, the second with a longer budget. One 3s handshake is a coin toss on a machine
+  // running a full test suite beside the board, and losing it took the whole board read down
+  // (2026-09-17) even though the daemon was fine.
+  let db: null | Surreal = null;
+  for (const budget of [RPC_TIMEOUT_MS, RPC_RETRY_TIMEOUT_MS]) {
+    const attempt = new Surreal();
+    try {
+      await Promise.race([
+        attempt.connect(`ws://${HOST}:${port}/rpc`),
+        new Promise((_, reject) => {
+          setTimeout(() => {
+            reject(new Error('timeout'));
+          }, budget);
+        }),
+      ]);
+      db = attempt;
+      break;
+    } catch {
+      await attempt.close().catch(() => undefined);
+    }
   }
+  if (!db) throw new Error(connectFailureMessage(port, await daemonAnswers(port)));
   await db.signin({ username: 'root', password: 'root' });
+  keepRootAuth(db);
   await db.use({ namespace, database: DB_NAME });
+  opened = { root, port, namespace };
   // Retried because it is still a write (definitions), and its REPAIR half — the only part that
   // touches task ROWS — is additionally serialised, but ONLY when a read-only probe finds a row
   // that still needs it (`schemaRepairsPending`). On a converged tracker this connect opens no

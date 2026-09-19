@@ -1,13 +1,25 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { nextTick, ref } from 'vue';
+  import { computed, nextTick, ref } from 'vue';
   import type { BoardQuestion } from '../../shared/protocol.ts';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { previewOf, renderMarkdown } from '../md';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
 
   const props = defineProps<{ question: BoardQuestion }>();
 
-  const emit = defineEmits<{ answer: [{ questionId: string; taskId: string; answer: string }] }>();
+  // `restore` travels WITH the answer: the box empties on the click, and the tab that sends it puts
+  // the words back here — in this card's own box — if the host refuses them.
+  const emit = defineEmits<{
+    answer: [
+      {
+        questionId: string;
+        taskId: string;
+        answer: string;
+        restore: (text: string) => void;
+      },
+    ];
+  }>();
 
   const expanded = ref(false);
   const answer = ref('');
@@ -16,7 +28,15 @@
   const submit = () => {
     const text = answer.value.trim();
     if (!text) return;
-    emit('answer', { questionId: props.question.id, taskId: props.question.taskId, answer: text });
+    emit('answer', {
+      questionId: props.question.id,
+      taskId: props.question.taskId,
+      answer: text,
+      restore: restored => {
+        answer.value = restored;
+        nextTick(() => autoGrow(answerRef.value));
+      },
+    });
     answer.value = '';
     nextTick(() => autoGrow(answerRef.value));
   };
@@ -30,6 +50,14 @@
   };
 
   const chord = submitChordLabel();
+
+  /**
+   * KEYED ON THIS QUESTION. The box empties on the click and the words are held for a refusal
+   * (`sendTyped`), so while the host is answering there is nothing on screen saying the answer went
+   * anywhere — this is what says it. Only this card's button goes quiet; a second question on the
+   * same tab stays answerable.
+   */
+  const busy = computed(() => isBusy(controlKey('parkAnswer', props.question.id)));
 
   const uiFn = tv({
     slots: {
@@ -48,7 +76,7 @@
         'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm resize-none overflow-y-auto',
       replyHint: 'mt-1 text-[11px] text-zinc-500',
       button:
-        'shrink-0 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-medium',
+        'shrink-0 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-medium disabled:opacity-40 disabled:cursor-progress',
     },
     variants: {
       tone: {
@@ -127,11 +155,21 @@
       />
       <button
         :class="ui.button()"
-        title="Record this answer on the question and let the task it was parked on continue."
-        aria-label="Answer — record this answer and unblock the task"
+        :disabled="busy"
+        :aria-busy="busy"
+        :title="
+          busy
+            ? BUSY_TITLE
+            : 'Record this answer on the question and let the task it was parked on continue.'
+        "
+        :aria-label="
+          busy
+            ? 'Recording your answer — waiting for the board'
+            : 'Answer — record this answer and unblock the task'
+        "
         @click="submit"
       >
-        Answer
+        {{ busy ? 'Recording…' : 'Answer' }}
       </button>
     </div>
 

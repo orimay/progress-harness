@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { activityFeed, foldWorkLog, recordActivity, resetActivity } from './activity.ts';
+import {
+  activityFeed,
+  doneThisSession,
+  foldWorkLog,
+  noteDoneTotal,
+  recordActivity,
+  resetActivity,
+} from './activity.ts';
 
 describe('the activity feed', () => {
   /** Every stamp in these tests is "this session" relative to this baseline. */
@@ -106,5 +113,43 @@ describe('the activity feed', () => {
     recordActivity({ kind: 'system', text: 'something' });
     resetActivity();
     expect(activityFeed()).toEqual([]);
+  });
+});
+
+describe('tasks finished since this window opened', () => {
+  beforeEach(() => resetActivity('2026-09-16T08:00:00.000Z'));
+
+  it('counts nothing off the first total it sees — the backlog of done tasks is not news', () => {
+    noteDoneTotal(2309);
+    expect(doneThisSession()).toBe(0);
+  });
+
+  it('counts the rises, so it is what THIS window watched finish', () => {
+    noteDoneTotal(2309);
+    noteDoneTotal(2310);
+    noteDoneTotal(2313);
+    expect(doneThisSession()).toBe(4);
+  });
+
+  it('never goes down when a finished task comes back out of done', () => {
+    noteDoneTotal(2309);
+    noteDoneTotal(2312);
+    // A validator's `reject` unverifies a task: the all-time total drops, but three completions
+    // were still witnessed here and un-counting them would rewrite what the user saw happen.
+    noteDoneTotal(2311);
+    expect(doneThisSession()).toBe(3);
+    noteDoneTotal(2312);
+    expect(doneThisSession()).toBe(4);
+  });
+
+  it('starts again at 0 on a reload or a folder switch, exactly like the feed', () => {
+    noteDoneTotal(2309);
+    noteDoneTotal(2311);
+    expect(doneThisSession()).toBe(2);
+    resetActivity('2026-09-16T09:00:00.000Z');
+    expect(doneThisSession()).toBe(0);
+    // And the tracker it now reads has its own, unrelated total — which is a baseline again.
+    noteDoneTotal(41);
+    expect(doneThisSession()).toBe(0);
   });
 });

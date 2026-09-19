@@ -75,10 +75,18 @@ function stateMarker(task: TaskRecord): string {
  * The `<id>` is `TaskQuestion.id` — the selector the `answer` page accepts, and the only stable
  * way to name a question (positions shift against the filtered lists the user actually reads).
  * Empty string when the task has no questions — callers omit the block entirely.
+ *
+ * TASK -> QUESTION NAVIGATION. Listing the ids was only half of it: an entry gave you an id and
+ * prose but no call to act on THAT one. Every UNRESOLVED entry now carries its own ready-to-send
+ * step JSON for the two ways out (answer / settle), already addressed by this question's id and
+ * this task's short-id, plus one block-level `move_to` line for the rare mis-parked case. Resolved
+ * entries — answered, settled, and answered-then-retracted (a retraction leaves `q.answer` set, so
+ * `isUnresolved` is false) — render exactly as before: there is nothing left to act on there.
  */
 export function questionsBlock(task: TaskRecord): string {
   const questions = task.questions ?? [];
   if (questions.length === 0) return '';
+  const sid = shortId(task.id);
   const lines = [`Questions: ${questions.length}`];
   for (const q of questions) {
     if (q.settled) {
@@ -100,6 +108,24 @@ export function questionsBlock(task: TaskRecord): string {
     if (revisions.length > 0) {
       lines.push(`      revised ${revisions.length}×, originally: "${revisions[0].ask}"`);
     }
+    if (isUnresolved(q)) {
+      // The two ways OUT, addressed by THIS question's id and THIS task's short-id, so acting on
+      // question #2 of 3 is copy-paste and never hand-assembly. Same two routes, same placeholders
+      // as `step.ts`'s parked refusal — one wording for "how a question resolves", not two.
+      lines.push(
+        `      answer (the USER's words): {"page":"answer","task":"${sid}","question":"${q.id}","answer":"<their words>"}`,
+      );
+      lines.push(
+        `      settle (evidence already determines it): {"page":"question","task":"${sid}","question":"${q.id}","settled":"<what the evidence determines>","evidence":"<what determined it>"}`,
+      );
+    }
+  }
+  // Move is the rare third route, so it is ONE footer line rather than a third line under every
+  // entry — the per-entry calls must not drown the asks they belong to.
+  if (questions.some(isUnresolved)) {
+    lines.push(
+      `  Wrong task for one of them? {"page":"question","task":"${sid}","question":"<id above>","move_to":"<the task it is really about>"}.`,
+    );
   }
   return lines.join('\n');
 }

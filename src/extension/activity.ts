@@ -146,6 +146,35 @@ export function foldWorkLog(
   return emitted;
 }
 
+/**
+ * HOW MANY TASKS HAVE BEEN FINISHED SINCE THIS WINDOW OPENED.
+ *
+ * Same lifetime as the feed above, and for the same reason: this is "what has happened while you
+ * were watching", not a durable statistic. A reload starts it at 0, a root switch starts it at 0
+ * (`resetActivity` clears both), and nothing is persisted — the tracker's own `done` rows are the
+ * durable record, and a per-day tally read off them would be a second source of truth for it.
+ *
+ * It is fed the tracker's ALL-TIME `done` total on every snapshot, and accumulates the RISES in
+ * that total. The first total seen is the baseline and counts nothing: tasks finished before this
+ * window opened are not this window's news. Only rises are added, so a task that comes back out of
+ * `done` (a validator's `reject`, an un-archive) lowers the total without ever lowering the count
+ * of completions this session actually witnessed.
+ */
+let lastDoneTotal: null | number = null;
+let doneSession = 0;
+
+/** Feed the all-time `done` total from a fresh snapshot. Safe to call on every repaint. */
+export function noteDoneTotal(total: number): void {
+  if (!Number.isFinite(total)) return;
+  if (lastDoneTotal !== null && total > lastDoneTotal) doneSession += total - lastDoneTotal;
+  lastDoneTotal = total;
+}
+
+/** Tasks finished since this window opened — the figure the board paints. */
+export function doneThisSession(): number {
+  return doneSession;
+}
+
 /** The feed as the board paints it: NEWEST FIRST — the answer to "what just happened" is the top line. */
 export function activityFeed(limit = MAX_EVENTS): ActivityEvent[] {
   return events.slice(-limit).reverse();
@@ -159,4 +188,6 @@ export function resetActivity(at?: string): void {
   foldedTasks.clear();
   sessionStart = at ?? new Date().toISOString();
   seq = 0;
+  lastDoneTotal = null;
+  doneSession = 0;
 }

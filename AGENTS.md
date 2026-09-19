@@ -4,7 +4,7 @@
 
 `src/tracker/` is a vendored copy of the tracker whose original lives at `/Users/dmitriibaranov/Projects/private/packages/guide-cli/src/`. **Both are maintained in parallel; neither is frozen.** User decision, 2026-09-15 (answer to tracker question `q7obqk8` on task `6hbnlaush4oqseke1tqu`), verbatim: _"Support BOTH in parallel. The harness is where the user wants to end up, but it does not work yet and they keep using the plugin right now, so the plugin and guide-cli are NOT frozen and NOT off-limits. A change that applies to both places lands in both."_
 
-- **A harness-only fix to shared tracker behaviour is INCOMPLETE work, not done work.** Nothing at runtime loads `src/tracker/` today: every hook in `plugins/progress-guide/hooks/` and every agent brief — including this repo's own `src/agents/guide-worker.md` and `src/agents/guide-triage-worker.md` — invokes `packages/guide-cli/src/index.ts`. Five tasks landed here, green and verified, with zero effect on any running lane. If your change alters tracker behaviour, land it in `packages/guide-cli` as well (that one is a **jj** repo — commit with `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`), and say in your evidence that both landed.
+- **`src/tracker/` IS what a worker runs — but only once it is BUILT (corrected 2026-09-19).** The old text here said "nothing at runtime loads `src/tracker/` today"; that is out of date. This extension hands each worker a generated `bin/guide` shim (`src/extension/agent-runtime.ts:169`) pointing at `$GUIDE_CLI_BIN` = `~/.vscode/extensions/local.progress-harness-0.1.0/dist/guide-cli.cjs` (`src/extension/index.ts:772`) — the compiled build of THIS tree. The plugin that used to route `guide` to `packages/guide-cli` is off (`"progress-guide@focus-tools": false` in `~/.claude/settings.json`). So the failure mode has moved: editing `src/tracker/**` and stopping there is still not done work, because **the installed bundle is stale until `npm run build` runs here** (it ends in `scripts/sync-installed.mjs`, which copies `dist/` into the installed extension). That rebuild swaps the tracker out from under every lane in flight — **never run it inside another task; park a question for the user.** If your change alters shared tracker behaviour, land it in `packages/guide-cli` too (that one is a **jj** repo — commit with `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`), and say in your evidence that both landed and whether the runtime picked it up.
 - **A change with no counterpart in the other tree lands where it exists**, plus a note on the task naming which tree got it and why there is no twin. Host-only code — `src/extension/`, `src/webview/`, and `src/tracker/{cli-main,cli-env,runtime}.ts` — has no twin by construction; a change to those is complete here.
 - **The two copies are a drifted fork in BOTH directions — read both before porting, never `cp`.** Measured 2026-09-15 with `diff -rq packages/guide-cli/src vscode-ext/progress-harness/src/tracker` from the monorepo root: nine shared files differ (`step.ts` 719 differing lines, `index.ts` 160, `db/messages.ts` 149, `db/guide-dir.ts` 73, `db/engine.ts` and `embed.ts` 63 each, `watch.ts` 55, `db/transcript.ts` 47, `db/schema.ts` 29). Only here: the triage `covered_by` exit and `message.verdict_by` with a required zero-work reason. Only there: the stale-lane `complete` guard. The two test suites share no files at all.
 - This repo's tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a` / a bare `jj commit` of everything. See **Committing here** below.
@@ -162,6 +162,17 @@ script -q /tmp/harness-test.log /Users/dmitriibaranov/Projects/private/plugins/p
 ```
 
 Types: `vpx tsc --noEmit -p tsconfig.json` — exits 0 on a clean tree, prints nothing. Tests: `bin/vp-test --run` from plugins/progress-guide, which is the vitest runner wrapper. `vp test` needs a pty: `script` must be the FIRST word, the log path must be absolute and outside the repo, and a pipe to `grep` empties the log — read the capture back with `grep -a` instead. Judge the run by its `Test Files` / `Tests` summary lines, never by exit code alone, and never quote the counts anywhere: name the command, not the number.
+
+### One file, and the node trap
+
+A single file is `npm test -- src/tracker/triage-non-head.test.ts` from this directory — NOT a bare `npx vitest run <file>`. `npx vitest` uses the node first on PATH, and in a plain shell that is `/usr/local/bin/node` v16.20.2, where vitest 5 dies before collecting anything:
+
+```
+SyntaxError: The requested module 'node:os' does not provide an export named 'availableParallelism'
+```
+
+That is the interpreter, not the suite — this tree's tests are fine. vitest 5 needs node >= 20; node 22 is at `$HOME/.vite-plus/bin/node`. `npm test` goes through `scripts/run-tests.mjs`, which finds such a node and puts it in front of PATH for you, so it passes with node 16 first on PATH. The `vp-test` gate above is unaffected either way: `vpx` brings its own runtime.
+
 
 ## Why `vp check` is not the gate here
 

@@ -125,10 +125,11 @@ export async function acknowledgeNote(
  * exactly what an acknowledgement removes from it. Independent of `reported_at`: a note Claude
  * already reported is still on the user's board until the USER acknowledges it.
  */
+export const ANSWERED_UNACKNOWLEDGED_NOTES_QUERY =
+  'SELECT * FROM claude_note WHERE answer != NONE AND acknowledged_at = NONE ORDER BY created_at, id';
+
 export async function listAnsweredUnacknowledgedNotes(db: Surreal): Promise<ClaudeNoteRecord[]> {
-  const [rows] = await db.query<[ClaudeNoteRecord[]]>(
-    'SELECT * FROM claude_note WHERE answer != NONE AND acknowledged_at = NONE ORDER BY created_at, id',
-  );
+  const [rows] = await db.query<[ClaudeNoteRecord[]]>(ANSWERED_UNACKNOWLEDGED_NOTES_QUERY);
   return rows ?? [];
 }
 

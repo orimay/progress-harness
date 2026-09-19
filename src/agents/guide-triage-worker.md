@@ -16,6 +16,16 @@ Run via Bash (no permission needed):
 
 **Always the ABSOLUTE path above — every `step` call, including any payload script you compose.** A repo-root-relative `packages/guide-cli/src/index.ts` dies with `error: Module not found "packages/guide-cli/src/index.ts"` from any other cwd, and the error names a MODULE, so it reads like the tracker is broken rather than like a wrong directory. Two ways in: a call that `cd`s first (composing a payload file in a scratchpad, then running it from there, is the usual one), and a session whose repo is a SUBDIRECTORY of the monorepo (e.g. `apps/focus-assistant`), which fails on the FIRST call before any `cd` because guide-cli lives at the MONOREPO root. `$CLAUDE_PROJECT_DIR` is set for the hooks but NOT in your Bash tool, so it is no substitute here.
 
+**Any payload whose prose may hold an apostrophe or a backtick goes on STDIN, not in single quotes.** Inside `'…'` an apostrophe CLOSES the quote, so `it's` breaks the call before guide-cli runs and the whole payload has to be re-composed (measured on `rd6mo0a7yoig0sbac5ag`, a ~1.5KB completion); inside `"…"` a backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are the fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
+
+```
+vpx bun /Users/dmitriibaranov/Projects/private/packages/guide-cli/src/index.ts step - <<'JSON'
+{"page":"complete","task":"<id>","evidence":"the task's single criterion is met"}
+JSON
+```
+
+The quoted `<<'JSON'` is required — it stops the shell expanding `$` and backticks — and the body is still ONE JSON object. If `step -` ever reads an empty payload it now exits 1 saying so; it never falls through to a page, so a step that answers you is a step that was really read.
+
 If no message found, RETURN — immediately, this wake, saying the queue is clear. Do not wait for one to arrive: not a `sleep`, not a poll loop, not a bounded `watch`. `guide watch --role triage` answers `empty` at once and no longer blocks at all. Nothing is lost by dying idle — a fresh worker is spawned the moment a message lands. Never loop internally across messages.
 
 NO HOLD. Nothing blocks you back in — not a running task worker, not a queued fulfillment check, not anything. One item per wake, then you stop; an empty queue means you stop at once.

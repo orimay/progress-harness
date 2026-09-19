@@ -1,7 +1,8 @@
 /**
  * Agent-subprocess worker transport. Gets rid of the direct-LLM turn loop for production workers:
  * each worker is ONE subprocess running the official engine on this machine —
- *   - `claude -p --profile <P> --model <M>`          (Claude Code CLI; your signed-in subscription)
+ *   - `claude -p --model <M>`                        (Claude Code CLI; your signed-in subscription,
+ *                                                    or another account via CLAUDE_CONFIG_DIR)
  *   - `opencode run --model <M>`                     (installed opencode CLI; its own auth)
  * which is the sanctioned way to use a Claude subscription (and the opencode way to use yours).
  * The agent reaches the vendored tracker through a `guide` PATH shim that executes
@@ -24,6 +25,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import type { EffortLevel, Profile } from '../shared/protocol.ts';
 import { resolveExecutable } from './exec.ts';
+import { disablePluginsArgs } from './plugins.ts';
 import { claimWorker, releaseWorker } from './worker-registry.ts';
 
 export interface WorkerBrief {
@@ -40,10 +42,23 @@ export interface WorkerBrief {
   /** The task (or message) this worker is being spawned for — recorded in the worker registry so
    *  a later host can tell which task a dead worker was holding. See `worker-registry.ts`. */
   subject?: string;
-  /** How long a worker may stay SILENT — no `guide step` call, no output — before it is stopped.
-   *  It is NOT a run limit: a worker that keeps working keeps running, however long that takes,
-   *  because everything it has not logged dies with it when it is cut off. */
+  /** How long a worker may stay SILENT — no `guide step` call, no output — before the SUPERVISOR
+   *  is asked what to do about it. It is not a deadline and nothing is stopped when it elapses:
+   *  it is only how often a quiet worker gets looked at (see `onSilence`). */
   idleMs: number;
+  /**
+   * THE JUDGE. Called when the worker has been quiet for `idleMs`, with everything known about the
+   * run, and its ruling decides whether the worker keeps going or is stopped.
+   *
+   * This replaces the unconditional kill that used to sit on that timer. A wall of silence is not
+   * evidence of a wedge — a full test suite, a big build or a long read are all minutes of it — so
+   * "silent for N seconds" now starts an investigation instead of ending a run.
+   *
+   * WITHOUT A HANDLER NOTHING IS STOPPED. The default is to keep waiting: a run cut off loses
+   * everything it has not written down, and no host that declines to supervise should be able to
+   * cause that. It is asked again every `idleMs` (or when its ruling says to look sooner).
+   */
+  onSilence?: (report: SilenceReport) => Promise<SilenceRuling> | SilenceRuling;
   onChunk?: (chunk: string) => void;
   /**
    * Called as the worker WORKS, once per `guide step` call it makes — the only account of what a
@@ -66,11 +81,61 @@ export interface StepObservation {
   at: string;
 }
 
+/** Everything known about a worker that has stopped talking — the case file the supervisor rules on. */
+export interface SilenceReport {
+  role: 'task' | 'triage' | 'validate';
+  /** The task (or message) the worker was spawned for, as `WorkerBrief.subject`. */
+  subject?: string;
+  /** The worker's pid, which is also its process-GROUP id (workers are spawned `detached`). */
+  pid: number;
+  /** How long it has been since the last `guide step` call or byte of output. */
+  quietMs: number;
+  /** How long the worker has been running in total — a wedge at minute two reads differently. */
+  runningMs: number;
+  /** Every `guide step` call it made, oldest first. Empty = it never reached the tracker at all. */
+  steps: StepObservation[];
+  /** The tail of its stdout — what it was saying just before it went quiet. */
+  stdoutTail: string;
+  /** The host's own log for this run (spawn errors, stderr lines, earlier rulings). */
+  log: string[];
+  /** Which CLI is running, so the supervisor can find the transcript THAT one writes — the two
+   *  keep them in entirely different places (see `transcriptHints`). */
+  backend: Profile['backend'];
+  /** The directory the worker is working in: where the judge reads, and half of what locates the
+   *  transcript. */
+  cwd: string;
+}
+
+/** What the supervisor decides to do with a silent worker. `stop` is the only thing that ends a run. */
+export type SilenceRuling =
+  | {
+      action: 'wait';
+      /** One sentence for the log and the board. */
+      reason: string;
+      /** Look again after this long instead of after another `idleMs`. */
+      recheckMs?: number;
+    }
+  | {
+      action: 'stop';
+      reason: string;
+      /** True when the task should go back to the pool rather than stay in progress. The stop
+       *  itself does not release anything — the host does, once the process is actually gone. */
+      release?: boolean;
+    };
+
 /** How often the step log is re-read while a worker runs. Cheap: a small append-only file. */
 const STEP_POLL_MS = 2_000;
 
 /** How often the silence watchdog looks; the window itself is `WorkerBrief.idleMs`. */
 const IDLE_CHECK_MS = 5_000;
+
+/** Bounds on a ruling's `recheckMs`, so one bad number cannot turn the supervisor into a spinner
+ *  (or into something that never looks again). */
+const MIN_RECHECK_MS = 60_000;
+const MAX_RECHECK_MS = 1_800_000;
+
+/** How much of the worker's stdout the supervisor is handed. Enough to read what it was doing. */
+const STDOUT_TAIL = 8_000;
 
 export interface WorkerOutcome {
   /** Last `guide step` stdout the worker produced (its Step gateway page). */
@@ -81,6 +146,9 @@ export interface WorkerOutcome {
   footprint: WorkerFootprint;
   code: null | number;
   canceled: boolean;
+  /** Set when the SUPERVISOR ended this run: its sentence, and whether the task goes back to the
+   *  pool. Absent on every other exit, including a worker that returned on its own. */
+  stopped?: { reason: string; release: boolean };
   durationMs: number;
   log: string[];
 }
@@ -92,27 +160,17 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   const stepLog = join(dir, 'steps.log');
   mkdirSync(binDir, { recursive: true });
 
-  // `guide` shim: exec the standalone tracker CLI, tee raw step output to the step log so the
-  // parent gate can read the worker's final step page after the subprocess exits.
+  // `guide` shim: exec the standalone tracker CLI. It does NOT tee any more — the CLI writes its
+  // own step log (`withStepLog`, tracker/step-log.ts) whenever `GUIDE_STEP_LOG` is set, so the
+  // record survives the workers that never touch this shim. MEASURED 2026-09-17: a worker ran
+  // `vpx bun packages/guide-cli/src/index.ts step …` for its whole 60-minute run, this shim was
+  // never invoked, no step log was ever created, and the harness judged the run as wedged while it
+  // was writing progress lines.
   const shim = join(binDir, 'guide');
-  writeFileSync(
-    shim,
-    [
-      '#!/bin/sh',
-      'if [ "$1" = "step" ]; then',
-      '  out="$("$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@" 2>&1)"; code=$?',
-      '  printf \'# req %s\\n\' "$2" | base64 >> "$GUIDE_STEP_LOG"',
-      '  printf "%s\\n" "$out" >> "$GUIDE_STEP_LOG"',
-      "  printf '%s\\n' '--end--' >> \"$GUIDE_STEP_LOG\"",
-      '  printf "%s\\n" "$out"',
-      '  exit $code',
-      'fi',
-      'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"',
-    ].join('\n'),
-  );
+  writeFileSync(shim, ['#!/bin/sh', 'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"'].join('\n'));
   chmodSync(shim, 0o755);
 
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH ?? ''}`,
     GUIDE_CLI_BIN: brief.guideCliBin,
@@ -123,7 +181,13 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     HARNESS_WORKER: brief.role,
   };
 
-  const { cmd, args } = workerCommand(brief);
+  // WHICH CLAUDE ACCOUNT, and only from the profile. The host's own CLAUDE_CONFIG_DIR is dropped
+  // first so an inherited one cannot decide the account behind the profile's back — a worker bound
+  // to the default account must run against the CLI's default config even when VS Code itself was
+  // launched pointing somewhere else.
+  const { cmd, args, env: accountEnv } = workerCommand(brief);
+  delete env.CLAUDE_CONFIG_DIR;
+  Object.assign(env, accountEnv);
 
   return () =>
     new Promise<WorkerOutcome>(resolve => {
@@ -131,46 +195,131 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       const log: string[] = [];
       let stdoutBuf = '';
       let child: ChildProcess | null = null;
-      // Liveness, not a stopwatch. A wall-clock limit stops the productive runs — the ones deep
-      // enough in a task to be slow — and everything the worker has not written down goes with it.
-      // So the only thing that ends a run early is SILENCE: no `guide step` call and no output for
-      // `idleMs`, which is a worker that is wedged rather than working.
-      // SIGTERM the worker's whole GROUP, so the tools it spawned go with it rather than outliving
-      // it. SIGTERM, not SIGKILL — a worker cut off mid-write is how half-applied tracker writes
-      // happen (see `dedupeById` in db/tasks.ts); one that ignores it is reaped at the next
+      // Liveness, not a stopwatch, and not a verdict either. A wall-clock limit stops the
+      // productive runs — the ones deep enough in a task to be slow — and everything the worker has
+      // not written down goes with it. Silence alone is no better a signal: a full test suite is
+      // ten quiet minutes by itself. So `idleMs` elapsing STARTS AN INVESTIGATION (`onSilence`) and
+      // the supervisor's ruling is the only thing that ends a run early.
+      // A stop SIGTERMs the worker's whole GROUP, so the tools it spawned go with it rather than
+      // outliving it. SIGTERM, not SIGKILL — a worker cut off mid-write is how half-applied tracker
+      // writes happen (see `dedupeById` in db/tasks.ts); one that ignores it is reaped at the next
       // activation instead.
+      let settled = false;
       let lastBeat = Date.now();
       let silenced = false;
-      const timer = setInterval(() => {
-        if (Date.now() - lastBeat < brief.idleMs) return;
+      let stopped: { reason: string; release: boolean } | undefined;
+      // How long the worker may stay quiet before the supervisor is asked AGAIN. It starts at
+      // `idleMs` and is pushed out by every `wait` ruling, so a supervisor that says "a test run is
+      // in flight, look again in five minutes" is not re-asked five seconds later; any sign of life
+      // resets it (see `beat`).
+      let quietWindow = brief.idleMs;
+      // A ruling is in flight. Nothing else may be asked, and nothing may act on a stale one.
+      let judging = false;
+      const steps: StepObservation[] = [];
+      const beat = () => {
+        lastBeat = Date.now();
+        quietWindow = brief.idleMs;
+      };
+      const kill = () => {
         if (!child?.pid) return;
-        silenced = true;
-        log.push(`no step call or output for ${Math.round(brief.idleMs / 1000)}s — stopping worker`);
         try {
           process.kill(-child.pid, 'SIGTERM');
         } catch {
           child.kill('SIGTERM');
         }
+      };
+      const timer = setInterval(() => {
+        if (judging || settled) return;
+        if (Date.now() - lastBeat < quietWindow) return;
+        if (!child?.pid) return;
+        judging = true;
+        // The state the ruling is ABOUT. If the worker speaks while the supervisor deliberates,
+        // the ruling is about a worker that no longer exists — see the guard below.
+        const beatAt = lastBeat;
+        const quietMs = Math.max(0, Date.now() - lastBeat);
+        const report: SilenceReport = {
+          role: brief.role,
+          subject: brief.subject,
+          pid: child.pid,
+          quietMs,
+          runningMs: Date.now() - started,
+          backend: brief.profile.backend,
+          cwd: brief.projectRoot,
+          steps: [...steps],
+          stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
+          log: [...log],
+        };
+        // NO HANDLER MEANS KEEP WAITING. Killing by default is what this replaced.
+        const ask = async (): Promise<SilenceRuling> =>
+          brief.onSilence
+            ? await brief.onSilence(report)
+            : {
+                action: 'wait',
+                reason: `quiet for ${Math.round(quietMs / 1000)}s — no supervisor is attached, so it is left to run`,
+              };
+        void ask()
+          .catch(err => {
+            // A supervisor that throws must not be able to end a run: the safe reading of "I do not
+            // know" is the one that keeps the work.
+            const message = err instanceof Error ? err.message : String(err);
+            const ruling: SilenceRuling = {
+              action: 'wait',
+              reason: `the supervisor failed to rule (${message}) — leaving the worker running`,
+            };
+            return ruling;
+          })
+          .then(ruling => {
+            // Settled, gone, or ALIVE AGAIN — a worker that logged a step while the judge was
+            // reading has answered the only question being asked, and its ruling is now stale.
+            if (settled || !child?.pid || lastBeat !== beatAt) return;
+            if (ruling.action === 'stop') {
+              silenced = true;
+              stopped = { reason: ruling.reason, release: ruling.release === true };
+              log.push(`supervisor stopped the worker: ${ruling.reason}`);
+              kill();
+              return;
+            }
+            log.push(`supervisor: ${ruling.reason}`);
+            const recheck = Math.min(
+              MAX_RECHECK_MS,
+              Math.max(MIN_RECHECK_MS, ruling.recheckMs ?? brief.idleMs),
+            );
+            // Measured from the ruling, not from the last beat: "look again in five minutes" means
+            // five minutes from now, however long the worker had already been quiet.
+            quietWindow = Math.max(0, Date.now() - lastBeat) + recheck;
+          })
+          .finally(() => {
+            judging = false;
+          });
       }, IDLE_CHECK_MS);
       // What the worker says it is doing, while it does it: the shim appends one block per `guide
       // step` call, and this reads the ones that appeared since the last tick. It runs whether or
       // not anyone is listening, because a step call is also this run's heartbeat.
       let consumed = 0;
+      const observe = (step: StepObservation) => {
+        // Kept for the supervisor: the pages a worker asked for ARE the account of its run, and a
+        // silence is only readable next to what came before it.
+        steps.push(step);
+        brief.onStep?.(step);
+      };
+      // Registered for the life of this run only: `finish` drops it, so a write against the same
+      // task after the worker is gone cannot vouch for a run that no longer exists.
+      laneBeats.set(brief.role, beat);
       const stepTimer = setInterval(() => {
-        const next = drainStepLog(stepLog, consumed, brief.onStep ?? (() => undefined));
-        if (next !== consumed) lastBeat = Date.now();
+        const next = drainStepLog(stepLog, consumed, observe);
+        if (next !== consumed) beat();
         consumed = next;
       }, STEP_POLL_MS);
-      let settled = false;
       const finish = (patch: Partial<WorkerOutcome>) => {
         if (settled) return;
         settled = true;
         clearInterval(timer);
         clearInterval(stepTimer);
+        if (laneBeats.get(brief.role) === beat) laneBeats.delete(brief.role);
         // The last calls a worker makes are its most telling (`complete`, or a `question` it
         // parked), and they land between the final tick and the exit — so drain once more before
         // the shim dir is removed.
-        drainStepLog(stepLog, consumed, brief.onStep ?? (() => undefined));
+        drainStepLog(stepLog, consumed, observe);
         if (child?.pid) releaseWorker(child.pid);
         const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
         cleanup(dir);
@@ -180,6 +329,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
           footprint,
           code: patch.code ?? null,
           canceled: patch.canceled ?? false,
+          stopped,
           durationMs: Date.now() - started,
           log,
         });
@@ -209,14 +359,14 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       child.stdin?.end(brief.brief + '\n');
       child.stdout?.on('data', (d: Buffer) => {
         const s = d.toString();
-        lastBeat = Date.now();
+        beat();
         stdoutBuf += s;
         if (stdoutBuf.length > 200_000) stdoutBuf = stdoutBuf.slice(-200_000);
         brief.onChunk?.(s);
       });
       child.stderr?.on('data', (d: Buffer) => {
         const s = d.toString();
-        lastBeat = Date.now();
+        beat();
         log.push('stderr: ' + s.split('\n').slice(0, 4).join('\n'));
       });
       child.on('error', err => {
@@ -231,20 +381,29 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     });
 }
 
-/** The exact command line one worker runs as. Exported so the assembled argv can be inspected
- *  (and asserted on) rather than re-derived by a copy of this function. */
-export function workerCommand(brief: WorkerBrief): { cmd: string; args: string[] } {
+/** The command line AND the account-selecting environment one worker runs as. `env` is an overlay
+ *  on the worker environment `planWorker` builds, and it is where the Claude account lives: the
+ *  CLI has no account flag, so a non-default account is `CLAUDE_CONFIG_DIR` and nothing else. */
+export interface WorkerCommand {
+  cmd: string;
+  args: string[];
+  /** Extra environment for this worker — `CLAUDE_CONFIG_DIR` when it runs as a non-default Claude
+   *  account, empty otherwise. */
+  env: Record<string, string>;
+}
+
+/** The exact command line one worker runs as. Exported so the assembled argv (and the account
+ *  environment with it) can be inspected rather than re-derived by a copy of this function. */
+export function workerCommand(brief: WorkerBrief): WorkerCommand {
   if (brief.profile.backend === 'opencode') {
     const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? null;
     const args = ['run', '--model', brief.model];
     // opencode's name for an effort level is a model `variant` ("provider-specific reasoning
     // effort"), so the same per-stage setting rides that flag there.
     if (brief.effort) args.push('--variant', brief.effort);
-    return { cmd: base ?? 'opencode', args };
+    return { cmd: base ?? 'opencode', args, env: {} };
   }
-  const args = ['-p'];
-  if (brief.profile.claudeProfile) args.push('--profile', brief.profile.claudeProfile);
-  args.push('--model', brief.model);
+  const args = ['-p', '--model', brief.model];
   if (brief.effort) args.push('--effort', brief.effort);
   // --max-turns is the second ceiling on the same run, and it has to leave the same headroom as
   // the subprocess timeout (see DEFAULT_WORKER_TIMEOUT_MS in harness.ts): a task worker spends
@@ -263,7 +422,42 @@ export function workerCommand(brief: WorkerBrief): { cmd: string; args: string[]
     '200',
     '--exclude-dynamic-system-prompt-sections',
   );
-  return { cmd: 'claude', args };
+  // AND NO PLUGINS. A worker runs in the tracker's own root, so it inherits whatever that project
+  // enables — and the project settings file WINS over `~/.claude`, so switching a plugin off for
+  // the user does nothing here. MEASURED 2026-09-18: every recent worker transcript shows the
+  // progress-guide Stop hook firing and BLOCKING the turn end ("SESSION NOT COMPLETE — open work
+  // (43 open …)"), the same wedge that was timing judges out at 420s. The tracker always has open
+  // work, so that hook can only push a finished worker to keep burning turns against the 200-turn
+  // ceiling. The LANE decides what a worker runs next, not a hook inside it.
+  for (const flag of disablePluginsArgs(brief.projectRoot)) args.push(flag);
+  // WHICH CLAUDE ACCOUNT this worker runs as. There is no flag for it: claude 2.1.275 has no
+  // `--profile` (it answers `error: unknown option '--profile'`), and the account is selected
+  // entirely by CLAUDE_CONFIG_DIR — the config directory carrying that account's own sign-in.
+  // Empty/absent means the CLI's own default config, i.e. the account it is signed in as, and
+  // then the variable is NOT set at all rather than set to a default path: setting it would move
+  // the default account's config out from under it (its json lives at `~/.claude.json`, outside
+  // `~/.claude`), which is exactly the breakage this flag-free mechanism avoids.
+  const configDir = brief.profile.claudeConfigDir ?? '';
+  return { cmd: 'claude', args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+}
+
+/**
+ * THE OTHER HEARTBEAT: a tracker write the HOST saw, fed back into the run's quiet clock.
+ *
+ * The clock used to have one feeder — the shim's tee'd step log, polled here. A worker whose
+ * `guide` calls reach the tracker by any other route (a subagent, an absolute path, the
+ * machine-level shim) therefore looked silent while it was filing progress. USER REPORT,
+ * 2026-09-17: a worker wrote a progress line at 18:06 and was reported "quiet for 601s" at 18:07,
+ * then stopped as a crashed session at 18:11 — it was working the whole time.
+ *
+ * The board already reads those writes off `work_log` on every repaint (`noteTrackerWrite` in
+ * `agents.ts`); this is the same evidence reaching the clock that decides whether to judge the run.
+ */
+const laneBeats = new Map<string, () => void>();
+
+/** A lane's worker just wrote to the tracker: it is alive, whatever the step log says. */
+export function noteWorkerActivity(lane: string): void {
+  laneBeats.get(lane)?.();
 }
 
 /** One tee'd `guide step` call: what was asked for, and what the tracker printed back. */

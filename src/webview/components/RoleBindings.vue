@@ -8,6 +8,8 @@
     WebviewIntent,
     WorkerRole,
   } from '../../shared/protocol.ts';
+  import { boardReady, NOT_READ_TITLE } from '../boot';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import {
     backendLabel,
     bindingFor,
@@ -61,6 +63,10 @@
   };
 
   const locateOpencode = () => props.send({ type: 'pickOpencode' });
+
+  /** The host opens a native file picker for this and answers only once it closes, so the wait is
+   *  as long as the user takes — exactly the case where a second press must not open a second. */
+  const locateBusy = computed(() => isBusy(controlKey('pickOpencode')));
 
   const onProfile = (role: WorkerRole, name: string) => {
     if (name === 'off') {
@@ -117,7 +123,7 @@
       locateText: 'text-[11px] text-zinc-500',
       locatePath: 'font-mono text-[11px] text-zinc-500 break-all min-w-0',
       button:
-        'px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700',
+        'px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700 disabled:opacity-40 disabled:cursor-progress',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       body: 'space-y-3',
       sources: 'space-y-1',
@@ -161,18 +167,35 @@
         <span :class="ui.locateText()">auto-lookup missed it — point us at the binary:</span>
         <button
           :class="ui.button()"
-          aria-label="Locate opencode — choose the CLI binary yourself"
-          title="Open a file picker to choose the opencode binary on this machine. The path is remembered in this workspace's settings, and opencode accounts become usable once it is set."
+          :disabled="locateBusy"
+          :aria-busy="locateBusy"
+          :aria-label="
+            locateBusy
+              ? 'Waiting for the file picker to close'
+              : 'Locate opencode — choose the CLI binary yourself'
+          "
+          :title="
+            locateBusy
+              ? BUSY_TITLE
+              : `Open a file picker to choose the opencode binary on this machine. The path is remembered in this workspace's settings, and opencode accounts become usable once it is set.`
+          "
           @click="locateOpencode"
         >
-          Locate opencode…
+          {{ locateBusy ? 'Waiting for the picker…' : 'Locate opencode…' }}
         </button>
       </div>
     </div>
 
     <div :class="ui.body()">
       <div
-        v-if="profiles.length === 0"
+        v-if="!boardReady"
+        :class="ui.none()"
+        :title="NOT_READ_TITLE"
+      >
+        Reading which accounts are in use…
+      </div>
+      <div
+        v-else-if="profiles.length === 0"
         :class="ui.none()"
       >
         No account is in use yet — pick one below with “Use this account”, then bind it to the

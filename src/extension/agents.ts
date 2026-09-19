@@ -59,6 +59,38 @@ export function harnessHeldTasks(): ReadonlySet<string> {
   return heldTasks;
 }
 
+/**
+ * THE ONE CHANGE NOTIFICATION — the agents' answer to the board's LIVE SELECT.
+ *
+ * Every other board surface repaints off a tracker live query (`BOARD_TABLES`, src/tracker/watch.ts),
+ * but this registry is IN-PROCESS state: a worker starting, changing lane, going quiet or dying is
+ * not a row anywhere, so no live query can ever fire for it. The only thing that can repaint a lane
+ * badge is the code that mutated it remembering to ask for a push — and "remembering" is not a
+ * guarantee, it is a call site waiting to be forgotten by whoever adds the second one.
+ *
+ * So the registry announces its own changes and the host subscribes ONCE (`activate`, index.ts),
+ * making this the agents' equivalent of a LIVE SELECT: the mutation itself is what schedules the
+ * repaint, and a future caller of `applyWorkerUpdate` gets that for free.
+ *
+ * Deliberately payload-free, exactly as `watchTables` is: a notification is only the TRIGGER, and
+ * the authoritative answer is a fresh read (`liveAgents()`) taken by the snapshot build.
+ */
+type AgentsListener = () => void;
+const listeners = new Set<AgentsListener>();
+
+/** Subscribe to registry changes. Returns the unsubscribe. */
+export function onAgentsChanged(listener: AgentsListener): () => void {
+  listeners.add(listener);
+  return (): void => {
+    listeners.delete(listener);
+  };
+}
+
+/** Copied before iterating so a listener that unsubscribes itself cannot skip the next one. */
+function announce(): void {
+  for (const listener of [...listeners]) listener();
+}
+
 /** Record one worker lifecycle event. Returns the row it produced. */
 export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
   // A `starting` update is a NEW RUN under a name a finished worker already used — the rows are
@@ -88,6 +120,7 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
   };
   if (taskId) heldTasks.add(taskId);
   agents.set(update.agent, row);
+  announce();
   return row;
 }
 
@@ -100,16 +133,27 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
  * 2026-09-17: a progress line had landed seconds ago and the lane still read "quiet". Only moves
  * the clock FORWARD, and never past a stamp older than the run (a leftover line from an earlier
  * worker on the same task must not vouch for this one).
+ *
+ * The one mutation that does NOT `announce()`, on purpose: its only caller is `buildSnapshot`
+ * itself, which folds the work log and then reads `liveAgents()` — so the change is already in the
+ * snapshot being built, and announcing would buy nothing but one redundant full board read per
+ * progress line a worker writes.
  */
-export function noteTrackerWrite(taskId: string, at: string): void {
+export function noteTrackerWrite(taskId: string, at: string): string[] {
   const stamp = Date.parse(at);
-  if (!Number.isFinite(stamp)) return;
+  if (!Number.isFinite(stamp)) return [];
+  const lanes: string[] = [];
   for (const row of agents.values()) {
     if (!row.alive || row.taskId !== taskId) continue;
     if (row.startedAt && stamp < Date.parse(row.startedAt)) continue;
     if (row.lastStepAt && stamp <= Date.parse(row.lastStepAt)) continue;
     row.lastStepAt = at;
+    // The LANE this vouches for, so the caller can move the runtime's quiet clock too — the board
+    // row and that clock are two different pieces of state, and updating only the row is how a
+    // worker came to be painted as working and judged as silent in the same minute.
+    if (row.role) lanes.push(row.role);
   }
+  return lanes;
 }
 
 /** The rows a snapshot should carry. A fresh array each call — snapshots are posted, not shared. */
@@ -117,8 +161,10 @@ export function liveAgents(): BoardAgent[] {
   return [...agents.values()];
 }
 
-/** Drop everything (deactivation, and a clean slate for tests). */
+/** Drop everything (deactivation, and a clean slate for tests) — subscriptions included, so a
+ *  reactivated host subscribes once rather than pushing twice per change. */
 export function resetAgents(): void {
   agents.clear();
   heldTasks.clear();
+  listeners.clear();
 }

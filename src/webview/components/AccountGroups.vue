@@ -16,12 +16,23 @@
    */
   import { computed } from 'vue';
   import type { BoardSnapshot } from '../../shared/protocol.ts';
+  import { boardReady, NOT_READ_TITLE } from '../boot';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { accountGroups } from '../useBoard';
   import AccountRow from './AccountRow.vue';
 
   const props = defineProps<{ dev: BoardSnapshot['dev'] | undefined }>();
 
-  defineEmits<{ use: [accountId: string]; setActive: [name: string]; remove: [name: string] }>();
+  defineEmits<{
+    use: [accountId: string];
+    setActive: [name: string];
+    remove: [name: string];
+    addClaudeAccount: [];
+  }>();
+
+  /** Making the account directory and opening its terminal is a host round-trip, so the button
+   *  disables itself while its own write is in flight rather than making a second directory. */
+  const addBusy = computed(() => isBusy(controlKey('addClaudeAccount')));
 
   const groups = computed(() => accountGroups(props.dev));
 
@@ -37,6 +48,7 @@
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
       rows: 'space-y-2',
       empty: 'text-xs text-zinc-500 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
+      add: 'ml-auto rounded-lg text-[11px] font-medium px-2.5 py-1 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 disabled:cursor-progress',
     },
   });
 
@@ -45,8 +57,17 @@
 
 <template>
   <div :class="ui.wrap()">
+    <!-- "None found" is a conclusion, and it needs a read behind it: before the first snapshot
+         this panel has no `dev` block at all, and saying no CLI is installed would be a guess. -->
     <div
-      v-if="!groups.length"
+      v-if="!boardReady"
+      :class="ui.empty()"
+      :title="NOT_READ_TITLE"
+    >
+      Reading the accounts on this machine…
+    </div>
+    <div
+      v-else-if="!groups.length"
       :class="ui.empty()"
     >
       No agent CLI was found on this machine, so there is no account to run workers as. Install
@@ -75,6 +96,26 @@
           :title="`${g.label} reports ${g.rows.length} signed-in account${g.rows.length === 1 ? '' : 's'}. Each one below can run workers.`"
           >{{ g.rows.length }} account{{ g.rows.length === 1 ? '' : 's' }}</span
         >
+        <!-- Claude Code has no way to hold two accounts in one config, so a second account IS a
+             second config directory. This makes that directory and opens a terminal in it; the
+             sign-in inside it is interactive and only the user can do it. -->
+        <button
+          v-if="g.backend === 'claude'"
+          :class="ui.add()"
+          :disabled="addBusy"
+          :aria-busy="addBusy"
+          :title="
+            addBusy
+              ? BUSY_TITLE
+              : 'Add another Claude account: this makes a config directory for it under ~/.claude-accounts and opens a terminal running claude there, where you sign that account in once. It then appears in this list with its own email, and workers bound to it run with CLAUDE_CONFIG_DIR pointing at that directory.'
+          "
+          :aria-label="
+            addBusy ? 'Adding a Claude account — waiting for the board' : 'Add a Claude account'
+          "
+          @click="$emit('addClaudeAccount')"
+        >
+          {{ addBusy ? 'Adding…' : 'Add an account' }}
+        </button>
       </div>
 
       <div :class="ui.rows()">

@@ -11,6 +11,7 @@
    */
   import { computed } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { profileLabel } from '../useBoard';
   import AccountGroups from './AccountGroups.vue';
   import RoleBindings from './RoleBindings.vue';
@@ -23,6 +24,9 @@
     profileLabel(dev.value?.profiles.find(p => p.name === activeProfile.value)),
   );
 
+  /** Re-reading the CLIs is a disk walk on the host thread; a second press queues a second one. */
+  const refreshBusy = computed(() => isBusy(controlKey('refreshAccounts')));
+
   const uiFn = tv({
     slots: {
       library: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-3',
@@ -32,7 +36,7 @@
       muted: 'text-[11px] text-zinc-600',
       helper: 'text-[11px] text-zinc-600',
       button:
-        'rounded-lg text-xs font-medium px-3 py-1.5 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300',
+        'rounded-lg text-xs font-medium px-3 py-1.5 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 disabled:cursor-progress',
     },
     variants: {
       tone: {
@@ -76,6 +80,7 @@
       @use="(accountId: string) => send({ type: 'useAccount', accountId })"
       @set-active="(name: string) => send({ type: 'setActiveProfile', name })"
       @remove="(name: string) => send({ type: 'deleteProfile', name })"
+      @add-claude-account="send({ type: 'addClaudeAccount' })"
     />
 
     <div :class="ui.head()">
@@ -86,10 +91,19 @@
       </span>
       <button
         :class="ui.button()"
-        title="Re-read the installed CLIs and their signed-in accounts — use this right after signing in or out with one of them"
+        :disabled="refreshBusy"
+        :aria-busy="refreshBusy"
+        :title="
+          refreshBusy
+            ? BUSY_TITLE
+            : 'Re-read the installed CLIs and their signed-in accounts — use this right after signing in or out with one of them'
+        "
+        :aria-label="
+          refreshBusy ? 'Re-reading the accounts — waiting for the board' : 'Re-check accounts'
+        "
         @click="send({ type: 'refreshAccounts' })"
       >
-        Re-check accounts
+        {{ refreshBusy ? 'Re-checking…' : 'Re-check accounts' }}
       </button>
     </div>
   </section>

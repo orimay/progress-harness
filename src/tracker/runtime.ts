@@ -9,10 +9,10 @@ import type { Surreal } from 'surrealdb';
 import { format } from 'node:util';
 import type { GuideCounts } from '../engine/core.ts';
 import { CLI, ExitSignal, stdinFrom } from './cli-env.ts';
-import { connectDb } from './db/daemon.ts';
+import { connectDb, sessionIsRoot } from './db/daemon.ts';
 import { createMemDb } from './db/engine.ts';
 import { countTriagingMessages, countUnprocessedMessages } from './db/messages.ts';
-import { counts } from './db/tasks.ts';
+import { counts, type TaskCounts } from './db/tasks.ts';
 import { cliMain } from './index.ts';
 import { readLiveLane } from './live-lane.ts';
 
@@ -61,6 +61,9 @@ export class TrackerRuntime {
    * client's identity.
    */
   private stale = false;
+  /** The client `reviveIfDeauthenticated` last handed out, so it never rebuilds twice in a
+   *  row over the same failing probe. Cleared by the first healthy probe. */
+  private revived: null | Surreal = null;
   /** Unsubscribes for the lifecycle listeners on the current client. */
   private lifecycle: (() => void)[] = [];
   /** An in-flight `connect()` — two callers racing must not open two daemon clients. */
@@ -198,6 +201,40 @@ export class TrackerRuntime {
     return db;
   }
 
+  /**
+   * THE BLANK-BOARD RECOVERY — the half that makes the folder-switch workaround unnecessary.
+   *
+   * `keepRootAuth` stops the root session lapsing; this is what happens when it lapses anyway (a
+   * sleeping laptop suspends a 20-minute timer for as long as it likes). Once a session is no
+   * longer root, EVERY surface goes quiet at once and nothing brings it back: the reads answer
+   * empty with no error, the LIVE SELECTs taken on that session deliver nothing, and the driver
+   * reports a perfectly healthy socket — so no `reconnecting`/`disconnected` ever fires and the
+   * cached client is handed out unchanged for the rest of the window. That is why switching
+   * `.guide` folders and back was the only way out: `setGuideRuntime` was the one path that threw
+   * the client away.
+   *
+   * Called with a board that came back EMPTY, which is the only time the question is worth a
+   * query. Answers null when the session is fine — an empty board that really is empty — and
+   * otherwise REPLACES the client, which emits `reopened`: the board watch re-takes its LIVE
+   * SELECTs and the lanes retry, exactly as they do after a dropped socket.
+   *
+   * At most ONE rebuild per client. A fresh client that still cannot answer `INFO FOR DB` has
+   * something else wrong with it, and rebuilding it again on the next blank read is an endless
+   * loop of clients (the `reopened` this emits itself triggers a repaint, which reads again). The
+   * latch clears the moment a probe comes back healthy.
+   */
+  async reviveIfDeauthenticated(db: Surreal): Promise<null | Surreal> {
+    if (await sessionIsRoot(db)) {
+      this.revived = null;
+      return null;
+    }
+    if (this.revived === db) return null;
+    this.stale = true;
+    const fresh = await this.connect();
+    this.revived = fresh;
+    return fresh;
+  }
+
   private detachLifecycle(): void {
     for (const off of this.lifecycle) off();
     this.lifecycle = [];
@@ -230,9 +267,21 @@ export class TrackerRuntime {
       countUnprocessedMessages(db),
       countTriagingMessages(db),
     ]);
+    return this.boardCountsFrom(c, unprocessed, triaging);
+  }
+
+  /**
+   * The same tallies over figures somebody else read — the board takes all three from ONE
+   * transaction (`readBoard`), and only the live lane, which is a file on disk rather than a row,
+   * is read here.
+   */
+  boardCountsFrom(c: TaskCounts, unprocessed: number, triaging: number): BoardCounts {
     return {
       open: c.open,
       active: c.active,
+      // WAS MISSING. `BoardCounts.validating` is optional, so dropping it type-checked, and the
+      // "Being checked" tile printed `—` ("not read") for every board ever painted.
+      validating: c.validating,
       blocked: c.blocked,
       questions: c.questions,
       feedback: c.feedback,
@@ -240,6 +289,9 @@ export class TrackerRuntime {
       triaging,
       remaining: c.remaining,
       parked: c.parked,
+      // All-time, straight off the tally. The board derives its per-session "finished" figure from
+      // the rises in this number rather than asking the tracker a second, time-windowed question.
+      done: c.done,
       liveLane: readLiveLane(this.root),
       taskCount: c.remaining,
     };

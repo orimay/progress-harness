@@ -12,13 +12,23 @@
    * what it counts. The numbers are unchanged; what changed is that each one now says what it is
    * on the face of the card, and the whole sentence on hover.
    *
-   * `doneToday` is shown for the first time here: the host has always sent it and no surface ever
-   * painted it.
+   * `doneSession` is shown for the first time here: the field existed all along as `doneToday`, but
+   * nothing painted it and the host only ever sent the literal 0 it was hard-coded to.
    *
    * Presentation only — the labels, hints and hover sentences all live in `useBoard.COUNT_GROUPS`
    * so a test can walk them one by one.
    */
   defineProps<{ counts: BoardCounts }>();
+
+  /**
+   * A tile with no number. USER REPORT, 2026-09-17: the board read 0 ready / 0 being worked /
+   * 0 questions over a tracker holding 46 open tasks, because a failed read arrived as zeros and
+   * zero is a claim. An unread count prints an em dash and says why instead.
+   */
+  const UNREAD_TITLE =
+    'Not read — the tracker in this folder did not answer for this snapshot, so this number is ' +
+    'unknown. It is NOT zero. The header pill shows the connection, and the board fills in again ' +
+    'on the next read.';
 
   const uiFn = tv({
     slots: {
@@ -73,11 +83,18 @@
           v-for="item in group.items"
           :key="item.key"
           :class="ui.card()"
-          :title="item.title"
-          :aria-label="`${item.label}: ${counts[item.key]} — ${item.title}`"
+          :title="counts[item.key] === null ? UNREAD_TITLE : item.title"
+          :aria-label="`${item.label}: ${counts[item.key] ?? 'not read'} — ${counts[item.key] === null ? UNREAD_TITLE : item.title}`"
         >
-          <div :class="ui.value({ tone: item.tone, zero: counts[item.key] === 0 })">
-            {{ counts[item.key] }}
+          <div
+            :class="
+              ui.value({
+                tone: item.tone,
+                zero: counts[item.key] === null || counts[item.key] === 0,
+              })
+            "
+          >
+            {{ counts[item.key] ?? '—' }}
           </div>
           <div :class="ui.label()">{{ item.label }}</div>
           <div :class="ui.hint()">{{ item.hint }}</div>

@@ -22,6 +22,12 @@
       effort?: null | string;
       disabled?: boolean;
       /**
+       * A WRITE FROM THIS ROW IS IN FLIGHT. Distinct from `disabled`, which also covers a lane with
+       * no account bound: `busy` is the mid-click state, and it is what the controls ANNOUNCE
+       * (`aria-busy`) so a reader is told the row is saving rather than simply told it is off.
+       */
+      busy?: boolean;
+      /**
        * WHICH LANE these controls govern, in the words the screen uses for it ("Task worker",
        * "Triage worker"). The board paints this picker twice on one tab, so every name below is
        * built from it: a control called just "Model" cannot say which of the two it sets.
@@ -123,7 +129,8 @@
         :value="valueInList ? (value ?? '') : ''"
         :options="options"
         :disabled="disabled || !models.length"
-        :placeholder="value ? 'loading…' : 'select a model…'"
+        :aria-busy="!!busy"
+        :placeholder="busy ? 'saving…' : value ? 'loading…' : 'select a model…'"
         :aria-label="modelSelectLabel(lane)"
         :title="modelSelectTitle(lane)"
         @change="(v: string) => emit('model', v)"
@@ -149,6 +156,7 @@
           :class="ui.level({ on: current === l.value, off: !!disabled })"
           :aria-pressed="current === l.value"
           :disabled="disabled"
+          :aria-busy="!!busy"
           :aria-label="l.name"
           :title="l.title"
           @click="pickEffort(l.value)"

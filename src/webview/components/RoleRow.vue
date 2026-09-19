@@ -2,6 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
   import type { ModelInfo, Profile, RoleBinding, WorkerRole } from '../../shared/protocol.ts';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { backendLabel, profileLabel, profileSelectLabel, profileSelectTitle } from '../useBoard';
   import HSelect from './HSelect.vue';
   import ModelEffortPicker from './ModelEffortPicker.vue';
@@ -57,6 +58,15 @@
     if (bound.value) emit('effort', eff);
   };
 
+  /**
+   * ONE KEY FOR THE WHOLE ROW. All three controls here — account, model, effort — send the same
+   * `setRoleBinding` intent for this role, and the later two are sent WITH the current binding read
+   * off the snapshot (`onModel` re-sends `b.profile`). So while one is unanswered the other two are
+   * reading a binding the host has already been told to replace, and a press on either would send
+   * the stale half back. The row saves as one thing, so it waits as one thing.
+   */
+  const busy = computed(() => isBusy(controlKey('setRoleBinding', props.role)));
+
   const uiFn = tv({
     slots: {
       block: 'space-y-1',
@@ -71,6 +81,7 @@
     variants: {
       tone: {
         warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        saving: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
       },
     },
   });
@@ -89,8 +100,19 @@
       >
         sample roster
       </span>
+      <!-- The visible half of the wait. The three controls below go quiet at the same moment, and
+           without this the row would simply stop responding with nothing saying why. -->
+      <span
+        v-if="busy"
+        :class="ui.pill({ tone: 'saving' })"
+        :title="BUSY_TITLE"
+        >saving…</span
+      >
     </div>
-    <div :class="ui.controls()">
+    <div
+      :class="ui.controls()"
+      :aria-busy="busy"
+    >
       <div :class="ui.controlRow()">
         <span
           :class="ui.caption()"
@@ -101,8 +123,10 @@
           width="grow"
           :value="profileValue"
           :options="profileOptions"
+          :disabled="busy"
+          :aria-busy="busy"
           :aria-label="profileSelectLabel(label)"
-          :title="profileSelectTitle(label)"
+          :title="busy ? BUSY_TITLE : profileSelectTitle(label)"
           @change="onProfile"
         />
       </div>
@@ -111,7 +135,8 @@
         :models="models"
         :value="binding.model"
         :effort="effort"
-        :disabled="!bound"
+        :disabled="!bound || busy"
+        :busy="busy"
         @model="onModel"
         @effort="onEffort"
       />

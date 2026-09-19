@@ -350,12 +350,13 @@ export async function listUnprocessedMessages(db: Surreal): Promise<MessageRecor
   return rows ?? [];
 }
 
+export const UNPROCESSED_COUNT_QUERY =
+  // GROUP ALL is required: without it SurrealDB returns one row per match (each count = 1),
+  // so reading row 0 silently caps the tally at 1.
+  "SELECT count() as count FROM message WHERE processed_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+
 export async function countUnprocessedMessages(db: Surreal): Promise<number> {
-  const [result] = await db.query<[{ count: number }[]]>(
-    // GROUP ALL is required: without it SurrealDB returns one row per match (each count = 1),
-    // so reading row 0 silently caps the tally at 1.
-    "SELECT count() as count FROM message WHERE processed_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL",
-  );
+  const [result] = await db.query<[{ count: number }[]]>(UNPROCESSED_COUNT_QUERY);
   return result?.[0]?.count ?? 0;
 }
 
@@ -468,11 +469,12 @@ export async function claimMessageForTriage(
  * UNPROCESSED messages, so it can never exceed `countUnprocessedMessages`, and a finished triage
  * drops out of it without any clearing write.
  */
+export const TRIAGING_COUNT_QUERY =
+  // GROUP ALL for the same reason as `countUnprocessedMessages` — without it every count is 1.
+  "SELECT count() as count FROM message WHERE processed_at = NONE AND triage_started_at != NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+
 export async function countTriagingMessages(db: Surreal): Promise<number> {
-  const [result] = await db.query<[{ count: number }[]]>(
-    // GROUP ALL for the same reason as `countUnprocessedMessages` — without it every count is 1.
-    "SELECT count() as count FROM message WHERE processed_at = NONE AND triage_started_at != NONE AND (author = NONE OR author != 'claude') GROUP ALL",
-  );
+  const [result] = await db.query<[{ count: number }[]]>(TRIAGING_COUNT_QUERY);
   return result?.[0]?.count ?? 0;
 }
 

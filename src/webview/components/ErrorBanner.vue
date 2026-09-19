@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
 
   const props = defineProps<{
     message?: null | string;
@@ -12,6 +13,15 @@
 
   const tone = computed(() => (props.stall ? 'warn' : 'error'));
 
+  /**
+   * Retry sends `resubscribe`, which is a real round trip — and the case this banner is shown in is
+   * exactly the case where it is slow. Pressing again while the first ask is unanswered queues a
+   * second whole-board rebuild and tells the reader nothing, so the button says it is asking
+   * instead. `applyFrame` sends the same intent when it detects a lost frame, so the button also
+   * reports a re-read the board asked for on its own, which is the truth.
+   */
+  const retrying = computed(() => isBusy(controlKey('resubscribe')));
+
   const uiFn = tv({
     slots: {
       section: 'rounded-xl border p-3 space-y-2',
@@ -21,7 +31,7 @@
       text: 'text-[13px] break-words',
       note: 'text-[11px]',
       button:
-        'shrink-0 rounded-lg text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 transition-colors',
+        'shrink-0 rounded-lg text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 transition-colors disabled:opacity-40 disabled:cursor-progress',
     },
     variants: {
       tone: {
@@ -67,11 +77,19 @@
       <div :class="ui.corner()">
         <button
           :class="ui.button()"
-          aria-label="Retry — ask the tracker again"
-          title="Ask the extension host to reconnect to this folder's tracker and send the board again. Nothing is lost by pressing it, and it can be pressed repeatedly."
+          :disabled="retrying"
+          :aria-busy="retrying"
+          :aria-label="
+            retrying ? 'Asking the tracker — waiting for a reply' : 'Retry — ask the tracker again'
+          "
+          :title="
+            retrying
+              ? BUSY_TITLE
+              : `Ask the extension host to reconnect to this folder's tracker and send the board again. Nothing is lost by pressing it, and it can be pressed again once this ask has answered.`
+          "
           @click="emit('retry')"
         >
-          Retry
+          {{ retrying ? 'Asking…' : 'Retry' }}
         </button>
         <button
           v-if="message && !sticky"

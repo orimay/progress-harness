@@ -1,3 +1,4 @@
+import type { BoardDelta } from './board-delta.ts';
 /**
  * Message protocol between the VSCode webview (Vue dashboard) and the extension host.
  *
@@ -42,8 +43,11 @@ export interface Profile {
    */
   name: string;
   backend: ProfileBackend;
-  /** Claude Code credential profile to run as (`''` = the CLI's current sign-in). Only for `claude`. */
-  claudeProfile?: string;
+  /** Claude config directory this profile runs as — the value of `CLAUDE_CONFIG_DIR` for its
+   *  workers (`''` = the CLI's own default config, i.e. the account it is signed in as right now).
+   *  Only for `claude`. This is the ONLY mechanism the installed CLI has for a second account:
+   *  there is no `--profile` flag (running one prints `unknown option '--profile'`). */
+  claudeConfigDir?: string;
   /** Model ids this profile offers to the per-role pickers. Empty = the CLI's live roster, which is
    *  the normal case now: model and effort are per-lane settings, not part of profile identity. */
   models: string[];
@@ -69,8 +73,9 @@ export interface DiscoveredAccount {
   label: string;
   /** Where this account came from, in the user's words — shown as the row's tooltip. */
   detail: string;
-  /** Claude Code credential profile to run as (`''` = the CLI's current sign-in). claude only. */
-  claudeProfile?: string;
+  /** Claude config directory to run as — the `CLAUDE_CONFIG_DIR` value (`''` = the CLI's own
+   *  default config). claude only. */
+  claudeConfigDir?: string;
 }
 
 /** Which profile (+ which of its models) does a given kind of work. */
@@ -165,8 +170,8 @@ export interface CaptureAttachment {
   data: string;
 }
 
-/** Webview -> host intents (user actions from the dashboard). */
-export type WebviewIntent =
+/** Webview -> host intents (user actions from the dashboard), WITHOUT the envelope. */
+export type WebviewIntentBody =
   | { type: 'acknowledgeNote'; noteId: string }
   /**
    * The USER has read a RESOLVED question's answer and wants it off the answered list. The mirror
@@ -192,6 +197,30 @@ export type WebviewIntent =
       attachments?: CaptureAttachment[];
     }
   | { type: 'deleteProfile'; name: string }
+  /**
+   * "LOOK AGAIN" for ONE lane that has gone `held` — the board's reach to that lane's supervisor
+   * `retry()`, which forgets the per-task attempt counts and re-selects.
+   *
+   * It exists because the anti-spin cap is a LATCH and nothing on the board could clear it. A lane
+   * that gave up on a task after `maxAttemptsPerTask` back-to-back attempts stays held for as long
+   * as that task stays the servable one, and every other path to `retry()` is off the board: the
+   * resume half of the pause switch, the `progress-harness.run` palette command, a settings change,
+   * a tracker reconnect. With spawning left ON the reader had no button at all, so the observed
+   * recovery was a window reload.
+   *
+   * NOT folded into `resubscribe`: that is the reader asking to be re-baselined and the store sends
+   * it by itself whenever a patch lands on the wrong version, which would turn every dropped frame
+   * into a fresh round of spawn attempts. This one is only ever a press.
+   */
+  | { type: 'lookAgain'; role: WorkerRole }
+  /**
+   * The USER changes where a task sits in the queue, by naming the task it should land NEXT TO —
+   * never an absolute rank. The webview sends the neighbour because the ANCHOR is what the reader
+   * acted on ("above this one"), and the tracker's ranks are midpoints nobody should have to know.
+   * Exactly one of `before`/`after` is set. Routed through the `prioritize` step page, so a move
+   * also gives the anchor a mark if it had none — see `prioritizeTask`.
+   */
+  | { type: 'moveTask'; taskId: string; before?: string; after?: string }
   | { type: 'parkAnswer'; taskId: string; questionId: string; answer: string }
   | { type: 'pickOpencode' }
   | { type: 'refreshAccounts' }
@@ -222,13 +251,47 @@ export type WebviewIntent =
    *  stored shape from that account (see `storedProfile`). Replaces the old `upsertProfile`, which
    *  carried a hand-built `Profile` and was how a typed slot name got in. */
   | { type: 'useAccount'; accountId: string }
+  /** "Add a Claude account": create a fresh Claude config directory under `~/.claude-accounts` and
+   *  open a terminal running `claude` inside it, so the user signs that account in ONCE. Only the
+   *  user can do the sign-in, so the host's part ends at making the directory and opening the
+   *  terminal; the account appears in this panel by itself once its config carries an identity. */
+  | { type: 'addClaudeAccount' }
   | { type: 'webviewEcho' }
   | { type: 'webviewError'; message: string; stack?: string };
+
+/**
+ * An intent as it travels: the act, plus an id the host ECHOES BACK.
+ *
+ * Without it the webview could only ever learn what happened by waiting for the next whole
+ * snapshot — which is why nothing could be applied optimistically (no rollback signal) and no
+ * control could disable itself while its own write was in flight (no pending signal). The id is
+ * minted by the webview, is meaningless to the host beyond being echoed, and is optional so an
+ * intent sent by anything that does not care (a test, a future surface) still works.
+ */
+export type WebviewIntent = WebviewIntentBody & { id?: string };
 
 /** Host -> webview state pushes. */
 export type HostMessage =
   | { type: 'error'; message: string }
-  | { type: 'snapshot'; payload: BoardSnapshot };
+  /**
+   * ONE INTENT, FINISHED. `ok` carries no payload on purpose: what changed arrives as a snapshot
+   * like any other change, and duplicating it here would be a second, drifting source of truth.
+   * A failure carries the message the tracker page itself printed — the user acted, so the reason
+   * it did not happen is theirs to read, not the output channel's.
+   */
+  | { type: 'intentFailed'; id: string; message: string }
+  | { type: 'intentSettled'; id: string }
+  /**
+   * ONLY WHAT MOVED, on top of the frame numbered `version - 1`.
+   *
+   * `version` is monotonic per webview and shared with `snapshot` frames: a patch whose version is
+   * not exactly one past the last frame this webview applied means a frame was lost, and the
+   * webview asks for a full one (`resubscribe`) instead of folding a patch onto the wrong base.
+   * The delta itself is `board-delta.ts`, which both ends import — one definition of what a patch
+   * means, not a producer's and a consumer's.
+   */
+  | { type: 'patch'; version: number; delta: BoardDelta }
+  | { type: 'snapshot'; payload: BoardSnapshot; version?: number };
 
 /**
  * Everything the dashboard needs to render, in one serialisable object. This is the reactive
@@ -300,14 +363,37 @@ export interface BoardSnapshot {
   };
 }
 
+/**
+ * The tracker's tallies, as the board prints them.
+ *
+ * Every tracker-sourced number is NULLABLE, and null means "not read", not "none". USER REPORT,
+ * 2026-09-17: the board printed 0 ready / 0 being worked / 0 being checked / 0 questions over a
+ * tracker holding 46 open tasks, one validating and one unanswered question — the read had failed
+ * and the host coerced the absent counts to zero, which is the same picture an empty folder draws.
+ * A number that was never read must not be printed as a number.
+ */
 export interface BoardCounts {
-  open: number;
-  active: number;
+  open: null | number;
+  active: null | number;
   /** Tasks whose own worker called them finished, waiting on an independent check. Counted apart
    *  from both `active` and finished work: nobody is working them, and they are not done. */
-  validating: number;
-  parked: number;
-  questions: number;
+  validating: null | number;
+  /**
+   * Tasks that cannot be picked up because something else has to finish first: a `blocked_by` that
+   * is still open, or — far more often — CHILDREN that are not done, because a parent is blocked by
+   * its children always. The tracker has always counted these; the board did not carry the number,
+   * so a folder whose live tasks were all parents or all gated painted every tile 0 and read as an
+   * empty tracker (user report, 2026-09-18: "30+ tasks, and it says 4 finished and no more").
+   */
+  blocked: null | number;
+  /**
+   * Every task that is neither done nor archived — the honest "how much is left" total, and the
+   * only figure here that cannot be mistaken for a lane's occupancy. The tiles above it are a
+   * breakdown OF this number.
+   */
+  remaining: null | number;
+  parked: null | number;
+  questions: null | number;
   /**
    * Tasks finished SINCE THIS WINDOW OPENED — not since midnight. It is counted by the host beside
    * the activity feed (`extension/activity.ts`), has the feed's lifetime exactly (a reload or a
@@ -315,8 +401,8 @@ export interface BoardCounts {
    * snapshot, so the one tile that could show movement always read zero.
    */
   doneSession: number;
-  triaging: number;
-  unprocessed: number;
+  triaging: null | number;
+  unprocessed: null | number;
 }
 
 export interface BoardTask {
@@ -334,7 +420,15 @@ export interface BoardTask {
   acs?: string[];
   tags?: string[];
   acsTotal?: number;
+  /** The precedence rank AS PRINTED (2 decimals) — a label, never an ordering key. */
   priority?: string;
+  /**
+   * The same rank UNROUNDED, which is what any list of these must sort on. `prioritizeTask` places
+   * a task at the MIDPOINT between its neighbours, so a few reorders into one gap produce ranks
+   * like 0.0078 that `priority` prints identically as "0.01" — sorting the printed form would tie
+   * them and the reorder buttons would appear to do nothing. Absent = unprioritized.
+   */
+  rank?: number;
   linked?: number;
   files?: number;
   createdAt?: string;

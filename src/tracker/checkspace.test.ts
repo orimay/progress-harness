@@ -1,0 +1,173 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  clearCheckspace,
+  fileListFallback,
+  isolationMisfire,
+  learnRealTree,
+  learntRealTree,
+  needsRealTree,
+  runCheckSomewhere,
+  trackedFiles,
+} from './checkspace.ts';
+
+const made: string[] = [];
+function tree(): string {
+  const root = mkdtempSync(join(tmpdir(), 'checkspace-'));
+  made.push(root);
+  mkdirSync(join(root, 'src'), { recursive: true });
+  mkdirSync(join(root, 'node_modules', 'left-pad'), { recursive: true });
+  writeFileSync(join(root, 'src', 'a.txt'), 'original\n');
+  writeFileSync(join(root, 'node_modules', 'left-pad', 'index.js'), 'module.exports = 1;\n');
+  return root;
+}
+afterEach(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('needsRealTree', () => {
+  it('keeps everything that reaches outside the tree in the tree', () => {
+    expect(needsRealTree('docker compose up -d && vp test')).toContain('containers');
+    expect(needsRealTree('psql -c "select 1"')).toContain('database');
+    expect(needsRealTree('curl http://localhost:3000/health')).toContain('port');
+    expect(needsRealTree('npx playwright test')).toContain('browser');
+  });
+
+  it('lets an ordinary check run in a copy', () => {
+    expect(needsRealTree('vpx vp test src/tracker')).toBeNull();
+    expect(needsRealTree('npx tsc --noEmit')).toBeNull();
+    expect(needsRealTree('grep -rn foo src')).toBeNull();
+  });
+});
+
+describe('isolationMisfire', () => {
+  it('names the failures that mean the COPY was wrong, not the code', () => {
+    expect(isolationMisfire('Error: listen EADDRINUSE: address already in use :::3000')).toContain(
+      'port',
+    );
+    expect(isolationMisfire('Cannot connect to the Docker daemon at unix:///var/run')).toContain(
+      'docker',
+    );
+  });
+
+  it('says nothing about an ordinary red', () => {
+    expect(isolationMisfire('FAIL src/a.test.ts\n  expected 1 to be 2')).toBeNull();
+  });
+});
+
+describe('what the copy is made of', () => {
+  it('never copies the folders that define no work', () => {
+    const args = fileListFallback().join(' ');
+    for (const name of ['node_modules', '.git', '.jj', '.guide', 'dist', 'target'])
+      expect(args).toContain(name);
+  });
+
+  it('reads the tree from its VCS, and leaves the tracker out of it', () => {
+    const root = tree();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, '.guide'), { recursive: true });
+    writeFileSync(join(root, '.guide', 'db.sqlite'), 'x');
+    execFileSync('git', ['add', '-A', '-f'], { cwd: root });
+    const files = trackedFiles(root);
+    expect(files).toContain('src/a.txt');
+    expect(files?.some(f => f.startsWith('.guide/'))).toBe(false);
+  });
+});
+
+describe('runCheckSomewhere', () => {
+  it('runs an ordinary check in a copy, where an edit to the real tree cannot reach it', () => {
+    const root = tree();
+    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    expect(run.place).toBe('copy');
+    expect(run.ok).toBe(true);
+    expect(run.output).toBe('original');
+    expect(run.cwd).not.toBe(root);
+    // The copy is a copy, not a view: writing in the real tree does not move it.
+    writeFileSync(join(root, 'src', 'a.txt'), 'edited mid-check\n');
+    expect(readFileSync(join(run.cwd, 'src', 'a.txt'), 'utf8')).toBe('original\n');
+  });
+
+  it('links node_modules rather than copying it — a copied pnpm farm resolves nothing', () => {
+    const root = tree();
+    const run = runCheckSomewhere('node -e "require(\'left-pad\')" && echo linked', root, 30_000);
+    expect(run.place).toBe('copy');
+    expect(run.output).toContain('linked');
+  });
+
+  it('runs a check that reaches outside in the real tree, and says why', () => {
+    const root = tree();
+    const run = runCheckSomewhere('docker ps > /dev/null; cat src/a.txt', root, 30_000);
+    expect(run.place).toBe('real');
+    expect(run.cwd).toBe(root);
+    expect(run.why).toContain('containers');
+  });
+
+  it('a copy run that failed BECAUSE it was a copy is re-run in the tree and remembered', () => {
+    const root = tree();
+    // Fails in the copy the way a bound port fails, passes in the real tree.
+    // `.guide/` is never copied, so this stands in for the resource that only exists for real.
+    const cmd = `test -f .guide/only-here.txt || { echo "listen EADDRINUSE" >&2; exit 1; }`;
+    mkdirSync(join(root, '.guide'), { recursive: true });
+    writeFileSync(join(root, '.guide', 'only-here.txt'), 'in the tree\n');
+    const run = runCheckSomewhere(cmd, root, 30_000);
+    expect(run.place).toBe('real');
+    expect(run.why).toContain('port');
+    expect(run.ok).toBe(true);
+    expect(learntRealTree(root, cmd)).toBe(true);
+    // And it is not tried in a copy a second time.
+    expect(runCheckSomewhere(cmd, root, 30_000).why).toContain('needed it before');
+  });
+
+  it('keeps the copy between runs — it is synced, not made and thrown away', () => {
+    const root = tree();
+    const first = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    writeFileSync(join(root, 'src', 'a.txt'), 'second\n');
+    const second = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    expect(second.cwd).toBe(first.cwd);
+    expect(second.output).toBe('second');
+  });
+
+  it('clears the whole pool, and nothing outside it', () => {
+    const root = tree();
+    runCheckSomewhere('true', root, 30_000);
+    expect(existsSync(join(root, '.guide', 'checkspace'))).toBe(true);
+    clearCheckspace(root);
+    expect(existsSync(join(root, '.guide', 'checkspace'))).toBe(false);
+    expect(existsSync(join(root, 'src', 'a.txt'))).toBe(true);
+  });
+});
+
+describe('a copy that is still being made', () => {
+  it('marks itself warm once the first sync has finished, and lets go of its lock', async () => {
+    const root = tree();
+    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    // A small tree syncs inside the first budget, so it is warm straight away — that marker is
+    // what tells the NEXT check it may take the generous budget instead of the short one.
+    expect(run.place).toBe('copy');
+    expect(existsSync(`${run.cwd}.warm`)).toBe(true);
+    expect(existsSync(`${run.cwd}.warming`)).toBe(false);
+  });
+});
+
+describe('the memory of checks that need the real tree', () => {
+  it('records each command once', () => {
+    const root = tree();
+    learnRealTree(root, 'make e2e');
+    learnRealTree(root, 'make e2e');
+    const held = readFileSync(join(root, '.guide', 'checkspace', 'real-tree.txt'), 'utf8');
+    expect(held.trim().split('\n')).toEqual(['make e2e']);
+    expect(learntRealTree(root, 'make unit')).toBe(false);
+  });
+});
+
+describe('a check that names the tree by absolute path', () => {
+  it('runs where it says, because a copy could not have isolated it anyway', () => {
+    const root = tree();
+    const run = runCheckSomewhere(`cat ${root}/src/a.txt`, root, 30_000);
+    expect(run.place).toBe('real');
+    expect(run.why).toContain('absolute path');
+  });
+});

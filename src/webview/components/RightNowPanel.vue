@@ -6,12 +6,18 @@
     type BoardTask,
     LanePhase,
     type LaneState,
+    type WorkerRole,
   } from '../../shared/protocol.ts';
+  import { boardReady, NOT_READ_TITLE } from '../boot';
   import { now } from '../clock';
+  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { openTask } from '../nav';
   import {
     heldTitle,
     LANE_COPY,
+    laneAgents,
+    LOOK_AGAIN_TITLE,
+    offBoardTaskTitle,
     ROLE_TITLE,
     quietFor,
     quietTitle,
@@ -19,6 +25,7 @@
     taskLinkTitle,
     workerAliveTitle,
   } from '../useBoard';
+  import { workerTally, workersRunningText } from '../worker-count';
 
   /**
    * "IS ANYTHING HAPPENING RIGHT NOW?" — the first question anyone opening this panel has, and
@@ -35,15 +42,34 @@
    */
   const props = defineProps<{ lane: LaneState; agents: BoardAgent[]; tasks: BoardTask[] }>();
 
-  defineEmits<{ setPaused: [boolean]; stopWorkers: []; stopOtherSessions: [] }>();
+  defineEmits<{
+    setPaused: [boolean];
+    stopWorkers: [];
+    stopOtherSessions: [];
+    /** One held lane is told to forget its attempt counts and re-select — see `LOOK_AGAIN_TITLE`. */
+    lookAgain: [WorkerRole];
+  }>();
 
-  /** Workers this host can still see running — the thing "Stop workers" is aimed at. */
-  const stopTarget = computed(() => props.lane.workersAlive ?? 0);
+  /**
+   * ONE count for the whole panel — the status line, the pause button and the stop button used to
+   * count workers from two different sets and disagree out loud. See `worker-count.ts`.
+   */
+  const tally = computed(() =>
+    workerTally({
+      foreignWorkers: props.lane.foreignWorkers,
+      rowsAlive: props.agents.filter(a => a.alive).length,
+      workersAlive: props.lane.workersAlive,
+    }),
+  );
+
+  /** Everything running against this tracker — the thing "Stop workers" is aimed at: it signals
+   *  every claim in the registry, this window's and another window's alike. */
+  const stopTarget = computed(() => tally.value.total);
 
   /** Worker PROCESSES another window of this extension left running here. Only these can be
    *  signalled; a claim with no registry entry (a plugin session, or a worker that was stopped)
    *  can only have its task handed back. */
-  const foreignWorkers = computed(() => props.lane.foreignWorkers ?? 0);
+  const foreignWorkers = computed(() => tally.value.foreign);
 
   const stopLabel = computed(() =>
     props.lane.stopping
@@ -60,14 +86,17 @@
    * does on its own instead.
    */
   const pauseLabel = computed(() =>
-    stopTarget.value > 0
-      ? `Pause — let ${stopTarget.value === 1 ? 'it' : `all ${stopTarget.value}`} finish`
+    tally.value.here > 0
+      ? `Pause — let ${tally.value.here === 1 ? 'it' : `all ${tally.value.here}`} finish`
       : 'Pause — start no new workers',
   );
 
+  // Pause is about THIS window's lanes, so it counts this window's workers: a worker another
+  // session is running is not something this button lets finish, and naming it here is what made
+  // "let all 2 finish" appear over "1 worker is running".
   const pauseTitle = computed(() =>
-    stopTarget.value > 0
-      ? `Stop spawning new workers in every lane. The ${stopTarget.value === 1 ? 'worker' : `${stopTarget.value} workers`} running right now ${stopTarget.value === 1 ? 'is' : 'are'} left to finish — pause never interrupts work mid-edit. To end ${stopTarget.value === 1 ? 'it' : 'them'} now, use the Stop button beside this one.`
+    tally.value.here > 0
+      ? `Stop spawning new workers in every lane. The ${tally.value.here === 1 ? 'worker' : `${tally.value.here} workers`} running right now ${tally.value.here === 1 ? 'is' : 'are'} left to finish — pause never interrupts work mid-edit. To end ${tally.value.here === 1 ? 'it' : 'them'} now, use the Stop button beside this one.`
       : 'Stop spawning new workers in every lane. Nothing is running, so nothing is interrupted.',
   );
 
@@ -76,6 +105,18 @@
       ? 'Asked every worker to stop (SIGTERM) and waiting for the processes to go. Nothing is killed harder than that: a worker cut off between an edit and the tracker page that records it would lose the work it just did.'
       : 'End the workers that are running right now, and pause the lanes so nothing replaces them. Each one is asked to stop — what it already recorded on its task stays, and the task goes back to the pool for the next worker.',
   );
+
+  /**
+   * MID-CLICK, PER BUTTON. Each of these three acts is a separate write, so each gets its own key
+   * (`in-flight.ts`) — stopping the workers must not grey out the pause button beside it.
+   *
+   * The key is derived from the intent the PARENT sends (`BoardTab` turns each emit into one
+   * intent), which is why it is written here as the intent type rather than as a local flag: the
+   * store marks the same key when the click lands.
+   */
+  const pausedBusy = computed(() => isBusy(controlKey('setPaused')));
+  const stopBusy = computed(() => isBusy(controlKey('stopWorkers')));
+  const othersBusy = computed(() => isBusy(controlKey('stopOtherSessions')));
 
   const uiFn = tv({
     slots: {
@@ -88,7 +129,7 @@
       // long summary used to push the button past the panel edge — a nowrap pill wider than its
       // own container. It wraps inside the panel now and never grows past it.
       button:
-        'rounded-lg text-xs font-medium px-3 py-1.5 min-w-0 max-w-full text-left whitespace-normal break-words',
+        'rounded-lg text-xs font-medium px-3 py-1.5 min-w-0 max-w-full text-left whitespace-normal break-words disabled:opacity-40 disabled:cursor-not-allowed',
       hint: 'text-[11px] text-zinc-500',
       finishing: 'text-[11px] text-amber-300',
       reason: 'text-[11px] text-rose-300',
@@ -98,15 +139,23 @@
       laneLabel: 'text-[13px] font-medium text-zinc-200',
       does: 'text-[11px] text-zinc-500',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      worker: 'flex items-center gap-2 min-w-0 text-[11px] text-zinc-400',
+      // WRAPS, AND THE TASK SITS AT THE END. What the row is FOR is the worker and what it is
+      // doing; which task that is answers the next question, so it is pushed to the right of both
+      // (`ml-auto` on the chip) instead of squeezing between them — and when the panel is too
+      // narrow for one line (the sidebar view, always) the chip takes a line of its own rather
+      // than truncating to nothing. Reported 2026-09-19: the task was often simply not visible.
+      worker: 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-zinc-400',
       dot: 'w-2 h-2 rounded-full shrink-0',
       workerName: 'font-mono text-zinc-300 shrink-0',
       brief: 'min-w-0 truncate',
       taskLink:
-        'min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
+        'ml-auto min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
+      /** The same chip when the Tasks tab cannot show that task: printed, and not clickable. */
+      offBoardTask: 'ml-auto min-w-0 truncate font-mono text-zinc-500',
       elapsed: 'shrink-0 text-zinc-600 tabular-nums',
       doing: 'min-w-0 truncate text-zinc-300',
       quiet: 'shrink-0 text-amber-300',
+      supervision: 'text-[11px] text-violet-300',
       unattended: 'space-y-1 border-t border-zinc-800/70 pt-2',
     },
     variants: {
@@ -120,6 +169,10 @@
         idle: {
           pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
           status: 'text-zinc-300',
+        },
+        supervised: {
+          pill: 'bg-violet-500/10 text-violet-300 border-violet-500/30',
+          status: 'text-violet-300',
         },
       },
       intent: {
@@ -212,13 +265,18 @@
 
   /** The one-line answer to "is anything happening?", painted above every detail. */
   const status = computed(() => {
-    const live = props.agents.filter(a => a.alive).length;
-    if (live > 0)
+    // Before the first snapshot every field below is the honest default, not a reading — and
+    // "Paused — nothing is running" over a lane nobody has looked at is a claim, not an answer.
+    if (!boardReady.value)
+      return { tone: 'paused' as const, text: 'Reading this folder…', title: NOT_READ_TITLE };
+    if (tally.value.total > 0)
       return {
         tone: 'working' as const,
-        text: live === 1 ? '1 worker is running' : `${live} workers are running`,
+        text: workersRunningText(tally.value),
         title:
-          'A worker subprocess is alive and doing work right now. The lanes below say which lane holds it.',
+          tally.value.foreign > 0
+            ? 'Worker subprocesses are alive against this tracker right now. The lanes below hold this window’s; the rest were left running by another window of this extension, which is what the “Stop other sessions” button at the bottom of this panel ends.'
+            : 'A worker subprocess is alive and doing work right now. The lanes below say which lane holds it.',
       };
     if (props.lane.finishing)
       return {
@@ -244,6 +302,9 @@
   });
 
   /** One row per lane, carrying what the lane is for, what it is doing, and who is doing it. */
+  /** The one split of the running workers into rows — see `laneAgents`. */
+  const painted = computed(() => laneAgents(props.agents));
+
   const lanes = computed(() =>
     LANE_COPY.map(copy => {
       const role = copy.role;
@@ -254,10 +315,14 @@
       // task ids the task lane handed over. Said on the row, because an idle pill over a backlog
       // reads as "everything is checked" when the opposite is true.
       const queued = copy.role === 'validate' ? (props.lane.validatePending ?? 0) : 0;
+      // A quiet worker being judged. NOT a phase of its own: the lane is still working, and what
+      // has changed is that somebody is now looking at HOW. See `LaneSupervision`.
+      const supervision = props.lane.supervised?.[role];
       return {
         ...copy,
         phase,
         reason,
+        supervision,
         queued:
           queued > 0
             ? queued === 1
@@ -265,16 +330,14 @@
               : `${queued} finished tasks waiting to be checked`
             : '',
         phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
-        agents: props.agents.filter(a => a.role === copy.role),
+        agents: painted.value.byRole[copy.role],
       };
     }),
   );
 
   /** Workers in a role no lane row shows, so none is ever silently dropped. Empty today — every
    *  role has a lane row — and kept because a new role must not vanish from the board. */
-  const otherAgents = computed(() =>
-    props.agents.filter(a => !LANE_COPY.some(l => l.role === a.role)),
-  );
+  const otherAgents = computed(() => painted.value.other);
 
   /**
    * TASKS THE TRACKER CALLS `in_progress` THAT NO LANE HERE IS HOLDING.
@@ -297,6 +360,12 @@
    * something elsewhere was holding it. What is left after the filter is the genuinely stuck case
    * — in progress, and NOT what pressing the button picks up.
    */
+  /**
+   * The ids the Tasks tab can actually show — `snapshot.tasks`, the list it paints. A worker row
+   * links its task only if the id is in here; see `offBoardTaskTitle` for the report behind it.
+   */
+  const onBoard = computed(() => new Set(props.tasks.map(t => t.id)));
+
   const unattended = computed(() => {
     const held = new Set(props.agents.filter(a => a.alive && a.taskId).map(a => a.taskId));
     const resuming = props.lane.nextUp?.resuming ? props.lane.nextUp.taskId : null;
@@ -312,6 +381,13 @@
       ? `Stop ${foreignWorkers.value} other session${foreignWorkers.value === 1 ? '' : 's'}`
       : `Hand ${unattended.value.length === 1 ? 'it' : 'them'} back to this board`,
   );
+
+  /**
+   * What "under supervision" means, in one place. Written to answer the question it raises — "is my
+   * work about to be killed?" — because the honest answer is usually no.
+   */
+  const SUPERVISION_TITLE =
+    'This lane’s worker has gone quiet — no tracker call and no output — so the supervisor is looking at what it is actually doing: the processes running under it, the pages it has called, its own last words. Nothing is stopped on a clock any more; a worker in the middle of a build or a test run is left alone. If it is stopped, the task is frozen with a question for you rather than handed straight back to the pool, so nothing retries the same wall.';
 
   /** One sentence for both the row badge and the button: what is known, and what is not. */
   const UNATTENDED_TITLE =
@@ -338,23 +414,32 @@
     </div>
 
     <div :class="ui.actions()">
+      <!-- Nothing may be started before the first snapshot: the lane shown is `EMPTY_BOARD`'s
+           stopped default, not a lane anyone has read, and the root it would run in is not known
+           yet either. -->
       <button
         v-if="props.lane.paused"
+        type="button"
+        :disabled="!boardReady || pausedBusy"
+        :aria-busy="pausedBusy"
         :class="ui.button({ intent: 'resume' })"
-        :title="continueAction.title"
-        :aria-label="continueAction.label"
+        :title="!boardReady ? NOT_READ_TITLE : pausedBusy ? BUSY_TITLE : continueAction.title"
+        :aria-label="pausedBusy ? 'Starting work — waiting for the board' : continueAction.label"
         @click="$emit('setPaused', false)"
       >
-        {{ continueAction.label }}
+        {{ pausedBusy ? 'Starting…' : continueAction.label }}
       </button>
       <button
         v-else
+        type="button"
+        :disabled="!boardReady || pausedBusy"
+        :aria-busy="pausedBusy"
         :class="ui.button({ intent: 'primary' })"
-        :title="pauseTitle"
-        :aria-label="pauseLabel"
+        :title="!boardReady ? NOT_READ_TITLE : pausedBusy ? BUSY_TITLE : pauseTitle"
+        :aria-label="pausedBusy ? 'Pausing the lanes — waiting for the board' : pauseLabel"
         @click="$emit('setPaused', true)"
       >
-        {{ pauseLabel }}
+        {{ pausedBusy ? 'Pausing…' : pauseLabel }}
       </button>
       <!-- The other half of the pair, and a different act: pause stops the NEXT worker, this ends
            the ones running now. The two labels are written to be read TOGETHER — "let it finish"
@@ -364,13 +449,14 @@
       <button
         v-if="stopTarget > 0 || props.lane.stopping"
         type="button"
-        :disabled="props.lane.stopping"
+        :disabled="props.lane.stopping || !boardReady || stopBusy"
+        :aria-busy="stopBusy"
         :class="ui.button({ intent: 'stop' })"
-        :title="stopTitle"
-        :aria-label="stopLabel"
+        :title="stopBusy ? BUSY_TITLE : stopTitle"
+        :aria-label="stopBusy ? 'Stopping the workers — waiting for the board' : stopLabel"
         @click="$emit('stopWorkers')"
       >
-        {{ stopLabel }}
+        {{ stopBusy ? 'Stopping…' : stopLabel }}
       </button>
     </div>
 
@@ -392,9 +478,9 @@
       v-else
       :class="ui.hint()"
     >
-      All three lanes run by themselves — one triage worker per unprocessed message, one task
-      worker per ready task, one validate worker per finished task — one at a time WITHIN a lane,
-      but the lanes run beside each other: a task can be validated while the next one is worked.
+      All three lanes run by themselves — one triage worker per unprocessed message, one task worker
+      per ready task, one validate worker per finished task — one at a time WITHIN a lane, but the
+      lanes run beside each other: a task can be validated while the next one is worked.
     </div>
 
     <div :class="ui.lanes()">
@@ -424,12 +510,52 @@
           {{ l.queued }}
         </div>
         <div
+          v-if="l.supervision"
+          :class="ui.supervision()"
+          :title="SUPERVISION_TITLE"
+        >
+          <span
+            :class="ui.pill({ tone: 'supervised' })"
+            :title="SUPERVISION_TITLE"
+            >{{
+              l.supervision.judging ? 'under supervision — reading the run' : 'under supervision'
+            }}</span
+          >
+          <span class="ml-2"
+            >quiet {{ Math.round(l.supervision.quietMs / 60000) }}m — {{ l.supervision.note }}</span
+          >
+        </div>
+        <div
           v-if="l.reason"
           :class="ui.reason()"
           :title="l.phaseTitle"
         >
           {{ l.reason }}
         </div>
+        <!-- THE UNLATCH. A held lane's attempt cap is the one hold that does not clear itself, and
+             until this button existed the only ways out were the palette command, a settings
+             change, pause-then-resume, or a window reload — none of them on the board, and the
+             first three invisible from it. It is rendered whenever the lane is held AND spawning
+             is on: while paused the primary Continue button above already retries every lane, so a
+             second control for the same act would be the noise. -->
+        <button
+          v-if="l.phase === LanePhase.held && !props.lane.paused"
+          type="button"
+          :class="ui.button({ intent: 'secondary' })"
+          :disabled="!boardReady || isBusy(controlKey('lookAgain', l.role))"
+          :aria-busy="isBusy(controlKey('lookAgain', l.role))"
+          :title="
+            !boardReady
+              ? NOT_READ_TITLE
+              : isBusy(controlKey('lookAgain', l.role))
+                ? BUSY_TITLE
+                : LOOK_AGAIN_TITLE
+          "
+          :aria-label="`Make the ${l.label.toLowerCase()} look for work again`"
+          @click="$emit('lookAgain', l.role)"
+        >
+          {{ isBusy(controlKey('lookAgain', l.role)) ? 'Looking again…' : 'Look again' }}
+        </button>
         <div
           v-for="a in l.agents"
           :key="a.name"
@@ -445,21 +571,8 @@
             :title="ROLE_TITLE[a.role]"
             >{{ a.name }}</span
           >
-          <!-- WHAT IT IS ON, and a way in. The row used to print the brief line and stop there, so
-               the one thing a reader wants next — the task itself — was a hunt through the Tasks
-               tab by eye. -->
-          <button
-            v-if="a.taskId"
-            type="button"
-            :class="ui.taskLink()"
-            :title="taskLinkTitle(a.taskId, a.taskSummary)"
-            :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
-            @click="openTask(a.taskId)"
-          >
-            {{ a.taskSummary ?? a.taskId }}
-          </button>
           <span
-            v-else
+            v-if="!a.taskId"
             :class="ui.brief()"
             :title="`This worker was briefed with: ${a.briefed ?? '(nothing yet)'}. It is not on a single task — a triage worker works one waiting message.`"
             >{{ a.briefed ?? 'nothing yet' }}</span
@@ -485,6 +598,26 @@
             :class="ui.quiet()"
             :title="quietTitle(a)"
             >quiet {{ quietFor(a, now) }}</span
+          >
+          <!-- WHAT IT IS ON, and a way in. The row used to print the brief line and stop there, so
+               the one thing a reader wants next — the task itself — was a hunt through the Tasks
+               tab by eye. It is a LINK only when the Tasks tab holds that task: following one to a
+               list that does not contain it is the bug this branch exists for. -->
+          <button
+            v-if="a.taskId && onBoard.has(a.taskId)"
+            type="button"
+            :class="ui.taskLink()"
+            :title="taskLinkTitle(a.taskId, a.taskSummary)"
+            :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
+            @click="openTask(a.taskId)"
+          >
+            {{ a.taskSummary ?? a.taskId }}
+          </button>
+          <span
+            v-else-if="a.taskId"
+            :class="ui.offBoardTask()"
+            :title="offBoardTaskTitle(a.taskId)"
+            >{{ a.taskSummary ?? a.taskId }}</span
           >
         </div>
         <div
@@ -557,16 +690,20 @@
            and no source. Here the rows above it are the subject. -->
       <button
         type="button"
+        :disabled="othersBusy"
+        :aria-busy="othersBusy"
         :class="ui.button({ intent: 'stop' })"
         :title="
-          foreignWorkers > 0
-            ? 'Ends the workers another VS Code window left running against this tracker — each asked to stop (SIGTERM), never killed outright — and puts the tasks above back in this board’s pool. This window’s own workers are not touched: that is what Stop workers does.'
-            : 'Puts the tasks above back in this board’s pool, so the task lane can pick them up. Nothing is killed: no worker of this window is on them. The hand-back is written on each task’s work log, so whoever takes it continues from what the last attempt finished.'
+          othersBusy
+            ? BUSY_TITLE
+            : foreignWorkers > 0
+              ? 'Ends the workers another VS Code window left running against this tracker — each asked to stop (SIGTERM), never killed outright — and puts the tasks above back in this board’s pool. This window’s own workers are not touched: that is what Stop workers does.'
+              : 'Puts the tasks above back in this board’s pool, so the task lane can pick them up. Nothing is killed: no worker of this window is on them. The hand-back is written on each task’s work log, so whoever takes it continues from what the last attempt finished.'
         "
-        :aria-label="otherLabel"
+        :aria-label="othersBusy ? 'Handing the tasks back — waiting for the board' : otherLabel"
         @click="$emit('stopOtherSessions')"
       >
-        {{ otherLabel }}
+        {{ othersBusy ? 'Handing back…' : otherLabel }}
       </button>
     </div>
   </section>

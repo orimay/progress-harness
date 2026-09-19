@@ -13,6 +13,9 @@ export default defineConfig({
     include: [
       'src/engine/**/*.test.ts',
       'src/extension/**/*.test.ts',
+      // `src/shared` is the protocol both ends import: the delta format lives there, and it is the
+      // one piece whose producer and consumer MUST agree exactly, so it is proven on its own.
+      'src/shared/**/*.test.ts',
       'src/tracker/**/*.test.ts',
       'src/webview/**/*.test.ts',
     ],

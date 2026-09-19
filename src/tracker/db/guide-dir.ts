@@ -111,3 +111,36 @@ export function ringChangeBell(root: string): void {
 export function clearChangeBell(root: string): void {
   rmSync(changeBellPath(root), { force: true });
 }
+
+/**
+ * THE GRACEFUL STOP. A flag file that means "quiesce at the next safe boundary": stop spawning
+ * lane workers, let whatever is in flight run to its normal end, and allow the session to end
+ * idle even while open tasks remain. It is a REQUEST, never a kill — nothing reads it mid-unit,
+ * so the triage message and the task being worked right now still land their tracker writes.
+ *
+ * A FILE rather than a row, for the two properties the switch has to have: it can be flipped
+ * (and read) when the daemon is down or wedged, which is exactly when someone reaches for a stop
+ * button, and it costs no DB round-trip in the hook path that reads it on every turn. Same
+ * `.guide/` sentinel shape as the change bell above. Persists until cleared: a graceful stop
+ * outlives the session that asked for it, so tomorrow's run stays stopped until it is resumed.
+ *
+ * The state is reported by `counts --json` as `stop_requested`, which is how it reaches the
+ * decision engine in `src/engine/` — the only side that spawns lanes — and how the webview's stop
+ * button knows which way to point.
+ */
+export function stopRequestPath(root: string): string {
+  return join(root, '.guide', 'stop-requested');
+}
+
+export function requestStop(root: string): void {
+  writeFileSync(join(ensureGuideDir(root), 'stop-requested'), '');
+}
+
+/** Clears the request, so the next stop gate spawns lanes as normal again. Idempotent. */
+export function clearStopRequest(root: string): void {
+  rmSync(stopRequestPath(root), { force: true });
+}
+
+export function stopRequested(root: string): boolean {
+  return existsSync(stopRequestPath(root));
+}

@@ -1,9 +1,49 @@
-import type { WebviewIntent } from '../shared/protocol.ts';
+import type { HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
+import { createPendingTracker } from './pending.ts';
 
-declare const acquireVsCodeApi: () => { postMessage(msg: WebviewIntent): void };
+declare const acquireVsCodeApi: () => {
+  postMessage(msg: WebviewIntentBody & { id: string }): void;
+};
 
 const vscode = acquireVsCodeApi();
 
-export function send(intent: WebviewIntent): void {
-  vscode.postMessage(intent);
+const failureListeners = new Set<(message: string) => void>();
+
+const tracker = createPendingTracker({ post: msg => vscode.postMessage(msg) });
+
+/**
+ * Send and AWAIT — for a caller that wants to know, e.g. to keep its own control disabled, to
+ * un-do an optimistic change, or to put the user's typed words back in the box it emptied.
+ */
+export function sendTracked(intent: WebviewIntentBody): Promise<void> {
+  return tracker.send(intent);
+}
+
+/**
+ * Send and forget — the shape every tab is written against (`props.send`). It is still tracked
+ * underneath: a refusal reaches the banner through `onIntentFailure` rather than being swallowed,
+ * which is what the host's old untracked `error` frame used to do for these.
+ */
+export function send(intent: WebviewIntentBody): void {
+  void sendTracked(intent).catch(reportIntentFailure);
+}
+
+/** Put a refusal in front of the user. The board store calls this for the sends it owns. */
+export function reportIntentFailure(err: unknown): void {
+  const message = err instanceof Error ? err.message : String(err);
+  for (const listener of failureListeners) listener(message);
+}
+
+/** Feed EVERY host message here so acks settle their promises. Non-ack frames are ignored. */
+export function acceptHostMessage(msg: HostMessage): boolean {
+  return tracker.accept(msg);
+}
+
+/** How many untracked-by-the-caller writes are still in flight. */
+export function pendingCount(): number {
+  return tracker.pendingCount();
+}
+
+export function onIntentFailure(listener: (message: string) => void): void {
+  failureListeners.add(listener);
 }

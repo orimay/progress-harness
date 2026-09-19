@@ -1,14 +1,13 @@
 import { execFile, spawn } from 'node:child_process';
-import { accessSync, constants, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 /**
  * Worker-profile configuration: which engine/account each kind of work runs as, and which models
  * it offers. Everything lives in VS Code settings (`progressHarness.profiles`, `roles`,
- * `activeProfile`); no secrets are stored — `backend:'claude'` runs through the signed-in Claude
- * Code credential profile, `backend:'opencode'` runs through the installed opencode CLI and its
- * own auth. The old single-key `progressHarness.apiKey` is migrated to a `default` profile.
+ * `activeProfile`); no secrets are stored — `backend:'claude'` runs through a signed-in Claude Code
+ * config directory, `backend:'opencode'` runs through the installed opencode CLI and its own auth. The old single-key `progressHarness.apiKey` is migrated to a `default` profile.
  *
  * Models are profiled from the installed CLIs so the dashboard shows EVERY model the CLI offers
  * together with its capabilities and limits — never a hand-typed id. The two backends are profiled
@@ -33,7 +32,9 @@ import type {
 import {
   type AccountScanIo,
   adoptStoredProfile,
+  type ClaudeAccountDir,
   enumerateAccounts,
+  scanClaudeAccountDirs,
   storedProfile,
 } from './accounts.ts';
 import { resolveExecutable } from './exec.ts';
@@ -446,23 +447,41 @@ export function opencodeCmd(): null | string {
   }
 }
 
-/** Claude Code credential profiles, discovered from `~/.claude/profiles/*` (identity fields only). */
-export function claudeProfileAccounts(): { name: string; email?: string }[] {
-  const list: { name: string; email?: string }[] = [];
-  try {
-    const base = join(homedir(), '.claude', 'profiles');
-    for (const dir of readdirSyncSafe(base)) {
-      const cred = join(base, dir, 'credentials.json');
-      const d = readJson<{ claudeAiOauth?: { emailAddress?: string } }>(cred);
-      if (!d) continue;
-      // ONE field is read out of a file that also holds live tokens: the email that identifies the
-      // account. Nothing else from this file is kept, logged, or put on the wire.
-      list.push({ name: dir, email: d.claudeAiOauth?.emailAddress });
-    }
-  } catch {
-    /* reading profiles is best-effort */
-  }
-  return list;
+/** Where the extension keeps the EXTRA Claude accounts it made: one config directory per account.
+ *  The default account is not in here — it lives in the CLI's own `~/.claude` and `~/.claude.json`,
+ *  and is never touched. */
+export function claudeAccountsRoot(): string {
+  return join(homedir(), '.claude-accounts');
+}
+
+/** Additional Claude accounts, one per config directory under `~/.claude-accounts`. The scan
+ *  itself is `scanClaudeAccountDirs`, kept free of `vscode` so it can be asserted on directly. */
+export function claudeConfigDirAccounts(): ClaudeAccountDir[] {
+  return scanClaudeAccountDirs(claudeAccountsRoot());
+}
+
+/** Make the config directory for a new Claude account and hand back its path. Creating the
+ *  directory is the whole of the host's part: the SIGN-IN is interactive and only the user can do
+ *  it, which is why the caller opens a terminal in it rather than running anything here. An
+ *  existing directory is returned as-is so pressing the button twice re-opens the same account
+ *  instead of making `work-2`. */
+export function createClaudeAccountDir(name: string): string {
+  const dir = join(claudeAccountsRoot(), accountDirName(name));
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** A typed account name reduced to something safe to be a directory name, and never empty — it is
+ *  also the account's stable profile key (`claude:<name>`), so it must not carry separators. */
+export function accountDirName(name: string): string {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^[-.]+|[-.]+$/g, '')
+      .slice(0, 40) || 'account'
+  );
 }
 
 /**
@@ -499,7 +518,7 @@ export function fsAccountIo(): AccountScanIo {
     detected: backend =>
       backend === 'opencode' ? opencodeCmd() !== null : resolveExecutable('claude') !== null,
     claudeSignIn,
-    claudeProfiles: claudeProfileAccounts,
+    claudeConfigDirs: claudeConfigDirAccounts,
     opencodeProviders,
   };
 }

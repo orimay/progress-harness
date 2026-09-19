@@ -93,7 +93,7 @@ describe('worker command carries the chosen effort level', () => {
   });
 });
 
-describe('a run ends on silence, never on duration', () => {
+describe('a run ends on a RULING, never on a clock', () => {
   /** A stub `claude` that lives for `lifeMs`, ticking a real step block every `beatMs` (0 = never
    *  makes a sound). It writes blocks in the shim's own format, so the heartbeat is measured
    *  through `drainStepLog` rather than through a test-only signal. */
@@ -138,13 +138,83 @@ describe('a run ends on silence, never on duration', () => {
     expect(out.durationMs).toBeGreaterThan(1_500);
   }, 20_000);
 
-  it('stops a worker that has said nothing at all for the whole window', async () => {
+  it('LEAVES a silent worker running when no supervisor is attached', async () => {
+    // The old behaviour killed it here, on the timer alone. A host that declines to supervise must
+    // not be able to end a run: silence is a reason to LOOK, and nobody is looking.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-idle-nosup-'));
+    stubWorker(dir, 3_000, 0);
+    const out = await withStubbedPath(dir, () => planWorker(briefOf({ idleMs: 500 }))());
+    expect(out.canceled).toBe(false);
+    expect(out.stopped).toBeUndefined();
+    expect(out.code).toBe(0);
+    // It lived out its own life rather than the window's.
+    expect(out.durationMs).toBeGreaterThan(2_500);
+  }, 40_000);
+
+  it('asks the supervisor about a silent worker, and keeps it on a `wait` ruling', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-idle-wait-'));
+    // Long enough to outlive a watchdog tick (the poll is 5s), silent the whole way.
+    stubWorker(dir, 8_000, 0);
+    const reports: number[] = [];
+    const out = await withStubbedPath(dir, () =>
+      planWorker(
+        briefOf({
+          idleMs: 500,
+          onSilence: report => {
+            reports.push(report.quietMs);
+            return { action: 'wait', reason: 'a test run is in flight' };
+          },
+        }),
+      )(),
+    );
+    expect(reports.length).toBeGreaterThan(0);
+    expect(out.canceled).toBe(false);
+    expect(out.log.some(l => l.includes('a test run is in flight'))).toBe(true);
+  }, 40_000);
+
+  it('stops a silent worker ONLY when the supervisor rules that it should, and carries its words', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-idle-wedged-'));
     stubWorker(dir, 30_000, 0);
-    const out = await withStubbedPath(dir, () => planWorker(briefOf({ idleMs: 1_000 }))());
+    const out = await withStubbedPath(dir, () =>
+      planWorker(
+        briefOf({
+          idleMs: 1_000,
+          subject: 'task:a',
+          onSilence: report => {
+            expect(report.role).toBe('task');
+            expect(report.subject).toBe('task:a');
+            expect(report.pid).toBeGreaterThan(0);
+            return { action: 'stop', reason: 'nothing is running under it', release: true };
+          },
+        }),
+      )(),
+    );
     expect(out.canceled).toBe(true);
-    // Stopped on ITS silence, not on some fixed run length: far short of the 30s it wanted.
+    expect(out.stopped).toEqual({ reason: 'nothing is running under it', release: true });
+    // Stopped on the ruling, not on some fixed run length: far short of the 30s it wanted.
     expect(out.durationMs).toBeLessThan(15_000);
+  }, 40_000);
+
+  it('never acts on a ruling about a worker that has spoken since — the ruling is stale', async () => {
+    // The judge reads a transcript for a minute or two. A worker that logs a step meanwhile has
+    // answered the only question being asked, and a `stop` that lands afterwards would kill a run
+    // that is demonstrably alive.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-idle-stale-'));
+    stubWorker(dir, 4_000, 700);
+    const out = await withStubbedPath(dir, () =>
+      planWorker(
+        briefOf({
+          idleMs: 500,
+          // Deliberates for longer than the worker's heartbeat, then says to stop.
+          onSilence: () =>
+            new Promise(resolve =>
+              setTimeout(() => resolve({ action: 'stop', reason: 'too late' }), 1_500),
+            ),
+        }),
+      )(),
+    );
+    expect(out.canceled).toBe(false);
+    expect(out.stopped).toBeUndefined();
   }, 40_000);
 });
 

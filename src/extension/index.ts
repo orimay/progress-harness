@@ -1,6 +1,8 @@
 import { join } from 'path';
-import * as vscode from 'vscode';
 import { RecordId } from 'surrealdb';
+import * as vscode from 'vscode';
+import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
+import { UNREAD_COUNTS } from '../shared/empty-board.ts';
 import {
   type BoardAgent,
   type BoardCounts,
@@ -9,30 +11,46 @@ import {
   type HostMessage,
   LanePhase,
   type LaneState,
+  type LaneSupervision,
   type ModelChoice,
   type TrackerRootOption,
   type WebviewIntent,
   type WorkerRole,
 } from '../shared/protocol.ts';
 import { captureAttachments } from '../tracker/db/attachments.ts';
+import { openedConnection } from '../tracker/db/daemon.ts';
 import {
+  clearStopRequest,
   createGuideDir,
   guideDirPath,
   hasGuideDir,
+  requestStop,
   setGuideDirCreation,
 } from '../tracker/db/guide-dir.ts';
 import { findTaskByShortId, listTasksAwaitingValidation } from '../tracker/db/tasks.ts';
-import { activityFeed, foldWorkLog, recordActivity, resetActivity } from './activity.ts';
+import {
+  activityFeed,
+  doneThisSession,
+  foldWorkLog,
+  noteDoneTotal,
+  recordActivity,
+  resetActivity,
+} from './activity.ts';
+import { noteWorkerActivity } from './agent-runtime.ts';
 import {
   applyWorkerUpdate,
   harnessHeldTasks,
   liveAgents,
   noteTrackerWrite,
+  onAgentsChanged,
   resetAgents,
   shortTaskId,
 } from './agents.ts';
 import { resolveAssignments } from './assignments.ts';
+import { boardReadDelta, frameDelta, type BoardReadFacts } from './board-diagnostics.ts';
+import { createFrameSender, type FrameSender } from './board-frames.ts';
 import { capturedMessageId, captureWords } from './capture-intent.ts';
+import { cachedFor } from './config-cache.ts';
 import {
   type BoardWatch,
   connectGuide,
@@ -45,10 +63,15 @@ import {
 } from './guide.ts';
 import { type HarnessContext, type WorkerAssignment } from './harness.ts';
 import { runWorker } from './harness.ts';
+import { intentFailureMessage } from './intent-failure.ts';
+import { appendLogLine, logFilePath, setLogFileRoot } from './log-file.ts';
 import { LEGACY_PAUSED_KEY, PAUSED_AT_ACTIVATION } from './paused-default.ts';
 import {
+  accountDirName,
   activeProfile,
   ALL_ROLES,
+  claudeAccountsRoot,
+  createClaudeAccountDir,
   DEFAULT_MODELS,
   deleteProfile,
   discoverAccounts,
@@ -64,6 +87,16 @@ import {
   useAccount,
 } from './profiles.ts';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
+import { releaseStrandedTasks } from './stranded-tasks.ts';
+import {
+  descendantsOf,
+  judgeRunner,
+  type SplitPart,
+  subjectTask,
+  superviseSilence,
+  type SupervisorVerdict,
+  transcriptHints,
+} from './supervisor.ts';
 import {
   createTaskSupervisor,
   spawnFor,
@@ -77,7 +110,6 @@ import {
   ValidateSpawn,
   type ValidateSupervisor,
 } from './validate-supervisor.ts';
-import { releaseStrandedTasks } from './stranded-tasks.ts';
 import {
   aliveClaims,
   INSTANCE_ID,
@@ -106,8 +138,16 @@ let lastSnapshot: BoardSnapshot | undefined;
 /** User-visible diagnostics: everything the extension does lands here for debugging failures. */
 const output = vscode.window.createOutputChannel('Progress Harness');
 function log(...args: unknown[]): void {
-  output.appendLine(args.map(String).join(' '));
+  const line = args.map(String).join(' ');
+  output.appendLine(line);
+  // AND ON DISK. The output channel is gone the moment the window reloads, which is exactly what a
+  // user does when the board misbehaves — so the evidence was always destroyed by the first thing
+  // anyone tried. `appendLogLine` never throws; see log-file.ts.
+  appendLogLine(line);
 }
+
+/** The facts of the LAST board read, so the next one can be logged only if it says something new. */
+let lastBoardFacts: null | BoardReadFacts = null;
 
 /** Sticky board health message, cleared by the next successful snapshot. Surfaces on the board. */
 let stickyError: null | string = null;
@@ -162,6 +202,19 @@ async function applyPaused(context: vscode.ExtensionContext, next: boolean): Pro
       ? 'paused by you — no new worker starts; one already running finishes'
       : 'resumed by you — the lanes pick work up again',
   });
+  // The same switch, written where EVERY lane can see it — including the ones this extension did
+  // not spawn. The supervisors below are stopped in-process, but a Claude Code session running the
+  // progress-guide hooks decides on its own whether to spawn a triage/task worker, and the only
+  // thing it reads is the tracker's `.guide/stop-requested` sentinel (reported by `counts` as
+  // `stop_requested`). Without this line the button pauses the board's own lanes and the session
+  // on the other side of the same tracker keeps spawning — which is the state the button exists to
+  // end. Best-effort: a root that cannot be written is logged, never fatal to the switch itself.
+  try {
+    if (next) requestStop(projectRootDir());
+    else clearStopRequest(projectRootDir());
+  } catch (err) {
+    log(`could not record the stop request: ${err instanceof Error ? err.message : String(err)}`);
+  }
   if (next) {
     // Detach every lane. No call here touches a worker that is already running.
     await triageSupervisor?.stop();
@@ -177,6 +230,44 @@ async function applyPaused(context: vscode.ExtensionContext, next: boolean): Pro
     taskSupervisor?.retry();
     validateSupervisor?.retry();
   }
+  await queueSnapshotPush();
+}
+
+/**
+ * "LOOK AGAIN" — the board's reach to ONE lane's `retry()`, and the only one that works with the
+ * start/pause switch left ON.
+ *
+ * WHY IT HAS TO EXIST. `maxAttemptsPerTask` is a LATCH, deliberately: a lane that spawned three
+ * back-to-back workers on one task and got no footprint from any of them stops spawning, or it
+ * would spin on the same wall forever. Nothing clears that by itself while the task stays the
+ * servable one, and every other path into `retry()` is somewhere the reader of a held lane is not
+ * — the resume half of the pause switch, the `progress-harness.run` palette command, a settings
+ * change, a tracker reconnect. The measured consequence was that recovering a held lane meant
+ * reloading the window, which `retry()`'s own doc comment says it exists to make unnecessary.
+ *
+ * It is per-lane on purpose. `retry()` is a supervisor's method and a held triage lane and a held
+ * task lane are two different situations; the button is rendered on the lane row that is held, so
+ * the press names the lane it is about.
+ *
+ * Spawning nothing is a legitimate outcome: if the cause is still there the lane goes straight back
+ * to `held` with a freshly logged reason, which is the honest answer to "look again".
+ */
+async function lookAgain(role: WorkerRole): Promise<void> {
+  const supervisor =
+    role === 'task'
+      ? taskSupervisor
+      : role === 'triage'
+        ? triageSupervisor
+        : role === 'validate'
+          ? validateSupervisor
+          : undefined;
+  if (!supervisor) return;
+  log(`${role} lane: look again — attempt counts forgotten at your request`);
+  recordActivity({
+    kind: 'system',
+    text: `${role} lane: looked again at your request — the attempt count that held it is forgotten`,
+  });
+  supervisor.retry();
   await queueSnapshotPush();
 }
 
@@ -290,7 +381,21 @@ async function stopOtherSessions(): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // The root's own log, before anything else: the first lines of a run are the ones that explain a
+  // board that never filled, and `buildSnapshot` — which also points it at the picked root — may be
+  // seconds away.
+  setLogFileRoot(projectRootDir());
   log('activating');
+  log(`log file: ${logFilePath() ?? 'none'}`);
+  // THE AGENTS' LIVE QUERY. The board's live subscription covers the tracker tables, and can never
+  // fire for a worker starting, changing lane or dying — that state is in-process. This is the
+  // matching push side: the registry announces its own change and the repaint follows it, so a
+  // lane badge can never sit stale waiting for an unrelated tracker write to repaint it, and no
+  // future caller of `applyWorkerUpdate` has to remember to ask. Subscribed before anything can
+  // spawn a worker; `deactivate` drops it with `resetAgents`.
+  onAgentsChanged(() => {
+    void queueSnapshotPush();
+  });
   // CLOSE THE CREATION GATE BEFORE ANYTHING ELSE RUNS. Opening a board is a read; from here on,
   // no code path may create a `.guide/` as a side effect of connecting (see guide-dir.ts). The one
   // permitted creation is `createTrackerForWrite`, reached only by the user adding a task.
@@ -380,6 +485,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // Rebuild snapshots when settings change (e.g. profiles/roles edited in Settings UI).
       vscode.workspace.onDidChangeConfiguration(e => {
         if (!e.affectsConfiguration('progressHarness')) return;
+        invalidateConfigSection();
         queueSnapshotPush();
         // A lane that was held because no worker could be started deserves another look the moment
         // the setting behind that is changed — otherwise fixing the profile would need a reload.
@@ -500,6 +606,12 @@ function openPanel(context: vscode.ExtensionContext): void {
     column ?? vscode.ViewColumn.One,
     {
       enableScripts: true,
+      // A HIDDEN PANEL KEEPS ITS BOARD. Without this, VS Code tears the webview down the moment
+      // another tab covers it and rebuilds it blank on return — and the patch stream is built on a
+      // baseline the reader is expected to still hold. USER REPORT, 2026-09-18: "after a while the
+      // number of active tasks disappears, Tasks shows no tasks. Reloading the window cures it."
+      // The activity-bar view has had this since it was registered; the panel never did.
+      retainContextWhenHidden: true,
       localResourceRoots: [
         vscode.Uri.joinPath(context.extensionUri, 'media'),
         vscode.Uri.joinPath(context.extensionUri, 'dist', 'web'),
@@ -508,7 +620,10 @@ function openPanel(context: vscode.ExtensionContext): void {
   );
 
   panel.webview.onDidReceiveMessage(
-    (msg: WebviewIntent) => void handleIntent(context, panel!.webview, msg),
+    (msg: WebviewIntent) =>
+      void handleIntent(context, panel!.webview, msg).catch(() => {
+        // Already reported to the output channel AND answered to the webview by `handleIntent`.
+      }),
     undefined,
     context.subscriptions,
   );
@@ -524,8 +639,39 @@ function openPanel(context: vscode.ExtensionContext): void {
   queueSnapshotPush();
 }
 
-/** Handle an intent from a Vue webview (panel or activity-bar view) and act. */
+/**
+ * EVERY INTENT ANSWERS BACK — once, here, rather than in 25 cases.
+ *
+ * The webview applies what the user did straight away and needs two things from the host: that the
+ * act landed (so the optimistic copy can be dropped), or that it did not AND WHY (so it can be
+ * rolled back and the reason shown where the user is looking). Before this, an intent was
+ * fire-and-forget and a failure reached only the output channel — the board simply went on showing
+ * the old state with no account of itself.
+ *
+ * The ack is sent AFTER the repaint each case queues, so a webview that drops its optimistic copy
+ * on the ack is dropping it onto state that already arrived. The other order flashes the old row.
+ */
 async function handleIntent(
+  context: vscode.ExtensionContext,
+  sender: vscode.Webview,
+  msg: WebviewIntent,
+): Promise<void> {
+  try {
+    await runIntent(context, sender, msg);
+    if (msg.id) post(sender, { type: 'intentSettled', id: msg.id });
+  } catch (err) {
+    const message = intentFailureMessage(err);
+    log(`INTENT ${msg.type} failed: ${message}`);
+    if (msg.id) post(sender, { type: 'intentFailed', id: msg.id, message });
+    // An intent with no id has nobody waiting on it: it still has to be visible somewhere, and the
+    // banner is where the user is. Rethrown for the caller's own logging, as before.
+    else post(sender, { type: 'error', message });
+    throw err;
+  }
+}
+
+/** Handle an intent from a Vue webview (panel or activity-bar view) and act. */
+async function runIntent(
   context: vscode.ExtensionContext,
   sender: vscode.Webview,
   msg: WebviewIntent,
@@ -534,14 +680,27 @@ async function handleIntent(
   switch (msg.type) {
     case 'acknowledgeNote':
       return acknowledgeNote(msg.noteId).then(queueSnapshotPush);
+    case 'acknowledgeQuestion':
+      return acknowledgeQuestion(msg.taskId, msg.questionId).then(queueSnapshotPush);
+    case 'addClaudeAccount':
+      return addClaudeAccount();
     case 'addTaskContext':
       return addTaskContext(msg.taskId, msg.note).then(queueSnapshotPush);
     case 'boot':
     case 'resubscribe': {
-      post(sender, {
-        type: 'snapshot',
-        payload: lastSnapshot ?? (await boundedSnapshot()),
-      });
+      // A reader asking to (re)start has no usable baseline — either it never had one, or it
+      // noticed a missing version and is asking to be put back on solid ground. Either way the
+      // answer is a WHOLE board, and the patch stream restarts from it.
+      log(`${msg.type}: a reader asked for a whole board`);
+      senderFor(sender).reset();
+      frameTasks.delete(sender);
+      postBoard(sender, lastSnapshot ?? (await boundedSnapshot()));
+      // AND THEN A FRESH READ. `lastSnapshot` paints instantly, which is the whole point of
+      // serving it — but it is also whatever the last successful push left behind, and a reader
+      // only ever asks to resubscribe because something went wrong upstream of it. Replaying a
+      // stale board and stopping there is how the board came to freeze until the window was
+      // reloaded; this makes the reload unnecessary.
+      void queueSnapshotPush();
       return;
     }
     case 'createTask': {
@@ -577,7 +736,14 @@ async function handleIntent(
     }
     case 'deleteProfile':
       await deleteProfile(msg.name);
+      // The push that follows a settings write has to READ that write; the config cache is dropped
+      // here rather than waiting for the configuration event, which lands on its own schedule.
+      invalidateConfigSection();
       return queueSnapshotPush();
+    case 'lookAgain':
+      return lookAgain(msg.role);
+    case 'moveTask':
+      return moveTask(msg.taskId, msg.before, msg.after).then(queueSnapshotPush);
     case 'parkAnswer':
       return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
     case 'pickOpencode': {
@@ -592,6 +758,7 @@ async function handleIntent(
       });
       if (picked?.[0]) {
         await setOpencodeBin(picked[0].fsPath);
+        invalidateConfigSection();
         vscode.window.showInformationMessage(
           `progress-harness: opencode set to ${picked[0].fsPath}`,
         );
@@ -599,15 +766,19 @@ async function handleIntent(
       return queueSnapshotPush();
     }
     case 'refreshAccounts':
-      // Account discovery is cheap and re-read every snapshot; force one now.
+      // The button whose whole job is "look at the disk again" — so it drops the cached scan and
+      // repaints off a fresh one.
+      invalidateConfigSection();
       return queueSnapshotPush();
     case 'setActiveProfile':
       await setActiveProfile(msg.name);
+      invalidateConfigSection();
       return queueSnapshotPush();
     case 'setPaused':
       return applyPaused(context, msg.paused);
     case 'setRoleBinding':
       await setRoleBinding(msg.role, msg.profile, msg.model, msg.effort);
+      invalidateConfigSection();
       return queueSnapshotPush();
     case 'setTrackerRoot':
       return selectTrackerRoot(context, msg.dir);
@@ -622,6 +793,7 @@ async function handleIntent(
       // The one act that creates a profile: bind one DISCOVERED account. The stored shape is
       // derived from that account by the host — the webview never names or invents one.
       await useAccount(msg.accountId);
+      invalidateConfigSection();
       return queueSnapshotPush();
     case 'webviewEcho': {
       log('webview booted and mounted');
@@ -632,6 +804,48 @@ async function handleIntent(
       return;
     }
   }
+}
+
+/**
+ * ADD A SECOND CLAUDE ACCOUNT — the whole of what the host can do for one, which is less than it
+ * looks and deliberately so.
+ *
+ * Claude Code holds exactly ONE account per config directory and has no flag to pick another
+ * (measured on 2.1.275: `claude --profile foo` answers `error: unknown option '--profile'`). So an
+ * extra account is an extra config directory, selected at spawn time with `CLAUDE_CONFIG_DIR`.
+ * This makes that directory and opens a terminal running `claude` inside it — and then STOPS,
+ * because the sign-in is an interactive OAuth flow that only the user can complete. Nothing is
+ * signed in on their behalf and no credential is read, written or moved here.
+ *
+ * The account appears in the Profiles panel by itself: an empty directory is already listed (saying
+ * it is waiting to be signed in), and the row picks up that account's own email as soon as the
+ * sign-in writes it into the directory's `.claude.json`.
+ */
+async function addClaudeAccount(): Promise<void> {
+  const typed = await vscode.window.showInputBox({
+    title: 'Add a Claude account',
+    prompt: `A name for this account's config directory under ${claudeAccountsRoot()}. It becomes the account's key, so keep it short — "work" is the usual one.`,
+    value: 'work',
+    validateInput: v =>
+      v.trim() === '' ? 'Give the account a name — it is the directory it lives in.' : null,
+  });
+  if (typed === undefined) return; // dismissed — nothing made, nothing to repaint
+  const dir = createClaudeAccountDir(typed);
+  // The terminal is the point: `/login` is interactive, and this is the one step of the whole
+  // feature that cannot be done for the user. CLAUDE_CONFIG_DIR is set on the terminal itself, so
+  // whatever they run in it — `claude`, `/login`, `/status` — acts on this account and not theirs.
+  const terminal = vscode.window.createTerminal({
+    name: `Claude · ${accountDirName(typed)}`,
+    env: { CLAUDE_CONFIG_DIR: dir },
+  });
+  terminal.show();
+  terminal.sendText('claude');
+  vscode.window.showInformationMessage(
+    `progress-harness: sign in to this account in the terminal that just opened (run /login). Its config directory is ${dir}. It is already in the Profiles panel, and shows its email once the sign-in lands.`,
+  );
+  // The directory exists NOW, so the panel should show its row now rather than after the sign-in.
+  invalidateConfigSection();
+  return queueSnapshotPush();
 }
 
 /**
@@ -664,7 +878,20 @@ function buildHarnessContext(context: vscode.ExtensionContext): HarnessContext |
     nodeBin: process.execPath,
     projectRoot,
     workerIdleMs: cfg.get<number>('workerIdleMs', 600_000),
+    // The judge is the VALIDATE lane's profile when there is one — the lane whose whole job is
+    // already to read somebody else's run — and the task lane's otherwise. With neither bound
+    // there is no judge, and `superviseSilence` falls back to waiting rather than guessing.
+    onSilence: report => {
+      const judgeAsg = assignments.validate ?? assignments.task;
+      return ruleOnSilence(
+        report,
+        judgeAsg ? judgeRunner(judgeAsg.profile, judgeAsg.model, { cwd: projectRoot }) : undefined,
+      );
+    },
+    onStopped: onSupervisorStop,
     onUpdate: upd => {
+      // The worker is talking again (or gone): whatever the supervisor was weighing is over.
+      if (upd.lane && upd.state !== 'starting') clearSupervision(upd.lane);
       applyWorkerUpdate(upd);
       // `working` is the same run as `starting` seen a moment later — one line per worker per
       // lifecycle step is a feed; two is noise.
@@ -676,9 +903,404 @@ function buildHarnessContext(context: vscode.ExtensionContext): HarnessContext |
           text: upd.message,
         });
       }
+      // KEPT even though `applyWorkerUpdate` now announces its own change: that announcement fires
+      // mid-update, BEFORE the activity line above exists, so the snapshot it starts could be built
+      // without it. This second push is the one that carries the whole update; the pump coalesces
+      // the pair into one follow-up read, so the cost is nothing and the subscription stays the
+      // floor rather than the ceiling.
       void queueSnapshotPush();
     },
   };
+}
+
+/**
+ * ── THE SILENCE SUPERVISOR ──────────────────────────────────────────────────────────────────────
+ *
+ * What the board shows while a lane's worker is being judged. Per lane, never a lane of its own:
+ * "under supervision" is a state of the work that lane is already doing (the user's own ruling,
+ * 2026-09-17), so it is painted on that lane's row.
+ */
+const supervised: {
+  task?: LaneSupervision;
+  triage?: LaneSupervision;
+  validate?: LaneSupervision;
+} = {};
+
+/** Context the supervisor has already pushed onto a lane's task this run — so a ruling repeated at
+ *  the next look does not write the same note to the task again. */
+const supervisorNotes: Partial<Record<WorkerRole, string>> = {};
+
+/** A lane's worker spoke, returned or was stopped: it is not under supervision any more. */
+function clearSupervision(lane?: WorkerRole): void {
+  if (!lane) return;
+  delete supervised[lane];
+  delete supervisorNotes[lane];
+  delete supervisedContext[lane];
+}
+
+/**
+ * THE RULING, and the powers that come with it.
+ *
+ * Called by the worker runtime when a worker has been quiet for the silence window. It gathers
+ * what the host can see that the runtime cannot (the processes running under the worker), asks
+ * `supervisor.ts` to rule, applies what can be applied WHILE THE WORKER LIVES — that is only the
+ * context note, and only because `enrich` notifies a running worker — and hands the runtime a
+ * wait-or-stop.
+ *
+ * Everything that touches the TASK's state (a parked question, a release) waits for the process to
+ * be gone and happens in `onSupervisorStop`: parking on an in-progress task evicts its holder, and
+ * evicting a worker that is still writing is the bug this whole mechanism exists to avoid.
+ */
+async function ruleOnSilence(
+  report: SilenceReport,
+  judge: ((prompt: string) => Promise<string>) | undefined,
+): Promise<SilenceRuling> {
+  const lane = report.role;
+  const taskId = report.role === 'triage' ? undefined : subjectTask(report.steps, report.subject);
+  const since = new Date(Date.now() - report.quietMs).toISOString();
+  // THE TICKET FOR THIS RUN. Every write below the judge's `await` is guarded by it: the object is
+  // whatever `supervised[lane]` still holds, and `clearSupervision` (a worker update, a return, a
+  // stop) deletes it. So if the run this ruling is about ended while the judge was reading — and a
+  // judge can take minutes — the identity check fails and nothing is written.
+  //
+  // MEASURED 2026-09-17: the task lane showed "quiet 34m" over a worker that had been running for
+  // 7 minutes. The old run went quiet, its judge hung, the worker finished and the lane started the
+  // next task, and only then did the judge time out — and the ruling painted the dead run's numbers
+  // over the live one. The runtime has the same guard on its side (`lastBeat !== beatAt`); this is
+  // the board's half of it.
+  const ticket: LaneSupervision = {
+    since,
+    quietMs: report.quietMs,
+    note: 'gone quiet — looking at what it is actually doing',
+    judging: true,
+  };
+  supervised[lane] = ticket;
+  recordActivity({
+    kind: 'lane',
+    lane,
+    taskId: shortTaskId(taskId),
+    text: `the ${lane} worker has been quiet for ${Math.round(report.quietMs / 1000)}s — checking whether it is working or wedged`,
+  });
+  void queueSnapshotPush();
+
+  // THE CASE FILE. The judge rules on the TASK, not only on the silence, so it gets the tracker's
+  // own page for it (title, done-when, work log, note handles a split has to carry) and the place
+  // the worker's transcript is written. Both are best-effort: a judge with less evidence still
+  // rules, and every failure below resolves to waiting anyway.
+  const taskView = taskId ? await readTaskView(taskId) : undefined;
+  if (taskView) supervisedContext[lane] = taskView;
+  const transcripts = transcriptHints({
+    backend: report.backend,
+    cwd: report.cwd,
+    startedAt: Date.now() - report.runningMs,
+  });
+
+  let verdict: SupervisorVerdict;
+  try {
+    verdict = await superviseSilence(
+      { ...report, descendants: descendantsOf(report.pid), taskView, transcripts },
+      { judge },
+    );
+  } catch (err) {
+    // Belt and braces: `superviseSilence` catches its own judge failures, and a throw from
+    // anywhere else must still not be able to end a run.
+    verdict = {
+      action: 'wait',
+      reason: `the supervisor itself failed (${err instanceof Error ? err.message : String(err)}) — leaving the worker running`,
+    };
+  }
+
+  // THE RUN IT IS ABOUT IS GONE. Nothing here is true any more: not the board line, not a note
+  // pushed onto a task nobody is holding, and certainly not a stop for a process that has already
+  // exited (the lane may be on its next task by now). Say so in the log and leave everything alone.
+  if (supervised[lane] !== ticket) {
+    log(
+      `supervisor [${lane}]: ruling discarded (${verdict.action} — ${verdict.reason}) — that run ended while it was being judged`,
+    );
+    return { action: 'wait', reason: verdict.reason };
+  }
+  supervised[lane] = { since, quietMs: report.quietMs, note: verdict.reason, judging: false };
+  log(`supervisor [${lane}]: ${verdict.action} — ${verdict.reason}`);
+  recordActivity({
+    kind: 'lane',
+    lane,
+    taskId: shortTaskId(taskId),
+    text: `${verdict.judged ? 'the supervisor read the run and ruled' : 'the supervisor ruled'}: ${verdict.reason}`,
+  });
+
+  // THE ONLY POWER APPLIED TO A LIVE WORKER. `enrich` with `fromUser` is delivered to the agent
+  // holding the task mid-run, which is the whole point: a worker that is stuck on something the
+  // supervisor can name gets told, exactly as the user would tell it.
+  if (verdict.note && taskId && supervisorNotes[lane] !== verdict.note) {
+    supervisorNotes[lane] = verdict.note;
+    try {
+      await runGuide(
+        [
+          'step',
+          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note, fromUser: true }),
+        ],
+        { timeoutMs: 30_000 },
+      );
+      recordActivity({
+        kind: 'system',
+        taskId: shortTaskId(taskId),
+        text: `the supervisor added context to ${shortTaskId(taskId)}: ${verdict.note}`,
+      });
+    } catch (err) {
+      log(
+        `supervisor could not add context to ${taskId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  void queueSnapshotPush();
+  if (verdict.action === 'wait') {
+    return { action: 'wait', reason: verdict.reason, recheckMs: verdict.recheckMs };
+  }
+  // What the ruling asked for, held until the process is gone — every one of these writes to the
+  // task, and writing to a task its worker still holds evicts that worker mid-sentence.
+  pendingSplit[lane] = verdict.action === 'split' ? verdict.parts : undefined;
+  pendingFreeze[lane] =
+    verdict.action === 'stop'
+      ? (verdict.question ?? defaultFreeze(verdict.reason, taskView))
+      : undefined;
+  return { action: 'stop', reason: verdict.reason, release: verdict.action === 'release' };
+}
+
+/**
+ * The task as the TRACKER renders it — the context a question about it has to carry.
+ *
+ * MEASURED 2026-09-17, and the reason this exists: the supervisor parked `Retry
+ * task:9k83sgv4adfljkyezuta as-is, or does it need to be broken down?` and the user answered "why
+ * no context? I have no idea what that task is. fix harness to always provide context." A short id
+ * is not a task. `{"page":"work","task":<id>}` renders and changes nothing (`renderWorkPage`), so
+ * it is safe to call on a task a worker is holding.
+ */
+async function readTaskView(taskId: string): Promise<string | undefined> {
+  try {
+    const out = await runGuide(['step', JSON.stringify({ page: 'work', task: taskId })], {
+      timeoutMs: 30_000,
+    });
+    return out.trim() || undefined;
+  } catch (err) {
+    log(`supervisor could not read ${taskId}: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+
+/**
+ * Is this task still held by the run that just ended?
+ *
+ * `in_progress` is a HOLD and nothing else (see `releaseStrandedTasks`). Any other state — done,
+ * validating, blocked on a question, back in the pool — belongs to somebody else's decision, made
+ * after the supervisor started looking, and the supervisor does not get to overwrite it. An
+ * unreadable tracker answers "no": doing nothing is the safe half of every one of these calls.
+ */
+async function stillHeld(taskId: string): Promise<boolean> {
+  try {
+    const db = await connectToRoot();
+    const task = await findTaskByShortId(db, taskId);
+    return task?.state === 'in_progress';
+  } catch (err) {
+    log(
+      `supervisor could not read the state of ${taskId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return false;
+  }
+}
+
+/** The task's first line, as a person would name it — pulled out of the tracker's work page. */
+function taskHeadline(view: string | undefined): string | undefined {
+  const line = view?.split('\n').find(l => l.startsWith('Work: '));
+  if (!line) return undefined;
+  const quoted = /"([^"]+)"/.exec(line);
+  return (quoted?.[1] ?? line.slice('Work: '.length)).trim() || undefined;
+}
+
+/** The subtasks a stopped run's task is decomposed into, per lane, from the ruling that stopped it. */
+const pendingSplit: Partial<Record<WorkerRole, SplitPart[] | undefined>> = {};
+
+/** The tracker's page for the task each supervised lane is on, kept for the question a freeze
+ *  writes — see `readTaskView`. */
+const supervisedContext: Partial<Record<WorkerRole, string>> = {};
+
+/** The question a stopped task is frozen with, per lane, from the ruling that stopped it. */
+const pendingFreeze: Partial<
+  Record<WorkerRole, { ask: string; summary?: string; verify?: string }>
+> = {};
+
+/**
+ * What a task is frozen with when the ruling named no question of its own.
+ *
+ * IT SAYS WHAT THE TASK IS. A question that names only a short id is unanswerable — the user is
+ * asked to decide the fate of something they cannot see (their own words, 2026-09-17: "why no
+ * context? I have no idea what that task is. fix harness to always provide context"). So the
+ * headline the tracker shows for the task is quoted into the question itself.
+ */
+function defaultFreeze(
+  reason: string,
+  taskView?: string,
+): { ask: string; summary: string; verify: string } {
+  const title = taskHeadline(taskView);
+  const names = title ? `the task "${title}"` : 'this task';
+  return {
+    ask: `The worker on ${names} was stopped by the supervisor: ${reason}. The supervisor could not settle this one on its own, which is why it is with you. Nothing will pick the task up until you answer, because the next worker would most likely go the same way. Should it be tried again as it stands, or does something about it need to change first?`,
+    summary: title
+      ? `retry "${clampLine(title, 60)}", or change it first?`
+      : 'retry the task, or change it first?',
+    verify: 'the user has said whether this task is retried as-is or reworked',
+  };
+}
+
+/** One line, at most `max` characters — for a question summary, which is read in a list. */
+function clampLine(text: string, max: number): string {
+  const one = text.replace(/\s+/g, ' ').trim();
+  return one.length <= max ? one : `${one.slice(0, max - 1)}…`;
+}
+
+/**
+ * A SUPERVISED RUN HAS ENDED — and only now may the task be touched (see `HarnessContext.onStopped`).
+ *
+ * `release` hands the task straight back to the pool, so a lane picks it up again within seconds.
+ * That is right only for a silence a judge could name as a one-off, and it is the judge's call
+ * alone: every other stop FREEZES the task with a parked question instead, which takes it out of
+ * the pool until the user answers. A task whose worker went silent is a task the next worker walks
+ * into the same way, and a lane quietly retrying it forever is the failure mode that hides.
+ */
+async function onSupervisorStop(stop: {
+  lane: WorkerRole;
+  taskId?: string;
+  reason: string;
+  release: boolean;
+}): Promise<void> {
+  const freeze = pendingFreeze[stop.lane];
+  const parts = pendingSplit[stop.lane];
+  const view = supervisedContext[stop.lane];
+  delete pendingFreeze[stop.lane];
+  delete pendingSplit[stop.lane];
+  clearSupervision(stop.lane);
+  // A triage worker holds a MESSAGE, not a task: there is nothing to freeze or release.
+  if (!stop.taskId || stop.lane === 'triage') {
+    void queueSnapshotPush();
+    return;
+  }
+  // THE TASK MAY HAVE MOVED ON WHILE THE RULING WAS BEING MADE. A judge takes minutes, and in that
+  // time the "silent" worker can finish: it marks the task done (or validating, or parks its own
+  // question) and only then exits. Every power below writes to the task, and each of them would
+  // undo that ending — a split would decompose finished work, a freeze would ask the user what to
+  // do about a task that is already done. `in_progress` is the only state that still means "this
+  // run is holding it", so it is the only state in which the supervisor is allowed to act.
+  if (!(await stillHeld(stop.taskId))) {
+    log(
+      `supervisor stands down on ${shortTaskId(stop.taskId)} — it changed state while the run was being judged`,
+    );
+    void queueSnapshotPush();
+    return;
+  }
+  // THE JUDGE DECIDED, so nobody is asked anything: the task is decomposed and its parts go back
+  // into the pool behind it. This is the answer to "it just threw a question for the user to decide
+  // to split that long task or retry — should have decided itself" (the user, 2026-09-17).
+  if (parts?.length) {
+    if (await applySplit(stop.taskId, parts, stop.reason)) {
+      void queueSnapshotPush();
+      return;
+    }
+    // The split was refused. Falling through FREEZES the task, which is right: the judge has just
+    // said this task is too big to finish in one run, so handing it back unchanged would spend
+    // another worker proving that again.
+  }
+  if (stop.release) {
+    try {
+      const db = await connectToRoot();
+      for (const released of await releaseStrandedTasks(db, [stop.taskId])) {
+        const line = `released ${released.id} back to the pool — the supervisor judged the silence a one-off, so the next worker starts clean`;
+        log(line);
+        recordActivity({ kind: 'system', text: line, taskId: released.id });
+      }
+    } catch (err) {
+      log(
+        `supervisor could not release ${stop.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    void queueSnapshotPush();
+    return;
+  }
+  const question = freeze ?? defaultFreeze(stop.reason, view);
+  try {
+    await runGuide(
+      [
+        'step',
+        JSON.stringify({
+          page: 'question',
+          task: stop.taskId,
+          ask: question.ask,
+          summary: question.summary ?? 'retry the task, or change it first?',
+          verify: question.verify ?? 'the user has said what happens to this task',
+          // The lane speaking for the worker it just stopped. The tracker refuses a park on an
+          // in-progress task from any caller that is not the holder's lane (it evicts the holder),
+          // and this IS that lane — with its worker already gone.
+          role: stop.lane,
+        }),
+      ],
+      { timeoutMs: 30_000 },
+    );
+    const line = `parked a question on ${shortTaskId(stop.taskId)} — it is out of the pool until you answer, so nothing retries the run that was stopped`;
+    log(line);
+    recordActivity({ kind: 'system', text: line, taskId: shortTaskId(stop.taskId) });
+  } catch (err) {
+    log(
+      `supervisor could not park a question on ${stop.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  void queueSnapshotPush();
+}
+
+/**
+ * Decompose a task into the parts the judge wrote, through the tracker's own `split` page.
+ *
+ * `researchGate:"no"` is sent with the parts because the gate is a question for an AGENT deciding
+ * whether to research first — the judge has already read the task and answered it by writing
+ * parts. Returns false if the tracker refused, and the caller then freezes the task instead of
+ * pretending the decomposition happened.
+ *
+ * The split hands the PARENT back to the pool itself (`handBackToPool` at the end of `runSplit`),
+ * so there is nothing to release afterwards: work resumes on the first part.
+ */
+async function applySplit(taskId: string, parts: SplitPart[], reason: string): Promise<boolean> {
+  try {
+    const out = await runGuide(
+      [
+        'step',
+        JSON.stringify({
+          page: 'split',
+          task: taskId,
+          researchGate: 'no',
+          parts: parts.map(p => ({
+            title: p.title,
+            verify: p.verify,
+            summary: p.summary ?? p.title,
+            ...(p.notes?.length ? { notes: p.notes } : {}),
+          })),
+        }),
+      ],
+      { timeoutMs: 60_000 },
+    );
+    // The tracker prints a ✓ line per successful split and re-prompts instead when it wants more
+    // (an unassigned note handle, a part without a verify). A re-prompt is a refusal.
+    if (!out.includes(`✓ split`)) {
+      log(`supervisor: the tracker did not take the split of ${taskId} — ${clampLine(out, 200)}`);
+      return false;
+    }
+    const line = `split ${shortTaskId(taskId)} into ${parts.length} subtask(s) — ${reason}. The parts are in the pool; nothing is waiting on you.`;
+    log(line);
+    recordActivity({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
+    return true;
+  } catch (err) {
+    log(
+      `supervisor could not split ${taskId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return false;
+  }
 }
 
 /**
@@ -905,6 +1527,35 @@ async function addTaskContext(taskId: string, note: string): Promise<void> {
 }
 
 /**
+ * THE USER MOVES A TASK IN THE QUEUE — by naming the neighbour it should land next to.
+ *
+ * Routed through the same `prioritize` page an agent would use, so its rules hold for the
+ * dashboard too: the rank is the MIDPOINT between the anchor and the mark past it (no renumbering
+ * of anything else), and an anchor carrying no mark of its own is given one so the two stay
+ * adjacent. That is why the webview sends a neighbour and never a number — the numbers are
+ * midpoints, and picking one here would be a second, drifting ordering rule.
+ *
+ * `why` records who moved it: a rank with no argument next to it reads as an accident, and the
+ * agents that print the order have no other way to tell a user's placement from a triage worker's.
+ */
+async function moveTask(taskId: string, before?: string, after?: string): Promise<void> {
+  const payload = JSON.stringify({
+    page: 'prioritize',
+    task: taskId,
+    ...(before ? { before } : {}),
+    ...(after ? { after } : {}),
+    why: 'placed here from the dashboard by the user',
+  });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  const where = before ? `above ${before}` : after ? `below ${after}` : 'at the end';
+  recordActivity({
+    kind: 'system',
+    text: `you moved ${shortTaskId(taskId)} ${where}`,
+    taskId: shortTaskId(taskId),
+  });
+}
+
+/**
  * The USER clears an answered Mechanism B note off the board. Routed through the SAME `step` page
  * an agent would use rather than writing the row here, so the page's refusals (unanswered note,
  * already acknowledged) hold for the dashboard too. Never a delete — see
@@ -912,6 +1563,22 @@ async function addTaskContext(taskId: string, note: string): Promise<void> {
  */
 async function acknowledgeNote(noteId: string): Promise<void> {
   const payload = JSON.stringify({ page: 'note', noteId, acknowledge: true });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+}
+
+/**
+ * The USER clears an answered/settled question off the board's answered list. Routed through the
+ * SAME `question` step page an agent would use, so its refusals (a question still open, an already
+ * acknowledged one) hold for the dashboard too. Never a delete — see
+ * `TaskQuestion.acknowledged_at`, and `{"page":"question","acknowledge":true}` reads the row back.
+ */
+async function acknowledgeQuestion(taskId: string, questionId: string): Promise<void> {
+  const payload = JSON.stringify({
+    page: 'question',
+    task: taskId,
+    question: questionId,
+    acknowledge: true,
+  });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
 }
 
@@ -1032,8 +1699,11 @@ function attachToRoot(context: vscode.ExtensionContext): void {
   if (!rootHasTracker()) return;
   void releaseStrandedHolds();
   try {
-    // One subscription at a time: re-attaching over a live one would orphan its live query.
-    boardWatch ??= watchBoard(scheduleLivePush);
+    // One subscription at a time: re-attaching over a live one would orphan its live query. An
+    // EXISTING watch is told to look again instead: it holds no timer, so a watch created against
+    // a root whose tracker was not up yet would otherwise never attach (see `watchBoard`).
+    if (boardWatch) boardWatch.retry();
+    else boardWatch = watchBoard(scheduleLivePush);
   } catch (err) {
     reportBoardIssue(
       `live tracker subscription failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -1091,47 +1761,23 @@ function createTrackerForWrite(): void {
   // Re-point the bridge at the folder that now has a tracker; the runtime built before it existed
   // was never connected (the board was empty by design).
   setGuideRuntime(root);
+  // `rootHasTracker` and the picker's list just changed on disk under the same root, so the cached
+  // scan is now the answer to the question as it stood one line ago.
+  invalidateConfigSection();
 }
 
-/** Build the full dashboard snapshot by querying the vendored tracker in-process. */
-async function buildSnapshot(): Promise<BoardSnapshot> {
-  const root = projectRootDir();
-  setGuideRuntime(root);
-  const projectDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
-  const roots = trackerRoots();
-  const hasTracker = hasGuideDir(root);
-  // A root with no tracker is NOT read: `getBoardData` connects, and connecting is what used to
-  // mint `.guide/` in whatever folder the panel happened to open on. An empty board with the
-  // picker on it is the honest answer — and the counts are empty by default, as asked.
-  const {
-    counts,
-    tasks,
-    questions,
-    notes,
-    workLogs,
-    liveLane,
-    nextTask,
-    error: boardError,
-  } = hasTracker
-    ? await getBoardData()
-    : {
-        counts: null,
-        tasks: [],
-        questions: [],
-        notes: [],
-        workLogs: [],
-        liveLane: null,
-        nextTask: null,
-        error: null,
-      };
-  // The workers' own progress/finding/decision lines, off rows this read already had in hand. No
-  // extra query: `foldWorkLog` ignores every line it has folded before.
-  // The set says which of these tasks a harness lane actually held, so a line written by another
-  // session against the same tracker is marked rather than read as this harness's own work.
-  // A worker's own work-log line is proof it is alive and working — feed it to the quiet clock too.
-  for (const line of foldWorkLog(workLogs, undefined, harnessHeldTasks())) {
-    noteTrackerWrite(line.taskId, line.at);
-  }
+/**
+ * THE CONFIG HALF OF A SNAPSHOT: everything a tracker write cannot change.
+ *
+ * Settings (profiles, roles, the active account, the watch flag), the CLI accounts found on disk,
+ * the discovered model rosters and the tracker-root scan. Split out so it can be cached as one
+ * thing and rebuilt on the events that actually move it — see `configSection` below.
+ */
+function readConfigSection(): {
+  dev: NonNullable<BoardSnapshot['dev']>;
+  rootHasTracker: boolean;
+  roots: TrackerRootOption[];
+} {
   const assignments = buildAssignments();
   const profiles = loadProfiles();
   // Discover which models each in-use backend (claude/opencode CLI) offers, so the dashboard can
@@ -1141,39 +1787,9 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
   for (const backend of new Set(profiles.map(p => p.backend))) {
     modelChoices.push({ backend, ...modelsFor(backend) });
   }
-  if (counts !== null && !boardError) stickyError = null;
-  else if (boardError) stickyError = boardError;
-  const snapshot: BoardSnapshot = {
-    connected: counts !== null,
-    projectDir,
-    root,
-    rootHasTracker: hasTracker,
-    roots,
-    error: stickyError,
-    counts: {
-      open: counts?.open ?? 0,
-      active: counts?.active ?? 0,
-      validating: counts?.validating ?? 0,
-      parked: counts?.parked ?? 0,
-      questions: counts?.questions ?? 0,
-      doneToday: 0,
-      triaging: counts?.triaging ?? 0,
-      unprocessed: counts?.unprocessed ?? 0,
-    },
-    tasks,
-    questions,
-    notes,
-    // The workers list is painted from the host's own worker registry, NOT rebuilt empty here: a
-    // running worker has to survive every repaint this snapshot competes with (the live tracker
-    // subscription pushes one on every write), or its row blinks in and out while it runs.
-    agents: agentsWithTaskSummaries(tasks),
-    activity: activityFeed(),
-    lane: laneState(liveLane, {
-      taskId: nextTask?.id ?? null,
-      taskSummary: nextTask?.summary ?? null,
-      resuming: nextTask?.resuming ?? false,
-      messages: counts?.unprocessed ?? 0,
-    }),
+  return {
+    roots: trackerRoots(),
+    rootHasTracker: hasGuideDir(projectRootDir()),
     dev: {
       guideCmd: 'in-process tracker',
       model: assignments.task?.model ?? DEFAULT_MODELS[0],
@@ -1190,6 +1806,134 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
       modelChoices,
       modelsLoading: modelsLoading(),
     },
+  };
+}
+
+/** Five seconds: long enough that a lane writing rows several times a second stops paying for a
+ *  config+disk pass on each one, short enough that a `.guide/` folder made by another process —
+ *  which fires no event here — still turns up in the picker while the reader is looking at it. */
+const CONFIG_TTL_MS = 5_000;
+const configSection = cachedFor(CONFIG_TTL_MS, readConfigSection);
+
+/** Re-read the settings half on the next snapshot. Called wherever the host CHANGES it. */
+export function invalidateConfigSection(): void {
+  configSection.invalidate();
+}
+
+/** Build the full dashboard snapshot by querying the vendored tracker in-process. */
+async function buildSnapshot(): Promise<BoardSnapshot> {
+  const root = projectRootDir();
+  setGuideRuntime(root);
+  setLogFileRoot(root);
+  const projectDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
+  // Settings, accounts and the root scan come from the config cache: none of them can be changed
+  // by a tracker write, and re-reading them on every work-log line was synchronous disk work on
+  // the extension host thread several times a second (see `config-cache.ts`).
+  const config = configSection.read(root);
+  const { roots, dev } = config;
+  const hasTracker = config.rootHasTracker;
+  // A root with no tracker is NOT read: `getBoardData` connects, and connecting is what used to
+  // mint `.guide/` in whatever folder the panel happened to open on. An empty board with the
+  // picker on it is the honest answer — and the counts are empty by default, as asked.
+  const {
+    counts,
+    tasks,
+    questions,
+    notes,
+    answeredQuestions,
+    answeredQuestionsMore,
+    workLogs,
+    liveLane,
+    nextTask,
+    error: boardError,
+  } = hasTracker
+    ? await getBoardData()
+    : {
+        counts: null,
+        tasks: [],
+        questions: [],
+        notes: [],
+        answeredQuestions: [],
+        answeredQuestionsMore: 0,
+        workLogs: [],
+        liveLane: null,
+        nextTask: null,
+        error: null,
+      };
+  // The workers' own progress/finding/decision lines, off rows this read already had in hand. No
+  // extra query: `foldWorkLog` ignores every line it has folded before.
+  // The set says which of these tasks a harness lane actually held, so a line written by another
+  // session against the same tracker is marked rather than read as this harness's own work.
+  // A worker's own work-log line is proof it is alive and working — feed it to the quiet clock too.
+  for (const line of foldWorkLog(workLogs, undefined, harnessHeldTasks())) {
+    // BOTH pieces of state: the board row the user reads, and the runtime clock that decides
+    // whether this run gets judged. Updating only the first is how a worker was painted as working
+    // and reported as "quiet for 601s" in the same minute (2026-09-17).
+    for (const lane of noteTrackerWrite(line.taskId, line.at)) noteWorkerActivity(lane);
+  }
+  // The "finished" tile, fed off the read this snapshot already did: the tracker's all-time `done`
+  // total goes in, the RISES in it come out as this window's completions (see activity.ts). Fed
+  // only on a healthy read — a failed one reports no total, and a missing total must not be read
+  // as the count dropping to zero.
+  // EVERY CHANGE OF KIND, RECORDED. Not every snapshot — see board-diagnostics.ts — but a board
+  // that stops holding work now leaves a line saying what it held a moment ago and which root and
+  // connection it was reading when it stopped.
+  const facts: BoardReadFacts = {
+    root,
+    hasTracker,
+    connected: counts !== null,
+    connection: describeStore(),
+    error: boardError ?? null,
+    tasks: tasks.length,
+    questions: questions.length,
+    remaining: counts?.remaining ?? null,
+    done: counts?.done ?? null,
+  };
+  const delta = boardReadDelta(lastBoardFacts, facts);
+  if (delta) log(delta);
+  lastBoardFacts = facts;
+  if (counts?.done !== undefined) noteDoneTotal(counts.done);
+  if (counts !== null && !boardError) stickyError = null;
+  else if (boardError) stickyError = boardError;
+  const snapshot: BoardSnapshot = {
+    connected: counts !== null,
+    projectDir,
+    root,
+    rootHasTracker: hasTracker,
+    roots,
+    error: stickyError,
+    // `?? null`, never `?? 0`: a failed or skipped tracker read has NO numbers, and printing zeros
+    // for them drew an empty folder over a tracker holding 46 open tasks (2026-09-17). Only
+    // `doneSession` is the host's own count, known whether or not the tracker answered.
+    counts: {
+      open: counts?.open ?? null,
+      active: counts?.active ?? null,
+      validating: counts?.validating ?? null,
+      blocked: counts?.blocked ?? null,
+      remaining: counts?.remaining ?? null,
+      parked: counts?.parked ?? null,
+      questions: counts?.questions ?? null,
+      doneSession: doneThisSession(),
+      triaging: counts?.triaging ?? null,
+      unprocessed: counts?.unprocessed ?? null,
+    },
+    tasks,
+    questions,
+    notes,
+    answeredQuestions,
+    answeredQuestionsMore,
+    // The workers list is painted from the host's own worker registry, NOT rebuilt empty here: a
+    // running worker has to survive every repaint this snapshot competes with (the live tracker
+    // subscription pushes one on every write), or its row blinks in and out while it runs.
+    agents: agentsWithTaskSummaries(tasks),
+    activity: activityFeed(),
+    lane: laneState(liveLane, {
+      taskId: nextTask?.id ?? null,
+      taskSummary: nextTask?.summary ?? null,
+      resuming: nextTask?.resuming ?? false,
+      messages: counts?.unprocessed ?? 0,
+    }),
+    dev,
   };
   lastSnapshot = snapshot;
   return snapshot;
@@ -1237,10 +1981,12 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
       rootHasTracker: rootHasTracker(),
       roots: trackerRoots(),
       error: message,
-      counts: emptyCounts(),
+      counts: unreadCounts(),
       tasks: [],
       questions: [],
       notes: [],
+      answeredQuestions: [],
+      answeredQuestionsMore: 0,
       agents: agentsWithTaskSummaries([]),
       activity: activityFeed(),
       lane: laneState(null),
@@ -1285,22 +2031,25 @@ function laneState(waitingAgent: null | string, nextUp?: LaneState['nextUp']): L
         ? { validate: heldReasons.validate }
         : {}),
     },
+    // Only for a lane that HAS a worker being judged. See `LaneSupervision`.
+    supervised: {
+      ...(supervised.task ? { task: supervised.task } : {}),
+      ...(supervised.triage ? { triage: supervised.triage } : {}),
+      ...(supervised.validate ? { validate: supervised.validate } : {}),
+    },
     waitingAgent,
     nextUp,
   };
 }
 
-function emptyCounts(): BoardCounts {
-  return {
-    open: 0,
-    active: 0,
-    validating: 0,
-    parked: 0,
-    questions: 0,
-    doneToday: 0,
-    triaging: 0,
-    unprocessed: 0,
-  };
+/**
+ * The counts for a snapshot whose tracker read did NOT happen — every number unknown, not zero.
+ * Zeros here are the 2026-09-17 report verbatim: a board reading 0 ready / 0 questions over a
+ * tracker holding 46 open tasks, because a failed read arrived as a claim. `doneSession` is the
+ * one number this host owns itself (it counts returns, not rows), so it stays real.
+ */
+function unreadCounts(): BoardCounts {
+  return { ...UNREAD_COUNTS, doneSession: doneThisSession() };
 }
 
 /**
@@ -1316,8 +2065,8 @@ function emptyCounts(): BoardCounts {
 const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
   try {
     const snap = await buildSnapshot();
-    post(panel?.webview, { type: 'snapshot', payload: snap });
-    post(boardView?.webview, { type: 'snapshot', payload: snap });
+    postBoard(panel?.webview, snap);
+    postBoard(boardView?.webview, snap);
     await maybeRefreshModels();
   } catch (err) {
     reportBoardIssue(`snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -1343,6 +2092,13 @@ function scheduleLivePush(): void {
   clearTimeout(livePushTimer);
   livePushTimer = setTimeout(() => {
     livePushTimer = undefined;
+    // THE VALIDATE LANE'S LIVE HALF. It holds no subscription of its own — the board watch already
+    // covers `task` — so this is where its backlog SELECT is re-run on a tracker write. Without it
+    // the lane heard only about tasks THIS window's task lane finished (`enqueue`), and a row
+    // another window moved to `validating` waited for a reload. Debounced with the paint rather
+    // than run per row event, unlike the claim check above: one `step` writes several rows and the
+    // lane only needs to look once at the settled result.
+    validateSupervisor?.wake();
     void queueSnapshotPush();
   }, LIVE_PUSH_DEBOUNCE_MS);
 }
@@ -1374,7 +2130,10 @@ function maybeRefreshModels(): Promise<void> {
         const loaded = modelsLoading() !== (lastSnapshot.dev?.modelsLoading ?? false);
         const changed =
           loaded || [...backends].some(b => currentSources.get(b) !== previousSources.get(b));
-        if (changed) queueSnapshotPush();
+        if (changed) {
+          invalidateConfigSection();
+          queueSnapshotPush();
+        }
       }
     })
     .catch(() => {
@@ -1385,6 +2144,60 @@ function maybeRefreshModels(): Promise<void> {
 function post(webview: undefined | vscode.Webview, msg: HostMessage): void {
   webview?.postMessage(msg);
 }
+
+/**
+ * One frame stream PER WEBVIEW, held against the webview object itself so a panel that is closed
+ * and reopened is a new reader with a new baseline — never a continuation of the old one's version
+ * numbers. A `WeakMap` because the host has no business keeping a disposed webview alive.
+ */
+const frameSenders = new WeakMap<vscode.Webview, FrameSender>();
+
+function senderFor(webview: vscode.Webview): FrameSender {
+  const held = frameSenders.get(webview);
+  if (held) return held;
+  const made = createFrameSender();
+  frameSenders.set(webview, made);
+  return made;
+}
+
+/**
+ * Push the board to one webview as the smallest frame that gets it there: a full snapshot for a
+ * reader with no baseline, a patch for one that has it, and NOTHING when the board is unchanged.
+ *
+ * The ack ordering the optimistic store depends on survives this: `handleIntent` awaits the push
+ * before acking, so whatever frame this posted (including none, when the intent changed nothing
+ * the board paints) is already queued ahead of the ack.
+ */
+function postBoard(webview: undefined | vscode.Webview, snapshot: BoardSnapshot): void {
+  if (!webview) return;
+  const frame = senderFor(webview).next(snapshot);
+  if (!frame) return;
+  // RECORDED AT THE DOOR. The board can go blank for two unrelated reasons — a read that came back
+  // empty, or a healthy read reaching the reader as a frame that empties its list — and from the
+  // outside they look identical. `BOARD` lines cover the first; this covers the second.
+  const reader = webview === panel?.webview ? 'panel' : 'view';
+  const seen = frameTasks.get(webview) ?? null;
+  const { line, tasks } = frameDelta(reader, seen, frame);
+  if (tasks !== null) frameTasks.set(webview, tasks);
+  if (line) log(line);
+  webview.postMessage(frame);
+}
+
+/**
+ * The store the board is being answered by, in one token. `mem` is an in-process engine, which is
+ * a TEST shape and must never be what a real board reads; anything else names the daemon's port
+ * and namespace, which is what distinguishes this project's tracker from another project's that
+ * merely shares the legacy `agent` namespace.
+ */
+function describeStore(): string {
+  if (process.env.GUIDE_ENGINE === 'mem') return 'mem (in-process)';
+  const open = openedConnection();
+  if (!open) return 'not opened';
+  return `daemon:${open.port}/${open.namespace} for ${open.root}`;
+}
+
+/** How many tasks each reader was last SENT, so a frame that changes that count is worth a line. */
+const frameTasks = new WeakMap<vscode.Webview, number>();
 
 /** The webview's HTML shell: a Vue SPA mounted into a plain document. */
 function webviewHtml(webview: vscode.Webview, context: vscode.ExtensionContext): string {
