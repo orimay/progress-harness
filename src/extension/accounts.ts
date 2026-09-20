@@ -79,6 +79,23 @@ export function claudeDirIdentity(dir: string): null | { email?: string; org?: s
 }
 
 /**
+ * The config directory an ADDED Claude account id names — and null for anything that must not be
+ * deleted or pointed at.
+ *
+ * Deleting an account means deleting a directory, so the id is the ONLY thing that travels from
+ * the panel and the path is derived here rather than sent. Null covers every case that is not one
+ * of the extension's own accounts: the CLI's current sign-in (`claude:default`, which lives in
+ * `~/.claude` and is not the extension's to remove), an opencode row, and any name carrying a
+ * separator or a dot segment that could climb out of the root.
+ */
+export function addedAccountDir(root: string, accountId: string): null | string {
+  const name = accountId.startsWith('claude:') ? accountId.slice('claude:'.length) : '';
+  if (name === '' || accountId === CLAUDE_DEFAULT_ID) return null;
+  if (!/^[a-z0-9._-]+$/.test(name) || name === '.' || name === '..') return null;
+  return join(root, name);
+}
+
+/**
  * The extra Claude accounts under one root directory — the whole of config-dir discovery.
  *
  * This REPLACES the credential-profile scan the panel used to do. That scan read

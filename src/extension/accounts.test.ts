@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DiscoveredAccount, Profile } from '../shared/protocol.ts';
 import {
   type AccountScanIo,
+  addedAccountDir,
   adoptStoredProfile,
   CLAUDE_DEFAULT_ID,
   claudeAccountId,
@@ -169,5 +170,34 @@ describe('claudeAccountId', () => {
   it('names the current sign-in without pretending it has a config directory of its own', () => {
     expect(claudeAccountId('')).toBe(CLAUDE_DEFAULT_ID);
     expect(claudeAccountId('work')).toBe('claude:work');
+  });
+});
+
+describe('which directory the panel is allowed to delete', () => {
+  const ROOT = '/Users/x/.claude-accounts';
+
+  it('resolves an account this panel added to the directory it made for it', () => {
+    expect(addedAccountDir(ROOT, 'claude:work')).toBe(`${ROOT}/work`);
+  });
+
+  it('refuses the sign-in the panel never created a directory for', () => {
+    // Deleting this one would sign the user out of their own Claude Code, from a row that only
+    // ever meant "the account you are already using".
+    expect(addedAccountDir(ROOT, CLAUDE_DEFAULT_ID)).toBeNull();
+  });
+
+  it('refuses an account that is not a Claude config directory at all', () => {
+    expect(addedAccountDir(ROOT, OPENCODE_ID)).toBeNull();
+    expect(addedAccountDir(ROOT, 'work')).toBeNull();
+  });
+
+  it('refuses any id that could reach outside the accounts root', () => {
+    // The webview sends an id, never a path: the path is derived here, so a crafted id must not be
+    // able to name a directory the panel did not make.
+    expect(addedAccountDir(ROOT, 'claude:..')).toBeNull();
+    expect(addedAccountDir(ROOT, 'claude:../../.claude')).toBeNull();
+    expect(addedAccountDir(ROOT, 'claude:work/../..')).toBeNull();
+    expect(addedAccountDir(ROOT, 'claude:/etc')).toBeNull();
+    expect(addedAccountDir(ROOT, 'claude:')).toBeNull();
   });
 });

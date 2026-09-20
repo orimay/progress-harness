@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { join } from 'path';
 import { RecordId } from 'surrealdb';
 import * as vscode from 'vscode';
@@ -28,6 +29,7 @@ import {
   setGuideDirCreation,
 } from '../tracker/db/guide-dir.ts';
 import { findTaskByShortId, listTasksAwaitingValidation } from '../tracker/db/tasks.ts';
+import { addedAccountDir } from './accounts.ts';
 import {
   activityFeed,
   doneThisSession,
@@ -690,6 +692,8 @@ async function runIntent(
       return acknowledgeQuestion(msg.taskId, msg.questionId).then(queueSnapshotPush);
     case 'addClaudeAccount':
       return addClaudeAccount();
+    case 'removeClaudeAccount':
+      return removeClaudeAccount(msg.accountId);
     case 'addTaskContext':
       return addTaskContext(msg.taskId, msg.note).then(queueSnapshotPush);
     case 'boot':
@@ -891,6 +895,49 @@ async function addClaudeAccount(): Promise<void> {
     ...(open ? [open] : []),
   );
   if (picked === open && outcome.url) await vscode.env.openExternal(vscode.Uri.parse(outcome.url));
+}
+
+/**
+ * DELETE AN ADDED CLAUDE ACCOUNT — the profile that runs as it AND the config directory that holds
+ * its sign-in, which is the account itself.
+ *
+ * "Stop using" next to it is the reversible one: it drops the profile and leaves the account
+ * signed in, one click from being used again. This is the other half the panel was missing —
+ * there was no way to get rid of an account added by mistake, or one signed in as the wrong
+ * person, short of deleting a directory by hand.
+ *
+ * It only ever deletes directories the extension made: the path is DERIVED from the account id by
+ * `addedAccountDir`, which answers null for the CLI's own sign-in, for opencode and for any name
+ * that could climb out of `~/.claude-accounts`. The confirmation is modal and names the account,
+ * because the sign-in inside really is destroyed — signing it back in means the browser again.
+ */
+async function removeClaudeAccount(accountId: string): Promise<void> {
+  const dir = addedAccountDir(claudeAccountsRoot(), accountId);
+  if (!dir) {
+    vscode.window.showWarningMessage(
+      `progress-harness: ${accountId} is not an account this panel added, so it cannot delete it. The CLI's own sign-in is managed with the CLI (claude auth logout).`,
+    );
+    return;
+  }
+  const label = discoverAccounts().find(a => a.id === accountId)?.label ?? accountId;
+  const confirmed = await vscode.window.showWarningMessage(
+    `Delete the Claude account “${label}”?`,
+    {
+      modal: true,
+      detail: `Its config directory ${dir} is removed, which signs that account out on this machine. Any role running as it falls back to the default account. Signing it in again means going through the browser again.`,
+    },
+    'Delete account',
+  );
+  if (confirmed !== 'Delete account') return; // dismissed — nothing deleted
+
+  const profile = loadProfiles().find(p => p.claudeConfigDir === dir);
+  if (profile) await deleteProfile(profile.name);
+  rmSync(dir, { force: true, recursive: true });
+  invalidateConfigSection();
+  await queueSnapshotPush();
+  vscode.window.showInformationMessage(
+    `progress-harness: deleted the Claude account “${label}” and its config directory.`,
+  );
 }
 
 /**

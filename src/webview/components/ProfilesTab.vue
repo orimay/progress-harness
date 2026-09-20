@@ -81,6 +81,7 @@
       @set-active="(name: string) => send({ type: 'setActiveProfile', name })"
       @remove="(name: string) => send({ type: 'deleteProfile', name })"
       @add-claude-account="send({ type: 'addClaudeAccount' })"
+      @delete-account="(accountId: string) => send({ type: 'removeClaudeAccount', accountId })"
     />
 
     <div :class="ui.head()">

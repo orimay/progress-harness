@@ -14,7 +14,7 @@
 
   const props = defineProps<{ row: AccountRow; backendLabel: string; backendOk: boolean }>();
 
-  defineEmits<{ use: []; setActive: []; remove: [] }>();
+  defineEmits<{ use: []; setActive: []; remove: []; deleteAccount: [] }>();
 
   const initial = computed(() => (props.row.account.label.trim().charAt(0) || '?').toUpperCase());
 
@@ -28,6 +28,12 @@
   const useBusy = computed(() => isBusy(controlKey('useAccount', props.row.account.id)));
   const activeBusy = computed(() => isBusy(controlKey('setActiveProfile', profileName.value)));
   const removeBusy = computed(() => isBusy(controlKey('deleteProfile', profileName.value)));
+  // Only an account the panel ADDED can be deleted: the CLI's own sign-in carries no config
+  // directory of ours, and deleting it is the CLI's business, not this panel's.
+  const deletable = computed(() => (props.row.account.claudeConfigDir ?? '') !== '');
+  const deleteBusy = computed(() =>
+    isBusy(controlKey('removeClaudeAccount', props.row.account.id)),
+  );
 
   const uiFn = tv({
     slots: {
@@ -167,6 +173,23 @@
             @click="$emit('remove')"
           >
             {{ removeBusy ? 'Stopping…' : 'Stop using' }}
+          </button>
+          <button
+            v-if="deletable"
+            :class="ui.button({ intent: 'danger' })"
+            :disabled="deleteBusy"
+            :aria-busy="deleteBusy"
+            :title="
+              deleteBusy
+                ? BUSY_TITLE
+                : `Delete this account: its config directory (${row.account.claudeConfigDir}) is removed, which signs it out on this machine. Asks first. Signing it back in means going through the browser again.`
+            "
+            :aria-label="
+              deleteBusy ? 'Deleting this account — waiting for the board' : 'Delete account'
+            "
+            @click="$emit('deleteAccount')"
+          >
+            {{ deleteBusy ? 'Deleting…' : 'Delete account' }}
           </button>
         </span>
       </div>

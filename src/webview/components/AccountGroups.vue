@@ -28,6 +28,7 @@
     setActive: [name: string];
     remove: [name: string];
     addClaudeAccount: [];
+    deleteAccount: [accountId: string];
   }>();
 
   /** Making the account directory and opening its terminal is a host round-trip, so the button
@@ -128,6 +129,7 @@
           @use="$emit('use', row.account.id)"
           @set-active="$emit('setActive', row.profile?.name ?? row.account.id)"
           @remove="$emit('remove', row.profile?.name ?? row.account.id)"
+          @delete-account="$emit('deleteAccount', row.account.id)"
         />
       </div>
     </section>

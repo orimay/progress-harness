@@ -52,6 +52,7 @@ function subjectOf(intent: WebviewIntentBody): undefined | string {
     case 'deleteProfile':
     case 'setActiveProfile':
       return intent.name;
+    case 'removeClaudeAccount':
     case 'useAccount':
       return intent.accountId;
     case 'setRoleBinding':

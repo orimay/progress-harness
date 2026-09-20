@@ -252,10 +252,15 @@ export type WebviewIntentBody =
    *  carried a hand-built `Profile` and was how a typed slot name got in. */
   | { type: 'useAccount'; accountId: string }
   /** "Add a Claude account": create a fresh Claude config directory under `~/.claude-accounts` and
-   *  open a terminal running `claude` inside it, so the user signs that account in ONCE. Only the
-   *  user can do the sign-in, so the host's part ends at making the directory and opening the
-   *  terminal; the account appears in this panel by itself once its config carries an identity. */
+   *  run `claude auth login` for it, which opens the user's BROWSER. The approval happens there,
+   *  as them — the host waits for the CLI to finish and then reads the account's email back out of
+   *  the directory, so the row labels itself. */
   | { type: 'addClaudeAccount' }
+  /** "Delete account": forget an ADDED Claude account entirely — its stored profile, and the
+   *  config directory holding its sign-in. The account id is all that travels: the host derives
+   *  the directory from it and refuses anything that is not one of its own, so no path the webview
+   *  invents can be deleted. The CLI's own account (`claude:default`) is not deletable at all. */
+  | { type: 'removeClaudeAccount'; accountId: string }
   | { type: 'webviewEcho' }
   | { type: 'webviewError'; message: string; stack?: string };
 
