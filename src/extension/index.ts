@@ -50,7 +50,9 @@ import { resolveAssignments } from './assignments.ts';
 import { boardReadDelta, frameDelta, type BoardReadFacts } from './board-diagnostics.ts';
 import { createFrameSender, type FrameSender } from './board-frames.ts';
 import { capturedMessageId, captureWords } from './capture-intent.ts';
+import { startClaudeLogin } from './claude-login.ts';
 import { cachedFor } from './config-cache.ts';
+import { resolveExecutable } from './exec.ts';
 import {
   type BoardWatch,
   connectGuide,
@@ -811,45 +813,84 @@ async function runIntent(
 }
 
 /**
- * ADD A SECOND CLAUDE ACCOUNT — the whole of what the host can do for one, which is less than it
- * looks and deliberately so.
+ * ADD A SECOND CLAUDE ACCOUNT — name it, and the browser does the rest.
  *
  * Claude Code holds exactly ONE account per config directory and has no flag to pick another
  * (measured on 2.1.275: `claude --profile foo` answers `error: unknown option '--profile'`). So an
  * extra account is an extra config directory, selected at spawn time with `CLAUDE_CONFIG_DIR`.
- * This makes that directory and opens a terminal running `claude` inside it — and then STOPS,
- * because the sign-in is an interactive OAuth flow that only the user can complete. Nothing is
- * signed in on their behalf and no credential is read, written or moved here.
+ * This makes that directory and then runs the sign-in for it: `claude auth login` opens the user's
+ * browser, takes the approval back over its own loopback callback and writes the account into the
+ * directory — no terminal, no `/login`, nothing to paste (see `startClaudeLogin`).
  *
- * The account appears in the Profiles panel by itself: an empty directory is already listed (saying
- * it is waiting to be signed in), and the row picks up that account's own email as soon as the
- * sign-in writes it into the directory's `.claude.json`.
+ * What the host does NOT do is sign in as anybody. The approval happens in the user's browser as
+ * their browser session; this waits for the CLI to exit and then reads one field, the new
+ * account's email, back out of the directory so the panel can label the row.
+ *
+ * The row exists from the moment the directory does, so a sign-in that is abandoned or fails still
+ * leaves a usable account-in-waiting rather than nothing — and the notification hands back the
+ * sign-in URL to open by hand when the browser never came up.
  */
 async function addClaudeAccount(): Promise<void> {
   const typed = await vscode.window.showInputBox({
     title: 'Add a Claude account',
-    prompt: `A name for this account's config directory under ${claudeAccountsRoot()}. It becomes the account's key, so keep it short — "work" is the usual one.`,
+    prompt: `A name for this account's config directory under ${claudeAccountsRoot()}. It becomes the account's key, so keep it short — "work" is the usual one. Your browser opens next to sign it in.`,
     value: 'work',
     validateInput: v =>
       v.trim() === '' ? 'Give the account a name — it is the directory it lives in.' : null,
   });
   if (typed === undefined) return; // dismissed — nothing made, nothing to repaint
+  const name = accountDirName(typed);
   const dir = createClaudeAccountDir(typed);
-  // The terminal is the point: `/login` is interactive, and this is the one step of the whole
-  // feature that cannot be done for the user. CLAUDE_CONFIG_DIR is set on the terminal itself, so
-  // whatever they run in it — `claude`, `/login`, `/status` — acts on this account and not theirs.
-  const terminal = vscode.window.createTerminal({
-    name: `Claude · ${accountDirName(typed)}`,
-    env: { CLAUDE_CONFIG_DIR: dir },
-  });
-  terminal.show();
-  terminal.sendText('claude');
-  vscode.window.showInformationMessage(
-    `progress-harness: sign in to this account in the terminal that just opened (run /login). Its config directory is ${dir}. It is already in the Profiles panel, and shows its email once the sign-in lands.`,
-  );
-  // The directory exists NOW, so the panel should show its row now rather than after the sign-in.
+  // The directory exists NOW, so the panel shows its row while the sign-in is still running rather
+  // than only after it lands.
   invalidateConfigSection();
-  return queueSnapshotPush();
+  await queueSnapshotPush();
+
+  const exe = resolveExecutable('claude');
+  if (!exe) {
+    vscode.window.showErrorMessage(
+      `progress-harness: made the config directory ${dir}, but no claude CLI is on PATH to sign it in with.`,
+    );
+    return;
+  }
+
+  const outcome = await vscode.window.withProgress(
+    {
+      cancellable: true,
+      location: vscode.ProgressLocation.Notification,
+      title: `Signing in the Claude account "${name}" — approve it in your browser`,
+    },
+    async (progress, token) => {
+      const run = startClaudeLogin({
+        configDir: dir,
+        exe,
+        onUrl: () => {
+          progress.report({ message: 'Waiting for the browser…' });
+        },
+      });
+      token.onCancellationRequested(() => {
+        run.cancel();
+      });
+      return run.done;
+    },
+  );
+
+  // Whatever happened, the directory may now carry an account — repaint before saying anything.
+  invalidateConfigSection();
+  await queueSnapshotPush();
+
+  if (outcome.ok) {
+    vscode.window.showInformationMessage(
+      `progress-harness: Claude account "${name}" is signed in${outcome.email ? ` as ${outcome.email}` : ''}${outcome.org ? ` (${outcome.org})` : ''}. Workers can run as it now — it is in the Profiles panel.`,
+    );
+    return;
+  }
+  const open = outcome.url ? 'Open the sign-in page' : undefined;
+  const picked = await vscode.window.showWarningMessage(
+    `progress-harness: the sign-in for "${name}" did not finish. Its config directory ${dir} is in the Profiles panel and waiting — press Add an account again with the same name to retry.`,
+    ...(open ? [open] : []),
+  );
+  if (picked === open && outcome.url) await vscode.env.openExternal(vscode.Uri.parse(outcome.url));
 }
 
 /**

@@ -60,6 +60,24 @@ export interface ClaudeAccountDir {
   org?: string;
 }
 
+/** The account ONE config directory is signed in as, from the `oauthAccount` its own
+ *  `.claude.json` carries. Identity fields only: that file also holds live tokens, and nothing
+ *  else in it is read, logged or put on the wire. Null when nobody has signed the directory in.
+ *  Also what `startClaudeLogin` checks after a sign-in, so both halves agree on what signed-in
+ *  means. */
+export function claudeDirIdentity(dir: string): null | { email?: string; org?: string } {
+  try {
+    const acc = (
+      JSON.parse(readFileSync(join(dir, '.claude.json'), 'utf8')) as {
+        oauthAccount?: { emailAddress?: string; organizationName?: string };
+      }
+    ).oauthAccount;
+    return acc ? { email: acc.emailAddress, org: acc.organizationName } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The extra Claude accounts under one root directory — the whole of config-dir discovery.
  *
@@ -91,17 +109,10 @@ export function scanClaudeAccountDirs(root: string): ClaudeAccountDir[] {
     } catch {
       continue;
     }
-    let identity: undefined | { emailAddress?: string; organizationName?: string };
-    try {
-      identity = (
-        JSON.parse(readFileSync(join(dir, '.claude.json'), 'utf8')) as {
-          oauthAccount?: { emailAddress?: string; organizationName?: string };
-        }
-      ).oauthAccount;
-    } catch {
-      /* not signed in yet (or unreadable) — the directory is still an account-in-waiting */
-    }
-    out.push({ name, dir, email: identity?.emailAddress, org: identity?.organizationName });
+    // Not signed in yet (or unreadable) reads as null — the directory is still an
+    // account-in-waiting, and the panel says so in the row.
+    const identity = claudeDirIdentity(dir);
+    out.push({ name, dir, email: identity?.email, org: identity?.org });
   }
   return out;
 }
@@ -157,7 +168,7 @@ export function enumerateAccounts(io: AccountScanIo): DiscoveredAccount[] {
         label: a.email ?? a.name,
         detail: a.email
           ? `a second Claude account, signed in${a.org ? ` in ${a.org}` : ''} under its own config directory ${a.dir} — workers run as it with CLAUDE_CONFIG_DIR set to that directory`
-          : `a Claude config directory (${a.dir}) that nobody has signed in yet — open a terminal there with CLAUDE_CONFIG_DIR set and run claude /login once, and this row shows that account's email`,
+          : `a Claude config directory (${a.dir}) that nobody has signed in yet — press Add an account with the name ${a.name} to run its browser sign-in again, and this row shows that account's email`,
         claudeConfigDir: a.dir,
       });
     }

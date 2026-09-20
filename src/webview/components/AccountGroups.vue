@@ -97,8 +97,8 @@
           >{{ g.rows.length }} account{{ g.rows.length === 1 ? '' : 's' }}</span
         >
         <!-- Claude Code has no way to hold two accounts in one config, so a second account IS a
-             second config directory. This makes that directory and opens a terminal in it; the
-             sign-in inside it is interactive and only the user can do it. -->
+             second config directory. This makes that directory and runs `claude auth login` for
+             it, which opens the browser; the approval happens there, as the user. -->
         <button
           v-if="g.backend === 'claude'"
           :class="ui.add()"
@@ -107,7 +107,7 @@
           :title="
             addBusy
               ? BUSY_TITLE
-              : 'Add another Claude account: this makes a config directory for it under ~/.claude-accounts and opens a terminal running claude there, where you sign that account in once. It then appears in this list with its own email, and workers bound to it run with CLAUDE_CONFIG_DIR pointing at that directory.'
+              : 'Add another Claude account: name it, and your browser opens to sign that account in. It then appears in this list with its own email, and workers bound to it run with CLAUDE_CONFIG_DIR pointing at its own config directory under ~/.claude-accounts.'
           "
           :aria-label="
             addBusy ? 'Adding a Claude account — waiting for the board' : 'Add a Claude account'
