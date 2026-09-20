@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureGuideDir } from './guide-dir.ts';
 
@@ -44,22 +44,81 @@ export function readOrCreateNamespace(root: string): string {
 
   const legacyStoreExists = existsSync(join(root, '.guide', 'db'));
   const namespace = legacyStoreExists ? LEGACY_NAMESPACE : randomNamespace();
+
+  // Exactly ONE of N cold processes on a brand-new project publishes the namespace and the rest
+  // read what it published. A plain write here was a check-then-write race, and it was the root
+  // cause of the cold-start storm (task 39c1zxd3h54san633zuw): ten simultaneous first runs each
+  // generated their OWN random namespace and each overwrote the file, so the lane that spawned the
+  // daemon served namespace X while every other lane looked for namespace Y, found "somebody
+  // else's daemon" on the port, refused to adopt it — correctly — and spawned a second writer on
+  // the one surrealkv store. It also splits the project's own data across namespaces in that
+  // store, which is how a tracker reads back empty.
+  if (publishNamespace(path, namespace)) return namespace;
+
+  // We lost. Theirs wins, always — it is the one the daemon may already be serving. There is no
+  // correct value to invent once another lane has created the file, so wait for their contents
+  // rather than falling back to the namespace we just minted.
+  return awaitNamespaceFile(path);
+}
+
+/**
+ * Put `namespace` at `path` so that it is visible to other lanes only once it is COMPLETE, and so
+ * that only one lane can ever succeed. True when this lane is the one that published it.
+ *
+ * `writeFileSync(..., { flag: 'wx' })` gets the second half right and the first half wrong: it
+ * creates the file and only THEN writes into it, so for a moment the file exists and is EMPTY.
+ * A loser reading inside that window saw no namespace and minted its own — the same split-
+ * namespace outcome the `wx` flag was added to prevent, just through a narrower window (observed
+ * 2026-09-17: six distinct namespaces against one recorded file, under full-suite load).
+ * Writing the contents to a temp file first and then `link`ing it into place closes it: the link
+ * is atomic, it fails with EEXIST when somebody else already published, and the name never exists
+ * holding anything but the finished namespace.
+ */
+function publishNamespace(path: string, namespace: string): boolean {
+  const staging = `${path}.${process.pid}.${randomBytes(4).toString('hex')}`;
   try {
-    // `wx`, so exactly ONE of N cold processes on a brand-new project creates the namespace and
-    // the rest read what it created. A plain write here was a check-then-write race, and it was
-    // the root cause of the cold-start storm (task 39c1zxd3h54san633zuw): ten simultaneous first
-    // runs each generated their OWN random namespace and each overwrote the file, so the lane that
-    // spawned the daemon served namespace X while every other lane looked for namespace Y, found
-    // "somebody else's daemon" on the port, refused to adopt it — correctly — and spawned a second
-    // writer on the one surrealkv store. It also splits the project's own data across namespaces
-    // in that store, which is how a tracker reads back empty.
-    writeFileSync(path, `${namespace}\n`, { flag: 'wx' });
-    return namespace;
+    writeFileSync(staging, `${namespace}\n`, { flag: 'wx' });
+    linkSync(staging, path);
+    return true;
   } catch {
-    // Somebody created it between our read and our write: theirs wins, always — it is the one the
-    // daemon may already be serving.
-    return readNamespaceFile(path) ?? namespace;
+    return false;
+  } finally {
+    try {
+      unlinkSync(staging);
+    } catch {
+      // never created, or already gone — the link (if any) keeps the contents alive regardless
+    }
   }
+}
+
+/** How long a lane that lost the publish race waits for the winner's contents to appear. Orders
+ * of magnitude more than the write it is waiting on, because being slow here is harmless and
+ * guessing a namespace is not. */
+const NAMESPACE_WAIT_MS = 2_000;
+const NAMESPACE_POLL_MS = 5;
+
+/** The namespace another lane published at `path`, waiting briefly for it to become readable.
+ * Throws rather than returning a namespace this process minted itself: two lanes on different
+ * namespaces is the failure this whole file exists to prevent, and it is silent, whereas this is
+ * loud and names the file to delete. */
+function awaitNamespaceFile(path: string): string {
+  const deadline = Date.now() + NAMESPACE_WAIT_MS;
+  for (;;) {
+    const existing = readNamespaceFile(path);
+    if (existing !== undefined) return existing;
+    if (Date.now() >= deadline) break;
+    sleepSync(NAMESPACE_POLL_MS);
+  }
+  throw new Error(
+    `${path} exists but holds no namespace after ${NAMESPACE_WAIT_MS}ms. Another process created ` +
+      'it and never finished writing it; delete the file and run again.',
+  );
+}
+
+/** Block this thread for `ms`. Everything around it is synchronous, and the wait is a few
+ * milliseconds of somebody else's `write` returning. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /** The namespace recorded at `path`, or undefined when there is no usable one there yet. */
