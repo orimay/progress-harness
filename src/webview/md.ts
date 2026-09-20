@@ -3,6 +3,7 @@
  * our own tracker text). Everything is HTML-escaped first, so no raw tags ever survive the
  * renderer — the output is safe to drop into `v-html`.
  */
+import { linkifyTaskRefs } from './task-refs.ts';
 
 function esc(s: string): string {
   return s
@@ -20,13 +21,17 @@ function inline(s: string): string {
   for (let p = 0; p < parts.length; p++) {
     out += p % 2 === 1 ? `<code>${esc(parts[p])}</code>` : esc(parts[p]);
   }
-  return out
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(
-      /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-      '<a href="$2" target="_blank" rel="noopener">$1</a>',
-    );
+  // Task references LAST, over the assembled line: that way `task:<id>` written inside backticks
+  // is linked too, and no emphasis pass can run over the title text the link carries.
+  return linkifyTaskRefs(
+    out
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(
+        /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener">$1</a>',
+      ),
+  );
 }
 
 function block(text: string, level: number): string {

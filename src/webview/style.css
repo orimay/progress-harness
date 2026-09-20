@@ -92,5 +92,28 @@ body {
   color: rgb(125 211 252);
 }
 
+/* A `task:<id>` reference the Tasks tab can paint. A button, not an <a>: it navigates inside the
+   panel rather than to a URL, and a button is focusable and answers Enter/Space for free. */
+.task-ref {
+  font: inherit;
+  color: rgb(125 211 252);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+.task-ref:hover {
+  color: rgb(186 230 253);
+  text-decoration-style: solid;
+}
+/* The same reference when that task has left the Tasks tab: readable, and plainly not a link. */
+.task-ref-off {
+  color: rgb(161 161 170);
+  cursor: help;
+}
+
 /* The acceptance-criteria list used to be `.md-checklist`, whose ::before painted a ☐ that looked
    clickable and was not. Criteria are numbered in TaskRow.vue now, so the rule has no users. */

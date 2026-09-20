@@ -183,7 +183,10 @@
           },
           {
             id: 'av16v05lkh9s53os690h',
-            ask: 'The expanded task view opens with a wall of body text before anything scannable.',
+            ask:
+              'The expanded task view opens with a wall of body text before anything scannable. '  +
+              'Same complaint as task:1pqhc8zwiaocwgdbujw4, and it was first written up on '  +
+              'task:e4i700l5r32dsx0mwort, which is finished and no longer on this list.',
             state: 'blocked',
             stateRaw: 'questions',
             summary: 'Task view leads with the long description; rework the layout',
@@ -220,7 +223,7 @@
             ask:
               'You asked for a rethink of the Progress Harness UI. Two ways to do it: (a) redesign the board ' +
               'wholesale — new layout, new information hierarchy; or (b) fix the current layout in place, ' +
-              'control by control. Which do you want?',
+              'control by control. Which do you want? It decides task:wgsyhjqw4cnguul50x51 too.',
             verify: 'The user names (a) or (b), and the redesign follows it.',
             askedAt: '2026-09-15T09:40:00.000Z',
           },
@@ -259,6 +262,36 @@
     // holds (its chip is a link), and a worker whose task has left that list — finished, or from
     // another tracker altogether (its chip is printed, not linked). The fixture used to carry
     // neither: the row had no `taskId` at all, so the link was never drawn in the preview.
+    // The feed, which is ALSO where a task's work log is painted: the `progress`, `finding` and
+    // `decision` lines are the workers' own work-log entries read back out of the tracker. The
+    // fixture quotes tasks the way workers actually do, by short id, so the link is exercised here.
+    activity: noroot
+      ? []
+      : [
+          {
+            id: 'ev1',
+            at: '2026-09-16T12:41:00.000Z',
+            kind: 'progress',
+            lane: 'task',
+            taskId: 'wgsyhjqw4cnguul50x51',
+            text: 'Wired the picker; the same control is needed on task:1pqhc8zwiaocwgdbujw4.',
+          },
+          {
+            id: 'ev2',
+            at: '2026-09-16T12:44:00.000Z',
+            kind: 'finding',
+            lane: 'task',
+            taskId: 'wgsyhjqw4cnguul50x51',
+            text: 'A worker spawned before the change keeps its model — same trap as `task:e4i700l5r32dsx0mwort`, which has left this board.',
+          },
+          {
+            id: 'ev3',
+            at: '2026-09-16T12:47:00.000Z',
+            kind: 'worker',
+            lane: 'validate',
+            text: 'worker validate finished (69s)',
+          },
+        ],
     agents: running
       ? [
           {

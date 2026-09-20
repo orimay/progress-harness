@@ -12,6 +12,7 @@
   import QuestionsTab from './components/QuestionsTab.vue';
   import TasksTab from './components/TasksTab.vue';
   import { activeTab, openTab, type TabName } from './nav';
+  import { handleTaskRefClick } from './task-refs';
   import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
 
   /** The tabs as they are PAINTED: sentence-case label plus the sentence that says what is on the
@@ -177,7 +178,12 @@
 </script>
 
 <template>
-  <div :class="ui.page()">
+  <!-- ONE delegated click for every `task:<id>` the markdown renderer paints: that markup is
+       raw `v-html` and cannot carry a listener of its own (see `task-refs.ts`). -->
+  <div
+    :class="ui.page()"
+    @click="handleTaskRefClick"
+  >
     <div :class="ui.bar()">
       <header :class="ui.header()">
         <div :class="ui.headerRow()">

@@ -256,7 +256,10 @@ const handlerOf = (tag: string): undefined | string => {
  */
 const LOCAL_HANDLERS: Record<string, string[]> = {
   'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)', 'expanded = !expanded'],
-  'App.vue': ['openTab(t.name)'],
+  // `handleTaskRefClick` is the one delegated listener behind every `task:<id>` the markdown
+  // renderer paints. It is not a control at all — it sits on the page wrapper, and all it does
+  // is move the view to the Tasks tab (see `task-refs.ts`).
+  'App.vue': ['openTab(t.name)', 'handleTaskRefClick'],
   'ErrorBanner.vue': ["emit('dismiss')"],
   // The flow board writes NOTHING: a stop is selected, a task is opened on the Tasks tab, and the
   // parked stop hands the reader to the Questions tab. All three only move the view.
