@@ -64,6 +64,7 @@ import {
 import { type HarnessContext, type WorkerAssignment } from './harness.ts';
 import { runWorker } from './harness.ts';
 import { intentFailureMessage } from './intent-failure.ts';
+import { intentListener } from './intent-listener.ts';
 import { appendLogLine, logFilePath, setLogFileRoot } from './log-file.ts';
 import { LEGACY_PAUSED_KEY, PAUSED_AT_ACTIVATION } from './paused-default.ts';
 import {
@@ -460,12 +461,10 @@ export function activate(context: vscode.ExtensionContext): void {
               ],
             };
             webviewView.webview.onDidReceiveMessage(
-              (msg: WebviewIntent) =>
-                void handleIntent(context, webviewView.webview, msg).catch(err => {
-                  reportBoardIssue(
-                    `intent ${msg.type} failed: ${err instanceof Error ? err.message : String(err)}`,
-                  );
-                }),
+              intentListener<WebviewIntent>(
+                msg => handleIntent(context, webviewView.webview, msg),
+                reportBoardIssue,
+              ),
             );
             webviewView.onDidDispose(() => {
               if (boardView === webviewView) boardView = undefined;
@@ -619,11 +618,16 @@ function openPanel(context: vscode.ExtensionContext): void {
     },
   );
 
+  // The SAME listener the activity-bar view gets. This used to catch the rejection into an empty
+  // block, under a comment claiming `handleIntent` had already reported it — it had not: it writes
+  // the output channel and answers the sender, and the sticky board line is `reportBoardIssue`,
+  // which only the caller can add. So an intent that threw was a visible line in the sidebar and
+  // silence here.
   panel.webview.onDidReceiveMessage(
-    (msg: WebviewIntent) =>
-      void handleIntent(context, panel!.webview, msg).catch(() => {
-        // Already reported to the output channel AND answered to the webview by `handleIntent`.
-      }),
+    intentListener<WebviewIntent>(
+      msg => handleIntent(context, panel!.webview, msg),
+      reportBoardIssue,
+    ),
     undefined,
     context.subscriptions,
   );
