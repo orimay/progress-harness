@@ -33,7 +33,7 @@ const briefOf = (over: Partial<WorkerBrief>): WorkerBrief => ({
 describe('worker command carries the chosen effort level', () => {
   it('passes a claude effort level as --effort, right after --model', () => {
     const { cmd, args } = workerCommand(briefOf({ effort: 'xhigh' }));
-    expect(cmd).toBe('claude');
+    expect(cmd.endsWith('claude')).toBe(true);
     const i = args.indexOf('--effort');
     expect(i).toBeGreaterThan(args.indexOf('--model'));
     expect(args[i + 1]).toBe('xhigh');
@@ -64,6 +64,31 @@ describe('worker command carries the chosen effort level', () => {
       }),
     );
     expect(args).not.toContain('--variant');
+  });
+
+  it('resolves `claude` to an absolute path when one exists, and falls back to the bare name', () => {
+    // Both halves of the resolution, driven through the real lookup rather than a stub of it:
+    // exec.ts searches PATH first, then a handful of conventional HOME locations.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-claude-resolve-'));
+    const stub = join(dir, 'claude');
+    writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+    chmodSync(stub, 0o755);
+    const empty = mkdtempSync(join(tmpdir(), 'ph-claude-empty-'));
+
+    const previousPath = process.env.PATH;
+    const previousHome = process.env.HOME;
+    try {
+      process.env.PATH = dir;
+      process.env.HOME = empty;
+      expect(workerCommand(briefOf({})).cmd).toBe(stub);
+
+      // Nothing named `claude` anywhere the resolver looks: the bare name is still what we spawn.
+      process.env.PATH = empty;
+      expect(workerCommand(briefOf({})).cmd).toBe('claude');
+    } finally {
+      process.env.PATH = previousPath;
+      process.env.HOME = previousHome;
+    }
   });
 
   it('the spawned process really receives --effort <level> in its argv', async () => {

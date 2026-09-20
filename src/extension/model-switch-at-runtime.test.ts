@@ -133,8 +133,9 @@ describe('model + effort changed while a worker runs', () => {
     // Sliced to the model-bearing head: a worker also carries `--settings` disabling this
     // machine's plugins (see `worker-plugins.test.ts`), which says nothing about the model.
     const next = lane.workers[1].argv.slice(0, 12);
-    expect(next).toEqual([
-      'claude',
+    // argv[0] is the resolved `claude` — an absolute path wherever one is on disk.
+    expect(next[0].endsWith('claude')).toBe(true);
+    expect(next.slice(1)).toEqual([
       '-p',
       '--model',
       'claude-opus-5',

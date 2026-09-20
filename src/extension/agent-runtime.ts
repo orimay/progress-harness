@@ -438,7 +438,11 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
   // the default account's config out from under it (its json lives at `~/.claude.json`, outside
   // `~/.claude`), which is exactly the breakage this flag-free mechanism avoids.
   const configDir = brief.profile.claudeConfigDir ?? '';
-  return { cmd: 'claude', args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+  // Resolved the same way `opencode` is above: a bare name is looked up in the spawn's inherited
+  // PATH, and an extension host that inherited a sandbox-thinned one (no ~/.local/bin) would fail
+  // every claude worker with an async ENOENT. The bare name stays as the fallback.
+  const base = resolveExecutable('claude') ?? 'claude';
+  return { cmd: base, args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
 }
 
 /**
