@@ -18,14 +18,14 @@
     laneAgents,
     LOOK_AGAIN_TITLE,
     offBoardTaskTitle,
-    ROLE_TITLE,
     quietFor,
     quietTitle,
+    ROLE_TITLE,
     runningFor,
     taskLinkTitle,
     workerAliveTitle,
   } from '../useBoard';
-  import { workerTally, workersRunningText } from '../worker-count';
+  import { workersRunningText, workerTally } from '../worker-count';
 
   /**
    * "IS ANYTHING HAPPENING RIGHT NOW?" — the first question anyone opening this panel has, and
@@ -133,6 +133,9 @@
       hint: 'text-[11px] text-zinc-500',
       finishing: 'text-[11px] text-amber-300',
       reason: 'text-[11px] text-rose-300',
+      /** The same line for a lane that is not FAULTED — under supervision, or idle with a backlog
+       *  it cannot serve. Red there would read as a crash on a lane that is working correctly. */
+      calmReason: 'text-[11px] text-zinc-400',
       lanes: 'space-y-2',
       lane: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-3 py-2 space-y-1 min-w-0',
       laneHead: 'flex items-center gap-2 flex-wrap',
@@ -188,8 +191,16 @@
         true: { dot: 'bg-emerald-400' },
         false: { dot: 'bg-zinc-600' },
       },
+      // THE DOT SAYS WHAT THE PILL SAYS. A lane under supervision is painted violet on its pill
+      // and its status line; the worker's own dot stayed alive-green (or grey), so the one place
+      // the eye lands first — the row of the worker being judged — was the one place that did not
+      // show it. Declared after `alive` so its colour wins the merge. Reported 2026-09-21.
+      supervised: {
+        true: { dot: 'bg-violet-400' },
+        false: {},
+      },
     },
-    defaultVariants: { tone: 'idle', intent: 'secondary', alive: true },
+    defaultVariants: { tone: 'idle', intent: 'secondary', alive: true, supervised: false },
   });
 
   const ui = uiFn();
@@ -203,6 +214,8 @@
     held: heldTitle(),
     paused:
       'Automatic spawning is switched off for this lane — press the Continue work button above to start it.',
+    supervised:
+      'This lane’s last worker came back having done nothing, and the supervisor is deciding what the next one gets — a handoff note on the task, the task broken into parts, or a question for you. The lane is not idle and it has not lost the work: it picks it back up the moment the ruling lands.',
   };
 
   /** The phase word as it is PAINTED. `paused`/`idle` are this tool's words; these are the user's.
@@ -213,6 +226,7 @@
     working: 'working',
     held: 'cannot start',
     paused: 'starting nothing new',
+    supervised: 'under supervision',
   };
 
   /** Keep a task summary readable inside a button without hiding which task it names. */
@@ -310,7 +324,16 @@
       const role = copy.role;
       const phase = props.lane[role] ?? LanePhase.idle;
       // The supervisor's own sentence, only while this lane is the one that is held.
-      const reason = phase === LanePhase.held ? props.lane.heldReason?.[role] : undefined;
+      // The lane's own sentence, whenever it is not working — held, under supervision, or idle
+      // with a backlog it cannot serve. An idle lane over four open tasks says which four and why
+      // none of them is servable (reported 2026-09-21), instead of "watching for work".
+      const reason = props.lane.laneReason?.[role];
+      // PAINTED SHORT, KEPT WHOLE. The supervisor's sentence carries the task's own words and its
+      // last log entry, and on a task that IS a written decision that is still a paragraph — red
+      // text the width of the panel, which reads as a crash instead of as a lane waiting. The row
+      // shows the head of it; `phaseTitle` below carries the whole thing on hover, and the task's
+      // own page has the rest.
+      const shortReason = reason === undefined ? undefined : clamp(reason, 150);
       // The validate lane is the one lane that can be IDLE with work behind it: its queue is the
       // task ids the task lane handed over. Said on the row, because an idle pill over a backlog
       // reads as "everything is checked" when the opposite is true.
@@ -321,7 +344,7 @@
       return {
         ...copy,
         phase,
-        reason,
+        reason: shortReason,
         supervision,
         queued:
           queued > 0
@@ -330,6 +353,8 @@
               : `${queued} finished tasks waiting to be checked`
             : '',
         phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
+        // `held` is the only red one: a lane under supervision or waiting on work is not a fault.
+        reasonTone: phase === LanePhase.held ? 'fault' : 'plain',
         agents: painted.value.byRole[copy.role],
       };
     }),
@@ -414,7 +439,15 @@
     </div>
 
     <div :class="ui.actions()">
-      <!-- Nothing may be started before the first snapshot: the lane shown is `EMPTY_BOARD`'s
+      <!-- WHICH BUTTON IS SHOWN AND WHAT IT SAYS WHILE BUSY ARE ABOUT DIFFERENT MOMENTS, and that
+           is why the two busy labels look swapped. `setPaused` is optimistic (`optimistic.ts`), and
+           its op lives exactly as long as the control is busy (`sendIntent` drops it on either
+           outcome) — so the instant Start is pressed, `lane.paused` is already false and the OTHER
+           button is the one rendering. Its busy text therefore has to name the act still in flight,
+           which is the one that flipped the flag to what it now is. Reported 2026-09-21: pressing
+           Start showed "Pausing…".
+
+           Nothing may be started before the first snapshot: the lane shown is `EMPTY_BOARD`'s
            stopped default, not a lane anyone has read, and the root it would run in is not known
            yet either. -->
       <button
@@ -424,10 +457,10 @@
         :aria-busy="pausedBusy"
         :class="ui.button({ intent: 'resume' })"
         :title="!boardReady ? NOT_READ_TITLE : pausedBusy ? BUSY_TITLE : continueAction.title"
-        :aria-label="pausedBusy ? 'Starting work — waiting for the board' : continueAction.label"
+        :aria-label="pausedBusy ? 'Pausing the lanes — waiting for the host' : continueAction.label"
         @click="$emit('setPaused', false)"
       >
-        {{ pausedBusy ? 'Starting…' : continueAction.label }}
+        {{ pausedBusy ? 'Pausing…' : continueAction.label }}
       </button>
       <button
         v-else
@@ -436,10 +469,10 @@
         :aria-busy="pausedBusy"
         :class="ui.button({ intent: 'primary' })"
         :title="!boardReady ? NOT_READ_TITLE : pausedBusy ? BUSY_TITLE : pauseTitle"
-        :aria-label="pausedBusy ? 'Pausing the lanes — waiting for the board' : pauseLabel"
+        :aria-label="pausedBusy ? 'Starting work — waiting for the host' : pauseLabel"
         @click="$emit('setPaused', true)"
       >
-        {{ pausedBusy ? 'Pausing…' : pauseLabel }}
+        {{ pausedBusy ? 'Starting…' : pauseLabel }}
       </button>
       <!-- The other half of the pair, and a different act: pause stops the NEXT worker, this ends
            the ones running now. The two labels are written to be read TOGETHER — "let it finish"
@@ -521,21 +554,24 @@
               l.supervision.judging ? 'under supervision — reading the run' : 'under supervision'
             }}</span
           >
-          <span class="ml-2"
-            >quiet {{ Math.round(l.supervision.quietMs / 60000) }}m — {{ l.supervision.note }}</span
+          <span class="ml-2">
+            <template v-if="!l.supervision.ended"
+              >quiet {{ Math.round(l.supervision.quietMs / 60000) }}m — </template
+            >{{ l.supervision.note }}</span
           >
         </div>
         <div
           v-if="l.reason"
-          :class="ui.reason()"
+          :class="l.reasonTone === 'fault' ? ui.reason() : ui.calmReason()"
           :title="l.phaseTitle"
         >
           {{ l.reason }}
         </div>
-        <!-- THE UNLATCH. A held lane's attempt cap is the one hold that does not clear itself, and
-             until this button existed the only ways out were the palette command, a settings
-             change, pause-then-resume, or a window reload — none of them on the board, and the
-             first three invisible from it. It is rendered whenever the lane is held AND spawning
+        <!-- LOOK NOW. A lane that keeps getting nowhere waits longer between tries (the backoff
+             that replaced the attempt cap on 2026-09-20), and until this button existed the only
+             ways to cut that wait short were the palette command, a settings change,
+             pause-then-resume, or a window reload — none of them on the board, and the first
+             three invisible from it. It is rendered whenever the lane is held AND spawning
              is on: while paused the primary Continue button above already retries every lane, so a
              second control for the same act would be the noise. -->
         <button
@@ -562,9 +598,9 @@
           :class="ui.worker()"
         >
           <span
-            :class="ui.dot({ alive: a.alive })"
-            :title="workerAliveTitle(a.alive)"
-            :aria-label="workerAliveTitle(a.alive)"
+            :class="ui.dot({ alive: a.alive, supervised: !!l.supervision })"
+            :title="workerAliveTitle(a.alive, !!l.supervision)"
+            :aria-label="workerAliveTitle(a.alive, !!l.supervision)"
           ></span>
           <span
             :class="ui.workerName()"

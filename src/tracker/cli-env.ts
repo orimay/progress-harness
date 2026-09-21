@@ -36,7 +36,12 @@ export class ExitSignal extends Error {
 export function stdinFrom(text: string): CliEnv['stdin'] {
   return {
     isTTY: false,
-    async* [Symbol.asyncIterator](): AsyncIterator<Buffer | string> {
+    // oxfmt writes the star this way; @stylistic wants it glued to `async`. The formatter owns
+    // the spelling — a lint rule cannot win an argument the formatter reverses on every save.
+    // `async` because the iterator protocol this stands in for is async; there is nothing to
+    // await in a one-chunk sink.
+    // oxlint-disable-next-line @stylistic/generator-star-spacing, typescript/require-await
+    async *[Symbol.asyncIterator](): AsyncIterator<Buffer | string> {
       yield Buffer.from(text, 'utf8');
     },
   };

@@ -42,7 +42,11 @@ export interface TrackerOptions {
 
 export function createPendingTracker(opts: TrackerOptions): PendingTracker {
   const schedule = opts.schedule ?? ((fn, ms) => setTimeout(fn, ms));
-  const cancel = opts.cancel ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  const cancel =
+    opts.cancel ??
+    ((h: unknown) => {
+      clearTimeout(h as ReturnType<typeof setTimeout>);
+    });
   const mintId = opts.mintId ?? (() => crypto.randomUUID());
   const waiting = new Map<
     string,

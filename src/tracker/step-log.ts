@@ -20,6 +20,9 @@ export async function withStepLog<T>(
   const log = process.env.GUIDE_STEP_LOG;
   if (!log) return run();
   const captured: string[] = [];
+  // The ORIGINAL reference, put back untouched in `finally` — binding a copy here would restore a
+  // different function than the one taken away, and a nested tee would never unwind.
+  // oxlint-disable-next-line typescript/unbound-method
   const original = process.stdout.write;
   const write = original.bind(process.stdout);
   process.stdout.write = ((chunk: Parameters<typeof write>[0], ...rest: unknown[]) => {

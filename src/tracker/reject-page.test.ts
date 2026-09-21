@@ -30,7 +30,10 @@ const CRITERIA = [
   'the harness tracker carries the same change',
 ];
 
-async function seedTask(db: Surreal, state: TaskRecord['state'] = 'validating'): Promise<TaskRecord> {
+async function seedTask(
+  db: Surreal,
+  state: TaskRecord['state'] = 'validating',
+): Promise<TaskRecord> {
   const task = await insertTask(
     db,
     {
@@ -99,7 +102,9 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
     expect(stored.state).toBe('open');
     expect(stored.ac_gaps?.map(g => g.ac)).toEqual([2, 2, 3]);
     // The timeline half, beside the per-criterion half.
-    expect((stored.work_log ?? []).join('\n')).toContain('[validation] sent back — 3 unmet criteria');
+    expect((stored.work_log ?? []).join('\n')).toContain(
+      '[validation] sent back — 3 unmet criteria',
+    );
     expect((stored.work_log ?? []).join('\n')).toContain('second pass');
     // The ruling's point: no question was parked on a human.
     expect(stored.questions ?? []).toHaveLength(0);

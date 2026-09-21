@@ -120,6 +120,34 @@
   const moveBusy = computed(() => isBusy(controlKey('moveTask', props.task.id)));
   const noteBusy = computed(() => isBusy(controlKey('addTaskContext', props.task.id)));
 
+  /**
+   * DISCARD — work the reader does not want done, off the board.
+   *
+   * Down here with the id stamp and behind the disclosure rather than on the collapsed row: it is
+   * the one control on this card that takes the task away, so it is reached by opening the task and
+   * reading it, not by brushing past a list. The host asks again, modally, before anything happens.
+   *
+   * Refused on a task a worker is holding — archiving it under a running agent would leave the
+   * agent working a task the board says is gone — and on one already archived. Both say so in the
+   * title instead of hiding the button, the same way the queue arrows stay painted at a group edge.
+   */
+  const discardBusy = computed(() => isBusy(controlKey('discardTask', props.task.id)));
+  const rawState = computed(() => props.task.stateRaw ?? props.task.state);
+  const discardBlocked = computed(() =>
+    rawState.value === 'in_progress'
+      ? 'It is being worked right now. Stop its worker first, then discard it.'
+      : rawState.value === 'archived'
+        ? 'Already discarded — it is archived and no worker will be given it.'
+        : '',
+  );
+  const discardTitle = computed(() =>
+    discardBusy.value
+      ? BUSY_TITLE
+      : discardBlocked.value ||
+        'Throw this task away: it is archived, so no worker is ever given it. Nothing is deleted — its history is kept and an agent can reopen it. You are asked to confirm first.',
+  );
+  const discard = () => props.send({ type: 'discardTask', taskId: props.task.id });
+
   const uiFn = tv({
     slots: {
       noteRow: 'flex gap-2 min-w-0 items-start',
@@ -149,6 +177,8 @@
       tag: 'px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300',
       footer: 'flex items-center gap-2',
       stamp: 'text-[10px] text-zinc-600',
+      discardBtn:
+        'ml-auto shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-500 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-500 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
       disclosure: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5',
       summary:
         'text-[10px] font-semibold text-zinc-400 uppercase tracking-wide cursor-pointer select-none',
@@ -450,6 +480,19 @@
           :title="`Filed ${createdAtLabel(props.task.createdAt) || 'at an unrecorded time'}. Full tracker id: ${props.task.id} — this is what a worker is briefed with.`"
           >{{ createdAtLabel(props.task.createdAt) }} · {{ props.task.id }}</span
         >
+        <!-- THE WAY OUT. A board that can only file work accumulates it: everything else on this
+             card changes a task, this is the one control that gets rid of one. -->
+        <button
+          type="button"
+          :class="ui.discardBtn()"
+          :disabled="discardBusy || !!discardBlocked"
+          :aria-busy="discardBusy"
+          :title="discardTitle"
+          :aria-label="`Discard task: ${titleText}`"
+          @click="discard"
+        >
+          {{ discardBusy ? 'Discarding…' : 'Discard' }}
+        </button>
       </div>
     </div>
   </article>

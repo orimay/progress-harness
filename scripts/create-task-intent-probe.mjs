@@ -1,3 +1,7 @@
+// oxlint-disable no-empty-function, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return -- see below
+// A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
+// `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
+// is an empty noop on purpose. There are no types at this boundary to check against.
 /**
  * End-to-end probe of the Board panel's `createTask` intent against the BUILT bundle.
  *
@@ -69,8 +73,12 @@ const vscode = {
     registerWebviewViewProvider: id => ({ dispose() {}, id }),
     activeTextEditor: undefined,
     showInformationMessage: () => undefined,
-    showWarningMessage: m => say(`WARN ${m}`),
-    showErrorMessage: m => say(`ERROR ${m}`),
+    showWarningMessage: m => {
+      say(`WARN ${m}`);
+    },
+    showErrorMessage: m => {
+      say(`ERROR ${m}`);
+    },
     showOpenDialog: () => undefined,
   },
   workspace: {
@@ -121,7 +129,7 @@ ext.activate({
       return Promise.resolve();
     },
   },
-  globalState: { get: (k, d) => d, update: () => Promise.resolve() },
+  globalState: { get: (_k, d) => d, update: () => Promise.resolve() },
 });
 registry.get('progress-harness.openPanel')();
 if (typeof listener !== 'function') {
@@ -159,8 +167,8 @@ const sql = async statement => {
     const res = await fetch(`http://127.0.0.1:${port}/sql`, {
       method: 'POST',
       headers: {
-        Accept: 'application/json',
-        Authorization: `Basic ${Buffer.from('root:root').toString('base64')}`,
+        'Accept': 'application/json',
+        'Authorization': `Basic ${Buffer.from('root:root').toString('base64')}`,
         'Content-Type': 'text/plain',
         'surreal-ns': ns,
         'surreal-db': 'guide',
@@ -181,7 +189,8 @@ while (Date.now() < deadline && landed === null) {
   await new Promise(r => setTimeout(r, 2000));
   const answer = await sql('SELECT text, state FROM message;');
   const rows = answer?.[0]?.result;
-  if (Array.isArray(rows)) landed = rows.find(row => String(row.text ?? '').includes(needle)) ?? null;
+  if (Array.isArray(rows))
+    landed = rows.find(row => String(row.text ?? '').includes(needle)) ?? null;
   if (log.some(l => l.includes('capture-message: skipped'))) {
     console.error('FAIL: host log shows "capture-message: skipped" — the words were dropped');
     process.exit(1);

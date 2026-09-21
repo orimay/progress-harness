@@ -1,5 +1,18 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -99,9 +112,16 @@ describe('runCheckSomewhere', () => {
 
   it('runs a check that reaches outside in the real tree, and says why', () => {
     const root = tree();
-    const run = runCheckSomewhere('docker ps > /dev/null; cat src/a.txt', root, 30_000);
+    // `:` is the shell's no-op, so the words are READ by the classifier and docker is never run.
+    // The routing decision is made from the command TEXT (`checkspace.ts`), and running the real
+    // binary only made this test hang for 30 s on a machine whose docker daemon is not up — a
+    // machine this project has no business needing. Measured 2026-09-21.
+    const run = runCheckSomewhere(': docker ps; cat src/a.txt', root, 30_000);
     expect(run.place).toBe('real');
-    expect(run.cwd).toBe(root);
+    // The path as the SHELL sees it, which on macOS is the resolved `/private/var/…` spelling of
+    // the `/var/…` tmpdir handed in. Both name one directory; the echo has to match what a worker's
+    // own `pwd` would print, or it reads as a check that ran somewhere else.
+    expect(run.cwd).toBe(realpathSync(root));
     expect(run.why).toContain('containers');
   });
 
@@ -109,7 +129,7 @@ describe('runCheckSomewhere', () => {
     const root = tree();
     // Fails in the copy the way a bound port fails, passes in the real tree.
     // `.guide/` is never copied, so this stands in for the resource that only exists for real.
-    const cmd = `test -f .guide/only-here.txt || { echo "listen EADDRINUSE" >&2; exit 1; }`;
+    const cmd = 'test -f .guide/only-here.txt || { echo "listen EADDRINUSE" >&2; exit 1; }';
     mkdirSync(join(root, '.guide'), { recursive: true });
     writeFileSync(join(root, '.guide', 'only-here.txt'), 'in the tree\n');
     const run = runCheckSomewhere(cmd, root, 30_000);

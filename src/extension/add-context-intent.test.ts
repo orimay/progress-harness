@@ -18,7 +18,7 @@ import { describe, expect, it } from 'vitest';
 describe('addTaskContext intent', () => {
   const host = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
 
-  it('routes the note through the enrich page, marked as the user\'s own write', () => {
+  it("routes the note through the enrich page, marked as the user's own write", () => {
     expect(host).toContain(
       "JSON.stringify({ page: 'enrich', task: taskId, note, fromUser: true })",
     );
@@ -30,10 +30,7 @@ describe('addTaskContext intent', () => {
   });
 
   it('is declared in the protocol the webview and host share', () => {
-    const protocol = readFileSync(
-      join(import.meta.dirname, '..', 'shared', 'protocol.ts'),
-      'utf8',
-    );
+    const protocol = readFileSync(join(import.meta.dirname, '..', 'shared', 'protocol.ts'), 'utf8');
     expect(protocol).toContain("{ type: 'addTaskContext'; taskId: string; note: string }");
   });
 

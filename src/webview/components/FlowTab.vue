@@ -1,12 +1,12 @@
 <script setup lang="ts">
   import { Background } from '@vue-flow/background';
-  import { Handle, Position, useVueFlow, VueFlow, type NodeMouseEvent } from '@vue-flow/core';
+  import { Handle, type NodeMouseEvent, Position, useVueFlow, VueFlow } from '@vue-flow/core';
   import '@vue-flow/core/dist/style.css';
   import { tv } from 'tailwind-variants';
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
-  import { flowEdges, flowNodes, flowSummary, LAYOUT, type FlowNodeData } from '../flow-graph';
+  import { flowEdges, type FlowNodeData, flowNodes, flowSummary, LAYOUT } from '../flow-graph';
   import { openTab, openTask } from '../nav';
 
   /**

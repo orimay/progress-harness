@@ -30,6 +30,7 @@ export function resolveAssignments(
   const resolved: Partial<Record<WorkerRole, WorkerAssignment>> = {};
   for (const role of input.allRoles) {
     const binding = input.roles.find(r => r.role === role);
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     const profileName = binding?.profile || input.activeProfile || input.profiles[0]?.name;
     if (!profileName) continue;
     const profile = byName.get(profileName);

@@ -184,8 +184,8 @@
           {
             id: 'av16v05lkh9s53os690h',
             ask:
-              'The expanded task view opens with a wall of body text before anything scannable. '  +
-              'Same complaint as task:1pqhc8zwiaocwgdbujw4, and it was first written up on '  +
+              'The expanded task view opens with a wall of body text before anything scannable. ' +
+              'Same complaint as task:1pqhc8zwiaocwgdbujw4, and it was first written up on ' +
               'task:e4i700l5r32dsx0mwort, which is finished and no longer on this list.',
             state: 'blocked',
             stateRaw: 'questions',

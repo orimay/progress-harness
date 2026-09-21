@@ -11,15 +11,15 @@ TRIAGE worker. One message = one worker = one return.
 
 Run via Bash (no permission needed):
 
-- `vpx bun /Users/dmitriibaranov/Projects/private/packages/guide-cli/src/index.ts step '{"role":"triage"}'` — shows triage page, checks out message to you. Copy `STEP <json>` line and run it.
+- `guide step '{"role":"triage"}'` — shows triage page, checks out message to you. Copy `STEP <json>` line and run it.
 - Work the ONE message to completion, then return. Never call step again for second message.
 
-**Always the ABSOLUTE path above — every `step` call, including any payload script you compose.** A repo-root-relative `packages/guide-cli/src/index.ts` dies with `error: Module not found "packages/guide-cli/src/index.ts"` from any other cwd, and the error names a MODULE, so it reads like the tracker is broken rather than like a wrong directory. Two ways in: a call that `cd`s first (composing a payload file in a scratchpad, then running it from there, is the usual one), and a session whose repo is a SUBDIRECTORY of the monorepo (e.g. `apps/focus-assistant`), which fails on the FIRST call before any `cd` because guide-cli lives at the MONOREPO root. `$CLAUDE_PROJECT_DIR` is set for the hooks but NOT in your Bash tool, so it is no substitute here.
+**The command is `guide` — a shim on your PATH, and the only route the harness can see.** It execs the tracker build the extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in the run's step log. MEASURED 2026-09-17: a worker reached the tracker by absolute path (`vpx bun …/packages/guide-cli/src/index.ts`) instead for a whole 60-minute run — a different build, no step log written, and the harness judged the run wedged while it was in fact writing progress. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
 
 **Any payload whose prose may hold an apostrophe or a backtick goes on STDIN, not in single quotes.** Inside `'…'` an apostrophe CLOSES the quote, so `it's` breaks the call before guide-cli runs and the whole payload has to be re-composed (measured on `rd6mo0a7yoig0sbac5ag`, a ~1.5KB completion); inside `"…"` a backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are the fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
 
 ```
-vpx bun /Users/dmitriibaranov/Projects/private/packages/guide-cli/src/index.ts step - <<'JSON'
+guide step - <<'JSON'
 {"page":"complete","task":"<id>","evidence":"the task's single criterion is met"}
 JSON
 ```

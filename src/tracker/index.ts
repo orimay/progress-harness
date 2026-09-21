@@ -14,8 +14,8 @@ import type { WatchResult } from './watch.ts';
 import { ArgvKind, emptyStdinPrompt, resolveArgvRequests, shellDamagePrompt } from './argv.ts';
 import { CLI, ExitSignal } from './cli-env.ts';
 import {
-  type AttachmentInput,
   attachmentBySid,
+  type AttachmentInput,
   attachmentListing,
   attachmentsForMessage,
   attachmentsForTask,
@@ -56,8 +56,9 @@ import {
 } from './db/tasks.ts';
 import {
   captureSweptPrompts,
+  deadTranscriptWarning,
+  inspectRememberedTranscript,
   planSweep,
-  readRememberedTranscript,
   rememberTranscript,
   type SweepPlan,
   transcriptPrompts,
@@ -608,17 +609,28 @@ async function sweptUserIds(
  * Idempotent by transcript entry uuid and shared with the hook channels through the same swept
  * SET (a `session_state` row now, not a file), so whichever gets there first wins and the other
  * sees nothing. Advisory in every failure mode: a sweep must never be the reason a step fails.
+ *
+ * `warning` is the one thing that is NOT silent: a pointer whose transcript is missing, deleted or
+ * long dead used to return the same empty list as a session where the user simply typed nothing,
+ * so the channel could be broken for days without a single line saying so (it was — see
+ * `deadTranscriptWarning`). Each caller prints it on the stream that suits it.
  */
-async function sweepBeforeStep(db: Surreal): Promise<string[]> {
+interface SweepReport {
+  ids: string[];
+  warning: string;
+}
+
+async function sweepBeforeStep(db: Surreal): Promise<SweepReport> {
   try {
     const root = process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot();
-    const transcriptPath = readRememberedTranscript(root);
-    if (transcriptPath === '') return [];
-    const plan = await planSweep(db, transcriptPath);
-    if (plan.prompts.length === 0) return [];
-    return await sweptUserIds(db, transcriptPath, plan);
+    const remembered = inspectRememberedTranscript(root);
+    const warning = deadTranscriptWarning(remembered);
+    if (warning !== '') return { ids: [], warning };
+    const plan = await planSweep(db, remembered.path);
+    if (plan.prompts.length === 0) return { ids: [], warning: '' };
+    return { ids: await sweptUserIds(db, remembered.path, plan), warning: '' };
   } catch {
-    return [];
+    return { ids: [], warning: '' };
   }
 }
 
@@ -924,23 +936,8 @@ async function main(): Promise<void> {
     }
     // Log the active task context if any — stored on message for later traversal
     const active = await activeTask(db);
-    const { message, duplicateOf } = await captureMessage(db, words, undefined, 'user', active?.id);
+    const message = await captureMessage(db, words, undefined, 'user', active?.id);
     const msgSid = shortId(message.id);
-    if (duplicateOf) {
-      // A verbatim re-paste. The row is kept (the user did say it twice) but it is NOT a second
-      // item of triage work — see db/messages.ts `captureMessage`.
-      console.log(
-        `capture-message: msg:${msgSid} repeats msg:${shortId(duplicateOf.id)} verbatim — linked to it, not queued again.`,
-      );
-      console.log(
-        `  Read what it repeats: {"page":"chain","message":"${shortId(duplicateOf.id)}"}. If this re-send MEANT something new, put it back in the queue with {"page":"retriage","messages":["${msgSid}"],"confirm":true}.`,
-      );
-      if (process.env.GUIDE_ENGINE === 'mem') {
-        await dumpMessages(db);
-      }
-      await db.close();
-      throw new ExitSignal(0);
-    }
     console.log(
       `capture-message: msg:${msgSid} captured (${message.text.length} chars) — triage it via step '{}'.`,
     );
@@ -1079,7 +1076,10 @@ async function main(): Promise<void> {
         // inside a subagent, and the blocked parent makes no tool calls), so during that window the
         // ONLY code still running is a worker's guide-cli calls. Sweeping here is what turns the
         // user's words into the `message` row this check is about to look for.
-        await sweepBeforeStep(conn);
+        // stdout here is a JSON payload a subagent parses, so the warning goes to stderr — where
+        // the lane log and a human reading it still see it.
+        const { warning } = await sweepBeforeStep(conn);
+        if (warning !== '') console.error(warning);
         return await watchLane(conn, roleArg);
       } catch (error) {
         const failure = watchFailure(error, roleArg);
@@ -1220,11 +1220,17 @@ async function main(): Promise<void> {
   }
   const db = await connectForCli();
   // Announced BEFORE the page, because the page may be the very thing the message overrules.
+  // The channel WARNING is not that, and it does not belong on stdout at all: a page's FIRST line
+  // is its answer and its LAST is the receipt for what it wrote, and callers (and specs) read both
+  // positions as such — there is no third place in a page's own output for a line about the
+  // transcript pointer. It goes to stderr, where `watch` already sends the same warning: a human
+  // reading the log sees it, and nothing parsing the page has to step over it.
   const swept = await sweepBeforeStep(db);
-  if (swept.length > 0) {
+  if (swept.warning !== '') console.error(swept.warning);
+  if (swept.ids.length > 0) {
     console.log(
-      `⚠ THE USER SENT ${swept.length > 1 ? `${swept.length} MESSAGES` : 'A MESSAGE'} WHILE YOU WERE WORKING — ` +
-        `captured just now as ${swept.map(id => `msg:${id}`).join(', ')}.`,
+      `⚠ THE USER SENT ${swept.ids.length > 1 ? `${swept.ids.length} MESSAGES` : 'A MESSAGE'} WHILE YOU WERE WORKING — ` +
+        `captured just now as ${swept.ids.map(id => `msg:${id}`).join(', ')}.`,
     );
     console.log(
       'If you are a WORKER: do not triage it and do not widen your task — judge only whether it ' +

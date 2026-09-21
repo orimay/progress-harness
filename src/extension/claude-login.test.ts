@@ -64,6 +64,9 @@ describe('what the sign-in is run as', () => {
     // The account is the directory and nothing else — the same rule a worker spawn follows.
     expect(env).toEqual({ CLAUDE_CONFIG_DIR: '/home/x/.claude-accounts/work' });
     expect(args).not.toContain('--profile');
+    // The CLI's own account is the one with no directory of its own: re-signing it in must not
+    // point the CLI at the cwd.
+    expect(claudeLoginCommand('/bin/claude', '').env).toEqual({});
   });
 
   it('passes an email through only as the login page pre-fill', () => {

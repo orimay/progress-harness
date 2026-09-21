@@ -38,7 +38,7 @@ export function claudeLoginCommand(
 ): { args: string[]; cmd: string; env: Record<string, string> } {
   const args = ['auth', 'login', '--claudeai'];
   if (email) args.push('--email', email);
-  return { cmd: exe, args, env: { CLAUDE_CONFIG_DIR: configDir } };
+  return { cmd: exe, args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
 }
 
 /** The sign-in page URL out of the CLI's own output, for the "the browser did not open" case.
@@ -107,7 +107,7 @@ export function startClaudeLogin(opts: {
   child.stdout?.on('data', sawOutput);
   child.stderr?.on('data', sawOutput);
 
-  let settle: (o: LoginOutcome) => void = () => {};
+  let settle: (o: LoginOutcome) => void = () => undefined;
   const done = new Promise<LoginOutcome>(resolve => {
     settle = resolve;
   });

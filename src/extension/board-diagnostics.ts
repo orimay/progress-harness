@@ -51,7 +51,7 @@ function describe(f: BoardReadFacts): string {
 /**
  * The line to log for this read, or null when this read says nothing the last one did not.
  */
-export function boardReadDelta(prev: null | BoardReadFacts, next: BoardReadFacts): null | string {
+export function boardReadDelta(prev: BoardReadFacts | null, next: BoardReadFacts): null | string {
   const changed =
     prev === null ||
     prev.root !== next.root ||
@@ -94,7 +94,7 @@ export function frameDelta(
     return { line: `FRAME ${reader} whole board v=${v} tasks=${tasks}`, tasks };
   }
   if (frame.type !== 'patch') return { line: null, tasks: prevTasks };
-  const order = (frame.delta as { tasks?: { order: string[] } } | undefined)?.tasks?.order;
+  const order = (frame.delta as undefined | { tasks?: { order: string[] } })?.tasks?.order;
   // A patch that carries no task list leaves the reader's list exactly as it was.
   if (!order) return { line: null, tasks: prevTasks };
   if (order.length === prevTasks) return { line: null, tasks: prevTasks };

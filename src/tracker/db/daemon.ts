@@ -768,13 +768,58 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A `ps` that is slow under load is not evidence of anything: 5s was measured timing out on this
+ * machine, so the call gets longer and is tried more than once before anyone concludes a store is
+ * unheld. The worst case is deliberately bounded at 30s — well inside the 120s daemon-start
+ * ceiling this ever runs under, and a caller that blocks for 30s is still better than one that
+ * puts a second writer on a held surrealkv store. */
+const PS_TIMEOUT_MS = 10_000;
+const PS_ATTEMPTS = 3;
+
+/** How this module asks the OS for the process table. A parameter only so that the retry and the
+ * give-up arm below can be asserted without wedging a real `ps`. */
+export type ProcessLister = () => string;
+
+const runPs: ProcessLister = () =>
+  execSync('ps -axo pid=,command=', { encoding: 'utf8', timeout: PS_TIMEOUT_MS });
+
+/**
+ * The process table, or an exception — never a plausible-looking empty answer.
+ *
+ * MEASURED 2026-09-20, `daemon-adopt-race.test.ts` failing about 1 run in 3 and leaving orphaned
+ * `surreal` processes behind: under a loaded machine `ps` itself hit the 5s timeout
+ * (`spawnSync /bin/sh ETIMEDOUT`, SIGTERM). The old code caught that and returned `[]`, which
+ * `adoptStoreDaemon` reads as "NOTHING holds this store" — and then spawns a second writer on a
+ * held surrealkv store, the exact shape of the 2026-08-19 corruption incident. One observed run
+ * got as far as `Database at <root>/.guide/db/LOCK is already locked by another process`.
+ *
+ * So a listing that cannot be taken is retried, and if it still cannot be taken it THROWS. Every
+ * caller is safe under a throw: `adoptStoreDaemon` fails the start loudly instead of duplicating
+ * the writer, and `servesThisStore` already treats "cannot tell" as "ours".
+ */
+function processListing(lister: ProcessLister): string {
+  let last: unknown;
+  for (let attempt = 1; attempt <= PS_ATTEMPTS; attempt++) {
+    try {
+      return lister();
+    } catch (error) {
+      last = error;
+    }
+  }
+  throw new Error(
+    `could not read the process table after ${PS_ATTEMPTS} attempts (${errorText(last)}) — ` +
+      'refusing to answer "no daemon holds this store", because that answer spawns a second ' +
+      'writer on a store that may well be held.',
+  );
+}
+
 /**
  * Every SurrealDB process currently serving `root`'s store, identified by the one thing that says
  * so unambiguously: the `surrealkv:<root>/.guide/db` data-path argument in its command line. A
  * port sweep cannot find these — a daemon that lost a port race is moved to an OS-chosen ephemeral
  * port — and the store, not the port, is what may only ever have ONE writer.
  */
-export function daemonPidsForStore(root: string): number[] {
+export function daemonPidsForStore(root: string, lister: ProcessLister = runPs): number[] {
   // A relative or empty root would make the needle match unrelated processes; refuse rather than
   // hand a caller a pid list it may be about to signal.
   if (!isAbsolute(root) || root === '/') {
@@ -783,12 +828,7 @@ export function daemonPidsForStore(root: string): number[] {
     );
   }
   const needle = `surrealkv:${root}/.guide/db`;
-  let listing = '';
-  try {
-    listing = execSync('ps -axo pid=,command=', { encoding: 'utf8', timeout: 5000 });
-  } catch {
-    return [];
-  }
+  const listing = processListing(lister);
   return listing
     .split('\n')
     .filter(line => line.includes(needle))

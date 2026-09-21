@@ -1,11 +1,13 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { isBlocked } from '../ownership';
   import { isReady } from '../useBoard';
   import ActivityPanel from './ActivityPanel.vue';
   import CountsGrid from './CountsGrid.vue';
   import RightNowPanel from './RightNowPanel.vue';
   import TrackerRootPicker from './TrackerRootPicker.vue';
+  import WindowBlocked from './WindowBlocked.vue';
 
   /**
    * THE BOARD, in the order the questions actually get asked:
@@ -25,6 +27,15 @@
    * The old order put the six bare counts second and split "what is happening" across a `Lane`
    * row near the top and a `Workers` list at the very bottom, so the answer to the first thing
    * anyone wants to know was in two places with unrelated content between them.
+   *
+   * WHEN ANOTHER WINDOW IS WORKING THIS FOLDER, 2-4 are replaced by `WindowBlocked` and its one
+   * control. Not disabled in place: a greyed-out Continue next to live counts reads as a board that
+   * is broken, rather than one that belongs to somebody else.
+   *
+   * 1 STAYS. The folder picker is not a control ON the blocked board — it is what names the folder
+   * the block is ABOUT, and it is the only way this window can go and work a different folder
+   * instead. Taking it away would leave a window whose only way out is to be closed, which is the
+   * opposite of what a second window open on a busy folder is for.
    */
   defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
@@ -47,27 +58,35 @@
       :send="send"
     />
 
-    <section
-      v-if="!isReady(snapshot.dev)"
-      :class="ui.hint()"
-      title="Workers run through an account on a CLI installed on this machine. Until the triage and task lanes are bound to one, this board can show work but cannot start any."
-    >
-      No worker profiles are bound yet. Open the <b>Profiles</b> tab, add a Claude Code / opencode
-      account, and bind the <b>triage</b> and <b>task</b> lanes.
-    </section>
-
-    <CountsGrid :counts="snapshot.counts" />
-
-    <RightNowPanel
-      :lane="snapshot.lane"
-      :agents="snapshot.agents"
-      :tasks="snapshot.tasks"
-      @set-paused="send({ type: 'setPaused', paused: $event })"
-      @stop-workers="send({ type: 'stopWorkers' })"
-      @stop-other-sessions="send({ type: 'stopOtherSessions' })"
-      @look-again="send({ type: 'lookAgain', role: $event })"
+    <WindowBlocked
+      v-if="isBlocked(snapshot.ownership)"
+      :ownership="snapshot.ownership!"
+      @take-over="send({ type: 'takeOverFolder' })"
     />
 
-    <ActivityPanel :events="snapshot.activity ?? []" />
+    <template v-else>
+      <section
+        v-if="!isReady(snapshot.dev)"
+        :class="ui.hint()"
+        title="Workers run through an account on a CLI installed on this machine. Until the triage and task lanes are bound to one, this board can show work but cannot start any."
+      >
+        No worker profiles are bound yet. Open the <b>Profiles</b> tab, add a Claude Code / opencode
+        account, and bind the <b>triage</b> and <b>task</b> lanes.
+      </section>
+
+      <CountsGrid :counts="snapshot.counts" />
+
+      <RightNowPanel
+        :lane="snapshot.lane"
+        :agents="snapshot.agents"
+        :tasks="snapshot.tasks"
+        @set-paused="send({ type: 'setPaused', paused: $event })"
+        @stop-workers="send({ type: 'stopWorkers' })"
+        @stop-other-sessions="send({ type: 'stopOtherSessions' })"
+        @look-again="send({ type: 'lookAgain', role: $event })"
+      />
+
+      <ActivityPanel :events="snapshot.activity ?? []" />
+    </template>
   </div>
 </template>

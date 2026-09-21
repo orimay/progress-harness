@@ -1,4 +1,4 @@
-import { computed, ref, type ComputedRef } from 'vue';
+import { computed, type ComputedRef, ref } from 'vue';
 import type { WebviewIntentBody } from '../shared/protocol.ts';
 
 /**
@@ -36,23 +36,25 @@ export function controlKey(type: WebviewIntentBody['type'], subject?: string): C
  * keying it on `paused` would leave the pressed button live and mark an absent one busy. Same for
  * `setRoleBinding`, which is keyed on the role and not on the profile being chosen.
  */
-function subjectOf(intent: WebviewIntentBody): undefined | string {
+function subjectOf(intent: WebviewIntentBody): string | undefined {
   switch (intent.type) {
     case 'acknowledgeNote':
       return intent.noteId;
     case 'acknowledgeQuestion':
       return intent.questionId;
     case 'addTaskContext':
+    case 'discardTask':
     case 'moveTask':
       return intent.taskId;
+    case 'deleteProfile':
+    case 'setActiveProfile':
+      return intent.name;
     case 'lookAgain':
       return intent.role;
     case 'parkAnswer':
       return intent.questionId;
-    case 'deleteProfile':
-    case 'setActiveProfile':
-      return intent.name;
     case 'removeClaudeAccount':
+    case 'signInAccount':
     case 'useAccount':
       return intent.accountId;
     case 'setRoleBinding':
@@ -110,6 +112,10 @@ export function trackInFlight<T>(key: ControlKey, run: () => Promise<T>): Promis
   const release = () => {
     const left = (counts.value[key] ?? 1) - 1;
     if (left > 0) counts.value[key] = left;
+    // The key is a `ControlKey` — a closed set this module builds — and the entry has to LEAVE the
+    // map: `isBusy` reads presence, and a key left behind with `undefined` would keep the reactive
+    // object growing for the life of the webview.
+    // oxlint-disable-next-line typescript/no-dynamic-delete
     else delete counts.value[key];
   };
   let started: Promise<T>;

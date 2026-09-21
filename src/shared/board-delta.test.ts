@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { BoardSnapshot, BoardTask } from './protocol.ts';
 import { applyDelta, diffSnapshots } from './board-delta.ts';
 import { EMPTY_BOARD } from './empty-board.ts';
-import type { BoardSnapshot, BoardTask } from './protocol.ts';
 
 const task = (id: string, ask: string): BoardTask => ({ id, ask, state: 'open' });
 const board = (tasks: BoardTask[], extra: Partial<BoardSnapshot> = {}): BoardSnapshot => ({

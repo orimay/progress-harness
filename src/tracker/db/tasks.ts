@@ -1,11 +1,5 @@
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
-import type {
-  ContextRecord,
-  QuestionRevision,
-  TaskQuestion,
-  TaskRecord,
-  TaskState,
-} from './schema.ts';
+import type { QuestionRevision, TaskQuestion, TaskRecord, TaskState } from './schema.ts';
 import { cosineSimilarity, embed, embeddingText } from '../embed.ts';
 import { CONTEXT_ORPHAN_COUNTER } from './context.ts';
 import { isUnresolved, msOf, newQuestionId, shortId } from './schema.ts';
@@ -245,7 +239,7 @@ export function assembleSelectionForest(rows: SelectionRows): TaskRecord[] {
 }
 
 async function selectionForest(db: Surreal): Promise<TaskRecord[]> {
-  const results = await db.query<unknown[]>(SELECTION_FOREST_QUERY);
+  const results = await db.query(SELECTION_FOREST_QUERY);
   return assembleSelectionForest(results[results.length - 1] as SelectionRows);
 }
 
@@ -610,30 +604,30 @@ export function acKey(ac: string): string {
 const AC_STOPWORDS = new Set([
   'a',
   'an',
-  'the',
   'and',
-  'or',
-  'but',
-  'is',
   'are',
-  'was',
-  'were',
+  'as',
+  'at',
   'be',
   'been',
   'being',
-  'to',
-  'of',
-  'in',
-  'on',
-  'for',
-  'with',
-  'that',
-  'this',
-  'it',
-  'as',
-  'at',
+  'but',
   'by',
+  'for',
   'from',
+  'in',
+  'is',
+  'it',
+  'of',
+  'on',
+  'or',
+  'that',
+  'the',
+  'this',
+  'to',
+  'was',
+  'were',
+  'with',
 ]);
 
 /** Crude suffix stripping so "renders"/"rendering"/"rendered" compare equal — just enough to
@@ -2827,7 +2821,16 @@ async function deleteRecursive(db: Surreal, id: RecordId<'task'>): Promise<strin
 export async function completeTask(
   db: Surreal,
   id: RecordId<'task'>,
-  options: { allowOpenChildren?: boolean } = {},
+  options: {
+    allowOpenChildren?: boolean;
+    /**
+     * Land on `done` instead of `validating` — the caller has established that nothing is left for
+     * a validator to judge (see tracker/skip-validation.ts). The rest of the landing is unchanged:
+     * blockers are still stripped and countdowns still tick, because this is a completion, just
+     * one that needs no second pass.
+     */
+    landDone?: boolean;
+  } = {},
 ): Promise<UnblockResult> {
   const [selfRows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
   const self = selfRows?.[0];
@@ -2865,7 +2868,10 @@ export async function completeTask(
   // `validating`, not `done` — see the docblock: a worker's own word is not a verdict, and the
   // priority mark is deliberately NOT lifted yet, so a task the validator sends back re-enters
   // selection at the rank the user gave it.
-  await setTaskState(db, id, 'validating');
+  await setTaskState(db, id, options.landDone === true ? 'done' : 'validating');
+  // Gaps name work still OWED, and a task landing straight on `done` has no later pass to clear
+  // them — the same clearing the validator's verdict does above.
+  if (options.landDone === true) await clearAcGaps(db, id);
 
   const unblocked = await stripBlockerAndReport(db, id);
 
@@ -3733,7 +3739,7 @@ export async function mergeTasks(
 export async function recallReset(db: Surreal, text: string): Promise<string[]> {
   // Four columns, not the row: the match test reads `id`/`legacy_id` and the relation walk reads
   // `parent`/`blocked_by`. Nothing here needs a title, a body or a vector.
-  type RecallRow = Pick<TaskRecord, 'id' | 'legacy_id' | 'parent' | 'blocked_by'>;
+  type RecallRow = Pick<TaskRecord, 'blocked_by' | 'id' | 'legacy_id' | 'parent'>;
 
   // The two halves of the match are asked SEPARATELY because they are indexed differently, and
   // together they replace a read of every archived row (1,149 of them, 24 ms) that existed only so

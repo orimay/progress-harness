@@ -1,3 +1,8 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,7 +191,11 @@ describe('readAgentWaits', () => {
     const dir = projectDir();
     sentinel(dir, 'agent-wait-tsk123', [nowSec() + 900, 'progress-guide:guide-worker', 'tsk123']);
     expect(readAgentWaits(dir)).toEqual([
-      { agent: 'progress-guide:guide-worker', task: 'tsk123', expiresAt: expect.any(Number) },
+      {
+        agent: 'progress-guide:guide-worker',
+        task: 'tsk123',
+        expiresAt: expect.any(Number) as number,
+      },
     ]);
     rmSync(dir, { recursive: true, force: true });
   });

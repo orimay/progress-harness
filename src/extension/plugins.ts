@@ -22,7 +22,9 @@ export function disablePluginsArgs(cwd?: string): string[] {
   ]) {
     if (!file || !existsSync(file)) continue;
     try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { enabledPlugins?: Record<string, unknown> };
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as {
+        enabledPlugins?: Record<string, unknown>;
+      };
       for (const name of Object.keys(parsed.enabledPlugins ?? {})) names.add(name);
     } catch {
       // A settings file we cannot read is one we cannot name plugins from — the run still happens.

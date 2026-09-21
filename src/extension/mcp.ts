@@ -256,15 +256,17 @@ function stringifyContent(
 ): string {
   if (!content || content.length === 0)
     return isError ? 'MCP tool failed with no output' : '(empty)';
+  /** A block field as a string, or the fallback: every value on a content block is `unknown`. */
+  const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
   const parts = content.map(block => {
     const resource = block.resource as undefined | { uri?: string; text?: string };
     switch (block.type) {
       case 'image':
-        return `[image ${block.mimeType ?? 'application/octet-stream'} (${String(block.data ?? '').length} bytes)]`;
+        return `[image ${str(block.mimeType, 'application/octet-stream')} (${str(block.data).length} bytes)]`;
       case 'resource':
         return `[resource ${resource?.uri ?? ''}]\n${resource?.text ?? ''}`;
       case 'text':
-        return String(block.text ?? '');
+        return str(block.text);
       default:
         return JSON.stringify(block);
     }

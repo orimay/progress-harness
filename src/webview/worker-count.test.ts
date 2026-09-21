@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { workerTally, workersRunningText } from './worker-count.ts';
+import { workersRunningText, workerTally } from './worker-count.ts';
 
 const text = (input: Parameters<typeof workerTally>[0]) => workersRunningText(workerTally(input));
 

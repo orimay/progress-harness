@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
-import { accessSync, constants, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -82,6 +82,7 @@ export function invalidateModelCache(): void {
  *  Empty = rely on automatic lookup (PATH + conventional install dirs). */
 export function configuredOpencodeBin(): null | string {
   return (
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     vscode.workspace.getConfiguration('progressHarness').get<string>('opencodeBin')?.trim() || null
   );
 }
@@ -126,6 +127,7 @@ function cacheStale(): boolean {
 /** Run (or join) one shared background discovery; resolves when the roster is settled. */
 export function ensureModelsDiscovery(): Promise<void> {
   if (!cacheStale()) return Promise.resolve();
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   if (!modelPromise)
     modelPromise = discoverAll().finally(() => {
       modelPromise = null;
@@ -526,14 +528,6 @@ export function fsAccountIo(): AccountScanIo {
 /** Every account this machine can run workers as, in panel order. */
 export function discoverAccounts(): DiscoveredAccount[] {
   return enumerateAccounts(fsAccountIo());
-}
-
-function readdirSyncSafe(dir: string): string[] {
-  try {
-    return readdirSync(dir);
-  } catch {
-    return [];
-  }
 }
 
 function readJson<T>(file: string): null | T {

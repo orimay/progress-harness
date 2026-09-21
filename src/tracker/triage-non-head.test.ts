@@ -270,8 +270,8 @@ describe('triage: a message that is not the queue head', () => {
   );
 });
 
-describe('capture: an identical body does not become a second queue item', () => {
-  /** Long enough to be a substantive paste — the shape every measured duplicate had. */
+describe('capture: EVERY message is real work, including a verbatim repeat', () => {
+  /** Long enough that the retired 60-character dedupe floor would have collapsed it. */
   const PASTE = [
     'Found NONE for field chatUnread',
     '  at surrealdb.mjs:6340',
@@ -284,29 +284,40 @@ describe('capture: an identical body does not become a second queue item', () =>
    *  uses, so one spawn holds both the original and the re-paste. */
   const ALREADY_QUEUED = [{ ...CARRIER, fixedMessages: [{ id: 'msgpaste001', text: PASTE }] }];
 
+  /**
+   * USER RULING, 2026-09-20 (task ldc6lx9zrguiyvkbdo3i, option (a)). Capture used to collapse a
+   * verbatim repeat of 60+ characters from the same author: the row was written, linked with
+   * `duplicate_of` and dispositioned, so the queue depth did not grow. Measured against the live
+   * store, that rule could not tell a sweep race (one sentence 9 times in 64 seconds) from a
+   * genuine re-ask (the same words 57 minutes, 3.5 hours and 6.8 hours later) or from the
+   * autonomous loop's own timer prompt, which is verbatim every tick — and the two mistakes do
+   * not cost the same: a duplicated queue item is one triage call, a swallowed re-ask is the user
+   * being answered never.
+   */
   it(
-    'a re-paste is linked to the message already queued, and the queue depth does not grow',
+    'a re-paste is its own queue item — nothing is linked and nothing is dispositioned',
     () => {
       const result = run(['capture-message', PASTE], ALREADY_QUEUED);
       expect(result.status).toBe(0);
+      expect(result.stdout).toContain('captured');
+      expect(result.stdout).not.toContain('not queued again');
 
       const rows = messagesFrom(result.stdout ?? '');
       const copy = rows.find(m => m.id !== 'message:msgpaste001' && m.text === PASTE);
       expect(copy).toBeDefined();
-      // Linked to the message it repeats...
-      expect(copy!.duplicate_of).toBe('message:msgpaste001');
-      // ...and NOT a second item of triage work: the queue (unprocessed, user-authored) is still
-      // just the original.
-      const queued = rows.filter(m => m.processed_at === undefined);
-      expect(queued.map(m => m.id)).toEqual(['message:msgpaste001']);
-      // The original is untouched — dedupe never disposes of the item that carries the work.
-      expect(rows.find(m => m.id === 'message:msgpaste001')!.processed_at).toBeUndefined();
+      expect(copy!.duplicate_of).toBeUndefined();
+      expect(copy!.processed_at).toBeUndefined();
+      // BOTH are queued: the original still carries its own work, the repeat is work in its own
+      // right, and it is a triage run — not the capture door — that may decide otherwise.
+      const queued = rows.filter(m => m.processed_at === undefined).map(m => m.id);
+      expect(queued).toContain('message:msgpaste001');
+      expect(queued).toContain(copy!.id);
     },
     TEST_TIMEOUT_MS,
   );
 
   it(
-    'a SHORT identical answer is NOT collapsed — "yes" twice can answer two different questions',
+    'a SHORT identical answer is queued too — "yes" twice can answer two different questions',
     () => {
       const result = run(
         ['capture-message', 'yes'],

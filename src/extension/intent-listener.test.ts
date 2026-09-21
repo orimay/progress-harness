@@ -32,6 +32,9 @@ describe('intentListener', () => {
   it('reports a non-Error throw rather than "[object Object]"', async () => {
     const reported: string[] = [];
     const listener = intentListener(
+      // The string IS the case under test: a port that rejects with something that is not an
+      // Error must still be reported in words.
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors
       () => Promise.reject('the tracker is not running'),
       msg => reported.push(msg),
     );

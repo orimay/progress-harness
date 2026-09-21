@@ -19,7 +19,9 @@ describe('createTask -> capture-message words', () => {
     const words = captureWords({ ask: 'fix the header layout', verify: 'header stops wrapping' });
     expect(words.startsWith('{')).toBe(false);
     expect(words).not.toContain('"ask"');
-    expect(() => JSON.parse(words)).toThrow();
+    expect(() => {
+      JSON.parse(words);
+    }).toThrow();
   });
 
   it('spells "verify" out as a sentence rather than a field name', () => {

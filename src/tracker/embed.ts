@@ -18,6 +18,9 @@ export function setEmbedder(embedder: Embedder): void {
   warned = true;
 }
 
+// The embedder port is async — a real one calls out to a model. This fallback has nothing to
+// await, and must still satisfy the same signature.
+// oxlint-disable-next-line typescript/require-await
 async function defaultEmbedder(texts: string[]): Promise<number[][]> {
   if (!warned) {
     console.warn(
@@ -27,7 +30,7 @@ async function defaultEmbedder(texts: string[]): Promise<number[][]> {
     );
     warned = true;
   }
-  return texts.map(() => new Array(EMBEDDING_DIM).fill(0));
+  return texts.map(() => new Array<number>(EMBEDDING_DIM).fill(0));
 }
 
 const embedCache = new Map<string, number[]>();

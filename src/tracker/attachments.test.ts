@@ -3,6 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MessageRecord, TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import {
   attachmentListing,
@@ -14,7 +15,6 @@ import {
 } from './db/attachments.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertMessage } from './db/messages.ts';
-import type { MessageRecord, TaskRecord } from './db/schema.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
@@ -118,7 +118,11 @@ describe('the show page tells a reader what came with the ask', () => {
 
   it('hands over the DESCRIPTION once one is recorded, instead of the prompt to record one', async () => {
     const { task, attachmentSid } = await seedTaskWithImage();
-    await describeAttachment(db, attachmentSid, 'A dark board with three columns; middle is empty.');
+    await describeAttachment(
+      db,
+      attachmentSid,
+      'A dark board with three columns; middle is empty.',
+    );
     const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
     expect(text).toContain('A dark board with three columns; middle is empty.');
     expect(text).not.toContain('not described yet');

@@ -164,6 +164,10 @@ describe('the key a component builds and the key the store builds', () => {
     },
     { built: controlKey('useAccount', 'a1'), intent: { type: 'useAccount', accountId: 'a1' } },
     {
+      built: controlKey('signInAccount', 'a1'),
+      intent: { type: 'signInAccount', accountId: 'a1' },
+    },
+    {
       built: controlKey('setActiveProfile', 'p1'),
       intent: { type: 'setActiveProfile', name: 'p1' },
     },
@@ -243,7 +247,7 @@ const openingTags = (template: string): string[] => {
 };
 
 /** The handler expression of the first `@click`/`@change` on this tag, normalised to one line. */
-const handlerOf = (tag: string): undefined | string => {
+const handlerOf = (tag: string): string | undefined => {
   const m = /@(?:click|change)(?:\.\w+)*="([^"]*)"/.exec(tag);
   return m ? m[1].replace(/\s+/g, ' ').trim() : undefined;
 };

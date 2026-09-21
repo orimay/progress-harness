@@ -3,12 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  clearStopRequest,
   createGuideDir,
   ensureGuideDir,
   guideDirCreationAllowed,
   GuideDirMissingError,
   guideDirPath,
-  clearStopRequest,
   hasGuideDir,
   requestStop,
   setGuideDirCreation,
@@ -117,7 +117,9 @@ describe('the graceful-stop sentinel', () => {
     requestStop(root);
     clearStopRequest(root);
     expect(stopRequested(root)).toBe(false);
-    expect(() => clearStopRequest(root)).not.toThrow();
+    expect(() => {
+      clearStopRequest(root);
+    }).not.toThrow();
     expect(stopRequested(root)).toBe(false);
   });
 

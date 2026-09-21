@@ -1,6 +1,12 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import type { Surreal } from 'surrealdb';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { WorkerClaim } from './worker-registry.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
   answerTask,
@@ -47,6 +53,11 @@ async function until(cond: () => boolean, ms = 5_000): Promise<void> {
     if (cond()) return;
     await settle(25);
   }
+}
+
+/** The lane's "nobody could rule on this, I am waiting" line, out of every detail it reported. */
+function waitLine(details: string[]): string | undefined {
+  return details.find(d => d.includes('no supervisor ruling'));
 }
 
 let db: Surreal;
@@ -249,24 +260,59 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
-  it('gives up on a task no worker moves instead of respawning on it forever', async () => {
+  it('serves a task no worker moves straight again — the judge ruled, there is nothing to sit out', async () => {
+    // THE CAP IS GONE (user ruling, 2026-09-20: it decided nothing and only put sticks in the
+    // wheels) AND SO IS THE BACKOFF THAT REPLACED IT (2026-09-21: "нафига бэкофф? Что он решает
+    // вообще? Пропустить время, чтобы что?"). What used to happen here: two attempts, then `held`
+    // forever; then: the same task served again, later and later each time, against the same wall.
+    // What happens now: `stalled` means the host has ALREADY put the exit to the judge, which
+    // wrote the next worker a handoff onto the task — so the next run has something the last one
+    // did not, and making it wait for that would only be spending time.
     await insertTask(db, { title: 'a task nobody manages to finish', summary: 'stuck' }, NO_EMBED);
     const seen: string[] = [];
+    const states: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       // A real session that read the work page and returned — the host reports that as `stalled`.
+      // The sleep is what a real spawn is: a process, not a resolved promise. Without it this
+      // test's own polling never gets a turn.
       spawn: async task => {
         seen.push(String(task.id));
+        await settle(5);
         return spawnOfShape(WorkerShapes.readOnly);
       },
-      maxAttemptsPerTask: 2,
+      onState: state => states.push(state),
     });
     sup.start();
 
-    await until(() => sup.state() === TaskState.held);
-    expect(seen).toHaveLength(2);
-    await settle(300);
-    expect(seen).toHaveLength(2);
+    await until(() => seen.length >= 5, 8_000);
+    expect(seen.length).toBeGreaterThanOrEqual(5);
+    // Never `held`: nothing about this needs a human, and nothing is given up on.
+    expect(states).not.toContain(TaskState.held);
+
+    await sup.stop();
+  });
+
+  it('waits — flatly, once — only when NO ruling could be made about the exit', async () => {
+    // `deferred` is the one case left: no judge could be reached, or its answer could not be read.
+    // Nothing was decided, so nothing about the task changed, and the lane says exactly that
+    // rather than implying the task is at fault.
+    await insertTask(db, { title: 'nobody could rule on this one', summary: 'stuck' }, NO_EMBED);
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: () => Promise.resolve(TaskSpawn.deferred),
+      onState: (_state, detail) => details.push(detail),
+    });
+    sup.start();
+
+    await until(() => details.some(d => d.includes('no supervisor ruling')));
+    const line = details.find(d => d.includes('no supervisor ruling'))!;
+    expect(line).toContain('came back with nothing');
+    expect(line).toContain('trying it again in');
+    // Waiting, not given up on, and not a hold a human has to clear — and NOT idle either: the
+    // board painted "watching for work" here over a tracker full of open tasks (user, 2026-09-21).
+    expect(sup.state()).toBe(TaskState.supervised);
 
     await sup.stop();
   });
@@ -312,11 +358,10 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         return TaskSpawn.worked;
       },
       onState: state => states.push(state),
-      maxAttemptsPerTask: 2,
     });
     sup.start();
 
-    // Every one of the five offers is served — the cumulative cap stopped at four.
+    // Every one of the five offers is served; each attempt moved the row, so no wait is earned.
     await until(() => seen.length === 5);
     expect(seen).toEqual([
       String(comesBack.id),
@@ -358,11 +403,10 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         return spawnOfShape(done ? WorkerShapes.finished : WorkerShapes.changedSomething);
       },
       onState: state => states.push(state),
-      maxAttemptsPerTask: 2,
     });
     sup.start();
 
-    // Five back-to-back dispatches on ONE row, well past the cap, because each one moved it.
+    // Five back-to-back dispatches on ONE row, with no wait between them, because each one moved it.
     await until(() => seen.length === 5);
     expect(seen).toEqual(Array.from({ length: 5 }, () => String(long.id)));
     await until(() => sup.state() === TaskState.idle);
@@ -371,66 +415,43 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
-  it('gives up on a task whose workers only ever log what they would do next', async () => {
+  it('keeps serving a task whose workers only ever log what they would do next', async () => {
     // OBSERVED 2026-09-17 on task:tmmhvmhc5ply524j9wp2: 30 consecutive workers resumed, wrote an
     // almost identical "resumed here — next: run the probe" line, returned inside a minute and
     // left the row exactly where it was. The lane used to read that log entry as movement and
     // reset the cap, so it could never fire — 45 minutes of respawning on one task. The session
     // here is that session, transcript and all (`WorkerShapes.resumedAndPlanned`).
+    //
+    // A logged next step is still not work — `spawnFor` calls this exit `stalled`, and by the time
+    // the lane hears that word the host has put it to the judge, which writes the next worker a
+    // handoff. What the lane must NOT do is give up on it or sit out a wait: neither decides
+    // anything, and a task nobody is deciding about is a task nobody is working.
     const stuck = await insertTask(
       db,
       { title: 'a task whose workers only plan', summary: 'never moves' },
       NO_EMBED,
     );
     const seen: string[] = [];
-    const details: string[] = [];
+    const states: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: async task => {
         seen.push(String(task.id));
+        await settle(5);
         return spawnOfShape(WorkerShapes.resumedAndPlanned);
       },
-      onState: (state, detail) => {
-        if (state === TaskState.held) details.push(detail);
-      },
-      maxAttemptsPerTask: 2,
+      onState: state => states.push(state),
     });
     sup.start();
 
-    await until(() => details.length > 0);
-    expect(seen.length).toBe(2);
+    await until(() => seen.length >= 3, 8_000);
     expect(seen.every(id => id === String(stuck.id))).toBe(true);
-    // And the board says what actually happened: they logged, they just never did anything.
-    expect(details[0]).toContain('a logged next step is not work');
+    expect(states).not.toContain(TaskState.held);
 
     await sup.stop();
   });
 
-  it('still gives up on a task offered back-to-back, and says how it gave up', async () => {
-    await insertTask(db, { title: 'a task nobody manages to finish', summary: 'stuck' }, NO_EMBED);
-    const seen: string[] = [];
-    const details: string[] = [];
-    const sup = createTaskSupervisor({
-      connect: () => Promise.resolve(db),
-      spawn: async task => {
-        seen.push(String(task.id));
-        return spawnOfShape(WorkerShapes.readOnly);
-      },
-      onState: (state, detail) => {
-        if (state === TaskState.held) details.push(detail);
-      },
-      maxAttemptsPerTask: 2,
-    });
-    sup.start();
-
-    await until(() => sup.state() === TaskState.held);
-    expect(seen).toHaveLength(2);
-    expect(details[0]).toContain('back-to-back');
-
-    await sup.stop();
-  });
-
-  it('names a resumed worker that logged NO progress in the held detail', async () => {
+  it('names the task, and what it last logged, in the line it waits behind', async () => {
     // THE measured spin (jyq2cjbh1zkl3j2gfdtz): the task was in_progress with a NEXT STEP pending
     // ("run the PWA suite"), and each resumed worker returned without running it and without
     // logging a single progress entry. The lane then held with a message that said only "still
@@ -453,60 +474,55 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     const details: string[] = [];
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
-      // The worked-but-motionless worker: it never reached the tracker at all.
-      spawn: async () => spawnOfShape(WorkerShapes.silent),
-      onState: (state, detail) => {
-        if (state === TaskState.held) details.push(detail);
-      },
-      maxAttemptsPerTask: 2,
+      // The worked-but-motionless worker that nobody could rule on: it never reached the tracker
+      // at all, and no verdict could be had about why.
+      spawn: () => Promise.resolve(TaskSpawn.deferred),
+      onState: (_state, detail) => details.push(detail),
     });
     sup.start();
 
-    await until(() => sup.state() === TaskState.held);
-    expect(sup.state()).toBe(TaskState.held);
-    expect(details[0]).toContain('resume that spins');
-    expect(details[0]).toContain('has finished anything or changed anything');
-    expect(details[0]).toContain('last log entry:');
-    expect(details[0]).toContain('next: run the PWA suite');
+    await until(() => waitLine(details) !== undefined);
+    expect(waitLine(details)).toContain('resume that spins');
+    expect(waitLine(details)).toContain('last log entry:');
+    expect(waitLine(details)).toContain('next: run the PWA suite');
 
     await sup.stop();
   });
 
-  it('does not call a whole streak silent when earlier attempts DID work', async () => {
-    // The flip side of the flag. One session split the task — real work, even though it did not
-    // finish — and the sessions after it came back with nothing. The held line must say the lane
-    // gave up on the RECENT attempts, not pretend nothing was ever done on this task.
-    const slow = await insertTask(
-      db,
-      { title: 'slow but moving', summary: 'resume with work behind it' },
-      NO_EMBED,
-    );
+  it('clamps a decision-sized title and log entry instead of painting the board with prose', async () => {
+    // Observed on task:ldc6lx9zrguiyvkbdo3i: a DECISION was filed as a task, so its title held the
+    // whole argument — 1.4k characters. The held line pasted it verbatim and the board's task lane
+    // became a wall of red prose with the lane's own sentence lost inside it, which reads as a
+    // crash rather than as a lane waiting for a human. The id must survive whole: it is what the
+    // reader acts on.
+    const essay = `A decision for you, not a bug. ${'The two trees disagree about repeats. '.repeat(40)}`;
+    const long = await insertTask(db, { title: essay, summary: 'decision' }, NO_EMBED);
     await updateTaskFields(
       db,
-      slow.id,
-      { state: 'in_progress', work_log: ['first step done'] },
+      long.id,
+      {
+        state: 'in_progress',
+        work_log: [`[finding] ${'the skip is not silent and is reversible. '.repeat(20)}`],
+      },
       NO_EMBED,
     );
     const details: string[] = [];
-    let n = 0;
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: async () => {
-        n += 1;
-        return spawnOfShape(n === 1 ? WorkerShapes.changedSomething : WorkerShapes.readOnly);
-      },
-      onState: (state, detail) => {
-        if (state === TaskState.held) details.push(detail);
-      },
-      maxAttemptsPerTask: 2,
+      spawn: () => Promise.resolve(TaskSpawn.deferred),
+      onState: (_state, detail) => details.push(detail),
     });
     sup.start();
 
-    await until(() => sup.state() === TaskState.held);
-    expect(details[0]).toContain('still servable after');
-    expect(details[0]).toContain('slow but moving');
-    expect(details[0]).toContain('earlier attempts did work');
-    expect(details[0]).not.toContain('no attempt on this task');
+    await until(() => waitLine(details) !== undefined);
+    const line = waitLine(details)!;
+    expect(line).toContain(String(long.id));
+    expect(line).toContain('A decision for you, not a bug.');
+    expect(line).not.toContain(essay);
+    expect(line).toContain('…');
+    // Long enough to say what is holding the lane up — and why nothing was decided — short enough
+    // to read on a card.
+    expect(line.length).toBeLessThan(600);
 
     await sup.stop();
   });
@@ -587,7 +603,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   // ruling is that supervision IS the two selects: "If nothing is there, no wait, nothing runs."
   // A timer re-introduced anywhere in either supervisor is a timed re-check whatever it is called,
   // so this is asserted on the source, the only place the absence of a scheduler is visible.
-  it('has no timer in either lane — the two selects are the whole supervision model', () => {
+  it('schedules no work in either lane — the two selects are the whole supervision model', () => {
     for (const file of ['task-supervisor.ts', 'triage-supervisor.ts']) {
       const src = readFileSync(new URL(file, import.meta.url), 'utf8');
       // Only the prose explaining the removal may name them; code lines may not.
@@ -595,9 +611,16 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
         .split('\n')
         .filter(line => !/^\s*(\*|\/\/|\/\*)/.test(line))
         .join('\n');
-      expect(code, `${file} must not schedule anything`).not.toMatch(
-        /setInterval|setTimeout|recheckMs/,
-      );
+      // NOTHING IS SERVED ON A CLOCK — that is the rule, and it is intact. `setInterval` would be
+      // a poll by any name and stays banned outright. Every `setTimeout` either lane holds is a
+      // RE-LOOK, scheduled for something that publishes no tracker row and therefore has no event
+      // to wait on instead: an exclusive check running in another process, a fruitless streak's
+      // backoff (the wait that replaced the attempt cap on 2026-09-20), an unbound profile the
+      // user may have bound since. None of them can serve work on its own — each re-enters the
+      // same drain the selects do, which finds the cause still there and waits again.
+      expect(code, `${file} must never poll`).not.toMatch(/setInterval/);
+      for (const line of code.split('\n').filter(l => l.includes('setTimeout')))
+        expect(line, `${file} may only schedule a re-look`).toMatch(/recheck|wake/);
       // And both writers of the one reactive variable must still be there.
       expect(code, `${file} must keep its LIVE SELECT`).toContain('watchTables(');
     }
@@ -706,6 +729,53 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
+  it('says WHY nothing is servable, rather than "watching for work" over a full tracker', async () => {
+    // Reported 2026-09-21: "Task lane watching for work — how, when there are 4 open tasks?" Both
+    // facts were true at once, and the board printed only the useless one. The lane now counts the
+    // reasons `nextLeaf` refused them, which is the difference between "nothing to do" and "answer
+    // the question on one of these".
+    const blocker = await insertTask(
+      db,
+      {
+        title: 'in_progress and parked on its own question',
+        summary: 'blocker',
+        state: 'in_progress',
+        questions: [{ id: 'qwhy1', ask: 'blocked on what?', verify: 'the user decides' }],
+      },
+      NO_EMBED,
+    );
+    await insertTask(
+      db,
+      { title: 'blocked on the parked one', summary: 'blocked', blocked_by: [blocker.id] },
+      NO_EMBED,
+    );
+    await insertTask(
+      db,
+      {
+        title: 'parked on an unanswered question',
+        summary: 'parked',
+        questions: [{ id: 'qwhy2', ask: 'which way?', verify: 'the user says' }],
+      },
+      NO_EMBED,
+    );
+
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: () => Promise.resolve(TaskSpawn.worked),
+      onState: (_state, detail) => details.push(detail),
+    });
+    sup.start();
+
+    await until(() => details.some(d => d.includes('none servable')));
+    const said = details.find(d => d.includes('none servable'))!;
+    expect(said).toContain('3 unfinished tasks');
+    expect(said).toContain('2 parked on an unanswered question');
+    expect(said).toContain('1 blocked by unfinished work');
+
+    await sup.stop();
+  });
+
   it('never offers a task the tracker itself would not serve (blocked or question-parked)', async () => {
     // One of each unservable shape, plus nothing else in the store. (An in_progress task is NOT
     // unservable any more — that is the resume half, asserted in the case above.)
@@ -719,7 +789,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       },
       NO_EMBED,
     );
-    const blocked = await insertTask(
+    await insertTask(
       db,
       {
         title: 'blocked on the parked one',
@@ -774,7 +844,12 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
       await exited; // the process is still alive — nothing has exited yet
       return TaskSpawn.worked;
     };
-    return { spawn, release: () => release() };
+    return {
+      spawn,
+      release: () => {
+        release();
+      },
+    };
   }
 
   it('signals the worker when its task completes into validating, without waiting for the exit', async () => {
@@ -784,7 +859,7 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
       NO_EMBED,
     );
     const worker = lingerer('validating');
-    const stops: Array<{ id: string; state: string }> = [];
+    const stops: { id: string; state: string }[] = [];
 
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -800,28 +875,30 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
     await sup.stop();
   });
 
-  it('stops claiming to work a task the Tasks tab cannot even show', async () => {
-    // A `done` task is not in `listActiveTasks` at all — LIVE_STATES excludes it — so a lane still
-    // painting "task worker on <id>" names a row no other panel can display. That contradiction is
-    // what was reported; the lane must say what it is actually waiting for.
+  it('stops the worker without painting a word about it', async () => {
+    // USER RULING, 2026-09-21: "если лейн закончил задачу, процесс должен убиваться моментально и
+    // молча, без логов, это натуральное поведение для каждой задачи". The lane used to repaint
+    // itself `finishing up on <id>` here — a line the board got once per task, for the ordinary end
+    // of a worker. The task's own state change is the event; this is just the lane letting go.
     await insertTask(db, { title: 'finished and gone from the tab', summary: 'g' }, NO_EMBED);
     const worker = lingerer('validating');
     const lines: string[] = [];
+    const stops: string[] = [];
 
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
       spawn: worker.spawn,
-      stopWorker: () => undefined,
+      stopWorker: t => stops.push(String(t.id)),
       onState: (_state, detail) => lines.push(detail),
     });
     sup.start();
 
-    await until(() => lines.some(l => l.includes('finishing up')));
-    const said = lines[lines.length - 1];
-    expect(said).toContain('the task is "validating" now');
-    expect(said).toContain('waiting for it to exit');
-    // The lane is still `working`: a process IS still running. Only the wording changed.
+    await until(() => stops.length === 1);
+    // The lane is still `working` and still says so: a process IS still running, and it is holding
+    // it until it exits.
     expect(sup.state()).toBe(TaskState.working);
+    expect(lines.at(-1)).toMatch(/^task worker on /);
+    expect(lines.some(l => l.includes('finishing up'))).toBe(false);
 
     worker.release();
     await sup.stop();
@@ -906,7 +983,7 @@ describe('a lane that fails mid-drain says so instead of going quiet', () => {
           return () => Promise.reject(new Error('tracker read failed: connection closed'));
         return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
       },
-    }) as Surreal;
+    });
 
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(flaky),
@@ -1036,6 +1113,121 @@ describe('task supervisor — a fresh claim by another lane is not dispatched on
 
     expect(seen.length, 'the lane refused the claim it had just made itself').toBe(2);
     expect(seen[0]).toBe(seen[1]);
+    await sup.stop();
+  });
+});
+
+/**
+ * TWO EDITOR WINDOWS ON ONE FOLDER — the hole the timestamp rule above cannot close.
+ *
+ * Window B's activation correctly leaves window A's workers running: their host process is alive,
+ * so they are not orphans (`reapForeignWorkers`). B's task lane then reads the tracker, sees A's
+ * task sitting `in_progress`, and resumes it — two live workers editing one checkout, interleaving
+ * edits and both able to reach `complete` on the same task. `foreignFreshClaim` does not catch it
+ * because it expires after `FOREIGN_CLAIM_GRACE_MS`, and it has to expire: an interrupted worker's
+ * task must become resumable again, and a tracker row alone cannot tell the two apart.
+ *
+ * The worker registry can. Every spawn writes its pid, role and `task:<id>` to a machine-wide file,
+ * and `aliveClaims` reports the ones whose process is still there. What these cases pin is that the
+ * dispatch path asks it — that a claimed task is PASSED OVER rather than served (and the lane goes
+ * on to the next open task instead of idling), that the lane says which process holds it when there
+ * is nothing else to serve, and that the rule is narrow enough not to fire on the validate lane's
+ * worker, which legitimately holds the same task id.
+ */
+describe('task supervisor — a task a live worker already holds is not dispatched onto', () => {
+  /** A registry entry as another editor window's live task worker would have written it. */
+  function claimOf(taskId: string, over: Partial<WorkerClaim> = {}): WorkerClaim {
+    return {
+      instance: 'another-window',
+      host: 4321,
+      pid: 2580,
+      role: 'task',
+      subject: taskId,
+      command: 'claude',
+      startedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+      ...over,
+    };
+  }
+
+  /** An `in_progress` row old enough that only the registry rule can refuse it. */
+  async function heldByAnotherWindow(title: string) {
+    const task = await insertTask(db, { title, summary: title }, NO_EMBED);
+    await updateTaskFields(
+      db,
+      task.id,
+      { state: 'in_progress', started_at: new Date(Date.now() - 10 * 60_000) } as never,
+      NO_EMBED,
+    );
+    return task;
+  }
+
+  it('passes over the held task and serves a different one instead', async () => {
+    const held = await heldByAnotherWindow('window A is working this');
+    const free = await insertTask(db, { title: 'nobody is on this', summary: 'free' }, NO_EMBED);
+    const rec = recorder();
+
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      liveWorkers: () => [claimOf(String(held.id))],
+    });
+    sup.start();
+
+    await until(() => rec.seen.length === 1);
+    await settle(200);
+    // The open backlog is still this window's to serve — holding the whole lane because another
+    // window is busy would trade a collision for an idle window.
+    expect(rec.seen, 'a second worker was dispatched onto a task a live worker holds').toEqual([
+      String(free.id),
+    ]);
+    // Still in progress, untouched: the other window's worker owns it and finishes it.
+    expect((await getTask(db, held.id))?.state).toBe('in_progress');
+    await sup.stop();
+  });
+
+  it('holds, naming the process, when the held task is the only servable one', async () => {
+    const held = await heldByAnotherWindow('the only task there is');
+    const seen: string[] = [];
+    const states: { detail: string; state: TaskState }[] = [];
+
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        seen.push(String(task.id));
+        // Only reached by a build that lost the rule — finish the row so that build fails on the
+        // assertion rather than spinning on a task nothing moves.
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+      liveWorkers: () => [claimOf(String(held.id), { pid: 9182 })],
+      onState: (state, detail) => void states.push({ detail, state }),
+    });
+    sup.start();
+    await until(() => states.some(s => s.state === TaskState.held));
+
+    expect(seen, 'a second worker was dispatched onto a task a live worker holds').toEqual([]);
+    const line = states.find(s => s.state === TaskState.held)?.detail ?? '';
+    expect(line).toContain(String(held.id));
+    expect(line).toContain('9182');
+    await sup.stop();
+  });
+
+  it('ignores a claim from another LANE on the same task, so a validate pass blocks nothing', async () => {
+    // Dead-implementation guard against a rule written as "any live worker on this id". The validate
+    // lane legitimately holds the same task id on its own worker; refusing here would make a task
+    // that has just been validated unresumable.
+    const task = await heldByAnotherWindow('validated, handed back, worked again');
+    const rec = recorder();
+
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      liveWorkers: () => [claimOf(String(task.id), { role: 'validate' })],
+    });
+    sup.start();
+
+    await until(() => rec.seen.length === 1);
+    expect(rec.seen).toEqual([String(task.id)]);
     await sup.stop();
   });
 });

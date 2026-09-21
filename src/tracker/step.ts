@@ -74,6 +74,7 @@ import { isUnresolved, msOf, newQuestionId } from './db/schema.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
 import {
   acKey,
+  acknowledgeQuestion,
   acsRestate,
   activeTask,
   addBlockers,
@@ -82,10 +83,11 @@ import {
   appendAcAliasToTask,
   appendAcToTask,
   appendWorkLog,
-  clearAcGaps,
   archiveAllDone,
   clearPriority,
   completeTask,
+  countCountingDownTasks,
+  countExpiringTasks,
   counts,
   countUnprioritizedOpen,
   CycleError,
@@ -114,13 +116,11 @@ import {
   hasOpenQuestion,
   insertTask,
   isBlocked,
-  LIVE_STATES,
-  countCountingDownTasks,
-  countExpiringTasks,
+  listAcknowledgedQuestions,
   listCountingDownTasks,
-  listExpiringTasks,
   listOpenQuestions,
   listPrioritized,
+  LIVE_STATES,
   loadRecursiveContext,
   MergeCycleError,
   mergeTasks,
@@ -133,18 +133,16 @@ import {
   prioritizeTask,
   type PriorityPlacement,
   PriorityPlacementError,
+  recordAcGaps,
   type RecursiveContext,
   removeBlockers,
   reorderSiblings,
   retractAnswer,
   reviseQuestion,
-  searchTasks,
   type ScopedSelectionView,
+  searchTasks,
   selectionViewFor,
-  recordAcGaps,
   setTaskState,
-  acknowledgeQuestion,
-  listAcknowledgedQuestions,
   settleQuestion,
   stampChangeNotice,
   stripTablePrefix,
@@ -168,7 +166,9 @@ import {
   questionsBlock,
   shortId,
 } from './display.ts';
+import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
+import { changedFiles, skipValidation } from './skip-validation.ts';
 
 /**
  * `guide step '<json>'` — the STATELESS agent protocol, guide-cli's ONLY agent interface
@@ -365,12 +365,14 @@ interface StepState {
   evidence?: string;
   check?: string;
   /** `complete` only: how long the `check` may run, in ms. Omitted, the check gets
-   * `CHECK_TIMEOUT_MS` — wide enough for this repo's own whole-package suite, measured (see that
+   * `CHECK_TIMEOUT_MS` — sized against this repo's own whole-package suite, measured (see that
    * constant), because the 120s default it replaced made an honest whole-suite check
    * UNREPRESENTABLE: it came back 124/timedOut every time and the gate pushed workers toward a
    * narrower check than they wanted, the opposite of its purpose. Bounded (1s…10min) so a wedged
    * check cannot hold the tracker open forever; state it to cap a check LOWER (fail fast) or to
-   * buy the last minute above the default. */
+   * buy the last minute above the default. A suite too slow for even the 10min ceiling — guide-cli's
+   * own now is — does NOT get a bigger number: run it off the clock and point the check at the
+   * captured log instead (`CHECK_TIMEOUT_MS` names the command). */
   timeoutMs?: number;
   /** RETIRED on `complete` — kept only so the gate can name it and teach the replacement. It was
    * a bulk self-attestation (1-based indices of "fulfilled" ACs) that never said what was checked
@@ -625,7 +627,17 @@ const StepSchema = Type.Object(
     duplicateAction: Type.Optional(Type.Enum({ create: 'create', merge: 'merge', link: 'link' })),
     duplicateTarget: Type.Optional(Type.String()),
     allMessages: Type.Optional(Type.Boolean()),
-    role: Type.Optional(Type.Enum({ task: 'task', triage: 'triage' })),
+    /**
+     * THE LANE THE CALLER IS, and every lane the harness runs has to be namable here. `validate`
+     * was missing, and the omission was not cosmetic: the validate lane's supervisor declares its
+     * lane on the question it parks on a stopped run (`onSupervisorStop`), the enum refused the
+     * value, and the park failed with exit 1 — so a validate run that the supervisor had decided
+     * to escalate was never taken out of the pool, the lane picked it up again seconds later, and
+     * the count of runs-that-ended-with-nothing climbed with nothing to show for it. Measured
+     * 2026-09-21 on task 4ji75w35a9xqwdolhwao: thirteen runs, ten refused parks, no question the
+     * user could answer. A lane the tracker cannot name is a lane whose escalations go nowhere.
+     */
+    role: Type.Optional(Type.Enum({ task: 'task', triage: 'triage', validate: 'validate' })),
     /**
      * "This enrich is from the USER (or the host acting for them), not from an agent" — the one
      * thing `role` cannot say, because `role` names a LANE and the user is not a lane.
@@ -2311,7 +2323,9 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       console.log(
         `AC board REPLACED — ${stored.length} criteri${stored.length === 1 ? 'on' : 'a'} discarded:`,
       );
-      stored.forEach((ac, i) => console.log(`  ${i + 1}. ${ac}`));
+      stored.forEach((ac, i) => {
+        console.log(`  ${i + 1}. ${ac}`);
+      });
       console.log('');
     }
     await saveMessageAcs(db, message.id, state.acs);
@@ -2926,7 +2940,7 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
   // The walk is done FIRST so the state map covers exactly the rows this page prints: the chain
   // is at most `depth + 1` messages and their linked tasks, never the whole table.
   const walked: { message: MessageRecord; linked: TaskRecord[] }[] = [];
-  for (let m: MessageRecord | null = start, i = 0; i <= depth && m; i++) {
+  for (let i = 0, m: MessageRecord | null = start; i <= depth && m; i++) {
     walked.push({ message: m, linked: await getTasksLinkingMessage(db, m.id) });
     m = m.prev ? await findMessageByShortId(db, shortId(m.prev)) : null;
   }
@@ -4484,6 +4498,7 @@ function completionPayloadLine(sid: string, task: TaskRecord): string {
  * answer to "am I a harness lane worker, or the user's own session?".
  */
 function harnessRole(): string | undefined {
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   return process.env.HARNESS_WORKER || undefined;
 }
 
@@ -4563,7 +4578,7 @@ function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[
       '  done this task comes back to you (a fresh worker, with their work logs) to gather the',
       '  results — file another round of children if it needs one, or finish what only this task can',
       '  do and send it for validation. This task stays open and stays yours the whole way.',
-      `  Turned out to be several separate asks rather than one job with pieces? That is a split:`,
+      '  Turned out to be several separate asks rather than one job with pieces? That is a split:',
       `    {"page":"split","task":"${sid}","parts":[{"title":"...","verify":"..."}]}`,
       ...taskContractLines(sid, task, inherited),
       '  Record what you did as you go, so a resume (or the validator) can read it:',
@@ -4942,6 +4957,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
         `✓ opened ${sid} "${orderText(task)}" [validating] — read-only; the task keeps its state.`,
       ),
     );
+    // BEFORE the work, not after it. Whether the tree still matches the one the builder stamped
+    // changes what this validator should do — re-run and rule, or read what moved first — so it
+    // belongs on the page that opens the task, not only on the receipt that closes it.
+    console.log(freshnessLine(parseFootprint(task.footprint), treeFootprint(stepProjectRoot())));
     console.log(
       // USER RULING, 2026-09-17: unfinished work is sent BACK, not asked about. This line is the
       // first thing a validator reads on the task, so it is where the wrong habit was learned.
@@ -4967,6 +4986,21 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
   return 0;
+}
+
+/**
+ * THE TRACKER'S ROOT, not the directory this process happens to sit in.
+ *
+ * `findProjectRoot()` walks up from `cwd`, so a caller whose tracker lives somewhere else — a test
+ * on a temp root, a worker started from a subfolder — had its check copied and run against the
+ * DEVELOPER'S repo: measured 2026-09-20, the harness's own `validating-state` suite, rooted in a
+ * tmpdir, was rsyncing 580M of this monorepo into `.guide/checkspace` on every completion and
+ * timing out at 30s a test. `GUIDE_PROJECT_ROOT` is the tracker the step is operating on and wins;
+ * the walk stays as the fallback for a plain CLI run that sets nothing. Same precedence as
+ * everywhere else in the tracker (see index.ts).
+ */
+function stepProjectRoot(): string {
+  return process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot();
 }
 
 /**
@@ -5157,7 +5191,7 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'split', task: sid, parts },
         `the proposed split drops ${missing.length} original note(s): ${missing.join(', ')}.`,
-        `Add each missing handle to whichever part it belongs on and re-send the same "parts" array with "notes" filled in. Nothing created yet.`,
+        'Add each missing handle to whichever part it belongs on and re-send the same "parts" array with "notes" filled in. Nothing created yet.',
         '{"help":"split"} = decomposition.',
       );
     }
@@ -5402,9 +5436,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         );
         for (const entry of prior) console.log(`  ${entry}`);
       }
-      const last = task.work_log[task.work_log.length - 1]!;
+      const last = task.work_log[task.work_log.length - 1];
       console.log('');
-      console.log(`▶ NEXT STEP (from the previous worker's log):`);
+      console.log("▶ NEXT STEP (from the previous worker's log):");
       console.log(`  ${last}`);
       console.log('');
     }
@@ -5588,7 +5622,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       '{"help":"complete"} = finish task with evidence + verify.',
     );
   }
-  const root = findProjectRoot();
+  const root = stepProjectRoot();
   // WHERE it runs is decided for it — see checkspace.ts. An ordinary check runs in a private copy
   // of the tree, so a worker editing the real one cannot turn its own half-finished state into a
   // red that means nothing; a check that reaches outside (docker, a port, a database) runs in the
@@ -5651,11 +5685,36 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // re-ran the check itself. Both stamps are kept — an independent re-check is a different claim
   // from the builder's own, and reading them side by side is the whole value of validating at all.
   const isValidationVerdict = task.state === 'validating';
+  // IS THERE ANYTHING LEFT TO JUDGE? A completion whose every criterion is answered by a command
+  // that would fail, in a change that does not touch the tests those commands run, has already
+  // been judged by the machine — see tracker/skip-validation.ts for why that and only that skips
+  // the lane. Never consulted on the validator's own verdict: that IS the second pass.
+  const skip = isValidationVerdict
+    ? null
+    : skipValidation(
+        criteria.map((_, i) => verified.get(i + 1)?.checked),
+        changedFiles(root),
+      );
+  // THE TREE, AS IT STANDS FOR THIS CLAIM. Taken on both completions: the builder's is stored on
+  // the row and the validator's is compared against it, so the receipt can say whether the second
+  // pair of eyes looked at the same tree the first one stamped. See tracker/footprint.ts.
+  const footprintNow = treeFootprint(root);
+  const freshness = isValidationVerdict
+    ? freshnessLine(parseFootprint(task.footprint), footprintNow)
+    : null;
+  const footprintStamp = footprintNow
+    ? `\ntree: ${formatFootprint(footprintNow)}${freshness ? `\n${freshness}` : ''}`
+    : '';
+  // The routing is stamped either way. "It went straight to done" is a claim about how much of
+  // this was judged, and a reader months later cannot reconstruct it from the state alone.
+  const skipStamp = skip
+    ? `\nValidation ${skip.skip ? 'SKIPPED' : 'required'}: ${skip.reason}`
+    : '';
   const stamp = `${isValidationVerdict ? 'Validated (independent re-check)' : 'Verified'}: ${
     state.evidence
   }\ncheck: ${state.check} → exit 0 (${
     result.place === 'copy' ? 'run in a clean copy of the tree' : 'run in the project root'
-  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}`;
+  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}${footprintStamp}${skipStamp}`;
   // `completeTask`, NOT a bare `setTaskState(done)`. Completion is not deletion, so the finished
   // id has to be stripped from every dependent's `blocked_by` BY HAND, so the stored rows stay
   // tidy. This used to be the ONLY thing standing between a finished blocker and a dependent
@@ -5667,9 +5726,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // stay as belt-and-braces for any other caller.
   const { unblocked, expiring } = await completeTask(db, task.id, {
     allowOpenChildren: disclaimsSubtree,
+    landDone: skip?.skip === true,
   });
   await updateTaskFields(db, task.id, {
     dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
+    // Only the BUILDER's footprint is kept: it is the thing the validator compares against, and
+    // overwriting it with the validator's own would erase the very number the comparison needs.
+    ...(!isValidationVerdict && footprintNow ? { footprint: formatFootprint(footprintNow) } : {}),
     ...(task.pending_review ? { pending_review: undefined } : {}),
   });
   emitTaskNotification(sid, 'stopped', `Agent completed task "${orderText(task)}" (exit 0)`);
@@ -5683,9 +5746,14 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     clampVerdict(
       isValidationVerdict
         ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); the task is now DONE.`
-        : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
+        : skip?.skip === true
+          ? `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); DONE without a validator: ${skip.reason}.`
+          : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
     ),
   );
+  // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
+  // that says DONE without saying which tree it was measured on is the receipt this exists to fix.
+  if (freshness) console.log(freshness);
   console.log('');
   // What this completion GATHERED. A branch task's own evidence is one line about the umbrella;
   // the record of what was actually DONE is the stamp each child wrote when IT completed, so the
@@ -7438,7 +7506,7 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     state,
     state.fromUser === true
       ? `THE USER added context to this task while you were working it: "${clampNotice(state.note)}" — ` +
-          `it is not optional background, act on it before you finish.`
+          'it is not optional background, act on it before you finish.'
       : `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
     undefined, // lane: whatever the caller declared; `fromUser` is what carries the user's write
     // forceNotify: the user is not a lane, so the lane gate would drop this notice on the floor —
@@ -8440,7 +8508,7 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
         echo,
         `criterion ${n} — "${criteria[n - 1]}" — was NOT recorded: ${problem}`,
         'Give what you ACTUALLY ran/read and what came back: {"ac":' +
-          n +
+          String(n) +
           ',"checked":"<the command run / file+lines read>","result":"<what it showed>"}. ' +
           'If you did not check it, do not write one.',
         '{"help":"complete"} = per-AC verification.',
@@ -8454,8 +8522,8 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
         ? undefined
         : [...current.values()].map(({ ac, checked, result }) => ({
             ac,
-            checked: checked as string,
-            result: result as string,
+            checked: checked!,
+            result: result!,
           })),
   });
   for (const c of checks) {
@@ -11208,9 +11276,16 @@ const HELP_TOPICS: Record<string, string> = {
     'a runner that only resolves inside an app fails here for a reason that reads like a bad path;\n' +
     'prefix an absolute `cd <dir> && ` when the check needs one.\n' +
     'Slow check? The default budget is ' +
-    `${CHECK_TIMEOUT_MS}ms — this repo's own whole-package suite fits inside it.\n` +
-    '"timeoutMs": <ms> moves it either way (max 600000) — narrowing the check to fit the clock\n' +
-    'verifies less than you meant.\n' +
+    `${CHECK_TIMEOUT_MS}ms and the hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
+    'way inside that. Narrowing the check to fit the clock verifies less than you meant.\n' +
+    "A suite too slow for even the ceiling is NOT a reason to check less — guide-cli's own suite\n" +
+    'is one, at ~733s. Run it YOURSELF, off the clock, keep the log, and let the check judge the\n' +
+    'log in milliseconds:\n' +
+    '  "check": "packages/guide-cli/scripts/bun-test-strict.sh --verdict-only <log> --full"\n' +
+    'That route is only worth anything because it refuses the two logs that would otherwise pass\n' +
+    'for a whole green run: one that any source file is NEWER than (exit 7 — the tree moved after\n' +
+    'the run, so the log describes something else), and, with --full, one covering fewer files than\n' +
+    'the suite has (exit 8 — the quiet narrowing). Name the log in your "evidence" too.\n' +
     'A BUG is fixed test-first: the test that reproduces it is written FIRST and seen failing\n' +
     'before the fix, and the evidence names that test — a fix nothing failed for proves nothing.\n' +
     "ACs are the task's CONTRACT, not context, and none of them may be assumed. Every criterion is\n" +

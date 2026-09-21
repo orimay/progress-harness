@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
-import { LanePhase, type BoardSnapshot, type BoardTask } from '../shared/protocol.ts';
+import { type BoardSnapshot, type BoardTask, LanePhase } from '../shared/protocol.ts';
 import { optimisticFor } from './optimistic.ts';
 import { moveIntent, sortTasksForList } from './task-order.ts';
 
@@ -19,11 +19,7 @@ const order = (snapshot: BoardSnapshot) => sortTasksForList(snapshot.tasks).map(
 /** Move `id` one row the given way, exactly as the arrow does, and fold the guess over the board. */
 function arrow(snapshot: BoardSnapshot, id: string, step: -1 | 1): BoardSnapshot {
   const sorted = sortTasksForList(snapshot.tasks);
-  const intent = moveIntent(
-    sorted,
-    sorted.find(t => t.id === id)!,
-    step,
-  );
+  const intent = moveIntent(sorted, sorted.find(t => t.id === id)!, step);
   expect(intent).not.toBeNull();
   const apply = optimisticFor(intent!);
   expect(apply).toBeDefined();

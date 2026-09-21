@@ -1,5 +1,3 @@
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { AgentWait, LiveAgent } from './liveness.ts';
 import { CLAUDE_CAPABILITY, UNKNOWN_CAPABILITY } from './capability.ts';
@@ -12,14 +10,7 @@ import {
   normalizeCounts,
   type WorkerRole,
 } from './core.ts';
-import {
-  accrueTokens,
-  emptyFoldWindow,
-  foldSize,
-  type FoldWindow,
-  shouldFold,
-  type StepTokens,
-} from './core.ts';
+import { accrueTokens, emptyFoldWindow, foldSize, shouldFold, type StepTokens } from './core.ts';
 import { onAskGuard, onEditGuard, onStop, routeTaskChange } from './engine.ts';
 import {
   agentStatusLine,
@@ -1012,7 +1003,7 @@ describe('normalizeCounts', () => {
       feedback: 0,
       unprocessed_messages: 1,
     };
-    expect(isActionable(normalizeCounts(raw) as GuideCounts)).toBe(true);
+    expect(isActionable(normalizeCounts(raw)!)).toBe(true);
   });
 
   it('leaves already-normalized counts unchanged', () => {
@@ -2417,12 +2408,13 @@ describe('cli round-trip — in-process (vendored cli.ts replaces the upstream b
   // Upstream shelled out to `vpx bun shared/cli.ts`; the vendored copy exposes the exact same
   // request schema through `runCliOperation`, so every case below exercises the identical switch,
   // with the JSON hop in place.
-  async function cliOut(req: unknown): Promise<string> {
-    return runCliOperation(JSON.stringify(req)).trim();
+  function cliOut(req: unknown): Promise<string> {
+    // Not `async`: nothing here awaits. The callers do, because the real CLI boundary is async.
+    return Promise.resolve(runCliOperation(JSON.stringify(req)).trim());
   }
 
   it('renders a stop decision', async () => {
-    const out = JSON.parse(
+    const out: unknown = JSON.parse(
       await cliOut({
         op: 'stop',
         counts: done,

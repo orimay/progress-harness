@@ -14,7 +14,7 @@
 
   const props = defineProps<{ row: AccountRow; backendLabel: string; backendOk: boolean }>();
 
-  defineEmits<{ use: []; setActive: []; remove: []; deleteAccount: [] }>();
+  defineEmits<{ use: []; setActive: []; remove: []; deleteAccount: []; signIn: [] }>();
 
   const initial = computed(() => (props.row.account.label.trim().charAt(0) || '?').toUpperCase());
 
@@ -34,6 +34,18 @@
   const deleteBusy = computed(() =>
     isBusy(controlKey('removeClaudeAccount', props.row.account.id)),
   );
+
+  /**
+   * SIGNED OUT IS A THING THE ROW HAS TO SAY. The name and email on this row come from the
+   * account's `.claude.json`, which is written at sign-in and survives a logout — so a logged-out
+   * account looked exactly like a working one, and every worker and judge bound to it answered
+   * `Not logged in · Please run /login` instead of doing the work (measured 2026-09-21). `auth` is
+   * the CLI's own answer; `undefined` means it has not been asked yet, which is painted as nothing
+   * at all rather than as a claim.
+   */
+  const signedOut = computed(() => props.row.account.auth === 'out');
+  const authUnknown = computed(() => props.row.account.auth === 'unknown');
+  const signInBusy = computed(() => isBusy(controlKey('signInAccount', props.row.account.id)));
 
   const uiFn = tv({
     slots: {
@@ -116,6 +128,18 @@
           >default for unbound roles</span
         >
         <span
+          v-if="signedOut"
+          :class="ui.pill({ tone: 'warn' })"
+          title="This account is signed out of its CLI. Workers and judges bound to it cannot run — they come back “Not logged in” — until it is signed in again. The name above is the account it was last signed in as."
+          >signed out</span
+        >
+        <span
+          v-if="authUnknown"
+          :class="ui.pill({ tone: 'neutral' })"
+          :title="`Whether this account is signed in could not be read${row.account.authWhy ? `: ${row.account.authWhy}` : ''}. It is not being called signed out — that would send you through a browser sign-in you may not need.`"
+          >sign-in unknown</span
+        >
+        <span
           v-if="row.adopted"
           :class="ui.pill({ tone: 'neutral' })"
           :title="`Stored before profiles were bound to accounts, under the name “${row.profile?.name}”. It still loads and still runs as this account — its name is kept so the role bindings that point at it keep working.`"
@@ -123,6 +147,23 @@
         >
 
         <span :class="ui.actions()">
+          <button
+            v-if="signedOut"
+            :class="ui.button({ intent: 'primary' })"
+            :disabled="signInBusy"
+            :aria-busy="signInBusy"
+            :title="
+              signInBusy
+                ? BUSY_TITLE
+                : `Sign this account back in: your browser opens and you approve it there, exactly as when it was added. Nothing else about the account changes — its config directory, its profile and its role bindings stay as they are.`
+            "
+            :aria-label="
+              signInBusy ? 'Signing this account in — waiting for the browser' : 'Sign in'
+            "
+            @click="$emit('signIn')"
+          >
+            {{ signInBusy ? 'Signing in…' : 'Sign in' }}
+          </button>
           <button
             v-if="!row.inUse"
             :class="ui.button({ intent: 'primary' })"

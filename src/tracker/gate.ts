@@ -225,7 +225,19 @@ export interface CheckResult {
  * 261.7s on 2026-09-05 (888 tests / 25 files) and `src/step.test.ts` alone ~156s on 2026-09-04, so
  * the old 120_000 killed exactly that check. 540_000 is twice the slowest run measured, rounded up
  * to the minute, which leaves the 600_000 ceiling `complete` accepts as declarable headroom above
- * it. */
+ * it.
+ *
+ * THAT SIZING HAS SINCE BEEN OUTGROWN, and raising the number is not the answer (8mtljl5n0rwrb8h09h6n).
+ * The same suite measured 733s on 2026-09-20 (1336 tests / 54 files), past even the 600_000
+ * ceiling, so a live whole-suite check cannot be declared at any budget. It should not be: a
+ * BATCHED run of that package starves on a loaded machine and manufactures timeout-shaped reds
+ * (`packages/guide-cli/AGENTS.md`, "A BATCHED run STARVES"), so a bigger budget would buy a check
+ * that is slow AND unreliable, while a check able to hold a lane for a quarter of an hour is its
+ * own problem. The supported route for a whole-suite gate is to run the suite OFF the clock and
+ * have the check judge the captured log in milliseconds:
+ *   `packages/guide-cli/scripts/bun-test-strict.sh --verdict-only <log> --full`
+ * which refuses a log older than any source file and a log covering fewer files than the suite
+ * has, so neither a stale log nor a quietly narrowed run can pass for the whole run. */
 export const CHECK_TIMEOUT_MS = 540_000;
 
 /** The child-process seam `runCheck` spawns through. It exists so a test can hand `runCheck` a

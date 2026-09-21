@@ -1,5 +1,10 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import type { Surreal } from 'surrealdb';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +28,6 @@ import { runStep } from './step.ts';
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-ac-page-root-'));
-const prevRoot = process.env.GUIDE_PROJECT_ROOT;
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -167,7 +171,7 @@ describe('the ac page (durable per-AC verification)', () => {
       task: sid,
       acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found' }],
     });
-    const done = await step(db, {
+    await step(db, {
       page: 'complete',
       task: sid,
       evidence: 'verified against the report',

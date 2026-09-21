@@ -6,6 +6,7 @@ import {
   footprintOf,
   parseStepBlocks,
   planWorker,
+  VALIDATOR_DENIED_TOOLS,
   type WorkerBrief,
   workerCommand,
 } from './agent-runtime.ts';
@@ -28,6 +29,23 @@ const briefOf = (over: Partial<WorkerBrief>): WorkerBrief => ({
   projectRoot: process.cwd(),
   idleMs: 30_000,
   ...over,
+});
+
+describe('the validate lane cannot edit the tree it judges', () => {
+  it('denies every editing tool to a validate worker, and to no other role', () => {
+    const { args } = workerCommand(briefOf({ role: 'validate' }));
+    const i = args.indexOf('--disallowedTools');
+    expect(i).toBeGreaterThan(-1);
+    expect(args.slice(i + 1, i + 1 + VALIDATOR_DENIED_TOOLS.length)).toEqual(
+      VALIDATOR_DENIED_TOOLS,
+    );
+    for (const role of ['task', 'triage'] as const)
+      expect(workerCommand(briefOf({ role })).args).not.toContain('--disallowedTools');
+  });
+
+  it('leaves Bash alone — the check is what the validator is there to run', () => {
+    expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
+  });
 });
 
 describe('worker command carries the chosen effort level', () => {
@@ -123,10 +141,9 @@ describe('a run ends on a RULING, never on a clock', () => {
    *  makes a sound). It writes blocks in the shim's own format, so the heartbeat is measured
    *  through `drainStepLog` rather than through a test-only signal. */
   const stubWorker = (dir: string, lifeMs: number, beatMs: number): string => {
-    const req = Buffer.from(
-      JSON.stringify({ page: 'progress', task: 'task:a' }),
-      'utf8',
-    ).toString('base64');
+    const req = Buffer.from(JSON.stringify({ page: 'progress', task: 'task:a' }), 'utf8').toString(
+      'base64',
+    );
     const beat =
       beatMs > 0
         ? `  printf '# req ${req}\\nlogged\\n--end--\\n' >> "$GUIDE_STEP_LOG"\n  sleep ${beatMs / 1000}\n`
@@ -233,7 +250,9 @@ describe('a run ends on a RULING, never on a clock', () => {
           // Deliberates for longer than the worker's heartbeat, then says to stop.
           onSilence: () =>
             new Promise(resolve =>
-              setTimeout(() => resolve({ action: 'stop', reason: 'too late' }), 1_500),
+              setTimeout(() => {
+                resolve({ action: 'stop', reason: 'too late' });
+              }, 1_500),
             ),
         }),
       )(),

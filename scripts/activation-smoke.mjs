@@ -1,3 +1,7 @@
+// oxlint-disable no-empty-function, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return -- see below
+// A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
+// `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
+// is an empty noop on purpose. There are no types at this boundary to check against.
 /**
  * Headless activation smoke of the BUILT extension bundle against the LIVE tracker daemon.
  * Run with the repo root as PROGRESS_HARNESS_ROOT (or the first workspace folder on this machine).
@@ -11,6 +15,7 @@ import Module from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string falls back too, which `??` would keep.
 const ROOT = process.argv[2] || process.env.PROGRESS_HARNESS_ROOT || process.cwd();
 const bundle = resolve(fileURLToPath(new URL('..', import.meta.url)), 'dist', 'extension.cjs');
 
@@ -113,7 +118,7 @@ const ctx = {
       return Promise.resolve();
     },
   },
-  globalState: { get: (k, d) => d, update: () => Promise.resolve() },
+  globalState: { get: (_k, d) => d, update: () => Promise.resolve() },
 };
 ext.activate(ctx);
 t('activate returned');

@@ -342,6 +342,14 @@ export interface TaskRecord {
    * does not rewrite them automatically.
    */
   dx_notes?: string;
+  /**
+   * The tree as it stood when the BUILDER stamped this task complete — `<digest>/<file count>`,
+   * see tracker/footprint.ts. Read by the validator, which takes its own and prints the two side
+   * by side, so a verdict on a tree that moved in between is visible as one. ABSENT on every row
+   * completed before the field existed and on every tree with no jj/git file list; both are
+   * reported as "not established", never as "unchanged".
+   */
+  footprint?: string;
   answer?: string; // resolved [<] feedback answer only — questions live in `questions[]`
   template?: string; // JSON array of {title, verify, summary}
   targets?: string[]; // discovered target names
@@ -748,6 +756,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS why         ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS files       ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS dx_notes    ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS footprint   ON task TYPE option<string>;  -- tree digest at the builder's completion (see TaskRecord.footprint)
   DEFINE FIELD IF NOT EXISTS answer      ON task TYPE option<string>;         -- resolved [<] feedback answer only
   DEFINE FIELD IF NOT EXISTS priority_why ON task TYPE option<string>;  -- why this rank was given (see TaskRecord.priority_why); NONE on every row marked before the field existed — DEFINE FIELD does not backfill
   DEFINE FIELD OVERWRITE     priority    ON task TYPE option<float>;          -- precedence rank, lowest first; NONE = unprioritized (see TaskRecord.priority)
@@ -980,8 +989,10 @@ const SCHEMA_DDL = `
     REFERENCE ON DELETE UNSET;   -- safety net; messages are never deleted by any current flow
   DEFINE FIELD IF NOT EXISTS duplicate_of ON message TYPE option<record<message>>
     REFERENCE ON DELETE UNSET;
-    -- The EARLIER message this one repeats verbatim: set by capture-time dedupe (db/messages.ts
-    -- captureMessage) and by the triage page's covered_by recording exit. The row is kept, so a
+    -- The EARLIER message this one repeats verbatim: set by ONE writer, the triage page's
+    -- covered_by recording exit. Capture-time dedupe used to write it too; the 2026-09-20 ruling
+    -- (every message is real work) retired that, so a repeat now arrives as its own queue item
+    -- and this link only ever records a triage run's own decision. The row is kept, so a
     -- re-ask stays visible; what it loses is its place in the TRIAGE QUEUE, since processed_at is
     -- stamped alongside. NONE on every row written before the field existed (DEFINE FIELD does
     -- not backfill) and on every message that repeats nothing.

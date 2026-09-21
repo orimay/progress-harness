@@ -31,8 +31,11 @@ export function injectedContext(opts: {
   countsOut?: string;
   askTool: string;
 }): string {
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   const captured = opts.captured || '(capture-message unavailable)';
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   const next = opts.next || '(guide-cli unavailable)';
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   const counts = opts.countsOut || '(guide-cli unavailable)';
   return [
     '=== GUIDE (auto-injected) ===',
@@ -783,7 +786,7 @@ function taskLaneRunningLines(
               'No wait record names the task, so the gate cannot say WHICH task it holds — but it is a live worker, not a corpse. ' +
               'Do NOT brief anyone to resume this task: two workers in one tree interleave edits and one commits the other half-written.',
             '  RECORD THE WAIT so the gate can name it (and so a worker that dies is detectable): ' +
-              `${WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>')}`,
+              WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>'),
           ]
         : [
             '  RESUME PATH — no wait record vouches for a running task worker, and no live one was observed: task abandoned, not worked. ' +
@@ -1020,6 +1023,7 @@ export function workerFoldContext(opts: {
     '[progress-guide] WORKER — conversation folded; your lane standing order is preserved below:',
     '',
     LANE_DUTY[opts.role],
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     `Counts: ${opts.countsOut || '(guide-cli unavailable)'}`,
     `Stay in lane: "role":"${opts.role}" in every step call (${opts.guideCmd} step '{"role":"${opts.role}"}').`,
     laneRule,
@@ -1068,6 +1072,7 @@ export function workerDelegateContext(opts: {
     '',
     "Delegate guide work to WORKER subagents. Do NOT run guide steps yourself — the ONE exception: one step that names + starts next task, whose DISPATCH brief you hand to worker. Dispatching = yours; executing = worker's.",
     '',
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     `Counts: ${opts.countsOut || '(guide-cli unavailable)'}`,
     '',
     ...spawn,

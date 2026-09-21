@@ -65,10 +65,7 @@ describe('the host feeds that total to the board', () => {
   });
 
   it('carries the total across the tracker runtime that reads it', () => {
-    const runtime = readFileSync(
-      join(import.meta.dirname, '..', 'tracker', 'runtime.ts'),
-      'utf8',
-    );
+    const runtime = readFileSync(join(import.meta.dirname, '..', 'tracker', 'runtime.ts'), 'utf8');
     expect(runtime).toContain('done: c.done');
   });
 });
@@ -77,7 +74,10 @@ describe('the board asks "how much is there" before "what is running"', () => {
   // USER, 2026-09-17: "move 'tasks in this folder' above 'right now'". The counts are the state the
   // lanes act on, so they come first; a test pins the order because it is a deliberate reading
   // order, not a layout accident.
-  const tab = readFileSync(join(import.meta.dirname, '..', 'webview', 'components', 'BoardTab.vue'), 'utf8');
+  const tab = readFileSync(
+    join(import.meta.dirname, '..', 'webview', 'components', 'BoardTab.vue'),
+    'utf8',
+  );
 
   it('paints the counts above the lane panel', () => {
     expect(tab.indexOf('<CountsGrid')).toBeGreaterThan(-1);

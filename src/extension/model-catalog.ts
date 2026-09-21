@@ -297,7 +297,9 @@ export function enrich(info: ModelInfo, backend: ProfileBackend): ModelInfo {
       : info.id.toLowerCase().startsWith('gpt') || info.id.startsWith('o')
         ? 'OpenAI'
         : backend;
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   if (!info.contextWindow) info.contextWindow = known?.contextWindow;
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   if (!info.maxOutput) info.maxOutput = known?.maxOutput;
   if (info.pricing?.input == null && info.pricing?.output == null && known?.pricing)
     info.pricing = known.pricing;

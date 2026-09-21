@@ -1,4 +1,4 @@
-import { LanePhase, type BoardCounts, type BoardSnapshot } from './protocol.ts';
+import { type BoardCounts, type BoardSnapshot, LanePhase } from './protocol.ts';
 
 /**
  * WHAT THE BOARD IS ALLOWED TO CLAIM BEFORE IT HAS READ ANYTHING.

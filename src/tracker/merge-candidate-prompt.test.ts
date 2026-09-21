@@ -25,10 +25,10 @@ const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
  * spans. If any of it reaches the prompt, the substring assertions below fail. */
 const body = (tag: string): string =>
   `${tag} root cause is pinned to one tier in path_written (plugins/progress-guide/hooks/subagent.sh:569): ` +
-  `\`if [ "$uniq_base" = 1 ]\` looks for /<basename> ANYWHERE in the write-evidence haystack. ` +
-  `MEASURED 2026-09-09 on task xd0zgmz4bs20yd4nnght, reproduced by lifting the tier logic into a ` +
-  `standalone script with that single path as WORKER_INPUTS: \`MATCH tier3 basename\`. THE FIX: reject ` +
-  `an occurrence that is part of an absolute path outside $repo, since an absolute write target ` +
+  '`if [ "$uniq_base" = 1 ]` looks for /<basename> ANYWHERE in the write-evidence haystack. ' +
+  'MEASURED 2026-09-09 on task xd0zgmz4bs20yd4nnght, reproduced by lifting the tier logic into a ' +
+  'standalone script with that single path as WORKER_INPUTS: `MATCH tier3 basename`. THE FIX: reject ' +
+  'an occurrence that is part of an absolute path outside $repo, since an absolute write target ' +
   `localises itself completely and never needs the suffix tier at all, ${tag} ${tag} ${tag}.`;
 
 let db: Surreal;

@@ -1,5 +1,5 @@
 import type { Surreal } from 'surrealdb';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { MessageRecord } from './schema.ts';
 import { ensureGuideDir } from './guide-dir.ts';
@@ -214,14 +214,116 @@ export function rememberTranscript(root: string, transcriptPath: string): void {
   }
 }
 
-/** The remembered main transcript, or '' when nothing has recorded one yet this project. */
-export function readRememberedTranscript(root: string): string {
+/**
+ * What the remembered pointer turned out to be: the one live case, and the three ways it is dead.
+ *
+ * `gone` and `stale` are both "the session that recorded this has ended" — kept apart because the
+ * message a human reads is different (a deleted file is not a mystery, a file sitting there
+ * unchanged for two days looks fine until you check its mtime).
+ */
+export const TranscriptPointer = {
+  live: 'live',
+  /** No pointer file, or an empty one — nothing has ever recorded a transcript here. */
+  missing: 'missing',
+  /** The pointer names a file that no longer exists. */
+  gone: 'gone',
+  /** The file is there but has not been written to for `TRANSCRIPT_STALE_MS`. */
+  stale: 'stale',
+} as const;
+export type TranscriptPointer = (typeof TranscriptPointer)[keyof typeof TranscriptPointer];
+
+export interface RememberedTranscript {
+  /** The path the pointer names, even when it is dead — a warning has to be able to print it. */
+  path: string;
+  state: TranscriptPointer;
+  /** How long ago the target was last written, or -1 when there is no target to have an age. */
+  ageMs: number;
+}
+
+/**
+ * How long a remembered transcript may go unwritten before a sweep calls it dead.
+ *
+ * NOT "since the current run started", which is what this wants to mean and cannot: guide-cli is a
+ * fresh process per `step` and is handed no run-start stamp, while a healthy parent transcript is
+ * appended at TURN boundaries that all precede the call — so "written since we started" would
+ * condemn every working pointer.
+ *
+ * An age threshold costs nothing here because the sweep runs on EVERY `step`: a message the user
+ * types is read within one step of being written, so nothing unswept is ever hours old. The only
+ * thing a generous threshold can hide is a message typed into a session that then went silent for
+ * two hours, and that message was already swept when it landed. Measured failure (2026-09-20): the
+ * pointer was 2 DAYS stale, so this is not a close call in the case it exists for.
+ */
+export const TRANSCRIPT_STALE_MS = 2 * 60 * 60 * 1000;
+
+/** The remembered main transcript and whether it is still being written to. */
+export function inspectRememberedTranscript(
+  root: string,
+  now: number = Date.now(),
+): RememberedTranscript {
+  let path = '';
   try {
-    const path = readFileSync(mainTranscriptPath(root), 'utf8').trim();
-    return path !== '' && existsSync(path) ? path : '';
+    path = readFileSync(mainTranscriptPath(root), 'utf8').trim();
   } catch {
-    return '';
+    return { path: '', state: TranscriptPointer.missing, ageMs: -1 };
   }
+  if (path === '') return { path: '', state: TranscriptPointer.missing, ageMs: -1 };
+  if (!existsSync(path)) return { path, state: TranscriptPointer.gone, ageMs: -1 };
+  let ageMs = 0;
+  try {
+    ageMs = Math.max(0, now - statSync(path).mtimeMs);
+  } catch {
+    return { path, state: TranscriptPointer.gone, ageMs: -1 };
+  }
+  return {
+    path,
+    state: ageMs >= TRANSCRIPT_STALE_MS ? TranscriptPointer.stale : TranscriptPointer.live,
+    ageMs,
+  };
+}
+
+/** `2d 9h`, `14m` — the age in a warning line, at the coarsest unit that still says something. */
+function humanAge(ageMs: number): string {
+  const minutes = Math.floor(ageMs / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+/**
+ * What a worker is told when the sweep has nothing live to read — '' when the pointer is healthy.
+ *
+ * The whole point of the task this came from: an empty sweep used to look EXACTLY like a session
+ * where the user typed nothing, so every worker on 2026-09-18..20 reported "no messages" while
+ * reading a file that had been dead since the 18th. The line has to name the path and the age,
+ * because the only fix is a human noticing which pointer is wrong.
+ */
+export function deadTranscriptWarning(remembered: RememberedTranscript): string {
+  if (remembered.state === TranscriptPointer.live) return '';
+  const cause =
+    remembered.state === TranscriptPointer.missing
+      ? 'no `.guide/main-transcript` has ever been recorded'
+      : remembered.state === TranscriptPointer.gone
+        ? `\`.guide/main-transcript\` names \`${remembered.path}\`, which no longer exists`
+        : `\`.guide/main-transcript\` names \`${remembered.path}\`, last written ${humanAge(remembered.ageMs)} ago`;
+  return (
+    `⚠ THE MID-RUN MESSAGE SWEEP HAS NO LIVE TRANSCRIPT TO READ — ${cause}. ` +
+    'A message the user types while you work will NOT reach you through this channel, and an ' +
+    'empty sweep here means "nothing was read", not "nothing was said". The pointer is only ' +
+    'refreshed by an interactive session with the progress-guide plugin enabled; the Board ' +
+    'capture path is unaffected and still delivers.'
+  );
+}
+
+/**
+ * The remembered main transcript, or '' when there is no LIVE one — a dead pointer reads as absent
+ * so no caller sweeps a file that stopped being written days ago. Callers that want to SAY so use
+ * `inspectRememberedTranscript` + `deadTranscriptWarning`.
+ */
+export function readRememberedTranscript(root: string): string {
+  const remembered = inspectRememberedTranscript(root);
+  return remembered.state === TranscriptPointer.live ? remembered.path : '';
 }
 
 /**
@@ -360,24 +462,18 @@ export async function captureSweptPrompts(
   for (const prompt of plan.prompts) {
     const { text, context } = extractMessageContext(prompt.text);
     if (text === '') continue;
-    // Same dedupe door as `guide capture-message`: the swept-uuid set only stops the SAME
-    // transcript entry being ingested twice, so a user who pastes the same log again arrives as a
-    // fresh uuid and used to become a fresh queue item (measured: one paste, four queue items).
+    // The swept-uuid set stops the SAME transcript entry being ingested twice; a user who pastes
+    // the same log again arrives as a fresh uuid and IS a fresh queue item, by the 2026-09-20
+    // ruling that every message is real work (see `captureMessage`).
     // The claim, not the plan, is what decides: another lane sweeping the same transcript may have
     // taken this entry since the plan was made (see `claimPrompt`). A lost claim is not an error —
     // the entry IS captured, by the lane that won.
     if (!(await claimPrompt(db, transcriptPath, prompt.uuid))) continue;
-    const { message, duplicateOf } = await captureMessage(
-      db,
-      text,
-      context,
-      prompt.author,
-      active?.id,
-    );
-    // A verbatim repeat is stored and linked, never ANNOUNCED — announcing it would tell the
-    // agent a fresh interjection arrived and reset the Stop gate's continue budget for a message
-    // that adds no work.
-    if (prompt.author === 'user' && !duplicateOf) captured.push(message);
+    const message = await captureMessage(db, text, context, prompt.author, active?.id);
+    // Only the user's words are ANNOUNCED: a Claude-authored row is never triage work — every
+    // queue reader in db/messages.ts filters `author != 'claude'` — so announcing one would reset
+    // the Stop gate's continue budget for something nobody is waiting on.
+    if (prompt.author === 'user') captured.push(message);
   }
   await writeSwept(db, transcriptPath, plan.swept);
   return captured;

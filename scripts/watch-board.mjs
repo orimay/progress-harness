@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// oxlint-disable no-empty-function, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return -- see below
+// A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
+// `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
+// is an empty noop on purpose. There are no types at this boundary to check against.
 /**
  * Launch a throwaway VS Code development host with the progress-harness extension loaded,
  * open the Board view, and print its current content via Chrome DevTools Protocol.
@@ -56,9 +60,9 @@ writeFileSync(resolve(settingsDir, 'settings.json'), JSON.stringify(settings, nu
 // Trap 4: --user-data-dir must be a SHORT path (<103 chars)
 const CODE_BIN = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
 const args = [
-  '--user-data-dir=' + USER_DATA,
-  '--remote-debugging-port=' + DEBUG_PORT,
-  '--extensionDevelopmentPath=' + HERE,
+  `--user-data-dir=${USER_DATA}`,
+  `--remote-debugging-port=${DEBUG_PORT}`,
+  `--extensionDevelopmentPath=${HERE}`,
   WORKSPACE,
 ];
 
@@ -86,7 +90,6 @@ async function waitForReady() {
     try {
       const res = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/version`);
       if (res.ok) {
-        const data = await res.json();
         // Trap 10: Verify this is the Extension Development Host, not some other process
         const list = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then(r => r.json());
         const host = list.find(t => t.title?.includes('[Extension Development Host]'));
@@ -139,7 +142,7 @@ async function cdpEval(wsUrl, expression) {
     };
 
     ws.onerror = err => {
-      reject(err);
+      reject(err instanceof Error ? err : new Error('websocket error'));
     };
 
     ws.onopen = () => {
@@ -258,7 +261,9 @@ cleanup = () => {
     if (vscode.pid) {
       process.kill(vscode.pid, 'SIGTERM');
     }
-  } catch {}
+  } catch {
+    /* best effort — the cleanup path never fails the run */
+  }
 
   // Find and kill the surreal daemon for this workspace
   try {
@@ -270,7 +275,9 @@ cleanup = () => {
       for (const pid of surrealProcs.split('\n')) {
         try {
           process.kill(Number(pid), 'SIGTERM');
-        } catch {}
+        } catch {
+          /* best effort — the cleanup path never fails the run */
+        }
       }
     }
   } catch {
@@ -280,7 +287,9 @@ cleanup = () => {
   // Clean up temp directories
   try {
     rmSync(USER_DATA, { recursive: true, force: true });
-  } catch {}
+  } catch {
+    /* best effort — the cleanup path never fails the run */
+  }
 };
 
 cleanup();

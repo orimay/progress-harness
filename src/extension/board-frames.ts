@@ -1,5 +1,5 @@
-import { diffSnapshots } from '../shared/board-delta.ts';
 import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
+import { diffSnapshots } from '../shared/board-delta.ts';
 
 /**
  * WHAT ONE WEBVIEW IS SENT WHEN THE BOARD MOVES.

@@ -11,7 +11,9 @@ import {
 describe('the activity feed', () => {
   /** Every stamp in these tests is "this session" relative to this baseline. */
   const SESSION_START = '2026-09-16T08:00:00.000Z';
-  beforeEach(() => resetActivity(SESSION_START));
+  beforeEach(() => {
+    resetActivity(SESSION_START);
+  });
 
   it('paints newest first — the answer to "what just happened" is the top line', () => {
     recordActivity({ kind: 'system', text: 'first', at: '2026-09-16T10:00:00.000Z' });
@@ -57,7 +59,11 @@ describe('the activity feed', () => {
   });
 
   it('orders a late-read work-log line by when the WORKER wrote it, not when it was read', () => {
-    recordActivity({ kind: 'worker', text: 'worker task returned', at: '2026-09-16T09:10:00.000Z' });
+    recordActivity({
+      kind: 'worker',
+      text: 'worker task returned',
+      at: '2026-09-16T09:10:00.000Z',
+    });
     foldWorkLog([{ taskId: 'abc123', entries: ['[2026-09-16T09:05:00.000Z] built it'] }]);
     expect(activityFeed().map(e => e.text)).toEqual(['worker task returned', 'built it']);
   });
@@ -87,7 +93,7 @@ describe('the activity feed', () => {
     expect(activityFeed().map(e => e.text)).toEqual(['and again this session']);
   });
 
-  it('does not paint a live task\'s unstamped history the first time it is read', () => {
+  it("does not paint a live task's unstamped history the first time it is read", () => {
     foldWorkLog([{ taskId: 'oldtask', entries: ['some entry with no stamp'] }]);
     expect(activityFeed()).toEqual([]);
   });
@@ -109,7 +115,7 @@ describe('the activity feed', () => {
     expect(activityFeed()[0].text).toBe('step 49');
   });
 
-  it('is emptied by a root switch — another project\'s history is not this one\'s', () => {
+  it("is emptied by a root switch — another project's history is not this one's", () => {
     recordActivity({ kind: 'system', text: 'something' });
     resetActivity();
     expect(activityFeed()).toEqual([]);
@@ -117,7 +123,9 @@ describe('the activity feed', () => {
 });
 
 describe('tasks finished since this window opened', () => {
-  beforeEach(() => resetActivity('2026-09-16T08:00:00.000Z'));
+  beforeEach(() => {
+    resetActivity('2026-09-16T08:00:00.000Z');
+  });
 
   it('counts nothing off the first total it sees — the backlog of done tasks is not news', () => {
     noteDoneTotal(2309);

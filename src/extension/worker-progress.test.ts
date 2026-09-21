@@ -14,10 +14,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { drainStepLog, type StepObservation } from './agent-runtime.ts';
-import { applyWorkerUpdate, resetAgents, liveAgents } from './agents.ts';
-import { stepMessage } from './harness.ts';
 import { QUIET_AFTER_MS, quietFor } from '../webview/useBoard.ts';
+import { drainStepLog, type StepObservation } from './agent-runtime.ts';
+import { applyWorkerUpdate, liveAgents, resetAgents } from './agents.ts';
+import { stepMessage } from './harness.ts';
 
 let dir: string;
 let log: string;

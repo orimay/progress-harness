@@ -28,7 +28,11 @@ const TASK_REF = /\btask:([0-9a-z]{20})\b/g;
 const REF_ATTR = 'data-task-ref';
 
 function escAttr(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 /** Why this particular reference is not a link, in the reader's words rather than a dead click. */
@@ -47,7 +51,8 @@ function offBoardRefTitle(taskId: string): string {
 export function linkifyTaskRefs(html: string): string {
   return html.replace(TASK_REF, (whole, id: string) => {
     const task = board.value.tasks.find(t => t.id === id);
-    if (!task) return `<span class="task-ref-off" title="${escAttr(offBoardRefTitle(id))}">${whole}</span>`;
+    if (!task)
+      return `<span class="task-ref-off" title="${escAttr(offBoardRefTitle(id))}">${whole}</span>`;
     const title = escAttr(taskLinkTitle(id, task.summary));
     return `<button type="button" class="task-ref" ${REF_ATTR}="${id}" title="${title}">${whole}</button>`;
   });

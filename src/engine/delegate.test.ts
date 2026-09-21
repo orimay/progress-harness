@@ -1079,47 +1079,42 @@ describe('the commit protocol lives in the doc the task worker reads, not in spa
   });
 });
 
-// The tracker lives in TWO trees — `packages/guide-cli` + `plugins/progress-guide` (what every
-// hook, every `step` call and the `~/.local/bin/guide` shim actually exec) and the vendored copy
-// under `vscode-ext/progress-harness/src/{tracker,agents,engine}` (built separately into
-// `dist/guide-cli.cjs`). The user's ruling on question q7obqk8 is BOTH in parallel: a change that
-// applies to both places lands in both, and a harness-only fix is NOT done work. Measured cost of
-// the rule living only in spawn prose (task 6hbnlaush4oqseke1tqu): FIVE tasks landed verified,
-// green, tsc-clean fixes in the vendored copy that the running CLI never loads — `covered_by` on
-// the triage page and `message.verdict_by` among them — so the behaviour each set out to fix is
-// still reproducible against the real tracker. Asserted by PRESENCE in the task-lane doc, which is
-// the file Claude Code loads as the worker's own system prompt.
-describe('the both-trees landing rule lives in the doc the task worker reads', () => {
+// The tracker is the harness tree — USER RULING 2026-09-21: `packages/guide-cli` and
+// `plugins/progress-guide` are frozen, and the older q7obqk8 ruling (a change LANDS IN BOTH) is
+// retired with them. What the worker runs is the BUNDLE: its `guide` shim execs
+// `dist/guide-cli.cjs`, so an edit under `src/**` is inert until `npm run build`. The old trap
+// this describe guarded against — five tasks landing verified, tsc-clean fixes in a copy the
+// running CLI never loaded (task 6hbnlaush4oqseke1tqu) — has the same shape in the new rule: work
+// that looks green and changes nothing anyone executes. Asserted by PRESENCE in the task-lane doc,
+// which is the file Claude Code loads as the worker's own system prompt.
+describe('the tracker-tree landing rule lives in the doc the task worker reads', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('names both trees and says neither is frozen', () => {
+  it('names the harness tree as the tracker and the frozen one as frozen', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('packages/guide-cli');
-    expect(text).toContain('vscode-ext/progress-harness');
-    expect(text).toContain('Neither is frozen');
+    expect(text).toContain(
+      'vscode-ext/progress-harness/src/{tracker,agents,engine}` is the tracker',
+    );
+    expect(text).toContain('packages/guide-cli` and `plugins/progress-guide` are FROZEN');
+    expect(text).toContain('do not run their tests');
   });
 
-  it('says a change applying to both places lands in BOTH', () => {
+  it('says a source-only fix is not done work, and names the rebuild', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('LANDS IN BOTH');
+    expect(text).toContain('source-only fix is NOT done work');
+    expect(text).toContain('npm run build');
   });
 
-  it('says a harness-only fix is not done work, and why: the running CLI never loads it', () => {
+  it('says what to do when the behaviour exists only in the frozen tree', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('harness-only fix is NOT done work');
-    expect(text).toContain('Nothing on that path ever loads the harness');
+    expect(text).toContain('write it into the harness tree');
+    expect(text).toContain('never `cp`');
   });
 
-  it('says what to do when the harness has no counterpart', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('NO counterpart in the harness');
-    expect(text).toContain('do not invent a counterpart');
-  });
-
-  it('warns the vendored copy is a drifted fork, so neither side is a superset', () => {
+  it('warns the frozen copy is a drifted fork, so neither side is a superset', () => {
     const text = laneDoc('../agents/guide-worker.md');
     expect(text).toContain('DRIFTED FORK');
-    expect(text).toContain('Neither side is a superset');
+    expect(text).toContain('neither side is a superset');
   });
 });
 

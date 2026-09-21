@@ -37,7 +37,7 @@ export class GuideError extends Error {
 let runtime: null | TrackerRuntime = null;
 /** Connection watchers that outlive a runtime swap — see `observeGuideConnection`. */
 let connectionObservers: ((event: LifecycleEvent) => void)[] = [];
-let unbindRuntimeObserver: null | (() => void) = null;
+let unbindRuntimeObserver: (() => void) | null = null;
 /** Watchers that have to re-attach when `setGuideRuntime` swaps the runtime — see `watchBoard`. */
 let runtimeObservers: (() => void)[] = [];
 

@@ -1,3 +1,7 @@
+// oxlint-disable typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- see below
+// A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
+// `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
+// is an empty noop on purpose. There are no types at this boundary to check against.
 /**
  * Package the VSIX with the runtime node modules the extension host needs AFTER install.
  *
@@ -21,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const staging = join(root, '.vsix');
+// oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string falls back too, which `??` would keep.
 const out = process.env.VSIX_OUT || '/tmp/progress-harness.vsix';
 
 /** Resolve a package's real (pnpm-store, symlink-following) root dir via its exported entry. */
@@ -58,6 +63,9 @@ mkdirSync(join(staging, 'media'), { recursive: true });
 // vsce packs exactly what we materialize below (no vue/tailwind/build-time churn).
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 manifest.dependencies = Object.fromEntries(RUNTIME_DEPS.map(d => [d, manifest.dependencies?.[d]]));
+// Three fixed keys, and the packaged manifest must not carry them at all: a key left behind as
+// `undefined` still ships.
+// oxlint-disable-next-line typescript/no-dynamic-delete
 for (const key of ['scripts', 'devDependencies', 'packageManager']) delete manifest[key];
 writeFileSync(join(staging, 'package.json'), JSON.stringify(manifest, null, 2));
 

@@ -34,7 +34,7 @@ let asked: string[] = [];
 
 /** Record what this client is asked, and optionally refuse `INFO FOR DB` as a lapsed session does. */
 function watchQueries(client: Surreal, opts: { refuseInfo: boolean }): void {
-  const original = client.query.bind(client) as Surreal['query'];
+  const original = client.query.bind(client);
   Object.defineProperty(client, 'query', {
     configurable: true,
     value: (sql: string, ...rest: unknown[]) => {

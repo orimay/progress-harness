@@ -27,7 +27,10 @@ import { runStep } from './step.ts';
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-answer-records-only-'));
 
-async function seedTask(db: Surreal, title = 'the task the question is about'): Promise<TaskRecord> {
+async function seedTask(
+  db: Surreal,
+  title = 'the task the question is about',
+): Promise<TaskRecord> {
   return insertTask(
     db,
     { title, summary: title, verify: 'the row says so' },

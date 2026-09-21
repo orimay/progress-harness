@@ -69,28 +69,43 @@
  */
 import type { Surreal } from 'surrealdb';
 import type { WorkerFootprint } from './agent-runtime.ts';
+import type { WorkerClaim } from './worker-registry.ts';
 import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
 import {
   activeTask,
   getTask,
   hasOpenQuestion,
+  isBlocked,
+  listActiveTasks,
   nextLeaf,
   setTaskState,
 } from '../tracker/db/tasks.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
+import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
   /** A worker ran AND left a footprint on the tracker — it ended its unit of work, or changed
-   *  something. Real work, so the anti-spin streak starts over. */
+   *  something. Real work: the lane goes straight on. */
   worked: 'worked',
   /**
    * A worker ran and came back with NOTHING: it only read, only wrote down what it meant to do
    * next, or never reached the tracker at all. The host reads this off the worker's own step calls
    * (`WorkerFootprint` in `agent-runtime.ts`) rather than the lane guessing at it from the row.
-   * Counts toward `maxAttemptsPerTask` — this is the shape the cap exists to stop.
+   * THE HOST HAS ALREADY DEALT WITH IT by the time the lane sees this word: a run that came back
+   * with nothing goes to the judge (`ruleOnStalledExit` in `index.ts`), which hands the task back
+   * with a handoff note on it, splits it, or freezes it with a question for the user. So the lane
+   * simply looks again — the task it is about has either changed or left the pool, and if it is
+   * still servable it is servable with something new on it.
    */
   stalled: 'stalled',
+  /**
+   * A worker came back with nothing AND NO RULING COULD BE MADE — no judge could be reached, or its
+   * answer could not be read. The one case left where the lane waits: it looks again after
+   * `NO_RULING_WAIT_MS` rather than re-serving the same task into the same silence immediately.
+   * Not a cap and not a punishment; nothing is abandoned.
+   */
+  deferred: 'deferred',
   /** No worker could be run right now — e.g. the task lane has no profile bound. */
   skipped: 'skipped',
 } as const;
@@ -112,8 +127,18 @@ export const TaskState = {
   idle: 'idle',
   /** A worker is running. Exactly one, by construction. */
   working: 'working',
-  /** Nothing can be spawned (unconfigured lane, or the servable task hit the attempt cap). */
+  /** Nothing can be spawned AT ALL — an unconfigured lane, a foreign claim, an exclusive check,
+   *  a worker that failed to start. Never an attempt count: a task that keeps coming back unmoved
+   *  is waited on, not given up on. */
   held: 'held',
+  /**
+   * BETWEEN RUNS, UNDER A RULING. The last worker came back having done nothing, the supervisor
+   * ruled on it, and the lane is holding the next spawn for as long as the ruling says. Separate
+   * from `idle` since 2026-09-21: the board painted this lane "watching for work" while four open
+   * tasks sat in the tracker, which reads as a lane that has lost them rather than one that is
+   * deliberately pausing over one of them.
+   */
+  supervised: 'supervised',
 } as const;
 export type TaskState = (typeof TaskState)[keyof typeof TaskState];
 
@@ -131,37 +156,42 @@ export interface TaskSupervisorDeps {
    */
   stopWorker?: (task: TaskRecord, state: string) => void;
   /**
-   * How many times IN A ROW the SAME task may be handed to a worker WITHOUT MOVING IT before the
-   * supervisor gives up on it. A worker that returns without moving its task out of `open` (no completion, no question
-   * parked, no checkout that stuck) would otherwise be respawned on that task forever — the exact
-   * spin this cap exists to stop. The task is not touched: it stays servable for a human or a
-   * later run.
-   *
-   * BACK-TO-BACK, not cumulative-for-the-session: serving another task in between is progress, and
-   * a lane that IS serving work is not spinning. Counting every offer of a task across a whole
-   * session is what silently killed the task lane in a busy window — the observed failure was
-   * `task:jt19978c7ddrw7ji82qk is still servable after 3 attempts`, reached with two OTHER tasks
-   * served in between, after which the lane painted "cannot start" with a full backlog.
-   *
-   * WITHOUT MOVING IT is not this lane's judgement to make: the host reports it, as `TaskSpawn`,
-   * from what the worker's own step calls show it did (`WorkerFootprint` in `agent-runtime.ts`).
-   * An attempt that ended its unit of work or changed something resets the streak, because a long
-   * task worked in sessions is served back-to-back BY DESIGN under resume-first. An attempt that
-   * only read, or only wrote down what it meant to do next, does not — a resumed worker writes
-   * that line before it starts, and 30 consecutive workers on task:tmmhvmhc5ply524j9wp2 wrote it
-   * and quit inside a minute, 45 minutes of respawning with nothing to show.
+   * The exclusive check holding the tree right now, or null. A check that cannot be isolated
+   * (docker, a port, a database, a browser) runs in the tree ITSELF, and a worker started while it
+   * runs edits the files under it — the red that comes back is about the edit, not about the work.
+   * So the lane holds its NEXT spawn until the window closes; nothing running is ever interrupted.
+   * See tracker/exclusive.ts. Absent means "never held", which is what every test and every host
+   * that does not wire it gets.
    */
-  maxAttemptsPerTask?: number;
+  exclusiveHold?: () => null | { cmd: string };
+  /** How often a lane held by such a window looks again. The window closes with no live event, so
+   *  this is the only thing that ends the hold. */
+  exclusiveRecheckMs?: number;
+  /**
+   * EVERY WORKER PROCESS RUNNING ON THIS MACHINE RIGHT NOW, whichever window started it — the
+   * worker registry's live view (`aliveClaims`), which is the only store that can tell a task
+   * somebody is working from a task somebody left behind.
+   *
+   * The tracker cannot answer that question. `in_progress` is a checkout, not a lock: it stays set
+   * behind a worker that was killed, and it is set the same way by a second editor window three
+   * seconds after this one claimed it. The registry answers it by process — each spawn writes its
+   * pid, its role and the `task:<id>` it was spawned on, and `aliveClaims` drops the entries whose
+   * pid is gone or whose pid the kernel has recycled onto something else.
+   *
+   * Absent means "no evidence", which is what every test and every host that does not wire it gets:
+   * the lane behaves exactly as it did before this dep existed.
+   */
+  liveWorkers?: () => WorkerClaim[];
 }
 
 export interface TaskSupervisor {
   /** Attach the live subscription and serve whatever is already servable. Idempotent. */
   start: () => void;
   /**
-   * Forget the per-task attempt counts and look again. What this is for: a task can be `held`
-   * because no worker managed to move it, and the usual reason is a configuration the user then
-   * FIXES (an unbound lane, a model the CLI rejects). Without this, fixing it would leave the pool
-   * stuck until the window reloads — a button by another name.
+   * Look again NOW: drop whatever wait an unjudged run has earned and re-attach. The lane
+   * recovers on its own since the cap went away, so this is no longer the only way out of a stuck
+   * pool — it is the way to skip the wait when the user has just FIXED the cause (bound the lane,
+   * changed the model) and does not want to sit it out.
    */
   retry: () => void;
   /** Detach and stop spawning. Any worker already running is left to finish. */
@@ -179,10 +209,34 @@ export interface TaskSupervisor {
  */
 export const FOREIGN_CLAIM_GRACE_MS = 180_000;
 
-const DEFAULT_MAX_ATTEMPTS = 3;
+/** How often a lane held by an exclusive check looks again — seconds, not milliseconds: the thing
+ *  it waits for is a test suite, and a busy poll would be the only cost of a rare collision. */
+const DEFAULT_EXCLUSIVE_RECHECK_MS = 2_000;
+
+/**
+ * How often a lane held because a LIVE WORKER holds its only servable task looks again.
+ *
+ * Normally nothing waits for this: the other window's worker finishes its unit of work, the task
+ * leaves `in_progress`, and the live subscription re-runs the drain on that write. The recheck is
+ * for the run that ends WITHOUT a tracker write — the process crashed, was signalled, or was a
+ * hand-started `claude` that never touched this task's row at all. Half a minute, because the thing
+ * it is waiting for is an operating-system process exiting and there is no event for it.
+ */
+export const LIVE_CLAIM_RECHECK_MS = 30_000;
 
 export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
-  const maxAttempts = deps.maxAttemptsPerTask ?? DEFAULT_MAX_ATTEMPTS;
+  const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
+  /** The pending "look again" timer — an exclusive window that may have closed, a wait that may
+   *  be up, or a hold nothing else will wake. One timer for all three: each only ever means
+   *  "re-run the drain later". */
+  let recheck: null | ReturnType<typeof setTimeout> = null;
+  const lookAgainIn = (ms: number): void => {
+    if (recheck !== null || stopped) return;
+    recheck = setTimeout(() => {
+      recheck = null;
+      if (!stopped) void drain();
+    }, ms);
+  };
 
   let started = false;
   let stopped = false;
@@ -210,20 +264,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    */
   const dispatched = new Set<string>();
   /**
-   * The CONSECUTIVE attempt streak on one task — the anti-spin cap, see `maxAttemptsPerTask`.
-   * Reset the moment a different task is served, so only a true back-to-back spin can reach it.
-   * `noProgress` means EVERY worked attempt so far left the row unmoved (state unchanged AND the
-   * `work_log` gained no entry); it flips to false the first time an attempt moves anything. A
-   * worker that returns without a footprint is a spin, and a held lane that cannot say so hides
-   * the difference between "the task is hard" and "the worker is not doing anything" — the failure
-   * mode measured on `jyq2cjbh1zkl3j2gfdtz`, where a resumed worker never ran the pending step
-   * and never logged, and the lane just said "still servable after 3 attempts".
+   * The task this lane is waiting on because NO RULING COULD BE MADE about the last run on it, and
+   * the moment it may be served again. The last remnant of the attempt cap and the backoff that
+   * replaced it — and unlike both, it is not reached by a task going badly. It is reached only when
+   * the judge could not be asked at all (`TaskSpawn.deferred`), and it clears itself.
    */
-  let streak: { count: number; key: string; noProgress: boolean } = {
-    count: 0,
-    key: '',
-    noProgress: false,
-  };
+  let waiting: null | { key: string; until: number } = null;
 
   /**
    * The task a worker is running on RIGHT NOW, or null between dispatches. Set before `deps.spawn`
@@ -262,16 +308,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     if (now === 'in_progress') return;
     signalled = String(running.id);
     deps.stopWorker?.(running, now);
-    // AND SAY SO ON THE BOARD. Until the signalled process actually exits the lane is still holding
-    // it, and `task worker on <id>` is no longer true — the task is not in progress any more, and a
-    // `done` one is not even ON the Tasks tab (`listActiveTasks` selects live states only). That is
-    // the contradiction the user hit on 2026-09-17: the Board naming a task the Tasks tab could not
-    // show. The lane is still `working` — a process is still running — it just says WHAT it is
-    // waiting for instead of pretending the work is still outstanding.
-    setState(
-      TaskState.working,
-      `finishing up on ${String(running.id)} — the task is "${now}" now, so its worker was asked to stop and the lane is waiting for it to exit`,
-    );
+    // AND NOTHING IS SAID ABOUT IT — user ruling, 2026-09-21 ("процесс должен убиваться моментально
+    // и молча, без логов, это натуральное поведение для каждой задачи"). This fires on every task
+    // the lane finishes, so the earlier `finishing up on <id>` lane state was a line the board got
+    // once per task for the ordinary end of a worker. The state the row moved to is the event, and
+    // the lane goes on saying `task worker on <id>` for the seconds until the process exits — which
+    // is true: it is still holding that process, and it stops holding it the moment it is gone.
   };
 
   /**
@@ -331,10 +373,51 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     const secs = Math.round(ageMs / 1000);
     return (
       `${String(task.id)} went in-progress ${secs}s ago and this lane did not start it — another ` +
-      `lane's worker is coming up on it, so no second worker is being dispatched. The lane looks ` +
-      `again on the next write to that task.`
+      "lane's worker is coming up on it, so no second worker is being dispatched. The lane looks " +
+      'again on the next write to that task.'
     );
   };
+
+  /**
+   * A LIVE WORKER PROCESS IS ALREADY ON THIS TASK — the guard `foreignFreshClaim` above cannot be,
+   * because it reasons from a timestamp and this one reasons from the process table.
+   *
+   * The two cover different holes and both are needed. `foreignFreshClaim` catches the seconds
+   * between another lane claiming a task and its worker producing any evidence — including a lane
+   * on a DIFFERENT machine, which no registry here can see. It expires, though, and it has to: an
+   * interrupted worker's task must become resumable again, and the only way to tell "interrupted"
+   * from "still running" out of a tracker row is to wait and see. This guard is the other half —
+   * for as long as the process is actually alive, on this machine, whichever window spawned it, the
+   * task is not ours to serve, and no grace window makes it ours.
+   *
+   * SCOPED TO `role === 'task'` deliberately. Two lanes may legitimately hold a worker on the SAME
+   * task id — a task worker, and after a completion a validate worker — and each lane enforces its
+   * own claim on its own state word (see `stopWorkersFor`). Unscoped, this lane would refuse to
+   * resume a task its own validate pass is finishing with.
+   *
+   * What it does NOT see: a worker that has been signalled and is winding down. `reapForeignWorkers`
+   * drops a reaped entry from the registry the moment it delivers the SIGTERM, so the shutdown race
+   * in the task body is still open — closing it means keeping the entry until the pid is gone, which
+   * is the separate "wait for the stop to finish" change and not this one.
+   */
+  const liveWorkerOn = (task: TaskRecord): null | WorkerClaim => {
+    const id = String(task.id);
+    return (deps.liveWorkers?.() ?? []).find(c => c.role === 'task' && c.subject === id) ?? null;
+  };
+
+  /**
+   * The task the last `pickServable` PASSED OVER because a live worker holds it, and the claim that
+   * proved it. Only read when the pass-over left nothing else to serve — the lane is then held on a
+   * fact no tracker row states, and saying "nothing servable" there would be a lie about a board
+   * that can plainly show the task sitting in progress.
+   */
+  let passedOver: null | { id: string; claim: WorkerClaim } = null;
+
+  const heldByLiveWorker = (id: string, claim: WorkerClaim): string =>
+    `${id} already has a live task worker on it (pid ${claim.pid}` +
+    `${claim.host === undefined ? '' : `, under editor host ${claim.host}`}) that this window did ` +
+    'not start — a second worker on one task means two agents editing one checkout, so none is ' +
+    'being dispatched. The lane looks again when that process exits.';
 
   const claimForDispatch = async (db: Surreal, task: TaskRecord): Promise<TaskRecord> => {
     if (task.state === 'in_progress') return task;
@@ -355,15 +438,64 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   /**
    * The held line, so a human can see what actually blocked the lane — not just the task id and a
    * count. The board renders this verbatim (RightNowPanel's reason line / useBoard's heldTitle).
+   *
+   * Which is why the QUOTED parts are clamped. A task's title is whatever was filed as one, and a
+   * decision filed as a task carries its whole argument there — task:ldc6lx9zrguiyvkbdo3i is 1.4k
+   * characters of prose. Pasted in whole, the lane's own sentence ("still servable after 3
+   * attempts") is buried in the middle of a red wall, and the board reads as a crash rather than
+   * as a lane waiting for a human. The id stays unclamped: it is the part you act on.
    */
-  const heldDetail = (task: TaskRecord, key: string, streakOf: { noProgress: boolean }): string => {
+  const brief = (text: string, max: number): string =>
+    text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+
+  /**
+   * WHY NOTHING IS SERVABLE, counted from the tracker rather than left as "nothing to pick up".
+   *
+   * Reported 2026-09-21: the board said "Task lane — watching for work" with four open tasks in
+   * the tracker, which is true and useless. `nextLeaf` refuses a task for exactly three reasons —
+   * it is parked on an unanswered question, it is blocked by unfinished work, or it sits under
+   * something that is — and an in-progress task is skipped when a question parks it too. The lane
+   * says which, so the reader knows whether to answer a question or to wait.
+   */
+  const whyNothingServable = async (db: Surreal): Promise<string> => {
+    const live = await listActiveTasks(db);
+    if (live.length === 0)
+      return 'the tracker holds no unfinished task — waiting on the live subscription';
+    const byId = new Map(live.map(t => [t.id.toString(), t]));
+    const of = (state: string): TaskRecord[] => live.filter(t => t.state === state);
+    // `questions` is a STATE, not a flag: the schema event moves a task there the moment it carries
+    // an unanswered question, so a parked task is never `open` and counting `open` alone found one
+    // task where the user could see four.
+    const parked = of('questions').length;
+    const open = of('open');
+    const blocked = open.filter(t => isBlocked(t, byId)).length;
+    // Everything left is open and clear in itself, so what refused it was the WALK: an ancestor is
+    // blocked or parked, or a subtask of it is still unfinished.
+    const unreachable = open.length - blocked;
+    const why: string[] = [];
+    if (parked > 0) why.push(`${parked} parked on an unanswered question`);
+    if (blocked > 0) why.push(`${blocked} blocked by unfinished work`);
+    if (unreachable > 0) {
+      why.push(`${unreachable} behind an ancestor or a subtask that is not finished`);
+    }
+    if (of('in_progress').length > 0) {
+      why.push(
+        `${of('in_progress').length} in progress — held by a worker this lane does not own, or parked`,
+      );
+    }
+    if (of('validating').length > 0)
+      why.push(`${of('validating').length} waiting on the validate lane`);
+    if (of('feedback').length > 0) why.push(`${of('feedback').length} in feedback`);
+    const counted = live.length === 1 ? '1 unfinished task' : `${live.length} unfinished tasks`;
+    return `${counted}, none servable: ${why.join(', ')} — waiting on the live subscription`;
+  };
+
+  const waitingDetail = (task: TaskRecord, key: string, until: number): string => {
     const bits = [
-      `${key} "${task.title ?? task.summary ?? 'untitled'}" is still servable after ${maxAttempts} back-to-back attempts — not respawning`,
+      `${key} "${brief(task.title ?? task.summary ?? 'untitled', 100)}" came back with nothing and no supervisor ruling could be made about it — trying it again in ${waitInWords(until - Date.now())}`,
     ];
     bits.push(
-      streakOf.noProgress
-        ? 'no attempt on this task has finished anything or changed anything — a logged next step is not work'
-        : 'earlier attempts did work, but the last ones came back having only read or logged',
+      'nothing was decided about this task, so nothing about it has changed — check that a profile is bound in the Profiles tab',
     );
     if (task.pending_review) {
       bits.push(
@@ -371,7 +503,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       );
     }
     if (task.work_log && task.work_log.length > 0) {
-      bits.push(`last log entry: ${task.work_log[task.work_log.length - 1]}`);
+      bits.push(`last log entry: ${brief(task.work_log[task.work_log.length - 1], 160)}`);
     }
     return bits.join(' — ');
   };
@@ -456,9 +588,25 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * parked on an answer the worker cannot supply.
    */
   const pickServable = async (db: Surreal): Promise<null | TaskRecord> => {
+    passedOver = null;
     const active = await activeTask(db);
-    if (active && !hasOpenQuestion(active)) return active;
-    return nextLeaf(db);
+    if (active && !hasOpenQuestion(active)) {
+      const claim = liveWorkerOn(active);
+      // PASS OVER IT, do not hold on it. The resume half is the ONE place a task another window is
+      // working gets served, and the open backlog behind it is still entirely ours — holding the
+      // whole lane because somebody else is busy would trade one bug for an idle window. This is
+      // what "the second window just serves a different task" means.
+      if (!claim) return active;
+      passedOver = { id: String(active.id), claim };
+    }
+    const leaf = await nextLeaf(db);
+    if (!leaf) return null;
+    // An OPEN task can carry a live worker too: the reap hands a stranded task back to the pool
+    // without waiting for the process to go, and a hand-started `claude` is in no lane at all.
+    const claim = liveWorkerOn(leaf);
+    if (!claim) return leaf;
+    passedOver = { id: String(leaf.id), claim };
+    return null;
   };
 
   const drainOnce = async (): Promise<void> => {
@@ -466,30 +614,59 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
 
+      // HOLD THE NEXT SPAWN, never the running worker. The window belongs to a check that cannot
+      // be isolated; starting a second worker into it is what turns its result into noise.
+      const held = deps.exclusiveHold?.() ?? null;
+      if (held) {
+        setState(
+          TaskState.held,
+          `holding the next spawn while an exclusive check runs in the project root (${held.cmd}) — a worker started now would edit the tree under it`,
+        );
+        lookAgainIn(recheckMs);
+        return;
+      }
+
       servable = await pickServable(db);
       const next = servable;
       if (!next) {
-        setState(TaskState.idle, 'no servable task — waiting on the live subscription');
+        // Nothing left to serve BECAUSE of a live worker, not because the pool is empty — `held`,
+        // and named, so the board says which process and which task rather than "watching for work"
+        // beside a task the Tasks tab shows in progress.
+        if (passedOver) {
+          setState(TaskState.held, heldByLiveWorker(passedOver.id, passedOver.claim));
+          lookAgainIn(LIVE_CLAIM_RECHECK_MS);
+          return;
+        }
+        setState(TaskState.idle, await whyNothingServable(db));
         return;
       }
       const key = String(next.id);
       // Refuse a claim that is not ours and is seconds old — see `foreignFreshClaim`. Checked
-      // before the attempt streak so another lane's worker never burns this lane's attempt budget.
+      // before anything else, so another lane's worker cannot be mistaken for this lane's spin.
       const foreign = foreignFreshClaim(next);
       if (foreign) {
         setState(TaskState.held, foreign);
+        // The grace window EXPIRING is not an event anybody writes, so without this the lane would
+        // sit on a dead claim until something else touched the row.
+        lookAgainIn(FOREIGN_CLAIM_GRACE_MS);
         return;
       }
-      // A fresh streak STARTs "no progress yet seen" and flips to false the first time an attempt
-      // moves the row — so the flag means "every worked attempt so far left nothing", which is the
-      // thing a human reading the held line cares about.
-      if (streak.key !== key) streak = { count: 0, key, noProgress: true };
-      if (streak.count >= maxAttempts) {
-        setState(TaskState.held, heldDetail(next, key, streak));
-        return;
+      // THE LAST WAIT IN THIS LANE, and it is not about the task going badly: it is reached only
+      // when the judge could not rule on the previous run at all (`TaskSpawn.deferred`). A task the
+      // supervisor DID rule on is served again immediately, because the ruling changed something —
+      // a handoff note on it, parts in its place, or a question that takes it out of the pool. The
+      // lane is `idle` while it waits, because it is going to look by itself; `held` is for the
+      // holds a human has to clear.
+      if (waiting?.key === key) {
+        const left = waiting.until - Date.now();
+        if (left > 0) {
+          setState(TaskState.supervised, waitingDetail(next, key, waiting.until));
+          lookAgainIn(left);
+          return;
+        }
+        waiting = null;
       }
 
-      streak = { count: streak.count + 1, key, noProgress: streak.noProgress };
       setState(TaskState.working, `task worker on ${key}`);
       // A spawn that THREW is not a spawn that declined: folding both into `skipped` made every
       // crash read as "lane unconfigured?" on the board, an explanation for a cause that did not
@@ -506,6 +683,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         await unclaim(db, claimed, next);
         const why = err instanceof Error ? err.message : String(err);
         setState(TaskState.held, `the task worker for ${key} failed to start: ${why}`);
+        // Held, but not LATCHED — see the triage lane's twin.
+        lookAgainIn(UNATTENDED_HOLD_MS);
         return;
       }
       inFlight = null;
@@ -515,19 +694,26 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
           TaskState.held,
           `no task worker could be started for ${key} — the task lane has no profile bound (Profiles tab)`,
         );
+        lookAgainIn(UNATTENDED_HOLD_MS);
         return;
       }
-      // THE WORKER SAYS WHAT IT DID; the lane does not guess. `stalled` means the session left no
-      // footprint on the tracker — read-only, or a "resumed here — next: …" line written before
-      // the work and nothing after it — so it counts toward the cap. `worked` means it ended its
-      // unit of work or changed something, and the streak starts over, because a long task worked
-      // in sessions is served back-to-back BY DESIGN under resume-first.
+      // THE WORKER SAYS WHAT IT DID; the lane does not guess, and it no longer COUNTS either.
       //
-      // This used to be a re-read of the row compared against the claim, which is the same
-      // question asked of the wrong witness: a `work_log` entry looks identical whether it records
-      // a result or an intention, and 30 consecutive workers on task:tmmhvmhc5ply524j9wp2 wrote
-      // the intention and quit. The step log knows which it was.
-      if (outcome === TaskSpawn.worked) streak = { count: 0, key, noProgress: false };
+      // `stalled` means the session left no footprint on the tracker — read-only, or a "resumed
+      // here — next: …" line written before the work and nothing after it. The lane used to answer
+      // that by itself: three of them and it latched, then (from 2026-09-20) by waiting a little
+      // longer each time. Both were ways of spending time instead of deciding anything, and the
+      // user threw them out — the host asks the JUDGE now, before this promise resolves, and by
+      // the time `stalled` gets here the task has a handoff note on it, has been decomposed, or is
+      // frozen on a question. So the loop simply goes round: whatever is servable now is servable
+      // on different terms than a moment ago.
+      //
+      // `deferred` is the one case with nothing to go on — no judge could be reached at all — and
+      // only there does this lane wait before serving the SAME task again. Anything else servable
+      // is served in the meantime, because the wait is pinned to the task and not to the lane.
+      if (outcome === TaskSpawn.deferred) {
+        waiting = { key, until: Date.now() + NO_RULING_WAIT_MS };
+      }
     }
   };
 
@@ -555,13 +741,17 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       attachAndSelect();
     },
     retry: () => {
-      streak = { count: 0, key: '', noProgress: true };
+      waiting = null;
+      if (recheck !== null) clearTimeout(recheck);
+      recheck = null;
       // Also the recovery path for a lane that never managed to attach: `ensureAttached` runs
       // again here, which is what the deleted tick used to be for.
       if (!stopped) attachAndSelect();
     },
     stop: async () => {
       stopped = true;
+      if (recheck !== null) clearTimeout(recheck);
+      recheck = null;
       started = false;
       servable = null;
       // The worker itself is left to finish (`stop` detaches, it does not kill), but this lane is no

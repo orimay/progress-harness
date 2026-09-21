@@ -49,9 +49,26 @@
  */
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
+import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
+
 export const ValidateSpawn = {
-  /** A validate worker ran to completion (whatever verdict it reached). */
+  /** A validate worker ran and FILED something — a verdict, a rejection, a revision. Whatever it
+   *  decided, this id is answered and leaves the queue. */
   worked: 'worked',
+  /**
+   * A validate worker ran and left NO footprint on the tracker: it read the task and filed no
+   * verdict at all. The task is still sitting in `validating`, which means nobody has checked it —
+   * and re-running the same validator on the same evidence is how that becomes a loop.
+   *
+   * By the time the lane sees this word the host has already asked the judge what the next run
+   * gets (`ruleOnStalledExit` in `index.ts`): a handoff note on the task, a decomposition, or a
+   * question parked for the user. The id keeps its place and the lane looks again — at a task that
+   * has changed, or at one that has left `validating` and is dropped by the gate below.
+   */
+  stalled: 'stalled',
+  /** The same, except NO RULING could be made (no judge reachable, an unreadable answer). The one
+   *  case where this lane waits — see `NO_RULING_WAIT_MS`. Nothing is dropped. */
+  deferred: 'deferred',
   /** No worker could be run right now — e.g. the validate lane has no profile bound. */
   skipped: 'skipped',
 } as const;
@@ -64,8 +81,15 @@ export const ValidateState = {
   idle: 'idle',
   /** A worker is running. Exactly one, by construction. */
   working: 'working',
-  /** Work is queued but cannot be spawned (unconfigured lane, or the attempt cap was reached). */
+  /** Work is queued but cannot be spawned AT ALL — an unconfigured lane, an exclusive check. Never
+   *  an attempt count: an id no worker can validate is waited on, not given up on. */
   held: 'held',
+  /**
+   * BETWEEN RUNS, UNDER A RULING — every queued id is serving out the wait a supervisor ruling
+   * left on it. Not `idle`: the queue is not empty and the lane knows exactly what it is coming
+   * back to. See `TaskState.supervised`.
+   */
+  supervised: 'supervised',
 } as const;
 export type ValidateState = (typeof ValidateState)[keyof typeof ValidateState];
 
@@ -81,13 +105,14 @@ export interface ValidateSupervisorDeps {
    */
   backlog?: () => Promise<string[]>;
   /**
-   * How many times the SAME task may be handed to a validate worker before the supervisor gives up
-   * on it. A worker that cannot run (unbound profile, a model the CLI rejects) would otherwise be
-   * respawned on that id forever. The id is DROPPED when the cap is reached — unlike its twins,
-   * there is no row left holding the work, and keeping a poisoned id at the head of a FIFO queue
-   * would block every later validation behind it.
+   * The exclusive check holding the tree right now, or null — the twin of the task lane's gate.
+   * This lane runs checks for a living, so starting a validator into somebody else's unisolated
+   * window is the same mistake with the same cost: a verdict about an edit. See
+   * tracker/exclusive.ts. Absent means "never held".
    */
-  maxAttemptsPerTask?: number;
+  exclusiveHold?: () => null | { cmd: string };
+  /** How often a lane held by such a window looks again — the window closes with no event. */
+  exclusiveRecheckMs?: number;
   /**
    * What the tracker says about this task RIGHT NOW — `validating` while the validator still holds
    * it, the word the row moved to otherwise, and `gone` for a row that no longer exists. Used by
@@ -118,7 +143,7 @@ export interface ValidateSupervisor {
    * pass is one backlog query.
    */
   wake: () => void;
-  /** Forget the attempt counts and look again — the fix-the-config path, as in the other lanes. */
+  /** Drop any wait and look again — the fix-the-config path, as in the other lanes. */
   retry: () => void;
   /** Stop spawning. Any worker already running is left to finish. */
   stop: () => Promise<void>;
@@ -134,12 +159,21 @@ export interface ValidateSupervisor {
   enforceClaim: () => Promise<void>;
 }
 
-const DEFAULT_MAX_ATTEMPTS = 3;
+/** How often a lane held by an exclusive check looks again. Seconds: it is waiting on a suite. */
+const DEFAULT_EXCLUSIVE_RECHECK_MS = 2_000;
 
-export function createValidateSupervisor(
-  deps: ValidateSupervisorDeps,
-): ValidateSupervisor {
-  const maxAttempts = deps.maxAttemptsPerTask ?? DEFAULT_MAX_ATTEMPTS;
+export function createValidateSupervisor(deps: ValidateSupervisorDeps): ValidateSupervisor {
+  const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
+  /** The pending "look again" timer — an exclusive window that may have closed, a wait that may
+   *  be up, or a hold nothing else will wake. */
+  let recheck: null | ReturnType<typeof setTimeout> = null;
+  const lookAgainIn = (ms: number): void => {
+    if (recheck !== null || stopped) return;
+    recheck = setTimeout(() => {
+      recheck = null;
+      if (!stopped && started) void drain();
+    }, ms);
+  };
 
   let started = false;
   let stopped = false;
@@ -151,16 +185,11 @@ export function createValidateSupervisor(
    * THE ONE VARIABLE THIS LANE REACTS TO: the task ids waiting to be validated right now. Written
    * by `enqueue` (the task lane's handoff) and by `start` (the restored queue), read by `drainOnce`.
    */
-  let queue: string[] = [];
-  /** Attempts per task id — the anti-spin cap, see `maxAttemptsPerTask`. */
-  const attempts = new Map<string, number>();
-  /**
-   * Ids this lane has given up on. They are STILL `validating` in the tracker — nothing here moves a
-   * task it could not validate — so without this set the backlog query would hand each one straight
-   * back and the cap would mean nothing. Session-scoped on purpose: `retry()` and a reload both
-   * clear it, which is exactly when a user has changed something worth trying again.
-   */
-  const abandoned = new Set<string>();
+  const queue: string[] = [];
+  /** Ids this lane is waiting on because no ruling could be made about the last run on them, and
+   *  the moment each may be tried again. Never a count of failures: the judge decides, this only
+   *  covers the case where the judge could not be asked at all. */
+  const waiting = new Map<string, number>();
 
   /** The task the running validator was spawned for, while its process is still alive. */
   let inFlight: null | string = null;
@@ -176,9 +205,10 @@ export function createValidateSupervisor(
    * still running.
    *
    * A row that left `validating` means the verdict is IN. So the process is asked to stop (SIGTERM,
-   * never a kill — `worker-registry.ts`), the lane says what it is waiting for, and the queue moves
-   * on when the promise settles. Signalling is idempotent per task: the stop is a request, and the
-   * board repaints far more often than a worker exits.
+   * never a kill — `worker-registry.ts`) and the queue moves on when the promise settles. Nothing is
+   * logged or painted for it: that is the ordinary end of every validator, not an event (see the
+   * ruling in `task-supervisor.ts`). Signalling is idempotent per task: the stop is a request, and
+   * the board repaints far more often than a worker exits.
    */
   const enforceClaim = async (): Promise<void> => {
     const running = inFlight;
@@ -187,10 +217,7 @@ export function createValidateSupervisor(
     if (now === undefined || now === 'validating') return;
     signalled = running;
     deps.stopWorker?.(running, now);
-    setState(
-      ValidateState.working,
-      `finishing up on ${running} — the task is "${now}" now, so its validator was asked to stop and the lane is waiting for it to exit`,
-    );
+    // Silently, like the task lane's twin — see `task-supervisor.ts` for the ruling.
   };
 
   /**
@@ -206,8 +233,7 @@ export function createValidateSupervisor(
     } catch {
       return;
     }
-    for (const id of rows)
-      if (!queue.includes(id) && !abandoned.has(id)) queue.push(id);
+    for (const id of rows) if (!queue.includes(id)) queue.push(id);
   };
 
   // Only (state, detail) transitions reach `onState` — the same de-duplication the other two lanes
@@ -263,32 +289,44 @@ export function createValidateSupervisor(
 
   const drainOnce = async (): Promise<void> => {
     while (!stopped && started) {
+      // HOLD THE NEXT SPAWN, never the running validator — the task lane's gate, same reason.
+      const held = deps.exclusiveHold?.() ?? null;
+      if (held) {
+        setState(
+          ValidateState.held,
+          `holding the next validator while an exclusive check runs in the project root (${held.cmd}) — one started now would judge a tree being edited under it`,
+        );
+        lookAgainIn(recheckMs);
+        return;
+      }
       if (queue[0] === undefined) {
         // Ask the tracker before declaring the lane idle: a task another window left `validating`,
         // or one this window completed before the last refresh, is work nobody will hand over.
         await refresh();
         if (stopped || !started) return;
       }
-      const next = queue[0];
-      if (next === undefined) {
+      if (queue[0] === undefined) {
         setState(ValidateState.idle, 'nothing to validate');
         return;
       }
-
-      const tried = attempts.get(next) ?? 0;
-      if (tried >= maxAttempts) {
-        // Dropped, not retried and not kept: see `maxAttemptsPerTask`. The row stays `validating`,
-        // so `abandoned` is what stops the backlog query from handing it straight back. Said out
-        // loud, because a validation that silently never happened is exactly the thing this lane
-        // exists to prevent.
-        queue.shift();
-        abandoned.add(next);
+      // An id nobody could rule on is SKIPPED, not blocking: the validations queued behind it are
+      // not held up by the one the judge could not be asked about.
+      const at = Date.now();
+      const next = queue.find(id => (waiting.get(id) ?? 0) <= at);
+      if (next === undefined) {
+        const soonest = Math.min(...queue.map(id => waiting.get(id) ?? 0));
         setState(
-          ValidateState.held,
-          `${next} could not be validated after ${maxAttempts} attempts — giving up on it`,
+          ValidateState.supervised,
+          `${queue.length} waiting — none of them can be tried yet, the next comes back in ${waitInWords(soonest - at)}`,
         );
-        continue;
+        lookAgainIn(soonest - at);
+        return;
       }
+      /** Take THIS id out of the queue — it is not always the head any more. */
+      const drop = (): void => {
+        const at = queue.indexOf(next);
+        if (at >= 0) queue.splice(at, 1);
+      };
 
       // IS IT STILL VALIDATING? The queue is a record of what WAS awaiting a verdict — an id is put
       // there by the task lane's handoff or by a `backlog()` read, both of which describe a moment
@@ -304,7 +342,7 @@ export function createValidateSupervisor(
       if (deps.taskState) {
         const now = await deps.taskState(next).catch(() => undefined);
         if (now !== undefined && now !== 'validating') {
-          queue.shift();
+          drop();
           setState(
             ValidateState.working,
             `dropped ${next} — it is "${now}" now, not awaiting validation; nothing to check`,
@@ -313,7 +351,7 @@ export function createValidateSupervisor(
         }
       }
 
-      attempts.set(next, tried + 1);
+      waiting.delete(next);
       setState(ValidateState.working, `validate worker on ${next}`);
       // Claimed from here until the process is gone: `enforceClaim` needs to know WHICH task the
       // live worker was spawned for, and `signalled` is per-worker, not per-task.
@@ -328,21 +366,30 @@ export function createValidateSupervisor(
       if (stopped) return;
 
       if (outcome === ValidateSpawn.skipped) {
-        // The lane cannot run right now (no profile bound). The id STAYS at the head — this is a
-        // configuration the user fixes and then `retry()`s — and the drain stops rather than
-        // spinning on it.
-        setState(
-          ValidateState.held,
-          `${next} is waiting — no validate worker could be started`,
-        );
+        // The lane cannot run right now (no profile bound). The id is KEPT — this is a
+        // configuration the user fixes and then `retry()`s — and given the unattended wait, so
+        // that the drain neither spins on it nor blocks the validations queued behind it.
+        waiting.set(next, Date.now() + UNATTENDED_HOLD_MS);
+        setState(ValidateState.held, `${next} is waiting — no validate worker could be started`);
+        const now = Date.now();
+        if (queue.some(id => id !== next && (waiting.get(id) ?? 0) <= now)) continue;
+        // Held, but not LATCHED: binding a profile is a change no live event reports.
+        lookAgainIn(UNATTENDED_HOLD_MS);
         return;
       }
 
+      // A RUN THAT FILED NOTHING IS NOT AN ANSWER. The host has already put it to the judge by the
+      // time this returns (see `ValidateSpawn.stalled`), so the id keeps its place and the loop
+      // goes round to a task the ruling has changed — or to one that has left `validating`, which
+      // the gate above drops. Only `deferred` waits, and only because nothing could be decided.
+      if (outcome === ValidateSpawn.deferred) {
+        waiting.set(next, Date.now() + NO_RULING_WAIT_MS);
+        continue;
+      }
+      if (outcome === ValidateSpawn.stalled) continue;
       // Done with this one whatever the verdict was: the validate worker's job is to report, and a
-      // report it stands behind is not a reason to re-run it. The attempt count is deliberately NOT
-      // cleared — a worker that ran but left the task in `validating` comes back through the backlog
-      // query, and only the surviving count can tell that apart from a fresh task.
-      if (queue[0] === next) queue.shift();
+      // report it stands behind is not a reason to re-run it.
+      drop();
     }
   };
 
@@ -359,7 +406,7 @@ export function createValidateSupervisor(
     enqueue: (taskId: string) => {
       // Already queued (or running) is already answered: a task validated once does not need a
       // second pass because the lane was told about it twice.
-      if (queue.includes(taskId) || abandoned.has(taskId)) return;
+      if (queue.includes(taskId)) return;
       queue.push(taskId);
       if (started && !stopped) void drain();
     },
@@ -367,13 +414,16 @@ export function createValidateSupervisor(
       if (started && !stopped) void drain();
     },
     retry: () => {
-      attempts.clear();
-      abandoned.clear();
+      waiting.clear();
+      if (recheck !== null) clearTimeout(recheck);
+      recheck = null;
       if (started && !stopped) void drain();
     },
     stop: async () => {
       stopped = true;
       started = false;
+      if (recheck !== null) clearTimeout(recheck);
+      recheck = null;
       setState(ValidateState.stopped, 'stopped');
       // The queue itself is NOT cleared: a pause is not a decision to skip the validations that
       // were already earned, and the tracker still holds every one of them in `validating` anyway.

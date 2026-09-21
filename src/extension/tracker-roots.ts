@@ -164,8 +164,11 @@ export function resolveRootChoice(sources: {
   cwd: string;
 }): string {
   return (
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     sources.chosen?.trim() ||
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     sources.configured?.trim() ||
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     sources.workspaceFolder?.trim() ||
     sources.cwd
   );

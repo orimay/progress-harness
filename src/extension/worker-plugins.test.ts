@@ -17,7 +17,10 @@ import { type WorkerBrief, workerCommand } from './agent-runtime.ts';
 const rootWith = (enabled: Record<string, boolean>): string => {
   const root = mkdtempSync(join(tmpdir(), 'ph-worker-plugins-'));
   mkdirSync(join(root, '.claude'));
-  writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: enabled }));
+  writeFileSync(
+    join(root, '.claude', 'settings.json'),
+    JSON.stringify({ enabledPlugins: enabled }),
+  );
   return root;
 };
 

@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import type { Surreal } from 'surrealdb';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Surreal } from 'surrealdb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { daemonPidsForStore } from './db/daemon.ts';
 import { TrackerRuntime } from './runtime.ts';
@@ -13,6 +13,15 @@ import { TrackerRuntime } from './runtime.ts';
  */
 describe('TrackerRuntime (in-process)', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-tracker-'));
+  mkdirSync(join(root, '.guide'), { recursive: true });
+  // A LIVE transcript pointer, so this root represents a normally configured project. Without
+  // one every run warns on stderr that the sweep has nothing to read — true of an empty
+  // fixture, and nothing to do with what is under test here, but it would make `stderr`
+  // non-empty in every case below. The file it points at is empty on purpose: the sweep reads
+  // it and finds nothing. Where that warning belongs is pinned by note-page-and-help.test.ts.
+  const transcript = join(root, 'transcript.jsonl');
+  writeFileSync(transcript, '');
+  writeFileSync(join(root, '.guide', 'main-transcript'), `${transcript}\n`);
   let runtime: TrackerRuntime;
   const prevEngine = process.env.GUIDE_ENGINE;
 
@@ -74,9 +83,9 @@ describe('TrackerRuntime (in-process)', () => {
     const db = await runtime.connect();
     const board = await runtime.boardCounts(db);
     expect(board).not.toBeNull();
-    expect(board!.open).toBe(0);
-    expect(board!.questions).toBe(0);
-    expect(typeof board!.liveLane).toBe('object');
+    expect(board.open).toBe(0);
+    expect(board.questions).toBe(0);
+    expect(typeof board.liveLane).toBe('object');
     await db.close();
   });
 
@@ -119,7 +128,10 @@ describe('TrackerRuntime (in-process)', () => {
     await runtime.connect();
     await runtime.dispose();
     expect(daemonPidsForStore(root)).toEqual([]);
-  });
+    // 90s, not the default 30s: reading the process table is allowed to RETRY a `ps` that times
+    // out under load (see `processListing`), so the worst case here is 30s of waiting for the one
+    // answer that must never be guessed at.
+  }, 90_000);
 });
 
 /**

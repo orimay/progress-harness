@@ -89,7 +89,7 @@ describe('lane discipline for harness workers', () => {
     expect(text).not.toContain('DISPATCH');
   });
 
-  it('releases the parent when a worker files children, and ends that worker\'s round', async () => {
+  it("releases the parent when a worker files children, and ends that worker's round", async () => {
     process.env.HARNESS_WORKER = 'task';
     const task = await seedTask(db);
     const sid = shortId(task.id);
@@ -158,7 +158,7 @@ describe('lane discipline for harness workers', () => {
     expect(String((await nextLeaf(db))?.id)).toBe(String((await getChildren(db, task.id))[0].id));
   });
 
-  it('still points the user\'s own session at the first subtask', async () => {
+  it("still points the user's own session at the first subtask", async () => {
     delete process.env.HARNESS_WORKER;
     const task = await seedTask(db);
     const sid = shortId(task.id);

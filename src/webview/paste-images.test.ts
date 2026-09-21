@@ -118,8 +118,8 @@ describe('a whole paste', () => {
     // A minimal FileReader: `attachmentsFromPaste` is the only caller and it wants a data URL.
     class FakeReader {
       result: null | string = null;
-      onload: null | (() => void) = null;
-      onerror: null | (() => void) = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
       readAsDataURL(file: { url?: string }) {
         this.result = file.url ?? null;
         if (this.result === null) this.onerror?.();
@@ -129,7 +129,11 @@ describe('a whole paste', () => {
     const prev = globalThis.FileReader;
     (globalThis as { FileReader: unknown }).FileReader = FakeReader;
     try {
-      const good = { name: 'image.png', type: 'image/png', url: `data:image/png;base64,${PNG_1PX}` };
+      const good = {
+        name: 'image.png',
+        type: 'image/png',
+        url: `data:image/png;base64,${PNG_1PX}`,
+      };
       const unreadable = { name: 'broken.png', type: 'image/png' };
       const out = await attachmentsFromPaste(
         clipboard([

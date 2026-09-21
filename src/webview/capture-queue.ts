@@ -52,9 +52,11 @@ export function createCaptureQueue(deps: {
     deps.send(intent).then(
       () => {
         entries.value = entries.value.map(e => (e.id === id ? { ...e, filed: true } : e));
-        schedule(() => drop(id), FILED_LINGER_MS);
+        schedule(() => {
+          drop(id);
+        }, FILED_LINGER_MS);
       },
-      err => {
+      (err: unknown) => {
         drop(id);
         restore(intent.ask);
         deps.onFailure(err);

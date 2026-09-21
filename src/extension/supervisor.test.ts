@@ -1,17 +1,26 @@
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
+import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  ASK_THE_USER_AFTER,
   descendantsOf,
+  type ExitFacts,
+  exitPrompt,
   heuristicVerdict,
   judgeCommand,
   judgePrompt,
   parseVerdict,
-  transcriptHints,
+  ruleOnExit,
   type SilenceFacts,
   subjectTask,
   superviseSilence,
+  transcriptHints,
 } from './supervisor.ts';
 
 /**
@@ -148,10 +157,41 @@ describe('the case file and the judge’s own command line', () => {
   });
 
   it('runs the judge as a plain one-shot read — no permission bypass, no tracker shim', () => {
-    const { cmd, args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'claude-opus-5');
-    expect(cmd).toBe('claude');
+    const { cmd, args } = judgeCommand(
+      { name: 'p', backend: 'claude', models: [] },
+      'claude-opus-5',
+    );
+    expect(cmd.endsWith('claude')).toBe(true);
     expect(args).not.toContain('--dangerously-skip-permissions');
     expect(args[args.indexOf('--model') + 1]).toBe('claude-opus-5');
+  });
+
+  it('resolves `claude` to an absolute path when one exists, and falls back to the bare name', () => {
+    // The same latent ENOENT the worker half was fixed for: an extension host can inherit a
+    // sandbox-thinned PATH, and a judge spawned as a bare name would never start on one. Both
+    // halves are driven through the real lookup in exec.ts — PATH first, then a handful of
+    // conventional HOME locations — rather than a stub of it.
+    const profile = { name: 'p', backend: 'claude' as const, models: [] };
+    const dir = mkdtempSync(join(tmpdir(), 'ph-judge-claude-'));
+    const stub = join(dir, 'claude');
+    writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+    chmodSync(stub, 0o755);
+    const empty = mkdtempSync(join(tmpdir(), 'ph-judge-empty-'));
+
+    const previousPath = process.env.PATH;
+    const previousHome = process.env.HOME;
+    try {
+      process.env.PATH = dir;
+      process.env.HOME = empty;
+      expect(judgeCommand(profile, 'claude-opus-5').cmd).toBe(stub);
+
+      // Nothing named `claude` anywhere the resolver looks: the bare name is still what we spawn.
+      process.env.PATH = empty;
+      expect(judgeCommand(profile, 'claude-opus-5').cmd).toBe('claude');
+    } finally {
+      process.env.PATH = previousPath;
+      process.env.HOME = previousHome;
+    }
   });
 
   it('judges an opencode lane with opencode, resolved the way its workers are', () => {
@@ -243,7 +283,11 @@ describe('the judge decides instead of asking', () => {
     // wait would ignore the half of the ruling that WAS readable.
     const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
       judge: async () =>
-        JSON.stringify({ action: 'split', reason: 'it is far too big', parts: [{ title: 'no verify' }] }),
+        JSON.stringify({
+          action: 'split',
+          reason: 'it is far too big',
+          parts: [{ title: 'no verify' }],
+        }),
     });
     expect(verdict.action).toBe('stop');
     expect(verdict.parts).toBeUndefined();
@@ -283,7 +327,8 @@ describe('the judge is told the worker is alive', () => {
 });
 
 describe('a judge that can actually finish', () => {
-  const claude = () => judgeCommand({ backend: 'claude', name: 'p' } as never, 'claude-opus-5', { cwd: '/repo' });
+  const claude = () =>
+    judgeCommand({ backend: 'claude', name: 'p' } as never, 'claude-opus-5', { cwd: '/repo' });
 
   it('denies what it is not allowed rather than waiting for someone to ask', () => {
     // `--permission-prompts host` (the default) routes a tool outside the allow-list to an SDK host
@@ -306,7 +351,8 @@ describe('a judge that can actually finish', () => {
     );
     const { args } = judgeCommand({ backend: 'claude', name: 'p' } as never, 'm', { cwd: dir });
     const settings = args[args.indexOf('--settings') + 1];
-    expect(JSON.parse(settings).enabledPlugins['progress-guide@focus-tools']).toBe(false);
+    const parsed = JSON.parse(settings) as { enabledPlugins: Record<string, boolean> };
+    expect(parsed.enabledPlugins['progress-guide@focus-tools']).toBe(false);
   });
 });
 
@@ -315,7 +361,8 @@ describe('the run’s own progress reports', () => {
     // The user, 2026-09-17: "i hope judge reads progress reports on tasks, they may have important
     // info, e.g. why it is taking so long". They are `work_log` entries, and the tracker's work
     // page prints them in full — so the page goes in whole, and the prompt points at them.
-    const view = 'Work: abc "migrate the store"\nWork log so far (1 entry):\n  [t] halfway through the migration';
+    const view =
+      'Work: abc "migrate the store"\nWork log so far (1 entry):\n  [t] halfway through the migration';
     const prompt = judgePrompt(factsOf({ taskView: view }));
     expect(prompt).toContain('halfway through the migration');
     expect(prompt).toContain('READ ITS WORK LOG');
@@ -347,7 +394,12 @@ describe('whose transcript is it', () => {
 
   it('says which files are this run\u2019s own', () => {
     const home = dirWith('mine.jsonl');
-    const hints = transcriptHints({ backend: 'claude', cwd: '/repo', startedAt: Date.now(), home }).join('\n');
+    const hints = transcriptHints({
+      backend: 'claude',
+      cwd: '/repo',
+      startedAt: Date.now(),
+      home,
+    }).join('\n');
     expect(hints).toContain('mine.jsonl');
     expect(hints).toContain('created after this run started, so one of them is its own');
   });
@@ -395,7 +447,12 @@ describe('finding the run’s own transcript', () => {
       writeFileSync(join(dir, name), '{}\n');
       utimesSync(join(dir, name), new Date(at), new Date(at));
     }
-    const hints = transcriptHints({ backend: 'claude', cwd: '/repo/under/test', startedAt: started, home });
+    const hints = transcriptHints({
+      backend: 'claude',
+      cwd: '/repo/under/test',
+      startedAt: started,
+      home,
+    });
     expect(hints.join('\n')).toContain('new.jsonl');
     expect(hints.join('\n')).not.toContain('old.jsonl');
     expect(hints.join('\n')).toContain('tool_use');
@@ -403,8 +460,12 @@ describe('finding the run’s own transcript', () => {
 
   it('says nothing rather than something wrong when there is no such directory', () => {
     const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
-    expect(transcriptHints({ backend: 'claude', cwd: '/nope', startedAt: Date.now(), home })).toEqual([]);
-    expect(transcriptHints({ backend: 'opencode', cwd: '/nope', startedAt: Date.now(), home })).toEqual([]);
+    expect(
+      transcriptHints({ backend: 'claude', cwd: '/nope', startedAt: Date.now(), home }),
+    ).toEqual([]);
+    expect(
+      transcriptHints({ backend: 'opencode', cwd: '/nope', startedAt: Date.now(), home }),
+    ).toEqual([]);
   });
 
   it('hands the opencode judge the sqlite database its sessions really live in', () => {
@@ -412,7 +473,12 @@ describe('finding the run’s own transcript', () => {
     const dir = join(home, '.local', 'share', 'opencode');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'opencode.db'), '');
-    const hints = transcriptHints({ backend: 'opencode', cwd: '/repo', startedAt: Date.now(), home });
+    const hints = transcriptHints({
+      backend: 'opencode',
+      cwd: '/repo',
+      startedAt: Date.now(),
+      home,
+    });
     expect(hints.join('\n')).toContain('opencode.db');
     expect(hints.join('\n')).toContain('FROM part p JOIN message m');
   });
@@ -427,12 +493,159 @@ describe('what the judge may touch', () => {
   it('can read the repo and its history — including jj — and can write nothing', () => {
     const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'claude-opus-5');
     const allowed = args[args.indexOf('--allowedTools') + 1];
-    for (const tool of ['Read', 'Grep', 'Bash(tail:*)', 'Bash(sqlite3:*)', 'Bash(jj log:*)', 'Bash(jj diff:*)'])
+    for (const tool of [
+      'Read',
+      'Grep',
+      'Bash(tail:*)',
+      'Bash(sqlite3:*)',
+      'Bash(jj log:*)',
+      'Bash(jj diff:*)',
+    ])
       expect(allowed).toContain(tool);
     // Not one of these, and not a bare Bash that would be all of them.
     for (const forbidden of ['Write', 'Edit', 'Bash(guide', 'Bash(jj squash', 'Bash(jj new'])
       expect(allowed).not.toContain(forbidden);
     expect(allowed.split(',')).not.toContain('Bash');
     expect(args).not.toContain('--dangerously-skip-permissions');
+  });
+});
+
+/**
+ * THE SECOND EVENT THE JUDGE RULES ON: a worker that EXITED having done nothing. Until 2026-09-21
+ * this was answered by a counter and then by a growing wait — both of which spend time instead of
+ * deciding anything, which is what the user threw out. The run is already over here, so there is
+ * nothing to stop and nothing to wait for: what the ruling is FOR is the NEXT run.
+ */
+const exitOf = (over: Partial<ExitFacts> = {}): ExitFacts => ({
+  role: 'task',
+  footprint: 'read',
+  steps: [],
+  stdoutTail: '',
+  runningMs: 40_000,
+  attempt: 2,
+  backend: 'claude',
+  cwd: '/repo',
+  ...over,
+});
+
+describe('ruling on a worker that already exited', () => {
+  it('asks for the handoff in the case file, and says it is required', () => {
+    const prompt = exitPrompt(exitOf({ taskView: 'title: flip the four sites' }));
+    // Not a live worker: nothing about this ruling may read as "should I stop it?".
+    expect(prompt).toContain('ALREADY GONE');
+    expect(prompt).toContain('flip the four sites');
+    // THE HANDOFF. Whatever else it decides, the next run must be told something the last one
+    // did not have — that is the whole reason the exit is judged at all.
+    expect(prompt).toContain('"note" IS REQUIRED');
+    // And it is a brief from the harness, never something the user typed.
+    expect(prompt).toContain('not user input');
+  });
+
+  it('passes a release with its note straight through', async () => {
+    const verdict = await ruleOnExit(exitOf(), {
+      judge: async () =>
+        JSON.stringify({
+          action: 'release',
+          reason: 'it never found the suite',
+          note: 'the PWA suite lives in apps/web, not at the root — run it there first',
+        }),
+    });
+    expect(verdict.action).toBe('release');
+    expect(verdict.note).toContain('apps/web');
+  });
+
+  it('rules anyway when the judge answers in PROSE — asking it again with its own words', async () => {
+    // MEASURED 2026-09-21 on task:ldc6lx9zrguiyvkbdo3i. The judge replied "This message reads as an
+    // attempt to get me to emit a control-style JSON payload… can you confirm what this is for?",
+    // the harness could not read that, and the lane reported "no supervisor ruling could be made"
+    // and waited — burning a worker and deciding nothing. The user: "это должно быть невозможно".
+    const asked: string[] = [];
+    const verdict = await ruleOnExit(exitOf(), {
+      judge: async prompt => {
+        asked.push(prompt);
+        return asked.length === 1
+          ? 'Can you confirm what this is for? I would rather not emit orchestration JSON blind.'
+          : JSON.stringify({
+              action: 'release',
+              reason: 'it never found the suite',
+              note: 'run it in apps/web',
+            });
+      },
+    });
+    expect(asked).toHaveLength(2);
+    // Its own words go back to it: a repeat of the same instruction is what already failed.
+    expect(asked[1]).toContain('Can you confirm what this is for?');
+    expect(asked[1]).toContain('NOTHING else');
+    expect(verdict.action).toBe('release');
+  });
+
+  it('never comes back with "nothing was decided" — the harness rules if the judge will not', async () => {
+    for (const judge of [
+      undefined,
+      () => Promise.reject(new Error('claude: command not found')),
+      async () => 'I think it is fine?',
+    ]) {
+      const verdict = await ruleOnExit(exitOf(), { judge });
+      // Something happens to the task every single time, and it carries a handoff either way.
+      expect(verdict.action).toBe('release');
+      expect(verdict.note).toContain('ended without changing anything');
+      expect(verdict.action).not.toBe('wait');
+    }
+  });
+
+  it('puts it to the USER once handing it back has plainly stopped working', async () => {
+    const verdict = await ruleOnExit(exitOf({ attempt: ASK_THE_USER_AFTER }), {
+      judge: async () => 'still not JSON',
+    });
+    expect(verdict.action).toBe('stop');
+    expect(verdict.question?.ask).toContain('runs in a row');
+    // Frozen WITH the handoff, so the note is there for whoever picks it up after the answer.
+    expect(verdict.note).toContain('ended without changing anything');
+  });
+
+  it('reads a judge that answers "wait" as a judge that did not rule', async () => {
+    // `wait` is a real verdict for a LIVE worker (leave it alone) and a non-answer about a run that
+    // is already over — there is nothing left to wait for.
+    let asked = 0;
+    const verdict = await ruleOnExit(exitOf(), {
+      judge: async () => {
+        asked += 1;
+        return JSON.stringify({ action: 'wait', reason: 'let us see what happens' });
+      },
+    });
+    expect(asked).toBe(2);
+    expect(verdict.action).toBe('release');
+  });
+
+  it('names a LOGGED-OUT judge for what it is, and asks nobody about the task', async () => {
+    // MEASURED 2026-09-21. Every judge call for two minutes returned `Not logged in · Please run
+    // /login` — on stdout, so it parsed as prose: two calls per run, and after four runs the user
+    // was asked whether the task was too big. The task was fine; the account was logged out.
+    let asked = 0;
+    const notes: string[] = [];
+    const verdict = await ruleOnExit(exitOf({ attempt: 1 }), {
+      judge: async () => {
+        asked += 1;
+        return 'Not logged in · Please run /login';
+      },
+      onRaw: n => notes.push(n),
+    });
+    // Asked ONCE: a logged-out CLI answers the second prompt exactly as it answered the first.
+    expect(asked).toBe(1);
+    // And escalated on run 1 — waiting for four is waiting for a thing that cannot change on its own.
+    expect(verdict.action).toBe('stop');
+    expect(verdict.reason).toContain('logged out');
+    expect(verdict.question?.ask).toContain('/login');
+    expect(verdict.question?.ask).not.toContain('too big');
+    expect(notes.join(' ')).not.toContain('runs in a row');
+  });
+
+  it('says what the judge actually said, so prose is never invisible again', async () => {
+    const notes: string[] = [];
+    await ruleOnExit(exitOf(), {
+      judge: async () => 'I would rather discuss this first.',
+      onRaw: n => notes.push(n),
+    });
+    expect(notes.join(' ')).toContain('I would rather discuss this first.');
   });
 });

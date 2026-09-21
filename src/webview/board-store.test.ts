@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { EMPTY_BOARD } from '../shared/empty-board.ts';
 import type { BoardSnapshot, BoardTask, WebviewIntentBody } from '../shared/protocol.ts';
+import { EMPTY_BOARD } from '../shared/empty-board.ts';
 
 /**
  * The store pulls in `bridge.ts`, which talks to the webview host at module load. The fake below

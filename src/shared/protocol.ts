@@ -76,6 +76,17 @@ export interface DiscoveredAccount {
   /** Claude config directory to run as — the `CLAUDE_CONFIG_DIR` value (`''` = the CLI's own
    *  default config). claude only. */
   claudeConfigDir?: string;
+  /**
+   * WHETHER THE ACCOUNT IS ACTUALLY SIGNED IN, as its CLI answers it (`claude auth status`), not as
+   * its config file implies. `undefined` = not asked yet; `unknown` = asked and could not be told.
+   *
+   * `label` and `detail` are read off `.claude.json`, which keeps an identity across a logout — so
+   * a logged-out account read as a working one, was bindable to a lane, and every run under it came
+   * back `Not logged in · Please run /login` with nothing on the board to say why (2026-09-21).
+   */
+  auth?: 'in' | 'out' | 'unknown';
+  /** Why `auth` is `unknown` — for the row's tooltip. Never set for in/out. */
+  authWhy?: string;
 }
 
 /** Which profile (+ which of its models) does a given kind of work. */
@@ -186,6 +197,7 @@ export type WebviewIntentBody =
    * executing gets the note pushed into the running worker (see `StepState.fromUser` in the
    * tracker's `step.ts`, which is what makes the notice fire for a caller that is not a lane).
    */
+  | { type: 'addClaudeAccount' }
   | { type: 'addTaskContext'; taskId: string; note: string }
   | { type: 'boot' }
   | {
@@ -196,23 +208,36 @@ export type WebviewIntentBody =
       /** Images pasted into the capture box. Absent/empty on an ordinary typed task. */
       attachments?: CaptureAttachment[];
     }
-  | { type: 'deleteProfile'; name: string }
   /**
-   * "LOOK AGAIN" for ONE lane that has gone `held` — the board's reach to that lane's supervisor
-   * `retry()`, which forgets the per-task attempt counts and re-selects.
+   * "LOOK AGAIN" for ONE lane — the board's reach to that lane's supervisor `retry()`, which drops
+   * the wait a fruitless streak has earned and re-selects.
    *
-   * It exists because the anti-spin cap is a LATCH and nothing on the board could clear it. A lane
-   * that gave up on a task after `maxAttemptsPerTask` back-to-back attempts stays held for as long
-   * as that task stays the servable one, and every other path to `retry()` is off the board: the
-   * resume half of the pause switch, the `progress-harness.run` palette command, a settings change,
-   * a tracker reconnect. With spawning left ON the reader had no button at all, so the observed
-   * recovery was a window reload.
+   * It no longer rescues a latch: the attempt cap that latched is gone (2026-09-20), and a lane
+   * that gets nowhere now backs off and returns by itself. What it is for is SKIPPING THAT WAIT
+   * once the user has fixed the cause — up to five minutes at the ceiling — because every other
+   * path to `retry()` is off the board: the resume half of the pause switch, the
+   * `progress-harness.run` palette command, a settings change, a tracker reconnect.
    *
    * NOT folded into `resubscribe`: that is the reader asking to be re-baselined and the store sends
    * it by itself whenever a patch lands on the wrong version, which would turn every dropped frame
    * into a fresh round of spawn attempts. This one is only ever a press.
    */
-  | { type: 'lookAgain'; role: WorkerRole }
+  | { type: 'deleteProfile'; name: string }
+  /**
+   * THE USER THROWS A TASK AWAY — work they do not want done, off the board in one press.
+   *
+   * USER RULING, 2026-09-21 (task ldc6lx9zrguiyvkbdo3i): asked whether the capture door should
+   * auto-skip a word-for-word repeat, the answer was no — "if you inserted same log twice, your
+   * fault. better just make it so that we can discard a task". Guessing which duplicate meant
+   * nothing is the tracker's job to stop doing (see `captureMessage`); throwing away the work item
+   * a duplicate produced is the user's, and until this intent there was no way for them to do it —
+   * the board could file a task, move it and add context to it, and nothing else.
+   *
+   * Routed through the `state` page with `"to":"archive"`, the SAME page an agent would use, so
+   * there is one meaning of "off the live board" and not two. Never a delete: the row, its work
+   * log and its messages are kept, and an agent can set it back to `open`.
+   */
+  | { type: 'discardTask'; taskId: string }
   /**
    * The USER changes where a task sits in the queue, by naming the task it should land NEXT TO —
    * never an absolute rank. The webview sends the neighbour because the ANCHOR is what the reader
@@ -220,23 +245,23 @@ export type WebviewIntentBody =
    * Exactly one of `before`/`after` is set. Routed through the `prioritize` step page, so a move
    * also gives the anchor a mark if it had none — see `prioritizeTask`.
    */
+  | { type: 'lookAgain'; role: WorkerRole }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
   | { type: 'parkAnswer'; taskId: string; questionId: string; answer: string }
   | { type: 'pickOpencode' }
   | { type: 'refreshAccounts' }
+  | { type: 'removeClaudeAccount'; accountId: string }
   | { type: 'resubscribe' }
-  | { type: 'setActiveProfile'; name: string }
-  | { type: 'setPaused'; paused: boolean }
   /** Stop every worker NOW — distinct from pause, which only stops the next one. Also pauses, so
    *  the lanes do not immediately spawn replacements for the ones just stopped. */
-  | { type: 'stopWorkers' }
+  | { type: 'setActiveProfile'; name: string }
   /**
    * Stop the workers ANOTHER extension host left running against this tracker, and hand the tasks
    * they were holding back to the pool. Neither pause nor "Stop workers" is this: pause governs
    * this window's lanes, and Stop is about work this board can see. A worker from a window that
    * was reloaded answers to nothing here and keeps its task `in_progress` forever.
    */
-  | { type: 'stopOtherSessions' }
+  | { type: 'setPaused'; paused: boolean }
   | {
       type: 'setRoleBinding';
       role: WorkerRole;
@@ -245,22 +270,34 @@ export type WebviewIntentBody =
       effort?: EffortLevel;
     }
   | { type: 'setTrackerRoot'; dir: string }
-  | { type: 'stopWorker'; agent: string }
+  /** "Sign in again": run the browser sign-in for an account that ALREADY exists, in its own
+   *  config directory. The same flow as adding one, minus making the directory — this is what a
+   *  logged-out account needs, and without it the only way back in was to add a second account
+   *  with the same name or to open a terminal. */
+  | { type: 'signInAccount'; accountId: string }
+  | { type: 'stopOtherSessions' }
   /** "Use this account": the one act that creates a profile. It names a DISCOVERED account by id
    *  and nothing else — no typed name, no backend to declare — and the host derives the whole
    *  stored shape from that account (see `storedProfile`). Replaces the old `upsertProfile`, which
    *  carried a hand-built `Profile` and was how a typed slot name got in. */
-  | { type: 'useAccount'; accountId: string }
+  | { type: 'stopWorker'; agent: string }
   /** "Add a Claude account": create a fresh Claude config directory under `~/.claude-accounts` and
    *  run `claude auth login` for it, which opens the user's BROWSER. The approval happens there,
    *  as them — the host waits for the CLI to finish and then reads the account's email back out of
    *  the directory, so the row labels itself. */
-  | { type: 'addClaudeAccount' }
+  | { type: 'stopWorkers' }
+  /**
+   * "TAKE OVER": this window asks for a folder another editor window is working. It only ever
+   * writes a CLAIM — the window that holds the folder pauses itself and hands over once its own
+   * workers have finished, and this board stays blocked until they have actually exited. See
+   * `extension/folder-ownership.ts` for why the hand-off is ordered that way.
+   */
+  | { type: 'takeOverFolder' }
   /** "Delete account": forget an ADDED Claude account entirely — its stored profile, and the
    *  config directory holding its sign-in. The account id is all that travels: the host derives
    *  the directory from it and refuses anything that is not one of its own, so no path the webview
    *  invents can be deleted. The CLI's own account (`claude:default`) is not deletable at all. */
-  | { type: 'removeClaudeAccount'; accountId: string }
+  | { type: 'useAccount'; accountId: string }
   | { type: 'webviewEcho' }
   | { type: 'webviewError'; message: string; stack?: string };
 
@@ -306,6 +343,13 @@ export type HostMessage =
 export interface BoardSnapshot {
   connected: boolean;
   projectDir: null | string;
+  /**
+   * WHETHER THIS WINDOW MAY WORK THIS FOLDER AT ALL. Anything but `owner` blocks the whole board —
+   * see `BoardOwnership`. Absent on a snapshot built before ownership was resolved, which the
+   * webview reads as "not blocked": a board that blocked itself on a missing field would be a
+   * window unable to work a folder nobody else has.
+   */
+  ownership?: BoardOwnership;
   /** The folder the board is CURRENTLY pointed at — the user's pick, or the default resolution.
    *  Null before activation has resolved one. */
   root?: null | string;
@@ -544,10 +588,42 @@ export interface ActivityEvent {
 /**
  * What one lane is doing, as the Board paints it. `paused` and `held` are deliberately separate
  * words for separate things: `paused` is the USER's choice (the start/pause control is off), while
- * `held` is the lane being unable to spawn on its own — an unbound profile, or a row that stayed
- * servable after the supervisor's attempt cap. Painting them the same would tell the user their
+ * `held` is the lane being unable to spawn on its own — an unbound profile, a foreign claim, an
+ * exclusive check running in the tree. Painting them the same would tell the user their
  * own switch stopped the lane when in fact the configuration did.
  */
+/**
+ * WHOSE FOLDER IS THIS WINDOW LOOKING AT — the one state that can block the whole board.
+ *
+ * Only one editor window may WORK a folder at a time. A second window open on the same folder is
+ * two extension hosts with two sets of lanes over one tracker, and until this existed the second
+ * one simply worked beside the first without either board saying so. Now the second window's board
+ * is blocked, and the only control on it is **Take over**.
+ *
+ * The rule and the hand-off live host-side in `extension/folder-ownership.ts`; the union is here
+ * because the webview paints it and cannot import a module that touches the filesystem.
+ */
+export const Ownership = {
+  /** This window holds the folder. The board paints normally — this is the only unblocked state. */
+  owner: 'owner',
+  /** Another live window holds it. Blocked, with a **Take over** button and nothing else. */
+  blocked: 'blocked',
+  /** This window holds it and has been asked to let go: paused, waiting for its worker to finish.
+   *  Blocked, and the message says what happened and why — the person here did not press anything. */
+  yielding: 'yielding',
+  /** This window asked for the folder and is waiting: for the other window to let go, or for the
+   *  workers it started to exit. Blocked, and no button — it has already been pressed. */
+  waiting: 'waiting',
+} as const;
+export type Ownership = (typeof Ownership)[keyof typeof Ownership];
+
+/** The board's ownership rollup: what this window is, and the sentence that says why. */
+export interface BoardOwnership {
+  state: Ownership;
+  /** The supervisor's own sentence, written for the person reading the blocked screen. */
+  detail: string;
+}
+
 export const LanePhase = {
   /** Attached, nothing to do — waiting on the live subscription. */
   idle: 'idle',
@@ -557,6 +633,14 @@ export const LanePhase = {
   held: 'held',
   /** Automatic spawning is switched OFF by the user. */
   paused: 'paused',
+  /**
+   * BETWEEN RUNS, UNDER A SUPERVISOR'S RULING. The lane's last worker came back having done
+   * nothing, the judge ruled on it, and the lane is holding the next spawn for as long as that
+   * ruling says. It is NOT idle: there is work, the lane knows which work it is, and it is coming
+   * back to it by itself. Painted apart from `idle` because "watching for work" over a lane that
+   * has four open tasks reads as a lane that has lost them (reported 2026-09-21).
+   */
+  supervised: 'supervised',
 } as const;
 export type LanePhase = (typeof LanePhase)[keyof typeof LanePhase];
 
@@ -580,6 +664,12 @@ export interface LaneSupervision {
   note: string;
   /** True while a judge agent is reading the worker's transcript — a ruling is in flight. */
   judging?: boolean;
+  /**
+   * The worker is ALREADY GONE and what is being judged is the run it left behind (it came back
+   * having done nothing). There is no silence to count here, so the row says the worker has
+   * returned instead of printing a quiet timer for a process that no longer exists.
+   */
+  ended?: boolean;
 }
 
 export interface LaneState {
@@ -619,15 +709,18 @@ export interface LaneState {
    * validate row prints it, because an idle-looking lane with a backlog behind it reads as done. */
   validatePending?: number;
   /**
-   * THE SUPERVISOR'S OWN REASON for a `held` lane, per lane, as it was logged — e.g. "no task
-   * worker could be started for task:x — the task lane has no profile bound" or "<id> is still
-   * servable after 3 back-to-back attempts". Absent when the lane is not held.
+   * THE SUPERVISOR'S OWN SENTENCE for a lane that is not working, per lane, as it was logged —
+   * "no task worker could be started for task:x — the task lane has no profile bound", "4 open
+   * tasks, none servable: 3 parked on a question", "task:x came back having done nothing — the
+   * supervisor ruled …". Absent only while the lane is working or paused.
    *
    * It is sent because the board otherwise had ONE hardcoded sentence for `held` ("bind it to a
    * profile"), which explained a held lane with a cause that had not happened: the observed hold
    * was the attempt cap, on a lane whose profile was bound and whose workers had been running.
+   * Widened past `held` on 2026-09-21 for the same reason one step on: an idle lane with a
+   * backlog behind it has to say what it is waiting for, not just that it is waiting.
    */
-  heldReason?: { task?: string; triage?: string; validate?: string };
+  laneReason?: { task?: string; triage?: string; validate?: string };
   /**
    * Per-lane "under supervision" — present only while that lane's worker is silent and the
    * supervisor is judging it. Absent the moment the worker speaks again or returns. See

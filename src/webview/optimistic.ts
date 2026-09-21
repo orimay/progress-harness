@@ -1,6 +1,6 @@
 import {
-  LanePhase,
   type BoardSnapshot,
+  LanePhase,
   type RoleBinding,
   type WebviewIntentBody,
 } from '../shared/protocol.ts';
@@ -58,7 +58,7 @@ function moveTaskOp(intent: {
   after?: string;
   before?: string;
   taskId: string;
-}): undefined | Optimistic {
+}): Optimistic | undefined {
   const anchorId = intent.before ?? intent.after;
   const side = intent.before !== undefined ? 'before' : 'after';
   if (!anchorId) return undefined;
@@ -175,25 +175,28 @@ function createTaskOp(): Optimistic {
  * to a process that may take a while to unwind or may not honour it at all, and the board already
  * says "stopping" while the host waits for it. Painting the workers gone would be a claim the host
  * cannot keep.
+ *
+ * `discardTask` is out for the same reason and one more: the host ASKS before it archives, so the
+ * user can still say no. A row painted gone on the press would come back on every dismissal.
  */
-export function optimisticFor(intent: WebviewIntentBody): undefined | Optimistic {
+export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined {
   switch (intent.type) {
-    case 'createTask':
-      return createTaskOp();
-    case 'moveTask':
-      return moveTaskOp(intent);
-    case 'setPaused':
-      return setPausedOp(intent.paused);
     case 'acknowledgeNote':
       return acknowledgeNoteOp(intent.noteId);
     case 'acknowledgeQuestion':
       return acknowledgeQuestionOp(intent.questionId);
-    case 'setRoleBinding':
-      return setRoleBindingOp(intent);
-    case 'setActiveProfile':
-      return setActiveProfileOp(intent.name);
+    case 'createTask':
+      return createTaskOp();
     case 'deleteProfile':
       return deleteProfileOp(intent.name);
+    case 'moveTask':
+      return moveTaskOp(intent);
+    case 'setActiveProfile':
+      return setActiveProfileOp(intent.name);
+    case 'setPaused':
+      return setPausedOp(intent.paused);
+    case 'setRoleBinding':
+      return setRoleBindingOp(intent);
     default:
       return undefined;
   }

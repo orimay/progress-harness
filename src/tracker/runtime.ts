@@ -276,6 +276,18 @@ export class TrackerRuntime {
    * is read here.
    */
   boardCountsFrom(c: TaskCounts, unprocessed: number, triaging: number): BoardCounts {
+    // THE TWO INBOX TILES PARTITION THE QUEUE — they do not overlap.
+    //
+    // `unprocessed` is every message the tracker has not finished triaging, and a message a triage
+    // worker is holding right now is still one of them: the store's own `triaging` set is a SUBSET
+    // of it. Painted raw, the board said "Messages to triage 2 — not yet read by a triage worker"
+    // and "Being triaged 1" about the SAME two rows, so the inbox read 3 messages deep when two
+    // existed (user report, 2026-09-20). Held ones are subtracted here, at the board's fold, and
+    // nowhere else: `UNPROCESSED_COUNT_QUERY` still answers the whole set for the lane gates
+    // (`takeover.ts`) and the CLI status line, which mean "is the queue drained", not "what is
+    // waiting". `max(0, …)` because the two tallies, though taken in one transaction today, are
+    // two queries — a negative tile is the one reading that could never be true.
+    const waiting = Math.max(0, unprocessed - triaging);
     return {
       open: c.open,
       active: c.active,
@@ -285,7 +297,7 @@ export class TrackerRuntime {
       blocked: c.blocked,
       questions: c.questions,
       feedback: c.feedback,
-      unprocessed,
+      unprocessed: waiting,
       triaging,
       remaining: c.remaining,
       parked: c.parked,

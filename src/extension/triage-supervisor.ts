@@ -35,6 +35,7 @@ import type { Surreal } from 'surrealdb';
 import type { MessageRecord } from '../tracker/db/schema.ts';
 import { listUnprocessedMessages } from '../tracker/db/messages.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
+import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TriageSpawn = {
@@ -52,7 +53,8 @@ export const TriageState = {
   idle: 'idle',
   /** A worker is running. Exactly one, by construction. */
   working: 'working',
-  /** Nothing can be spawned (unconfigured lane, or every waiting message hit the attempt cap). */
+  /** Nothing can be spawned AT ALL — an unconfigured lane, a tracker that cannot be watched. Never
+   *  an attempt count: a message that keeps coming back is waited on, not given up on. */
   held: 'held',
 } as const;
 export type TriageState = (typeof TriageState)[keyof typeof TriageState];
@@ -64,23 +66,19 @@ export interface TriageSupervisorDeps {
   spawn: (message: MessageRecord) => Promise<TriageSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: TriageState, detail: string) => void;
-  /**
-   * How many times the SAME message may be handed to a worker before the supervisor gives up on
-   * it. A worker that returns without marking its message processed would otherwise be respawned
-   * on that message forever — the exact spin this cap exists to stop. The message is not touched:
-   * it stays in the queue for a human or for a later run.
-   */
-  maxAttemptsPerMessage?: number;
+  /** The wait before re-serving a message that came back unprocessed. Test seam only — the default
+   *  is the flat `NO_RULING_WAIT_MS` (see retry-wait.ts). */
+  retryWaitMs?: number;
 }
 
 export interface TriageSupervisor {
   /** Attach the live subscription and drain whatever is already waiting. Idempotent. */
   start: () => void;
   /**
-   * Forget the per-message attempt counts and look again. What this is for: a message can only be
-   * `held` because no worker managed to process it, and the usual reason is a configuration the
-   * user then FIXES (an unbound lane, a model the CLI rejects). Without this, fixing it would
-   * leave the queue stuck until the window reloads — a button by another name.
+   * Look again NOW: drop whatever wait a fruitless streak has earned and re-attach. The lane
+   * recovers on its own since the cap went away, so this is no longer the only way out of a stuck
+   * queue — it is the way to skip the wait when the user has just FIXED the cause (bound the lane,
+   * changed the model) and does not want to sit it out.
    */
   retry: () => void;
   /** Detach and stop spawning. Any worker already running is left to finish. */
@@ -89,10 +87,8 @@ export interface TriageSupervisor {
   state: () => TriageState;
 }
 
-const DEFAULT_MAX_ATTEMPTS = 3;
-
 export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSupervisor {
-  const maxAttempts = deps.maxAttemptsPerMessage ?? DEFAULT_MAX_ATTEMPTS;
+  const waitFor = deps.retryWaitMs ?? NO_RULING_WAIT_MS;
 
   let started = false;
   let stopped = false;
@@ -113,8 +109,28 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
    * anybody scheduling it.
    */
   let queue: MessageRecord[] = [];
-  /** Attempts per message id — the anti-spin cap, see `maxAttemptsPerMessage`. */
-  const attempts = new Map<string, number>();
+  /**
+   * The message the last worker was given, and the flat wait before that ONE message is served
+   * again after coming back unprocessed.
+   *
+   * NOT a cap and NOT a punishment that grows (user ruling, 2026-09-21: skipping more and more time
+   * decides nothing). The other two lanes answer an empty-handed run by putting it to the judge,
+   * which writes the next worker a handoff; a MESSAGE has no task context to enrich, nothing to
+   * split and nothing to freeze, so there is no ruling to ask for here — only a steady re-look.
+   * It never removes the message from the queue and never blocks a different one (see `drainOnce`).
+   */
+  let attempted: null | string = null;
+  const resting = new Map<string, { count: number; until: number }>();
+  /** The pending "the wait is up, look again" timer, or null. */
+  let wake: null | ReturnType<typeof setTimeout> = null;
+
+  const scheduleWake = (ms: number): void => {
+    if (wake !== null || stopped) return;
+    wake = setTimeout(() => {
+      wake = null;
+      if (!stopped) void drain();
+    }, ms);
+  };
 
   // Only (state, detail) transitions reach `onState`. A burst of live events re-runs the same
   // SELECT and lands on the same annotation repeatedly; replaying idle/held would spam the log AND
@@ -183,26 +199,57 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       if (!db || stopped) return;
 
       queue = await listUnprocessedMessages(db);
-      const waiting = queue;
-      const next = waiting.find(m => (attempts.get(String(m.id)) ?? 0) < maxAttempts);
-      if (!next) {
-        if (waiting.length > 0) {
-          setState(
-            TriageState.held,
-            `${waiting.length} message(s) waiting, all past the ${maxAttempts}-attempt cap`,
-          );
+
+      // DID THE LAST WORKER PROCESS THE MESSAGE IT WAS GIVEN? Asked HERE, about the id that was
+      // actually served, and not — as it was until 2026-09-21 — about whatever id the selection
+      // below then landed on. With one stuck message the two are the same; with TWO, the lane
+      // served A, asked about B, overwrote A's wait with B's and served A again, which is a hot
+      // loop wearing a wait's clothes. Measured in the extension log: message:y9l4he… and
+      // message:4jx2ny… alternating every six seconds, for as long as the window was open.
+      if (attempted !== null) {
+        const stillWaiting = queue.some(m => String(m.id) === attempted);
+        if (stillWaiting) {
+          const count = (resting.get(attempted)?.count ?? 0) + 1;
+          resting.set(attempted, { count, until: Date.now() + waitFor });
         } else {
-          setState(TriageState.idle, 'no unprocessed messages — waiting on the live subscription');
+          // It was processed (or deleted). Whatever it earned before, it is answered now.
+          resting.delete(attempted);
         }
+        attempted = null;
+      }
+
+      if (queue.length === 0) {
+        setState(TriageState.idle, 'no unprocessed messages — waiting on the live subscription');
         return;
       }
 
+      // A message serving out its wait DOES NOT BLOCK the ones behind it: anything else is
+      // served first, and the lane comes back to it when its wait is up.
+      const at = Date.now();
+      const next = queue.find(m => (resting.get(String(m.id))?.until ?? 0) <= at);
+      if (next === undefined) {
+        const soonest = Math.min(...queue.map(m => resting.get(String(m.id))?.until ?? 0));
+        const worst = queue
+          .map(m => ({ key: String(m.id), rest: resting.get(String(m.id)) }))
+          .find(m => m.rest?.until === soonest);
+        setState(
+          TriageState.idle,
+          `${queue.length} unprocessed — ${worst?.key ?? 'the next one'} has come back unprocessed ${worst?.rest?.count ?? 1}× — trying it again in ${waitInWords(soonest - at)}`,
+        );
+        scheduleWake(soonest - at);
+        return;
+      }
       const key = String(next.id);
-      attempts.set(key, (attempts.get(key) ?? 0) + 1);
+
+      attempted = key;
       setState(TriageState.working, `triage worker on ${key}`);
       const outcome = await deps.spawn(next).catch(() => TriageSpawn.skipped);
       if (outcome === TriageSpawn.skipped) {
         setState(TriageState.held, 'no triage worker could be started (lane unconfigured?)');
+        // Held, but not LATCHED: binding a profile is a change no live event reports, so the lane
+        // looks again by itself rather than waiting for a human to press "Look again" — same
+        // ruling as the cap it replaced.
+        scheduleWake(UNATTENDED_HOLD_MS);
         return;
       }
     }
@@ -232,7 +279,10 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       attachAndSelect();
     },
     retry: () => {
-      attempts.clear();
+      attempted = null;
+      resting.clear();
+      if (wake !== null) clearTimeout(wake);
+      wake = null;
       // Also the recovery path for a lane that never managed to attach: `ensureAttached` runs
       // again here, which is what the deleted tick used to be for.
       if (!stopped) attachAndSelect();
@@ -240,6 +290,8 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     stop: async () => {
       stopped = true;
       started = false;
+      if (wake !== null) clearTimeout(wake);
+      wake = null;
       queue = [];
       const stale = attached;
       attached = null;

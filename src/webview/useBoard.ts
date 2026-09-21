@@ -242,7 +242,7 @@ export const COUNT_GROUPS: CountGroup[] = [
         label: 'Messages to triage',
         hint: 'not yet turned into tasks',
         title:
-          'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first.',
+          'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first. The moment one is picked up it moves to “Being triaged” — the two tiles never count the same message twice.',
         tone: 'open',
       },
       {
@@ -250,7 +250,7 @@ export const COUNT_GROUPS: CountGroup[] = [
         label: 'Being triaged',
         hint: 'a triage worker holds them',
         title:
-          'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1 in normal running.',
+          'Messages a triage worker is reading right now — counted here and not under “Messages to triage”. One message at a time, so this is 0 or 1 in normal running. A triage worker can be running with this at 0: it is spawned first and checks the message out a moment later.',
         tone: 'active',
       },
     ],
@@ -323,33 +323,36 @@ export function laneAgents(agents: BoardAgent[]): {
  * WHY A HELD LANE IS HELD, in the supervisor's own words.
  *
  * The board used to explain every `held` lane with one hardcoded sentence ("bind it to a profile
- * on the Profiles tab") — so the observed hold, which was the per-task attempt cap on a lane whose
- * profile WAS bound, was painted with a cause that had not happened. The supervisor already knows
- * why it held and logs it; `LaneState.heldReason` carries that same string to the board, and this
+ * on the Profiles tab") — so the observed hold, which was the per-task attempt cap (retired on
+ * 2026-09-20) on a lane whose profile WAS bound, was painted with a cause that had not happened. The supervisor already knows
+ * why it held and logs it; `LaneState.laneReason` carries that same string to the board, and this
  * is where it becomes the explanation. The generic sentence survives only as the fallback for a
  * snapshot that carries no reason (an older host).
  */
 export function heldTitle(reason?: string): string {
   return reason
-    ? `This lane cannot start a worker: ${reason}. Most causes clear themselves — fix the cause and the lane picks the work up on its own. The one that does NOT is the attempt cap: a lane that gave up on a task after several back-to-back attempts stays held until it is told to look again, which is what the Look again button on this row does.`
+    ? `This lane cannot start a worker: ${reason}. No hold is permanent: fix the cause and the lane picks the work up on its own, and one that keeps getting nowhere waits longer between tries rather than giving up. Look again on this row skips that wait, for when you have just fixed the cause and do not want to sit it out.`
     : 'This lane cannot start a worker — bind it to a profile on the Profiles tab. The lane starts on its own once it is bound; if it does not, Look again on this row makes it re-read the pool.';
 }
 
 /**
  * WHAT PRESSING "LOOK AGAIN" DOES, said without promising a worker.
  *
- * The press forgets the per-task attempt counts and re-selects; whether anything spawns depends on
- * whether the cause is still there. A button that claimed "starts the worker" would be wrong every
- * time the cause had not been fixed, which is most of the times it gets pressed.
+ * The press drops the wait a fruitless streak has earned and re-selects; whether anything spawns
+ * depends on whether the cause is still there. A button that claimed "starts the worker" would be
+ * wrong every time the cause had not been fixed, which is most of the times it gets pressed.
  */
 export const LOOK_AGAIN_TITLE =
-  'Make this lane look at the pool again. It forgets the attempts that made it give up, so the task ' +
-  'it stopped on becomes servable to it once more — the one hold nothing else on this board can ' +
-  'clear. If the cause is still there the lane just goes back to being held and says so again; ' +
-  'nothing is stopped and no worker already running is touched.';
+  'Make this lane look at the pool again right now, instead of waiting out the pause it takes after ' +
+  'attempts that got nowhere. If the cause is still there the lane goes back to waiting and says so ' +
+  'again; nothing is stopped and no worker already running is touched.';
 
 /** The alive/dead dot next to a worker name is a colour and nothing else — this is what it means. */
-export function workerAliveTitle(alive: boolean): string {
+export function workerAliveTitle(alive: boolean, supervised = false): string {
+  if (supervised)
+    return alive
+      ? 'This worker process is alive, and the supervisor is looking at how it is working — the lane is still working, the violet says somebody is watching it.'
+      : 'This worker process has exited while the supervisor was looking at it — the row is still shown until the lane reports it gone.';
   return alive
     ? 'This worker process is alive and working right now.'
     : 'This worker process has exited — the row is still shown until the lane reports it gone.';
@@ -425,6 +428,7 @@ export function backendLabel(backend: ProfileBackend): string {
  *  as the account's own identity (the email), with the key only as a last resort for a profile
  *  stored before profiles were account-bound and whose CLI is not installed to report a label. */
 export function profileLabel(p: Profile | undefined): string {
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   return p?.account || p?.name || '';
 }
 

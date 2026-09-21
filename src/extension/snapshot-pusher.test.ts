@@ -1,3 +1,8 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import { describe, expect, it } from 'vitest';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
 

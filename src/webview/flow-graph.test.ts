@@ -174,7 +174,7 @@ describe('the arrows', () => {
     }
     // And the pipeline runs end to end: the inbox reaches finished work.
     const reached = new Set(['unprocessed']);
-    for (let i = 0; i < FLOW_LINKS.length; i++) {
+    for (const _pass of FLOW_LINKS) {
       for (const l of FLOW_LINKS) if (reached.has(l.from)) reached.add(l.to);
     }
     expect(reached.has('doneSession')).toBe(true);

@@ -36,8 +36,13 @@ function fail(msg: string): never {
   throw new Error(`${CLI}: ${msg}`);
 }
 
-type Request =
+export type Request =
   | (AskGuardInput & { op: 'ask-guard' })
+  | (EditGuardInput & { op: 'edit-guard' })
+  | (StopInput & { op: 'stop' })
+  | (SubagentStopInput & { op: 'subagent-stop' })
+  | (WorkModeInput & { op: 'mode' })
+  | ({ channel: { guideCmd: string; askTool: string } } & { op: 'subagent-ask-attempt' })
   | {
       op: 'context';
       captured?: string;
@@ -49,13 +54,8 @@ type Request =
       marker?: string;
       roles?: WorkerRole[];
     }
-  | (EditGuardInput & { op: 'edit-guard' })
   | { op: 'liveness'; projectDir?: string }
   | { op: 'message-captured'; ids: string[]; channel: { guideCmd: string } }
-  | (WorkModeInput & { op: 'mode' })
-  | (StopInput & { op: 'stop' })
-  | ({ channel: { guideCmd: string; askTool: string } } & { op: 'subagent-ask-attempt' })
-  | (SubagentStopInput & { op: 'subagent-stop' })
   | { op: 'task-changed'; notice: string; channel: { guideCmd: string; askTool: string } };
 
 /** Dispatch one request JSON, returning the one-line JSON answer the CLI printed to stdout. */
@@ -99,9 +99,11 @@ export function runCliOperation(raw: string): string {
       return JSON.stringify({
         text: r.worker
           ? workerDelegateContext({
+              // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
               guideCmd: r.guideCmd || '(guide-cli unavailable)',
               countsOut: r.countsOut,
               askTool: r.askTool,
+              // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
               marker: r.marker || '',
               roles: r.roles,
               active: r.active,
@@ -122,6 +124,7 @@ export function runCliOperation(raw: string): string {
       // The on-demand answer to "is a background agent running right now?", for a user who cannot
       // wait for the next stop notice (or who is looking at a session from another terminal).
       const r = req as { projectDir?: string };
+      // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
       const live = readLiveAgents(r.projectDir || process.env.CLAUDE_PROJECT_DIR || process.cwd());
       return JSON.stringify({ running: live.length > 0, live });
     }
@@ -130,6 +133,7 @@ export function runCliOperation(raw: string): string {
       return JSON.stringify({
         text: messageCapturedBlock({
           ids: (r.ids ?? []).filter(id => typeof id === 'string' && id !== ''),
+          // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
           guideCmd: r.channel?.guideCmd || '(guide-cli unavailable)',
         }),
       });
@@ -168,6 +172,7 @@ export function runCliOperation(raw: string): string {
         active?: string;
         channel?: { guideCmd?: string };
       };
+      // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
       const guideCmd = r.channel?.guideCmd || '(guide-cli unavailable)';
       // With an `active` task named, the push is ADDRESSED: only the agent holding the touched task
       // hears it. Without one the harness is the old, unaddressed caller — render as before.

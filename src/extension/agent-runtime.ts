@@ -109,18 +109,18 @@ export interface SilenceReport {
 /** What the supervisor decides to do with a silent worker. `stop` is the only thing that ends a run. */
 export type SilenceRuling =
   | {
-      action: 'wait';
-      /** One sentence for the log and the board. */
-      reason: string;
-      /** Look again after this long instead of after another `idleMs`. */
-      recheckMs?: number;
-    }
-  | {
       action: 'stop';
       reason: string;
       /** True when the task should go back to the pool rather than stay in progress. The stop
        *  itself does not release anything — the host does, once the process is actually gone. */
       release?: boolean;
+    }
+  | {
+      action: 'wait';
+      /** One sentence for the log and the board. */
+      reason: string;
+      /** Look again after this long instead of after another `idleMs`. */
+      recheckMs?: number;
     };
 
 /** How often the step log is re-read while a worker runs. Cheap: a small append-only file. */
@@ -144,6 +144,12 @@ export interface WorkerOutcome {
   workedTaskId?: string;
   /** What the session actually did, from the pages it asked for — see `WorkerFootprint`. */
   footprint: WorkerFootprint;
+  /** Every `guide step` call it made, oldest first — the account of the run in its own words. Kept
+   *  after the exit because a run that came back with NOTHING is judged on it (`ruleOnExit`), the
+   *  same way a run that went quiet is judged on the live copy of this list. */
+  steps: StepObservation[];
+  /** The tail of its stdout, for the same judge. */
+  stdoutTail: string;
   code: null | number;
   canceled: boolean;
   /** Set when the SUPERVISOR ended this run: its sentence, and whether the task goes back to the
@@ -207,7 +213,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       let settled = false;
       let lastBeat = Date.now();
       let silenced = false;
-      let stopped: { reason: string; release: boolean } | undefined;
+      let stopped: undefined | { reason: string; release: boolean };
       // How long the worker may stay quiet before the supervisor is asked AGAIN. It starts at
       // `idleMs` and is pushed out by every `wait` ruling, so a supervisor that says "a test run is
       // in flight, look again in five minutes" is not re-asked five seconds later; any sign of life
@@ -258,7 +264,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
                 reason: `quiet for ${Math.round(quietMs / 1000)}s — no supervisor is attached, so it is left to run`,
               };
         void ask()
-          .catch(err => {
+          .catch((err: unknown) => {
             // A supervisor that throws must not be able to end a run: the safe reading of "I do not
             // know" is the one that keeps the work.
             const message = err instanceof Error ? err.message : String(err);
@@ -327,6 +333,8 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
           stepOut,
           workedTaskId,
           footprint,
+          steps: [...steps],
+          stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
           code: patch.code ?? null,
           canceled: patch.canceled ?? false,
           stopped,
@@ -392,6 +400,10 @@ export interface WorkerCommand {
   env: Record<string, string>;
 }
 
+/** The tools a VALIDATE worker is denied — every one of them a way to change the tree it was sent
+ *  to judge. Names as the CLI spells them (`--disallowedTools Edit Write …`). */
+export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+
 /** The exact command line one worker runs as. Exported so the assembled argv (and the account
  *  environment with it) can be inspected rather than re-derived by a copy of this function. */
 export function workerCommand(brief: WorkerBrief): WorkerCommand {
@@ -422,6 +434,15 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     '200',
     '--exclude-dynamic-system-prompt-sections',
   );
+  // THE VALIDATOR DOES NOT EDIT. It reads the work, runs the check and files a verdict — and the
+  // only thing that made it a VERIFIER rather than a second worker was the wording of its prompt,
+  // which is not a mechanism. A validator that "just fixes the small thing it found" has reviewed
+  // its own work, and the receipt it writes is then a receipt for nothing. The editing tools are
+  // taken away at the command line, so the rule holds whatever the model decides. Bash stays —
+  // it is how the check runs — so this is a wall, not a vacuum: `sed -i` is still reachable, and
+  // the prompt still carries the rule. What it buys is that the easy, thoughtless edit is gone.
+  if (brief.role === 'validate') args.push('--disallowedTools', ...VALIDATOR_DENIED_TOOLS);
+
   // AND NO PLUGINS. A worker runs in the tracker's own root, so it inherits whatever that project
   // enables — and the project settings file WINS over `~/.claude`, so switching a plugin off for
   // the user does nothing here. MEASURED 2026-09-18: every recent worker transcript shows the
@@ -520,13 +541,13 @@ function parseStepBlock(block: string): StepBlock {
  * Only `ended` and `changed` are work. The rest are a worker that came back with nothing, which is
  * what the anti-spin cap in `task-supervisor.ts` exists to count.
  */
-export type WorkerFootprint = 'ended' | 'changed' | 'logged' | 'read' | 'silent';
+export type WorkerFootprint = 'changed' | 'ended' | 'logged' | 'read' | 'silent';
 
 /** Pages that END a worker's unit of work: done, or parked on a decision only a human can make. */
 const ENDING_PAGES = new Set(['complete', 'question']);
 
 /** Pages that only WRITE DOWN what the worker intends or noticed — never the work itself. */
-const LOGGING_PAGES = new Set(['progress', 'note']);
+const LOGGING_PAGES = new Set(['note', 'progress']);
 
 /**
  * Pages that only LOOK. Anything not listed here and not logging is treated as a write, so a page
@@ -534,18 +555,18 @@ const LOGGING_PAGES = new Set(['progress', 'note']);
  * is a task served one extra time, and the cost of being wrong the other way is the 45-minute loop.
  */
 const READING_PAGES = new Set([
-  'start',
-  'work',
-  'next',
-  'show',
-  'search',
-  'state',
   'context',
   'discovery',
-  'thoughts',
-  'writes',
   'entry',
   'expiring',
+  'next',
+  'search',
+  'show',
+  'start',
+  'state',
+  'thoughts',
+  'work',
+  'writes',
 ]);
 
 /** Classify one session's step calls. See `WorkerFootprint`. */

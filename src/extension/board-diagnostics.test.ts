@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boardReadDelta, frameDelta, type BoardReadFacts } from './board-diagnostics.ts';
+import { boardReadDelta, type BoardReadFacts, frameDelta } from './board-diagnostics.ts';
 
 const full: BoardReadFacts = {
   root: '/p',

@@ -20,14 +20,14 @@ const words = (h: ReturnType<typeof harness>) => h.queue.entries.value.map(e => 
 describe('the capture queue', () => {
   it('shows the words as queued the instant they are sent', () => {
     const h = harness();
-    h.queue.file({ type: 'createTask', ask: 'ship the thing' }, () => {});
+    h.queue.file({ type: 'createTask', ask: 'ship the thing' }, () => undefined);
     expect(words(h)).toEqual(['ship the thing']);
     expect(h.queue.entries.value[0].filed).toBe(false);
   });
 
   it('marks it filed on the ack and lets it linger, rather than vanishing on the click', async () => {
     const h = harness();
-    h.queue.file({ type: 'createTask', ask: 'ship the thing' }, () => {});
+    h.queue.file({ type: 'createTask', ask: 'ship the thing' }, () => undefined);
     h.answer().resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -51,8 +51,8 @@ describe('the capture queue', () => {
 
   it('keeps several captures apart, in the order they were filed', () => {
     const h = harness();
-    h.queue.file({ type: 'createTask', ask: 'first' }, () => {});
-    h.queue.file({ type: 'createTask', ask: 'second' }, () => {});
+    h.queue.file({ type: 'createTask', ask: 'first' }, () => undefined);
+    h.queue.file({ type: 'createTask', ask: 'second' }, () => undefined);
     expect(words(h)).toEqual(['first', 'second']);
     expect(h.queue.entries.value[0].id).not.toBe(h.queue.entries.value[1].id);
   });

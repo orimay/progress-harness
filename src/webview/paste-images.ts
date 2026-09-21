@@ -88,13 +88,16 @@ export function attachmentFrom(name: string, dataUrl: string): CaptureAttachment
 export function readAttachment(file: File, index: number): Promise<CaptureAttachment | null> {
   return new Promise(resolve => {
     const reader = new FileReader();
-    reader.onerror = () => resolve(null);
-    reader.onload = () =>
+    reader.onerror = () => {
+      resolve(null);
+    };
+    reader.onload = () => {
       resolve(
         typeof reader.result === 'string'
           ? attachmentFrom(pasteName(file, index), reader.result)
           : null,
       );
+    };
     reader.readAsDataURL(file);
   });
 }

@@ -113,43 +113,10 @@ export async function markMessageAddressed(
 }
 
 /**
- * Shortest text that capture-time dedupe will collapse.
- *
- * A LENGTH GUARD, not a heuristic about wording, and it is here because identical text is only
- * identical INTENT when the text carries the intent by itself. A bare "yes", "model", "do it"
- * means whatever the question above it asked, so two of them in a row are two different answers
- * that happen to share a spelling — collapsing those is how the user's own reply to a decision
- * gets lost. Every duplicate this dedupe exists for was far above the line and self-contained:
- * measured on the 2026-09-09 batch (task xd0zgmz4bs20yd4nnght), 5 of 8 queued messages were
- * re-pastes — a 235-line console log four times, and two full sentences twice each.
- */
-const DEDUPE_MIN_CHARS = 60;
-
-/** The earliest message with this EXACT text from the same author, or null. Byte equality only:
- *  a near-duplicate is a judgement call and belongs to triage, not to the capture hook. */
-export async function findIdenticalMessage(
-  db: Surreal,
-  text: string,
-  author: 'claude' | 'user',
-): Promise<MessageRecord | null> {
-  // `author = NONE` (rows written before the column existed) counts as 'user', the same
-  // NONE-tolerance every lifecycle reader here carries.
-  const authorClause =
-    author === 'user' ? "(author = NONE OR author = 'user')" : 'author = $author';
-  const [rows] = await db.query<[MessageRecord[]]>(
-    `SELECT * FROM message WHERE text = $text AND ${authorClause}
-     ORDER BY created_at ASC, id ASC LIMIT 1`,
-    { text, author },
-  );
-  return rows?.[0] ?? null;
-}
-
-/**
  * Every EARLIER message with this exact text from the same author, oldest first.
  *
- * The READER's half of the same equality `findIdenticalMessage` uses for capture-time dedupe, and
- * deliberately free of that door's `DEDUPE_MIN_CHARS` floor: a short repeat is exactly the case
- * this serves. It shows a triage run what the identical earlier arrivals were dispositioned as,
+ * Byte equality on (text, author), the same shape capture-time dedupe used before the 2026-09-20
+ * ruling retired it (see `captureMessage`) — as a READER, which is all it ever should have been. It shows a triage run what the identical earlier arrivals were dispositioned as,
  * so the same body cannot collect two different verdicts by accident — it never collapses
  * anything itself, because a bare word means whatever the message above it asked.
  */
@@ -190,12 +157,28 @@ export async function markMessageDuplicateOf(
 }
 
 /**
- * The CAPTURE door: insert a message, unless it repeats an earlier one verbatim — in which case
- * the row is still written but linked and dispositioned, so the queue depth does not grow.
+ * The CAPTURE door: insert a message. Every one of them, including a body that repeats an earlier
+ * one word for word.
  *
- * Both live capture paths go through here (`guide capture-message`, the UserPromptSubmit hook,
- * and the transcript sweep). `insertMessage` stays dedupe-FREE on purpose: the seed loader builds
- * fixtures with it, and a fixture that states two identical bodies means it.
+ * USER RULING, 2026-09-20 (task ldc6lx9zrguiyvkbdo3i, option (a)): EVERY MESSAGE IS REAL WORK.
+ * This door used to collapse a verbatim repeat of 60+ characters from the same author — the row
+ * was written, then linked and dispositioned, so the queue depth did not grow. Measured against
+ * the live store before the ruling: of 206 such repeats, 194 were seconds apart (sweep races: one
+ * sentence arriving 9 times in 64 seconds) but the rest were genuine re-asks at 57 minutes, 3.5
+ * hours and 6.8 hours, and the autonomous loop's own timer prompts repeat verbatim at 26 minutes
+ * and longer. No length or time rule separates those, and the cost of the two mistakes is not
+ * symmetric: a duplicated triage item is noise a triage run disposes of in one call, while a
+ * swallowed re-ask is the user saying something twice and being answered never.
+ *
+ * Claude-authored rows are cheap for the same reason they always were: every queue reader here
+ * filters `author != 'claude'`, so a self-authored note is never triage work to begin with (157
+ * of those 206 repeats were Claude's own status lines, and collapsing them changed no queue).
+ *
+ * `duplicate_of` survives the ruling, written by ONE caller only: the triage page's `covered_by`
+ * exit, where a human-driven run has decided this message repeats that one.
+ *
+ * Both live capture paths go through here (`guide capture-message` / the UserPromptSubmit hook,
+ * and the transcript sweep).
  */
 export async function captureMessage(
   db: Surreal,
@@ -203,12 +186,8 @@ export async function captureMessage(
   context?: MessageContextEntry[],
   author: 'claude' | 'user' = 'user',
   taskContext?: RecordId<'task'>,
-): Promise<{ message: MessageRecord; duplicateOf: MessageRecord | null }> {
-  const original =
-    text.length >= DEDUPE_MIN_CHARS ? await findIdenticalMessage(db, text, author) : null;
-  const message = await insertMessage(db, text, context, author, taskContext);
-  if (original) await markMessageDuplicateOf(db, message.id, original.id);
-  return { message, duplicateOf: original };
+): Promise<MessageRecord> {
+  return insertMessage(db, text, context, author, taskContext);
 }
 
 /**
@@ -630,7 +609,7 @@ export async function listRecentMessages(db: Surreal, limit: number): Promise<Me
   // The depth is interpolated, not bound: it is recursion SYNTAX, not a value, so `$depth` does
   // not parse there. `limit` is an integer floor'd below, so nothing else can reach the string.
   const depth = Math.floor(limit) - 1;
-  const results = await db.query<unknown[]>(
+  const results = await db.query(
     `LET $head = (SELECT * FROM message WHERE array::len(<~(message FIELD prev)) = 0
                   ORDER BY created_at DESC, id DESC LIMIT 1)[0];
      RETURN IF $head = NONE THEN []

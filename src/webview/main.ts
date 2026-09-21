@@ -12,12 +12,14 @@ const report = (message: string, stack?: string) => {
 
 window.addEventListener('error', (ev: ErrorEvent) => {
   report(
-    ev.message || String(ev.error),
-    ev.error?.stack ?? (ev.filename ? `${ev.filename}:${ev.lineno}` : undefined),
+    // `ev.error` is `any` on the DOM type; read it as the unknown it really is.
+    ev.message || String(ev.error as unknown),
+    (ev.error as Error | undefined)?.stack ??
+      (ev.filename ? `${ev.filename}:${ev.lineno}` : undefined),
   );
 });
 window.addEventListener('unhandledrejection', (ev: PromiseRejectionEvent) => {
-  const reason = ev.reason;
+  const reason: unknown = ev.reason;
   report(
     `unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}`,
     reason instanceof Error ? reason.stack : undefined,

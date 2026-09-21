@@ -192,7 +192,7 @@ describe('a tracker write on a held task counts as the worker talking', () => {
     expect(liveAgents()[0].lastStepAt).toBe(at);
   });
 
-  it('ignores a line stamped before this run started — it is the previous worker\'s', () => {
+  it("ignores a line stamped before this run started — it is the previous worker's", () => {
     run('abc123');
     noteTrackerWrite('abc123', new Date(Date.now() - 60 * 60_000).toISOString());
     expect(liveAgents()[0].lastStepAt).toBeUndefined();

@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// oxlint-disable typescript/no-unsafe-argument -- see below
+// A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
+// `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
+// is an empty noop on purpose. There are no types at this boundary to check against.
 /** `npm test` for this package, run so that the node first on PATH cannot decide whether the
  *  suite is runnable.
  *
@@ -52,8 +56,25 @@ if (!node) {
 const args = process.argv.slice(2);
 if (!args.includes('run') && !args.includes('--watch')) args.unshift('run');
 
+/** The suite's verdict must not depend on WHICH LANE ran it, for the same reason the node pick
+ *  above exists: something ambient in the caller's environment deciding the answer.
+ *
+ *  Measured 2026-09-21: `harnessRole()` in `src/tracker/step.ts` reads `HARNESS_WORKER`, and for
+ *  `validate` a task-less `start` answers with the validate lane's hard stop (exit 0) instead of the
+ *  "no open leaf to start" refusal (exit 1). A test that spawns the CLI and inherits the caller's
+ *  env therefore asserted a different exit status depending on who typed `npm test` —
+ *  `HARNESS_WORKER=validate npm test` gave `1 failed | 1556 passed` where a plain run gave 1557
+ *  passed, which is the worst possible shape for a gate: green for the worker, red for the
+ *  validator checking the same tree.
+ *
+ *  Stripping it here only ever removes an accident. Every test that actually exercises a lane role
+ *  sets `HARNESS_WORKER` itself (`lane-discipline.test.ts`, `answer-records-only.test.ts`) — and
+ *  those two already delete it to get the no-role case, so they read the same either way.
+ */
+const { HARNESS_WORKER: _lane, ...parentEnv } = process.env;
+
 const result = spawnSync(vitest, args, {
   stdio: 'inherit',
-  env: { ...process.env, PATH: `${dirname(node)}:${process.env.PATH}` },
+  env: { ...parentEnv, PATH: `${dirname(node)}:${process.env.PATH}` },
 });
 process.exit(result.status ?? 1);

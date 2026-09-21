@@ -229,11 +229,7 @@ export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
     // watching it, and reaping it here is killing somebody else's live work — see `WorkerClaim.host`.
     // The same pid under a different instance IS an orphan: this process reloaded in place, so the
     // host that spawned it is gone even though its pid is not.
-    if (
-      claim.host !== undefined &&
-      claim.host !== process.pid &&
-      alive(claim.host)
-    ) {
+    if (claim.host !== undefined && claim.host !== process.pid && alive(claim.host)) {
       kept.push(claim);
       continue;
     }
@@ -308,11 +304,7 @@ export function stopAllWorkers(deps: ReapDeps = {}): WorkerClaim[] {
  * row and the task lane held the task as a spin — the workers had returned without a footprint
  * because they had been signalled, not because they did nothing.
  */
-export function stopWorkersFor(
-  subject: string,
-  role?: string,
-  deps: ReapDeps = {},
-): WorkerClaim[] {
+export function stopWorkersFor(subject: string, role?: string, deps: ReapDeps = {}): WorkerClaim[] {
   const path = deps.file ?? registryPath();
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;

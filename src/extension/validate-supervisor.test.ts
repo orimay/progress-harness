@@ -1,14 +1,15 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import { describe, expect, it } from 'vitest';
-import {
-  createValidateSupervisor,
-  ValidateSpawn,
-  ValidateState,
-} from './validate-supervisor.ts';
+import { createValidateSupervisor, ValidateSpawn, ValidateState } from './validate-supervisor.ts';
 
 /** Let every queued pass run. `stop()` is NOT a drain — by design it stops the lane spawning
  *  anything more — so a test that wants the queue served waits for the event loop instead. */
-async function settle(): Promise<void> {
-  for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+async function settle(ms = 0): Promise<void> {
+  for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, ms));
 }
 
 /** A spawn that resolves when the test says so — how "is it still running?" is asserted. */
@@ -49,8 +50,7 @@ describe('the validate lane serves its own queue', () => {
         seen.push(id);
         return ValidateSpawn.worked;
       },
-      taskState: async id =>
-        id === 'task:reopened' ? 'in_progress' : 'validating',
+      taskState: async id => (id === 'task:reopened' ? 'in_progress' : 'validating'),
       onState: (_state, detail) => states.push(detail),
     });
     sup.start();
@@ -59,11 +59,7 @@ describe('the validate lane serves its own queue', () => {
     await settle();
     // The reopened one is dropped and said out loud; the queue moves on to the one that IS waiting.
     expect(seen).toEqual(['task:real']);
-    expect(
-      states.some(
-        d => d.includes('task:reopened') && d.includes('"in_progress"'),
-      ),
-    ).toBe(true);
+    expect(states.some(d => d.includes('task:reopened') && d.includes('"in_progress"'))).toBe(true);
     await sup.stop();
   });
 
@@ -142,33 +138,28 @@ describe('the validate lane serves its own queue', () => {
     await sup.stop();
   });
 
-  it('gives up on a task that cannot be validated, so it does not block the queue behind it', async () => {
+  it('does not block the queue behind a task it cannot validate — it waits on THAT one', async () => {
+    // THE CAP IS GONE (user ruling, 2026-09-20). The id used to be DROPPED after three attempts,
+    // because a poisoned id at the head of a FIFO queue blocked every validation behind it. It is
+    // kept now, and the queue is not blocked either: an id that could not be run is SKIPPED, so
+    // whatever came after it is validated while it waits.
     const seen: string[] = [];
     const sup = createValidateSupervisor({
-      maxAttemptsPerTask: 2,
       spawn: async id => {
         seen.push(id);
-        return ValidateSpawn.worked;
+        return id === 'task:stuck' ? ValidateSpawn.skipped : ValidateSpawn.worked;
       },
-      onState: () => undefined,
     });
-    // A spawn that "works" but leaves the id at the head cannot happen through the public API, so
-    // the cap is exercised the way it actually fires: repeated retries of a skipping lane.
-    const stuck = createValidateSupervisor({
-      maxAttemptsPerTask: 2,
-      spawn: async () => ValidateSpawn.skipped,
-    });
-    stuck.start();
-    stuck.enqueue('task:a');
-    for (let i = 0; i < 4; i++) {
-      stuck.retry();
-      await settle();
-    }
-    await stuck.stop();
     sup.start();
-    sup.enqueue('task:b');
+    sup.enqueue('task:stuck');
     await settle();
-    expect(seen).toEqual(['task:b']);
+    expect(seen).toEqual(['task:stuck']);
+
+    sup.enqueue('task:behind-it');
+    await settle();
+    expect(seen).toEqual(['task:stuck', 'task:behind-it']);
+    // And the one that could not be validated is still there, waiting — not given up on.
+    expect(sup.pending()).toBe(1);
     await sup.stop();
   });
 
@@ -181,8 +172,7 @@ describe('the validate lane serves its own queue', () => {
         seen.push(id);
         return ValidateSpawn.worked;
       },
-      backlog: async () =>
-        seen.includes('task:before') ? [] : ['task:before'],
+      backlog: async () => (seen.includes('task:before') ? [] : ['task:before']),
     });
     sup.enqueue('task:after');
     sup.start();
@@ -243,9 +233,10 @@ describe('the validate lane serves its own queue', () => {
     expect(seen).toEqual(['task:x']);
   });
 
-  it('never re-picks a task it already gave up on, however often the backlog offers it', async () => {
+  it('does not spin on a task the backlog keeps offering and no worker can validate', async () => {
     // A row this lane could not validate is STILL `validating`, so the query keeps returning it.
-    // Without the give-up set that is an infinite respawn loop on one poisoned task.
+    // The cap used to stop the respawn loop by giving up; the wait stops it without giving up —
+    // one attempt, then a flat wait, and the id stays in the queue the whole time.
     const seen: string[] = [];
     const sup = createValidateSupervisor({
       spawn: async id => {
@@ -253,18 +244,23 @@ describe('the validate lane serves its own queue', () => {
         return ValidateSpawn.skipped;
       },
       backlog: async () => ['task:stuck'],
-      maxAttemptsPerTask: 2,
     });
     sup.start();
     await settle();
+    expect(seen).toEqual(['task:stuck']);
+
+    // Every wake the lane gets while the wait is on costs nothing: it looks and goes back to
+    // waiting. Only `retry()` — a human saying "I fixed it, look now" — buys another attempt.
     for (let i = 0; i < 5; i++) {
-      sup.retry();
-      await settle();
+      sup.wake();
+      await settle(50);
     }
-    // `retry()` deliberately forgives the task — but each forgiveness buys exactly `maxAttempts`
-    // more tries, never an unbounded spin off the back of one query.
-    expect(seen.length).toBeLessThanOrEqual(12);
-    expect(new Set(seen)).toEqual(new Set(['task:stuck']));
+    expect(seen).toEqual(['task:stuck']);
+    sup.retry();
+    await settle();
+    expect(seen).toEqual(['task:stuck', 'task:stuck']);
+    expect(sup.pending()).toBe(1);
+    await sup.stop();
   });
 
   it('survives a backlog query that throws, rather than emptying the lane on a DB blip', async () => {
@@ -360,7 +356,10 @@ describe('a validator only runs while its task is `validating`', () => {
     await sup.stop();
   });
 
-  it('says on the board what it is waiting for instead of naming work that is over', async () => {
+  // USER RULING, 2026-09-21: the process dies at once and in silence, on every task. The stop used
+  // to repaint the lane with `finishing up on <id>`, which is a line the board got once per
+  // validated task for the ordinary end of a validator. The lane goes on saying what it is holding.
+  it('stops the validator without saying anything about it', async () => {
     const running = deferred();
     const lines: string[] = [];
     let state = 'validating';
@@ -378,10 +377,10 @@ describe('a validator only runs while its task is `validating`', () => {
     sup.enqueue('task:a');
     await settle();
     expect(lines.at(-1)).toBe('validate worker on task:a');
+    const before = lines.length;
     await sup.enforceClaim();
     expect(sup.state()).toBe(ValidateState.working);
-    expect(lines.at(-1)).toContain('finishing up on task:a');
-    expect(lines.at(-1)).toContain('"feedback"');
+    expect(lines).toHaveLength(before);
     running.resolve();
     await settle();
     await sup.stop();

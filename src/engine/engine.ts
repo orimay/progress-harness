@@ -24,12 +24,12 @@ import {
 } from './core.ts';
 import {
   abandonedLanes,
-  taskWorkerLive,
   chooseWorkers,
   chooseWorkMode,
   heldLanes,
   laneAgentLive,
   laneOfAgentType,
+  taskWorkerLive,
 } from './delegate.ts';
 import {
   agentStatusLine,
@@ -44,8 +44,8 @@ import {
   stagnantRelease,
   stepBlock,
   stepBlockFallback,
-  taskChangedBlock,
   stopRequestedRelease,
+  taskChangedBlock,
   waitReminderLine,
   workerAskGuardBlock,
   workerParentStagnantRelease,

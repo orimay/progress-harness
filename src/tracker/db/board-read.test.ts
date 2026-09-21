@@ -1,7 +1,8 @@
 import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createMemDb } from './engine.ts';
+import type { TaskRecord } from './schema.ts';
 import { readBoard } from './board-read.ts';
+import { createMemDb } from './engine.ts';
 import {
   countTriagingMessages,
   countUnprocessedMessages,
@@ -20,7 +21,6 @@ import {
   nextLeaf,
   prioritizeTask,
 } from './tasks.ts';
-import type { TaskRecord } from './schema.ts';
 
 /** The schema requires both; tests must not load the real embedding model. */
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
@@ -148,7 +148,7 @@ describe('readBoard', () => {
       const truthful = db.query.bind(db);
       const partial = {
         query: async (text: string) => {
-          const results = (await truthful(text)) as unknown[];
+          const results = await truthful(text);
           return results.map(r =>
             r !== null && typeof r === 'object' && 'tally' in r
               ? { ...(r as object), [missing]: undefined }

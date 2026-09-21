@@ -1,10 +1,10 @@
-import { computed, ref, shallowRef, type ComputedRef } from 'vue';
+import { computed, type ComputedRef, ref, shallowRef } from 'vue';
+import type { BoardSnapshot, HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
 import { applyDelta } from '../shared/board-delta.ts';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
-import type { BoardSnapshot, HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
 import { reportIntentFailure, sendTracked } from './bridge.ts';
 import { controlKeyFor, resetInFlight, trackInFlight } from './in-flight.ts';
-import { optimisticFor, type Optimistic } from './optimistic.ts';
+import { type Optimistic, optimisticFor } from './optimistic.ts';
 
 /**
  * THE BOARD AS PAINTED = the last snapshot the host sent, plus the changes the user has made that
@@ -102,7 +102,7 @@ export function sendIntent(intent: WebviewIntentBody): Promise<void> {
     const drop = () => {
       ops.value = ops.value.filter(op => op.id !== id);
     };
-    return sendTracked(intent).then(drop, err => {
+    return sendTracked(intent).then(drop, (err: unknown) => {
       drop();
       throw err;
     });
@@ -127,7 +127,7 @@ export function sendTyped(
   typed: string,
   restore: (text: string) => void,
 ): void {
-  void sendIntent(intent).catch(err => {
+  void sendIntent(intent).catch((err: unknown) => {
     restore(typed);
     reportIntentFailure(err);
   });

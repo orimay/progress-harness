@@ -1,3 +1,7 @@
+// oxlint-disable no-empty-function, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return -- see below
+// A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
+// `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
+// is an empty noop on purpose. There are no types at this boundary to check against.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 /**
  * Headless RUNNING harness for the per-stage effort selector: the BUILT extension host (real model
@@ -26,7 +30,9 @@ const arg = (name, dflt) => {
 };
 const PORT = Number(arg('port', '7391'));
 const SETTINGS = arg('settings', '/tmp/progress-harness-effort-smoke.json');
-const ROOT = arg('root', '/Users/dmitriibaranov/Projects/private');
+// The monorepo root, two levels above this extension — derived rather than hardcoded, so the
+// smoke runs from a clone anywhere. `--root` still overrides it.
+const ROOT = arg('root', resolve(HERE, '..', '..'));
 
 // ---------- settings: a real file, read on boot, written on every update ----------
 const DEFAULTS = {
@@ -137,9 +143,12 @@ ext.activate({
   subscriptions: [],
   workspaceState: {
     get: (k, d) => state.get(k) ?? d,
-    update: (k, v) => (state.set(k, v), Promise.resolve()),
+    update: (k, v) => {
+      state.set(k, v);
+      return Promise.resolve();
+    },
   },
-  globalState: { get: (k, d) => d, update: () => Promise.resolve() },
+  globalState: { get: (_k, d) => d, update: () => Promise.resolve() },
 });
 registry.get('progress-harness.openPanel')?.();
 
@@ -175,7 +184,9 @@ createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (req.method === 'POST' && url.pathname === '/intent') {
     let body = '';
-    req.on('data', d => (body += d));
+    req.on('data', d => {
+      body += String(d);
+    });
     req.on('end', () => {
       try {
         intake?.(JSON.parse(body));

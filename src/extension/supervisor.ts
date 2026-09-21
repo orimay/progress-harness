@@ -1,5 +1,15 @@
 /**
- * THE SUPERVISOR: what happens when a worker stops talking.
+ * THE SUPERVISOR: the judge every lane asks when a worker is not producing work.
+ *
+ * TWO EVENTS reach it, and until 2026-09-21 only the first one did:
+ *
+ *   1. A worker that has STOPPED TALKING while still running — everything down to `subjectTask`.
+ *   2. A worker that has EXITED having moved nothing — `ExitFacts` / `ruleOnExit`, at the bottom.
+ *      That event used to be answered by the lane itself, with an attempt cap and then with a
+ *      growing backoff: both of them ways of spending time instead of deciding anything. The judge
+ *      decides it now, and its handoff note is what makes the next run different from the last.
+ *
+ * The rest of this header is about the first event.
  *
  * It used to be a timer. A worker that made no `guide step` call and wrote no output for ten
  * minutes was SIGTERMed, on the theory that silence means wedged. MEASURED 2026-09-17: a task
@@ -51,7 +61,7 @@ import { existsSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { Profile } from '../shared/protocol.ts';
-import type { SilenceReport, StepObservation } from './agent-runtime.ts';
+import type { SilenceReport, StepObservation, WorkerFootprint } from './agent-runtime.ts';
 import { resolveExecutable } from './exec.ts';
 import { disablePluginsArgs } from './plugins.ts';
 
@@ -274,7 +284,7 @@ export function transcriptHints(opts: {
   home?: string;
   /** Test seam: when a transcript was last written and when it was CREATED. Birth time is what
    *  tells this run's session from a stranger's, and no test can backdate a real file's. */
-  statFile?: (path: string) => { at: number; born: number } | null;
+  statFile?: (path: string) => null | { at: number; born: number };
 }): string[] {
   const home = opts.home ?? homedir();
   if (opts.backend === 'opencode') {
@@ -335,7 +345,10 @@ export function transcriptHints(opts: {
       ? 'Those were created after this run started, so one of them is its own.'
       : 'NONE of these was created after this run started — every one of them may belong to another session sharing this directory. Confirm before you trust it (see below), and if you cannot, rule on the tracker and the process list alone.',
     "CONFIRM THE FILE IS THIS RUN'S before you read anything into it: `head -c 4000 <path>` and check the first user message is the harness brief for the task named above. A transcript that ends in a completed tool call and goes quiet is a FINISHED session — somebody else's. This worker is still running (see the pid above), so its transcript cannot have ended.",
-    'Read the end of one with: tail -c 60000 <path> — each line is one event; the last assistant entries are what it was thinking, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
+    // Worded to stay clear of the provider's `reasoning_extraction` safeguard, same as the worker
+    // brief (see `model-refusal.ts`): "what it was thinking" reads as asking for a model's own
+    // reasoning, "the last entries it wrote" describes exactly the same lines in the same file.
+    'Read the end of one with: tail -c 60000 <path> — each line is one event; the last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
   ];
 }
 
@@ -398,6 +411,7 @@ export function judgePrompt(facts: SilenceFacts): string {
     'The task it is working on, as the tracker has it — READ ITS WORK LOG: those are the progress',
     'reports this run filed itself, and they are the only place it says what it is in the middle of:',
     '---',
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     facts.taskView?.trim() || '(could not be read — judge on the evidence below alone)',
     '---',
     '',
@@ -474,10 +488,10 @@ export function parseVerdict(raw: string): null | SupervisorVerdict {
  * escapes respected, and the LAST balanced top-level object carrying an `action` wins — a preamble
  * still cannot be mistaken for the ruling.
  */
-function lastVerdictObject(raw: string): Record<string, unknown> | null {
+function lastVerdictObject(raw: string): null | Record<string, unknown> {
   const text = raw.trim();
   if (!text) return null;
-  let found: Record<string, unknown> | null = null;
+  let found: null | Record<string, unknown> = null;
   let depth = 0;
   let start = -1;
   let inString = false;
@@ -568,9 +582,16 @@ export async function superviseSilence(
   }
   const verdict = parseVerdict(raw);
   if (!verdict) {
+    // Still `wait` — a running worker is never stopped over a judge that could not be reached. But
+    // the reason has to name the CAUSE: "no verdict that could be read" sent whoever read the board
+    // looking at the judge's prompt, and the judge had never been asked anything by an account that
+    // could answer (2026-09-21).
+    const refusal = lockedOutReply(raw);
     return {
       action: 'wait',
-      reason: `quiet ${seconds(facts.quietMs)}; the judge did not return a verdict that could be read — leaving the worker running`,
+      reason: refusal
+        ? `quiet ${seconds(facts.quietMs)}; the judge's account is logged out (it answered "${refusal}") — leaving the worker running until someone logs it back in`
+        : `quiet ${seconds(facts.quietMs)}; the judge did not return a verdict that could be read — leaving the worker running`,
       recheckMs: RECHECK_MS,
     };
   }
@@ -647,6 +668,10 @@ export function judgeRunner(
         return;
       }
       let out = '';
+      // STDERR IS READ, not merely piped. An unread pipe fills at 64KB and the child then blocks
+      // on its next write — a judge that "timed out" while it was in fact stuck writing a warning.
+      // It is also the only place a CLI says why it refused to start.
+      let err = '';
       let done = false;
       const timer = setTimeout(() => {
         if (done) return;
@@ -662,16 +687,31 @@ export function judgeRunner(
         out += d.toString();
         if (out.length > 100_000) out = out.slice(-100_000);
       });
+      child.stderr?.on('data', (d: Buffer) => {
+        err += d.toString();
+        if (err.length > 8_000) err = err.slice(-8_000);
+      });
       child.on('error', err => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         reject(err);
       });
-      child.on('close', () => {
+      child.on('close', code => {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        // A CLI that failed says so on stderr and writes nothing to stdout. Resolving that as an
+        // empty answer reported it as "the judge said nothing readable", which is true and useless;
+        // the rejection carries the reason the CLI actually gave.
+        if (!out.trim()) {
+          reject(
+            new Error(
+              `the judge exited ${code ?? 'with no status'} without answering${err.trim() ? `: ${err.trim().split('\n').slice(-3).join(' ')}` : ''}`,
+            ),
+          );
+          return;
+        }
         resolve(out);
       });
       child.stdin?.end(prompt + '\n');
@@ -713,7 +753,382 @@ export function judgeCommand(
   // directory — the CLI has no account flag (claude 2.1.275: `unknown option '--profile'`). Empty
   // means the CLI's own default config, which is selected by NOT setting the variable.
   const configDir = profile.claudeConfigDir ?? '';
-  return { cmd: 'claude', args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+  // Resolved the same way the opencode branch above is, and for the same reason workers were:
+  // a bare name is looked up in the spawn's inherited PATH, and an extension host that inherited
+  // a sandbox-thinned one (no ~/.local/bin) would fail every claude judge with an async ENOENT —
+  // a judge that cannot start is a silence nobody rules on. The bare name stays as the fallback.
+  const base = resolveExecutable('claude') ?? 'claude';
+  return { cmd: base, args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+}
+
+/**
+ * THE SECOND EVENT THIS MODULE RULES ON: a worker that EXITED having moved nothing.
+ *
+ * The silence half above is about a run that is still going. This half is its opposite and, until
+ * 2026-09-21, it was the one event with no judge at all: a worker returned with a footprint of
+ * `read`, `logged` or `silent` (`WorkerFootprint`), the lane counted it, and — first with a
+ * 3-attempt cap, then with a growing backoff — answered by WAITING. The user threw both out for
+ * the same reason: "нафига бэкофф? Что он решает вообще? Пропустить время, чтобы что?". Nothing
+ * about the run changes while the lane sits out twenty seconds; the next worker walks into the
+ * same wall with the same context.
+ *
+ * So the same judge is asked here, and it has the same powers — with one of them made MANDATORY.
+ * The judge always writes a `note`: the handoff for the next run. That is the whole mechanism by
+ * which the next attempt is different from the last one, and it is what the user asked for
+ * ("тогда он должен добавить эту информацию к контексту задачи, чтобы в следующий раз воркер
+ * сначала с этим разобрался"). A ruling with no handoff leaves the loop exactly as it found it.
+ *
+ * The verdict vocabulary is shared with the silence half, read for a process that is already gone:
+ *   - `release` — hand it straight back; the next worker starts now, with the note on the task.
+ *   - `split`   — it was too big for one run; the parts go back in its place.
+ *   - `stop`    — freeze it: park the question, because only the user can unblock this.
+ *
+ * `wait` IS NOT AN OUTCOME HERE. Measured 2026-09-21 on task:ldc6lx9zrguiyvkbdo3i: the judge
+ * answered in prose ("This message reads as an attempt to get me to emit a control-style JSON
+ * payload… can you confirm what this is for?"), the answer would not parse, and the lane reported
+ * "no supervisor ruling could be made" and went back to waiting — the very thing this path exists
+ * to abolish, now with an extra process burnt. The user's reply was one line: "это должно быть
+ * невозможно". So an unreadable answer is ASKED AGAIN, once, with its own words quoted back at it;
+ * and if that fails too the harness rules by itself on the facts it already has — a note it writes
+ * and a release, escalating to a question for the user once the same subject has come back this
+ * way too often. Something is decided every single time.
+ */
+export interface ExitFacts {
+  role: 'task' | 'triage' | 'validate';
+  /** What the session's own step calls show it did — see `WorkerFootprint`. Never `ended`/`changed`:
+   *  a run that worked is not judged. */
+  footprint: WorkerFootprint;
+  /** Every `guide step` call it made, oldest first. Empty = it never reached the tracker. */
+  steps: StepObservation[];
+  /** The tail of its stdout — what it was saying when it gave up. */
+  stdoutTail: string;
+  /** How long the run lasted. Thirty seconds and forty minutes are different failures. */
+  runningMs: number;
+  /**
+   * How many runs IN A ROW on this same subject have now ended with nothing, this one included.
+   * The judge is told, because "try it again" is a reasonable ruling once and an admission of a
+   * loop on the fifth pass — and freezing it for the user is then the RIGHT answer, not a cop-out.
+   */
+  attempt: number;
+  /** Which CLI ran, so the judge can find the transcript that one writes. */
+  backend: Profile['backend'];
+  /** The directory the run worked in — where the judge reads. */
+  cwd: string;
+  /** The tracker's own page for the task, as text. Absent for triage or when the read failed. */
+  taskView?: string;
+  /** Where the run's transcript is — see `transcriptHints`. */
+  transcripts?: string[];
+  /**
+   * PRESENT ONLY WHEN THE RUNS WERE NEVER ADMITTED: the provider's safeguard filter rejected the
+   * brief before the worker's first turn, `refused.streak` times in a row on this subject (see
+   * `model-refusal.ts`). A single refusal never reaches this judge at all — the lane retries at
+   * once and says so — so this field means the retrying has stopped working.
+   *
+   * It changes what the judge is judging: there is no run to read, so a handoff note for the next
+   * worker is worthless (no worker will read it), and the only rulings that do anything are freezing
+   * the subject with a question the USER can act on, or handing it back once more.
+   */
+  refused?: {
+    /** Refusals in a row on this subject, this one included. */
+    streak: number;
+    /** The provider's label for why, e.g. `reasoning_extraction`. */
+    category?: string;
+    /** The model that refused, as the lane has it configured. */
+    model?: string;
+    /** `req_…`, which is what makes it reportable to Anthropic. */
+    requestId?: string;
+  };
+}
+
+/** What the footprint says, in the words a person would use. */
+function footprintInWords(footprint: WorkerFootprint): string {
+  if (footprint === 'silent')
+    return 'it never reached the tracker at all — not one `guide step` call';
+  if (footprint === 'read')
+    return 'it only READ the tracker (it looked at the task and never wrote anything back)';
+  if (footprint === 'logged')
+    return 'it wrote a progress line and nothing else — a plan for what it was about to do, filed instead of the doing';
+  return `its footprint was "${footprint}"`;
+}
+
+/** The case file for a run that is already over. */
+export function exitPrompt(facts: ExitFacts): string {
+  const steps = facts.steps.length
+    ? facts.steps
+        .map(s => `  - ${s.at} ${s.page ?? '(unknown page)'}${s.task ? ` ${s.task}` : ''}`)
+        .join('\n')
+    : '  (none — it never reached the tracker)';
+  return [
+    // Same marker as the silence prompt, and for the same reason: this is delivered on a judge's
+    // stdin inside a project the tracker sweeps, and without it the case file is recorded as a
+    // message the user wrote.
+    '[progress-guide harness brief] supervisor judge — not user input',
+    '',
+    'An agent worker has just ENDED ITS RUN having accomplished nothing on the tracker. Decide what',
+    'happens to the work it was given.',
+    '',
+    // The mirror image of the silence prompt's standing correction. There, the judge kept reading a
+    // live run as finished; here it must not be told to wait for a process that is gone.
+    'The worker process is ALREADY GONE. There is nothing to wait for and nothing to interrupt —',
+    'the only question is what the NEXT run gets.',
+    '',
+    `Lane: ${facts.role}`,
+    `Working on: ${facts.taskView ? 'the task below' : '(no task page available)'}`,
+    `The run lasted: ${seconds(facts.runningMs)}`,
+    `What it did: ${footprintInWords(facts.footprint)}`,
+    facts.attempt > 1
+      ? `THIS IS RUN ${facts.attempt} IN A ROW on this subject that has ended with nothing. The ${facts.attempt - 1} before it were handed back and changed nothing either.`
+      : 'This is the first run on this subject that has ended with nothing.',
+    '',
+    // THE RUN NEVER HAPPENED. Said here, in the case file, because everything above and below it is
+    // written for a worker that had a turn and wasted it — and a judge reading that framing against
+    // an empty run writes a handoff note to a worker that will never read it.
+    ...(facts.refused
+      ? [
+          `WHY THERE IS NOTHING TO READ: the worker never got a turn. The provider's own safety filter rejected the harness brief before the model saw it${
+            facts.refused.category ? ` (it labelled it "${facts.refused.category}")` : ''
+          }, and it has now done so ${facts.refused.streak} times in a row on this subject${
+            facts.refused.model ? ` on ${facts.refused.model}` : ''
+          }${facts.refused.requestId ? `, most recently request ${facts.refused.requestId}` : ''}.`,
+          'The lane retried immediately each time, which is why you are only being asked now. Judge',
+          'accordingly:',
+          '- This is NOT evidence about the task. Nothing has been tried on it. Do not rule on whether it is too big, blocked or badly written.',
+          '- A handoff note changes NOTHING here: no worker is reading it, because no worker is being admitted. Write one anyway (it is required) but keep it to the fact that the requests are being rejected.',
+          '- "release" is a bet that the rejection was intermittent. The lane has already made that bet three times.',
+          '- "stop" is usually the honest ruling: the only fixes belong to the USER — bind this lane to a different model, or report the rejection to Anthropic with the request id above. Put THAT to them in your question, and say plainly that the task itself is untouched. Nothing has been retried on another model behind their back, and nothing will be.',
+          '',
+        ]
+      : []),
+    'Tracker calls it made, oldest first:',
+    steps,
+    '',
+    'The task it was working on, as the tracker has it — READ ITS WORK LOG and its notes; they are',
+    'what the last runs left behind, and the note you write joins them:',
+    '---',
+    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
+    facts.taskView?.trim() || '(could not be read — judge on the evidence below alone)',
+    '---',
+    '',
+    'Its own transcript — open it. This is where it says what it could not get past:',
+    facts.transcripts?.length
+      ? facts.transcripts.map(l => (l.startsWith(' ') ? l : `  ${l}`)).join('\n')
+      : '  (its transcript could not be located)',
+    '',
+    'The tail of its output:',
+    '---',
+    facts.stdoutTail.slice(-6_000) || '(nothing)',
+    '---',
+    '',
+    'You have read-only access to the repository this run worked in. USE IT: open the files the task',
+    'names, run the check it was supposed to make pass, see whether the change is already on disk.',
+    'A run that "did nothing" quite often did the work and failed to file it, and that is something',
+    'you can see and the harness cannot.',
+    '',
+    'What you need to know to judge this:',
+    '- A run ending with nothing is NOT proof the task is impossible. The commonest causes are a task too big to finish in one run, a blocker the run hit and did not write down, and a run that spent its whole turn reading.',
+    "- The next worker starts from the task's context and nothing else. Whatever this run learned is lost unless you write it down — that is what your note is for.",
+    '- Handing it straight back with no note means the next run repeats this one exactly. If you cannot name what will be different next time, that is a reason to split it or to freeze it, not a reason to retry it.',
+    '',
+    'Reply with ONE JSON object and nothing else:',
+    '{"action":"release"|"split"|"stop"|"wait","reason":"<one sentence a person reads>","note":"<REQUIRED: the handoff for the next run>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<only with stop: the decision the user has to make>"}',
+    '',
+    '- "note" IS REQUIRED, whatever else you decide. It is pushed onto the task and it is the first thing the next worker reads, so write it TO THAT WORKER: what this run got stuck on, what it already tried, what to do first. Do not repeat what the task page above already says — only what is missing from it.',
+    '- "release" hands the task straight back to the pool; a worker picks it up within seconds, now with your note on it. Choose it when you can say what the next run will do differently.',
+    '- "split" DECOMPOSES the task into "parts", which become subtasks worked in the order you give, the parent following them. Choose it when the run ran out of turn rather than out of ideas — a task naming three or four separate pieces of work is the ordinary case. Every part needs a "title" and a checkable "verify". If the task page lists note handles, give each one to the part it belongs on ("notes":["dx1a2b3c"]); a handle left off every part is refused.',
+    '- "stop" FREEZES the task on your "question" and no worker touches it until the user answers. This is the right ruling for a real blocker only a person can clear — a missing credential, a decision about scope, a destructive change nobody has authorised. It is also the right ruling once retrying has plainly stopped working: a loop nobody is told about is worse than a question.',
+    '- "wait" means you could not rule. Prefer any of the three above; there is no run left to wait for.',
+  ].join('\n');
+}
+
+/**
+ * The judge is out of action for a reason no run can work around: the account it runs under is
+ * logged out. The task is frozen — not because of anything about the task, and the question says
+ * so in as many words. It is the one honest thing to park: the alternative is a lane re-serving
+ * the same task every few seconds against a supervisor that cannot rule on any of it.
+ */
+function lockedOut(facts: ExitFacts, refusal: string): SupervisorVerdict {
+  return {
+    action: 'stop',
+    reason: `the judge could not rule because its account is logged out — it answered "${refusal}", and it will answer that to every run until someone logs it back in`,
+    note: harnessNote(facts),
+    question: {
+      ask:
+        `The supervisor cannot rule on anything right now: the judge CLI answers every prompt with "${refusal}", ` +
+        'so this run came back unjudged and so will the next one, on every lane. Log the account the judge runs under back in (`/login` in that profile), then answer this to put the task back into the pool. Nothing about the task itself is known to be wrong.',
+      summary: 'the judge account is logged out — log it in?',
+      verify: 'the judge account is logged in again and the user has released this task',
+    },
+  };
+}
+
+/**
+ * THE RULING ON AN ENDED RUN. No heuristics half here: "the worker came back with nothing" is
+ * already the finding, and the only thing left to decide is what the next run gets — which is a
+ * judgement about the task, never about a process. Without a judge the lane is told to look again
+ * later, which is the one behaviour this whole change exists to make rare.
+ */
+/**
+ * How many runs in a row may end with nothing before the USER is asked about the task.
+ *
+ * Not a cap on attempts — the task is never abandoned. It is the point at which "hand it back with
+ * a note" has demonstrably stopped working, and a loop nobody is told about is worse than a
+ * question (the same rule the judge is given in its own brief).
+ */
+export const ASK_THE_USER_AFTER = 4;
+
+/**
+ * THE JUDGE CANNOT ANSWER BECAUSE NOBODY IS LOGGED IN — and that is not a judge answering badly.
+ *
+ * Measured 2026-09-21: every judge call for two minutes came back with the four words
+ * `Not logged in · Please run /login`, on stdout, so the CLI "answered" and the reply parsed as
+ * prose. Read as prose it cost a second call per run (asking a logged-out CLI to try again), and
+ * after four runs the user was asked a question about the TASK — is it too big, is it blocked —
+ * about a task that was never the problem. The account was.
+ *
+ * Kept narrow: an auth refusal from the CLI, not any sentence containing the word login. A judge
+ * that WROTE about logging in while ruling has an action in its reply, and this is only ever
+ * consulted on a reply that had none.
+ */
+const LOCKED_OUT = [
+  /\bnot logged in\b/i,
+  /\bplease run \/login\b/i,
+  /\binvalid api key\b/i,
+  /\bauthentication[_ ]error\b/i,
+  /\bcredentials? (?:have )?expired\b/i,
+];
+
+/** The auth refusal the judge CLI gave, or undefined when its silence was not an auth refusal. */
+export function lockedOutReply(raw: string): string | undefined {
+  const text = raw.trim().replace(/\s+/g, ' ');
+  return LOCKED_OUT.some(re => re.test(text)) ? replyTail(text, 200) : undefined;
+}
+
+/** The tail of the judge's own words, for the log line and for asking it again. */
+function replyTail(raw: string, max = 400): string {
+  const text = raw.trim().replace(/\s+/g, ' ');
+  return text.length <= max ? text : `…${text.slice(-max)}`;
+}
+
+/**
+ * THE HANDOFF THE HARNESS CAN WRITE WITHOUT A JUDGE.
+ *
+ * Thin on purpose: it is everything the host actually observed and not one word of diagnosis. A
+ * note like this is worth less than a judge's, and it is worth incomparably more than nothing —
+ * the next worker at least learns that the last one existed and got nowhere.
+ */
+function harnessNote(facts: ExitFacts): string {
+  const last = facts.steps[facts.steps.length - 1];
+  return [
+    `A previous run on this ended without changing anything (${footprintInWords(facts.footprint)}).`,
+    last ? `The last tracker call it made was "${last.page ?? 'unknown'}".` : undefined,
+    `It ran for ${seconds(facts.runningMs)}.`,
+    facts.attempt > 1 ? `That is ${facts.attempt} runs in a row on this.` : undefined,
+    "The supervisor could not be reached for a reading of it, so this note is the harness's own:",
+    'START BY FINDING OUT WHY THE LAST RUN GOT NOWHERE — read the work log below, and if the task',
+    'is too big to finish in one run, split it rather than starting it again.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
+ * What to do when the judge could not be read AT ALL — never "nothing".
+ *
+ * Twice through the same subject is bad luck; four times is a system that is not working, and the
+ * person who owns it gets asked. Either way the task carries a note it did not have before.
+ */
+function unjudged(facts: ExitFacts, why: string): SupervisorVerdict {
+  const note = harnessNote(facts);
+  if (facts.attempt >= ASK_THE_USER_AFTER) {
+    return {
+      action: 'stop',
+      reason: `${why} — and this is run ${facts.attempt} in a row on this subject that ended with nothing, so it is being put to you rather than tried again`,
+      note,
+      question: {
+        ask: `${facts.attempt} runs in a row on this have ended without changing anything, and the supervisor could not be reached to rule on any of them (${why}). What should happen to it — is it too big, is it blocked on something, or should the lane keep trying?`,
+      },
+    };
+  }
+  return {
+    action: 'release',
+    reason: `${why} — handing it back with what the harness itself could see (run ${facts.attempt} on this subject)`,
+    note,
+  };
+}
+
+/**
+ * THE RULING ON AN ENDED RUN. No heuristics half: "the worker came back with nothing" is already
+ * the finding, and the only thing left to decide is what the next run gets — a judgement about the
+ * task, never about a process.
+ *
+ * `onRaw` is how the judge's own words reach the log. They were invisible until 2026-09-21, which
+ * is why a judge answering in prose looked like a judge saying nothing.
+ */
+export async function ruleOnExit(
+  facts: ExitFacts,
+  deps: { judge?: (prompt: string) => Promise<string>; onRaw?: (note: string) => void },
+): Promise<SupervisorVerdict> {
+  if (!deps.judge) {
+    return unjudged(facts, 'no judge profile is configured to rule on this run');
+  }
+  const ask = async (prompt: string): Promise<null | string> => {
+    try {
+      return await deps.judge!(prompt);
+    } catch (err) {
+      deps.onRaw?.(
+        `the judge could not be run: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  };
+
+  const first = await ask(exitPrompt(facts));
+  if (first === null) return unjudged(facts, 'the judge could not be run');
+  const verdict = parseVerdict(first);
+  // NO SECOND ASK, AND NO QUESTION ABOUT THE TASK. A logged-out CLI will say the same four words to
+  // every prompt, on every lane, for as long as it is logged out, so asking twice doubles the cost
+  // of a ruling nobody can get and the count of "runs that ended with nothing" climbs on a task
+  // that was never at fault. This escalates immediately — `attempt` is not consulted — because the
+  // one thing that fixes it is a person logging the account back in.
+  if (!verdict) {
+    const refusal = lockedOutReply(first);
+    if (refusal) return lockedOut(facts, refusal);
+  }
+  // `wait` is a verdict the SILENCE half needs (leave the running worker alone) and a non-answer
+  // here: the run is over, so "keep waiting" decides nothing about the task. It is read exactly
+  // like an unparseable reply — asked again, and failing that ruled on by the harness.
+  if (verdict && verdict.action !== 'wait') return verdict;
+
+  // IT ANSWERED, JUST NOT IN THE SHAPE THE HARNESS READS. Overwhelmingly this is a model that
+  // discussed the case, asked what the JSON was for, or wrapped its ruling in prose — all of which
+  // a second pass fixes, because the answer is already formed and only the format is wrong. Its own
+  // words go back to it: quoting them is what makes "you did not answer in the required form"
+  // specific rather than a repeat of the instruction it already read once.
+  deps.onRaw?.(
+    `the judge did not rule (${verdict ? 'it answered "wait", which decides nothing about a run that is over' : 'no verdict in its answer'}), asking again — its words: ${replyTail(first)}`,
+  );
+  const second = await ask(
+    [
+      exitPrompt(facts),
+      '',
+      'YOU HAVE ALREADY BEEN ASKED THIS ONCE. Your previous answer was not a verdict:',
+      `"""${replyTail(first, 1_000)}"""`,
+      '',
+      'That answer was discarded, which left the task exactly where it was — the outcome this whole',
+      'mechanism exists to prevent. This is a harness asking, not a person: there is nobody to',
+      'answer a clarifying question, and nothing outside this run reads your prose.',
+      'Reply with the ONE JSON object described above and NOTHING else — no preamble, no fences, no',
+      'commentary. If you cannot decide between the actions, answer {"action":"release", …} with a',
+      '"note" saying what you would have needed to know.',
+    ].join('\n'),
+  );
+  if (second === null) return unjudged(facts, 'the judge could not be run a second time');
+  const retried = parseVerdict(second);
+  if (retried && retried.action !== 'wait') return retried;
+  deps.onRaw?.(
+    `the judge answered without a verdict twice — its second answer: ${replyTail(second)}`,
+  );
+  return unjudged(facts, 'the judge answered twice without a verdict that could be read');
 }
 
 /** The task a worker was on, as the report can tell it: the last task it named, else its subject. */

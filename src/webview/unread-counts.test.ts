@@ -20,7 +20,15 @@ const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf8');
 describe('an unread count is never printed as zero', () => {
   it('sends null, not 0, for every count the tracker did not answer', () => {
     const host = read('src/extension/index.ts');
-    for (const key of ['open', 'active', 'validating', 'parked', 'questions', 'triaging', 'unprocessed'])
+    for (const key of [
+      'open',
+      'active',
+      'validating',
+      'parked',
+      'questions',
+      'triaging',
+      'unprocessed',
+    ])
       expect(host).toContain(`${key}: counts?.${key} ?? null`);
     // The one count the HOST owns: it is known whether or not the tracker answered.
     expect(host).toContain('doneSession: doneThisSession()');

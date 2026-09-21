@@ -321,7 +321,7 @@ export interface FlowEdge {
 }
 
 /** Which stop a task on the board is standing at, or null when it is at none of them. */
-export function stopOfTask(task: BoardTask): null | keyof BoardCounts {
+export function stopOfTask(task: BoardTask): keyof BoardCounts | null {
   const raw = task.stateRaw ?? task.state;
   if (raw === 'questions' || raw === 'feedback') return 'parked';
   if (raw === 'in_progress') return 'active';

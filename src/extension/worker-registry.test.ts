@@ -14,10 +14,10 @@ import {
   listClaims,
   reapForeignWorkers,
   registryPath,
+  releaseWorker,
   signal,
   stopAllWorkers,
   stopWorkersFor,
-  releaseWorker,
   type WorkerClaim,
 } from './worker-registry.ts';
 
@@ -28,7 +28,9 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ph-registry-'));
   file = join(dir, 'workers.json');
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const foreign = (over: Partial<WorkerClaim> = {}): WorkerClaim => ({
   instance: 'h-some-other-window',
@@ -39,7 +41,9 @@ const foreign = (over: Partial<WorkerClaim> = {}): WorkerClaim => ({
   ...over,
 });
 
-const seed = (claims: WorkerClaim[]): void => writeFileSync(file, JSON.stringify(claims));
+const seed = (claims: WorkerClaim[]): void => {
+  writeFileSync(file, JSON.stringify(claims));
+};
 
 describe('the worker registry', () => {
   it('claims a worker under THIS host token and releases it again', () => {
@@ -57,7 +61,7 @@ describe('the worker registry', () => {
 });
 
 describe('reaping workers a previous window left running', () => {
-  it('leaves a live host\'s workers alone — another process activating the bundle is not a window closing', () => {
+  it("leaves a live host's workers alone — another process activating the bundle is not a window closing", () => {
     // OBSERVED 2026-09-17 on task:tmmhvmhc5ply524j9wp2. The task said to run a probe that
     // activates the built bundle against a throwaway root; that activation minted its own
     // INSTANCE_ID, read every claim of the RUNNING window as an orphan, and SIGTERMed the worker

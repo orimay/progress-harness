@@ -1,8 +1,9 @@
 import type { Surreal } from 'surrealdb';
 import type { ClaudeNoteRecord, TaskRecord } from './schema.ts';
-import { ANSWERED_UNACKNOWLEDGED_NOTES_QUERY } from './notes.ts';
 import { TRIAGING_COUNT_QUERY, UNPROCESSED_COUNT_QUERY } from './messages.ts';
+import { ANSWERED_UNACKNOWLEDGED_NOTES_QUERY } from './notes.ts';
 import {
+  type AnsweredQuestion,
   assembleSelectionForest,
   dedupeById,
   foldAnsweredUnacknowledged,
@@ -11,13 +12,12 @@ import {
   foldOpenQuestions,
   IN_PROGRESS_QUERY,
   OPEN_QUESTIONS_QUERY,
+  type OpenQuestion,
   pickActiveTask,
   QUESTIONED_TASKS_QUERY,
   SELECTION_FOREST_STATEMENTS,
-  TALLY_QUERY,
-  type AnsweredQuestion,
-  type OpenQuestion,
   type SelectionRows,
+  TALLY_QUERY,
   type TaskCounts,
   type TaskTallyRow,
 } from './tasks.ts';
@@ -141,11 +141,12 @@ export async function readBoard(
   db: Surreal,
   answeredPage = ANSWERED_QUESTIONS_PAGE,
 ): Promise<BoardRead> {
-  const results = await db.query<unknown[]>(BOARD_QUERY);
+  const results = await db.query(BOARD_QUERY);
   // The `RETURN` is the only statement that answers with anything; every `LET` before it fills a
   // slot with null, and `BEGIN`/`COMMIT` fill one each.
   const rows = results.find(r => r !== null && typeof r === 'object' && 'tally' in r) as
-    BoardRows | undefined;
+    | BoardRows
+    | undefined;
   if (!rows) throw new Error('readBoard: the board query returned no result object');
   assertRowSets(rows);
 

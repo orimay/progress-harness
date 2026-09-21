@@ -12,10 +12,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { EMPTY_BOARD } from '../shared/empty-board.ts';
 import type { BoardTask } from '../shared/protocol.ts';
+import { EMPTY_BOARD } from '../shared/empty-board.ts';
 
-vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => {} }));
+vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => undefined }));
 
 const { applySnapshot, resetBoard } = await import('./board-store.ts');
 const { renderMarkdown } = await import('./md.ts');

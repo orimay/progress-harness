@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,13 @@ const TEST_TIMEOUT_MS = 30_000;
 
 const root = mkdtempSync(join(tmpdir(), 'harness-note-help-root-'));
 mkdirSync(join(root, '.guide'), { recursive: true });
+// A LIVE transcript pointer, so this root represents a normally configured project. Without one
+// every run warns on stderr that the sweep has nothing to read — true of an empty fixture, and
+// nothing to do with the routing under test, but it would make `stderr` non-empty everywhere
+// below. The file it points at is empty on purpose: the sweep reads it and finds nothing.
+const transcript = join(root, 'transcript.jsonl');
+writeFileSync(transcript, '');
+writeFileSync(join(root, '.guide', 'main-transcript'), `${transcript}\n`);
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
@@ -44,6 +51,34 @@ function step(payload: unknown) {
     firstLine: stdout.split('\n').find(l => l.trimStart().startsWith('⚠')) ?? '',
   };
 }
+
+/**
+ * WHERE THE DEAD-TRANSCRIPT WARNING GOES. It has been tried in both stdout positions and neither
+ * is free: the FIRST line of a page is its answer (the refusal cases below read it as such) and
+ * the LAST is the receipt for whatever the page wrote. So the warning goes to stderr — the same
+ * channel `watch` already prints it on — and stdout stays the page's own words.
+ */
+describe('the dead-transcript warning is a diagnostic, not page output', () => {
+  const bare = mkdtempSync(join(tmpdir(), 'harness-no-transcript-root-'));
+  mkdirSync(join(bare, '.guide'), { recursive: true });
+  afterAll(() => {
+    rmSync(bare, { recursive: true, force: true });
+  });
+
+  it(
+    'warns on stderr and leaves the page it interrupts untouched on stdout',
+    () => {
+      const result = spawnSync('bun', [CLI, 'step', JSON.stringify({ page: 'help' })], {
+        encoding: 'utf8',
+        timeout: SPAWN_TIMEOUT_MS,
+        env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_PROJECT_ROOT: bare },
+      });
+      expect(result.stderr ?? '').toContain('NO LIVE TRANSCRIPT TO READ');
+      expect(result.stdout ?? '').not.toContain('NO LIVE TRANSCRIPT TO READ');
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
 
 describe('note page and help page routing', () => {
   it(

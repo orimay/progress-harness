@@ -243,7 +243,10 @@ export async function unlinkContext(
 
   const stillReferenced = (await getReferencingTasks(db, ctxId)).length > 0;
   if (!stillReferenced) {
-    await db.query('UPDATE $id SET counter = $counter', { counter: CONTEXT_ORPHAN_COUNTER, id: ctxId });
+    await db.query('UPDATE $id SET counter = $counter', {
+      counter: CONTEXT_ORPHAN_COUNTER,
+      id: ctxId,
+    });
   }
 }
 
@@ -365,7 +368,10 @@ export async function listContextCorrections(db: Surreal): Promise<CorrectionEnt
     'SELECT * OMIT embedding FROM context WHERE corrects != [] AND corrects != NONE ORDER BY created_at ASC, id ASC',
   );
   const all = rows ?? [];
-  const byId = await contextsByIds(db, all.flatMap(c => c.corrects ?? []));
+  const byId = await contextsByIds(
+    db,
+    all.flatMap(c => c.corrects ?? []),
+  );
 
   const result: CorrectionEntry[] = [];
   for (const entry of all) {

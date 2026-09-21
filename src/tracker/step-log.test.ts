@@ -1,3 +1,8 @@
+// oxlint-disable typescript/require-await -- see below
+// A test double that stands in for an async port is `async` because the PORT is — `spawn`,
+// `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
+// rule reads the body and cannot see the contract; a forgotten await is still caught by
+// `no-floating-promises`, which stays on.
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,7 +41,11 @@ describe('teeing a step call to the harness step log', () => {
     process.env.GUIDE_STEP_LOG = log;
     await withStepLog('{"page":"start"}', async () => process.stdout.write('one\n'));
     await withStepLog('{"page":"complete"}', async () => process.stdout.write('two\n'));
-    expect(readFileSync(log, 'utf8').split('--end--').filter(b => b.trim()).length).toBe(2);
+    expect(
+      readFileSync(log, 'utf8')
+        .split('--end--')
+        .filter(b => b.trim()).length,
+    ).toBe(2);
   });
 
   it('does nothing at all when no harness set a log', async () => {
@@ -52,12 +61,16 @@ describe('teeing a step call to the harness step log', () => {
   it('restores stdout even when the step throws', async () => {
     const log = logPath();
     process.env.GUIDE_STEP_LOG = log;
+    // The IDENTITY of the function is what this test holds on to — it is compared, never called,
+    // so there is no `this` to lose.
+    // oxlint-disable-next-line typescript/unbound-method
     const before = process.stdout.write;
     await expect(
       withStepLog('{"page":"work"}', async () => {
         throw new Error('page blew up');
       }),
     ).rejects.toThrow('page blew up');
+    // oxlint-disable-next-line typescript/unbound-method
     expect(process.stdout.write).toBe(before);
   });
 });

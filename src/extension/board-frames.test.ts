@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { BoardDelta } from '../shared/board-delta.ts';
+import type { BoardSnapshot, BoardTask } from '../shared/protocol.ts';
 import { applyDelta } from '../shared/board-delta.ts';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
-import type { BoardSnapshot, BoardTask } from '../shared/protocol.ts';
 import { createFrameSender } from './board-frames.ts';
 
 const task = (id: string, ask: string): BoardTask => ({ id, ask, state: 'open' });
@@ -32,7 +33,7 @@ describe('the frames one webview is sent', () => {
     sender.next(board([task('a', 'one'), task('b', 'two')]));
     const frame = sender.next(board([task('a', 'one'), task('b', 'two — edited')]));
     expect(frame).toMatchObject({ type: 'patch', version: 2 });
-    const delta = (frame as { delta: import('../shared/board-delta.ts').BoardDelta }).delta;
+    const delta = (frame as { delta: BoardDelta }).delta;
     expect(delta.tasks?.upsert.map(t => t.id)).toEqual(['b']);
     expect(delta.tasks?.order).toEqual(['a', 'b']);
   });
@@ -42,7 +43,7 @@ describe('the frames one webview is sent', () => {
     const first = board([task('a', 'one'), task('b', 'two')]);
     sender.next(first);
     const second = board([task('b', 'two'), task('c', 'three')], 7);
-    const frame = sender.next(second) as { delta: import('../shared/board-delta.ts').BoardDelta };
+    const frame = sender.next(second) as { delta: BoardDelta };
     expect(applyDelta(first, frame.delta)).toEqual(second);
   });
 

@@ -1,17 +1,19 @@
 import { spawn, spawnSync } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
-  closeSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
-import { runCheck, type CheckResult, type CheckSpawn, CHECK_TIMEOUT_MS } from './gate.ts';
+import { holdExclusive } from './exclusive.ts';
+import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
 
 /**
  * WHERE A CHECK RUNS — a COPY of the tree, or the tree itself.
@@ -357,21 +359,42 @@ export interface CheckRun extends CheckResult {
  */
 export function runCheckSomewhere(
   cmd: string,
-  root: string,
+  given: string,
   timeoutMs = CHECK_TIMEOUT_MS,
   spawn?: CheckSpawn,
 ): CheckRun {
-  const real = (why: string): CheckRun => ({
-    ...runCheck(cmd, root, timeoutMs, spawn),
-    cwd: root,
-    place: 'real',
-    why,
-  });
+  // THE PATH AS THE SHELL WILL SEE IT. On macOS a tmpdir root arrives as `/var/folders/…` while
+  // the process that runs there reports `/private/var/folders/…`, so the `cwd:` a failing check
+  // echoes named a directory the worker's own `pwd` then disagreed with — the same directory under
+  // two spellings, which reads as "the check ran somewhere else". Resolved once, here, so the echo,
+  // the copy's path and the place the command actually runs are one string.
+  const root = (() => {
+    try {
+      return realpathSync(given);
+    } catch {
+      return given;
+    }
+  })();
+  const real = (why: string): CheckRun => {
+    // THE WINDOW. A check running in the tree itself is the one case nothing can isolate, so the
+    // note goes down for as long as it runs and the harness holds its next spawn — see
+    // tracker/exclusive.ts. Released in `finally`: a lost note stops the lane, a missed spawn
+    // costs one check its clean window.
+    const release = holdExclusive(root, cmd);
+    try {
+      return { ...runCheck(cmd, root, timeoutMs, spawn), cwd: root, place: 'real', why };
+    } finally {
+      release();
+    }
+  };
 
   // A check that NAMES the tree by absolute path has already chosen its place: a copy would sync
   // the files and the command would read straight past it, back into the tree being edited. Better
   // to run it where it says than to pretend it was isolated.
-  if (cmd.includes(root)) return real('in the project root — the check names it by absolute path');
+  // Either spelling counts: a check written against the root the caller handed us names the tree
+  // just as surely as one written against its resolved path.
+  if (cmd.includes(root) || cmd.includes(given))
+    return real('in the project root — the check names it by absolute path');
 
   const outside = needsRealTree(cmd);
   if (outside) return real(`in the project root, because ${outside}`);

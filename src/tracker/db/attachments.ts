@@ -52,7 +52,7 @@ export function base64Bytes(data: string): number {
  * base64 data URL — the webview sends exactly this shape, and a malformed one must be REFUSED
  * rather than stored as an image that will never open.
  */
-export function parseDataUrl(url: string): { mime: string; data: string } | null {
+export function parseDataUrl(url: string): null | { mime: string; data: string } {
   const m = /^data:([^;,]+);base64,(.*)$/s.exec(url.trim());
   if (!m) return null;
   const [, mime, data] = m;
@@ -85,7 +85,12 @@ export async function insertAttachment(
   }
   const [rows] = await db.query<[AttachmentRecord[]]>(
     'CREATE attachment SET name = $name, mime = $mime, data = $data, size = $size',
-    { name: input.name.trim() || 'attachment', mime: input.mime.trim() || 'application/octet-stream', data, size },
+    {
+      name: input.name.trim() || 'attachment',
+      mime: input.mime.trim() || 'application/octet-stream',
+      data,
+      size,
+    },
   );
   const row = rows?.[0];
   if (!row) throw new Error('insertAttachment: CREATE returned no row');
@@ -122,10 +127,7 @@ export async function captureAttachments(
 }
 
 /** One attachment by its short id (the `att:<sid>` an agent reads off a listing). */
-export async function attachmentBySid(
-  db: Surreal,
-  sid: string,
-): Promise<AttachmentRecord | null> {
+export async function attachmentBySid(db: Surreal, sid: string): Promise<AttachmentRecord | null> {
   const id = sid.replace(/^att(achment)?:/, '');
   const [rows] = await db.query<[AttachmentRecord[]]>('SELECT * FROM $id', {
     id: new RecordId('attachment', id),

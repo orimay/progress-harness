@@ -1,5 +1,6 @@
 import type { HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
 import { createPendingTracker } from './pending.ts';
+import { plain } from './plain.ts';
 
 declare const acquireVsCodeApi: () => {
   postMessage(msg: WebviewIntentBody & { id: string }): void;
@@ -9,7 +10,11 @@ const vscode = acquireVsCodeApi();
 
 const failureListeners = new Set<(message: string) => void>();
 
-const tracker = createPendingTracker({ post: msg => vscode.postMessage(msg) });
+const tracker = createPendingTracker({
+  post: msg => {
+    vscode.postMessage(plain(msg));
+  },
+});
 
 /**
  * Send and AWAIT — for a caller that wants to know, e.g. to keep its own control disabled, to

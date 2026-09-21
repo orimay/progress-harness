@@ -140,20 +140,86 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     await sup.stop();
   });
 
-  it('gives up on a message no worker processes instead of respawning forever', async () => {
+  it('comes back to a message no worker processes at a FLAT interval — and never gives up', async () => {
+    // THE CAP IS GONE (user ruling, 2026-09-20: it decided nothing and only put sticks in the
+    // wheels) AND THE BACKOFF THAT REPLACED IT WENT THE SAME WAY (2026-09-21: skipping more and
+    // more time decides nothing either). What used to happen here: three attempts, then `held`
+    // forever, with the message still in the queue and the board painting "all past the 3-attempt
+    // cap" at a reader who was not there to press a button; then: the same message, later and
+    // later, for ever. What happens now: the same steady interval however often it comes round.
+    //
+    // The other two lanes answer an empty-handed run by asking the judge, which writes the next
+    // worker a handoff onto the TASK. A message has no task context to enrich, nothing to split
+    // and nothing to freeze, so there is no ruling to ask for here — only the re-look.
     await insertMessage(db, 'a message nobody manages to process');
     const rec = recorder({ work: false, delayMs: 10 });
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: rec.spawn,
-      maxAttemptsPerMessage: 2,
+      retryWaitMs: 20,
     });
     sup.start();
 
-    await until(() => sup.state() === TriageState.held);
-    expect(rec.seen).toHaveLength(2);
-    await settle(300);
-    expect(rec.seen).toHaveLength(2);
+    await until(() => rec.seen.length >= 5, 8_000);
+    expect(rec.seen.length).toBeGreaterThanOrEqual(5);
+    // Every attempt was on that same message, and the lane called itself waiting, never held.
+    expect(new Set(rec.seen).size).toBe(1);
+    expect(sup.state()).not.toBe(TriageState.held);
+
+    await sup.stop();
+  });
+
+  it('rests BOTH stuck messages instead of alternating between them for ever', async () => {
+    // Measured in the extension log on 2026-09-21: message:y9l4he… and message:4jx2ny… served in
+    // turn every six seconds, all evening. The wait was recorded against whatever the selection
+    // had just landed on rather than against the message the worker had actually been given, so
+    // with two stuck messages each spawn overwrote the other one's wait and nothing ever rested.
+    // One stuck message could never have shown it: there, the two ids are the same.
+    await insertMessage(db, 'the first one nobody can process');
+    await insertMessage(db, 'the second one nobody can process');
+    const rec = recorder({ work: false, delayMs: 10 });
+    const said: string[] = [];
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      retryWaitMs: 60_000, // a minute: within this case, a rested message must not come round again
+      onState: (_state, detail) => said.push(detail),
+    });
+    sup.start();
+
+    await until(() => sup.state() === TriageState.idle, 5_000);
+    await settle(500);
+    // Each was tried once and then left alone — not one extra worker between them.
+    expect(rec.seen.length).toBe(2);
+    expect(new Set(rec.seen).size).toBe(2);
+    expect(said.at(-1)).toContain('has come back unprocessed');
+
+    await sup.stop();
+  });
+
+  it('serves a message that arrived later rather than blocking behind one that is waiting', async () => {
+    // A stuck head used to block the whole queue until it burned its attempts. It must not block
+    // it while it waits either: the wait is on the MESSAGE, not on the lane.
+    const stuck = await insertMessage(db, 'the one nobody can process');
+    const processed: string[] = [];
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async message => {
+        const key = String(message.id);
+        if (key === String(stuck.id)) return TriageSpawn.worked; // returns having done nothing
+        await markMessageProcessed(db, message.id as never);
+        processed.push(key);
+        return TriageSpawn.worked;
+      },
+      retryWaitMs: 60_000, // a minute: this case must not be waiting it out
+    });
+    sup.start();
+
+    await until(() => sup.state() === TriageState.idle);
+    const later = await insertMessage(db, 'a message behind the stuck one');
+
+    await until(() => processed.includes(String(later.id)), 8_000);
+    expect(processed).toEqual([String(later.id)]);
 
     await sup.stop();
   });

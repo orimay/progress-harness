@@ -177,7 +177,18 @@ describe('a held lane is explained by the reason it was actually held for', () =
   it('the source-guarded panel passes the reason through instead of hardcoding one', () => {
     const src = readFileSync(resolve(import.meta.dirname, 'components/RightNowPanel.vue'), 'utf8');
     expect(src).toContain('heldTitle(reason)');
-    expect(src).toContain('heldReason');
+    expect(src).toContain('laneReason');
+  });
+
+  it('paints the reason CLAMPED on the row while the hover keeps the whole of it', () => {
+    // A decision filed as a task carries its argument in its own title, and the supervisor quotes
+    // it — so the row was a paragraph of red text the width of the panel, which reads as a crash
+    // rather than as a lane waiting for a human. Clamped where it is PAINTED, never where it is
+    // explained: `phaseTitle` still gets the full sentence.
+    const src = readFileSync(resolve(import.meta.dirname, 'components/RightNowPanel.vue'), 'utf8');
+    expect(src).toContain('clamp(reason,');
+    expect(src).toContain('reason: shortReason');
+    expect(src).toContain('heldTitle(reason)');
   });
 });
 
