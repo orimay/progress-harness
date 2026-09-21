@@ -677,7 +677,7 @@ async function adoptRunningDaemon(
  * saw "something is listening and it serves `agent`" and adopted a daemon holding SOMEBODY ELSE'S
  * store. Every query then succeeded — the schema applies, `USE agent` works — and answered with
  * empty row sets, which is a board of zeros with an empty task list, an empty questions tab and no
- * error at all. USER REPORT, 2026-09-19: "доска снова потеряла все актуальные таски".
+ * error at all. USER REPORT, 2026-09-19: "the board lost all the current tasks again".
  *
  * A daemon is ours only if a process serving THIS root's store is the one listening there — the
  * same evidence `adoptStoreDaemon` already trusts, read from the holder's own command line.

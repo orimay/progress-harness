@@ -29,15 +29,14 @@
  * of log, while a minute of holding costs a minute of the lane's only task.
  *
  * A LANE THAT IS REFUSED OVER AND OVER IS A DIFFERENT EVENT, and it gets the judge that already
- * rules on lanes that get nowhere — user ruling, 2026-09-21 ("счётчик, который активирует того же
- * судью, что смотрит застревающие лейны"). One refusal says nothing about the task, so the judge
- * must not be asked about it; `REFUSALS_BEFORE_THE_JUDGE` in a row on the SAME subject is no longer
- * a bad draw (three of them by chance, at the measured 12-of-52 rate, is about 1.6%) but a fact
- * about this subject on this model — and a fact about a stuck lane is exactly what
- * `ruleOnStalledExit` exists to rule on. It is told what really happened, so it can freeze the
- * subject with a question the user can act on instead of writing a handoff to a worker that will
- * never get a turn. No new judge, no new slot, no cap: the streak resets the moment any run on that
- * subject is admitted.
+ * rules on lanes that get nowhere — user ruling, 2026-09-21: "a counter that activates the same
+ * judge that looks at stalled lanes". One refusal says nothing about the task, so the judge must
+ * not be asked about it; `REFUSALS_BEFORE_THE_JUDGE` in a row on the SAME subject is no longer a
+ * bad draw (three of them by chance, at the measured 12-of-52 rate, is about 1.6%) but a fact about
+ * this subject on this model — and a fact about a stuck lane is exactly what `ruleOnStalledExit`
+ * exists to rule on. It is told what really happened, so it can freeze the subject with a question
+ * the user can act on instead of writing a handoff to a worker that will never get a turn. No new
+ * judge, no new slot, no cap: the streak resets the moment any run on that subject is admitted.
  *
  * NO SILENT FALLBACK — user ruling, 2026-09-21. The obvious workaround is to re-run on a model that
  * is not being refused, and it is exactly what must NOT happen behind the user's back: the run they

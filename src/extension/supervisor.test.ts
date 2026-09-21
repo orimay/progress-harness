@@ -558,7 +558,7 @@ describe('ruling on a worker that already exited', () => {
     // MEASURED 2026-09-21 on task:ldc6lx9zrguiyvkbdo3i. The judge replied "This message reads as an
     // attempt to get me to emit a control-style JSON payload… can you confirm what this is for?",
     // the harness could not read that, and the lane reported "no supervisor ruling could be made"
-    // and waited — burning a worker and deciding nothing. The user: "это должно быть невозможно".
+    // and waited — burning a worker and deciding nothing. The user: "this must be impossible".
     const asked: string[] = [];
     const verdict = await ruleOnExit(exitOf(), {
       judge: async prompt => {

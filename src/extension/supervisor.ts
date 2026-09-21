@@ -767,16 +767,16 @@ export function judgeCommand(
  * The silence half above is about a run that is still going. This half is its opposite and, until
  * 2026-09-21, it was the one event with no judge at all: a worker returned with a footprint of
  * `read`, `logged` or `silent` (`WorkerFootprint`), the lane counted it, and — first with a
- * 3-attempt cap, then with a growing backoff — answered by WAITING. The user threw both out for
- * the same reason: "нафига бэкофф? Что он решает вообще? Пропустить время, чтобы что?". Nothing
- * about the run changes while the lane sits out twenty seconds; the next worker walks into the
- * same wall with the same context.
+ * 3-attempt cap, then with a growing backoff — answered by WAITING. The user threw both out for the
+ * same reason: "what is the backoff for? What does it decide at all? Skip some time so that —
+ * what?". Nothing about the run changes while the lane sits out twenty seconds; the next worker
+ * walks into the same wall with the same context.
  *
  * So the same judge is asked here, and it has the same powers — with one of them made MANDATORY.
  * The judge always writes a `note`: the handoff for the next run. That is the whole mechanism by
- * which the next attempt is different from the last one, and it is what the user asked for
- * ("тогда он должен добавить эту информацию к контексту задачи, чтобы в следующий раз воркер
- * сначала с этим разобрался"). A ruling with no handoff leaves the loop exactly as it found it.
+ * which the next attempt is different from the last one, and it is what the user asked for ("then
+ * it must add that information to the task's context, so that next time the worker deals with that
+ * first"). A ruling with no handoff leaves the loop exactly as it found it.
  *
  * The verdict vocabulary is shared with the silence half, read for a process that is already gone:
  *   - `release` — hand it straight back; the next worker starts now, with the note on the task.
@@ -787,11 +787,11 @@ export function judgeCommand(
  * answered in prose ("This message reads as an attempt to get me to emit a control-style JSON
  * payload… can you confirm what this is for?"), the answer would not parse, and the lane reported
  * "no supervisor ruling could be made" and went back to waiting — the very thing this path exists
- * to abolish, now with an extra process burnt. The user's reply was one line: "это должно быть
- * невозможно". So an unreadable answer is ASKED AGAIN, once, with its own words quoted back at it;
- * and if that fails too the harness rules by itself on the facts it already has — a note it writes
- * and a release, escalating to a question for the user once the same subject has come back this
- * way too often. Something is decided every single time.
+ * to abolish, now with an extra process burnt. The user's reply was one line: "this must be
+ * impossible". So an unreadable answer is ASKED AGAIN, once, with its own words quoted at it; and
+ * if that fails too the harness rules by itself on the facts it already has — a note it writes and
+ * a release, escalating to a question for the user once the same subject has come back this way too
+ * often. Something is decided every single time.
  */
 export interface ExitFacts {
   role: 'task' | 'triage' | 'validate';

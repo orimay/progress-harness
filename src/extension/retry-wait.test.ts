@@ -5,8 +5,8 @@ describe('the only wait left in the lanes', () => {
   it('is flat, not a growing punishment — the judge decides, the wait only re-asks', () => {
     // Deliberately asserted as a CONSTANT rather than as a function of a streak: the growing
     // backoff this replaced escalated a delay, which is the thing the user threw out (2026-09-21,
-    // "нафига бэкофф? Что он решает вообще?"). A lane that could not get a ruling asks again at a
-    // steady interval; nothing about the task gets worse because it asked twice.
+    // "what is the backoff for? What does it decide at all?"). A lane that could not get a ruling
+    // asks again at a steady interval; nothing about the task gets worse because it asked twice.
     expect(NO_RULING_WAIT_MS).toBe(60_000);
     expect(UNATTENDED_HOLD_MS).toBeGreaterThan(NO_RULING_WAIT_MS);
   });

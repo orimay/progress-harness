@@ -262,12 +262,12 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
 
   it('serves a task no worker moves straight again — the judge ruled, there is nothing to sit out', async () => {
     // THE CAP IS GONE (user ruling, 2026-09-20: it decided nothing and only put sticks in the
-    // wheels) AND SO IS THE BACKOFF THAT REPLACED IT (2026-09-21: "нафига бэкофф? Что он решает
-    // вообще? Пропустить время, чтобы что?"). What used to happen here: two attempts, then `held`
-    // forever; then: the same task served again, later and later each time, against the same wall.
-    // What happens now: `stalled` means the host has ALREADY put the exit to the judge, which
-    // wrote the next worker a handoff onto the task — so the next run has something the last one
-    // did not, and making it wait for that would only be spending time.
+    // wheels) AND SO IS THE BACKOFF THAT REPLACED IT (2026-09-21: "what is the backoff for? What
+    // does it decide at all? Skip some time so that — what?"). What used to happen here: two
+    // attempts, then `held` forever; then: the same task served again, later and later each time,
+    // against the same wall. What happens now: `stalled` means the host has ALREADY put the exit to
+    // the judge, which wrote the next worker a handoff onto the task — so the next run has
+    // something the last one did not, and making it wait for that would only be spending time.
     await insertTask(db, { title: 'a task nobody manages to finish', summary: 'stuck' }, NO_EMBED);
     const seen: string[] = [];
     const states: string[] = [];
@@ -876,10 +876,11 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
   });
 
   it('stops the worker without painting a word about it', async () => {
-    // USER RULING, 2026-09-21: "если лейн закончил задачу, процесс должен убиваться моментально и
-    // молча, без логов, это натуральное поведение для каждой задачи". The lane used to repaint
-    // itself `finishing up on <id>` here — a line the board got once per task, for the ordinary end
-    // of a worker. The task's own state change is the event; this is just the lane letting go.
+    // USER RULING, 2026-09-21: "if the lane has finished the task, the process must be killed
+    // instantly and silently, with no logs — that is the natural behaviour for every task". The
+    // lane used to repaint itself `finishing up on <id>` here — a line the board got once per task,
+    // for the ordinary end of a worker. The task's own state change is the event; this is just the
+    // lane letting go.
     await insertTask(db, { title: 'finished and gone from the tab', summary: 'g' }, NO_EMBED);
     const worker = lingerer('validating');
     const lines: string[] = [];

@@ -6,7 +6,14 @@
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
-  import { flowEdges, type FlowNodeData, flowNodes, flowSummary, LAYOUT } from '../flow-graph';
+  import {
+    flowEdges,
+    type FlowLayout,
+    type FlowNodeData,
+    flowNodes,
+    flowSummary,
+    layoutFor,
+  } from '../flow-graph';
   import { openTab, openTask } from '../nav';
 
   /**
@@ -28,8 +35,16 @@
   // how it stays off the root element as a stray DOM attribute.
   const props = defineProps<{ snapshot: BoardSnapshot; send?: (i: WebviewIntent) => void }>();
 
-  const nodes = computed(() => flowNodes(props.snapshot));
-  const edges = computed(() => flowEdges(props.snapshot));
+  /**
+   * The shape the canvas can hold — card width, how many columns, how much room the dashed way back
+   * needs. Re-derived from the canvas box below, so the graph is drawn to fit the space it is in
+   * rather than zoomed down inside it. The default is a plausible editor panel, replaced by the
+   * real measurement on the observer's first callback.
+   */
+  const layout = ref<FlowLayout>(layoutFor({ height: 700, width: 900 }));
+
+  const nodes = computed(() => flowNodes(props.snapshot, layout.value));
+  const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary(props.snapshot.counts));
 
   /** The stop the reader is looking INTO. Null = the graph alone, which is the resting state. */
@@ -39,25 +54,66 @@
     selected.value = selected.value === node.id ? null : node.id;
   };
 
-  // THE WHOLE PIPELINE STAYS IN VIEW. Opening the panel beside the graph takes a quarter of the
-  // canvas away, and a graph that was exactly fitted is then cut off at the right — the END of the
-  // pipeline, which is the part a reader is most likely to be looking for. The same happens when
-  // the window is resized, or when this webview is the narrow activity-bar view. So the refit
-  // hangs off the canvas's own size rather than off the click: one observer covers every cause.
+  // THE WHOLE PIPELINE STAYS IN VIEW, AT THE SIZE THE CANVAS CAN HOLD. Opening the panel beside the
+  // graph takes a quarter of the canvas away, and a graph that was exactly fitted is then cut off
+  // at the right — the END of the pipeline, which is the part a reader is most likely to be looking
+  // for. The same happens when the window is resized, or when this webview is the narrow
+  // activity-bar view. So both the SHAPE and the refit hang off the canvas's own size rather than
+  // off the click: one observer covers every cause.
   const { fitView } = useVueFlow();
   const canvas = ref<HTMLElement | null>(null);
   let observer: null | ResizeObserver = null;
   onMounted(() => {
     if (!canvas.value || typeof ResizeObserver === 'undefined') return;
-    observer = new ResizeObserver(() => {
-      // Padding wide enough for the WAYS BACK. `fitView` fits the nodes' box, and the dashed
-      // return arrows are the only thing drawn outside it — a failed check loops out past the
-      // left edge of the column, and at a tight padding its label was sliced off by the canvas.
-      void nextTick(() => fitView({ padding: 0.26, duration: 200 }));
+    observer = new ResizeObserver(([entry]) => {
+      // `contentRect`, not the element's own box: it is the space INSIDE the frame's padding, which
+      // is what Vue Flow actually gets to draw in.
+      const box = entry?.contentRect;
+      if (!box || box.width < 1 || box.height < 1) return;
+      layout.value = layoutFor(box);
+      // Refit with that shape's own gutter: `fitView` fits the NODES, and the dashed way back is
+      // the one thing drawn outside them. Per-side PIXELS rather than one fraction, so the ~60px
+      // the way back's label needs on the left is not also charged to the other three sides.
+      //
+      // A FRAME LATER, not just a tick. `nextTick` gets the new card width into the DOM, but Vue
+      // Flow measures every node with a ResizeObserver of its own and fits the box it last
+      // MEASURED — so fitting inside the tick fits the previous width, picks a zoom too big for
+      // the real graph, and pushes the right-hand column off the edge of the canvas. Measured: the
+      // "Waiting on you" card was cut in half by exactly that.
+      void nextTick(() =>
+        requestAnimationFrame(() => fitView({ duration: 200, padding: layout.value.fitPadding })),
+      );
     });
     observer.observe(canvas.value);
   });
   onBeforeUnmount(() => observer?.disconnect());
+
+  /**
+   * THE GRAPH TAKES THE REST OF THE WINDOW — measured, not `100vh` minus a constant.
+   *
+   * The fit is limited by the HEIGHT on any canvas wide enough to read, so every pixel here is a
+   * bigger, more legible graph, and the only honest source for "the rest" is where this element
+   * actually starts. A constant cannot be right: the shell above is a sticky bar whose height
+   * changes on its own as the status pills and the tab strip wrap, which is most of the time in the
+   * activity-bar view — measured at 360px wide it is 243px tall, not the 170px an editor panel
+   * shows, and the difference hung the canvas below the fold with a scrollbar to reach it.
+   *
+   * `offsetTop` is a LAYOUT position, so it does not move when the page scrolls and this cannot
+   * chase its own tail. Only the width the bar wraps at changes it, which is a window resize.
+   */
+  const SHELL_FOOT = 16;
+  const MIN_BODY = 380;
+  const body = ref<HTMLElement | null>(null);
+  const bodyHeight = ref('60vh');
+  const measureBody = () => {
+    const el = body.value;
+    if (el) {
+      bodyHeight.value = `${Math.max(window.innerHeight - el.offsetTop - SHELL_FOOT, MIN_BODY)}px`;
+    }
+  };
+  onMounted(() => void nextTick(measureBody));
+  onMounted(() => window.addEventListener('resize', measureBody));
+  onBeforeUnmount(() => window.removeEventListener('resize', measureBody));
 
   const countText = (data: FlowNodeData) => (data.count === null ? '—' : String(data.count));
   const nodeTitle = (data: FlowNodeData) =>
@@ -72,20 +128,14 @@
       // column with no height of its own, and a graph canvas with no height renders as nothing.
       // Stacks on a narrow panel — this same webview is also the activity-bar view.
       //
-      // TALL, BECAUSE THE PIPELINE IS. The graph runs downwards and is barely two cards wide, so
-      // `fitView` is limited by the HEIGHT: every viewport unit here is legible stops, and a short
-      // canvas is what shrinks them. This is the graph's own shape (about 1:2) against the height
-      // a side panel actually has.
-      // Two heights, because two things limit the fit. Wide, the canvas is limited by its HEIGHT
-      // and every extra bit of it is a bigger, more legible graph. Narrow — the side panel — it is
-      // limited by the WIDTH instead, so height past what the fitted graph needs is empty band.
-      body: 'flex flex-col lg:flex-row gap-2 h-[54vh] lg:h-[78vh] min-h-[380px]',
-      // A GUTTER ROUND THE GRAPH. `fitView` fits the NODES, and the dashed way back is drawn
-      // outside them — at no padding here its label was sliced in half by this border. Padding on
-      // the frame rather than in `fitView`, because `fitView` padding buys the slack by zooming
-      // the whole graph down, and at side-panel width every percent of that is legibility.
+      // The HEIGHT is an inline style, measured — see `measureBody`. Everything else is here.
+      body: 'flex flex-col lg:flex-row gap-2',
+      // Barely any padding on the FRAME. The gutter the dashed way back needs is asked for in
+      // `fitView`'s own per-side pixels (`FlowLayout.fitPadding`), where it is charged to the one
+      // side that needs it; padding here is charged to all four and to the fit as well. What is
+      // left is the hairline that keeps the background pattern off the rounded border.
       canvas:
-        'flex-1 min-w-0 rounded-xl border border-zinc-800/70 bg-zinc-950/40 overflow-hidden relative p-4',
+        'flex-1 min-w-0 rounded-xl border border-zinc-800/70 bg-zinc-950/40 overflow-hidden relative p-px',
       card: 'rounded-lg border bg-zinc-900/80 px-3 py-2 text-left cursor-pointer transition-colors',
       value: 'text-xl font-semibold tabular-nums leading-none',
       label: 'text-[12px] font-medium text-zinc-200 mt-1 leading-tight',
@@ -138,7 +188,11 @@
       </p>
     </div>
 
-    <div :class="ui.body()">
+    <div
+      ref="body"
+      :class="ui.body()"
+      :style="{ height: bodyHeight }"
+    >
       <div
         ref="canvas"
         :class="ui.canvas()"
@@ -149,7 +203,7 @@
           :nodes-draggable="false"
           :nodes-connectable="false"
           :edges-updatable="false"
-          :min-zoom="0.4"
+          :min-zoom="0.2"
           :max-zoom="1.6"
           fit-view-on-init
           class="h-full w-full"
@@ -182,7 +236,7 @@
                   picked: selected === id,
                 })
               "
-              :style="{ width: `${LAYOUT.width}px` }"
+              :style="{ width: `${layout.width}px` }"
               :title="nodeTitle(data)"
               :aria-label="`${data.stop.label}: ${data.count ?? 'not read'} — ${nodeTitle(data)}`"
             >

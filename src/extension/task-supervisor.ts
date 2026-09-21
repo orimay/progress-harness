@@ -308,12 +308,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     if (now === 'in_progress') return;
     signalled = String(running.id);
     deps.stopWorker?.(running, now);
-    // AND NOTHING IS SAID ABOUT IT — user ruling, 2026-09-21 ("процесс должен убиваться моментально
-    // и молча, без логов, это натуральное поведение для каждой задачи"). This fires on every task
-    // the lane finishes, so the earlier `finishing up on <id>` lane state was a line the board got
-    // once per task for the ordinary end of a worker. The state the row moved to is the event, and
-    // the lane goes on saying `task worker on <id>` for the seconds until the process exits — which
-    // is true: it is still holding that process, and it stops holding it the moment it is gone.
+    // AND NOTHING IS SAID ABOUT IT — user ruling, 2026-09-21: "the process must be killed instantly
+    // and silently, with no logs — that is the natural behaviour for every task". This fires on
+    // every task the lane finishes, so the earlier `finishing up on <id>` lane state was a line the
+    // board got once per task for the ordinary end of a worker. The state the row moved to is the
+    // event, and the lane goes on saying `task worker on <id>` for the seconds until the process
+    // exits — which is true: it is still holding that process, and it stops holding it the moment
+    // it is gone.
   };
 
   /**

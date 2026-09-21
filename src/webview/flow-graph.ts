@@ -31,9 +31,13 @@ export interface FlowStop {
   title: string;
   tone: FlowTone;
   /**
-   * Where the stop sits, turned into pixels by `LAYOUT`. `step` = how far along the pipeline, and
-   * the pipeline runs DOWNWARDS; `branch` = 0 on the main line, 1 in the column beside it, where
-   * the two places work waits (on other tasks, on you) sit next to the stage they came from.
+   * Where the stop sits, turned into pixels by `layoutFor`. `step` = how far along the pipeline,
+   * and the pipeline runs DOWNWARDS; `branch` = which side of the main line the stop stands on —
+   * 0 on the line itself, -1 in the column to its left, +1 in the column to its right — so the two
+   * places work waits (on other tasks, on you) sit beside the stage they came from.
+   *
+   * A canvas too narrow for three columns folds both branches onto the right. That is the
+   * LAYOUT's decision (`layoutFor`), not the stop's: the stop only says which side it prefers.
    */
   step: number;
   branch: number;
@@ -101,7 +105,7 @@ export const FLOW_STOPS: FlowStop[] = [
       'Tasks that cannot be picked up yet because something else has to finish first — an unfinished task they are blocked by, or their own children (a parent is blocked by its children, always). Nothing is wrong with them and they are not waiting on you: they become ready on their own as the work under them finishes.',
     tone: 'neutral',
     step: 2,
-    branch: 1,
+    branch: -1,
     holds: 'tasks',
   },
   {
@@ -224,20 +228,128 @@ export const FLOW_LINKS: FlowLink[] = [
 ];
 
 /**
- * Pixel geometry. Fixed rather than auto-laid-out: the pipeline has ONE correct reading order, and
- * a force layout would re-decide it on every repaint.
+ * PIXEL GEOMETRY, MEASURED AGAINST THE CANVAS RATHER THAN FIXED.
  *
- * Both steps are deliberately wider than the card they move past, because the gap between cards is
- * where an ARROW'S LABEL goes: `y` at a tighter step put the words on top of the card below, and
- * `x` at a tighter one (a 28px channel) put "blockers finish" and "worker asks you" straight
- * through the side of the two cards they run between. `x` is the one sideways move there is — the
- * branch column — so the graph stays two cards and one label wide, which is what lets it be read
- * in the side panel instead of zoomed out to nothing.
+ * `fitView` scales the graph down until BOTH axes fit, so whichever axis runs out first decides how
+ * big every card is drawn. The pipeline's HEIGHT is not negotiable — six stages, each needing room
+ * under it for the arrow's label — so on a wide editor panel the height was the only constraint
+ * that ever bound: the graph was fitted to it, drawn at about 0.73, and left two thirds of the
+ * canvas empty down either side. No amount of padding tuning recovers those pixels, because a shape
+ * narrower than the canvas cannot be made to fill it by zooming.
+ *
+ * So the geometry is a FUNCTION OF THE CANVAS BOX. The vertical rhythm stays a constant; the card
+ * width and the number of columns are spent out of the width budget the height leaves over. The
+ * reading order is still fixed — nothing here is a force layout that could re-decide it.
  */
-export const LAYOUT = { x: 256, y: 132, width: 172, height: 92 } as const;
 
-export function stopPosition(stop: FlowStop): { x: number; y: number } {
-  return { x: stop.branch * LAYOUT.x, y: stop.step * LAYOUT.y };
+/** One stage to the next, down the pipeline. The gap is where the arrow's label is written: at a
+ * tighter step the words landed on top of the card below. */
+const STEP_Y = 132;
+/** The tallest a stop card gets — count, label, hint, and both extra lines. */
+const CARD_H = 92;
+/** Narrower than this and a two-word label wraps to four lines. */
+const MIN_CARD_W = 172;
+/** Wider than this a card is mostly empty: the extra pixels stop buying legibility. */
+const MAX_CARD_W = 320;
+/** The channel between two columns, which is where the arrow BETWEEN them writes its label. At a
+ * 28px channel "blockers done" and "worker asks" ran straight through the side of both cards, and
+ * at 84 their background boxes still sat right up against the arrowhead and the card. */
+const CHANNEL = 110;
+/** Width left over once the cards are as wide as they are worth is spent here instead, up to this
+ * — past it the arrows are long runs of nothing and the graph reads as scattered. */
+const MAX_CHANNEL = 200;
+/** How far past the last card the dashed way back swings, and the room its label then needs. Both
+ * are GRAPH pixels: the detour is drawn in the graph's own coordinates, so what it costs the
+ * canvas is this times whatever zoom the fit lands on. */
+const WAY_BACK_LANE = 32;
+const WAY_BACK_GUTTER = 60;
+/** Breathing room, in CANVAS pixels, on the three sides nothing is drawn outside. */
+const EDGE = 12;
+
+export interface FlowLayout {
+  /** How far apart two columns' left edges sit. */
+  x: number;
+  /** How far apart two stages sit, down the pipeline. */
+  y: number;
+  /** How wide a stop card is drawn. */
+  width: number;
+  /** The tallest a stop card gets — what the vertical rhythm is measured against. */
+  height: number;
+  /**
+   * 3 = the two waiting stops stand on OPPOSITE sides of the main line, which is what makes the
+   * graph wide enough to fill a wide canvas. 2 = both fold to its right, the only shape that fits
+   * the activity-bar side panel.
+   */
+  columns: 2 | 3;
+  /** How far left of the main column the dashed way back swings, clear of every card it skips. */
+  wayBackOffset: number;
+  /**
+   * What `fitView` has to keep clear, per side, in CANVAS pixels. Asymmetric on purpose: `fitView`
+   * fits the NODES, and the only thing drawn outside them is the dashed way back down the left,
+   * whose label the canvas edge sliced in half at a tight padding. A single FRACTION has to buy
+   * those ~60px on all four sides at once — which is the fat margin the reader was looking at.
+   */
+  fitPadding: { bottom: string; left: string; right: string; top: string };
+}
+
+const clamp = (low: number, value: number, high: number) => Math.min(Math.max(value, low), high);
+
+/**
+ * The shape this canvas wants. Pure arithmetic, so it can be asserted without mounting anything.
+ *
+ * Read it as one budget, spent in order: the height fixes the zoom, the zoom turns the canvas's
+ * width into a width budget in GRAPH pixels, and that budget buys columns, then card width, then —
+ * only once a card is as wide as it is worth being — a roomier channel between the columns.
+ */
+export function layoutFor(canvas: { height: number; width: number }): FlowLayout {
+  const graphHeight = 5 * STEP_Y + CARD_H;
+  // The zoom the HEIGHT allows. On any canvas wide enough to read, this is the zoom `fitView` will
+  // land on, because the pipeline is much taller than it is wide.
+  const heightZoom = Math.max(canvas.height - 2 * EDGE, 1) / graphHeight;
+  // ...so this is how many graph pixels of WIDTH there are to spend. Whatever the shape does not
+  // spend out of it is exactly the empty band down either side of the graph.
+  const budget = Math.max(canvas.width / heightZoom - WAY_BACK_GUTTER, MIN_CARD_W);
+  const columns = budget >= 3 * MIN_CARD_W + 2 * CHANNEL ? 3 : 2;
+  const width = Math.round(
+    clamp(MIN_CARD_W, (budget - (columns - 1) * CHANNEL) / columns, MAX_CARD_W),
+  );
+  const channel = Math.round(
+    clamp(CHANNEL, (budget - columns * width) / (columns - 1), MAX_CHANNEL),
+  );
+  const x = width + channel;
+  const graphWidth = columns * width + (columns - 1) * channel;
+  // What the fit will actually land on, now the shape is known — needed here only to price the way
+  // back's gutter, which is a graph-pixel distance being asked for in canvas pixels.
+  const zoom = Math.min(
+    Math.max(canvas.width - EDGE, 1) / (graphWidth + WAY_BACK_GUTTER),
+    heightZoom,
+  );
+  return {
+    x,
+    y: STEP_Y,
+    width,
+    height: CARD_H,
+    columns,
+    // Three columns put a real column where the way back used to run, so it swings clear of that
+    // one as well — otherwise it shares a channel with the arrows already crossing it, and two
+    // labels land on the same pixels.
+    wayBackOffset: (columns === 3 ? x : 0) + WAY_BACK_LANE,
+    fitPadding: {
+      bottom: `${EDGE}px`,
+      left: `${Math.round(WAY_BACK_GUTTER * zoom) + EDGE}px`,
+      right: `${EDGE}px`,
+      top: `${EDGE}px`,
+    },
+  };
+}
+
+/** Which column a stop really stands in. Two columns fold both branches onto the same side. */
+function columnOf(stop: FlowStop, layout: FlowLayout): number {
+  return layout.columns === 3 ? stop.branch : Math.abs(stop.branch);
+}
+
+export function stopPosition(stop: FlowStop, layout: FlowLayout): { x: number; y: number } {
+  return { x: columnOf(stop, layout) * layout.x, y: stop.step * layout.y };
 }
 
 /**
@@ -245,22 +357,26 @@ export function stopPosition(stop: FlowStop): { x: number; y: number } {
  *
  * Every stop carries a handle on each of its four sides, so an arrow can always take the short way
  * round instead of the default one. The pipeline runs downwards, so a step forward leaves the
- * BOTTOM edge; a move out to the branch column leaves the right; a way BACK out of that column
- * returns through its left edge, and the long way back up the main line (a failed check) goes out
- * the left and comes in the left — around the pipeline rather than straight through the cards it
- * skips. Each side has a source handle and a target handle; they sit in the same place and are
+ * BOTTOM edge; a move RIGHTWARDS between columns leaves the right edge and arrives at the left, a
+ * move leftwards the other way about, and the long way back up the main line (a failed check) goes
+ * out the left and comes in the left — around the pipeline rather than straight through the cards
+ * it skips. Each side has a source handle and a target handle; they sit in the same place and are
  * invisible, and both are needed because a handle in Vue Flow is one or the other, not both.
+ *
+ * It is the COLUMN a stop ends up in that decides this, not its declared `branch` — the same two
+ * stops face each other from different sides once a narrow canvas folds the columns (`columnOf`).
  */
 export function linkHandles(
   from: FlowStop,
   to: FlowStop,
+  layout: FlowLayout,
 ): { sourceHandle: string; targetHandle: string } {
   const dstep = to.step - from.step;
-  const dbranch = to.branch - from.branch;
-  // Out to the branch column, at the same stage: straight across.
-  if (dbranch > 0) return { sourceHandle: 'r-s', targetHandle: 'l-t' };
-  // Back in from the branch column — across, or up and across.
-  if (dbranch < 0) return { sourceHandle: 'l-s', targetHandle: 'r-t' };
+  const dcolumn = columnOf(to, layout) - columnOf(from, layout);
+  // Rightwards between columns, at the same stage: straight across.
+  if (dcolumn > 0) return { sourceHandle: 'r-s', targetHandle: 'l-t' };
+  // Leftwards — across, or up and across.
+  if (dcolumn < 0) return { sourceHandle: 'l-s', targetHandle: 'r-t' };
   // Along the main line: down is the pipeline, up is the exception that goes around it.
   return dstep > 0
     ? { sourceHandle: 'b-s', targetHandle: 't-t' }
@@ -344,11 +460,11 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
   return agents.filter(a => a.alive && a.role === stop.lane).length;
 }
 
-export function flowNodes(snapshot: BoardSnapshot): FlowNode[] {
+export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
   return FLOW_STOPS.map(stop => ({
     id: stop.key,
     type: 'stop' as const,
-    position: stopPosition(stop),
+    position: stopPosition(stop, layout),
     data: {
       stop,
       count: countAt(snapshot.counts, stop.key),
@@ -376,7 +492,7 @@ function countAt(counts: BoardCounts, key: keyof BoardCounts): null | number {
  * something at its source AND a worker at its destination to take it. A board at rest is still,
  * so the movement on screen means something rather than being decoration.
  */
-export function flowEdges(snapshot: BoardSnapshot): FlowEdge[] {
+export function flowEdges(snapshot: BoardSnapshot, layout: FlowLayout): FlowEdge[] {
   return FLOW_LINKS.map(link => {
     const source = FLOW_STOPS.find(s => s.key === link.from);
     const target = FLOW_STOPS.find(s => s.key === link.to);
@@ -389,9 +505,12 @@ export function flowEdges(snapshot: BoardSnapshot): FlowEdge[] {
       id: `${link.from}->${link.to}`,
       source: link.from,
       target: link.to,
-      ...linkHandles(source, target),
-      ...(target.branch === source.branch && target.step < source.step
-        ? { type: 'smoothstep' as const, pathOptions: { offset: 32, borderRadius: 12 } }
+      ...linkHandles(source, target, layout),
+      ...(columnOf(target, layout) === columnOf(source, layout) && target.step < source.step
+        ? {
+            type: 'smoothstep' as const,
+            pathOptions: { offset: layout.wayBackOffset, borderRadius: 12 },
+          }
         : {}),
       label: link.label,
       animated: moving,

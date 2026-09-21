@@ -5,11 +5,11 @@ import { describe, expect, it } from 'vitest';
 /**
  * THE START/PAUSE BUTTON MUST NOT NAME THE OPPOSITE ACT WHILE IT WAITS.
  *
- * Reported 2026-09-21: "когда я сказал начать работу, увидел на кнопке pausing..." — pressing Start
- * painted "Pausing…". Not a race and not a wrong flag: `setPaused` is optimistic, so `lane.paused`
- * flips on the click, which swaps WHICH button renders, while `pausedBusy` stays true until the host
- * answers. The rendered button is therefore the one for the NEXT act, and its busy text has to name
- * the act in flight — the one that just flipped the flag — not its own.
+ * Reported 2026-09-21: "when I said start working, I saw 'pausing...' on the button" — pressing
+ * Start painted "Pausing…". Not a race and not a wrong flag: `setPaused` is optimistic, so
+ * `lane.paused` flips on the click, which swaps WHICH button renders, while `pausedBusy` stays true
+ * until the host answers. The rendered button is therefore the one for the NEXT act, and its busy
+ * text has to name the act in flight — the one that just flipped the flag — not its own.
  *
  * Asserted on the source: this is a `.vue` template, and the rendered proof is the playwright run
  * against `dist/web/preview.html` (same division as `board-controls.test.ts`).

@@ -6,10 +6,10 @@ import { describe, expect, it } from 'vitest';
  * THE TWO LANES STOP CHECKING THE SAME THING TWICE — and the seam between them is a PROMPT, on
  * purpose.
  *
- * USER RULING, 2026-09-21, translated: "the harness can run in any programming environment (or
- * even a non-programming one). Maybe some of it should be trusted to the worker — just write the
- * prompt so that it honestly says what it did and what the results were. It is unlikely to lie;
- * the requests just have to lead it to honest answers."
+ * USER RULING, 2026-09-21: "the harness can run in any programming environment (or even a
+ * non-programming one). Maybe some of it should be trusted to the worker — just write the prompt so
+ * that it honestly says what it did and what the results were. It is unlikely to lie; the requests
+ * just have to lead it to honest answers."
  *
  * So there is NO new mechanism here, and that is the decision: the harness works whatever the
  * project is, so it cannot own a suite to run on the worker's behalf. What it can do is ask for an

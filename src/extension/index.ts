@@ -1558,10 +1558,10 @@ function reportModelRefusal(opts: {
  * The history is worth keeping because the mistake was made twice. First the lanes counted: three
  * fruitless runs and the lane latched `held` until a human pressed a button. Then they waited: a
  * backoff that grew 5s, 10s, 20s… and never gave up. The user threw out both, the second one on
- * 2026-09-21 — "нафига бэкофф? Что он решает вообще? Пропустить время, чтобы что?" — and the
- * objection is unanswerable. A run that did nothing leaves the task exactly as it was; the next
- * worker gets the same context and walks into the same wall, whether it starts now or in five
- * minutes. The delay bought nothing but delay.
+ * 2026-09-21 — "what is the backoff for? What does it decide at all? Skip some time so that —
+ * what?" — and the objection is unanswerable. A run that did nothing leaves the task exactly as it
+ * was; the next worker gets the same context and walks into the same wall, whether it starts now or
+ * in five minutes. The delay bought nothing but delay.
  *
  * What changes the next run is CONTEXT, and there is already something that can write it: the
  * judge. It reads the dead run's transcript, its step calls and the task itself, and it rules —
@@ -1684,9 +1684,9 @@ async function ruleOnStalledExit(opts: {
 
   void queueSnapshotPush();
   // BELT AND BRACES. `ruleOnExit` does not return `wait` any more — an unreadable judge is asked
-  // again and then ruled on by the harness itself (user, 2026-09-21: "это должно быть
-  // невозможно") — so this is unreachable by construction and kept only so that a future verdict
-  // this host does not understand degrades into a re-look rather than into a silent no-op.
+  // again and then ruled on by the harness itself (user, 2026-09-21: "this must be impossible") —
+  // so this is unreachable by construction and kept only so that a future verdict this host does
+  // not understand degrades into a re-look rather than into a silent no-op.
   if (verdict.action === 'wait') {
     clearSupervision(lane);
     return 'wait';
@@ -2160,13 +2160,13 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
     // The task left `in_progress`, so the process spawned for it has no work left — SIGTERM its
     // group (`stopWorkersFor`) and let the spawn promise settle when it exits.
     //
-    // SILENTLY, AND FOR EVERY TASK — user ruling, 2026-09-21 ("если лейн закончил задачу, процесс
-    // должен убиваться моментально и молча, без логов, это натуральное поведение для каждой
-    // задачи"). The first cut logged the stop and put it in the feed as an event worth seeing. It
-    // is not one: a worker ends this way on EVERY task the lane finishes, so the line said nothing
-    // that the completion itself did not already say, once per task, in the log and the feed. What
-    // is still visible is the task's own state change, which is the fact; the process ending is
-    // just how the lane holds its one slot.
+    // SILENTLY, AND FOR EVERY TASK — user ruling, 2026-09-21: "if the lane has finished the task,
+    // the process must be killed instantly and silently, with no logs — that is the natural
+    // behaviour for every task". The first cut logged the stop and put it in the feed as an event
+    // worth seeing. It is not one: a worker ends this way on EVERY task the lane finishes, so the
+    // line said nothing that the completion itself did not already say, once per task, in the log
+    // and the feed. What is still visible is the task's own state change, which is the fact; the
+    // process ending is just how the lane holds its one slot.
     stopWorker: task => {
       // Scoped to THIS lane's role: a validator may legitimately be running on the same task id,
       // and it answers to the validate lane's own claim, not to this one.
