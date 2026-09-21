@@ -485,13 +485,14 @@ async function briefText(
    * WHAT A FINISHED CRITERION HAS TO SAY, and why the worker is ASKED for the truth rather than
    * policed into it.
    *
-   * USER RULING, 2026-09-21, translated: "maybe some of it should be trusted to the worker — just
-   * write the prompt so that it honestly says what it did and what the results were. It is unlikely
-   * to lie; the requests just have to lead it to honest answers." The harness runs in any environment — there is no
-   * fixed suite it could execute on the worker's behalf, and a mechanism that tried would be a
-   * mechanism that only works in a JavaScript repo. So the reliable part is not enforcement, it is
-   * the SHAPE of the answer: a `checked` a reader can repeat and a `result` that quotes what came
-   * back can be re-run by the validator in seconds, which is what makes trusting it cheap.
+   * USER RULING, 2026-09-21: "maybe some of it should be trusted to the worker — just write the
+   * prompt so that it honestly says what it did and what the results were. It is unlikely to lie;
+   * the requests just have to lead it to honest answers." The harness runs in any environment —
+   * there is no fixed suite it could execute on the worker's behalf, and a mechanism that tried
+   * would be a mechanism that only works in a JavaScript repo. So the reliable part is not
+   * enforcement, it is the SHAPE of the answer: a `checked` a reader can repeat and a `result` that
+   * quotes what came back can be re-run by the validator in seconds, which is what makes trusting
+   * it cheap.
    *
    * The pressure to fake a pass is what this removes. The per-AC gate (`acCheckProblem` in
    * `step.ts`) refuses an empty or vacuous check, and a worker one criterion short of a completion
@@ -509,6 +510,34 @@ async function briefText(
     '({"page":"progress","task":"<id>","text":"[finding] AC<N> not verified — <why>"}), and finish the run or hand the task back. ' +
     'That is the cheap move and nobody is penalised for it: a VALIDATOR re-runs the commands you named, so a pass you did not see ' +
     'fails there and returns as a rejection on this task with your log beside it, while a criterion you flagged tells it exactly where to look.';
+  /**
+   * CRITERIA FIRST, AND CRITERIA ADDED AS THEY ARE FOUND — a POINTER into the tracker topic that
+   * holds the whole doctrine (`criteria` in `HELP_TOPICS`, `src/tracker/step.ts`).
+   *
+   * USER RULING, 2026-09-21: "coming up with ACs ahead of time is a nice thing, just also allow to
+   * add new ones, as they may get discovered in the process of creation, as if it was TDD in a way,
+   * where we first add specs, and then make sure we comply. This must be a part of prompts, to
+   * never miss it on any stage where it is needed, but properly organized, if needed, to not blow
+   * prompts."
+   *
+   * Both halves are needed together, because each without the other is a failure mode the lanes
+   * already produced: criteria written up front and never added to make the worker do the narrow
+   * thing it was filed for and leave what it learned on the floor; additions with no "written
+   * first" make the criteria a report of whatever got built. So the brief carries the two facts
+   * that change what a worker DOES — the criteria are the spec, and a discovered one is appended
+   * (`revise`, append-only) and then satisfied — and the topic carries the rest. This line reaches
+   * the TRIAGE brief too: the fresh-task tail is shared, and triage is the stage that writes the
+   * criteria in the first place.
+   */
+  const criteriaRule =
+    'THE ACCEPTANCE CRITERIA ARE THE SPEC, AND THEY COME FIRST — test-first, not a form filled in at the end: ' +
+    'when you FILE work (triage, capture, extend) the criteria are written before anyone executes it, each naming what would prove it; ' +
+    'when you DO work, making them true IS the work. ' +
+    'If the work reveals a demand they do not cover — an edge case, another caller, a second surface the same fix has to reach — ' +
+    'ADD it instead of carrying it in your head: {"page":"revise","task":"<id>","acs":["<the new criterion>"]} appends and dedupes, ' +
+    'so nothing already agreed is lost. Log why it appeared, then satisfy it in this run or file that piece as a child task. ' +
+    'From then on it is part of the contract, checked like any other. NEVER drop a criterion to make a completion pass. ' +
+    'Full rule, including what "acDrops" is actually for: {"help":"criteria"}.';
   /**
    * No nested agents, in the brief as well as on the pages.
    *
@@ -531,6 +560,13 @@ async function briefText(
       ? [
           'You have ONE job and ONE task: the verdict on the task named above. You have no backlog. Do not start, pick up, or work any other task, and do not spawn subagents — if a page names another task, that is not an instruction to you.',
           'Read the task with {"page":"start","task":"<id>"}. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs).',
+          // The other half of the AC-spec-first ruling (2026-09-21). A worker is briefed to APPEND
+          // a criterion the work reveals, and that only holds if the lane that judges it treats an
+          // appended criterion as binding: a validator calling the extra one scope creep would
+          // teach every worker to keep its discoveries out of the tracker, which is the behaviour
+          // the ruling exists to get rid of.
+          'Judge the criteria the task carries NOW, including any APPENDED while the work ran — one the worker discovered and added is part of the contract, not a moved goalpost, and it is checked exactly like the ones filed up front. ' +
+            'The reverse is a finding: a criterion that was on the task and is no longer there was dropped to make this completion pass, and it belongs in your reject.',
           // USER RULING, 2026-09-21: stop the two lanes doing the same work twice. This line used
           // to end "Do NOT trust the task worker", which read as "start from nothing" — so the
           // validator re-invented a way to check every criterion the worker had already named a
@@ -569,6 +605,7 @@ async function briefText(
             'THEN do exactly what the ▶ NEXT STEP line on the work page says. If it needs several steps, they are the outline of this run.',
             progressRule,
             acHonestyRule,
+            criteriaRule,
             writingRule,
             noSubagentsRule,
             'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks — never merely because you have written down what you would do next.',
@@ -578,6 +615,7 @@ async function briefText(
             `Start from this page:\n${next}`,
             progressRule,
             acHonestyRule,
+            criteriaRule,
             writingRule,
             noSubagentsRule,
             'Do the ONE unit of work, then return when done or blocked. Park decisions as questions.',

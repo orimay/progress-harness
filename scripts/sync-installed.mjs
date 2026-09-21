@@ -11,8 +11,14 @@
  * configuration DEFAULTS come from there, not from the project. The installed copy had sat at
  * `workerTimeout: 180000` while the project had raised it to 1800000, which silently killed every
  * task worker after three minutes even though the source said otherwise.
+ *
+ * `@huggingface/transformers` is LINKED, not copied. It is external to the bundle (see
+ * `vite.ext.config.ts`), so `dist/guide-cli.cjs` resolves it by walking up from the INSTALLED
+ * folder — which has only the two deps `vsce` packed. Without this link the installed copy falls
+ * back to zero vectors and every similarity search scores `NaN`. A symlink because the real tree
+ * is ~345 MB of onnxruntime; `vsce` still ships neither (see `package-vsix.mjs`'s RUNTIME_DEPS).
  */
-import { cpSync, existsSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,4 +44,25 @@ if (!existsSync(join(installed, 'package.json'))) {
 rmSync(join(installed, 'dist'), { recursive: true, force: true });
 cpSync(distSrc, join(installed, 'dist'), { recursive: true });
 cpSync(join(projectRoot, 'package.json'), join(installed, 'package.json'));
+
+/** Link one workspace package into the installed tree's `node_modules`, replacing any stale link. */
+function linkDep(name) {
+  const src = join(projectRoot, 'node_modules', name);
+  const dest = join(installed, 'node_modules', name);
+  if (!existsSync(src)) {
+    console.error(`sync-installed: ${name} is not installed — skipping link (searches stay unranked).`);
+    return;
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  // `lstat`, not `exists`: a link pointing at a since-removed store path reads as missing.
+  try {
+    lstatSync(dest);
+    rmSync(dest, { recursive: true, force: true });
+  } catch {
+    // nothing there yet
+  }
+  symlinkSync(src, dest, 'dir');
+}
+
+linkDep('@huggingface/transformers');
 console.log(`sync-installed: copied dist/ + package.json → ${installed}`);

@@ -192,6 +192,65 @@ export async function attachmentsForTask(
 }
 
 /**
+ * An attachment row read WITHOUT its bytes. Every surface that only LISTS attachments wants this:
+ * `data` is up to 12 MB of base64 per row, and a listing never looks at it.
+ */
+export type AttachmentMeta = Omit<AttachmentRecord, 'data'>;
+
+/** The two fields of a message the task→attachment walk needs. */
+export type MessageAttachments = Pick<MessageRecord, 'attachments' | 'id'>;
+
+/**
+ * `attachmentsForTask`, done over rows ALREADY READ instead of over a query — the fold the board
+ * uses, where the tasks, the messages and the attachments all came back inside one transaction and
+ * a per-task round trip would be one query per row on screen.
+ *
+ * Same SET as `attachmentsForTask` for each task — the attachments of every message it was filed
+ * from, each file ONCE even when two of its messages point at it — keyed by `task.id.toString()`.
+ * A task with none is absent from the map rather than present with an empty array, which is what
+ * lets a caller paint no heading at all.
+ *
+ * ORDER IS CAPTURE ORDER, and deliberately not the timestamp's. `created_at` TIES: images pasted
+ * into one box are stored in the same instant, so ordering by it leaves their sequence to the
+ * statement's own tie-break (`attachmentsForTask` scans the table, so that tie-break is record-id
+ * order — effectively random). Walking the refs instead — the task's messages in order, then each
+ * message's `attachments` in order — reproduces the order the person pasting them saw, which is
+ * the only order that means anything to the reader of a list of screenshots.
+ */
+export function foldTaskAttachments(
+  tasks: TaskRecord[],
+  messages: MessageAttachments[],
+  attachments: AttachmentMeta[],
+): Map<string, AttachmentMeta[]> {
+  const refsOf = new Map<string, string[]>();
+  for (const message of messages)
+    refsOf.set(
+      message.id.toString(),
+      (message.attachments ?? []).map(ref => ref.toString()),
+    );
+  const byId = new Map<string, AttachmentMeta>();
+  for (const row of attachments) byId.set(row.id.toString(), row);
+
+  const found = new Map<string, AttachmentMeta[]>();
+  for (const task of tasks) {
+    const seen = new Set<string>();
+    const rows: AttachmentMeta[] = [];
+    for (const message of task.messages ?? []) {
+      for (const ref of refsOf.get(message.toString()) ?? []) {
+        if (seen.has(ref)) continue;
+        seen.add(ref);
+        const row = byId.get(ref);
+        // A ref with no row is a file the caller did not read, or one deleted under it. Skipped,
+        // never a placeholder: naming a file nobody can open is worse than not naming it.
+        if (row) rows.push(row);
+      }
+    }
+    if (rows.length > 0) found.set(task.id.toString(), rows);
+  }
+  return found;
+}
+
+/**
  * How to invoke this CLI, as the caller actually reached it. The listing tells an agent how to
  * OPEN a file, and `guide` is only right when the shim is on PATH — in the running system a lane
  * invokes `vpx bun <repo>/packages/guide-cli/src/index.ts`, and a brief that says `guide` there

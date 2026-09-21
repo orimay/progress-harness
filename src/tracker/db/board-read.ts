@@ -1,5 +1,7 @@
 import type { Surreal } from 'surrealdb';
+import type { AttachmentMeta, MessageAttachments } from './attachments.ts';
 import type { ClaudeNoteRecord, TaskRecord } from './schema.ts';
+import { foldTaskAttachments } from './attachments.ts';
 import { TRIAGING_COUNT_QUERY, UNPROCESSED_COUNT_QUERY } from './messages.ts';
 import { ANSWERED_UNACKNOWLEDGED_NOTES_QUERY } from './notes.ts';
 import {
@@ -48,6 +50,12 @@ export interface BoardRead {
   triaging: number;
   /** Every live task, the list the board paints — `listActiveTasks`' set, from the same instant. */
   tasks: TaskRecord[];
+  /**
+   * The files each live task carries, by `task.id.toString()`, in capture order and WITHOUT their
+   * bytes — `attachmentsForTask`'s set for every row at once. A task with no attachments is absent
+   * from the map, which is the vast majority of them.
+   */
+  attachments: Map<string, AttachmentMeta[]>;
   questions: OpenQuestion[];
   answered: { page: AnsweredQuestion[]; total: number };
   notes: ClaudeNoteRecord[];
@@ -66,6 +74,11 @@ interface BoardRows extends SelectionRows {
   blockers: TaskRecord[];
   openQuestions: TaskRecord[];
   questioned: TaskRecord[];
+  /** Attachment REFS only, for every message the live tasks were filed from — a message row also
+   *  carries its whole text, and none of it is wanted here. */
+  messages: MessageAttachments[];
+  /** The attachment rows those refs point at, bytes excluded (`OMIT data`). */
+  attachments: AttachmentMeta[];
   notes: ClaudeNoteRecord[];
   unprocessed: { count: number }[];
   triaging: { count: number }[];
@@ -85,12 +98,17 @@ LET $blockRefs = array::distinct(array::flatten(array::concat($live, $marked, $a
 LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);
 LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
+LET $msgRefs = array::distinct(array::flatten($live.map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
+LET $messages = (SELECT id, attachments FROM $msgRefs);
+LET $attRefs = array::distinct(array::flatten($messages.map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
+LET $attachments = (SELECT * OMIT data FROM $attRefs);
 LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
 LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
 RETURN {
   live: $live, marked: $marked, ancestors: $ancestors, tally: $tally, inProgress: $inProgress,
   blockers: $blockers, openQuestions: $openQuestions, questioned: $questioned, notes: $notes,
+  messages: $messages, attachments: $attachments,
   unprocessed: $unprocessed, triaging: $triaging
 };
 COMMIT;`;
@@ -122,6 +140,8 @@ const ROW_SETS = [
   'blockers',
   'openQuestions',
   'questioned',
+  'messages',
+  'attachments',
   'notes',
   'unprocessed',
   'triaging',
@@ -158,6 +178,7 @@ export async function readBoard(
     unprocessed: rows.unprocessed[0]?.count ?? 0,
     triaging: rows.triaging[0]?.count ?? 0,
     tasks: dedupeById(rows.live),
+    attachments: foldTaskAttachments(rows.live, rows.messages, rows.attachments),
     questions: foldOpenQuestions(rows.openQuestions),
     answered: foldAnsweredUnacknowledged(rows.questioned, answeredPage),
     notes: rows.notes,

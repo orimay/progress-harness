@@ -5,13 +5,23 @@
   import { sendTyped } from '../board-store';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
+  import { humanSize } from '../paste-images';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import {
     acLabel,
     acTitle,
+    ATTACHMENT_UNDESCRIBED_TITLE,
+    attachmentHandleTitle,
+    attachmentKindTitle,
+    ATTACHMENTS_TITLE,
     createdAtLabel,
     filesTitle,
     linkedTitle,
+    NOTE_MEASURED_THEN_TITLE,
+    noteHandleTitle,
+    noteIndexTitle,
+    noteRetiredTitle,
+    NOTES_TITLE,
     priorityTitle,
     stateLabel,
     stateTitle,
@@ -173,6 +183,18 @@
       acItem: 'flex items-start gap-2 min-w-0',
       acIndex:
         'shrink-0 mt-px rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-zinc-400 bg-zinc-800 border border-zinc-700',
+      noteList: 'space-y-2',
+      noteItem: 'min-w-0',
+      noteHead: 'flex items-center gap-1.5 flex-wrap mb-0.5',
+      noteIndex:
+        'shrink-0 rounded px-1.5 py-px text-[10px] font-semibold text-zinc-400 bg-zinc-800 border border-zinc-700',
+      noteId: 'shrink-0 text-[10px] text-zinc-500 font-mono',
+      fileList: 'space-y-2',
+      fileItem: 'min-w-0',
+      fileHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
+      fileName: 'min-w-0 break-all text-[12px] font-medium text-zinc-200',
+      fileMeta: 'shrink-0 text-[10px] text-zinc-500',
+      fileId: 'shrink-0 text-[10px] text-zinc-500 font-mono',
       meta: 'flex items-center gap-2 flex-wrap text-[11px] text-zinc-500',
       tag: 'px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300',
       footer: 'flex items-center gap-2',
@@ -202,6 +224,16 @@
         true: { moveBtn: 'text-sky-400 disabled:opacity-70 cursor-progress animate-pulse' },
         false: {},
       },
+      /**
+       * A RETIRED NOTE IS NOT AN INSTRUCTION. It stays on the card — why a ruling was replaced is
+       * part of the record — but it is dimmed and struck through, so the eye cannot mistake it for
+       * the note that governs. The retirement is also said in words on its pill; colour alone is
+       * never the carrier of a meaning.
+       */
+      retired: {
+        true: { noteItem: 'opacity-60', prose: 'line-through decoration-zinc-600' },
+        false: {},
+      },
       tone: {
         open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
         active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
@@ -212,7 +244,7 @@
         neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
       },
     },
-    defaultVariants: { tone: 'neutral', focused: false, moving: false },
+    defaultVariants: { tone: 'neutral', focused: false, moving: false, retired: false },
   });
 
   const ui = uiFn();
@@ -382,6 +414,113 @@
             :class="ui.prose()"
             v-html="renderMarkdown(props.task.why)"
           />
+        </div>
+      </template>
+
+      <!-- THE CONTEXT ADDED SINCE THIS TASK WAS FILED, and it is here among the scannable
+           sections rather than at the bottom on purpose: a note is the NEWEST thing on the card —
+           a correction, a constraint, a finding — and it was the one part of a task the board
+           showed nowhere at all (user report, 2026-09-21). Oldest first, numbered exactly as the
+           tracker numbers them in a terminal, so a number means the same thing in both places. -->
+      <template v-if="props.task.notes?.length">
+        <div>
+          <div
+            :class="ui.sectionLabel()"
+            :title="NOTES_TITLE"
+          >
+            Context added ({{ props.task.notes.length }})
+          </div>
+          <ol :class="ui.noteList()">
+            <li
+              v-for="(entry, i) in props.task.notes"
+              :key="i"
+              :class="ui.noteItem({ retired: !!entry.supersededBy })"
+            >
+              <div :class="ui.noteHead()">
+                <span
+                  :class="ui.noteIndex()"
+                  :title="noteIndexTitle(i, props.task.notes.length)"
+                  >{{ i + 1 }}</span
+                >
+                <span
+                  :class="ui.noteId()"
+                  :title="noteHandleTitle(entry.id)"
+                  >{{ entry.id }}</span
+                >
+                <span
+                  v-if="entry.supersededBy"
+                  :class="ui.pill({ tone: 'blocked' })"
+                  :title="noteRetiredTitle(entry.supersededBy)"
+                  >retired — superseded by {{ entry.supersededBy }}</span
+                >
+                <span
+                  v-else-if="entry.measuredThen"
+                  :class="ui.pill({ tone: 'open' })"
+                  :title="NOTE_MEASURED_THEN_TITLE"
+                  >measured then</span
+                >
+              </div>
+              <div
+                :class="ui.prose({ retired: !!entry.supersededBy })"
+                v-html="renderMarkdown(entry.text)"
+              />
+            </li>
+          </ol>
+        </div>
+      </template>
+
+      <!-- THE FILES THAT CAME WITH THE ASK. A screenshot pasted into the capture box is stored in
+           the tracker and was, until now, visible only to somebody who ran `guide attachment list`
+           in a terminal — so a task whose whole point was an image on screen read on the board as
+           a task with no image at all (user report, 2026-09-21).
+
+           What is painted is the DESCRIPTION an earlier reader recorded, not the file: the bytes
+           stay in the database (a stored file runs to megabytes, and this snapshot is re-sent on
+           every tracker change), and the id beside each name is what `guide attachment open` takes
+           to write it somewhere openable. -->
+      <template v-if="props.task.attachments?.length">
+        <div>
+          <div
+            :class="ui.sectionLabel()"
+            :title="ATTACHMENTS_TITLE"
+          >
+            Attachments ({{ props.task.attachments.length }})
+          </div>
+          <ul :class="ui.fileList()">
+            <li
+              v-for="file in props.task.attachments"
+              :key="file.id"
+              :class="ui.fileItem()"
+            >
+              <div :class="ui.fileHead()">
+                <span :class="ui.fileName()">{{ file.name }}</span>
+                <span
+                  :class="ui.fileMeta()"
+                  :title="attachmentKindTitle(file.mime, humanSize(file.size))"
+                  >{{ humanSize(file.size) }}</span
+                >
+                <span
+                  :class="ui.fileId()"
+                  :title="attachmentHandleTitle(file.id)"
+                  >att:{{ file.id }}</span
+                >
+                <!-- Said in WORDS, not left as a blank line: "no description" and "description
+                     still loading" look identical otherwise, and the difference is whether there
+                     is anything to wait for. -->
+                <span
+                  v-if="!file.description"
+                  :class="ui.pill({ tone: 'open' })"
+                  :title="ATTACHMENT_UNDESCRIBED_TITLE"
+                  >not described yet</span
+                >
+              </div>
+              <div
+                v-if="file.description"
+                :class="ui.prose()"
+                v-html="renderMarkdown(file.description)"
+              />
+            </li>
+          </ul>
         </div>
       </template>
 

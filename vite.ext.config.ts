@@ -28,8 +28,11 @@ export default defineConfig({
     rollupOptions: {
       // `vscode` is provided by the host; node builtins stay native. `@surrealdb/wasm` stays
       // EXTERNAL: the mem engine is test-only, reached through a lazy `await import()`, so its
-      // 12 MB wasm must not ride inside the packaged extension.
-      external: ['vscode', /^node:/, '@surrealdb/wasm'],
+      // 12 MB wasm must not ride inside the packaged extension. `@huggingface/transformers` is
+      // external for the same reason and one more: ~345 MB of onnxruntime, including native
+      // `.node` binaries rollup cannot inline at all. `embed-model.ts` reaches it through a lazy
+      // `await import()` and degrades to zero vectors when it is not resolvable.
+      external: ['vscode', /^node:/, '@surrealdb/wasm', '@huggingface/transformers'],
     },
     sourcemap: true,
     minify: false,

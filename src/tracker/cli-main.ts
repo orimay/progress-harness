@@ -8,7 +8,26 @@
  *   GUIDE_DB_DIR         same as above for the DB directory
  */
 import { CLI, ExitSignal } from './cli-env.ts';
+import { embedderLoaded, registerModelEmbedder } from './embed-model.ts';
 import { cliMain } from './index.ts';
+
+/**
+ * End the process with `code`.
+ *
+ * `process.exit()` while the ONNX embedding runtime is loaded ABORTS instead of exiting —
+ * `libc++abi: ... mutex lock failed`, status 134 — after the page has already been printed
+ * (measured 2026-09-21 on a live `search`). A caller reading the exit code sees a crash for a
+ * command that fully succeeded. Falling off the end of `main` tears the same runtime down
+ * cleanly, so a run that loaded the model just sets the code and lets the loop drain. The
+ * watchdog is unref'd and only fires if something else holds the loop open: better to end in the
+ * old bad way than to hang a worker forever on a process that already said everything it had to
+ * say.
+ */
+function endRun(code: number): void {
+  process.exitCode = code;
+  if (!embedderLoaded()) process.exit(code);
+  setTimeout(() => process.exit(code), 5_000).unref();
+}
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
@@ -18,6 +37,9 @@ async function main(): Promise<void> {
   // `stdinFrom('')` — the test-only sink — which made every heredoc payload arrive EMPTY and
   // route to the default work page at exit 0, silently discarding the write the caller sent.
   CLI.stdin = process.stdin;
+  // Real vectors for this process. Lazy inside — nothing is loaded until a page actually embeds —
+  // so the pages that never touch a vector (nearly all of them) are unaffected.
+  registerModelEmbedder();
   if (!process.env.GUIDE_PROJECT_ROOT) {
     process.env.GUIDE_PROJECT_ROOT = process.cwd();
     process.env.GUIDE_DB_DIR = process.cwd();
@@ -26,12 +48,13 @@ async function main(): Promise<void> {
     await cliMain();
   } catch (caught) {
     if (caught instanceof ExitSignal) {
-      process.exit(caught.code);
+      endRun(caught.code);
+      return;
     }
     throw caught;
   }
   // cliMain exits via ExitSignal normally; if it returned, signal success explicitly.
-  process.exit(0);
+  endRun(0);
 }
 
 void main();

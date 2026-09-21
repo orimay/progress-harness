@@ -29,6 +29,11 @@
   );
   const bound = computed(() => props.binding.profile !== 'off');
 
+  /** An account is bound but no model is picked yet — the state a profile switch now leaves behind.
+   *  The lane does not run in it (the host refuses to spawn a modelless binding), and a row that
+   *  looked bound while quietly running nothing is the confusing half of that. */
+  const needsModel = computed(() => bound.value && !props.binding.model);
+
   const profileOptions = computed(() => [
     {
       value: '',
@@ -99,6 +104,13 @@
         title="The CLI for this profile's backend is unreachable — the model list below is a built-in sample, not this machine's live roster."
       >
         sample roster
+      </span>
+      <span
+        v-if="needsModel"
+        :class="ui.pill({ tone: 'warn' })"
+        title="This role is bound to an account but no model is picked, so it runs nothing. Pick a model below and this lane starts on its own."
+      >
+        pick a model — this lane stays unrun
       </span>
       <!-- The visible half of the wait. The three controls below go quiet at the same moment, and
            without this the row would simply stop responding with nothing saying why. -->

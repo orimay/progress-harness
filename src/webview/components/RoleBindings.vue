@@ -13,11 +13,11 @@
   import {
     backendLabel,
     bindingFor,
-    defaultModelFor,
     effortFor,
     fallbackChoice,
     modelsLoading,
     optionsFor,
+    profileIntent,
   } from '../useBoard';
   import RoleRow from './RoleRow.vue';
 
@@ -69,17 +69,7 @@
   const locateBusy = computed(() => isBusy(controlKey('pickOpencode')));
 
   const onProfile = (role: WorkerRole, name: string) => {
-    if (name === 'off') {
-      props.send({ type: 'setRoleBinding', role, profile: 'off' });
-      return;
-    }
-    const p = profiles.value.find(x => x.name === name);
-    props.send({
-      type: 'setRoleBinding',
-      role,
-      profile: name,
-      model: defaultModelFor(props.dev, p),
-    });
+    props.send(profileIntent(role, name));
   };
 
   const onModel = (role: WorkerRole, model: string) => {

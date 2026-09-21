@@ -19,6 +19,7 @@
     "package": "npm run build && vsce package"
   },
   "dependencies": {
+    "@huggingface/transformers": "3.8.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@surrealdb/wasm": "^3.0.3",
     "@tailwindcss/vite": "^4.0.0",

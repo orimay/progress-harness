@@ -30,6 +30,11 @@ export function resolveAssignments(
   const resolved: Partial<Record<WorkerRole, WorkerAssignment>> = {};
   for (const role of input.allRoles) {
     const binding = input.roles.find(r => r.role === role);
+    // A BINDING WITH NO MODEL IS NOT RUNNABLE. Picking an account on the Profiles tab writes the
+    // profile alone (see `profileIntent`), and filling the gap in here with the head of the roster
+    // would be this host choosing the model — the next worker would start spending on a model
+    // nobody picked. The lane stays unrun, exactly as `off` does, until the user picks one.
+    if (binding?.profile && !binding.model) continue;
     // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     const profileName = binding?.profile || input.activeProfile || input.profiles[0]?.name;
     if (!profileName) continue;

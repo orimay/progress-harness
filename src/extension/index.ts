@@ -33,6 +33,7 @@ import {
   setGuideDirCreation,
 } from '../tracker/db/guide-dir.ts';
 import { findTaskByShortId, listTasksAwaitingValidation } from '../tracker/db/tasks.ts';
+import { registerModelEmbedder } from '../tracker/embed-model.ts';
 import { exclusiveHold } from '../tracker/exclusive.ts';
 import { addedAccountDir } from './accounts.ts';
 import {
@@ -527,6 +528,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // seconds away.
   setLogFileRoot(projectRootDir());
   log('activating');
+  // Real vectors for anything this host writes or searches — a board capture must embed with the
+  // same model a worker does, or it lands a zero vector no similarity search can ever rank.
+  // Lazy inside: nothing is loaded until a code path actually embeds.
+  registerModelEmbedder();
   log(`log file: ${logFilePath() ?? 'none'}`);
   // THE AGENTS' LIVE QUERY. The board's live subscription covers the tracker tables, and can never
   // fire for a worker starting, changing lane or dying — that state is in-process. This is the
@@ -1056,6 +1061,15 @@ async function signInAccount(accountId: string): Promise<void> {
     );
     return;
   }
+  // WHO ASKED FOR THIS BROWSER. USER REPORT, 2026-09-20: a sign-in page appeared and there was no
+  // way to tell whose it was — "I don't even know which profile tries to do it, so i may sign into
+  // a wrong one". The panel opens the browser at exactly two places, this one and
+  // `addClaudeAccount`, and neither left a trace, so a sign-in the panel did NOT open could not be
+  // told apart from one it did. Both now name their account in the log that outlives the window
+  // (`log-file.ts`): a browser with no line beside it came from somewhere else.
+  log(
+    `sign-in requested for the account “${account.label}” (${account.claudeConfigDir || "the CLI's own config"}) — opening the browser`,
+  );
   const outcome = await vscode.window.withProgress(
     {
       cancellable: true,
@@ -1136,6 +1150,9 @@ async function addClaudeAccount(): Promise<void> {
     );
     return;
   }
+
+  // The other half of the trace described in `signInAccount`: this launch names its account too.
+  log(`sign-in requested for the new Claude account "${name}" (${dir}) — opening the browser`);
 
   const outcome = await vscode.window.withProgress(
     {

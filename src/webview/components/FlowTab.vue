@@ -36,9 +36,10 @@
   const props = defineProps<{ snapshot: BoardSnapshot; send?: (i: WebviewIntent) => void }>();
 
   /**
-   * The shape the canvas can hold — card width, how many columns, how much room the dashed way back
-   * needs. Re-derived from the canvas box below, so the graph is drawn to fit the space it is in
-   * rather than zoomed down inside it. The default is a plausible editor panel, replaced by the
+   * The shape the panel can hold READABLY — card width, how many columns, how much room the dashed
+   * way back needs, and the smallest canvas that shape can be drawn in without shrinking the words
+   * on the cards. Re-derived from the frame box below, so the graph is drawn to fit the space it is
+   * in rather than zoomed down inside it. The default is a plausible editor panel, replaced by the
    * real measurement on the observer's first callback.
    */
   const layout = ref<FlowLayout>(layoutFor({ height: 700, width: 900 }));
@@ -54,17 +55,21 @@
     selected.value = selected.value === node.id ? null : node.id;
   };
 
-  // THE WHOLE PIPELINE STAYS IN VIEW, AT THE SIZE THE CANVAS CAN HOLD. Opening the panel beside the
-  // graph takes a quarter of the canvas away, and a graph that was exactly fitted is then cut off
+  // THE WHOLE PIPELINE STAYS IN VIEW, AT A SIZE THE READER CAN READ. Opening the panel beside the
+  // graph takes a quarter of the room away, and a graph that was exactly fitted is then cut off
   // at the right — the END of the pipeline, which is the part a reader is most likely to be looking
   // for. The same happens when the window is resized, or when this webview is the narrow
-  // activity-bar view. So both the SHAPE and the refit hang off the canvas's own size rather than
+  // activity-bar view. So both the SHAPE and the refit hang off the frame's own size rather than
   // off the click: one observer covers every cause.
+  //
+  // The FRAME is what is measured, not the canvas: the canvas is `layout.minCanvas*` big whenever
+  // the frame cannot hold the graph at `READABLE_ZOOM`, so measuring it would feed the answer back
+  // into the question. The frame is the room the panel actually has, which is the honest input.
   const { fitView } = useVueFlow();
-  const canvas = ref<HTMLElement | null>(null);
+  const frame = ref<HTMLElement | null>(null);
   let observer: null | ResizeObserver = null;
   onMounted(() => {
-    if (!canvas.value || typeof ResizeObserver === 'undefined') return;
+    if (!frame.value || typeof ResizeObserver === 'undefined') return;
     observer = new ResizeObserver(([entry]) => {
       // `contentRect`, not the element's own box: it is the space INSIDE the frame's padding, which
       // is what Vue Flow actually gets to draw in.
@@ -84,7 +89,7 @@
         requestAnimationFrame(() => fitView({ duration: 200, padding: layout.value.fitPadding })),
       );
     });
-    observer.observe(canvas.value);
+    observer.observe(frame.value);
   });
   onBeforeUnmount(() => observer?.disconnect());
 
@@ -100,6 +105,11 @@
    *
    * `offsetTop` is a LAYOUT position, so it does not move when the page scrolls and this cannot
    * chase its own tail. Only the width the bar wraps at changes it, which is a window resize.
+   *
+   * A FLOOR, not a height: this is the LEAST room the graph gets, and the canvas inside takes more
+   * when the panel is too small to hold the pipeline at a readable size (`layout.minCanvasHeight`).
+   * The tab then scrolls, which is the trade this tab makes on purpose — a diagram you scroll is
+   * usable and a diagram drawn at 4px text is not.
    */
   const SHELL_FOOT = 16;
   const MIN_BODY = 380;
@@ -111,8 +121,10 @@
       bodyHeight.value = `${Math.max(window.innerHeight - el.offsetTop - SHELL_FOOT, MIN_BODY)}px`;
     }
   };
-  onMounted(() => void nextTick(measureBody));
-  onMounted(() => window.addEventListener('resize', measureBody));
+  onMounted(() => {
+    void nextTick(measureBody);
+    window.addEventListener('resize', measureBody);
+  });
   onBeforeUnmount(() => window.removeEventListener('resize', measureBody));
 
   const countText = (data: FlowNodeData) => (data.count === null ? '—' : String(data.count));
@@ -124,18 +136,27 @@
       wrap: 'flex flex-col gap-2',
       summaryRow: 'flex items-baseline justify-between gap-3 flex-wrap px-1',
       summary: 'text-[12px] text-zinc-400',
-      // A height in viewport units rather than `h-full`: the shell's <main> is a normal flowing
-      // column with no height of its own, and a graph canvas with no height renders as nothing.
-      // Stacks on a narrow panel — this same webview is also the activity-bar view.
+      // A measured height rather than `h-full`: the shell's <main> is a normal flowing column with
+      // no height of its own, and a graph canvas with no height renders as nothing. Stacks on a
+      // narrow panel — this same webview is also the activity-bar view.
       //
-      // The HEIGHT is an inline style, measured — see `measureBody`. Everything else is here.
+      // The floor under that height is an inline style, measured — see `measureBody`. It is a
+      // `min-height`, so the frame inside can push this box taller than the window when the
+      // pipeline needs more room than the panel has. Everything else is here.
       body: 'flex flex-col lg:flex-row gap-2',
-      // Barely any padding on the FRAME. The gutter the dashed way back needs is asked for in
+      // THE ROOM THE PANEL HAS, which is not always the room the graph needs. A flex row so the
+      // canvas inside is stretched to its full height, and `overflow-x-auto` so a side panel too
+      // narrow for two readable columns scrolls THE DIAGRAM sideways rather than shrinking it —
+      // and rather than dragging the sticky header off with it, which is what a page-level
+      // sideways scroll would do. Height is not scrolled here: the frame grows to
+      // `layout.minCanvasHeight` and the tab scrolls, so there is no scrollbar inside a scrollbar.
+      frame: 'flex-1 min-w-0 flex overflow-x-auto',
+      // Barely any padding on the CANVAS. The gutter the dashed way back needs is asked for in
       // `fitView`'s own per-side pixels (`FlowLayout.fitPadding`), where it is charged to the one
       // side that needs it; padding here is charged to all four and to the fit as well. What is
       // left is the hairline that keeps the background pattern off the rounded border.
       canvas:
-        'flex-1 min-w-0 rounded-xl border border-zinc-800/70 bg-zinc-950/40 overflow-hidden relative p-px',
+        'flex-1 rounded-xl border border-zinc-800/70 bg-zinc-950/40 overflow-hidden relative p-px',
       card: 'rounded-lg border bg-zinc-900/80 px-3 py-2 text-left cursor-pointer transition-colors',
       value: 'text-xl font-semibold tabular-nums leading-none',
       label: 'text-[12px] font-medium text-zinc-200 mt-1 leading-tight',
@@ -191,85 +212,91 @@
     <div
       ref="body"
       :class="ui.body()"
-      :style="{ height: bodyHeight }"
+      :style="{ minHeight: bodyHeight }"
     >
       <div
-        ref="canvas"
-        :class="ui.canvas()"
+        ref="frame"
+        :class="ui.frame()"
+        :style="{ minHeight: `${layout.minCanvasHeight}px` }"
       >
-        <VueFlow
-          :nodes="nodes"
-          :edges="edges"
-          :nodes-draggable="false"
-          :nodes-connectable="false"
-          :edges-updatable="false"
-          :min-zoom="0.2"
-          :max-zoom="1.6"
-          fit-view-on-init
-          class="h-full w-full"
-          @node-click="onNodeClick"
+        <div
+          :class="ui.canvas()"
+          :style="{ minWidth: `${layout.minCanvasWidth}px` }"
         >
-          <template #node-stop="{ id, data }">
-            <!-- Invisible, one pair per side: an arrow takes the short way round (see
-                 `linkHandles`), and a Vue Flow handle is a source or a target, never both. -->
-            <Handle
-              v-for="h in [
-                { id: 'l-t', type: 'target', position: Position.Left },
-                { id: 'l-s', type: 'source', position: Position.Left },
-                { id: 'r-s', type: 'source', position: Position.Right },
-                { id: 'r-t', type: 'target', position: Position.Right },
-                { id: 't-s', type: 'source', position: Position.Top },
-                { id: 't-t', type: 'target', position: Position.Top },
-                { id: 'b-s', type: 'source', position: Position.Bottom },
-                { id: 'b-t', type: 'target', position: Position.Bottom },
-              ]"
-              :key="h.id"
-              :id="h.id"
-              :type="h.type as 'source' | 'target'"
-              :position="h.position"
-              :style="{ opacity: 0, pointerEvents: 'none' }"
-            />
-            <div
-              :class="
-                ui.card({
-                  tone: data.stop.tone,
-                  picked: selected === id,
-                })
-              "
-              :style="{ width: `${layout.width}px` }"
-              :title="nodeTitle(data)"
-              :aria-label="`${data.stop.label}: ${data.count ?? 'not read'} — ${nodeTitle(data)}`"
-            >
+          <VueFlow
+            :nodes="nodes"
+            :edges="edges"
+            :nodes-draggable="false"
+            :nodes-connectable="false"
+            :edges-updatable="false"
+            :min-zoom="0.2"
+            :max-zoom="1.6"
+            fit-view-on-init
+            class="h-full w-full"
+            @node-click="onNodeClick"
+          >
+            <template #node-stop="{ id, data }">
+              <!-- Invisible, one pair per side: an arrow takes the short way round (see
+                   `linkHandles`), and a Vue Flow handle is a source or a target, never both. -->
+              <Handle
+                v-for="h in [
+                  { id: 'l-t', type: 'target', position: Position.Left },
+                  { id: 'l-s', type: 'source', position: Position.Left },
+                  { id: 'r-s', type: 'source', position: Position.Right },
+                  { id: 'r-t', type: 'target', position: Position.Right },
+                  { id: 't-s', type: 'source', position: Position.Top },
+                  { id: 't-t', type: 'target', position: Position.Top },
+                  { id: 'b-s', type: 'source', position: Position.Bottom },
+                  { id: 'b-t', type: 'target', position: Position.Bottom },
+                ]"
+                :key="h.id"
+                :id="h.id"
+                :type="h.type as 'source' | 'target'"
+                :position="h.position"
+                :style="{ opacity: 0, pointerEvents: 'none' }"
+              />
               <div
                 :class="
-                  ui.value({ tone: data.stop.tone, zero: data.count === null || data.count === 0 })
+                  ui.card({
+                    tone: data.stop.tone,
+                    picked: selected === id,
+                  })
                 "
+                :style="{ width: `${layout.width}px` }"
+                :title="nodeTitle(data)"
+                :aria-label="`${data.stop.label}: ${data.count ?? 'not read'} — ${nodeTitle(data)}`"
               >
-                {{ countText(data) }}
+                <div
+                  :class="
+                    ui.value({ tone: data.stop.tone, zero: data.count === null || data.count === 0 })
+                  "
+                >
+                  {{ countText(data) }}
+                </div>
+                <div :class="ui.label()">{{ data.stop.label }}</div>
+                <div :class="ui.hint()">{{ data.stop.hint }}</div>
+                <div
+                  v-if="data.also"
+                  :class="ui.also()"
+                >
+                  {{ data.also }}
+                </div>
+                <div
+                  v-if="data.workers > 0"
+                  :class="ui.workers()"
+                  title="Workers standing at this stop right now."
+                >
+                  ● {{ data.workers }} worker{{ data.workers === 1 ? '' : 's' }} here
+                </div>
               </div>
-              <div :class="ui.label()">{{ data.stop.label }}</div>
-              <div :class="ui.hint()">{{ data.stop.hint }}</div>
-              <div
-                v-if="data.also"
-                :class="ui.also()"
-              >
-                {{ data.also }}
-              </div>
-              <div
-                v-if="data.workers > 0"
-                :class="ui.workers()"
-                title="Workers standing at this stop right now."
-              >
-                ● {{ data.workers }} worker{{ data.workers === 1 ? '' : 's' }} here
-              </div>
-            </div>
-          </template>
+            </template>
 
-          <Background
-            :gap="22"
-            pattern-color="#3f3f46"
-          />
-        </VueFlow>
+            <Background
+              :gap="22"
+              pattern-color="#3f3f46"
+            />
+          </VueFlow>
+        </div>
       </div>
 
       <aside

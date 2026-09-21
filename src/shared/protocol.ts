@@ -454,6 +454,63 @@ export interface BoardCounts {
   unprocessed: null | number;
 }
 
+/**
+ * ONE CONTEXT NOTE on a task — a `dx_notes` block, as the board paints it.
+ *
+ * Context is everything added to a task AFTER it was filed: background, a correction, a finding a
+ * worker logged, the user's own note from the task card. The tracker keeps it in one append-only
+ * `dx_notes` blob and printed it to a TERMINAL only, so the board — the surface a human actually
+ * reads a task on — showed none of it (user report, 2026-09-21: "task view doesn't show all the
+ * relevant things: context added, attachments, message that caused it").
+ *
+ * Parsed HOST-SIDE by the tracker's own `taskNotes`, never re-parsed here: the handle is a hash of
+ * the note's text and the retirement marker is inline in it, and a webview that split the blob
+ * itself would be a second definition of what a note is.
+ */
+export interface BoardTaskNote {
+  /** The `dx……` handle printed beside this note everywhere, and what `correct-note` /
+   *  `supersede-note` address it by — so a reader can quote it back at an agent. */
+  id: string;
+  /** The note itself, without the retirement marker (that is `supersededBy`). */
+  text: string;
+  /** Set when this note has been RETIRED into a later one, whose handle this is. It must never be
+   *  painted as a live instruction — a retired ruling read as an order is the failure that made
+   *  retirement exist. */
+  supersededBy?: string;
+  /** It states a measurement (a count, a baseline, "it passes now") and names no way to re-take
+   *  it: true WHEN WRITTEN, with nothing claiming it still is. Derived from the note's text by the
+   *  tracker, so it applies to the whole existing corpus. */
+  measuredThen: boolean;
+}
+
+/**
+ * ONE FILE ATTACHED TO A TASK, as the board paints it — WITHOUT its bytes.
+ *
+ * An attachment is a file that arrived WITH an ask: a screenshot pasted into the capture box, and
+ * stored in the tracker database (user ruling `q9ia45k`). A task owns no bytes of its own — it
+ * reaches them through the messages it was filed from — and until now the only reader was the
+ * terminal (`guide attachment list`), so a person reading the task on the board could not tell it
+ * had a screenshot on it at all (user report, 2026-09-21).
+ *
+ * The base64 `data` is deliberately NOT here. One stored file may be 12 MB, the board snapshot is
+ * re-sent on every tracker change, and what a reader needs first is the DESCRIPTION — the same
+ * describe-once rule the ruling sets and the terminal listing follows.
+ */
+export interface BoardTaskAttachment {
+  /** The `att:……` short id, which is how `guide attachment open|describe` addresses this file —
+   *  so a reader can quote it straight back at an agent. */
+  id: string;
+  /** Display name (`clipboard-1.png` when the clipboard carried none). */
+  name: string;
+  /** MIME type as the source reported it (`image/png`, …). */
+  mime: string;
+  /** Decoded byte length. Formatted for display by the webview's own `humanSize`. */
+  size: number;
+  /** What an agent that opened this file recorded seeing. ABSENT = nobody has looked at it yet,
+   *  which is a thing the card says out loud rather than leaving as an empty space. */
+  description?: string;
+}
+
 export interface BoardTask {
   id: string;
   ask: string;
@@ -481,6 +538,19 @@ export interface BoardTask {
   linked?: number;
   files?: number;
   createdAt?: string;
+  /**
+   * The CONTEXT accumulated on this task since it was filed — the `dx_notes` blocks, oldest first,
+   * exactly the list and the order the tracker's own `show` prints. Absent when the task carries
+   * none. Never folded into `ask`: the body is what the task was filed as, and a note is what was
+   * learned afterwards.
+   */
+  notes?: BoardTaskNote[];
+  /**
+   * The files that arrived WITH this task — every attachment on every message it was filed from,
+   * oldest first, bytes excluded. Absent when the task carries none, so no card paints an empty
+   * "Attachments (0)" heading.
+   */
+  attachments?: BoardTaskAttachment[];
 }
 
 /** An open embedded question the dashboard can answer while workers keep running. */

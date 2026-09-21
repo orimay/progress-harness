@@ -247,14 +247,25 @@ export const FLOW_LINKS: FlowLink[] = [
 const STEP_Y = 132;
 /** The tallest a stop card gets — count, label, hint, and both extra lines. */
 const CARD_H = 92;
-/** Narrower than this and a two-word label wraps to four lines. */
+/** The card width a panel with room buys first: narrower than this and a two-word label wraps. */
 const MIN_CARD_W = 172;
+/**
+ * ...and the narrowest a card gets on a panel that cannot afford even that. The words stay the size
+ * they are and wrap onto another line instead — cramped, but still read. A panel spends this, and
+ * the tighter channel below, BEFORE it asks the reader to scroll sideways: at 132/80 two columns
+ * need a 359px canvas instead of a 449px one, which is the difference between a side panel that
+ * scrolls and one that does not.
+ */
+const TIGHT_CARD_W = 132;
 /** Wider than this a card is mostly empty: the extra pixels stop buying legibility. */
 const MAX_CARD_W = 320;
 /** The channel between two columns, which is where the arrow BETWEEN them writes its label. At a
  * 28px channel "blockers done" and "worker asks" ran straight through the side of both cards, and
  * at 84 their background boxes still sat right up against the arrowhead and the card. */
 const CHANNEL = 110;
+/** The same channel on a panel that cannot afford it: still wider than the widest arrow label
+ *  written in it ("blockers done" is ~70px with its background box), which is the thing it is for. */
+const TIGHT_CHANNEL = 80;
 /** Width left over once the cards are as wide as they are worth is spent here instead, up to this
  * — past it the arrows are long runs of nothing and the graph reads as scattered. */
 const MAX_CHANNEL = 200;
@@ -265,6 +276,32 @@ const WAY_BACK_LANE = 32;
 const WAY_BACK_GUTTER = 60;
 /** Breathing room, in CANVAS pixels, on the three sides nothing is drawn outside. */
 const EDGE = 12;
+/**
+ * What the canvas keeps for itself, per axis: its 1px border plus the `p-px` hairline inside it.
+ * Vue Flow fits the box it is DRAWN in, which is that much smaller than the box this arithmetic is
+ * handed — measured in the browser preview, a 445px canvas reports 441px to Vue Flow, and pricing
+ * the fit against the outer number put the real zoom 1% under the floor it was supposed to hold.
+ */
+export const CANVAS_CHROME = 4;
+/**
+ * THE SMALLEST THE GRAPH MAY BE DRAWN, and the reason the canvas is allowed to outgrow the panel.
+ *
+ * `fitView` will scale a graph down as far as it takes to make it fit, and the geometry above will
+ * fold columns and narrow cards to help it — but both run out, and past that point every pixel the
+ * panel is short is paid for out of the words on the cards. Measured in the browser preview before
+ * this floor existed: the 12px stop label came out at 6.2px on an 800x700 window, 5.4px at 700x500
+ * and 3.7px in a narrow side panel. A pipeline nobody can read is not a smaller pipeline, it is a
+ * texture.
+ *
+ * So legibility is the fixed point and the canvas is the variable: the smallest text on a card is
+ * the 11px hint, it may not be drawn under 9px, and that ratio is the zoom the fit may never go
+ * below. Where a panel cannot hold the whole graph at that zoom, `minCanvasWidth`/`minCanvasHeight`
+ * say how big the canvas has to be anyway and the TAB scrolls to it — the graph is never cut off by
+ * the canvas it is drawn in, which is the other half of the promise.
+ */
+const SMALLEST_CARD_TEXT = 11;
+const MIN_DRAWN_TEXT = 9;
+export const READABLE_ZOOM = MIN_DRAWN_TEXT / SMALLEST_CARD_TEXT;
 
 export interface FlowLayout {
   /** How far apart two columns' left edges sit. */
@@ -290,39 +327,80 @@ export interface FlowLayout {
    * those ~60px on all four sides at once — which is the fat margin the reader was looking at.
    */
   fitPadding: { bottom: string; left: string; right: string; top: string };
+  /**
+   * The canvas this shape needs to be drawn at `READABLE_ZOOM`, in CANVAS pixels. The component
+   * gives the canvas the larger of this and the room the panel actually has, so the graph is whole
+   * AND readable and the tab scrolls when the panel cannot hold both. Never the other way round:
+   * shrinking the graph past this is what made the words unreadable.
+   */
+  minCanvasHeight: number;
+  minCanvasWidth: number;
 }
 
 const clamp = (low: number, value: number, high: number) => Math.min(Math.max(value, low), high);
 
 /**
- * The shape this canvas wants. Pure arithmetic, so it can be asserted without mounting anything.
+ * The shape the space available wants. Pure arithmetic, so it can be asserted without mounting
+ * anything.
  *
- * Read it as one budget, spent in order: the height fixes the zoom, the zoom turns the canvas's
- * width into a width budget in GRAPH pixels, and that budget buys columns, then card width, then —
- * only once a card is as wide as it is worth being — a roomier channel between the columns.
+ * `frame` is the room the PANEL has — not the canvas, which is sized from what comes back. Read it
+ * as one budget, spent in order: `READABLE_ZOOM` turns the frame's width into a width budget in
+ * GRAPH pixels, and that budget buys columns, then card width, then — only once a card is as wide
+ * as it is worth being — a roomier channel between the columns. Whatever the shape then needs and
+ * the frame does not have is asked for as `minCanvasWidth`/`minCanvasHeight` rather than taken out
+ * of the zoom.
+ *
+ * The budget hangs off the WIDTH alone, so the height the answer asks for cannot feed back into the
+ * shape: the component grows the canvas to it, the observer fires again with the taller box, and
+ * this returns the same layout. A budget spent out of the height (which is what it used to be)
+ * chases its own tail the moment the canvas is allowed to grow.
  */
-export function layoutFor(canvas: { height: number; width: number }): FlowLayout {
+export function layoutFor(frame: { height: number; width: number }): FlowLayout {
   const graphHeight = 5 * STEP_Y + CARD_H;
-  // The zoom the HEIGHT allows. On any canvas wide enough to read, this is the zoom `fitView` will
-  // land on, because the pipeline is much taller than it is wide.
-  const heightZoom = Math.max(canvas.height - 2 * EDGE, 1) / graphHeight;
-  // ...so this is how many graph pixels of WIDTH there are to spend. Whatever the shape does not
-  // spend out of it is exactly the empty band down either side of the graph.
-  const budget = Math.max(canvas.width / heightZoom - WAY_BACK_GUTTER, MIN_CARD_W);
+  // The zoom the shape is being SPENT at. The height still decides it on any panel tall enough to
+  // read — that is what fills a wide editor panel with 320px cards — but it may not fall below the
+  // floor: under that, a budget priced off the height buys a graph too wide to be read, which is
+  // precisely the trade this whole floor exists to refuse.
+  const zoomTarget = Math.max(
+    Math.max(frame.height - 2 * EDGE - CANVAS_CHROME, 1) / graphHeight,
+    READABLE_ZOOM,
+  );
+  // ...so this is how many graph pixels of WIDTH there are to spend: the frame less its margins,
+  // priced at that zoom, less the gutter the dashed way back is drawn in.
+  const budget = Math.max(
+    (frame.width - 2 * EDGE - CANVAS_CHROME) / zoomTarget - WAY_BACK_GUTTER,
+    MIN_CARD_W,
+  );
   const columns = budget >= 3 * MIN_CARD_W + 2 * CHANNEL ? 3 : 2;
-  const width = Math.round(
-    clamp(MIN_CARD_W, (budget - (columns - 1) * CHANNEL) / columns, MAX_CARD_W),
-  );
-  const channel = Math.round(
-    clamp(CHANNEL, (budget - columns * width) / (columns - 1), MAX_CHANNEL),
-  );
+  // Can this budget afford the roomy floors? When it cannot, the shape gives up card width and
+  // channel down to the tight ones before the canvas outgrows the frame and the tab has to scroll
+  // — and it gives them up in that order, so the two regimes meet rather than jump: the tight
+  // branch stops growing exactly where the roomy one starts.
+  const roomy = budget >= columns * MIN_CARD_W + (columns - 1) * CHANNEL;
+  const [floorW, ceilW] = roomy ? [MIN_CARD_W, MAX_CARD_W] : [TIGHT_CARD_W, MIN_CARD_W];
+  const [floorC, ceilC] = roomy ? [CHANNEL, MAX_CHANNEL] : [TIGHT_CHANNEL, CHANNEL];
+  // FLOOR, not round: a shape rounded up past its budget needs a canvas a pixel wider than the
+  // frame, and a one-pixel scrollbar under a graph that fits is a worse answer than a 1px margin.
+  const width = Math.floor(clamp(floorW, (budget - (columns - 1) * floorC) / columns, ceilW));
+  const channel = Math.floor(clamp(floorC, (budget - columns * width) / (columns - 1), ceilC));
   const x = width + channel;
   const graphWidth = columns * width + (columns - 1) * channel;
-  // What the fit will actually land on, now the shape is known — needed here only to price the way
-  // back's gutter, which is a graph-pixel distance being asked for in canvas pixels.
+  // The canvas the component is about to give this shape: the frame, or the smallest canvas that
+  // can hold it at the floor, whichever is bigger. Both sides of `fitView`'s own arithmetic —
+  // `(canvas - padding) / graph` — solved for the zoom being exactly the floor.
+  const minCanvasWidth =
+    Math.ceil((graphWidth + WAY_BACK_GUTTER) * READABLE_ZOOM) + 2 * EDGE + CANVAS_CHROME;
+  const minCanvasHeight = Math.ceil(graphHeight * READABLE_ZOOM) + 2 * EDGE + CANVAS_CHROME;
+  const canvasWidth = Math.max(frame.width, minCanvasWidth);
+  const canvasHeight = Math.max(frame.height, minCanvasHeight);
+  // What the fit will actually land on, now the shape and the canvas are both known — needed here
+  // only to price the way back's gutter, which is a graph-pixel distance asked for in canvas
+  // pixels. Solved as a FIXED POINT (`2 * EDGE`, not one): the gutter is charged out of the same
+  // width it is being priced against, so quoting it at a zoom the fit cannot reach makes the
+  // padding too fat and the real fit lands under the floor.
   const zoom = Math.min(
-    Math.max(canvas.width - EDGE, 1) / (graphWidth + WAY_BACK_GUTTER),
-    heightZoom,
+    Math.max(canvasWidth - 2 * EDGE - CANVAS_CHROME, 1) / (graphWidth + WAY_BACK_GUTTER),
+    Math.max(canvasHeight - 2 * EDGE - CANVAS_CHROME, 1) / graphHeight,
   );
   return {
     x,
@@ -340,6 +418,8 @@ export function layoutFor(canvas: { height: number; width: number }): FlowLayout
       right: `${EDGE}px`,
       top: `${EDGE}px`,
     },
+    minCanvasHeight,
+    minCanvasWidth,
   };
 }
 

@@ -1,6 +1,7 @@
-import type { Surreal } from 'surrealdb';
+import { RecordId, type Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TaskRecord } from './schema.ts';
+import { attachmentsForTask, captureAttachments } from './attachments.ts';
 import { readBoard } from './board-read.ts';
 import { createMemDb } from './engine.ts';
 import {
@@ -10,6 +11,7 @@ import {
   markMessageTriageStarted,
 } from './messages.ts';
 import { answerNote, insertNote, listAnsweredUnacknowledgedNotes } from './notes.ts';
+import { shortId } from './schema.ts';
 import {
   activeTask,
   addBlockers,
@@ -166,5 +168,112 @@ describe('readBoard', () => {
     const board = await readBoard(db);
     expect(board.tasks).toEqual([]);
     expect(board.counts.open).toBe(0);
+  });
+});
+
+/**
+ * THE FILES A TASK CARRIES, READ WITH THE REST OF THE BOARD.
+ *
+ * A task owns no bytes of its own: an image arrives WITH an ask, the ask is a message, and the task
+ * points at the message. The board paints the task, so it has to walk that chain — and it has to do
+ * it for every row on screen inside the one transaction, not once per card.
+ *
+ * `attachmentsForTask` is the per-task reader this must agree with. It is asserted against directly
+ * below, so the terminal and the board cannot come to list different files.
+ */
+describe('readBoard: the attachments on each task', () => {
+  /** A one-pixel PNG — small, but a REAL image, so the stored size is a real size. */
+  const PNG_1PX =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  /** File the given images onto a new message, and hang that message off `task`. */
+  const attach = async (task: TaskRecord, names: string[]): Promise<string[]> => {
+    const message = await insertMessage(db, `look at this: ${names.join(', ')}`);
+    const rows = await captureAttachments(
+      db,
+      message.id,
+      names.map(name => ({ name, mime: 'image/png', data: PNG_1PX })),
+    );
+    await db.query('UPDATE $id SET messages = array::union(messages ?? [], [$message])', {
+      id: task.id,
+      message: message.id,
+    });
+    return rows.map(r => shortId(r.id));
+  };
+
+  const listed = async (task: TaskRecord): Promise<string[] | undefined> =>
+    (await readBoard(db)).attachments.get(task.id.toString())?.map(r => shortId(r.id));
+
+  it('lists them for the task they arrived on, and says nothing for the tasks they did not', async () => {
+    const withImage = await mk({ title: 'match the pasted screenshot', state: 'open' });
+    const plain = await mk({ title: 'no image anywhere near this one', state: 'open' });
+    const sids = await attach(withImage, ['clipboard-1.png']);
+
+    expect(await listed(withImage)).toEqual(sids);
+    // ABSENT, not an empty array: it is what lets the card paint no heading at all, and almost
+    // every task in a real tracker is this one.
+    expect((await readBoard(db)).attachments.has(plain.id.toString())).toBe(false);
+  });
+
+  it('finds every file the per-task reader finds, and lists them in CAPTURE order', async () => {
+    const task = await mk({ title: 'two asks, three images', state: 'open' });
+    const first = await attach(task, ['first.png']);
+    const rest = await attach(task, ['second.png', 'third.png']);
+
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+    const perTask = (await attachmentsForTask(db, rows[0])).map(r => shortId(r.id));
+    const board = (await listed(task)) ?? [];
+    // The same three files — the terminal and the board cannot list different sets.
+    expect([...board].sort()).toEqual([...perTask].sort());
+    // In the order they were pasted, which `created_at` cannot give: all three were stored in the
+    // same instant, so the per-task reader's `ORDER BY created_at` falls through to record-id
+    // order. The refs remember what the timestamps forgot.
+    expect(board).toEqual([...first, ...rest]);
+  });
+
+  it('lists a file ONCE when two of the task’s messages both point at it', async () => {
+    // A later correction quoting the same screenshot is normal, and a card that showed it twice
+    // would read as two files.
+    const task = await mk({ title: 'same image, twice', state: 'open' });
+    const [sid] = await attach(task, ['clipboard-1.png']);
+    const again = await insertMessage(db, 'still about that screenshot');
+    await db.query(
+      'UPDATE $message SET attachments = [$attachment]; ' +
+        'UPDATE $task SET messages = array::union(messages ?? [], [$message]);',
+      { message: again.id, attachment: new RecordId('attachment', sid), task: task.id },
+    );
+
+    expect(await listed(task)).toEqual([sid]);
+  });
+
+  it('never reads the bytes, so the board does not carry a megabyte per screenshot', async () => {
+    const task = await mk({ title: 'heavy', state: 'open' });
+    await attach(task, ['clipboard-1.png']);
+    const [row] = (await readBoard(db)).attachments.get(task.id.toString()) ?? [];
+    expect(row?.name).toBe('clipboard-1.png');
+    expect(row?.size).toBe(Buffer.from(PNG_1PX, 'base64').length);
+    // `OMIT data` — the field must not be on the row at all, not merely empty.
+    expect(row).not.toHaveProperty('data');
+  });
+
+  it('refuses to paint a board whose attachment sets the query did not answer', async () => {
+    // Same rule as every other row set: unread must LOOK unread. Dropping these silently would
+    // paint every task as carrying no files, which reads exactly like the bug this task fixed.
+    const task = await mk({ title: 'anything', state: 'open' });
+    await attach(task, ['clipboard-1.png']);
+    for (const missing of ['messages', 'attachments']) {
+      const truthful = db.query.bind(db);
+      const partial = {
+        query: async (text: string) => {
+          const results = await truthful(text);
+          return results.map(r =>
+            r !== null && typeof r === 'object' && 'tally' in r
+              ? { ...(r as object), [missing]: undefined }
+              : r,
+          );
+        },
+      } as unknown as Surreal;
+      await expect(readBoard(partial)).rejects.toThrow(missing);
+    }
   });
 });

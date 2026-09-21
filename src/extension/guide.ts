@@ -21,6 +21,7 @@ import type { TaskRecord } from '../tracker/db/schema.ts';
 import { type BoardRead, readBoard } from '../tracker/db/board-read.ts';
 import { shortId } from '../tracker/db/schema.ts';
 import { hasOpenQuestion } from '../tracker/db/tasks.ts';
+import { taskNotes } from '../tracker/dx-notes.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
 
@@ -183,6 +184,40 @@ function boardState(state: TaskRecord['state']): BoardTask['state'] {
   }
 }
 
+/**
+ * A task's context notes for the board — absent, never an empty array, when it carries none.
+ *
+ * The distinction is the one every other nullable field on this snapshot makes: the task view
+ * renders a section for `notes` and must not paint an empty "Context added (0)" heading on the
+ * thousands of tasks nobody has enriched.
+ */
+function notesOf(task: TaskRecord): BoardTask['notes'] {
+  const notes = taskNotes(task.dx_notes);
+  return notes.length > 0 ? notes : undefined;
+}
+
+/**
+ * A task's attachments for the board — absent, never an empty array, for the same reason `notesOf`
+ * is, and WITHOUT the bytes, which `readBoard` never read.
+ *
+ * The description is trimmed to `undefined` when it is blank: an attachment nobody has opened and
+ * one described with whitespace are the same state, and the card says that state in words.
+ */
+function attachmentsOf(
+  task: TaskRecord,
+  byTask: BoardRead['attachments'],
+): BoardTask['attachments'] {
+  const rows = byTask.get(task.id.toString()) ?? [];
+  if (rows.length === 0) return undefined;
+  return rows.map(row => ({
+    id: shortId(row.id),
+    name: row.name,
+    mime: row.mime,
+    size: row.size,
+    description: row.description?.trim() || undefined,
+  }));
+}
+
 /** Sort the board's task list the way the gate would serve it: running work, then open
  *  (prioritized first), then parked-on-questions, then done. Stable within a rank. */
 function sortTasks(a: BoardTask, b: BoardTask): number {
@@ -300,6 +335,16 @@ export async function getBoardData(): Promise<BoardData> {
           linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
           files: t.files?.length ?? 0,
           createdAt: t.created_at?.toString(),
+          // The context added since the task was filed. It costs no extra read — `dx_notes` comes
+          // back with the row (`SELECT * OMIT embedding`) — and it is parsed by the TRACKER's fold,
+          // so the board shows the same notes, in the same order, with the same retired and
+          // measured-then verdicts as `{"page":"show"}` prints in a terminal.
+          notes: notesOf(t),
+          // The files the task was filed WITH. Read in the same transaction as everything else on
+          // this snapshot, and listed here without their bytes — the card shows what an earlier
+          // reader recorded about each one, which is what the describe-once ruling says every
+          // later reader should be handed before it re-opens anything.
+          attachments: attachmentsOf(t, board.attachments),
         }))
         .sort(sortTasks),
       workLogs: active

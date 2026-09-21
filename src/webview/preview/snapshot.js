@@ -179,6 +179,51 @@
             priority: '-1.10',
             linked: 2,
             files: 4,
+            // CONTEXT, the half of a task that arrives after it is filed. One plain note, one that
+            // states a measurement and says no way to re-take it, and one that has been retired —
+            // the three shapes the task card has to paint differently.
+            notes: [
+              {
+                id: 'dx45af07',
+                text:
+                  'The model picker has to cover the validate lane too — it was left out of the first ' +
+                  'sketch because validation used to run inside the task lane.',
+                measuredThen: false,
+              },
+              {
+                id: 'dx620e7e',
+                text:
+                  'Ran the suite against the picker as it stands: 3 tests fail on the effort ' +
+                  'level, none on the model.',
+                measuredThen: true,
+              },
+              {
+                id: 'dx6faff4',
+                text: 'Use a native <select> for the model list.',
+                supersededBy: 'dx45af07',
+                measuredThen: false,
+              },
+            ],
+            // THE FILES THAT CAME WITH THE ASK: one an agent has already opened and written up,
+            // one nobody has looked at yet. Both shapes, because the card paints them differently
+            // and the second is the one that has to say so instead of showing a blank line.
+            attachments: [
+              {
+                id: 'q1x8wd2m0kbe7t5rn9av',
+                name: 'board-model-picker.png',
+                mime: 'image/png',
+                size: 284_517,
+                description:
+                  'Screenshot of the board with the lane header expanded. The model dropdown sits ' +
+                  'beside the effort control and both are greyed while a worker runs.',
+              },
+              {
+                id: '4zpk60s1uhmf3y8qwdla',
+                name: 'clipboard-2.png',
+                mime: 'image/png',
+                size: 1_648_902,
+              },
+            ],
             createdAt: '2026-09-12T09:14:00.000Z',
           },
           {

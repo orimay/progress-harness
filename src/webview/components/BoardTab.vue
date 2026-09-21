@@ -68,10 +68,10 @@
       <section
         v-if="!isReady(snapshot.dev)"
         :class="ui.hint()"
-        title="Workers run through an account on a CLI installed on this machine. Until the triage and task lanes are bound to one, this board can show work but cannot start any."
+        title="Workers run through an account on a CLI installed on this machine, on a model you pick. Until the triage and task lanes have both, this board can show work but cannot start any."
       >
-        No worker profiles are bound yet. Open the <b>Profiles</b> tab, add a Claude Code / opencode
-        account, and bind the <b>triage</b> and <b>task</b> lanes.
+        The triage and task lanes are not ready to run. Open the <b>Profiles</b> tab, add a Claude
+        Code / opencode account, and give each of those lanes an account <b>and a model</b>.
       </section>
 
       <CountsGrid :counts="snapshot.counts" />

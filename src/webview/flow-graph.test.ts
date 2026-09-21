@@ -9,8 +9,10 @@ import {
   flowEdges,
   flowNodes,
   flowSummary,
+  CANVAS_CHROME,
   layoutFor,
   linkHandles,
+  READABLE_ZOOM,
   stopOfTask,
   stopPosition,
   tasksAtStop,
@@ -277,40 +279,70 @@ describe('the arrows', () => {
     expect(stopPosition(at('blocked'), COLUMN).x).toBe(stopPosition(at('parked'), COLUMN).x);
   });
 
-  it('spends the width the canvas has, instead of leaving it empty', () => {
+  it('never draws the graph smaller than it can be read, whatever the panel', () => {
     // Vue Flow's own fit, arithmetic for arithmetic: it takes the smaller of the two axes, each
-    // measured after that side's padding has been taken off. `fill` is then the share of the
-    // canvas's width the graph is actually painted on — the number that was 0.30 before this.
-    const painted = (canvas: { height: number; width: number }) => {
-      const layout = layoutFor(canvas);
+    // measured after that side's padding has been taken off — of the CANVAS, which is the frame or
+    // `minCanvas*`, whichever is bigger. `fill` is then the share of that canvas's width the graph
+    // is actually painted on: the number that was 0.30 before the geometry was made to follow the
+    // canvas at all.
+    const drawn = (frame: { height: number; width: number }) => {
+      const layout = layoutFor(frame);
       const pad = (side: keyof FlowLayout['fitPadding']) =>
         Number.parseFloat(layout.fitPadding[side]);
       const xs = FLOW_STOPS.map(s => stopPosition(s, layout).x);
       const ys = FLOW_STOPS.map(s => stopPosition(s, layout).y);
       const graphWidth = Math.max(...xs) - Math.min(...xs) + layout.width;
       const graphHeight = Math.max(...ys) - Math.min(...ys) + layout.height;
+      // The canvas the component gives it: the frame, or `minCanvas*` when the frame is too small
+      // to hold the graph at the floor — in which case the tab scrolls to it.
+      const canvasWidth = Math.max(frame.width, layout.minCanvasWidth);
+      const canvasHeight = Math.max(frame.height, layout.minCanvasHeight);
+      const grew = canvasWidth > frame.width || canvasHeight > frame.height;
+      // ...and what Vue Flow is DRAWN in is that, less the canvas's own border and hairline.
+      const width = canvasWidth - CANVAS_CHROME;
+      const height = canvasHeight - CANVAS_CHROME;
       const zoom = Math.min(
-        (canvas.width - pad('left') - pad('right')) / graphWidth,
-        (canvas.height - pad('top') - pad('bottom')) / graphHeight,
+        (width - pad('left') - pad('right')) / graphWidth,
+        (height - pad('top') - pad('bottom')) / graphHeight,
       );
-      return { fill: (graphWidth * zoom) / canvas.width, zoom };
+      return { fill: (graphWidth * zoom) / width, grew, zoom };
     };
 
+    // THE FLOOR, on every shape of panel there is. Below it the words on the cards stop being
+    // words: measured in the browser preview before it existed, the 12px stop label was drawn at
+    // 6.2px on an 800x700 window, 5.4px at 700x500 and 3.7px in a narrow side panel.
+    for (const frame of [
+      { height: 720, width: 1058 }, // a wide editor panel
+      { height: 732, width: 1568 }, // the same, maximised
+      { height: 404, width: 768 }, // a short editor panel
+      { height: 380, width: 1368 }, // the bottom panel: all width, no height
+      { height: 503, width: 308 }, // the activity-bar side panel
+      { height: 401, width: 228 }, // ...dragged in as narrow as it goes
+      { height: 800, width: 300 },
+    ]) {
+      expect(drawn(frame).zoom, `${frame.width}x${frame.height}`).toBeGreaterThanOrEqual(
+        READABLE_ZOOM,
+      );
+    }
+
     // A wide editor panel — where the graph used to paint 30% of the width at zoom 0.73, and a
-    // 12px label came out at 8.7px.
-    const wide = painted({ height: 720, width: 1058 });
+    // 12px label came out at 8.7px. The height decides the zoom here, well above the floor, and
+    // the panel holds the whole graph: no scrolling is asked of the reader for this one.
+    const wide = drawn({ height: 720, width: 1058 });
     expect(wide.fill).toBeGreaterThan(0.85);
     expect(wide.zoom).toBeGreaterThan(0.85);
-    // The activity-bar side panel at its narrowest, which none of this may make worse: it was 0.71
-    // of the width at zoom 0.50. Nothing is legible at that zoom in either version — 300px cannot
-    // hold two 172px cards and the arrow label between them — but it must not go backwards.
-    const column = painted({ height: 800, width: 300 });
-    expect(column.fill).toBeGreaterThan(0.8);
-    expect(column.zoom).toBeGreaterThan(0.52);
-    // A short, very wide canvas is the one shape that keeps a real margin, and deliberately: the
-    // only thing left to spend the width on there is a 700px-wide card, which buys no legibility
-    // at all. Half the canvas rather than a third, and the whole graph still in view.
-    expect(painted({ height: 480, width: 1400 }).fill).toBeGreaterThan(0.55);
+    expect(wide.grew).toBe(false);
+
+    // The activity-bar side panel: 300px cannot hold two 172px cards and the arrow label between
+    // them at a readable zoom, and no arrangement of those pixels can. So the canvas takes the
+    // room it needs and the tab scrolls to it — that is the trade, and it is made in one place.
+    const column = drawn({ height: 800, width: 300 });
+    expect(column.grew).toBe(true);
+    // ...but it asks for as little of that scroll as it can: the tight card and channel are spent
+    // first, which is worth ~90px of sideways scroll in a side panel this narrow, and buys back
+    // the whole of it on anything from about 390px up.
+    expect(layoutFor({ height: 800, width: 300 }).minCanvasWidth).toBeLessThan(400);
+    expect(drawn({ height: 900, width: 390 }).grew).toBe(false);
   });
 
   it('asks fitView for the gutter the dashed way back needs, and only on that side', () => {
@@ -339,6 +371,15 @@ describe('the arrows', () => {
     // fold. The fit is height-limited, so this is also where the legibility comes from.
     expect(template).toContain('window.innerHeight - el.offsetTop - SHELL_FOOT');
     expect(template).not.toMatch(/h-\[(calc\()?\d+vh/);
+    // ...and it is a FLOOR under the canvas, not a ceiling over it. The measured height is bound
+    // as `min-height` and the canvas carries `minCanvas*`, so a panel too small to hold the
+    // pipeline at a readable zoom is answered by a tab that scrolls rather than by 4px labels.
+    expect(template).toContain('minHeight: bodyHeight');
+    expect(template).toContain('layout.minCanvasHeight');
+    expect(template).toContain('layout.minCanvasWidth');
+    // The observer reads the FRAME. Reading the canvas would feed `minCanvas*` back into the
+    // layout that produced it.
+    expect(template).toContain('observer.observe(frame.value)');
   });
 
   it('points every arrow at a handle the node really renders', () => {

@@ -23,13 +23,17 @@ export type Tone = 'active' | 'blocked' | 'done' | 'neutral' | 'ok' | 'open' | '
 
 const NEEDED: WorkerRole[] = ['triage', 'task'];
 
-/** All lanes ready: triage + task bound to a known, runnable profile. */
+/** All lanes ready: triage + task bound to a known, runnable profile AND a model. The model is not
+ *  a detail here — a binding without one spawns nothing at all (`resolveAssignments`), so a board
+ *  that called that ready would hide its own banner over a lane that never starts. */
 export function isReady(dev: BoardSnapshot['dev'] | undefined): boolean {
   const roles = dev?.roles ?? [];
   const names = new Set((dev?.profiles ?? []).map(p => p.name));
   return NEEDED.every(r => {
     const b = roles.find(x => x.role === r);
-    return b && b.profile !== 'off' && names.has(b.profile) && backendOk(dev, b.profile);
+    return (
+      !!b && b.profile !== 'off' && !!b.model && names.has(b.profile) && backendOk(dev, b.profile)
+    );
   });
 }
 
@@ -528,13 +532,6 @@ export function modelsLoading(dev: BoardSnapshot['dev'] | undefined): boolean {
   return !!dev?.modelsLoading;
 }
 
-export function defaultModelFor(
-  dev: BoardSnapshot['dev'] | undefined,
-  profile?: Profile,
-): string | undefined {
-  return profile ? modelChoicesFor(dev, profile.backend)[0]?.id : undefined;
-}
-
 /** Same-model id normalisation as the extension's `normalizeModelId`: `claude-fable-5[1m]` and
  *  `claude-fable-5-20251001` are the same model as `claude-fable-5`. */
 function sameModelId(id: string): string {
@@ -621,7 +618,19 @@ export function fallbackChoice(
   return dev?.modelChoices.find(m => m.backend === backend)?.source === 'fallback';
 }
 
-// ---------- Changing a role's model / effort ----------
+// ---------- Changing a role's profile / model / effort ----------
+
+/**
+ * The `setRoleBinding` intent for pointing a role at another ACCOUNT. It carries the profile and
+ * NOTHING ELSE: picking an account must never pick a model too. It used to send the first model of
+ * that backend's roster (Fable, at the head of the claude list), so a switch of account silently
+ * re-pointed the lane at a model nobody chose and the next worker started spending on it. With no
+ * model in the frame the picker reads "select a model…" and the lane stays unrun until the user
+ * picks one — see `resolveAssignments`, which refuses to spawn a modelless binding.
+ */
+export function profileIntent(role: WorkerRole, profile: string): WebviewIntent {
+  return { type: 'setRoleBinding', role, profile };
+}
 
 /**
  * The `setRoleBinding` intent for pointing a role at another MODEL, or null when the role has no
@@ -827,6 +836,55 @@ export function acLabel(index: number): string {
 export function acTitle(index: number, total: number): string {
   return `Acceptance criterion ${index + 1} of ${total}. Each one is closed on its own, with its own evidence — this number is how a worker closes it.`;
 }
+
+/**
+ * THE CONTEXT NOTES ON A TASK, NAMED.
+ *
+ * Context is the half of a task that arrives after it is filed — background, a correction, a
+ * finding, the user's own note — and until now the board showed none of it. Each note is painted
+ * with its handle and, where it applies, one of two warnings, so a reader is never left to work
+ * out on their own that a note has been retired or that its number was true only when it was
+ * written.
+ */
+export const NOTES_TITLE =
+  'Everything added to this task after it was filed: background, corrections, findings, and your own notes. Same notes and same order the tracker prints in a terminal — adding context never changes the acceptance criteria.';
+
+export function noteIndexTitle(index: number, total: number): string {
+  return `Note ${index + 1} of ${total}, oldest first — the order it was added, and the same number the tracker prints beside it.`;
+}
+
+export function noteHandleTitle(id: string): string {
+  return `Note id ${id} — quote it to an agent to correct or retire this note. It is derived from the note's own text, so it changes only when the text does.`;
+}
+
+export function noteRetiredTitle(supersededBy: string): string {
+  return `RETIRED — this note was replaced by note ${supersededBy}, so do not act on it. It is still shown because why a ruling was replaced is part of the record.`;
+}
+
+export const NOTE_MEASURED_THEN_TITLE =
+  'This note states a measurement — a count, a baseline, “it passes now” — and names no way to re-take it. It was true when it was written and nothing here claims it still is, so re-measure before acting on it.';
+
+/**
+ * THE FILES ON A TASK, NAMED.
+ *
+ * An attachment is a file that arrived WITH the ask — almost always a screenshot pasted into the
+ * capture box. It is stored in the tracker's own database, so the card can say what it is, how big
+ * it is and what an earlier reader got out of it without carrying a megabyte of image with every
+ * board update. Opening one is a terminal command, and the id beside each file is what it takes.
+ */
+export const ATTACHMENTS_TITLE =
+  'Files that arrived with this task — usually screenshots pasted into the capture box — kept in the tracker itself. Oldest first, the same list `guide attachment list` prints. What is shown here is each file’s description, not the file: open it to see the image.';
+
+export function attachmentHandleTitle(id: string): string {
+  return `File id att:${id} — how every command addresses this file. Write it to disk with “guide attachment open ${id} --out <path>”, and record what you saw with “guide attachment describe ${id} …”.`;
+}
+
+export function attachmentKindTitle(mime: string, size: string): string {
+  return `A ${mime} file of ${size}, as the source reported it. The bytes are in the tracker database, not on disk — nothing here reads the file itself.`;
+}
+
+export const ATTACHMENT_UNDESCRIBED_TITLE =
+  'Nobody has opened this file and written down what is in it yet, so there is nothing to read here — only the file itself. The first agent to open it is asked to record what it saw, and that description then shows in this spot for everyone after.';
 
 /**
  * THE ACTIVITY FEED'S VOCABULARY.
