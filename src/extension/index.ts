@@ -65,9 +65,9 @@ import {
   claim as claimFolder,
   hostIsAlive,
   liveWorkersOfHost,
+  step as ownershipStep,
   readOwner,
   release as releaseFolder,
-  step as ownershipStep,
   thisWindow,
   writeOwner,
 } from './folder-ownership.ts';
@@ -244,7 +244,7 @@ let ownership: BoardOwnership = {
   state: Ownership.owner,
   detail: 'this window is working this folder',
 };
-let ownershipTimer: undefined | ReturnType<typeof setInterval>;
+let ownershipTimer: ReturnType<typeof setInterval> | undefined;
 
 /** The probes the rule runs against this machine: is that editor window still there, and how many
  *  live workers did it spawn (the worker registry, filtered by spawning host). */
@@ -2361,7 +2361,9 @@ async function moveTask(taskId: string, before?: string, after?: string): Promis
  */
 async function discardTask(taskId: string): Promise<void> {
   const task = lastSnapshot?.tasks.find(t => t.id === taskId);
-  const label = task?.summary?.trim() || task?.ask.trim() || taskId;
+  // The first of the two that is actually written — `??` would keep an empty string, which is a
+  // confirmation dialog asking about “”.
+  const label = [task?.summary, task?.ask].map(text => text?.trim()).find(text => text) ?? taskId;
   const confirmed = await vscode.window.showWarningMessage(
     `Discard “${clampLine(label, 80)}”?`,
     {

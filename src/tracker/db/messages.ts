@@ -1,7 +1,6 @@
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
-import { guideDirPath, hasGuideDir } from './guide-dir.ts';
 import type {
   MessageAcMet,
   MessageContextEntry,
@@ -9,6 +8,7 @@ import type {
   TaskRecord,
   Timestamp,
 } from './schema.ts';
+import { guideDirPath, hasGuideDir } from './guide-dir.ts';
 import { LIVE_STATES, stripTablePrefix } from './tasks.ts';
 
 /**

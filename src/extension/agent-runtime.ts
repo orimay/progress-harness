@@ -417,10 +417,12 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
   }
   const args = ['-p', '--model', brief.model];
   if (brief.effort) args.push('--effort', brief.effort);
-  // --max-turns is the second ceiling on the same run, and it has to leave the same headroom as
-  // the subprocess timeout (see DEFAULT_WORKER_TIMEOUT_MS in harness.ts): a task worker spends
-  // turns reading the tracker, the code and its checks long before it writes anything, so 40 cut
-  // real work off mid-flight just as the 3-minute wall did.
+  // --max-turns is now the ONLY ceiling on a run: the subprocess timeout this comment used to point
+  // at (`DEFAULT_WORKER_TIMEOUT_MS`) is gone, along with every other wall clock on a working agent
+  // — a worker is stopped because its task left the lane's state, or because the judge ruled, never
+  // because a number ran out. The ceiling that is left is generous for the same reason the 3-minute
+  // wall had to go: a task worker spends turns reading the tracker, the code and its checks long
+  // before it writes anything, so 40 cut real work off mid-flight.
   // --exclude-dynamic-system-prompt-sections keeps the system prompt byte-identical across
   // workers so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/git)
   // move to the first user message instead. Only applies with the DEFAULT system prompt — so

@@ -40,13 +40,13 @@ export const OWNERSHIP_COPY: Record<Ownership, { heading: string; hint: string }
 
 /** Is the whole board blocked? An absent rollup is NOT blocked: a board that blocked itself on a
  *  missing field would be a window unable to work a folder nobody else has. */
-export function isBlocked(ownership: undefined | BoardOwnership): boolean {
+export function isBlocked(ownership: BoardOwnership | undefined): boolean {
   return ownership !== undefined && ownership.state !== Ownership.owner;
 }
 
 /** Is **Take over** the thing to press? Only on `blocked` — `waiting` has already pressed it, and
  *  `yielding` is the window being taken FROM, which gets its button back once the hand-off lands. */
-export function canTakeOver(ownership: undefined | BoardOwnership): boolean {
+export function canTakeOver(ownership: BoardOwnership | undefined): boolean {
   return ownership?.state === Ownership.blocked;
 }
 

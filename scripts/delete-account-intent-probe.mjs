@@ -95,7 +95,10 @@ writeFileSync(
   }),
 );
 mkdirSync(join(WORK_DIR, 'projects'), { recursive: true });
-writeFileSync(join(WORK_DIR, 'projects', 'session.json'), '{"probe":"a session under the account"}');
+writeFileSync(
+  join(WORK_DIR, 'projects', 'session.json'),
+  '{"probe":"a session under the account"}',
+);
 // The built-in account: the CLI's own config directory, and its json BESIDE it, which is where the
 // default account keeps its identity (the added ones keep theirs inside).
 mkdirSync(join(HOME, '.claude'), { recursive: true });
@@ -305,7 +308,8 @@ const openBoard = async why => {
     onDidDispose: () => ({ dispose() {} }),
     webview,
   });
-  if (typeof webview.listener !== 'function') fail('the reopened board view got no message listener');
+  if (typeof webview.listener !== 'function')
+    fail('the reopened board view got no message listener');
   // The panel's own "look at the disk again" button, so the 5-second config cache cannot answer.
   webview.listener({ type: 'refreshAccounts' });
   const frame = await waitFor(
@@ -346,7 +350,9 @@ if ((defaultRow.claudeConfigDir ?? '') !== '')
     'the built-in account claims a config directory of its own — `AccountRow.vue` would offer it a Delete button',
     defaultRow,
   );
-step('the panel lists the built-in account and both added ones, and only the added ones carry a config directory');
+step(
+  'the panel lists the built-in account and both added ones, and only the added ones carry a config directory',
+);
 
 /* 2 ── bind the signed-in added account, so the delete has something to take with it */
 
@@ -369,8 +375,13 @@ await waitFor(
 );
 const boundAssignment = ext.buildAssignments().task;
 if (boundAssignment?.profile?.claudeConfigDir !== WORK_DIR)
-  fail('a task worker would not have spawned as the added account in the first place', boundAssignment);
-step(`bound: a task worker would spawn with CLAUDE_CONFIG_DIR=${boundAssignment.profile.claudeConfigDir}`);
+  fail(
+    'a task worker would not have spawned as the added account in the first place',
+    boundAssignment,
+  );
+step(
+  `bound: a task worker would spawn with CLAUDE_CONFIG_DIR=${boundAssignment.profile.claudeConfigDir}`,
+);
 // AND THE ACCOUNT REALLY IS REACHABLE RIGHT NOW: the host starts `claude auth status --json` once
 // per discovered account, and the stub wrote down the environment it was handed. This line is a
 // process the host really spawned as the account about to be deleted.
@@ -421,7 +432,8 @@ step('rescan: no row, no profile, no role binding for the deleted account');
 const assignments = ext.buildAssignments();
 for (const [role, assignment] of Object.entries(assignments)) {
   const dir = assignment?.profile?.claudeConfigDir ?? '';
-  if (dir === WORK_DIR) fail(`the ${role} lane would still spawn as the deleted account`, assignment);
+  if (dir === WORK_DIR)
+    fail(`the ${role} lane would still spawn as the deleted account`, assignment);
 }
 const taskAfter = assignments.task;
 if (taskAfter?.profile?.name !== 'claude:default')
@@ -430,7 +442,7 @@ if (taskAfter?.profile?.name !== 'claude:default')
     taskAfter ?? assignments,
   );
 step(
-  `buildAssignments(): the task lane fell back to ${taskAfter.profile.name} (CLAUDE_CONFIG_DIR=${taskAfter.profile.claudeConfigDir || 'unset'})`,
+  `buildAssignments(): the task lane fell back to ${taskAfter.profile.name} (CLAUDE_CONFIG_DIR=${taskAfter.profile.claudeConfigDir ?? 'unset'})`,
 );
 // A guard rather than the main claim: the host caches each account's auth answer for a minute, so
 // this says no run started as the deleted account AFTER it went, not that a minute of silence was
@@ -448,7 +460,9 @@ await waitFor(() => !existsSync(SPARE_DIR), 'the never-signed-in account directo
 board = await openBoard('the never-signed-in account was deleted');
 if (accountIds(board.snapshot).includes('claude:spare'))
   fail('a rescan still lists the deleted never-signed-in account', board.snapshot.dev.accounts);
-step(`deleted the never-signed-in account too: ${ACCOUNTS_ROOT} now holds [${readdirSync(ACCOUNTS_ROOT).join(', ')}]`);
+step(
+  `deleted the never-signed-in account too: ${ACCOUNTS_ROOT} now holds [${readdirSync(ACCOUNTS_ROOT).join(', ')}]`,
+);
 
 /* 7 ── the built-in account is refused */
 
@@ -459,8 +473,7 @@ await waitFor(
   () => warnings.find(w => !w.modal && w.message.includes('claude:default')),
   'the refusal for the built-in account',
 );
-if (warnings.some(w => w.modal))
-  fail('the host offered to delete the built-in account', warnings);
+if (warnings.some(w => w.modal)) fail('the host offered to delete the built-in account', warnings);
 if (!existsSync(join(HOME, '.claude')) || !existsSync(join(HOME, '.claude.json')))
   fail('the built-in account’s own config was touched');
 board = await openBoard('the built-in account was refused');
