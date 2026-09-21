@@ -1,4 +1,7 @@
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
+import { guideDirPath, hasGuideDir } from './guide-dir.ts';
 import type {
   MessageAcMet,
   MessageContextEntry,
@@ -382,13 +385,73 @@ export async function markMessageTriageStarted(
  *
  * `GUIDE_LANE` overrides it, which is how a test (or a deliberately separated lane) states its
  * own identity.
+ *
+ * WITHOUT `CLAUDE_PID` the token cannot come from the environment at all, and `process.pid` — the
+ * obvious substitute — is the WRONG answer, because every `guide` call is its own short-lived
+ * node process. Measured 2026-09-20 from an opencode shell (task nr14ki9fee3mbkaj80kv, note
+ * dx1070cf): the first triage call claimed the head as `no-session:<pid>` and the very next call,
+ * a new process with a new pid, was refused its own checkout with `checked out to another triage
+ * lane`. A multi-step triage (claim -> extract -> link) was therefore impossible from any plain
+ * shell unless the caller first dug the held token out of the write-ahead log and pinned
+ * `GUIDE_LANE` to it. So that case goes through `stickyLaneToken` and gets a token that OUTLIVES
+ * the process which minted it.
  */
-export function triageLaneToken(): string {
+export function triageLaneToken(
+  root: string | undefined = process.env.GUIDE_PROJECT_ROOT ?? process.env.GUIDE_DB_DIR,
+  pid: number = process.pid,
+): string {
   const explicit = (process.env.GUIDE_LANE ?? '').trim();
   if (explicit !== '') return explicit;
   const session = process.env.CLAUDE_CODE_SESSION_ID ?? 'no-session';
-  const pid = process.env.CLAUDE_PID ?? String(process.pid);
-  return `${session}:${pid}`;
+  const harnessPid = (process.env.CLAUDE_PID ?? '').trim();
+  // The harness sets it once per session, so it is already stable across calls: unchanged path.
+  if (harnessPid !== '') return `${session}:${harnessPid}`;
+  const minted = `${session}:${pid}`;
+  return root === undefined ? minted : stickyLaneToken(root, session, minted);
+}
+
+/**
+ * The lane identity of a caller whose environment says nothing about who it is — kept in
+ * `.guide/triage-lane` so that the NEXT process to ask gets the same answer.
+ *
+ * Its rotation window is deliberately `TRIAGE_LEASE_MS`, the very constant a checkout lapses on,
+ * and every call rewrites the file, so the mtime is this lane's last sign of life. That pairing is
+ * what makes the file safe: a token is only replaced once it has been silent long enough that any
+ * checkout it holds has ALSO lapsed and is free for the taking anyway. There is no window in which
+ * rotating the file steals a live claim from the lane that made it.
+ *
+ * The limit, stated rather than papered over: one checkout has ONE anonymous lane, so two plain
+ * shells triaging the same tracker at the same moment share a token and are not told apart. That
+ * is the same limit the paragraph above accepts for two lanes inside one session — callers that
+ * cannot name themselves are indistinguishable by construction — and it replaces a failure mode
+ * that broke EVERY such run with one that needs two of them to overlap.
+ */
+function stickyLaneToken(root: string, session: string, minted: string): string {
+  // Never a reason to mint a tracker: a folder without one has nothing to triage.
+  if (!hasGuideDir(root)) return minted;
+  const path = join(guideDirPath(root), 'triage-lane');
+  const token = recordedLaneToken(path, session) ?? minted;
+  try {
+    writeFileSync(path, `${token}\n`);
+  } catch {
+    // A checkout this process cannot write to falls back to the old per-process token rather than
+    // failing the call: an unstable lane is still better than no triage page at all.
+  }
+  return token;
+}
+
+/** The recorded token when it is still THIS lane's to renew, `undefined` when a fresh one is due. */
+function recordedLaneToken(path: string, session: string): string | undefined {
+  let recorded: string;
+  try {
+    if (Date.now() - statSync(path).mtimeMs >= TRIAGE_LEASE_MS) return undefined;
+    recorded = readFileSync(path, 'utf8').trim();
+  } catch {
+    return undefined; // never written, or removed under us
+  }
+  // Only ever speak for the session actually running: a token another session minted NAMES that
+  // session, and reusing it would put a false holder in the refusal a human reads.
+  return recorded.startsWith(`${session}:`) ? recorded : undefined;
 }
 
 /**
