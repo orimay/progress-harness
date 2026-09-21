@@ -482,6 +482,34 @@ async function briefText(
     'EVERY prose field you send (ask, verify, summary, acceptance criteria, evidence, progress/finding/decision text) is rendered as MARKDOWN in a UI a HUMAN reads, and a question is read by the USER, not by an agent. ' +
     'Read {"help":"writing"} before you write the first one — it is the one place the format and plain-language rules live.';
   /**
+   * WHAT A FINISHED CRITERION HAS TO SAY, and why the worker is ASKED for the truth rather than
+   * policed into it.
+   *
+   * USER RULING, 2026-09-21, translated: "maybe some of it should be trusted to the worker — just
+   * write the prompt so that it honestly says what it did and what the results were. It is unlikely
+   * to lie; the requests just have to lead it to honest answers." The harness runs in any environment — there is no
+   * fixed suite it could execute on the worker's behalf, and a mechanism that tried would be a
+   * mechanism that only works in a JavaScript repo. So the reliable part is not enforcement, it is
+   * the SHAPE of the answer: a `checked` a reader can repeat and a `result` that quotes what came
+   * back can be re-run by the validator in seconds, which is what makes trusting it cheap.
+   *
+   * The pressure to fake a pass is what this removes. The per-AC gate (`acCheckProblem` in
+   * `step.ts`) refuses an empty or vacuous check, and a worker one criterion short of a completion
+   * has every incentive to write something that reads like a check — so the brief says, in the same
+   * breath, what to do INSTEAD: leave it unclaimed and say so in the log. Saying "I could not check
+   * this" is a legal, cheap end to a run; a pass nobody saw is re-run by the validator, fails, and
+   * comes back as a rejection recorded against this worker's own log.
+   */
+  const acHonestyRule =
+    'WHEN YOU CLAIM A CRITERION, claim only what you actually saw. Each acChecks entry is read by the validator and by a human: ' +
+    '"checked" is the command you RAN or the file+lines you READ, written so the next reader can repeat it exactly; ' +
+    '"result" is what CAME BACK — the exit code, the counts, the line itself — not your conclusion about it ' +
+    '("47 passed, 0 failed" and "exit 0, prints the new footer", not "tests pass" or "works as expected"). ' +
+    'If you could NOT verify a criterion, do NOT dress it as a pass: leave it unclaimed, log what you could not check and why ' +
+    '({"page":"progress","task":"<id>","text":"[finding] AC<N> not verified — <why>"}), and finish the run or hand the task back. ' +
+    'That is the cheap move and nobody is penalised for it: a VALIDATOR re-runs the commands you named, so a pass you did not see ' +
+    'fails there and returns as a rejection on this task with your log beside it, while a criterion you flagged tells it exactly where to look.';
+  /**
    * No nested agents, in the brief as well as on the pages.
    *
    * A lane worker IS the fresh agent: spawned for one unit of work and discarded after it. Handing
@@ -502,7 +530,18 @@ async function briefText(
     role === 'validate'
       ? [
           'You have ONE job and ONE task: the verdict on the task named above. You have no backlog. Do not start, pick up, or work any other task, and do not spawn subagents — if a page names another task, that is not an instruction to you.',
-          'Read the task with {"page":"start","task":"<id>"}. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs). Do NOT trust the task worker.',
+          'Read the task with {"page":"start","task":"<id>"}. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs).',
+          // USER RULING, 2026-09-21: stop the two lanes doing the same work twice. This line used
+          // to end "Do NOT trust the task worker", which read as "start from nothing" — so the
+          // validator re-invented a way to check every criterion the worker had already named a
+          // command for, and the cheap half of its run (re-running that command) was the half it
+          // skipped. The worker is now briefed to write a `checked` that can be repeated and a
+          // `result` that quotes what came back (`acHonestyRule`), which is what makes this
+          // division possible: re-run what it named, think about what it could not name.
+          "The worker's completion already says, per criterion, what it ran and what came back. Use that as a MAP, not as proof: RE-RUN the command it named — the same one, which costs seconds — and compare what you get with what it wrote. " +
+            'Spend your own thinking on the criteria whose check cannot be repeated (a screen it looked at, a judgement call) and on the ones its log says it could NOT verify. ' +
+            'Do not invent a second way to check a criterion whose named command still passes — that is the double work this lane kept doing. ' +
+            'A "result" that does not match what the command prints now is a gap, and the most important one you can find.',
           'The work log on that page holds progress AND the worker\'s recorded findings/decisions ("[finding] ..." / "[decision] ...") — read them before judging an apparent gap; a recorded decision may be exactly why a change that looks missing is not.',
           'AFTER EACH REAL CHUNK OF WORK, record what you established so a killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"} — purely additive; append, never rewrite.',
           'If every criterion is genuinely met: send the completion check ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — that second completion is what moves the task from "validating" to done, and it is recorded as a separate, independent claim beside the worker\'s. Nothing else marks it done.',
@@ -529,6 +568,7 @@ async function briefText(
             'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. That entry is for the NEXT worker to pick up from, NOT a report to the supervisor: a session that logs its plan and returns without doing it counts as no progress at all, and three of those in a row stop the lane serving this task.',
             'THEN do exactly what the ▶ NEXT STEP line on the work page says. If it needs several steps, they are the outline of this run.',
             progressRule,
+            acHonestyRule,
             writingRule,
             noSubagentsRule,
             'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks — never merely because you have written down what you would do next.',
@@ -537,6 +577,7 @@ async function briefText(
         : [
             `Start from this page:\n${next}`,
             progressRule,
+            acHonestyRule,
             writingRule,
             noSubagentsRule,
             'Do the ONE unit of work, then return when done or blocked. Park decisions as questions.',
