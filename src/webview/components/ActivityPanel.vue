@@ -15,7 +15,7 @@
   import SkeletonRows from './SkeletonRows.vue';
 
   /**
-   * WHAT THE WORKERS HAVE BEEN DOING — the running account of the session, newest first.
+   * WHAT THE WORKERS HAVE BEEN DOING — the running account, newest first.
    *
    * The board could say a lane was working and which worker held it, and nothing about what that
    * worker had actually done. This is that missing half: every line is stamped, says which lane and
@@ -27,9 +27,12 @@
    * read the feed — but the pill's hover text says it, because a sentence with no author is a
    * sentence a reader has to guess at.
    *
-   * Session-scoped by design: it starts empty each time the window opens. The durable record is the
-   * work log on each task, which is exactly what the `progress`/`finding`/`decision` lines are read
-   * from — nothing shown here is lost when the feed is.
+   * THE LIST ONLY. Its chrome, its scrolling and its walk into the past belong to
+   * `ActivityDialog.vue`, which is the one place this is painted: USER, 2026-09-22 — _"who needs
+   * this wall shown by default?"_ — so it is no longer a panel sitting open on the board. It paints
+   * every line it is handed, because the dialog's scroll loader is what bounds how many that is;
+   * the old "show all 300" disclosure would have been a second, contradictory answer to the same
+   * question.
    */
   const props = defineProps<{ events: ActivityEvent[] }>();
 
@@ -42,12 +45,7 @@
     muted.value = next;
   };
 
-  /** How many lines are painted before the "show everything" disclosure. A feed is for glancing at. */
-  const HEAD = 40;
-  const expanded = ref(false);
-
-  const shown = computed(() => props.events.filter(e => !muted.value.has(e.kind)));
-  const visible = computed(() => (expanded.value ? shown.value : shown.value.slice(0, HEAD)));
+  const visible = computed(() => props.events.filter(e => !muted.value.has(e.kind)));
 
   /** One filter chip per kind that is actually present, with how many lines it holds. */
   const kinds = computed(() => {
@@ -63,20 +61,17 @@
 
   const uiFn = tv({
     slots: {
-      panel: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-3',
-      head: 'flex items-baseline gap-2 flex-wrap',
-      title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
-      hint: 'text-[11px] text-zinc-500',
+      panel: 'space-y-3',
       filters: 'flex gap-1.5 flex-wrap',
       chip: 'rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors',
-      list: 'space-y-1',
-      row: 'flex items-start gap-2 min-w-0 rounded-lg px-2 py-1 hover:bg-zinc-950/50',
-      time: 'shrink-0 font-mono text-[11px] text-zinc-600 tabular-nums pt-px',
+      list: 'space-y-2',
+      row: 'flex flex-col gap-1 min-w-0 rounded-lg px-2 py-1.5 hover:bg-zinc-950/50',
+      meta: 'flex items-center gap-2 min-w-0 flex-wrap',
+      time: 'shrink-0 font-mono text-[11px] text-zinc-450 tabular-nums',
       pill: 'shrink-0 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium border whitespace-nowrap',
-      text: 'md min-w-0 flex-1 text-[12px] leading-relaxed text-zinc-300',
-      link: 'shrink-0 font-mono text-[11px] text-sky-400 hover:text-sky-300 underline underline-offset-2',
-      more: 'text-[11px] text-sky-400 hover:text-sky-300',
-      empty: 'text-[12px] text-zinc-600',
+      text: 'md min-w-0 w-full text-[12px] leading-relaxed text-zinc-300',
+      link: 'shrink-0 ml-auto font-mono text-[11px] text-sky-400 hover:text-sky-300 underline underline-offset-2',
+      empty: 'text-[12px] text-zinc-450',
     },
     variants: {
       tone: {
@@ -91,7 +86,7 @@
       },
       on: {
         true: { chip: 'bg-zinc-700 text-zinc-100 border-zinc-600' },
-        false: { chip: 'bg-transparent text-zinc-600 border-zinc-800 line-through' },
+        false: { chip: 'bg-transparent text-zinc-450 border-zinc-800 line-through' },
       },
     },
     defaultVariants: { tone: 'neutral', on: true },
@@ -101,25 +96,7 @@
 </script>
 
 <template>
-  <section
-    :class="ui.panel()"
-    aria-label="Activity — what the workers have done this session, newest first"
-  >
-    <div :class="ui.head()">
-      <h2
-        :class="ui.title()"
-        title="Every worker start and return, every lane change, and the workers' own progress, findings and decisions — stamped, newest first."
-      >
-        Activity
-      </h2>
-      <span
-        :class="ui.hint()"
-        title="The feed starts empty every time this window opens. Nothing is lost: the progress, finding and decision lines are read back out of each task's own work log, which is permanent."
-      >
-        this session · newest first
-      </span>
-    </div>
-
+  <div :class="ui.panel()">
     <div
       v-if="kinds.length"
       :class="ui.filters()"
@@ -140,8 +117,8 @@
       </button>
     </div>
 
-    <!-- The feed is session-scoped, so "empty" is the normal state of a fresh window — but only
-         once the board has actually read one. Before that it is unknown, like every other list. -->
+    <!-- "Empty" is the normal state of a fresh window — but only once the board has actually read
+         one. Before that it is unknown, like every other list. -->
     <SkeletonRows
       v-if="!boardReady"
       :count="2"
@@ -150,9 +127,9 @@
     <div
       v-else-if="visible.length === 0"
       :class="ui.empty()"
-      title="No worker has done anything yet in this window. Lines appear here on their own as soon as a lane picks work up — there is nothing to press."
+      title="No worker has done anything yet that this tracker recorded. Lines appear here on their own as soon as a lane picks work up — there is nothing to press."
     >
-      Nothing has happened yet in this window.
+      Nothing has been recorded yet.
     </div>
 
     <div
@@ -164,52 +141,50 @@
         :key="e.id"
         :class="ui.row()"
       >
-        <span
-          :class="ui.time()"
-          :title="activityTimeTitle(e.at)"
-          >{{ activityTime(e.at) }}</span
-        >
-        <span
-          :class="ui.pill({ tone: ACTIVITY_KIND_COPY[e.kind].tone })"
-          :title="ACTIVITY_KIND_COPY[e.kind].title"
-          >{{ e.lane ?? ACTIVITY_KIND_COPY[e.kind].label }}</span
-        >
-        <!-- The tracker is shared. A line from a task no lane here has held was written by somebody
-             else against the same data, and saying so is the difference between "the harness is on
-             this" and "this moved, but not because of us". -->
-        <span
-          v-if="e.external"
-          :class="ui.pill({ tone: 'neutral' })"
-          :title="EXTERNAL_TITLE"
-          >other session</span
-        >
+        <!-- WHO AND WHEN, ON ITS OWN LINE. Stamp, lane and task id used to sit BESIDE the
+             sentence, so the sentence was painted into whatever strip they left over — a column
+             two words wide on a sidebar. They are a header for the line now, and what the worker
+             actually wrote gets the full width underneath. USER, 2026-09-22. -->
+        <div :class="ui.meta()">
+          <span
+            :class="ui.time()"
+            :title="activityTimeTitle(e.at)"
+            >{{ activityTime(e.at) }}</span
+          >
+          <span
+            :class="ui.pill({ tone: ACTIVITY_KIND_COPY[e.kind].tone })"
+            :title="ACTIVITY_KIND_COPY[e.kind].title"
+            >{{ e.lane ?? ACTIVITY_KIND_COPY[e.kind].label }}</span
+          >
+          <!-- The tracker is shared. A line from a task no lane here has held was written by
+               somebody else against the same data, and saying so is the difference between "the
+               harness is on this" and "this moved, but not because of us". -->
+          <span
+            v-if="e.external"
+            :class="ui.pill({ tone: 'neutral' })"
+            :title="EXTERNAL_TITLE"
+            >other session</span
+          >
+          <button
+            v-if="e.taskId"
+            type="button"
+            :class="ui.link()"
+            :title="taskLinkTitle(e.taskId)"
+            :aria-label="`Open task ${e.taskId}`"
+            @click="openTask(e.taskId)"
+          >
+            {{ e.taskId.slice(0, 6) }}
+          </button>
+        </div>
         <!-- Workers write markdown (the brief requires it), so their lines are rendered as
-             markdown rather than printed as raw asterisks and backticks. -->
-        <span
+             markdown rather than printed as raw asterisks and backticks. A `div`, because that
+             markdown carries block elements — paragraphs, lists, fenced code — which a `span`
+             cannot legally hold. -->
+        <div
           :class="ui.text()"
           v-html="renderMarkdown(e.text)"
         />
-        <button
-          v-if="e.taskId"
-          type="button"
-          :class="ui.link()"
-          :title="taskLinkTitle(e.taskId)"
-          :aria-label="`Open task ${e.taskId}`"
-          @click="openTask(e.taskId)"
-        >
-          {{ e.taskId.slice(0, 6) }}
-        </button>
       </div>
     </div>
-
-    <button
-      v-if="shown.length > HEAD"
-      type="button"
-      :class="ui.more()"
-      :title="`The feed keeps the most recent lines of this session. ${expanded ? 'Show only the newest 40 again.' : `Show all ${shown.length} instead of the newest ${HEAD}.`}`"
-      @click="expanded = !expanded"
-    >
-      {{ expanded ? 'Show fewer' : `Show all ${shown.length} lines` }}
-    </button>
-  </section>
+  </div>
 </template>

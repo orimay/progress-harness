@@ -76,6 +76,24 @@ describe('the control that was clicked, while its write is in flight', () => {
     expect(isBusy(controlKey('acknowledgeNote', 'note-b'))).toBe(false);
   });
 
+  it('keys the two controls on one note apart, so asking back leaves Acknowledge live', () => {
+    // A follow-up and an acknowledgement are different writes and neither implies the other: a
+    // card whose Acknowledge went dead while a question was being sent would be telling the reader
+    // the answer is no longer theirs to clear.
+    void sendIntent({ type: 'followUpNote', noteId: 'note-a', ask: 'and the second one?' });
+    expect(isBusy(controlKey('followUpNote', 'note-a'))).toBe(true);
+    expect(isBusy(controlKey('acknowledgeNote', 'note-a'))).toBe(false);
+  });
+
+  it('keys the third control on one note apart too, so filing work leaves Ask live', () => {
+    // Make-a-task and Ask share the card's one box but are different writes: a reader who has just
+    // filed work can still ask about the same answer while that write is in flight.
+    void sendIntent({ type: 'createTaskFromNote', noteId: 'note-a', ask: '' });
+    expect(isBusy(controlKey('createTaskFromNote', 'note-a'))).toBe(true);
+    expect(isBusy(controlKey('followUpNote', 'note-a'))).toBe(false);
+    expect(isBusy(controlKey('acknowledgeNote', 'note-a'))).toBe(false);
+  });
+
   it('stays busy until the LAST press of the same control has answered', async () => {
     const first = sendIntent({ type: 'moveTask', taskId: 't1', before: 't0' });
     const second = sendIntent({ type: 'moveTask', taskId: 't1', before: 't0' });
@@ -150,13 +168,22 @@ describe('the key a component builds and the key the store builds', () => {
       built: controlKey('addTaskContext', 't1'),
       intent: { type: 'addTaskContext', taskId: 't1', note: 'n' },
     },
+    // The three state moves are keyed like every other per-row control: on the task, so one row
+    // being finished leaves every other row's controls live.
+    { built: controlKey('finishTask', 't1'), intent: { type: 'finishTask', taskId: 't1' } },
+    { built: controlKey('parkTask', 't1'), intent: { type: 'parkTask', taskId: 't1' } },
+    { built: controlKey('reopenTask', 't1'), intent: { type: 'reopenTask', taskId: 't1' } },
     {
       built: controlKey('acknowledgeNote', 'n1'),
       intent: { type: 'acknowledgeNote', noteId: 'n1' },
     },
     {
-      built: controlKey('acknowledgeQuestion', 'q1'),
-      intent: { type: 'acknowledgeQuestion', questionId: 'q1', taskId: 't1' },
+      built: controlKey('followUpNote', 'n1'),
+      intent: { type: 'followUpNote', noteId: 'n1', ask: 'and what about the other one?' },
+    },
+    {
+      built: controlKey('createTaskFromNote', 'n1'),
+      intent: { type: 'createTaskFromNote', noteId: 'n1', ask: '' },
     },
     {
       built: controlKey('parkAnswer', 'q1'),
@@ -259,19 +286,53 @@ const handlerOf = (tag: string): string | undefined => {
  * cannot join this list by looking vaguely like one of them.
  */
 const LOCAL_HANDLERS: Record<string, string[]> = {
-  'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)', 'expanded = !expanded'],
+  'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)'],
+  // Opening and closing the activity log, and asking the failed read to start over. None of them
+  // WRITES anything: the dialog's own footer is where the reader watches the read it started, and
+  // a busy spinner on the button that opened a modal would be reporting a wait that is already on
+  // screen behind it.
+  'ActivityDialog.vue': ["emit('close')", 'openActivityHistory()'],
+  'BoardTab.vue': ['activityOpen = true'],
   // `handleTaskRefClick` is the one delegated listener behind every `task:<id>` the markdown
   // renderer paints. It is not a control at all — it sits on the page wrapper, and all it does
   // is move the view to the Tasks tab (see `task-refs.ts`).
   'App.vue': ['openTab(t.name)', 'handleTaskRefClick'],
   'ErrorBanner.vue': ["emit('dismiss')"],
+  // Putting an image up full size and taking it down again. Both move bytes that are ALREADY on
+  // screen (`image-preview.ts` is handed the `src` the small copy is painting), so there is no
+  // host round trip to report and nothing a second press could duplicate.
+  'ImagePreviewDialog.vue': ['closeImagePreview()', 'onBackdrop'],
+  // The picker that OPENS a per-model fallback row writes nothing: it adds a row to the card, and
+  // the row's own target picker is what reaches the host.
+  'FallbackChains.vue': ['(m: string) => openRow(r.profile.name, m)'],
   // The flow board writes NOTHING: a stop is selected, a task is opened on the Tasks tab, and the
   // parked stop hands the reader to the Questions tab. All three only move the view.
   'FlowTab.vue': ['openTask(t.id)', "openTab('questions')"],
-  'QuestionCard.vue': ['expanded = true'],
+  // The disclosure, and the link to the task the question is parked on: the second only moves the
+  // view to that task on the Tasks tab (`nav.ts`), exactly like the chip on a worker row.
+  'QuestionCard.vue': ['expanded = true', 'openTask(question.taskId)'],
   'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)'],
-  'TaskRow.vue': ['toggle'],
-  'TasksTab.vue': ['removeAttachment(i)'],
+  // The disclosure, and opening an attachment at full size — the second paints the bytes the card
+  // has already fetched into the one dialog `App.vue` mounts, and reaches nothing.
+  'TaskRow.vue': ['toggle', 'showFile(file)'],
+  // Taking a pasted image back off a capture that has not been filed, and the four controls of the
+  // refine strip at the head of the list. The refine reaches nothing: it is a `computed` over the
+  // snapshot already on screen, so there is no write to report and no window in which a second
+  // press could do harm — a chip that went disabled while it "waited" would be reporting a wait
+  // that does not exist.
+  // `pickFiles` opens the OS file dialog and `handlePicked` reads what came back with a
+  // `FileReader` — both stay inside the webview, and the files only reach the host when the
+  // capture itself is filed (which is the button that does report).
+  'TasksTab.vue': [
+    'removeAttachment(i)',
+    'showPasted(a, i)',
+    'pickFiles',
+    'handlePicked',
+    'clearFilter',
+    'filterGroup = null',
+    'pickGroup(c.key)',
+    'toggleTag(tag)',
+  ],
 };
 
 describe('every control that writes something reports it on the click', () => {

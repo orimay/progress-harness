@@ -495,7 +495,7 @@ export function hardCeilingRelease(opts: { guideCmd: string; continues: number }
 /**
  * The standing rule about WHETHER to ask at all, carried by both ask-guard renderers.
  *
- * It lives in the block message rather than only in the README because this is the one surface the
+ * It lives in the block message rather than only in a doc because this is the one surface the
  * caller is guaranteed to read at the exact moment it is tempted: prose in a doc is read at session
  * start, if at all. The user's own words, sent while roughly a dozen tasks were open and the
  * orchestrator had stopped a productive dispatch chain to offer four ways of fitting four buttons
@@ -871,8 +871,8 @@ function triageLaneRunningLines(guideCmd: string): string[] {
 /** Worker block: the subagent must keep working — actionable guide work remains. */
 /**
  * The TRIAGE lane's counterpart to one-task-one-worker — check-then-watch, ONE item, then die,
- * the same contract the task lane already has, in the words the gate, the triage-worker agent doc
- * and the README all repeat verbatim — one sentence, single-sourced here so the three cannot
+ * the same contract the task lane already has, in the words the gate and the triage-worker agent
+ * doc both repeat verbatim — one sentence, single-sourced here so the two cannot
  * drift. A triage worker's block therefore only ever means "finish the ONE message you already
  * checked out" (several turns of extract/link/done on the SAME message), never "pick up the next
  * one" — the moment that message resolves, the worker returns and the PARENT respawns a fresh

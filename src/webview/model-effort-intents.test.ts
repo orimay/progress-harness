@@ -24,6 +24,9 @@ const dev = (): NonNullable<BoardSnapshot['dev']> => ({
   activeProfile: 'default',
   // Accounts are irrelevant to model/effort frames — those cases live in `account-profiles.test.ts`.
   accounts: [],
+  fallbacks: [],
+  disabledProfiles: [],
+  observedIncapable: [],
   modelChoices: [
     {
       backend: 'claude',

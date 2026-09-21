@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isSubmitChord } from './textbox';
+import { autoGrow, isSubmitChord } from './textbox';
 
 /**
  * ENTER IS FOR A NEW LINE.
@@ -33,6 +33,96 @@ describe('the submit chord', () => {
 
   it('ignores the chord on any other key', () => {
     expect(isSubmitChord(chord({ key: 'a', ctrlKey: true }))).toBe(false);
+  });
+});
+
+/**
+ * A BOX THAT WAS JUST SENT COMES BACK TO ONE LINE.
+ *
+ * User report, 2026-09-22: _"Added a note and got large empty space below menu"_. Every one of
+ * these boxes empties the moment its words are sent while the button beside it swaps to a WIDER
+ * busy label, so the box is measured while it is transiently narrower — and Chromium counts the
+ * wrapped placeholder in an empty textarea's `scrollHeight`. The emptied note box was left at 71px
+ * (300px panel) / 51px (380px) instead of 34px, and nothing ever measured it again.
+ *
+ * `autoGrow` reads five properties, so the element is stubbed rather than mounted — this suite's
+ * convention. `scrollHeight` answers the way a real narrow box does: the placeholder's wrapped
+ * height when the value is empty. `offsetHeight - clientHeight` is the border the box carries;
+ * every box in this webview is `border-box` with a 1px border all round, so the default of 2 is
+ * what a real one reports.
+ */
+const box = (value: string, scrollHeight: number, height = '', border = 2) =>
+  ({
+    value,
+    scrollHeight,
+    offsetHeight: border,
+    clientHeight: 0,
+    style: { height },
+  }) as unknown as HTMLTextAreaElement;
+
+describe('a text box that grows with what is typed', () => {
+  /**
+   * THE BORDER IS ADDED BACK. `height` is measured to the outside of the border under
+   * `box-sizing: border-box` and `scrollHeight` stops at the padding, so a box set to a raw
+   * `scrollHeight` comes up short by its two borders and scrolls that far. Measured in Chromium
+   * over the built CSS, 2026-09-23: the capture box sat at clientHeight 250 / scrollHeight 252
+   * and scrolled 2px, which is the whole of its remaining internal scroll.
+   */
+  it('fits itself to what is in it, borders included', () => {
+    const el = box('four\nlines\nof\nnote', 90);
+    autoGrow(el);
+    expect(el.style.height).toBe('92px');
+  });
+
+  it('adds nothing for a box that has no border', () => {
+    const el = box('four\nlines\nof\nnote', 90, '', 0);
+    autoGrow(el);
+    expect(el.style.height).toBe('90px');
+  });
+
+  it('gives an EMPTY box back to its own min-height instead of measuring it', () => {
+    const el = box('', 71, '558px');
+    autoGrow(el);
+    expect(el.style.height).toBe('');
+  });
+
+  it('survives a box that is not on screen', () => {
+    expect(() => {
+      autoGrow(null);
+    }).not.toThrow();
+  });
+});
+
+/**
+ * SOURCE-SHAPE GUARD: the Tasks-tab capture box never scrolls inside itself.
+ *
+ * User report, 2026-09-22: _"harness shouldn't have task input scrollable"_. It used to carry
+ * `overflow-y-auto` and `max-height: 200px`, so a description longer than ~8 lines was read
+ * through a 200px window. Both had to go — and `overflow-hidden` has to be written explicitly,
+ * because a textarea's UA default overflow is already `auto`.
+ */
+describe('the Tasks-tab capture box', () => {
+  const source = readFileSync(
+    resolve(import.meta.dirname, 'components/TasksTab.vue'),
+    'utf8',
+  );
+
+  it('declares no max-height, so it grows with what is typed', () => {
+    expect(source).not.toMatch(/max-height/);
+  });
+
+  /** The slot's own class string, not the prose around it — the comment above it names
+   *  `overflow-y-auto` on purpose, to say why the class had to become `overflow-hidden`.
+   *
+   *  Matched by SLOT NAME. It used to be found by the class string's opening words
+   *  (`'flex-1 min-w-0 …'`), which stopped naming the capture box the moment the tab grew a second
+   *  full-width field — the filter box at the head of the list opens the same way and sits earlier
+   *  in the file, so the guard silently moved onto a control it was never written about. */
+  const textareaClasses = source.match(/^\s*textarea:\s*\n\s*'(.*)',$/m)?.[1] ?? '';
+
+  it('hides its own overflow rather than scrolling it', () => {
+    expect(textareaClasses).toMatch(/\boverflow-hidden\b/);
+    expect(textareaClasses).not.toMatch(/\boverflow-y-auto\b/);
   });
 });
 

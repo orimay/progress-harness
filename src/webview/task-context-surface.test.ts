@@ -119,11 +119,15 @@ describe('the task card paints them', () => {
     expect(row).toContain('renderMarkdown(entry.text)');
   });
 
-  it('says in WORDS that a retired note is not to be acted on, and dims it', () => {
+  it('says in WORDS that a retired note is not to be acted on, and steps its prose back', () => {
     expect(row).toContain('retired — superseded by {{ entry.supersededBy }}');
     expect(row).toContain('noteRetiredTitle(entry.supersededBy)');
     // Colour is never the only carrier: the pill says it, and the strike-through only repeats it.
-    expect(row).toMatch(/retired: \{\s*\n\s*true: \{ noteItem: 'opacity-60'/);
+    expect(row).toMatch(/retired: \{\s*\n\s*true: \{ prose: 'line-through decoration-zinc-450 text-zinc-400' \}/);
+    // And the step back is a COLOUR on the prose, never an opacity on the whole item: an opacity
+    // multiplies down the note's own muted meta (handle, index chip) too, which measured 3.3:1 and
+    // 2.9:1 — under WCAG AA — while the prose it was aimed at had contrast to spare.
+    expect(row).not.toContain("noteItem: 'opacity-60'");
   });
 
   it('marks a measured-then note where it is READ', () => {

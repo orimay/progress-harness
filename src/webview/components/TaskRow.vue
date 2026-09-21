@@ -1,7 +1,16 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed, nextTick, ref, watch } from 'vue';
-  import type { BoardTask, WebviewIntent } from '../../shared/protocol.ts';
+  import { HEADING, PROSE_MEASURE } from '../hierarchy';
+  import {
+    VISION_HOLD_SUMMARY,
+    type BoardTask,
+    type BoardTaskAttachment,
+    type BoardTaskQuestion,
+    type WebviewIntent,
+  } from '../../shared/protocol.ts';
+  import { mediaState, previewKind, requestMedia } from '../attachment-media';
+  import { openImagePreview } from '../image-preview';
   import { sendTyped } from '../board-store';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
@@ -9,25 +18,60 @@
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import {
     acLabel,
+    acOpenTitle,
+    acProgressTitle,
+    ACS_TITLE,
+    acsHeading,
+    acStateLabel,
     acTitle,
+    acVerifiedTitle,
+    ATTACHMENT_LOADING_TITLE,
     ATTACHMENT_UNDESCRIBED_TITLE,
+    attachmentAltText,
     attachmentHandleTitle,
     attachmentKindTitle,
+    attachmentOpenTitle,
+    attachmentPreviewFailedTitle,
+    attachmentPreviewTitle,
+    attachmentsCountTitle,
     ATTACHMENTS_TITLE,
+    blockedByLabel,
+    blockedByTitle,
+    childrenLabel,
+    childrenTitle,
     createdAtLabel,
     filesTitle,
     linkedTitle,
+    MESSAGE_TRIAGED_TITLE,
+    MESSAGE_UNPROCESSED_TITLE,
+    messageContextTitle,
+    messageHandleTitle,
+    messageSaidAtTitle,
     NOTE_MEASURED_THEN_TITLE,
     noteHandleTitle,
     noteIndexTitle,
     noteRetiredTitle,
     NOTES_TITLE,
+    notesCountTitle,
+    parentTitle,
+    QUESTION_PREVIEW_TITLE,
     priorityTitle,
+    QUESTION_ANSWERED_TITLE,
+    QUESTION_OPEN_TITLE,
+    QUESTION_SETTLED_TITLE,
+    questionHandleTitle,
+    questionRetractedByTitle,
+    questionRetractedTitle,
+    questionSettledByTitle,
     stateLabel,
     stateTitle,
     stateTone,
     tagTitle,
     TASK_ID_TITLE,
+    taskMessagesCountTitle,
+    TASK_MESSAGES_TITLE,
+    TASK_QUESTIONS_TITLE,
+    taskTitleOf,
   } from '../useBoard';
 
   /**
@@ -73,19 +117,191 @@
     { immediate: true },
   );
 
-  /** The one-liner the summary/title ends up as the collapsed heading; falls back to the full ask. */
-  const titleText = (props.task.summary?.trim() || props.task.ask).trim();
-  /** Show the summary as a block only when it is genuinely different from the ask — the tracker
-   *  derives `summary` from `title` (`state.ask`), so they are often the same text. */
-  const hasDistinctSummary =
-    !!props.task.summary?.trim() && props.task.summary.trim() !== props.task.ask.trim();
+  /**
+   * FETCH THE PICTURES FOR A CARD SOMEBODY OPENED, and only then.
+   *
+   * Attachments are painted inside the expanded half of the card, so this is what the reader can
+   * actually see. A board can hold dozens of tasks carrying screenshots of a megabyte each, and
+   * fetching them all on mount would pull that through the port for cards nobody looked at —
+   * `requestMedia` also asks at most once per file, so re-expanding costs nothing.
+   */
+  watch(
+    () => (open.value ? (props.task.attachments ?? []) : []),
+    files => {
+      for (const file of files) if (previewKind(file.mime)) requestMedia(file.id);
+    },
+    { immediate: true },
+  );
 
-  /** How much text is behind the disclosure, said before it is opened. */
-  const bodyLength = computed(() => props.task.ask.trim().length);
-  const bodyLabel = computed(() =>
-    bodyLength.value > 600
-      ? `Full task text (${Math.round(bodyLength.value / 100) * 100}+ characters)`
-      : 'Full task text',
+  /** The bytes for one file, in the three shapes the template asks about. Read through `mediaState`
+   *  every time so the card repaints when the answer lands. */
+  const mediaReady = (id: string): boolean => mediaState(id)?.status === 'ready';
+  const mediaFailed = (id: string): boolean => mediaState(id)?.status === 'failed';
+  const mediaSrc = (id: string): string => {
+    const state = mediaState(id);
+    return state?.status === 'ready' ? state.src : '';
+  };
+  const mediaMessage = (id: string): string => {
+    const state = mediaState(id);
+    return state?.status === 'failed' ? state.message : '';
+  };
+
+  /**
+   * THE SMALL COPY IS A DOOR. Every image on this card is painted capped (`fileImage` is
+   * `max-h-64`, so a screenshot cannot push the task off the screen it was filed to explain), and
+   * at that size the text inside a screenshot cannot be read. Clicking one puts the SAME bytes up
+   * full size over the panel — nothing is fetched, `mediaSrc` is what the card is already showing.
+   *
+   * Images only. A video is its own control: a click on it is a play, not a magnifier.
+   */
+  const showFile = (file: BoardTaskAttachment): void => {
+    openImagePreview({
+      name: file.name,
+      src: mediaSrc(file.id),
+      alt: attachmentAltText(file.name, file.description),
+    });
+  };
+
+  /**
+   * FINISHED WITH. A done or archived task stays in the list — the record is the point — but it
+   * is not work any more, so it stops competing with the tasks that are. The row steps back a
+   * tier rather than disappearing, and the state pill still says which of the two it is in words.
+   */
+  const settled = computed(() => {
+    const raw = props.task.stateRaw ?? props.task.state;
+    return raw === 'done' || raw === 'archived';
+  });
+
+  /** The one-liner the summary/title ends up as the collapsed heading; falls back to the full ask.
+   *  The rule lives in `useBoard` so a question card naming this task names it the same way. */
+  const titleText = taskTitleOf(props.task);
+  /**
+   * THERE IS NO "SUMMARY" BLOCK in the expanded view, and the removed one was never showing
+   * anything new: the collapsed heading IS `summary || ask`, and the block was rendered exactly
+   * when `summary` differed from `ask` — i.e. exactly when the heading was already the summary. So
+   * the first line of every open task was its own title printed twice, under a label, in the slot
+   * where the reader looks first. The ask itself is not lost: it is the "Full task text" disclosure
+   * below, which says how long it is before it is opened.
+   */
+
+  /**
+   * Past this many characters a block of prose is FOLDED rather than printed where it sits — it is
+   * then longer than everything around it put together, and leaving it open buries the scannable
+   * sections under it. Below it, folding would only hide a sentence behind a click.
+   */
+  const LONG_PROSE = 600;
+
+  /** How much text is behind a disclosure, said before it is opened — a reader deciding whether to
+   *  open one is owed the size of what is behind it. Rounded down to the hundred: the exact count
+   *  reads as a precision that means nothing. */
+  const proseLabel = (what: string, text: string): string => {
+    const length = text.trim().length;
+    return length > LONG_PROSE ? `${what} (${Math.round(length / 100) * 100}+ characters)` : what;
+  };
+
+  const bodyLabel = computed(() => proseLabel('Full task text', props.task.ask));
+
+  /** An originating message long enough to bury the card is folded on the SAME threshold the body
+   *  uses, so "long" means one thing on this card. A short ask is printed where it sits: hiding a
+   *  sentence behind a click is the reason it was unreadable in the first place. */
+  const isLongMessage = (text: string): boolean => text.trim().length > LONG_PROSE;
+
+  /** Singular when there is one. This is the section a reader comes to for a HUMAN sentence, and
+   *  "Originating messages (1)" is the heading of a machine counting rows. */
+  const messagesLabel = computed(() => {
+    const count = props.task.messages?.length ?? 0;
+    return `Originating message${count === 1 ? '' : 's'} (${count})`;
+  });
+
+  /**
+   * WHICH OF THE FOUR WAYS A QUESTION READS — the tracker's own four, in the tracker's own order of
+   * precedence (`questionsBlock` in `tracker/display.ts`). It is written once, here, rather than as
+   * a chain of `v-if`s down the template, because the ORDER is the load-bearing part: a settled
+   * question and a retracted one both have text that looks like an answer, and either read as "the
+   * user said this" would hand the reader a wrong instruction.
+   */
+  type QuestionState = 'answered' | 'open' | 'retracted' | 'settled';
+  const questionState = (q: BoardTaskQuestion): QuestionState =>
+    q.settled ? 'settled' : q.answerRetractedTo ? 'retracted' : q.answer ? 'answered' : 'open';
+
+  /**
+   * THE FILES A HELD QUESTION IS ASKING ABOUT — empty for every other question.
+   *
+   * The task is blocked because no model in reach can read them (`VISION_HOLD_SUMMARY`, written by
+   * the host), so the person answering is the only reader left, and they are shown the picture
+   * rather than its filename. Only while the question is open: once it is answered the description
+   * is on the file itself and the attachments surface below paints it there.
+   */
+  const questionFiles = (q: BoardTaskQuestion) =>
+    q.summary === VISION_HOLD_SUMMARY && questionState(q) === 'open'
+      ? (props.task.attachments ?? []).filter(
+          f => previewKind(f.mime) === 'image' && !f.description,
+        )
+      : [];
+
+  /** Label and tone per state — said in WORDS on a pill, never carried by colour alone. */
+  const QUESTION_COPY: Record<
+    QuestionState,
+    { label: string; title: string; tone: 'active' | 'blocked' | 'done' | 'open' }
+  > = {
+    open: { label: 'waiting on you', title: QUESTION_OPEN_TITLE, tone: 'open' },
+    answered: { label: 'answered', title: QUESTION_ANSWERED_TITLE, tone: 'done' },
+    retracted: {
+      label: 'answer retracted',
+      title:
+        'The recorded answer was found to be wrong and must not be acted on — what stands instead is named below it.',
+      tone: 'blocked',
+    },
+    settled: { label: 'settled on evidence', title: QUESTION_SETTLED_TITLE, tone: 'active' },
+  };
+
+  /**
+   * ANSWER IT WHERE YOU ARE READING IT.
+   *
+   * USER, 2026-09-22: _"I should still be able to see/adjust my responses on tasks (per task)."_
+   * The Questions tab is a flat queue across every task and is the right place to work through a
+   * backlog; it is the wrong place to settle a decision you only understood by reading the task
+   * around it. So an open question is answerable here too, through the SAME `parkAnswer` intent the
+   * queue sends — one route into the tracker, one set of refusals, one busy key per question.
+   *
+   * ONLY WHILE IT IS OPEN. An answer already recorded is not editable, here or anywhere: the
+   * tracker refuses a second answer on purpose (`{"page":"answer"}` — "already answered") because
+   * the user's recorded words are never rewritten under a reader who has already acted on them.
+   * Changing one is `retractAnswer`, which demands a replacement and the evidence that the first
+   * answer was wrong. The given answer stays below, verbatim and labelled as theirs.
+   */
+  const answerDrafts = ref<Record<string, string>>({});
+  const answerBoxes = ref<Record<string, HTMLTextAreaElement | null>>({});
+  const setAnswerBox = (questionId: string, el: unknown) => {
+    answerBoxes.value[questionId] = (el as HTMLTextAreaElement | null) ?? null;
+  };
+  const answerBusy = (questionId: string) => isBusy(controlKey('parkAnswer', questionId));
+  const sendAnswer = (questionId: string) => {
+    const text = (answerDrafts.value[questionId] ?? '').trim();
+    if (!text) return;
+    // `restore` puts the words back in THIS box if the host refuses them — the same contract the
+    // question card on the queue has, so a refusal never costs the user what they typed.
+    sendTyped(
+      { type: 'parkAnswer', taskId: props.task.id, questionId, answer: text },
+      text,
+      restored => {
+        answerDrafts.value[questionId] = restored;
+        void nextTick(() => autoGrow(answerBoxes.value[questionId]));
+      },
+    );
+    answerDrafts.value[questionId] = '';
+    void nextTick(() => autoGrow(answerBoxes.value[questionId]));
+  };
+  const onAnswerKeydown = (e: KeyboardEvent, questionId: string) => {
+    if (!isSubmitChord(e)) return;
+    e.preventDefault();
+    sendAnswer(questionId);
+  };
+
+  /** How many of this task's questions are still holding it — the one number that explains a
+   *  `blocked` pill on the header, said on the section heading rather than left to be counted. */
+  const openQuestions = computed(
+    () => (props.task.questions ?? []).filter(q => questionState(q) === 'open').length,
   );
 
   /**
@@ -158,11 +374,243 @@
   );
   const discard = () => props.send({ type: 'discardTask', taskId: props.task.id });
 
+  /**
+   * FINISH, PARK, REOPEN — the three state moves, beside the queue arrows on the collapsed row.
+   *
+   * ON THE ROW, not behind the disclosure where `discard` sits, and the two placements say what the
+   * difference is. The proto makes exactly these the primary per-row gesture — every row carries
+   * `Done` and `Postpone`, and its list teaches "swipe a task right to finish, left to postpone" —
+   * so they are reached by looking at the list, which is the whole point of them. Discard stays
+   * behind the fold because it is the one control that takes the task away.
+   *
+   * SWAPPED, not disabled. The board's habit is to keep a control painted and say why it is dead
+   * (the queue arrows at a group edge, discard on a running task), and that is right for a
+   * condition that CHANGES — move the row and the arrow comes back. "This task is not finished, so
+   * there is nothing to reopen" never changes while the row is where it is, and a permanently dead
+   * third button on every open row is noise on the one line a reader scans. So a live row offers
+   * Finish and Park, a closed or parked one offers Reopen, and the transient blocks below are what
+   * is still said rather than hidden.
+   */
+  const finishBusy = computed(() => isBusy(controlKey('finishTask', props.task.id)));
+  const parkBusy = computed(() => isBusy(controlKey('parkTask', props.task.id)));
+  const reopenBusy = computed(() => isBusy(controlKey('reopenTask', props.task.id)));
+
+  /** Parked or finished — the states with a way BACK rather than a way on. `questions` is not one
+   *  of them: see `reopenBlocked`. */
+  const canReopen = computed(
+    () =>
+      rawState.value === 'done' ||
+      rawState.value === 'archived' ||
+      rawState.value === 'feedback' ||
+      rawState.value === 'questions',
+  );
+
+  /**
+   * THE ONE ROW THAT CANNOT BE REOPENED FROM HERE, and it has to say so rather than fail silently.
+   *
+   * A question-held task's state is not written by the `state` page at all — the tracker's
+   * `task_questions_state` event derives it from the unanswered count, so setting it to `open`
+   * would be reverted within the same write and the press would look like it did nothing. The way
+   * back from there is answering the question, which is what the title points at.
+   */
+  const reopenBlocked = computed(() =>
+    rawState.value === 'questions'
+      ? 'It is held by a question, not by its state — answering the question on the Questions tab is what reopens it.'
+      : '',
+  );
+  const reopenTitle = computed(() =>
+    reopenBusy.value
+      ? BUSY_TITLE
+      : reopenBlocked.value ||
+        (settled.value
+          ? 'Reopen this task: it goes back to the open queue and a worker can pick it up again. Its per-criterion verification is cleared and a note records that the old completion evidence is stale.'
+          : 'Bring this task back into the open queue, where a worker can pick it up again.'),
+  );
+  const reopen = () => props.send({ type: 'reopenTask', taskId: props.task.id });
+
+  /** Both live moves refuse the same row for the same reason `discard` does: a worker is holding
+   *  it, and moving it out from under a running agent leaves the agent working a task the board
+   *  says is over. Said on the control, never hidden. */
+  const liveBlocked = computed(() =>
+    rawState.value === 'in_progress'
+      ? 'It is being worked right now. Stop its worker first.'
+      : rawState.value === 'validating'
+        ? 'Its own worker called it finished and the validate lane is checking it — let that finish.'
+        : '',
+  );
+  const finishTitle = computed(() =>
+    finishBusy.value
+      ? BUSY_TITLE
+      : liveBlocked.value ||
+        'Mark this task finished — your own ruling, so no check is run and no criterion is verified. The task records that, and Reopen brings it back.',
+  );
+  const parkTitle = computed(() =>
+    parkBusy.value
+      ? BUSY_TITLE
+      : liveBlocked.value ||
+        'Set this task aside: it stays on the board under Parked and keeps its history, but no worker is given it until you reopen it.',
+  );
+  const finish = () => props.send({ type: 'finishTask', taskId: props.task.id });
+  const park = () => props.send({ type: 'parkTask', taskId: props.task.id });
+
+  /**
+   * THE PER-CRITERION STATE, BY CRITERION NUMBER — what turns the AC list from a numbered list into
+   * a checklist. Keyed by the 1-based `AC N` the list already paints, which is the number the
+   * tracker records a check against, so no index arithmetic happens twice.
+   */
+  const acChecks = computed(() => new Map((props.task.acChecks ?? []).map(c => [c.ac, c])));
+  const acVerified = (index: number): boolean => acChecks.value.has(index + 1);
+  const acStateTitle = (index: number): string => {
+    const check = acChecks.value.get(index + 1);
+    return check ? acVerifiedTitle(index, check) : acOpenTitle(index);
+  };
+
+  /**
+   * WHAT A ROW NOBODY HAS OPENED SAYS ABOUT ITS TASK.
+   *
+   * A collapsed row used to be a state pill, a title and a six-character id — so finding which work
+   * was nearly done, which was tagged what, or which carried context nobody had read meant opening
+   * every row in the list one at a time. Every one of these numbers is already on `BoardTask` and
+   * already painted further down this same card; the gap was that none of it was painted until the
+   * card was opened.
+   *
+   * ONLY WHILE COLLAPSED (see the template). Expanded, each of these is printed by the section it
+   * belongs to — `acsHeading` counts the criteria, the notes/messages/attachments headings carry
+   * their own counts, and the meta footer carries the tags with `linked` and `files` beside them —
+   * so painting the strip as well would print every one of these facts twice on one open card.
+   *
+   * PRIORITY IS DELIBERATELY NOT HERE, though it is on `BoardTask` too: the list is already sorted
+   * by that rank and the row carries the two arrows that change it, so the number would only
+   * restate the row's own position in the list it is sitting in.
+   */
+  const acsTotal = computed(() => props.task.acsTotal ?? props.task.acs?.length ?? 0);
+  const acsVerified = computed(() => acChecks.value.size);
+
+  /** The counts, in one list, so the template does not repeat a `v-if` per number. Each is dropped
+   *  at zero rather than painted as `0 notes`: a row saying a task has none of something spends the
+   *  reader's attention to tell them nothing. */
+  const counts = computed(() =>
+    [
+      { key: 'linked', label: 'linked', n: props.task.linked ?? 0, title: linkedTitle },
+      { key: 'files', label: 'files', n: props.task.files ?? 0, title: filesTitle },
+      {
+        key: 'notes',
+        label: 'notes',
+        n: props.task.notes?.length ?? 0,
+        title: notesCountTitle,
+      },
+      {
+        key: 'messages',
+        label: 'messages',
+        n: props.task.messages?.length ?? 0,
+        title: taskMessagesCountTitle,
+      },
+      {
+        key: 'attachments',
+        label: 'attachments',
+        n: props.task.attachments?.length ?? 0,
+        title: attachmentsCountTitle,
+      },
+    ].filter(c => c.n > 0),
+  );
+
+  /** Nothing to say means no strip at all — a freshly-captured task with no tags, no criteria and
+   *  no context must not grow an empty second line under its title. */
+  const hasFacets = computed(
+    () => acsTotal.value > 0 || !!props.task.tags?.length || counts.value.length > 0,
+  );
+
+  /**
+   * WHERE THIS TASK SITS AMONG THE OTHERS — what it is part of, what is left under it, what it is
+   * waiting on. The list is flat, so nothing else on the row can carry any of it: a subtask read as
+   * free-standing work, a parent showed no sign that four children stood between it and done, and a
+   * task held by a `depends` edge looked exactly like one nobody had picked up.
+   *
+   * PAINTED IN BOTH STATES, unlike the counts above. Those are collapsed-only because the open card
+   * re-prints every one of them under its own heading; a relation has no such section, so hiding it
+   * on expand would mean OPENING a row loses the one thing that says what it belongs to.
+   *
+   * Each chip carries the other task's one-liner rather than its id — `part of av16v0` says a
+   * parent exists and nothing about what it is — and each says in words what its colour says, so a
+   * reader who cannot tell rose from grey loses nothing.
+   */
+  const relations = computed(() => {
+    // Only the two tones this card's `relation` slot defines — a chip is either a shape (grey) or
+    // a stall (rose), and nothing here needs the rest of the board's palette.
+    const out: {
+      key: string;
+      label: string;
+      spoken: string;
+      title: string;
+      tone: 'blocked' | 'neutral';
+    }[] = [];
+    const parent = props.task.parent;
+    if (parent)
+      out.push({
+        key: 'parent',
+        tone: 'neutral',
+        label: `part of ${parent.summary}`,
+        spoken: `part of ${parent.summary}`,
+        title: parentTitle(parent.summary, parent.id),
+      });
+    const children = props.task.children ?? 0;
+    if (children)
+      out.push({
+        key: 'children',
+        tone: 'neutral',
+        label: childrenLabel(children),
+        spoken: `${children} subtask${children === 1 ? '' : 's'} still unfinished`,
+        title: childrenTitle(children),
+      });
+    const blockers = props.task.blockedBy ?? [];
+    if (blockers.length)
+      out.push({
+        key: 'blockedBy',
+        // The one relation that is a STALL rather than a shape: this task cannot be served at all
+        // until the other end lands, which is the same thing the blocked state pill means.
+        tone: 'blocked',
+        label: blockedByLabel(blockers),
+        spoken: `waiting on ${blockers.map(b => b.summary).join(', ')}`,
+        title: blockedByTitle(blockers),
+      });
+    return out;
+  });
+
+  /**
+   * THE SAME STRIP, SPOKEN. The header is a button carrying an `aria-label`, and a label REPLACES
+   * the element's content for a screen reader — so painting the facets inside it would hand a
+   * sighted reader the whole strip and a screen-reader user nothing at all. Said here in sentences
+   * rather than as the row's shorthand: "2/3" read aloud is two numbers with no noun.
+   */
+  const facetsSpoken = computed(() => {
+    const said: string[] = [];
+    if (acsTotal.value)
+      said.push(`${acsVerified.value} of ${acsTotal.value} acceptance criteria verified`);
+    if (props.task.tags?.length) said.push(`tagged ${props.task.tags.join(', ')}`);
+    for (const count of counts.value) said.push(`${count.n} ${count.label}`);
+    return said.join(', ');
+  });
+
+  /**
+   * THE HEADER BUTTON'S WHOLE SPOKEN NAME, in one place.
+   *
+   * An `aria-label` REPLACES the element's content for a screen reader, so anything painted inside
+   * this button that is not said here reaches nobody. The relations are said in BOTH states (they
+   * are painted in both); the facet counts only while the row is shut, which is the only time they
+   * are painted.
+   */
+  const headerLabel = computed(() => {
+    const said = [`${open.value ? 'Collapse' : 'Expand'} task: ${titleText}`];
+    for (const relation of relations.value) said.push(relation.spoken);
+    if (!open.value && facetsSpoken.value) said.push(facetsSpoken.value);
+    return said.join('. ');
+  });
+
   const uiFn = tv({
     slots: {
       noteRow: 'flex gap-2 min-w-0 items-start',
       noteBox:
-        'flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-800 text-[13px] resize-none overflow-y-auto',
+        'flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-500 text-[13px] resize-none overflow-y-auto',
       noteSend:
         'shrink-0 px-2.5 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-[11px] font-medium disabled:opacity-40 disabled:cursor-progress',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
@@ -170,17 +618,63 @@
       headerRow: 'flex items-center min-w-0',
       moveCol: 'flex flex-col shrink-0 pl-1.5 py-1',
       moveBtn:
-        'leading-none text-[9px] px-1 py-px rounded text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-zinc-500 disabled:cursor-default',
+        'leading-none text-[9px] px-1 py-px rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-default',
       header:
         'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
-      chevron: 'text-[10px] text-zinc-500 w-3 text-center shrink-0',
-      title: 'flex-1 min-w-0 line-clamp-2 text-[13px] font-medium text-zinc-100',
-      id: 'shrink-0 text-[10px] text-zinc-600 font-mono',
-      inspector: 'px-3 pb-3 pt-1 space-y-3 border-t border-zinc-800/60',
-      sectionLabel: 'text-[10px] font-semibold text-zinc-500 uppercase tracking-wide mb-1',
-      prose: 'md text-[13px] leading-relaxed',
+      chevron: 'text-[10px] text-zinc-400 w-3 text-center shrink-0',
+      // The header's own column, so the metadata strip can sit UNDER the title rather than after
+      // it: at 360px the title already takes the whole line, and anything appended to it would be
+      // pushed off the panel instead of wrapping where it can be read.
+      headerBody: 'flex-1 min-w-0 flex flex-col gap-1',
+      headerTop: 'flex items-center gap-2 min-w-0',
+      // The state moves, mirroring `moveCol` on the other side of the header button. Outside that
+      // button for the same reason the arrows are: a control nested in another button has no
+      // keyboard of its own.
+      stateCol: 'flex shrink-0 items-center gap-0.5 pr-1.5',
+      // Bigger than a queue arrow and tinted by what it does, because these are the row's PRIMARY
+      // gestures and the arrows are an adjustment. Still glyph-sized: at 360px the title needs
+      // every pixel it can keep, and each one carries its whole sentence in `title`/`aria-label`.
+      stateBtn:
+        'leading-none text-[12px] px-1.5 py-1 rounded-lg text-zinc-400 hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-default disabled:hover:bg-transparent',
+      // WRAPS, because this is a sidebar first: eight facets on a 360px column is three lines, and
+      // three readable lines beat one line with five of them clipped off the right edge.
+      facets: 'flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0',
+      // `2/3` — the one facet that is a MEASUREMENT rather than a label, so it is the one that is
+      // allowed to be loud. `tabular-nums` so a column of rows lines its numbers up.
+      acProgress:
+        'shrink-0 rounded px-1.5 py-px text-[10px] font-semibold tabular-nums text-zinc-300 bg-zinc-800 border border-zinc-700',
+      // Everything counted is PLAIN TEXT, not a chip. Five more bordered pills beside the tags
+      // turned the row into a wall of boxes with no shape to it; muted text behind a chipped tag
+      // keeps the tags findable, which is what the eye is actually scanning this line for.
+      facetCount: 'shrink-0 text-[11px] text-zinc-400 whitespace-nowrap',
+      // WHAT THIS TASK IS PART OF / WAITING ON — its own line under the title, above the counts.
+      // A chip here carries a whole task TITLE, so unlike `pill` it is allowed to shrink and clip:
+      // `min-w-0` + `truncate` keep the longest parent summary inside a 360px sidebar instead of
+      // pushing the row's own id off the right edge. The tooltip prints it in full.
+      relations: 'flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0',
+      // NOT `inline-flex` like `pill`: `truncate` puts its ellipsis on the element whose own text
+      // overflows, and a flex container's text sits in an anonymous child instead — so an
+      // inline-flex chip clips at the card edge with no ellipsis and no sign it was cut. As a
+      // plain block flex item it shrinks (`min-w-0`) and ends in `…`.
+      relation:
+        'block min-w-0 max-w-full rounded-full px-2 py-0.5 text-[11px] font-medium border truncate',
+      facetTag: 'shrink-0 px-1.5 py-px rounded-full bg-zinc-800 text-[10px] text-zinc-300',
+      // WHAT THE TASK IS, and now plainly the loudest thing in the row. At 13px/500 it was
+      // barely above the id beside it and quieter than the filled state pill in front of it, so a
+      // list of tasks scanned as a column of coloured chips with grey text after them.
+      title: 'flex-1 min-w-0 line-clamp-2 text-sm font-semibold text-zinc-100',
+      id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
+      // 16px BETWEEN SECTIONS against 6px from a label to the text it names. The two used to be
+      // 12px and 4px — close enough that seven labelled blocks read as one undifferentiated wall,
+      // which is the ambiguous-spacing failure: a label has to belong visibly to its own body
+      // before the sections can be told apart at all.
+      inspector: 'px-3 pb-3 pt-2 space-y-4 border-t border-zinc-800/60',
+      sectionLabel: `${HEADING.group} mb-1.5`,
+      // A reading measure. Expanded in the editor-wide tab a done-when ran the full panel width.
+      prose: `md text-[13px] leading-relaxed ${PROSE_MEASURE}`,
       acList: 'space-y-1.5',
       acItem: 'flex items-start gap-2 min-w-0',
+      acMark: 'shrink-0 w-3 text-center text-[11px] leading-[18px] select-none',
       acIndex:
         'shrink-0 mt-px rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-zinc-400 bg-zinc-800 border border-zinc-700',
       noteList: 'space-y-2',
@@ -188,24 +682,66 @@
       noteHead: 'flex items-center gap-1.5 flex-wrap mb-0.5',
       noteIndex:
         'shrink-0 rounded px-1.5 py-px text-[10px] font-semibold text-zinc-400 bg-zinc-800 border border-zinc-700',
-      noteId: 'shrink-0 text-[10px] text-zinc-500 font-mono',
+      noteId: 'shrink-0 text-[10px] text-zinc-400 font-mono',
+      questionList: 'space-y-2.5',
+      questionItem: 'min-w-0',
+      questionHead: 'flex items-center gap-1.5 flex-wrap mb-0.5',
+      questionId: 'shrink-0 text-[10px] text-zinc-400 font-mono',
+      questionBlock: 'mt-1 border-l-2 border-zinc-700 pl-2',
+      questionLabel: `${HEADING.group} mb-0.5`,
+      questionEvidence: 'mt-0.5 text-[11px] text-zinc-400',
+      // The answer box for an OPEN question, styled as the card's other input (`noteRow`) rather
+      // than as the queue's: it sits inside a question list inside a task card, and a box at the
+      // queue's weight there would outrank the task's own controls.
+      answerRow: 'flex gap-2 min-w-0 items-start mt-1',
+      answerBox:
+        'flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-500 text-[13px] resize-none overflow-y-auto',
+      answerSend:
+        'shrink-0 px-2.5 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-700 text-[11px] font-medium disabled:opacity-40 disabled:cursor-progress',
+      answerHint: `mt-1 text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
+      messageList: 'space-y-2',
+      messageItem: 'min-w-0 border-l-2 border-zinc-700 pl-2',
+      messageHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
+      messageId: 'shrink-0 text-[10px] text-zinc-400 font-mono',
+      messageMeta: 'shrink-0 text-[10px] text-zinc-400',
       fileList: 'space-y-2',
       fileItem: 'min-w-0',
       fileHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
       fileName: 'min-w-0 break-all text-[12px] font-medium text-zinc-200',
-      fileMeta: 'shrink-0 text-[10px] text-zinc-500',
-      fileId: 'shrink-0 text-[10px] text-zinc-500 font-mono',
-      meta: 'flex items-center gap-2 flex-wrap text-[11px] text-zinc-500',
+      fileMeta: 'shrink-0 text-[10px] text-zinc-400',
+      fileId: 'shrink-0 text-[10px] text-zinc-400 font-mono',
+      // Capped, never scaled to the card: a screenshot is usually far wider than a sidebar and a
+      // preview that fills the column pushes everything else off the screen it was meant to
+      // explain. `object-contain` so nothing is cropped — a cropped screenshot is a wrong one.
+      filePreview: 'mb-1',
+      /** The image is inside a real `<button>`, so it has a name, a focus ring and the keyboard.
+       *  `block`/`p-0`: a button's own box would otherwise sit the picture on a baseline with a
+       *  few pixels of button under it. `cursor-zoom-in` says what the click does before it is
+       *  made — the one hint a picture cannot carry in words. */
+      imageOpen:
+        'block p-0 border-0 bg-transparent cursor-zoom-in rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70',
+      fileImage:
+        'block max-h-64 max-w-full rounded border border-zinc-700 bg-zinc-900 object-contain',
+      // A floor as well as a ceiling, and only for the video: a player narrower than its own
+      // controls cannot be played, and a screen recording of a phone is exactly that shape.
+      fileVideo:
+        'block max-h-64 min-w-64 max-w-full rounded border border-zinc-700 bg-zinc-900 object-contain',
+      filePending: 'text-[10px] text-zinc-400',
+      meta: 'flex items-center gap-2 flex-wrap text-[11px] text-zinc-400',
       tag: 'px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300',
       footer: 'flex items-center gap-2',
-      stamp: 'text-[10px] text-zinc-600',
+      stamp: 'text-[10px] text-zinc-450',
       discardBtn:
-        'ml-auto shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-500 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-500 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
+        'ml-auto shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-400 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
       disclosure: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5',
-      summary:
-        'text-[10px] font-semibold text-zinc-400 uppercase tracking-wide cursor-pointer select-none',
+      summary: `${HEADING.group} cursor-pointer select-none`,
     },
     variants: {
+      /** See `settled` above. Declared FIRST so `focused` still wins the border it sets. */
+      settled: {
+        true: { card: 'border-zinc-800/40 bg-zinc-900/15', title: 'font-medium text-zinc-400' },
+        false: {},
+      },
       // The row the reader was sent to is ringed, so it is findable again after the scroll settles.
       focused: {
         true: { card: 'border-sky-500/60 ring-1 ring-sky-500/30' },
@@ -224,15 +760,48 @@
         true: { moveBtn: 'text-sky-400 disabled:opacity-70 cursor-progress animate-pulse' },
         false: {},
       },
+      /** A state move that has been sent says so the way the arrows do — it stays where it is,
+       *  dimmed and pulsing, rather than swapping for a spinner the pointer then sits beside. */
+      settling: {
+        true: { stateBtn: 'text-sky-400 disabled:opacity-70 cursor-progress animate-pulse' },
+        false: {},
+      },
       /**
        * A RETIRED NOTE IS NOT AN INSTRUCTION. It stays on the card — why a ruling was replaced is
-       * part of the record — but it is dimmed and struck through, so the eye cannot mistake it for
-       * the note that governs. The retirement is also said in words on its pill; colour alone is
-       * never the carrier of a meaning.
+       * part of the record — but it is struck through and its prose steps back a shade, so the eye
+       * cannot mistake it for the note that governs. The retirement is also said in words on its
+       * pill; colour alone is never the carrier of a meaning.
+       *
+       * The step back is a COLOUR, not an `opacity-60` on the whole item as it used to be: that
+       * faded the note's own muted meta (its handle, its index chip) along with the prose and took
+       * them under WCAG AA — 3.3:1 and 2.9:1 measured — while the prose it was aimed at had
+       * contrast to spare. `text-zinc-400` de-emphasises exactly the line that is too loud and
+       * leaves every child that sets its own colour alone.
        */
       retired: {
-        true: { noteItem: 'opacity-60', prose: 'line-through decoration-zinc-600' },
+        true: { prose: 'line-through decoration-zinc-450 text-zinc-400' },
         false: {},
+      },
+      /**
+       * A CLOSED CRITERION AND AN OPEN ONE DO NOT LOOK ALIKE. The closed one is ticked, its number
+       * goes green and its text steps back — the eye lands on what is still outstanding, which is
+       * what a checklist is for. The open one keeps a mark of its own in the same column (a ring,
+       * never a box: nothing here is clickable) so the two align and neither reads as "unknown".
+       *
+       * Colour is never the only carrier: the glyphs differ, the marks name their state for a
+       * screen reader, each tooltip says it in a sentence, and the heading counts them in words.
+       */
+      verified: {
+        true: {
+          acMark: 'text-emerald-400',
+          acIndex: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/40',
+          prose: 'text-zinc-400',
+          // `3/3` on a collapsed row, in the same green the ticks use — the row that needs no more
+          // work reads as finished from the list. The number carries it on its own; the colour
+          // only agrees with what `3/3` already says.
+          acProgress: 'text-emerald-300 bg-emerald-500/10 border-emerald-500/40',
+        },
+        false: { acMark: 'text-zinc-450' },
       },
       tone: {
         open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
@@ -240,11 +809,28 @@
         done: {
           pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
         },
-        blocked: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
+        // The blocked tone is shared with the state pill on purpose: "waiting on X" and the
+        // `blocked` pill in front of it are the same fact said at two lengths, and a reader who
+        // has learned one rose chip has learned the other.
+        blocked: {
+          pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
+          relation: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
+        },
+        neutral: {
+          pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
+          relation: 'bg-zinc-500/10 text-zinc-300 border-zinc-500/30',
+        },
       },
     },
-    defaultVariants: { tone: 'neutral', focused: false, moving: false, retired: false },
+    defaultVariants: {
+      tone: 'neutral',
+      settled: false,
+      focused: false,
+      moving: false,
+      settling: false,
+      retired: false,
+      verified: false,
+    },
   });
 
   const ui = uiFn();
@@ -253,7 +839,7 @@
 <template>
   <article
     ref="card"
-    :class="ui.card({ focused: !!props.focused })"
+    :class="ui.card({ focused: !!props.focused, settled: settled })"
   >
     <div :class="ui.headerRow()">
       <!-- WHERE THIS TASK SITS IN THE QUEUE, changed one step at a time. Outside the header
@@ -307,7 +893,7 @@
             ? `Collapse this task — hide its body, acceptance criteria and done-when. (${titleText})`
             : `Expand this task — read its summary, done-when, acceptance criteria and full body. (${titleText})`
         "
-        :aria-label="`${open ? 'Collapse' : 'Expand'} task: ${titleText}`"
+        :aria-label="headerLabel"
         @click="toggle"
       >
         <span
@@ -315,47 +901,126 @@
           aria-hidden="true"
           >{{ open ? '▾' : '▸' }}</span
         >
-        <span
-          :class="
-            ui.pill({
-              tone: stateTone(props.task.stateRaw ?? props.task.state),
-            })
-          "
-          :title="stateTitle(props.task.stateRaw ?? props.task.state)"
-          >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
-        >
-        <span
-          :class="ui.title()"
-          :title="titleText"
-          >{{ titleText }}</span
-        >
-        <span
-          :class="ui.id()"
-          :title="TASK_ID_TITLE"
-          >{{ props.task.id?.slice(0, 6) }}</span
-        >
+        <span :class="ui.headerBody()">
+          <span :class="ui.headerTop()">
+            <span
+              :class="
+                ui.pill({
+                  tone: stateTone(props.task.stateRaw ?? props.task.state),
+                })
+              "
+              :title="stateTitle(props.task.stateRaw ?? props.task.state)"
+              >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
+            >
+            <span
+              :class="ui.title({ settled: settled })"
+              :title="titleText"
+              >{{ titleText }}</span
+            >
+            <span
+              :class="ui.id()"
+              :title="TASK_ID_TITLE"
+              >{{ props.task.id?.slice(0, 6) }}</span
+            >
+          </span>
+
+          <!-- WHAT THIS TASK IS, WITHOUT OPENING IT — see `hasFacets` above for why it is here and
+               why it is collapsed-only. How far the criteria got first (the one number that says
+               whether the work is nearly done), then the tags it is grouped by, then what it
+               carries that is worth opening it for. -->
+          <span
+            v-if="!open && hasFacets"
+            :class="ui.facets()"
+          >
+            <span
+              v-if="acsTotal"
+              :class="ui.acProgress({ verified: acsVerified === acsTotal })"
+              :title="acProgressTitle(acsVerified, acsTotal)"
+              >{{ acsVerified }}/{{ acsTotal }}</span
+            >
+            <span
+              v-for="tag in props.task.tags"
+              :key="tag"
+              :class="ui.facetTag()"
+              :title="tagTitle(tag)"
+              >{{ tag }}</span
+            >
+            <span
+              v-for="count in counts"
+              :key="count.key"
+              :class="ui.facetCount()"
+              :title="count.title(count.n)"
+              >{{ count.n }} {{ count.label }}</span
+            >
+          </span>
+
+          <!-- WHERE THIS TASK SITS AMONG THE OTHERS — see `relations` above for why this line is
+               painted whether the card is open or shut, while the counts above it are not. -->
+          <span
+            v-if="relations.length"
+            :class="ui.relations()"
+          >
+            <span
+              v-for="relation in relations"
+              :key="relation.key"
+              :class="ui.relation({ tone: relation.tone })"
+              :title="relation.title"
+              >{{ relation.label }}</span
+            >
+          </span>
+        </span>
       </button>
+
+      <!-- THE TWO GESTURES THE PROTO PUTS ON EVERY ROW — finish it, or set it aside — and the way
+           back for a row that is already one of those. Outside the header button (a button inside
+           a button has no keyboard), and on the collapsed row rather than behind the disclosure:
+           these are what a reader DOES to a list they are scanning. See the block above for why
+           the set swaps instead of painting a permanently dead third control. -->
+      <div :class="ui.stateCol()">
+        <template v-if="canReopen">
+          <button
+            type="button"
+            :class="ui.stateBtn({ settling: reopenBusy })"
+            :disabled="reopenBusy || !!reopenBlocked"
+            :aria-busy="reopenBusy"
+            :title="reopenTitle"
+            :aria-label="`Reopen task: ${titleText}`"
+            @click="reopen"
+          >
+            ↩
+          </button>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            :class="ui.stateBtn({ settling: finishBusy })"
+            :disabled="finishBusy || !!liveBlocked"
+            :aria-busy="finishBusy"
+            :title="finishTitle"
+            :aria-label="`Mark this task finished: ${titleText}`"
+            @click="finish"
+          >
+            ✓
+          </button>
+          <button
+            type="button"
+            :class="ui.stateBtn({ settling: parkBusy })"
+            :disabled="parkBusy || !!liveBlocked"
+            :aria-busy="parkBusy"
+            :title="parkTitle"
+            :aria-label="`Park this task for later: ${titleText}`"
+            @click="park"
+          >
+            ⏸
+          </button>
+        </template>
+      </div>
     </div>
 
     <div
       v-if="open"
       :class="ui.inspector()"
     >
-      <template v-if="hasDistinctSummary">
-        <div>
-          <div
-            :class="ui.sectionLabel()"
-            title="The one-line version of this task — what it is, before any of the detail."
-          >
-            Summary
-          </div>
-          <div
-            :class="ui.prose()"
-            v-html="renderMarkdown(props.task.summary)"
-          />
-        </div>
-      </template>
-
       <template v-if="props.task.verify">
         <div>
           <div
@@ -375,13 +1040,16 @@
         <div>
           <div
             :class="ui.sectionLabel()"
-            title="The separately-checked criteria this task is completed against. Each one is closed on its own, with its own evidence."
+            :title="ACS_TITLE"
           >
-            Acceptance criteria ({{ props.task.acsTotal ?? props.task.acs.length }})
+            {{ acsHeading(props.task.acsTotal ?? props.task.acs.length, acChecks.size) }}
           </div>
-          <!-- NUMBERED, not ticked. This list used to paint a bare ☐ in front of every line: a
-               checkbox nobody can click, and no word anywhere saying what an unticked one meant.
-               The number is the real handle — it is how a worker closes one criterion. -->
+          <!-- NUMBERED **AND** MARKED. This list used to paint a bare ☐ in front of every line — a
+               checkbox nobody can click, with no word anywhere saying what an unticked one meant —
+               and dropping it left a numbered paragraph list that could not show which criteria
+               were already satisfied. The number is still the handle a worker closes a criterion
+               by; the mark beside it is that criterion's own state, read off the tracker's durable
+               per-AC record, with the evidence behind it in the tooltip. -->
           <ul :class="ui.acList()">
             <li
               v-for="(ac, i) in props.task.acs"
@@ -389,12 +1057,19 @@
               :class="ui.acItem()"
             >
               <span
-                :class="ui.acIndex()"
+                :class="ui.acMark({ verified: acVerified(i) })"
+                :title="acStateTitle(i)"
+              >
+                <span aria-hidden="true">{{ acVerified(i) ? '✓' : '○' }}</span>
+                <span class="sr-only">{{ acStateLabel(acVerified(i)) }}</span>
+              </span>
+              <span
+                :class="ui.acIndex({ verified: acVerified(i) })"
                 :title="acTitle(i, props.task.acsTotal ?? props.task.acs.length)"
                 >{{ acLabel(i) }}</span
               >
               <span
-                :class="ui.prose()"
+                :class="ui.prose({ verified: acVerified(i) })"
                 v-html="renderMarkdown(ac)"
               />
             </li>
@@ -414,6 +1089,222 @@
             :class="ui.prose()"
             v-html="renderMarkdown(props.task.why)"
           />
+        </div>
+      </template>
+
+      <!-- THE DECISIONS THIS TASK TURNED ON. A question LIVES ON its task, and every one of them —
+           open, answered, settled or retracted — is here, in the order they were asked, exactly as
+           `guide show` prints them in a terminal.
+
+           The Questions tab is not this list: it is the OPEN queue across every task, so a
+           question answered there leaves it — and the decision is precisely what somebody reading
+           this task afterwards needs (user report, 2026-09-21). It used to carry a second, capped
+           feed of resolutions the user had not acknowledged; that list is gone (user ruling,
+           2026-09-22 — their own past answers are not something to hand back for acknowledging),
+           which makes this the ONE place a resolved question is readable on the board.
+
+           It sits ABOVE the context and the files because an open question is why a task is not
+           moving: it is the answer to the first question the state pill provokes. -->
+      <template v-if="props.task.questions?.length">
+        <div>
+          <div
+            :class="ui.sectionLabel()"
+            :title="TASK_QUESTIONS_TITLE"
+          >
+            Questions ({{ props.task.questions.length
+            }}<template v-if="openQuestions > 0">, {{ openQuestions }} waiting on you</template>)
+          </div>
+          <ol :class="ui.questionList()">
+            <li
+              v-for="q in props.task.questions"
+              :key="q.id"
+              :class="ui.questionItem()"
+            >
+              <div :class="ui.questionHead()">
+                <span
+                  :class="ui.questionId()"
+                  :title="questionHandleTitle(q.id)"
+                  >{{ q.id }}</span
+                >
+                <span
+                  :class="ui.pill({ tone: QUESTION_COPY[questionState(q)].tone })"
+                  :title="QUESTION_COPY[questionState(q)].title"
+                  >{{ QUESTION_COPY[questionState(q)].label }}</span
+                >
+              </div>
+              <div
+                :class="ui.prose()"
+                v-html="renderMarkdown(q.ask)"
+              />
+
+              <!-- THE FILE THE QUESTION IS ABOUT, not its name. Nothing in the fallback chain can
+                   read it, so the person answering is the only reader it will ever have — and a
+                   description typed from memory of a filename is worth nothing to the lanes that
+                   read it afterwards. Same bytes and same frame as the attachments surface below
+                   (`loadAttachment` → `attachment`), already fetched because this card is open. -->
+              <div
+                v-for="file in questionFiles(q)"
+                :key="file.id"
+                :class="ui.filePreview()"
+              >
+                <button
+                  v-if="mediaReady(file.id)"
+                  type="button"
+                  :class="ui.imageOpen()"
+                  :title="QUESTION_PREVIEW_TITLE"
+                  :aria-label="`Open ${file.name} at full size`"
+                  @click="showFile(file)"
+                >
+                  <img
+                    :class="ui.fileImage()"
+                    :src="mediaSrc(file.id)"
+                    :alt="attachmentAltText(file.name, file.description)"
+                  />
+                </button>
+                <span
+                  v-else-if="mediaFailed(file.id)"
+                  :class="ui.pill({ tone: 'blocked' })"
+                  :title="attachmentPreviewFailedTitle(mediaMessage(file.id))"
+                  >{{ file.name }} cannot be shown — {{ mediaMessage(file.id) }}</span
+                >
+                <span
+                  v-else
+                  :class="ui.filePending()"
+                  :title="ATTACHMENT_LOADING_TITLE"
+                  >loading {{ file.name }}…</span
+                >
+              </div>
+
+              <!-- Only while it is open: once something has resolved the question, what the answer
+                   had to settle is history and the resolution itself is what a reader acts on. -->
+              <div
+                v-if="questionState(q) === 'open' && q.verify"
+                :class="ui.questionBlock()"
+              >
+                <div
+                  :class="ui.questionLabel()"
+                  title="What an answer to this has to settle for the work to continue."
+                >
+                  Done when
+                </div>
+                <div
+                  :class="ui.prose()"
+                  v-html="renderMarkdown(q.verify)"
+                />
+              </div>
+
+              <!-- ANSWER IT HERE. Only while the question is open — see `sendAnswer`: a recorded
+                   answer is never rewritten, so what follows this block is read-only. Same intent,
+                   same refusals and same busy key as the card on the Questions tab, so answering
+                   from either place is one action and not two. -->
+              <div v-if="questionState(q) === 'open'">
+                <div :class="ui.answerRow()">
+                  <textarea
+                    :ref="el => setAnswerBox(q.id, el)"
+                    v-model="answerDrafts[q.id]"
+                    :class="ui.answerBox()"
+                    placeholder="Answer…"
+                    rows="1"
+                    style="min-height: 34px; max-height: 200px"
+                    :aria-label="`Your answer to question ${q.id} on this task`"
+                    :title="`Answer in your own words — a sentence is enough. It is recorded on this question and the task becomes workable again. ${chord} sends it, Enter starts a new line.`"
+                    @input="autoGrow(answerBoxes[q.id])"
+                    @keydown="e => onAnswerKeydown(e, q.id)"
+                  />
+                  <button
+                    type="button"
+                    :class="ui.answerSend()"
+                    :disabled="answerBusy(q.id)"
+                    :aria-busy="answerBusy(q.id)"
+                    :title="
+                      answerBusy(q.id)
+                        ? BUSY_TITLE
+                        : 'Record this answer on the question and let this task continue.'
+                    "
+                    :aria-label="
+                      answerBusy(q.id)
+                        ? 'Recording your answer — waiting for the board'
+                        : 'Answer — record this answer and unblock the task'
+                    "
+                    @click="sendAnswer(q.id)"
+                  >
+                    {{ answerBusy(q.id) ? 'Recording…' : 'Answer' }}
+                  </button>
+                </div>
+                <div
+                  :class="ui.answerHint()"
+                  :title="`${chord} records the answer; Enter adds a line, so a longer answer can be written out first.`"
+                >
+                  <b>{{ chord }}</b> records it · <b>Enter</b> starts a new line
+                </div>
+              </div>
+
+              <!-- THE USER'S OWN WORDS, and labelled as theirs. Struck through and dimmed when the
+                   answer has been retracted — it is still shown, because an answer the user gave is
+                   never rewritten, but a reader must not be able to mistake it for the word that
+                   stands. Colour does none of that work on its own: the pill above says
+                   "answer retracted" and the replacement is named right below. -->
+              <div
+                v-if="q.answer"
+                :class="ui.questionBlock()"
+              >
+                <div
+                  :class="ui.questionLabel()"
+                  :title="
+                    questionState(q) === 'retracted'
+                      ? questionRetractedTitle(q.answerRetractedTo ?? '')
+                      : QUESTION_ANSWERED_TITLE
+                  "
+                >
+                  {{ questionState(q) === 'retracted' ? 'Your answer — retracted' : 'Your answer' }}
+                </div>
+                <div
+                  :class="ui.prose({ retired: questionState(q) === 'retracted' })"
+                  v-html="renderMarkdown(q.answer)"
+                />
+                <template v-if="questionState(q) === 'retracted'">
+                  <div
+                    :class="ui.questionEvidence()"
+                    :title="questionRetractedTitle(q.answerRetractedTo ?? '')"
+                  >
+                    Replaced by: {{ q.answerRetractedTo }}
+                  </div>
+                  <div
+                    v-if="q.answerRetractedBy"
+                    :class="ui.questionEvidence()"
+                    :title="questionRetractedByTitle(q.answerRetractedBy)"
+                  >
+                    Retracted on: {{ q.answerRetractedBy }}
+                  </div>
+                </template>
+              </div>
+
+              <!-- NOT THE USER'S WORDS, and the label says so before the text is read. A worker
+                   wrote this from recorded evidence, and what determined it is named underneath so
+                   a reader who doubts it knows where to go and look. -->
+              <div
+                v-if="q.settled"
+                :class="ui.questionBlock()"
+              >
+                <div
+                  :class="ui.questionLabel()"
+                  :title="QUESTION_SETTLED_TITLE"
+                >
+                  Settled on evidence — not your words
+                </div>
+                <div
+                  :class="ui.prose()"
+                  v-html="renderMarkdown(q.settled)"
+                />
+                <div
+                  :class="ui.questionEvidence()"
+                  :title="questionSettledByTitle(q.settledBy ?? '')"
+                >
+                  Determined by: {{ q.settledBy || '(unrecorded)' }}
+                </div>
+              </div>
+            </li>
+          </ol>
         </div>
       </template>
 
@@ -469,58 +1360,96 @@
         </div>
       </template>
 
-      <!-- THE FILES THAT CAME WITH THE ASK. A screenshot pasted into the capture box is stored in
-           the tracker and was, until now, visible only to somebody who ran `guide attachment list`
-           in a terminal — so a task whose whole point was an image on screen read on the board as
-           a task with no image at all (user report, 2026-09-21).
+      <!-- WHAT THE USER ACTUALLY SAID. Everything above this — the title, the done-when, the
+           criteria — is an AGENT's restatement of these sentences, and the only way to tell a
+           faithful restatement from a drifted one is to read the sentence it was made from. The
+           tracker has always carried it (`task.messages`) and always printed it at the top of a
+           worker's brief (`linkedMessages` in tracker/display.ts); the board showed it nowhere
+           (user report, 2026-09-21).
 
-           What is painted is the DESCRIPTION an earlier reader recorded, not the file: the bytes
-           stay in the database (a stored file runs to megabytes, and this snapshot is re-sent on
-           every tracker change), and the id beside each name is what `guide attachment open` takes
-           to write it somewhere openable. -->
-      <template v-if="props.task.attachments?.length">
+           One provenance with the attachments below: a file arrived on one of these messages, and
+           neither is something that happened to the task afterwards — that is "Context added",
+           which is why it sits above both. The files themselves are painted last on the card, at
+           the input, on the user's own instruction — see the heading of that section.
+
+           Each message carries its OWN lifecycle line, in words, exactly as the terminal says it:
+           linking IS triage in the usual case, but AC-first triage links with `markProcessed:
+           false` and leaves the message at the head of the queue, so neither state may be assumed
+           of the other. This block is provenance and never the triage queue — nothing here is for
+           the reader to process. -->
+      <template v-if="props.task.messages?.length">
         <div>
           <div
             :class="ui.sectionLabel()"
-            :title="ATTACHMENTS_TITLE"
+            :title="TASK_MESSAGES_TITLE"
           >
-            Attachments ({{ props.task.attachments.length }})
+            {{ messagesLabel }}
           </div>
-          <ul :class="ui.fileList()">
+          <ol :class="ui.messageList()">
             <li
-              v-for="file in props.task.attachments"
-              :key="file.id"
-              :class="ui.fileItem()"
+              v-for="m in props.task.messages"
+              :key="m.id"
+              :class="ui.messageItem()"
             >
-              <div :class="ui.fileHead()">
-                <span :class="ui.fileName()">{{ file.name }}</span>
+              <div :class="ui.messageHead()">
                 <span
-                  :class="ui.fileMeta()"
-                  :title="attachmentKindTitle(file.mime, humanSize(file.size))"
-                  >{{ humanSize(file.size) }}</span
+                  :class="ui.messageId()"
+                  :title="messageHandleTitle(m.id)"
+                  >msg:{{ m.id }}</span
                 >
                 <span
-                  :class="ui.fileId()"
-                  :title="attachmentHandleTitle(file.id)"
-                  >att:{{ file.id }}</span
+                  v-if="m.createdAt"
+                  :class="ui.messageMeta()"
+                  :title="messageSaidAtTitle(m.createdAt)"
+                  >{{ createdAtLabel(m.createdAt) }}</span
                 >
-                <!-- Said in WORDS, not left as a blank line: "no description" and "description
-                     still loading" look identical otherwise, and the difference is whether there
-                     is anything to wait for. -->
+                <!-- Both states said out loud. A reader who sees no pill cannot tell "already
+                     turned into work" from "still waiting to be", and the second means more work
+                     may yet come out of this same sentence. -->
                 <span
-                  v-if="!file.description"
+                  v-if="m.triaged"
+                  :class="ui.pill({ tone: 'neutral' })"
+                  :title="MESSAGE_TRIAGED_TITLE"
+                  >already triaged — context only</span
+                >
+                <span
+                  v-else
                   :class="ui.pill({ tone: 'open' })"
-                  :title="ATTACHMENT_UNDESCRIBED_TITLE"
-                  >not described yet</span
+                  :title="MESSAGE_UNPROCESSED_TITLE"
+                  >still unprocessed</span
+                >
+                <span
+                  v-if="m.contextCount"
+                  :class="ui.pill({ tone: 'neutral' })"
+                  :title="messageContextTitle(m.contextCount)"
+                  >{{ m.contextCount }} shared context</span
                 >
               </div>
+              <!-- Never clipped, either way: a task is judged against the ask, and half an ask is
+                   what somebody acts on the wrong half of. A long one is folded — same threshold
+                   as the body below — with its size on the summary. -->
+              <details
+                v-if="isLongMessage(m.text)"
+                :class="ui.disclosure()"
+              >
+                <summary
+                  :class="ui.summary()"
+                  title="The message in full, exactly as it was said. Folded because it is longer than the rest of this card; nothing is cut, opening it shows every word."
+                >
+                  {{ proseLabel('What was said', m.text) }}
+                </summary>
+                <div
+                  :class="ui.prose()"
+                  v-html="renderMarkdown(m.text)"
+                />
+              </details>
               <div
-                v-if="file.description"
+                v-else
                 :class="ui.prose()"
-                v-html="renderMarkdown(file.description)"
+                v-html="renderMarkdown(m.text)"
               />
             </li>
-          </ul>
+          </ol>
         </div>
       </template>
 
@@ -574,6 +1503,121 @@
           >{{ props.task.files }} files</span
         >
       </div>
+
+      <!-- THE FILES THAT CAME WITH THE ASK, DIRECTLY ABOVE THE BOX YOU WRITE IN.
+
+           A screenshot pasted into the capture box is stored in the tracker and was, until now,
+           visible only to somebody who ran `guide attachment list` in a terminal — so a task whose
+           whole point was an image on screen read on the board as a task with no image at all
+           (user report, 2026-09-21).
+
+           USER, 2026-09-22: _"attached images could live closer to input"_. This section used to
+           sit above the folded body and the tag row, so on a card of any size the picture and the
+           "Add context" box below were never on screen together — and describing an image into a
+           box you cannot see beside it is exactly the thing that made the files unusable. It is
+           the LAST section of the card now, against the input, which is also what the held-question
+           preview above does for the answer box it belongs to. Its old neighbour, the originating
+           message, keeps the provenance pairing in the reading order — message, then everything the
+           message brought with it — it is simply no longer adjacent.
+
+           Each name still carries the id `guide attachment open` takes to write the file somewhere
+           openable, and the description an earlier reader recorded; the picture itself arrives on
+           its own frame (the bytes stay in the database — a stored file runs to megabytes and this
+           snapshot is re-sent on every tracker change). -->
+      <template v-if="props.task.attachments?.length">
+        <div>
+          <div
+            :class="ui.sectionLabel()"
+            :title="ATTACHMENTS_TITLE"
+          >
+            Attachments ({{ props.task.attachments.length }})
+          </div>
+          <ul :class="ui.fileList()">
+            <li
+              v-for="file in props.task.attachments"
+              :key="file.id"
+              :class="ui.fileItem()"
+            >
+              <div :class="ui.fileHead()">
+                <span :class="ui.fileName()">{{ file.name }}</span>
+                <span
+                  :class="ui.fileMeta()"
+                  :title="attachmentKindTitle(file.mime, humanSize(file.size))"
+                  >{{ humanSize(file.size) }}</span
+                >
+                <span
+                  :class="ui.fileId()"
+                  :title="attachmentHandleTitle(file.id)"
+                  >att:{{ file.id }}</span
+                >
+                <!-- Said in WORDS, not left as a blank line: "no description" and "description
+                     still loading" look identical otherwise, and the difference is whether there
+                     is anything to wait for. -->
+                <span
+                  v-if="!file.description"
+                  :class="ui.pill({ tone: 'open' })"
+                  :title="ATTACHMENT_UNDESCRIBED_TITLE"
+                  >not described yet</span
+                >
+              </div>
+              <!-- THE FILE ITSELF, not a sentence about it. An image or a video is shown where it
+                   was attached; anything else keeps the chip above and nothing more, because there
+                   is nothing this panel could paint for it.
+
+                   The bytes arrive on their own frame (`loadAttachment` → `attachment`), fetched
+                   when this card was expanded — they are deliberately absent from the board
+                   snapshot, which is re-sent on every tracker change and would otherwise carry up
+                   to 12 MB per file with it. Both waiting and failing are said in WORDS for the
+                   same reason the description is: a blank space where a screenshot should be tells
+                   the reader nothing about which of the two happened. -->
+              <div
+                v-if="previewKind(file.mime)"
+                :class="ui.filePreview()"
+              >
+                <button
+                  v-if="previewKind(file.mime) === 'image' && mediaReady(file.id)"
+                  type="button"
+                  :class="ui.imageOpen()"
+                  :title="attachmentOpenTitle(file.name)"
+                  :aria-label="`Open ${file.name} at full size`"
+                  @click="showFile(file)"
+                >
+                  <img
+                    :class="ui.fileImage()"
+                    :src="mediaSrc(file.id)"
+                    :alt="attachmentAltText(file.name, file.description)"
+                  />
+                </button>
+                <video
+                  v-else-if="previewKind(file.mime) === 'video' && mediaReady(file.id)"
+                  :class="ui.fileVideo()"
+                  :src="mediaSrc(file.id)"
+                  controls
+                  preload="metadata"
+                  :title="attachmentPreviewTitle(file.name, 'video')"
+                ></video>
+                <span
+                  v-else-if="mediaFailed(file.id)"
+                  :class="ui.pill({ tone: 'blocked' })"
+                  :title="attachmentPreviewFailedTitle(mediaMessage(file.id))"
+                  >cannot be shown — {{ mediaMessage(file.id) }}</span
+                >
+                <span
+                  v-else
+                  :class="ui.filePending()"
+                  :title="ATTACHMENT_LOADING_TITLE"
+                  >loading the {{ previewKind(file.mime) }}…</span
+                >
+              </div>
+              <div
+                v-if="file.description"
+                :class="ui.prose()"
+                v-html="renderMarkdown(file.description)"
+              />
+            </li>
+          </ul>
+        </div>
+      </template>
 
       <div>
         <div

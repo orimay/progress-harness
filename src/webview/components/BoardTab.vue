@@ -1,9 +1,11 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { ref } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { BTN } from '../hierarchy';
   import { isBlocked } from '../ownership';
   import { isReady } from '../useBoard';
-  import ActivityPanel from './ActivityPanel.vue';
+  import ActivityDialog from './ActivityDialog.vue';
   import CountsGrid from './CountsGrid.vue';
   import RightNowPanel from './RightNowPanel.vue';
   import TrackerRootPicker from './TrackerRootPicker.vue';
@@ -18,8 +20,12 @@
    *                            lanes are working ON: how big the pool is, and how much of it this
    *                            window has finished, is the question a glance at the board asks.
    *   3. WHAT is happening? — is a worker running, and the one control that starts or stops it
-   *   4. WHAT has been done?— the activity feed: every worker start/return and the workers' own
-   *                            progress, findings and decisions, stamped and newest first
+   *   4. WHAT has been done?— ONE BUTTON to the activity log. USER, 2026-09-22: _"who needs this
+   *                            wall shown by default?"_ — the feed used to sit open here, a few
+   *                            hundred lines of other people's sentences underneath the lanes, and
+   *                            it is the one thing on this tab nobody comes to the board FOR. It
+   *                            opens in `ActivityDialog`, which also walks back past this window's
+   *                            own feed into the tracker's work log as the reader scrolls.
    *
    * There is no "model for the next worker" block any more: model and effort are chosen per lane on
    * the Profiles tab, and a second set of pickers here was the same setting painted twice.
@@ -39,10 +45,15 @@
    */
   defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
+  /** Whether the activity log is open. Owned here because the button that opens it lives here;
+   *  the dialog element's own `close` (the button, `Esc`, the backdrop) puts it back. */
+  const activityOpen = ref(false);
+
   const uiFn = tv({
     slots: {
       section: 'space-y-4',
       hint: 'rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[13px] text-amber-200',
+      activity: BTN.secondary,
     },
   });
 
@@ -86,7 +97,22 @@
         @look-again="send({ type: 'lookAgain', role: $event })"
       />
 
-      <ActivityPanel :events="snapshot.activity ?? []" />
+      <!-- NOT the feed itself. One control, and the count on it is this window's own feed — the
+           dialog reads further back than that on its own once it is open. -->
+      <button
+        type="button"
+        :class="ui.activity()"
+        title="Open the activity log: every worker start and return, every lane change, and the workers' own progress, findings and decisions. It opens on what has happened in this window and keeps loading further into the past as you scroll."
+        @click="activityOpen = true"
+      >
+        Activity log ({{ snapshot.activity?.length ?? 0 }} this window)
+      </button>
+
+      <ActivityDialog
+        :open="activityOpen"
+        :events="snapshot.activity ?? []"
+        @close="activityOpen = false"
+      />
     </template>
   </div>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { computed, nextTick, ref } from 'vue';
+  import { computed, nextTick, ref, watch } from 'vue';
+  import { BTN, HEADING, SURFACE } from '../hierarchy';
   import type {
     BoardSnapshot,
     BoardTask,
@@ -13,8 +14,25 @@
   import { createCaptureQueue } from '../capture-queue';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { focusedTaskId } from '../nav';
-  import { attachmentsFromPaste, humanSize, previewUrl } from '../paste-images';
-  import { moveIntent, moveNeighbour, sortTasksForList } from '../task-order';
+  import { openImagePreview } from '../image-preview';
+  import {
+    attachableFilesFrom,
+    attachmentsFromFiles,
+    fileBadge,
+    humanSize,
+    isImage,
+    previewUrl,
+    refusalFor,
+  } from '../paste-images';
+  import {
+    describeFilter,
+    filterIsActive,
+    filterTaskGroups,
+    tagsInTasks,
+    type TaskFilter,
+  } from '../task-filter';
+  import { groupTasksForList, moveIntent, moveNeighbour } from '../task-order';
+  import { anyLaneCanSee } from '../useBoard';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import SkeletonRows from './SkeletonRows.vue';
   import TaskRow from './TaskRow.vue';
@@ -23,13 +41,100 @@
 
   const newAsk = ref('');
   const textareaRef = ref<HTMLTextAreaElement | null>(null);
-  // Images pasted into the box, shown as thumbnails under it until the task is filed. They travel
-  // WITH the capture and the host puts them in the tracker database (user ruling q9ia45k).
+  // Files pasted or picked into the box, shown under it until the task is filed — a thumbnail for
+  // an image, a named chip for anything else. They travel WITH the capture and the host puts them
+  // in the tracker database (user ruling q9ia45k), where a worker opens them with
+  // `guide attachment open <sid> --out <path>`.
   const attachments = ref<CaptureAttachment[]>([]);
+  const fileInputRef = ref<HTMLInputElement | null>(null);
 
-  // The list order and the arrows come from ONE module, so an arrow always names the row the
-  // reader actually sees next to this one — see `task-order.ts`.
-  const sortedTasks = computed(() => sortTasksForList(props.snapshot.tasks));
+  // ---------- Narrowing the list ----------
+  /**
+   * THE AD-HOC REFINE. The tab painted every task the tracker holds, always, and scrolling was the
+   * only way to find one. Three dimensions, and only three: the board's `BoardTask` carries `ask`,
+   * `summary`, `state` and `tags`, so those are what can honestly be offered. The proto's deadline,
+   * repeats and people filters have no field behind them here and are left out rather than faked,
+   * and saved/pinned views are a separate thing from this.
+   *
+   * Session state, not persisted and not in `nav.ts`: it is what THIS reader is looking for right
+   * now, and a filter still on after a reload is a board that silently hides work.
+   */
+  const searchQuery = ref('');
+  const filterGroup = ref<null | number>(null);
+  const filterTags = ref<string[]>([]);
+
+  const filter = computed<TaskFilter>(() => ({
+    query: searchQuery.value,
+    group: filterGroup.value,
+    tags: filterTags.value,
+  }));
+  const filterActive = computed(() => filterIsActive(filter.value));
+
+  // The list order, the headings and the arrows come from ONE module, so an arrow always names the
+  // row the reader actually sees next to this one — see `task-order.ts`.
+  const allGroups = computed(() => groupTasksForList(props.snapshot.tasks));
+
+  // What is PAINTED: the same groups with the rows the filter hides taken out. Narrowing is applied
+  // to the grouped list rather than to the tasks before grouping, so the headings, the order and
+  // the group a task belongs to are still `task-order.ts`'s answer and cannot drift from it.
+  const taskGroups = computed(() => filterTaskGroups(allGroups.value, filter.value));
+
+  // The flat list the arrows are computed against IS the painted groups read in order: derived
+  // from them rather than sorted a second time, so the two can never answer differently. Under a
+  // filter that means the arrows anchor on the VISIBLE neighbour — which is the honest instruction,
+  // since `moveIntent` sends "land before/after that task" and never a number.
+  const sortedTasks = computed(() => taskGroups.value.flatMap(g => g.tasks));
+
+  /**
+   * One chip per state group the tracker actually holds, carrying how many of its tasks survive
+   * the OTHER halves of the filter. The count is taken with `group: null` so it answers "how many
+   * matches are in here" — a chip that reported the whole group would promise rows the text box
+   * has already hidden.
+   */
+  const stateChips = computed(() => {
+    const matched = filterTaskGroups(allGroups.value, { ...filter.value, group: null });
+    const byKey = new Map(matched.map(g => [g.key, g.tasks.length]));
+    return allGroups.value.map(g => ({
+      key: g.key,
+      label: g.label,
+      title: g.title,
+      count: byKey.get(g.key) ?? 0,
+    }));
+  });
+  const matchedAnyState = computed(() => stateChips.value.reduce((n, c) => n + c.count, 0));
+
+  /** Absent, not empty, on a tracker whose tasks carry no tags — see `tagsInTasks`. */
+  const tagChips = computed(() => tagsInTasks(props.snapshot.tasks));
+
+  const shown = computed(() => sortedTasks.value.length);
+  const groupLabel = computed(() => allGroups.value.find(g => g.key === filterGroup.value)?.label);
+  const filterWords = computed(() => describeFilter(filter.value, groupLabel.value));
+
+  const clearFilter = () => {
+    searchQuery.value = '';
+    filterGroup.value = null;
+    filterTags.value = [];
+  };
+
+  // Picking the chip already chosen puts the group back to "all" — the same press undoes itself,
+  // so no state can be entered that needs a different control to leave.
+  const pickGroup = (key: number) => {
+    filterGroup.value = filterGroup.value === key ? null : key;
+  };
+  const toggleTag = (tag: string) => {
+    filterTags.value = filterTags.value.includes(tag)
+      ? filterTags.value.filter(t => t !== tag)
+      : [...filterTags.value, tag];
+  };
+
+  /** A task link on another tab sends the reader HERE (`nav.ts`). If the filter in force hides the
+   *  task they asked for, the navigation lands on nothing and the board looks broken — so the
+   *  filter gives way to the explicit ask. */
+  watch(focusedTaskId, id => {
+    if (!id || !filterActive.value) return;
+    if (sortedTasks.value.some(t => t.id === id)) return;
+    if (props.snapshot.tasks.some(t => t.id === id)) clearFilter();
+  });
 
   // Reordering is a write like any other, and one made against a list that has not been read is
   // made against `EMPTY_BOARD` — there is nothing to reorder and nowhere to file it.
@@ -49,18 +154,18 @@
 
   const createTask = () => {
     const ask = newAsk.value.trim();
-    // An image with no words is still a task worth filing — the picture IS the ask. Only an empty
-    // box files nothing.
+    // A file with no words is still a task worth filing — the picture, or the log, IS the ask. Only
+    // an empty box files nothing.
     if (!ask && attachments.value.length === 0) return;
     const pasted = attachments.value;
     captures.file(
       {
         type: 'createTask',
-        ask: ask || 'See the attached image.',
+        ask: ask || (pasted.every(isImage) ? 'See the attached image.' : 'See the attached file.'),
         ...(pasted.length > 0 ? { attachments: pasted } : {}),
       },
-      // Refused: put back what the READER typed (not the stand-in sentence an image-only capture
-      // is filed under) and the images with it, so nothing they wrote is lost to a failed write.
+      // Refused: put back what the READER typed (not the stand-in sentence a wordless capture is
+      // filed under) and the files with it, so nothing they wrote is lost to a failed write.
       () => {
         newAsk.value = newAsk.value.trim() === '' ? ask : newAsk.value;
         attachments.value = [...pasted, ...attachments.value];
@@ -73,16 +178,74 @@
   };
 
   /**
-   * Paste with an image on the clipboard attaches it instead of dropping it. Pasted TEXT is left
-   * alone — `attachmentsFromPaste` answers empty for it and the browser's own paste proceeds, so
-   * copying a paragraph in still works exactly as before.
+   * Paste with a FILE on the clipboard attaches it instead of dropping it. Pasted TEXT is left
+   * alone — `attachableFilesFrom` answers empty for it and the browser's own paste proceeds, so
+   * copying a paragraph in still works exactly as before. That check is made BEFORE the read, and
+   * so is `preventDefault`: a default action cancelled after an `await` has already happened.
    */
-  const handlePaste = async (e: ClipboardEvent) => {
-    const found = await attachmentsFromPaste(e.clipboardData, attachments.value.length);
-    if (found.length === 0) return;
-    e.preventDefault();
-    attachments.value = [...attachments.value, ...found];
+  /** USER RULING, 2026-09-22: "if no visual capability, forbid attachments." Said here, in front of
+   *  the person pasting, because the alternative is a file that lands and is never looked at.
+   *
+   *  IMAGES ONLY, since 2026-09-22 ("we must be able to attach files for LLM to look at"). A blind
+   *  lane is blind to PICTURES; a log or a PDF is bytes any model reads once `attachment open` has
+   *  put them on disk, and `vision-gate.ts` agrees — it holds a task for an undescribed `image/`
+   *  and for nothing else. Refusing a `.log` because no model has eyes would refuse the exact
+   *  attachment the user asked for. */
+  const blind = computed(() => !anyLaneCanSee(props.snapshot.dev));
+  const refused = ref('');
+
+  /** Read files, keep what this board may keep, and say what it would not keep and why. */
+  const addFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const found = await attachmentsFromFiles(files, attachments.value.length);
+    const kept = blind.value ? found.filter(a => !isImage(a)) : found;
+    attachments.value = [...attachments.value, ...kept];
+    refused.value = refusalFor({
+      asked: files.length,
+      read: found.length,
+      blindImages: found.length - kept.length,
+    });
   };
+
+  const handlePaste = async (e: ClipboardEvent) => {
+    const files = attachableFilesFrom(e.clipboardData);
+    if (files.length === 0) return;
+    // Only once a file is actually there: a text paste must reach the textarea untouched.
+    e.preventDefault();
+    await addFiles(files);
+  };
+
+  /**
+   * THE PICKER. A paste only reaches what is on the clipboard, and the thing the user wants to hand
+   * a worker — yesterday's log, the PDF of the spec — is a file on disk. USER, 2026-09-22: _"we
+   * must be able to attach files for LLM to look at"_.
+   */
+  const pickFiles = () => fileInputRef.value?.click();
+
+  const handlePicked = async (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    // Cleared before the read, so picking the SAME file twice in a row still fires `change`.
+    input.value = '';
+    await addFiles(files);
+  };
+
+  /**
+   * THE THUMBNAIL IS A DOOR TOO. USER, 2026-09-22: _"attached images could live closer to input,
+   * with preview on click"_. These are 48px squares, CROPPED (`object-cover`) so a row of them
+   * stays a row — enough to tell two pastes apart and not enough to check that the right region of
+   * the screen was captured before the task is filed. A click puts the same bytes up full size;
+   * the `data:` URL is the one the thumbnail is already painting, so nothing is read again.
+   *
+   * IMAGES ONLY: a log or a PDF has nothing to show at full size either, so it is painted as a
+   * named square instead and never becomes a door.
+   */
+  const showPasted = (a: CaptureAttachment, index: number) =>
+    openImagePreview({
+      name: a.name,
+      src: previewUrl(a),
+      alt: `Pasted image ${index + 1}: ${a.name}`,
+    });
 
   const removeAttachment = (index: number) => {
     attachments.value = attachments.value.filter((_, i) => i !== index);
@@ -113,112 +276,303 @@
 
   const uiFn = tv({
     slots: {
+      /**
+       * THE REFINE STRIP, at the head of the tab. `SURFACE.quiet` — no border, dim fill — because
+       * it is a control over the list, not a section competing with it; the rows below stay the
+       * thing the tab is for.
+       *
+       * NOT sticky, unlike the capture bar at the floor. The shell's header and tab strip are one
+       * `sticky top-0 z-10` opaque bar (`App.vue`), so a second sticky element pinned to the top of
+       * the scroller renders UNDERNEATH it and is simply invisible; pinning this would mean
+       * tracking that bar's height, which changes on its own as the status pills wrap.
+       */
+      filterBar: `${SURFACE.quiet} mb-1`,
+      filterRow: 'flex gap-2 items-center min-w-0',
+      // Same `bg-zinc-900 border border-zinc-500` as the capture box: a field whose fill is close
+      // to the surface is identified BY its border, which WCAG 1.4.11 asks to hold 3:1 (zinc-800
+      // measures 1.79:1 against this page, zinc-500 measures 4.12:1).
+      search:
+        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-500 text-sm placeholder:text-zinc-450',
+      chips: 'flex flex-wrap gap-1.5 items-center',
+      // The label in front of a chip row, naming the axis it narrows on.
+      chipsLabel: `${HEADING.group} mr-0.5`,
+      chip: 'rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors',
+      // Deliberately dimmer than the label it follows, and monospaced so a column of chip counts
+      // can be compared at a glance.
+      chipCount: 'ml-1 font-mono tabular-nums opacity-70',
+      /** THE MARK THAT THE LIST IS NOT THE WHOLE LIST — how many rows of how many, and the filter
+       *  said in words, with the one control that undoes it on the same line. */
+      mark: 'flex items-center gap-2 flex-wrap text-[11px] text-zinc-300',
+      markCount: 'font-mono tabular-nums text-zinc-100',
+      clear: `${BTN.secondary} rounded-md text-[11px] px-2 py-0.5 shrink-0`,
+      /**
+       * THE FLOOR OF THE PANEL. The box is the last thing in the tab, under the task list, and
+       * PINNED there — `sticky bottom-0` rather than a plain reorder, because the list is as long
+       * as the tracker and a box that merely sits after it is off screen from the moment there is
+       * more than a screenful of work. Stuck, it is the bottom edge of the panel; scrolled to the
+       * end, it rests in its own place with nothing below it.
+       *
+       * `-mx-4 px-4` cancels `main`'s side padding so the bar reaches both edges — a background
+       * stopping 16px short would let rows slide through the gutters. `-mb-4` does the same for
+       * the bottom, so the resting position and the stuck one look identical.
+       *
+       * `z-[5]`: over the rows (unpositioned, so z-auto) and UNDER the header/nav bar, which is
+       * `z-10`. On a panel too short to hold both, the tabs win — they are the only way off this
+       * tab.
+       */
+      captureBar:
+        'sticky bottom-0 z-[5] -mx-4 -mb-4 px-4 pt-3 pb-4 space-y-4 bg-zinc-950/95 backdrop-blur border-t border-zinc-800/70',
       capture: 'flex gap-2 min-w-0 items-start',
+      // `overflow-hidden`, not just "no `overflow-y-auto`": a textarea's UA default overflow is
+      // ALREADY `auto`, so dropping the class would have left the scrollbar exactly where it was.
+      // The box never scrolls itself — `autoGrow` keeps it as tall as its text, and the panel
+      // scrolls instead. (`scrollHeight` still reports the full content height under
+      // `overflow: hidden`, so the measurement autoGrow relies on is unaffected.)
       textarea:
-        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-sm resize-none overflow-y-auto disabled:opacity-50 disabled:cursor-not-allowed',
-      button:
-        'shrink-0 px-3 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed',
-      captureHint: '-mt-2 text-[11px] text-zinc-500',
+        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-500 text-sm resize-none overflow-hidden disabled:opacity-50 disabled:cursor-not-allowed',
+      // THE ONE PRIMARY ACTION ON THIS TAB, and now the only solid button on it. It was a grey
+      // `bg-zinc-700` chip — quieter than every coloured state pill in the list under it — so the
+      // thing the tab is for looked like the least important control on screen.
+      button: `shrink-0 ${BTN.primary}`,
+      // The picker beside it, kept SECONDARY: attaching a file is a step on the way to filing the
+      // task, never the thing the tab is for.
+      attach: `shrink-0 ${BTN.secondary}`,
+      captureHint: '-mt-2 text-[11px] text-zinc-400',
+      refused: '-mt-2 text-[11px] text-amber-300',
       thumbs: 'flex flex-wrap gap-2 mt-2',
       thumb:
         'relative group rounded-lg border border-zinc-800 bg-zinc-900 p-1 flex items-center gap-2',
+      /** A real `<button>` around the square: it has a name, a focus ring and the keyboard, and
+       *  `cursor-zoom-in` says what the click does before it is made. */
+      thumbOpen:
+        'block p-0 border-0 bg-transparent cursor-zoom-in rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70',
       thumbImg: 'h-12 w-12 object-cover rounded-md',
+      /** The stand-in for a file with nothing to show: the same 48px square, carrying the extension
+       *  so a row of three logs is still three distinguishable things. */
+      thumbFile:
+        'h-12 w-12 shrink-0 rounded-md bg-zinc-800 text-zinc-300 text-[10px] font-mono flex items-center justify-center',
       thumbMeta: 'text-[11px] text-zinc-400 pr-1 max-w-40 truncate',
       thumbDrop:
         'shrink-0 px-1.5 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-300',
       queued:
         'rounded-xl border border-dashed border-zinc-700 bg-zinc-900/40 p-3 text-xs text-zinc-400 flex items-start gap-2',
-      queuedMark: 'shrink-0 text-zinc-500',
+      queuedMark: 'shrink-0 text-zinc-400',
       queuedWords: 'min-w-0 flex-1 truncate',
-      empty: 'text-xs text-zinc-600 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
+      empty: 'text-xs text-zinc-450 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
+      // THE ROWS OF ONE STATE, HELD TOGETHER BY PROXIMITY. 8px inside the group against the 16px
+      // the tab's own `space-y-4` puts between groups: the heading is nearer the rows it names
+      // than the next group is, which is what makes it read as their heading at all. The rows used
+      // to sit at a flat 16px each, so no gap on the tab meant anything.
+      group: 'space-y-2',
+      groupHead: `${HEADING.panel} flex items-baseline gap-2 px-0.5`,
+      // Pushed to the far edge, as the proto's bucket count is: a column of right-aligned numbers
+      // can be read down in one pass, which is the whole point of printing them.
+      groupCount: 'ml-auto font-mono text-zinc-450 tabular-nums',
     },
+    variants: {
+      /**
+       * A CHOSEN CHIP IS FILLED, not merely tinted: fill is the one difference that survives the
+       * grayscale test, and which chips are on IS the reader's answer to "what is this list showing
+       * me". `bg-zinc-700` is the same solid the shell paints the current TAB in (`App.vue`), so
+       * the board has one vocabulary for "this is the one selected" rather than two.
+       */
+      on: {
+        true: { chip: 'bg-zinc-700 border-zinc-600 text-zinc-100' },
+        false: { chip: 'border-zinc-600 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200' },
+      },
+    },
+    defaultVariants: { on: false },
   });
 
   const ui = uiFn();
 </script>
 
 <template>
-  <!-- The box starts one line tall and grows as it is typed into, so a placeholder carrying the
-       keys would be CLIPPED mid-sentence. The keys are a caption under the box instead, where
-       they stay readable while typing too. -->
-  <div :class="ui.capture()">
-    <textarea
-      ref="textareaRef"
-      v-model="newAsk"
-      :class="ui.textarea()"
-      :disabled="!boardReady"
-      :placeholder="boardReady ? 'Describe a new task…' : 'Reading this folder\u2019s tracker…'"
-      rows="1"
-      style="min-height: 38px; max-height: 200px"
-      aria-label="New task — describe the work in your own words"
-      :title="
-        boardReady
-          ? `Type what you want done, in your own words. It is filed as a new task in the folder named on the Board tab; a triage worker turns it into a proper task with acceptance criteria. ${chord} files it, Enter starts a new line.`
-          : NOT_READ_TITLE
-      "
-      @input="autoResize"
-      @keydown="handleKeydown"
-      @paste="handlePaste"
-    />
-    <!-- Disabled until the first snapshot: filing a task is the one intent that MAY CREATE a
-         `.guide/` tracker (`createTrackerForWrite`), and before the board knows its root that
-         folder would be whatever activation happened to resolve. -->
-    <button
-      type="button"
-      :disabled="!boardReady || captureBusy"
-      :aria-busy="captureBusy"
-      :class="ui.button()"
-      :title="captureBusy ? BUSY_TITLE : captureTitle"
-      :aria-label="
-        captureBusy
-          ? 'Filing the task — waiting for the board'
-          : 'Capture — file this text as a new task'
-      "
-      @click="createTask"
+  <!-- THREE STATES, NOT TWO. "No tasks yet" over a tracker nobody has read yet is the same lie the
+       zero counts were: nothing is known at that point, including whether the list is empty. -->
+  <template v-if="!boardReady">
+    <div
+      :class="ui.empty()"
+      :title="NOT_READ_TITLE"
     >
-      {{ captureBusy ? 'Filing…' : 'Capture' }}
-    </button>
+      Reading this folder’s tracker…
+    </div>
+    <SkeletonRows
+      :count="3"
+      label="Reading the task list"
+    />
+  </template>
+  <div
+    v-else-if="snapshot.tasks.length === 0"
+    :class="ui.empty()"
+    title="This folder's tracker holds no tasks yet. Type one in the box at the bottom of the panel, or point the board at another folder on the Board tab."
+  >
+    No tasks yet.
   </div>
 
-  <!-- Pasted images, before the task is filed: visible proof the paste landed, and a way to take
-       one back off. They are sent with the capture and stored in the tracker's database. -->
-  <div
-    v-if="attachments.length > 0"
-    :class="ui.thumbs()"
-  >
-    <div
-      v-for="(a, i) in attachments"
-      :key="`${a.name}-${i}`"
-      :class="ui.thumb()"
-      :title="`${a.name} — ${a.mime}, ${humanSize(a.data.length * 0.75)}. Stored with the task when you capture it.`"
-    >
-      <img
-        :src="previewUrl(a)"
-        :alt="`Pasted image ${i + 1}: ${a.name}`"
-        :class="ui.thumbImg()"
-      />
-      <span :class="ui.thumbMeta()">{{ a.name }}</span>
-      <button
-        :class="ui.thumbDrop()"
-        :aria-label="`Remove pasted image ${a.name}`"
-        title="Take this image back off the task."
-        @click="removeAttachment(i)"
+  <template v-else>
+    <!-- NARROWING THE LIST, at the head of the tab. Three axes, each one a field the board's tasks
+         actually carry: the words in a task, the state group it sits in, and its tags. See
+         `ui.filterBar` for why this strip is not pinned the way the capture box is. -->
+    <div :class="ui.filterBar()">
+      <div :class="ui.filterRow()">
+        <!-- `type="search"`, not `text`: it is the element that means "narrow this list", and the
+             browser's own clear affordance rides on it for free. -->
+        <input
+          v-model="searchQuery"
+          type="search"
+          :class="ui.search()"
+          placeholder="Find a task…"
+          aria-label="Find a task — filter the list by words in its summary or description"
+          title="Type words from a task's summary or its description. The list narrows as you type; emptying the box brings all of it back."
+        />
+        <!-- ONE PRESS UNDOES THE WHOLE THING, whichever axes are set. Absent when nothing is set,
+             because a control that would do nothing still costs a reader a decision. -->
+        <button
+          v-if="filterActive"
+          type="button"
+          :class="ui.clear()"
+          title="Drop the text, the state and the tags in one press, and paint the whole list again."
+          @click="clearFilter"
+        >
+          Clear filter
+        </button>
+      </div>
+
+      <div :class="ui.chips()">
+        <span :class="ui.chipsLabel()">State</span>
+        <!-- "All" is a chip like the others rather than an absence, so the group axis always shows
+             which of its values is in force — including the default one. -->
+        <button
+          type="button"
+          :class="ui.chip({ on: filterGroup === null })"
+          title="Every state group. The number is how many tasks match the rest of the filter."
+          :aria-pressed="filterGroup === null"
+          @click="filterGroup = null"
+        >
+          All
+          <span
+            :class="ui.chipCount()"
+            aria-hidden="true"
+            >{{ matchedAnyState }}</span
+          >
+        </button>
+        <button
+          v-for="c in stateChips"
+          :key="c.key"
+          type="button"
+          :class="ui.chip({ on: filterGroup === c.key })"
+          :title="c.title"
+          :aria-pressed="filterGroup === c.key"
+          :aria-label="`${c.label} — ${c.count} matching task${c.count === 1 ? '' : 's'}`"
+          @click="pickGroup(c.key)"
+        >
+          {{ c.label }}
+          <span
+            :class="ui.chipCount()"
+            aria-hidden="true"
+            >{{ c.count }}</span
+          >
+        </button>
+      </div>
+
+      <!-- Only when the tracker's tasks carry tags at all: an axis that can never narrow anything
+           is noise, not a control. -->
+      <div
+        v-if="tagChips.length > 0"
+        :class="ui.chips()"
       >
-        ✕
+        <span :class="ui.chipsLabel()">Tags</span>
+        <button
+          v-for="tag in tagChips"
+          :key="tag"
+          type="button"
+          :class="ui.chip({ on: filterTags.includes(tag) })"
+          :title="`Show only tasks tagged ${tag}. Picking a second tag narrows further — a task must carry them all.`"
+          :aria-pressed="filterTags.includes(tag)"
+          @click="toggleTag(tag)"
+        >
+          {{ tag }}
+        </button>
+      </div>
+
+      <!-- THE LIST IS NOT THE WHOLE LIST, said in numbers and in words. Without this a reader who
+           left a filter on reads a short list as the whole tracker. -->
+      <div
+        v-if="filterActive"
+        :class="ui.mark()"
+        title="A filter is on, so tasks the tracker holds are not painted. Clear it to see all of them."
+      >
+        <span>
+          Showing <span :class="ui.markCount()">{{ shown }}</span> of
+          <span :class="ui.markCount()">{{ snapshot.tasks.length }}</span> tasks — {{ filterWords }}
+        </span>
+      </div>
+    </div>
+
+    <!-- NARROWED TO NOTHING IS NOT AN EMPTY TRACKER. The copy names the filter that hid everything
+         and offers the press that brings the list back, rather than telling a reader with a full
+         tracker that they have no tasks. -->
+    <div
+      v-if="taskGroups.length === 0"
+      :class="ui.empty()"
+      :title="`The tracker holds ${snapshot.tasks.length} task${snapshot.tasks.length === 1 ? '' : 's'} — none of them matches this filter.`"
+    >
+      No task matches {{ filterWords }}.
+      <button
+        type="button"
+        :class="ui.clear()"
+        title="Drop the text, the state and the tags in one press, and paint the whole list again."
+        @click="clearFilter"
+      >
+        Clear filter
       </button>
     </div>
-  </div>
 
-  <div
-    :class="ui.captureHint()"
-    :title="`${chord} files the task straight away; Enter adds a line, so a longer description can be typed out first and the box grows to fit it.`"
-  >
-    <b>{{ chord }}</b> files it · <b>Enter</b> starts a new line · <b>paste</b> attaches an image
-  </div>
+    <!-- ONE HEADING PER RUN OF ROWS SHARING A STATE, with the number of tasks under it. The list was
+         sorted into these six groups all along and painted as one undifferentiated column, so
+         finished work sat among work that is ready to pick up — and an arrow that goes dead at a
+         group edge looked broken, because nothing on screen drew the edge it stops at.
+
+         `focused` is the task a link on another tab sent the reader to: it opens expanded and
+         scrolls itself into view, so following a worker's task never lands on a closed row halfway
+         down a long list. -->
+    <section
+      v-for="g in taskGroups"
+      :key="g.key"
+      :class="ui.group()"
+      :aria-label="`${g.label} — ${g.tasks.length} task${g.tasks.length === 1 ? '' : 's'}`"
+    >
+      <h2
+        :class="ui.groupHead()"
+        :title="g.title"
+      >
+        {{ g.label }}
+        <span
+          :class="ui.groupCount()"
+          aria-hidden="true"
+          >{{ g.tasks.length }}</span
+        >
+      </h2>
+      <TaskRow
+        v-for="t in g.tasks"
+        :key="t.id"
+        :task="t"
+        :focused="t.id === focusedTaskId"
+        :send="props.send"
+        :can-move-up="canMove(t, -1)"
+        :can-move-down="canMove(t, 1)"
+        @move-up="move(t, -1)"
+        @move-down="move(t, 1)"
+      />
+    </section>
+  </template>
 
   <!-- Just captured: the words are queued for triage, which is what turns them into a task with
        an id and acceptance criteria. Said in those words rather than painted as a task row, because
-       the task the tracker ends up with is not this text under a temporary id. -->
+       the task the tracker ends up with is not this text under a temporary id. They sit at the END
+       of the list, directly over the box that just emptied, so the answer to a capture appears
+       where the reader is already looking. -->
   <div
     v-for="c in captureEntries"
     :key="c.id"
@@ -239,40 +593,132 @@
     </span>
   </div>
 
-  <!-- THREE STATES, NOT TWO. "No tasks yet" over a tracker nobody has read yet is the same lie the
-       zero counts were: nothing is known at that point, including whether the list is empty. -->
-  <template v-if="!boardReady">
-    <div
-      :class="ui.empty()"
-      :title="NOT_READ_TITLE"
-    >
-      Reading this folder’s tracker…
+  <!-- THE FLOOR OF THE PANEL, and the last thing in the tab rather than the first. See
+       `ui.captureBar` for why it is pinned there instead of simply moved under the list. -->
+  <div :class="ui.captureBar()">
+    <!-- The box starts one line tall and grows as it is typed into, so a placeholder carrying the
+         keys would be CLIPPED mid-sentence. The keys are a caption under the box instead, where
+         they stay readable while typing too. -->
+    <div :class="ui.capture()">
+      <textarea
+        ref="textareaRef"
+        v-model="newAsk"
+        :class="ui.textarea()"
+        :disabled="!boardReady"
+        :placeholder="boardReady ? 'Describe a new task…' : 'Reading this folder\u2019s tracker…'"
+        rows="1"
+        style="min-height: 38px"
+        aria-label="New task — describe the work in your own words"
+        :title="
+          boardReady
+            ? `Type what you want done, in your own words. It is filed as a new task in the folder named on the Board tab; a triage worker turns it into a proper task with acceptance criteria. ${chord} files it, Enter starts a new line.`
+            : NOT_READ_TITLE
+        "
+        @input="autoResize"
+        @keydown="handleKeydown"
+        @paste="handlePaste"
+      />
+      <!-- THE PICKER. A paste only reaches what is on the clipboard; the thing a worker usually
+           needs — yesterday's log, the PDF of the spec — is a file on disk, and this is the only
+           way to point at one. Hidden because a bare file input cannot be styled or named as well
+           as the button that opens it. -->
+      <input
+        ref="fileInputRef"
+        type="file"
+        multiple
+        class="hidden"
+        aria-label="Files to attach to this task"
+        @change="handlePicked"
+      />
+      <button
+        type="button"
+        :disabled="!boardReady"
+        :class="ui.attach()"
+        title="Attach files to this task — a log, a spec, a screenshot, anything a worker should read. They are stored with the task and opened from it, not copied into the text."
+        aria-label="Attach files to this task"
+        @click="pickFiles"
+      >
+        Attach
+      </button>
+      <!-- Disabled until the first snapshot: filing a task is the one intent that MAY CREATE a
+           `.guide/` tracker (`createTrackerForWrite`), and before the board knows its root that
+           folder would be whatever activation happened to resolve. -->
+      <button
+        type="button"
+        :disabled="!boardReady || captureBusy"
+        :aria-busy="captureBusy"
+        :class="ui.button()"
+        :title="captureBusy ? BUSY_TITLE : captureTitle"
+        :aria-label="
+          captureBusy
+            ? 'Filing the task — waiting for the board'
+            : 'Capture — file this text as a new task'
+        "
+        @click="createTask"
+      >
+        {{ captureBusy ? 'Filing…' : 'Capture' }}
+      </button>
     </div>
-    <SkeletonRows
-      :count="3"
-      label="Reading the task list"
-    />
-  </template>
-  <div
-    v-else-if="snapshot.tasks.length === 0"
-    :class="ui.empty()"
-    title="This folder's tracker holds no tasks yet. Type one above, or point the board at another folder on the Board tab."
-  >
-    No tasks yet.
-  </div>
 
-  <!-- `focused` is the task a link on another tab sent the reader to: it opens expanded and
-       scrolls itself into view, so following a worker's task never lands on a closed row halfway
-       down a long list. -->
-  <TaskRow
-    v-for="t in sortedTasks"
-    :key="t.id"
-    :task="t"
-    :focused="t.id === focusedTaskId"
-    :send="props.send"
-    :can-move-up="canMove(t, -1)"
-    :can-move-down="canMove(t, 1)"
-    @move-up="move(t, -1)"
-    @move-down="move(t, 1)"
-  />
+    <!-- The files on this capture, before it is filed: visible proof they landed, and a way to take
+         one back off. They are sent with the capture and stored in the tracker's database. -->
+    <div
+      v-if="attachments.length > 0"
+      :class="ui.thumbs()"
+    >
+      <div
+        v-for="(a, i) in attachments"
+        :key="`${a.name}-${i}`"
+        :class="ui.thumb()"
+        :title="`${a.name} — ${a.mime}, ${humanSize(a.data.length * 0.75)}. Stored with the task when you capture it.`"
+      >
+        <button
+          v-if="isImage(a)"
+          type="button"
+          :class="ui.thumbOpen()"
+          :title="`Click to see ${a.name} at full size. This square is cropped to keep the row short — the file itself is untouched and is stored whole with the task.`"
+          :aria-label="`Open pasted image ${a.name} at full size`"
+          @click="showPasted(a, i)"
+        >
+          <img
+            :src="previewUrl(a)"
+            :alt="`Pasted image ${i + 1}: ${a.name}`"
+            :class="ui.thumbImg()"
+          />
+        </button>
+        <!-- Not a button: there is nothing to open. A log shown at 48px would be unreadable, and
+             the worker that needs its contents reads the file itself, not a preview. -->
+        <span
+          v-else
+          :class="ui.thumbFile()"
+          aria-hidden="true"
+          >{{ fileBadge(a.name) }}</span
+        >
+        <span :class="ui.thumbMeta()">{{ a.name }}</span>
+        <button
+          :class="ui.thumbDrop()"
+          :aria-label="`Remove ${a.name} from this task`"
+          title="Take this file back off the task."
+          @click="removeAttachment(i)"
+        >
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="refused"
+      :class="ui.refused()"
+      title="A file is refused for one of two reasons: it could not be read (or is over the 12 MB ceiling), or it is an image and no model in use can see one. Other files are unaffected by the second — any model reads a log once it is on disk."
+    >
+      {{ refused }}
+    </div>
+
+    <div
+      :class="ui.captureHint()"
+      :title="`${chord} files the task straight away; Enter adds a line, so a longer description can be typed out first and the box grows to fit it.`"
+    >
+      <b>{{ chord }}</b> files it · <b>Enter</b> starts a new line · <b>paste</b> or <b>Attach</b> adds a file for the worker to read{{ blind ? ' (images aside — no model in use can read one)' : '' }}
+    </div>
+  </div>
 </template>

@@ -9,18 +9,18 @@
  *
  * `packages/guide-cli` in the monorepo stays untouched as a separate product.
  */
-import type { Surreal } from 'surrealdb';
+import type { RecordId, Surreal } from 'surrealdb';
 import type { GuideCounts } from '../engine/core.ts';
 import type {
-  BoardAnsweredQuestion,
   BoardNote,
   BoardQuestion,
   BoardTask,
+  BoardTaskRef,
 } from '../shared/protocol.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { type BoardRead, readBoard } from '../tracker/db/board-read.ts';
 import { shortId } from '../tracker/db/schema.ts';
-import { hasOpenQuestion } from '../tracker/db/tasks.ts';
+import { hasOpenQuestion, openBlockers } from '../tracker/db/tasks.ts';
 import { taskNotes } from '../tracker/dx-notes.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
@@ -114,31 +114,12 @@ export function connectGuide(): Promise<Surreal> {
   return runtime.connect();
 }
 
-/**
- * How many answered-unacknowledged questions one board read carries. A page, not the set: see
- * `BoardData.answeredQuestions` for why the set is unbounded on any tracker with history.
- */
-const ANSWERED_QUESTIONS_PAGE = 20;
-
 export interface BoardData {
   counts: GuideCounts | null;
   tasks: BoardTask[];
   questions: BoardQuestion[];
   /** Answered-but-unacknowledged Mechanism B notes — what the user still has to clear. */
   notes: BoardNote[];
-  /**
-   * Questions the user (or a worker's evidence) has ALREADY resolved and the user has not
-   * acknowledged — the answered list, which is a feed to read rather than a queue to work.
-   *
-   * CAPPED at `ANSWERED_QUESTIONS_PAGE`. This is not a rendering nicety: every question resolved
-   * before `TaskQuestion.acknowledged_at` existed counts as unacknowledged, and there are hundreds
-   * of them on a real tracker, so an uncapped list would open as a wall. Backfilling them
-   * acknowledged was the alternative and was rejected — it would record that the user read things
-   * they were never shown. `answeredQuestionsMore` carries what the cap hid.
-   */
-  answeredQuestions: BoardAnsweredQuestion[];
-  /** How many answered-unacknowledged questions exist BEYOND `answeredQuestions`. */
-  answeredQuestionsMore: number;
   liveLane: null | string;
   /**
    * The ONE task the task lane would serve next — `pickServable`'s answer, not `nextLeaf`'s.
@@ -218,6 +199,111 @@ function attachmentsOf(
   }));
 }
 
+/**
+ * A task's ORIGINATING MESSAGES for the board — absent, never an empty array, for the same reason
+ * `notesOf` is.
+ *
+ * The text goes over WHOLE. Every other prose field on this snapshot is carried in full too, and
+ * the ask is the one a completion is judged against: clipping it here would put the board and the
+ * terminal (`messageRowFull`, which fences the body precisely so it is never truncated) into
+ * disagreement about what was asked for. The card decides how much of it to show at rest.
+ *
+ * `triaged` is `processed_at`'s PRESENCE, not its value: the card says which of the two states a
+ * message is in, and the stamp itself would only invite it to be read as a second "when".
+ */
+function messagesOf(task: TaskRecord, byTask: BoardRead['messages']): BoardTask['messages'] {
+  const rows = byTask.get(task.id.toString()) ?? [];
+  if (rows.length === 0) return undefined;
+  return rows.map(row => ({
+    id: shortId(row.id),
+    text: row.text,
+    createdAt: row.created_at?.toString(),
+    triaged: !!row.processed_at,
+    contextCount: row.context?.length || undefined,
+  }));
+}
+
+/**
+ * A task's OWN questions for the board — open and resolved alike, in the stored order, and absent
+ * rather than empty when it carries none (same rule as `notesOf`).
+ *
+ * UNFILTERED on purpose, and it is now the ONLY place a resolved question is readable on the
+ * board: `questions` is the open queue addressed to the user, and a question they have answered
+ * leaves it. The snapshot used to carry a second, capped feed of unacknowledged resolutions too —
+ * that list is gone (user ruling, 2026-09-22: their own past answers are not something to
+ * acknowledge), so this per-task list is what a later reader of the work goes to. It costs no
+ * extra read: `questions` arrives with the row.
+ */
+function questionsOf(task: TaskRecord): BoardTask['questions'] {
+  const questions = task.questions ?? [];
+  if (questions.length === 0) return undefined;
+  return questions.map(q => ({
+    id: q.id,
+    ask: q.ask,
+    summary: q.summary,
+    verify: q.verify,
+    askedAt: q.asked_at?.toString(),
+    answer: q.answer,
+    answeredAt: q.answered_at?.toString(),
+    settled: q.settled,
+    settledBy: q.settled_by,
+    answerRetractedTo: q.answer_retracted_to,
+    answerRetractedBy: q.answer_retracted_by,
+  }));
+}
+
+/**
+ * WHAT A TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON — the three relations
+ * the board could not say, folded off rows the snapshot already carries.
+ *
+ * The tracker has always known all of it (`{"page":"show"}` prints the parent, the subtask list and
+ * the blockers), and `readBoard` has always READ all of it — the parent chain lands in `$ancestors`
+ * and every blocker in `$blockers`. Nothing here queries: `related` is that set keyed by id and
+ * `live` is the board's own list, so the relations describe the same instant as every other number
+ * on the snapshot rather than a second, later read of the same tracker.
+ *
+ * Exported for its own test, and pure for the same reason: it is the half of this file that has a
+ * rule in it, and a rule nobody can run on a fixture only gets checked by opening a browser.
+ */
+export function relationsOf(
+  live: TaskRecord[],
+  related: Map<string, TaskRecord>,
+): Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent'>> {
+  // UNFINISHED CHILDREN, counted over `live` and nothing else. Every state in that set is still
+  // work, so "is a child of this task and is in it" IS "is an unfinished child" — no state test of
+  // its own, and no way for the two to come to disagree about what unfinished means.
+  const openChildren = new Map<string, number>();
+  for (const task of live) {
+    const parent = task.parent?.toString();
+    if (parent) openChildren.set(parent, (openChildren.get(parent) ?? 0) + 1);
+  }
+
+  const out = new Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent'>>();
+  for (const task of live) {
+    const parent = task.parent;
+    // An edge whose row was NOT read is still an edge, and still worth saying: `ref` falls back to
+    // the id, so a parent outside this read reads as `part of <id>` rather than vanishing.
+    const blockedBy = openBlockers(task, related).map(id => ref(id, related));
+    const children = openChildren.get(task.id.toString());
+    // ABSENT, not `undefined` under a key — every other optional field on `BoardTask` is built
+    // this way, and the delta diff compares tasks by their JSON.
+    const relations: Pick<BoardTask, 'blockedBy' | 'children' | 'parent'> = {};
+    if (parent) relations.parent = ref(parent, related);
+    if (children) relations.children = children;
+    if (blockedBy.length > 0) relations.blockedBy = blockedBy;
+    out.set(task.id.toString(), relations);
+  }
+  return out;
+}
+
+/** One end of a relation, named. Falls back through `summary` → `title` → the id itself, so the
+ *  chip that paints it always has a word in it. */
+function ref(id: RecordId<'task'>, related: Map<string, TaskRecord>): BoardTaskRef {
+  const task = related.get(id.toString());
+  const short = shortId(id);
+  return { id: short, summary: task?.summary || task?.title || short };
+}
+
 /** Sort the board's task list the way the gate would serve it: running work, then open
  *  (prioritized first), then parked-on-questions, then done. Stable within a rank. */
 function sortTasks(a: BoardTask, b: BoardTask): number {
@@ -275,8 +361,6 @@ export async function getBoardData(): Promise<BoardData> {
       tasks: [],
       questions: [],
       notes: [],
-      answeredQuestions: [],
-      answeredQuestionsMore: 0,
       workLogs: [],
       liveLane: null,
       nextTask: null,
@@ -286,7 +370,7 @@ export async function getBoardData(): Promise<BoardData> {
     // ONE transaction for the whole board: the tallies, the list, the questions, the notes and the
     // next pick all describe the SAME instant. Read one at a time, a worker finishing mid-read put
     // a count and the list it summarises out of step — see `readBoard`.
-    let board = await readBoard(db, ANSWERED_QUESTIONS_PAGE);
+    let board = await readBoard(db);
     // NOTHING AT ALL IS A QUESTION, NOT AN ANSWER. A session that is no longer root reads exactly
     // like a tracker with no work in it — empty sets, status OK, no error (`sessionIsRoot`). So a
     // board that comes back blank is checked rather than painted, and a connection that turns out
@@ -295,12 +379,11 @@ export async function getBoardData(): Promise<BoardData> {
     // thing that ever threw the client away.
     if (isBlankBoard(board)) {
       const revived = await runtime.reviveIfDeauthenticated(db);
-      if (revived) board = await readBoard(revived, ANSWERED_QUESTIONS_PAGE);
+      if (revived) board = await readBoard(revived);
     }
     const counts = runtime.boardCountsFrom(board.counts, board.unprocessed, board.triaging);
     const open = board.questions;
     const owed = board.notes;
-    const resolved = board.answered;
     const active = board.tasks;
     // The SAME two halves, in the SAME order, as `pickServable` in `task-supervisor.ts`: resume an
     // in-progress task the tracker is holding, unless it is parked on a question no worker can
@@ -308,6 +391,10 @@ export async function getBoardData(): Promise<BoardData> {
     // drifting definition — this is a read of the lane's own rule, not a guess at it.
     const resume = board.resume;
     const next = resume && !hasOpenQuestion(resume) ? resume : board.next;
+    // What each task is part of, what is left under it and what it waits on — see `relationsOf`.
+    // Folded once for the whole list rather than per row: the children count is a walk of the same
+    // list, and doing it inside the map below would be that walk once per task.
+    const relations = relationsOf(active, board.related);
     return {
       counts: counts as GuideCounts,
       liveLane: counts.liveLane,
@@ -330,6 +417,14 @@ export async function getBoardData(): Promise<BoardData> {
           acs: t.acs,
           tags: t.tags?.length ? t.tags : undefined,
           acsTotal: t.acs?.length ?? 0,
+          // WHICH of them are closed, not just how many there are. The tracker has kept this per
+          // criterion since the `ac` page existed and the terminal prints it ("Per-AC progress:
+          // n/N verified"); the board was the one surface that read the count and dropped the
+          // state, so its criteria list could only ever be numbered. Costs no extra read — it
+          // comes back on the row.
+          acChecks: t.ac_checks?.length
+            ? t.ac_checks.map(c => ({ ac: c.ac, checked: c.checked, result: c.result }))
+            : undefined,
           priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
           rank: t.priority !== undefined ? Number(t.priority) : undefined,
           linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
@@ -345,6 +440,22 @@ export async function getBoardData(): Promise<BoardData> {
           // reader recorded about each one, which is what the describe-once ruling says every
           // later reader should be handed before it re-opens anything.
           attachments: attachmentsOf(t, board.attachments),
+          // WHAT THE USER ACTUALLY SAID. The `ask` above is an agent's restatement of this, and
+          // until now the board showed only the restatement — the words behind it were readable
+          // nowhere but a terminal. Read off the same `$messages` rows the attachment walk above
+          // already needed, so it costs no second query.
+          messages: messagesOf(t, board.messages),
+          // The decisions this task turned on, whatever state they are in. Read off the same row
+          // as everything else here, and rendered by the card in the SAME four states the terminal
+          // prints (`questionsBlock` in tracker/display.ts) — so a question means one thing on
+          // this board and in a terminal, not two.
+          questions: questionsOf(t),
+          // WHAT THIS TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON. The board
+          // list is flat, so without these a subtask reads as free-standing work, a parent shows no
+          // sign that four children stand between it and done, and a task held by `depends` looks
+          // identical to one nobody has picked up. Read off rows this same snapshot already
+          // carries (`BoardRead.related`) — no extra query, same instant.
+          ...(relations.get(t.id.toString()) ?? {}),
         }))
         .sort(sortTasks),
       workLogs: active
@@ -357,16 +468,6 @@ export async function getBoardData(): Promise<BoardData> {
         verify: q.question.verify,
         askedAt: q.question.asked_at?.toString(),
       })),
-      answeredQuestions: resolved.page.map(({ question: q, task }) => ({
-        id: q.id,
-        taskId: shortId(task.id),
-        ask: q.ask,
-        answer: q.answer,
-        settled: q.settled,
-        settledBy: q.settled_by,
-        resolvedAt: (q.answered_at ?? q.settled_at)?.toString(),
-      })),
-      answeredQuestionsMore: resolved.total - resolved.page.length,
       notes: owed.map(n => ({
         id: shortId(n.id),
         ask: n.ask,
@@ -382,8 +483,6 @@ export async function getBoardData(): Promise<BoardData> {
       tasks: [],
       questions: [],
       notes: [],
-      answeredQuestions: [],
-      answeredQuestionsMore: 0,
       workLogs: [],
       liveLane: null,
       nextTask: null,

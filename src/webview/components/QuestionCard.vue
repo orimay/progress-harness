@@ -1,12 +1,24 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed, nextTick, ref } from 'vue';
-  import type { BoardQuestion } from '../../shared/protocol.ts';
+  import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
+  import type { BoardQuestion, BoardTask } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { previewOf, renderMarkdown } from '../md';
+  import { openTask } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
+  import { offBoardRefTitle, taskLinkTitle, taskTitleOf } from '../useBoard';
 
-  const props = defineProps<{ question: BoardQuestion }>();
+  /**
+   * `task` IS THE WORK THIS DECISION IS ABOUT, and the card cannot be read without it. Resolved by
+   * the tab out of `snapshot.tasks` rather than carried on the question, because it is already
+   * there: a task holding an open question is in state `questions`, which `TASK_STATE_KIND`
+   * (`src/tracker/db/tasks.ts`) counts as LIVE, and the board reads the live tasks and the open
+   * questions inside the SAME transaction (`readBoard`). So the row is on every snapshot that
+   * carries the question, and a second copy of the title on the wire would only be a second thing
+   * to keep in step.
+   */
+  const props = defineProps<{ question: BoardQuestion; task?: BoardTask }>();
 
   // `restore` travels WITH the answer: the box empties on the click, and the tab that sends it puts
   // the words back here — in this card's own box — if the host refuses them.
@@ -52,6 +64,23 @@
   const chord = submitChordLabel();
 
   /**
+   * THE READER IS BEING INTERRUPTED FOR A DECISION, so the card has to say what the decision is
+   * about. Before this it said `efdqt9dq · qbyhb1i` and nothing else — the first 8 characters of
+   * two ids — and the only way to find out what was being decided was to match the id against the
+   * Tasks tab by eye.
+   */
+  const taskName = computed(() => (props.task ? taskTitleOf(props.task) : props.question.taskId));
+
+  /**
+   * LINKED ONLY WHEN THE LINK LEADS SOMEWHERE — the same rule as a worker row's task chip and a
+   * `task:` reference in prose: the Tasks tab paints `snapshot.tasks`, so a task missing from it
+   * cannot be shown there and must not be offered as a navigation. The invariant above says this
+   * never fires for an open question; if it ever does, the card still names the task rather than
+   * silently dropping it.
+   */
+  const onBoard = computed(() => !!props.task);
+
+  /**
    * KEYED ON THIS QUESTION. The box empties on the click and the words are held for a refusal
    * (`sendTyped`), so while the host is answering there is nothing on screen saying the answer went
    * anywhere — this is what says it. Only this card's button goes quiet; a second question on the
@@ -62,21 +91,36 @@
   const uiFn = tv({
     slots: {
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3',
+      // A WORKER IS STOPPED UNTIL THIS IS ANSWERED — the lead rung, one per card, and the only
+      // thing on the tab at this weight. The answered cards below sit on the quiet rung.
+      card: `${SURFACE.lead} space-y-0`,
       head: 'flex items-center gap-2 flex-wrap mb-1.5',
-      meta: 'text-[11px] text-zinc-500 font-mono',
-      stem: 'block w-full text-left text-[13px] leading-relaxed text-zinc-300',
-      full: 'md text-[13px] leading-relaxed',
+      /**
+       * WHAT THE DECISION IS ABOUT, in words, and the way into it. Second only to the question
+       * itself: it is read before the stem, because the stem makes no sense without it. Underlined
+       * in the quiet zinc the worker-row chip uses, so it reads as a link without competing with
+       * the violet pill beside it.
+       */
+      taskLink:
+        'min-w-0 flex-1 truncate text-left text-xs text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
+      /** The same name when the Tasks tab cannot show that task: printed, and not clickable. */
+      offBoardTask: 'min-w-0 flex-1 truncate text-xs text-zinc-400',
+      // The ids are how a question is traced back to its task. Tertiary: findable, never read first.
+      meta: 'shrink-0 text-[11px] text-zinc-450 font-mono',
+      // THE QUESTION ITSELF, which is the whole reason this screen exists and was set two tiers
+      // down — 13px zinc-300, quieter than the violet chip above it and the same size as the
+      // keyboard hint under the answer box.
+      stem: `block w-full text-left text-sm leading-relaxed text-zinc-100 ${PROSE_MEASURE}`,
+      full: `md text-sm leading-relaxed text-zinc-100 ${PROSE_MEASURE}`,
       readMore: 'text-sky-400',
-      verifyLabel: 'text-[10px] font-semibold text-zinc-500 uppercase tracking-wide mb-1',
+      verifyLabel: `${HEADING.group} mb-1`,
       verify: 'md text-xs',
       verifyBlock: 'mt-2 border-l-2 border-zinc-700 pl-2',
       reply: 'flex gap-2 mt-2 min-w-0 items-start',
       input:
-        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm resize-none overflow-y-auto',
-      replyHint: 'mt-1 text-[11px] text-zinc-500',
-      button:
-        'shrink-0 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-medium disabled:opacity-40 disabled:cursor-progress',
+        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-500 text-sm resize-none overflow-y-auto',
+      replyHint: 'mt-1 text-[11px] text-zinc-450',
+      button: `shrink-0 ${BTN.primary} disabled:cursor-progress`,
     },
     variants: {
       tone: {
@@ -96,6 +140,26 @@
         :class="ui.pill()"
         title="Embedded question awaiting an answer — task is paused until answered"
         >question</span
+      >
+      <!-- THE WORK THIS DECISION IS ABOUT. A question card used to identify its task by eight
+           characters of hex and nothing else, so the reader was asked to decide something the card
+           never named. It is a LINK to the task for the same reason a worker row's chip is: once
+           the name raises a question of its own, reading the task is the next thing wanted. -->
+      <button
+        v-if="onBoard"
+        type="button"
+        :class="ui.taskLink()"
+        :title="taskLinkTitle(question.taskId, taskName)"
+        :aria-label="`Open the task this question is about: ${taskName}`"
+        @click="openTask(question.taskId)"
+      >
+        {{ taskName }}
+      </button>
+      <span
+        v-else
+        :class="ui.offBoardTask()"
+        :title="offBoardRefTitle(question.taskId)"
+        >{{ taskName }}</span
       >
       <span
         :class="ui.meta()"

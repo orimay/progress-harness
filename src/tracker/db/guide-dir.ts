@@ -8,8 +8,10 @@ import { join } from 'node:path';
  * folder ships its own ignore file: a `.gitignore` containing `*` ignores the whole folder from
  * the inside, without touching the repo's own `.gitignore`.
  *
- * Every path that creates `.guide/` goes through here instead of a bare `mkdirSync`, so the
- * ignore file appears the moment the folder does — and existing folders (created before this
+ * Every path that creates `.guide/` goes through this module instead of a bare `mkdirSync` — the
+ * ones that want the folder call `ensureGuideDir`, the ones that make it while reaching for a
+ * subfolder call `stampGuideIgnore` — so the ignore file appears the moment the folder does, no
+ * matter which of them got there first. Existing folders (created before this
  * existed, ignored by hand) get one on the next guide-cli run, since presence is stamped on
  * every connect. Idempotent: an ignore file that is already there is left alone.
  */
@@ -24,9 +26,30 @@ export function ensureGuideDir(root: string): string {
       );
     mkdirSync(dir, { recursive: true });
   }
-  const ignorePath = join(dir, '.gitignore');
-  if (!existsSync(ignorePath)) writeFileSync(ignorePath, '*\n');
+  stampGuideIgnore(root);
   return dir;
+}
+
+/**
+ * Write the self-ignore beside an EXISTING `.guide/`, and never throw.
+ *
+ * Split out of `ensureGuideDir` because the folder is also created as a SIDE EFFECT, by paths that
+ * want a subfolder of it: the checkspace copy pool and the exclusive-check note both `mkdirSync`
+ * their own path with `recursive: true`, which brings `.guide/` into being without asking anyone.
+ * Those cannot go through `ensureGuideDir` — a check run is not a request for a tracker, so the
+ * creation gate would refuse them — but the folder they just made still has to be ignored. It is
+ * the checkspace pool that makes this urgent rather than tidy: it rsyncs the whole tracked tree
+ * into `.guide/checkspace/`, so an unignored `.guide/` does not leak a file or two, it offers the
+ * repo thousands of them at once (task yr6lagahaxf3ejmzinq4, measured in apps/focus-assistant).
+ */
+export function stampGuideIgnore(root: string): void {
+  try {
+    const ignorePath = join(guideDirPath(root), '.gitignore');
+    if (!existsSync(ignorePath)) writeFileSync(ignorePath, '*\n');
+  } catch {
+    // The folder is gone or unwritable. A missing ignore file is never a reason to fail the check
+    // that created it — the same trade `learnRealTree` and `holdExclusive` already make.
+  }
 }
 
 /** Where a folder's tracker WOULD live. Pure path arithmetic — reads nothing, creates nothing. */
@@ -87,8 +110,7 @@ export function guideDirCreationAllowed(): boolean {
 export function createGuideDir(root: string): string {
   const dir = guideDirPath(root);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const ignorePath = join(dir, '.gitignore');
-  if (!existsSync(ignorePath)) writeFileSync(ignorePath, '*\n');
+  stampGuideIgnore(root);
   return dir;
 }
 

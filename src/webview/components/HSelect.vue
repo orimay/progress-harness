@@ -290,36 +290,44 @@
   const uiFn = tv({
     slots: {
       wrap: 'relative min-w-0',
+      /**
+       * `border-zinc-500`, not the `border-zinc-800` the CARDS use. This control's fill IS the page
+       * colour, so its border is the only thing that says a control is here — WCAG 1.4.11 asks 3:1
+       * of exactly that, and zinc-800 on zinc-950 measures 1.79:1. zinc-500 measures 4.12:1 on the
+       * page and 3.84:1 on the lightest surface the board puts a control on. The focus ring moved
+       * to zinc-100 in the same breath: it used to be zinc-500 too, which would now be the resting
+       * border's own colour and so no longer read as focus.
+       */
       button:
-        'w-full flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 transition-colors cursor-pointer ' +
-        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500',
+        'w-full flex items-center justify-between gap-2 rounded-lg border border-zinc-500 bg-zinc-950 transition-colors cursor-pointer ' +
+        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-100',
       value: 'min-w-0 text-left leading-tight',
       label: 'block line-clamp-2 text-zinc-100',
-      detail: 'block line-clamp-2 text-[11px] text-zinc-500',
-      placeholder: 'block text-zinc-500',
-      chevron: 'shrink-0 text-zinc-500 transition-transform',
+      detail: 'block line-clamp-2 text-[11px] text-zinc-400',
+      placeholder: 'block text-zinc-400',
+      chevron: 'shrink-0 text-zinc-400 transition-transform',
       panel:
-        'z-40 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1 ' +
+        'z-40 overflow-y-auto rounded-xl border border-zinc-500 bg-zinc-900 p-1 ' +
         'shadow-[0_12px_32px_rgb(0_0_0/0.5)]',
       option:
         'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ' +
-        'hover:bg-zinc-800/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500',
+        'hover:bg-zinc-800/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-100',
       optionText: 'flex min-w-0 flex-col gap-0.5',
       optionLabel: 'block text-[13px] text-zinc-100',
-      optionDetail: 'block text-[11px] text-zinc-500',
+      optionDetail: 'block text-[11px] text-zinc-400',
       badges: 'flex flex-wrap gap-1',
       badge:
         'inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] leading-4 text-zinc-300 bg-zinc-900 border border-zinc-800 whitespace-nowrap',
       badgeIcon: 'shrink-0 size-3',
-      arrow: 'shrink-0 text-zinc-500 transition-colors',
-      sub: 'z-50 overflow-y-auto rounded-xl border border-zinc-700 bg-zinc-900 p-1 shadow-[0_12px_32px_rgb(0_0_0/0.5)]',
+      arrow: 'shrink-0 text-zinc-400 transition-colors',
+      sub: 'z-50 overflow-y-auto rounded-xl border border-zinc-500 bg-zinc-900 p-1 shadow-[0_12px_32px_rgb(0_0_0/0.5)]',
       subTitle:
         'px-2.5 pt-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400',
       subSep: 'mx-1 mb-1 border-t border-zinc-800',
       subOption:
-        'flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer hover:bg-zinc-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500',
+        'flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors cursor-pointer hover:bg-zinc-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-100',
       subLabel: 'block text-[13px] text-zinc-100',
-      subDetail: 'block text-[11px] text-zinc-500',
+      subDetail: 'block text-[11px] text-zinc-400',
     },
     variants: {
       size: {
@@ -337,8 +345,8 @@
         grow: { wrap: 'min-w-[8rem] flex-1' },
       },
       disabled: {
-        true: { button: 'opacity-50 cursor-not-allowed hover:border-zinc-800' },
-        false: { button: 'hover:border-zinc-600' },
+        true: { button: 'opacity-50 cursor-not-allowed hover:border-zinc-500' },
+        false: { button: 'hover:border-zinc-400' },
       },
       state: {
         plain: {},
@@ -350,9 +358,9 @@
         },
         disabled: {
           option: 'opacity-40 cursor-not-allowed',
-          optionLabel: 'text-zinc-500',
+          optionLabel: 'text-zinc-400',
           subOption: 'opacity-40 cursor-not-allowed',
-          subLabel: 'text-zinc-500',
+          subLabel: 'text-zinc-400',
         },
       },
       interactive: {

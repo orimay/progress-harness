@@ -38,13 +38,19 @@ export function controlKey(type: WebviewIntentBody['type'], subject?: string): C
  */
 function subjectOf(intent: WebviewIntentBody): string | undefined {
   switch (intent.type) {
+    // Every per-note control keys on the note: one card waiting must not quiet the card under it,
+    // and Acknowledge, Ask and Make-a-task stay separately busy on the same card because they are
+    // three different writes and none of them implies another.
     case 'acknowledgeNote':
+    case 'createTaskFromNote':
+    case 'followUpNote':
       return intent.noteId;
-    case 'acknowledgeQuestion':
-      return intent.questionId;
     case 'addTaskContext':
     case 'discardTask':
+    case 'finishTask':
     case 'moveTask':
+    case 'parkTask':
+    case 'reopenTask':
       return intent.taskId;
     case 'deleteProfile':
     case 'setActiveProfile':
@@ -57,6 +63,14 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
     case 'signInAccount':
     case 'useAccount':
       return intent.accountId;
+    // A fallback rule is one row per (capped account, model), and the rows sit under each other:
+    // keyed on the account alone, setting one row's stand-in would grey out its neighbours.
+    case 'setFallbackRule':
+      return `${intent.from}:${intent.fromModel ?? ''}`;
+    case 'setProfileEnabled':
+      return intent.profile;
+    case 'forgetIncapability':
+      return `${intent.profile}:${intent.model}`;
     case 'setRoleBinding':
       return intent.role;
     case 'setTrackerRoot':

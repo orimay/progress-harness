@@ -74,6 +74,33 @@ describe('worker registry — a running worker stays on the board for its whole 
     expect(liveAgents()[0]?.alive).toBe(true);
   });
 
+  /**
+   * USER REPORT, 2026-09-22: "worker validate done (261s) / is not ticking the time". The board can
+   * only tick a finished row against a stamp of WHEN it finished, and the registry did not keep
+   * one — `startedAt` and `lastStepAt` were the only clocks on the row and both belong to the run.
+   */
+  it('stamps when the run ended, once, and does not reset it on a repeated outcome update', () => {
+    applyWorkerUpdate({ agent: 'worker-validate', state: 'starting', message: 'spawning' });
+    expect(liveAgents()[0]?.endedAt).toBeUndefined();
+
+    applyWorkerUpdate({ agent: 'worker-validate', state: 'returned', message: 'done (261s)' });
+    const endedAt = liveAgents()[0]?.endedAt;
+    expect(endedAt).toBeTruthy();
+    expect(Number.isNaN(Date.parse(endedAt ?? ''))).toBe(false);
+
+    // The host says the run is over more than once (process exit, then the outcome line). A second
+    // one must not restart the counter the board prints against this stamp.
+    applyWorkerUpdate({ agent: 'worker-validate', state: 'returned', message: 'done (261s)' });
+    expect(liveAgents()[0]?.endedAt).toBe(endedAt);
+
+    // A failed run is over too, and a fresh run under the same name starts with no end stamp.
+    applyWorkerUpdate({ agent: 'worker-validate', state: 'starting', message: 'spawning again' });
+    expect(liveAgents()[0]?.endedAt).toBeUndefined();
+    applyWorkerUpdate({ agent: 'worker-validate', state: 'failed', message: 'crashed' });
+    expect(liveAgents()[0]).toMatchObject({ alive: false });
+    expect(liveAgents()[0]?.endedAt).toBeTruthy();
+  });
+
   it('reads the lane from the agent name when the update carries none', () => {
     applyWorkerUpdate({ agent: 'worker-validate', state: 'working', message: 'checking' });
     applyWorkerUpdate({ agent: 'parent', state: 'waiting', message: 'gate' });

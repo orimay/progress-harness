@@ -131,7 +131,12 @@ describe('the host applies the powers in the only safe order', () => {
     expect(host).toContain('transcriptHints({');
     // ONE judge factory for both events it rules on (`judgeFor`), so there is one place the
     // workspace is handed over — and the judge always reads the transcript in the project root.
-    expect(host).toContain('judgeRunner(asg.profile, asg.model, { cwd: projectRootDir() })');
+    // The PAIR is `choice`, not `asg`, since 2026-09-23: an expired or capped judge account is
+    // answered by the configured stand-in (`pickFor`), and the workspace is the same either way.
+    const fn = host.slice(host.indexOf('function judgeFor('));
+    expect(fn.slice(0, fn.indexOf('\n}\n'))).toContain(
+      'judgeRunner(choice.assignment.profile, choice.assignment.model, {\n      cwd: projectRootDir(),\n    })',
+    );
   });
 
   it('tells workers what silence now costs — an investigation, not a stopwatch', () => {

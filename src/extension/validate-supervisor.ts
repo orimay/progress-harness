@@ -71,6 +71,13 @@ export const ValidateSpawn = {
   deferred: 'deferred',
   /** No worker could be run right now — e.g. the validate lane has no profile bound. */
   skipped: 'skipped',
+  /**
+   * NOTHING TO RE-CHECK, AND THAT IS THE ANSWER. The host read the task before spawning anything
+   * and found it carries no work done and no claimed checks, so there is nothing a validator could
+   * read or verify — and it has already landed the task `done` and reported it. The id is dropped
+   * like a `worked` one: the validation is answered. No worker ever touched this task.
+   */
+  unneeded: 'unneeded',
 } as const;
 export type ValidateSpawn = (typeof ValidateSpawn)[keyof typeof ValidateSpawn];
 
@@ -94,6 +101,15 @@ export const ValidateState = {
 export type ValidateState = (typeof ValidateState)[keyof typeof ValidateState];
 
 export interface ValidateSupervisorDeps {
+  /**
+   * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
+   * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
+   * answer to exactly one of its causes. A lane skipped because its ACCOUNT is out of budget until
+   * a stated time was being told to check the Profiles tab (2026-09-22). The host answers instead,
+   * in its own sentence; `undefined` keeps the old wording, which is still right when nothing
+   * better is known.
+   */
+  skipReason?: () => string | undefined;
   /** Run ONE validate worker on this ONE task id, resolving when it has returned. */
   spawn: (taskId: string) => Promise<ValidateSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
@@ -370,12 +386,28 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         // configuration the user fixes and then `retry()`s — and given the unattended wait, so
         // that the drain neither spins on it nor blocks the validations queued behind it.
         waiting.set(next, Date.now() + UNATTENDED_HOLD_MS);
-        setState(ValidateState.held, `${next} is waiting — no validate worker could be started`);
+        setState(
+          ValidateState.held,
+          deps.skipReason?.() ?? `${next} is waiting — no validate worker could be started`,
+        );
         const now = Date.now();
         if (queue.some(id => id !== next && (waiting.get(id) ?? 0) <= now)) continue;
         // Held, but not LATCHED: binding a profile is a change no live event reports.
         lookAgainIn(UNATTENDED_HOLD_MS);
         return;
+      }
+
+      if (outcome === ValidateSpawn.unneeded) {
+        // NOTHING TO RE-CHECK — the case is not "a run filed nothing" (that is `stalled`) but "the
+        // task had nothing behind it to check": the host read it, found no work done and no checks
+        // claimed, landed it `done` and said so. The id is answered and dropped like any `worked`
+        // one; no validator runs, no judge is asked.
+        drop();
+        setState(
+          ValidateState.working,
+          `dropped ${next} — nothing to re-check: no work done, no checks claimed`,
+        );
+        continue;
       }
 
       // A RUN THAT FILED NOTHING IS NOT AN ANSWER. The host has already put it to the judge by the

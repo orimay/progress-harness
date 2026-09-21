@@ -102,19 +102,6 @@ describe('optimistic acknowledgements', () => {
     expect(after.notes.map(n => n.id)).toEqual(['n222222']);
     expect(before.notes).toHaveLength(2);
   });
-
-  it('takes the acknowledged answer off the answered list', () => {
-    const before: BoardSnapshot = {
-      ...EMPTY_BOARD,
-      answeredQuestions: [{ id: 'q1', taskId: 't1', ask: 'why?' }],
-    };
-    const after = optimisticFor({
-      type: 'acknowledgeQuestion',
-      questionId: 'q1',
-      taskId: 't1',
-    })!(before);
-    expect(after.answeredQuestions).toEqual([]);
-  });
 });
 
 describe('optimistic settings writes', () => {
@@ -187,5 +174,19 @@ describe('what stays pessimistic', () => {
 
   it('invents no count over one that has not been read', () => {
     expect(optimisticFor({ type: 'createTask', ask: 'x' })!(EMPTY_BOARD)).toBe(EMPTY_BOARD);
+  });
+
+  it('moves the same one tile for work filed from a note — it is the same door', () => {
+    const before: BoardSnapshot = {
+      ...EMPTY_BOARD,
+      counts: { ...EMPTY_BOARD.counts, open: 3, unprocessed: 1 },
+    };
+    const after = optimisticFor({ type: 'createTaskFromNote', noteId: 'n1', ask: '' })!(before);
+    expect(after.counts.unprocessed).toBe(2);
+    // Triage writes the task, so nothing may be painted onto the list or the open count.
+    expect(after.counts.open).toBe(3);
+    expect(after.tasks).toEqual([]);
+    // And the note stays on the board: filing work is not acknowledging the answer.
+    expect(after.notes).toEqual(before.notes);
   });
 });

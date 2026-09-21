@@ -19,7 +19,7 @@
  */
 import { board } from './board-store.ts';
 import { openTask } from './nav.ts';
-import { taskLinkTitle } from './useBoard.ts';
+import { offBoardRefTitle, taskLinkTitle } from './useBoard.ts';
 
 /** A tracker short id as SurrealDB mints it: twenty lowercase alphanumerics. */
 const TASK_REF = /\btask:([0-9a-z]{20})\b/g;
@@ -33,14 +33,6 @@ function escAttr(s: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-/** Why this particular reference is not a link, in the reader's words rather than a dead click. */
-function offBoardRefTitle(taskId: string): string {
-  return (
-    `Task ${taskId} is not on the Tasks tab: that list holds this folder’s unfinished tasks, and ` +
-    'this one is either finished, archived, or from another tracker.'
-  );
 }
 
 /**

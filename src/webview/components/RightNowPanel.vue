@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
+  import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import {
     type BoardAgent,
     type BoardTask,
@@ -13,6 +14,8 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { openTask } from '../nav';
   import {
+    endedFor,
+    endedTitle,
     heldTitle,
     LANE_COPY,
     laneAgents,
@@ -120,9 +123,15 @@
 
   const uiFn = tv({
     slots: {
-      panel: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-3',
+      // THE BOARD TAB'S ONE FOCAL POINT. Is anything running, and the single control that
+      // starts or stops it — the only question on the tab that ends in an action, and the only
+      // panel here on the lead rung. It read as the third of four identical cards before, so the
+      // one button that does anything had no more pull than a folder path above it.
+      panel: SURFACE.lead,
       head: 'flex items-baseline gap-2 flex-wrap',
-      title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
+      // Sentence case in primary text, not the uppercase caption every other panel uses: this is
+      // the screen's title, and the rung below it has to look subordinate to it.
+      title: HEADING.lead,
       status: 'text-[13px] font-medium',
       actions: 'flex gap-2 flex-wrap items-center',
       // NOT `shrink-0`, and NOT one line. The primary button's label carries a task summary, and a
@@ -130,17 +139,25 @@
       // own container. It wraps inside the panel now and never grows past it.
       button:
         'rounded-lg text-xs font-medium px-3 py-1.5 min-w-0 max-w-full text-left whitespace-normal break-words disabled:opacity-40 disabled:cursor-not-allowed',
-      hint: 'text-[11px] text-zinc-500',
-      finishing: 'text-[11px] text-amber-300',
-      reason: 'text-[11px] text-rose-300',
+      // A READING MEASURE ON EVERY 11px LINE BELOW. This panel is the widest thing on the board
+      // and the only one whose captions are full sentences, so uncapped they ran the whole 1214px
+      // of it: the paused hint measured 203 characters on ONE line at the smallest size on the
+      // screen, and the eye had nothing to come back to. Reported 2026-09-23.
+      hint: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
+      finishing: `text-[11px] text-amber-300 ${PROSE_MEASURE}`,
+      reason: `text-[11px] text-rose-300 ${PROSE_MEASURE}`,
       /** The same line for a lane that is not FAULTED — under supervision, or idle with a backlog
        *  it cannot serve. Red there would read as a crash on a lane that is working correctly. */
-      calmReason: 'text-[11px] text-zinc-400',
+      calmReason: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       lanes: 'space-y-2',
       lane: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-3 py-2 space-y-1 min-w-0',
       laneHead: 'flex items-center gap-2 flex-wrap',
       laneLabel: 'text-[13px] font-medium text-zinc-200',
-      does: 'text-[11px] text-zinc-500',
+      /** THE RUNNING CLOCK'S FIXED PLACE: the right end of the lane's own head line, beside
+       *  "Task lane" / "Triage lane". Pushed there with `ml-auto` so it lands in the same spot on
+       *  every lane whatever the row below it says. */
+      laneElapsed: 'ml-auto shrink-0 text-[11px] text-zinc-400 tabular-nums',
+      does: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       // WRAPS, AND THE TASK SITS AT THE END. What the row is FOR is the worker and what it is
       // doing; which task that is answers the next question, so it is pushed to the right of both
@@ -150,15 +167,27 @@
       worker: 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 text-[11px] text-zinc-400',
       dot: 'w-2 h-2 rounded-full shrink-0',
       workerName: 'font-mono text-zinc-300 shrink-0',
-      brief: 'min-w-0 truncate',
-      taskLink:
-        'ml-auto min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
+      // THE MEASURE GOES ON THE ROW'S PROSE, NOT ON THE ROW. `worker` is a flex line whose task
+      // chip is pushed right with `ml-auto`; capping the line itself would drag that chip into the
+      // middle of a 1188px lane and undo the 2026-09-19 fix. These children carry it instead, so
+      // no 11px line runs long and the row keeps its shape.
+      brief: `min-w-0 truncate ${PROSE_MEASURE}`,
+      taskLink: `ml-auto min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700 ${PROSE_MEASURE}`,
       /** The same chip when the Tasks tab cannot show that task: printed, and not clickable. */
-      offBoardTask: 'ml-auto min-w-0 truncate font-mono text-zinc-500',
-      elapsed: 'shrink-0 text-zinc-600 tabular-nums',
-      doing: 'min-w-0 truncate text-zinc-300',
+      offBoardTask: `ml-auto min-w-0 truncate font-mono text-zinc-400 ${PROSE_MEASURE}`,
+      elapsed: 'shrink-0 text-zinc-450 tabular-nums',
+      doing: `min-w-0 truncate text-zinc-300 ${PROSE_MEASURE}`,
       quiet: 'shrink-0 text-amber-300',
-      supervision: 'text-[11px] text-violet-300',
+      supervision: `text-[11px] text-violet-300 ${PROSE_MEASURE}`,
+      /** THE CAPPED-ACCOUNT BLOCK. Amber, deliberately, and not rose: an account out of budget is
+       *  a clock, not a fault — it comes back at a stated time with nothing wrong with the work,
+       *  and red here would read as "something broke" on the one situation that fixes itself. */
+      limits: 'space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2',
+      limitHead: `text-[11px] font-medium text-amber-300 ${PROSE_MEASURE}`,
+      limitRow: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
+      limitClock: 'font-medium tabular-nums text-amber-200',
+      limitFallback: 'text-emerald-300',
+      limitBlocked: 'text-zinc-400',
       unattended: 'space-y-1 border-t border-zinc-800/70 pt-2',
     },
     variants: {
@@ -179,17 +208,17 @@
         },
       },
       intent: {
-        resume: { button: 'bg-emerald-600 hover:bg-emerald-500' },
-        primary: { button: 'bg-sky-600 hover:bg-sky-500' },
+        resume: { button: 'bg-emerald-800 hover:bg-emerald-700 text-zinc-100' },
+        primary: { button: 'bg-sky-800 hover:bg-sky-700' },
         secondary: { button: 'bg-zinc-700 hover:bg-zinc-600' },
         stop: {
           button:
-            'bg-rose-700 hover:bg-rose-600 disabled:bg-zinc-800 disabled:text-zinc-500 disabled:cursor-progress',
+            'bg-rose-800 hover:bg-rose-700 disabled:bg-zinc-800 disabled:text-zinc-400 disabled:cursor-progress',
         },
       },
       alive: {
         true: { dot: 'bg-emerald-400' },
-        false: { dot: 'bg-zinc-600' },
+        false: { dot: 'bg-zinc-500' },
       },
       // THE DOT SAYS WHAT THE PILL SAYS. A lane under supervision is painted violet on its pill
       // and its status line; the worker's own dot stayed alive-green (or grey), so the one place
@@ -341,9 +370,25 @@
       // A quiet worker being judged. NOT a phase of its own: the lane is still working, and what
       // has changed is that somebody is now looking at HOW. See `LaneSupervision`.
       const supervision = props.lane.supervised?.[role];
+      // HOW LONG THIS LANE'S RUN HAS BEEN GOING, read here so the head line can print it.
+      // USER RULING, 2026-09-22: "time that runs … could be on right in the same line as Lane
+      // task, Lane triage". On the worker row the counter sat after `doing` and `brief` — two
+      // truncating sentences — so the one number a reader scans for slid left and right with
+      // whatever the worker last logged. Each lane runs ONE worker at a time (the three
+      // supervisors in `extension/index.ts` each spawn one and wait), so the lane's live run is
+      // the lane's clock and belongs on the lane's own line.
+      const live = painted.value.byRole[copy.role].find(a => a.alive && a.startedAt);
+      const elapsed = live ? runningFor(live.startedAt, now.value) : '';
       return {
         ...copy,
         phase,
+        running:
+          live && elapsed
+            ? {
+                text: elapsed,
+                title: `This worker started at ${live.startedAt} and has been running that long. The counter ticks every second. Workers are given a long ceiling — a real task takes tens of minutes.`,
+              }
+            : undefined,
         reason: shortReason,
         supervision,
         queued:
@@ -356,6 +401,52 @@
         // `held` is the only red one: a lane under supervision or waiting on work is not a fault.
         reasonTone: phase === LanePhase.held ? 'fault' : 'plain',
         agents: painted.value.byRole[copy.role],
+      };
+    }),
+  );
+
+  /**
+   * ACCOUNTS OUT OF BUDGET, as one block above the lanes rather than as a red sentence repeated on
+   * every lane row that shares the account.
+   *
+   * WHY IT IS ITS OWN BLOCK: one account usually carries all three lanes, so a cap is one fact
+   * about one account and three lanes stopped by it — printed per row it read as three
+   * independent faults. And it is the one "not working" state on this board with an END TIME, so
+   * it gets the thing none of the others can have: a countdown that moves, and a sentence saying
+   * the lanes come back by themselves.
+   */
+  const limits = computed(() =>
+    (props.lane.limits ?? []).map(limit => {
+      const left = limit.until - now.value;
+      const minutes = Math.max(0, Math.round(left / 60_000));
+      const clock =
+        left <= 0
+          ? 'any moment now'
+          : minutes < 1
+            ? 'in under a minute'
+            : minutes < 60
+              ? `in ${minutes}m`
+              : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+      const lanes =
+        limit.lanes.length === 0
+          ? 'no lane is bound to it'
+          : `${limit.lanes.join(', ')} ${limit.lanes.length === 1 ? 'lane is' : 'lanes are'} waiting on it`;
+      return {
+        ...limit,
+        clock,
+        lanes,
+        // The CLI's own sentence, quoted and clamped: a paraphrase of somebody else's billing
+        // message would be a guess, and the whole string is on hover either way.
+        quote: clamp(limit.raw, 90),
+        resets: limit.resetLabel ? `resets ${limit.resetLabel}` : 'no reset time was given',
+        title:
+          `${limit.profile} answered “${limit.raw}”. The harness stops spawning on that account ` +
+          `and picks it back up by itself at the reset — nothing is counted against any task and ` +
+          `nobody is asked anything. ` +
+          (limit.fallbackTo
+            ? `Meanwhile ${limit.fallbackTo} is running in its place, which you configured as its fallback.`
+            : (limit.fallbackBlocked ??
+              'No fallback is configured for it, so the lanes simply wait.')),
       };
     }),
   );
@@ -516,6 +607,52 @@
       lanes run beside each other: a task can be validated while the next one is worked.
     </div>
 
+    <!-- ACCOUNTS ON HOLD. Above the lanes, because it explains them: three lanes that "cannot
+         start" over one account out of budget is one fact, and the reader needs the clock before
+         the symptom. -->
+    <div
+      v-if="limits.length"
+      :class="ui.limits()"
+    >
+      <div :class="ui.limitHead()">
+        {{
+          limits.length === 1
+            ? 'One account is out of budget — the lanes come back by themselves'
+            : `${limits.length} accounts are out of budget — the lanes come back by themselves`
+        }}
+      </div>
+      <div
+        v-for="limit in limits"
+        :key="limit.profile"
+        :class="ui.limitRow()"
+        :title="limit.title"
+      >
+        <span class="font-mono text-zinc-300">{{ limit.profile }}</span>
+        —
+        <span :class="ui.limitClock()">{{ limit.clock }}</span>
+        <span class="text-zinc-400"> ({{ limit.resets }}) · {{ limit.lanes }}</span>
+        <div
+          v-if="limit.fallbackTo"
+          :class="ui.limitFallback()"
+        >
+          running {{ limit.fallbackTo }} instead, as you configured
+        </div>
+        <div
+          v-else-if="limit.fallbackBlocked"
+          :class="ui.limitBlocked()"
+        >
+          {{ limit.fallbackBlocked }}
+        </div>
+        <div
+          v-else
+          :class="ui.limitBlocked()"
+        >
+          no fallback configured for it — add one in the Profiles tab to keep working through a cap
+        </div>
+        <div :class="ui.limitBlocked()">it answered “{{ limit.quote }}”</div>
+      </div>
+    </div>
+
     <div :class="ui.lanes()">
       <div
         v-for="l in lanes"
@@ -532,6 +669,15 @@
             :class="ui.pill({ tone: l.phase })"
             :title="l.phaseTitle"
             >{{ PHASE_LABEL[l.phase] }}</span
+          >
+          <!-- THE TIME THAT RUNS, at the end of the lane's own line — the same place on every
+               lane. It used to ride the worker row, where it moved with the length of the
+               worker's last log line. -->
+          <span
+            v-if="l.running"
+            :class="ui.laneElapsed()"
+            :title="l.running.title"
+            >{{ l.running.text }}</span
           >
         </div>
         <div :class="ui.does()">{{ l.does }}</div>
@@ -621,11 +767,17 @@
             :title="`What this worker last did through the tracker${a.lastStep ? ` (the ${a.lastStep} page` + (a.lastStepAt ? `, at ${a.lastStepAt}` : '') + ')' : ''}. It comes from the worker's own guide calls, not from watching the process.`"
             >{{ a.briefed }}</span
           >
+          <!-- The live counter is NOT here any more — it is on the lane head above, at the one
+               place it can be read without hunting for it. -->
+          <!-- AND THE ROW KEEPS A CLOCK AFTER THE RUN. Everything above stops the instant a worker
+               returns, leaving the host's one-shot "done (261s)" as the whole row — reported as
+               "is not ticking the time". This is the other half of the same counter: time since it
+               finished, from the same one-second clock. -->
           <span
-            v-if="runningFor(a.startedAt, now) && a.alive"
+            v-if="endedFor(a, now)"
             :class="ui.elapsed()"
-            :title="`This worker started at ${a.startedAt} and has been running that long. The counter ticks every second. Workers are given a long ceiling — a real task takes tens of minutes.`"
-            >{{ runningFor(a.startedAt, now) }}</span
+            :title="endedTitle(a)"
+            >done {{ endedFor(a, now) }} ago</span
           >
           <!-- Busy and stopped-being-anything look identical from the process table; they do not
                look identical here. -->

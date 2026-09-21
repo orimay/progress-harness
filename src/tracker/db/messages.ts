@@ -747,6 +747,57 @@ export async function getMessagesForTask(
   return messages ?? [];
 }
 
+/**
+ * The fields of a message the board reads: what it SAYS and when, its triage state, and the
+ * attachment refs the file walk needs. Everything a message row carries about its own lifecycle
+ * past `processed_at` — verdicts, lane tokens, the AC board — is a triage concern and stays out.
+ */
+export type MessageProvenance = Pick<
+  MessageRecord,
+  'attachments' | 'context' | 'created_at' | 'id' | 'processed_at' | 'text'
+>;
+
+/**
+ * `getMessagesForTask`, done over rows ALREADY READ instead of over a query — the fold the board
+ * uses, where the tasks and their messages all came back inside one transaction and a per-task
+ * round trip would be one query per row on screen. The sibling of `foldTaskAttachments`, over the
+ * same `$messages` set.
+ *
+ * Same SET and same ORDER as `getMessagesForTask` for each task: the messages it was filed from,
+ * oldest first by `created_at` (ties broken by id, as the database's own `ORDER BY` breaks them),
+ * each ONCE even if `task.messages` names it twice. A task filed from no message is absent from
+ * the map rather than present with an empty array — what lets the card paint no heading at all.
+ */
+export function foldTaskMessages(
+  tasks: TaskRecord[],
+  messages: MessageProvenance[],
+): Map<string, MessageProvenance[]> {
+  const byId = new Map<string, MessageProvenance>();
+  for (const message of messages) byId.set(message.id.toString(), message);
+
+  const found = new Map<string, MessageProvenance[]>();
+  for (const task of tasks) {
+    const seen = new Set<string>();
+    const rows: MessageProvenance[] = [];
+    for (const ref of task.messages ?? []) {
+      const key = ref.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = byId.get(key);
+      // A ref with no row is a message deleted under the task. Skipped rather than shown as a
+      // placeholder, the same silent skip `getMessagesForTask` makes when an id fetches nothing.
+      if (row) rows.push(row);
+    }
+    rows.sort(
+      (a, b) =>
+        String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')) ||
+        a.id.toString().localeCompare(b.id.toString()),
+    );
+    if (rows.length > 0) found.set(task.id.toString(), rows);
+  }
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 // Shared-context extraction (pure — no DB). Lives here because it produces the
 // `MessageContextEntry[]` shape `insertMessage` persists.

@@ -22,6 +22,7 @@ import * as vscode from 'vscode';
 import type {
   DiscoveredAccount,
   EffortLevel,
+  FallbackRule,
   ModelChoice,
   ModelInfo,
   Profile,
@@ -38,6 +39,7 @@ import {
   storedProfile,
 } from './accounts.ts';
 import { resolveExecutable } from './exec.ts';
+import type { ObservedIncapability } from './model-capability.ts';
 import {
   claudeHelpListsModels,
   claudeRoster,
@@ -414,6 +416,121 @@ export async function deleteProfile(name: string): Promise<void> {
   const roles = loadRoles().filter(r => r.profile !== name);
   await cfg.update('roles', roles, vscode.ConfigurationTarget.Global);
   if (activeProfile() === name) await setActiveProfile(next[0]?.name ?? '');
+}
+
+/**
+ * ── FALLBACK CHAINS ─────────────────────────────────────────────────────────────────────────────
+ *
+ * WHY THIS IS SETTINGS AND NOT A FIELD ON `Profile`: profiles are DISCOVERED, and `useAccount`
+ * replaces a stored profile WHOLESALE from what the account says about itself. Anything the USER
+ * decided would be overwritten the next time they pressed "use this account". So the policy lives
+ * beside the role bindings, which survive the same way, and is keyed by profile NAME.
+ *
+ * ONE KEY, NOT TWO. An earlier cut required a second list (`fallbackTargets`) naming the accounts
+ * that consented to stand in. That is SUPERSEDED — user ruling, 2026-09-22: "we don't care which
+ * profile it switches to […] if we have a fallback, be that same or different account, we don't
+ * need a confirmation, as we sort of give it when we set up the fallbacks." Writing the rule is the
+ * consent.
+ *
+ * What replaced it is the opposite gesture, from the same ruling: "we need to be able to switch off
+ * the whole profile, if needed, by a toggle, at any given time, then it is just skipped to a
+ * further fallback." That is `disabledProfiles` — a profile listed there is stepped over wherever
+ * it appears in a chain, and the walk carries on down its rules rather than stopping. See
+ * `session-limit.ts`, and `model-refusal.ts` for the NO SILENT FALLBACK ruling all of this answers
+ * to: every stand-in that runs is announced.
+ */
+function isFallbackRule(v: unknown): v is FallbackRule {
+  const r = v as FallbackRule;
+  return (
+    !!r &&
+    typeof r.from === 'string' &&
+    r.from !== '' &&
+    typeof r.to === 'string' &&
+    r.to !== '' &&
+    (r.fromModel === undefined || typeof r.fromModel === 'string') &&
+    (r.toModel === undefined || typeof r.toModel === 'string') &&
+    (r.effort === undefined || (typeof r.effort === 'string' && r.effort !== ''))
+  );
+}
+
+/** The configured chains, most specific first: a rule naming a model outranks the profile-wide one
+ *  for the same profile, which is the order `pickRunnable` reads them in. */
+export function loadFallbacks(): FallbackRule[] {
+  const raw = vscode.workspace.getConfiguration('progressHarness').get<unknown>('fallbacks');
+  const rules = Array.isArray(raw) ? raw.filter(isFallbackRule) : [];
+  return [...rules].sort((a, b) => (b.fromModel ? 1 : 0) - (a.fromModel ? 1 : 0));
+}
+
+/** The accounts switched OFF right now. Empty — the default — means every configured account may
+ *  run. A listed one is skipped wherever a chain reaches it, and the walk keeps going. */
+export function loadDisabledProfiles(): string[] {
+  const raw = vscode.workspace
+    .getConfiguration('progressHarness')
+    .get<unknown>('disabledProfiles');
+  return Array.isArray(raw)
+    ? raw.filter((v): v is string => typeof v === 'string' && v !== '')
+    : [];
+}
+
+/**
+ * Write one rule, keyed by `from` + `fromModel` so a profile-wide rule and a per-model one coexist
+ * (that pair is what `ruleFor` looks up). `to === ''` DELETES the rule — the editor's "none", so
+ * removing a stand-in is the same gesture as choosing one.
+ */
+export async function setFallbackRule(rule: FallbackRule): Promise<void> {
+  const next = loadFallbacks().filter(
+    r => !(r.from === rule.from && (r.fromModel ?? '') === (rule.fromModel ?? '')),
+  );
+  if (rule.to) next.push(rule);
+  await vscode.workspace
+    .getConfiguration('progressHarness')
+    .update('fallbacks', next, vscode.ConfigurationTarget.Global);
+}
+
+/** Switch an account on or off. Switching OFF leaves every rule pointing at it exactly where it
+ *  is, on purpose: the chains are the user's map of what should happen, and a toggle is a thing you
+ *  flick back. The panel draws it struck through, and the walk steps over it. */
+export async function setProfileEnabled(profile: string, enabled: boolean): Promise<void> {
+  const next = loadDisabledProfiles().filter(n => n !== profile);
+  if (!enabled) next.push(profile);
+  await vscode.workspace
+    .getConfiguration('progressHarness')
+    .update('disabledProfiles', next, vscode.ConfigurationTarget.Global);
+}
+
+/**
+ * WHAT A MODEL DENIED BEING ABLE TO DO, remembered across window reloads — user ruling,
+ * 2026-09-22: "if model says its incapable, remember."
+ *
+ * Settings and not module state, because the alternative is re-buying the same dead run every time
+ * the editor restarts. Written by the HOST rather than by hand, and the panel is where it is read
+ * and forgotten; the key exists so a person can see (and clear) what their harness has concluded
+ * about their models.
+ */
+export function loadObservedIncapable(): ObservedIncapability[] {
+  const raw = vscode.workspace
+    .getConfiguration('progressHarness')
+    .get<unknown>('observedIncapable');
+  return Array.isArray(raw) ? raw.filter(isObserved) : [];
+}
+
+function isObserved(v: unknown): v is ObservedIncapability {
+  const o = v as ObservedIncapability;
+  return (
+    !!o &&
+    typeof o.profile === 'string' &&
+    o.profile !== '' &&
+    typeof o.model === 'string' &&
+    o.model !== '' &&
+    o.capability === 'vision' &&
+    typeof o.at === 'string'
+  );
+}
+
+export async function saveObservedIncapable(next: ObservedIncapability[]): Promise<void> {
+  await vscode.workspace
+    .getConfiguration('progressHarness')
+    .update('observedIncapable', next, vscode.ConfigurationTarget.Global);
 }
 
 export async function setRoleBinding(

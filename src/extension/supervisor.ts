@@ -60,16 +60,42 @@ import { type ChildProcess, execFileSync, spawn } from 'child_process';
 import { existsSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import { setTimeout as sleep } from 'timers/promises';
 import type { Profile } from '../shared/protocol.ts';
 import type { SilenceReport, StepObservation, WorkerFootprint } from './agent-runtime.ts';
 import { resolveExecutable } from './exec.ts';
 import { disablePluginsArgs } from './plugins.ts';
+import { detectSessionLimit, type SessionLimit, untilInWords } from './session-limit.ts';
 
 /** One process running under the worker, as `ps` reports it. */
 export interface DescendantProc {
   pid: number;
   /** The command line, trimmed — "npx vitest run", "node …/tsc", "rg -n …". */
   command: string;
+  /**
+   * TRUE WHEN THE PROCESS CONSUMED CPU between two nearby samples of the group — the difference
+   * between a run in flight (`vitest run` computing) and a process merely parked on the process
+   * table (a hung `docker`, a process waiting on stdin, a watch-mode runner nobody will answer).
+   * Also true for a process that first appeared in the SECOND sample: it just started working.
+   * Two samples a couple of seconds apart, not spin counts or io-wait heuristics: a build that
+   * swings between heavy compute and short IO waits still grows across that gap, while a genuinely
+   * stalled process shows no growth at all.
+   *
+   * MEASURED 2026-09-23: 41 of 554 worker sessions over Sep 10–21 ended in a supervisor stop, and
+   * the ordinary shape was a worker deep in a genuine long op being ruled WEDGED on a moderate
+   * silence alone. A busy child is the mechanical proof of life that half of the riddle wanted —
+   * "is it actually doing something", answered from the process table rather than guessed by a
+   * model (user's ruling: "the judge must look INSIDE at what the subject is running, CPU usage,
+   * stuck means an exceptional timeout not a moderate one").
+   */
+  busy: boolean;
+  /**
+   * The process's accumulated CPU time in `ps`'s OWN words ("0:04.17", "D-00:12:00") — what the
+   * judge reads. Deliberately never parsed into milliseconds: it is evidence for a person, and
+   * parsing the `time` column in every format BSD and Linux ship it was a bug farm with no owner.
+   * `descendantsOf` compares the raw token between its two samples instead of doing arithmetic.
+   */
+  cpu: string;
 }
 
 /** The case file the rules read: the runtime's report plus what the host could see about it. */
@@ -140,17 +166,37 @@ export interface SupervisorVerdict {
    *  which, because "a model read the transcript" and "no children were running" are different
    *  claims to make about the same run. */
   judged?: boolean;
+  /** THE ACCOUNT IS OUT OF BUDGET UNTIL A STATED TIME, and this is which cap and when. Set only by
+   *  `limited()`. The host reads it to put the whole PROFILE on hold — every lane, not just this
+   *  one — and to fall back to a configured account if there is one (`session-limit.ts`). Absent on
+   *  every other verdict, so a host that ignores it just keeps the plain `wait`. */
+  limited?: SessionLimit;
 }
 
 /**
- * How long a worker with ACTIVE CHILD PROCESSES is left alone before the judge is asked anyway.
+ * How long a worker whose children are CONSUMING CPU is left alone before the judge is asked
+ * anyway — how long the heuristics themselves keep waiting with a busy process under them.
  *
- * A build or a test run under a worker is the normal reason for a long silence, and the
- * heuristics say so. But a child process is not proof of progress either: a hung `docker`, a
- * process waiting on stdin, a watch-mode test runner nobody will ever answer all keep the group
- * populated forever. So "something is running" buys generous time, not unlimited time.
+ * A child burning CPU is the strongest evidence of life this module has: that is what work looks
+ * like from outside, and it is read off the process table, not guessed from a clock. So this is an
+ * EXCEPTIONAL bar and not a moderate one (it used to be 30 minutes for ANY children, whatever they
+ * were doing — the user's point exactly: "stuck means an exceptional timeout, not a moderate one").
+ * It is not infinite: a runaway that computes forever without producing a result is real, so past
+ * it the run goes to the judge, which now sees the CPU evidence and is told that busy is not a
+ * wedge (see `judgePrompt`).
  */
-const LONG_RUN_MS = 1_800_000;
+const BUSY_JUDGE_MS = 7_200_000;
+
+/**
+ * How long children that are present but NOT consuming CPU are tolerated before the judge is
+ * asked. A hung `docker`, a process waiting on stdin and a watch-mode test runner nobody will
+ * answer all keep the group populated forever at zero CPU — measured, that IS what a wedged run
+ * looks like once you can tell it apart from a slow one. It still takes an exceptional wait to
+ * even ASK (an hour and a half, the same bar as `HARD_WEDGE_MS`): a child might be idle for a
+ * moment inside a legitimate run, and every reading here answers the same measure, "stuck is an
+ * exceptional timeout, not a moderate one".
+ */
+const FROZEN_JUDGE_MS = 5_400_000;
 
 /**
  * The one case the heuristics will end a run on their own: silence this long with NOTHING running
@@ -163,32 +209,81 @@ const HARD_WEDGE_MS = 5_400_000;
 /** How often a `wait` says to look again by default. */
 const RECHECK_MS = 300_000;
 
-/** Processes in a worker's group, the leader excluded. Null when it cannot be read — see
- *  `SilenceFacts.descendants`. */
-export function descendantsOf(pid: number): DescendantProc[] | null {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+/** How long between the two `ps` reads that determine whether each child is consuming CPU. Long
+ *  enough that a process that is genuinely computing grows its CPU time in between (a sub-second
+ *  window can land entirely inside an IO wait); short enough that a ruling is never held up by it.
+ *  The pause only happens when a silence is already being ruled on, which is the rare event. */
+const CPU_SAMPLE_GAP_MS = 2_500;
+
+/** `ps -o time=` output, raw: "0:00.01", "1:12.45", possibly "D-00:12:00". Never parsed. */
+interface GroupSample {
+  command: string;
+  cpu: string;
+}
+
+/** Read the group once: pid → { command, cpu }, the leader excluded, null when unreadable. */
+function readGroup(pid: number): Map<number, GroupSample> | null {
   let out: string;
   try {
     // Workers are spawned `detached`, so pid IS the group id and `-g` lists the whole group: the
     // agent CLI plus every tool it started. `command=` (not `comm=`) keeps the arguments, which is
-    // the difference between "node" and "node …/vitest run".
-    out = execFileSync('ps', ['-o', 'pid=,command=', '-g', String(pid)], {
+    // the difference between "node" and "node …/vitest run". `time=` is accumulated CPU time,
+    // which is what makes "is this child doing anything" answerable rather than guessed.
+    out = execFileSync('ps', ['-o', 'pid=,time=,command=', '-g', String(pid)], {
       encoding: 'utf8',
       timeout: 5_000,
     });
   } catch {
     // An empty group exits non-zero on BSD `ps`, and so does a failure. The two are
-    // indistinguishable from here, so both read as UNKNOWN: never as "nothing is running".
+    // indistinguishable from here, so both read as UNKNOWN: never as "nothing is running" (2026-09-17:
+    // a busy worker was killed over a group read that had actually failed).
     return null;
   }
-  const procs: DescendantProc[] = [];
+  const procs = new Map<number, GroupSample>();
   for (const line of out.split('\n')) {
-    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+    const match = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
     if (!match) continue;
     const childPid = Number(match[1]);
     if (childPid === pid) continue;
-    procs.push({ pid: childPid, command: match[2].trim() });
+    procs.set(childPid, { command: match[3].trim(), cpu: match[2] });
   }
+  return procs;
+}
+
+/**
+ * Processes in a worker's group, the leader excluded, with a live reading of whether each child is
+ * CONSUMING CPU (two samples, `CPU_SAMPLE_GAP_MS` apart). Null when it cannot be read — see
+ * `SilenceFacts.descendants`, where null means unknown and never "none".
+ */
+export async function descendantsOf(
+  pid: number,
+  opts?: { /** Test seam: how long to wait between the two samples. */
+    sampleGapMs?: number },
+): Promise<DescendantProc[] | null> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const first = readGroup(pid);
+  if (first === null) return null;
+  await sleep(opts?.sampleGapMs ?? CPU_SAMPLE_GAP_MS);
+  const second = readGroup(pid);
+  if (second === null) {
+    // The second read failed after the first succeeded (the group exited between samples, a race).
+    // Report what the first read saw and mark every child BUSY: activity cannot be disproved from
+    // here, and the one-way bias of this whole module says the uncertainty keeps the worker.
+    return [...first].map(([childPid, s]) => ({ pid: childPid, command: s.command, cpu: s.cpu, busy: true }));
+  }
+  const procs: DescendantProc[] = [];
+  for (const [childPid, s] of second) {
+    const before = first.get(childPid);
+    procs.push({
+      pid: childPid,
+      command: s.command,
+      cpu: s.cpu,
+      // New since the first sample (it just started working) or its accumulated CPU time grew.
+      busy: before === undefined || before.cpu !== s.cpu,
+    });
+  }
+  // A child present in the first read and gone by the second EXITED between samples: dropped, not
+  // reported — a dead child is not evidence against the worker (rather the opposite).
   return procs;
 }
 
@@ -213,10 +308,14 @@ function seconds(ms: number): string {
  * THE CHEAP HALF. Returns a verdict when the case is clear, and NULL when it is not — null means
  * "escalate", never "do nothing".
  *
- * Only three situations are clear enough to rule on without reading anything:
+ * Only four situations are clear enough to rule on without reading anything:
  *
- *   - Something is RUNNING under the worker and the silence is still within a plausible build or
- *     test run. That is what work looks like from outside; leave it.
+ *   - Children are RUNNING and CONSUMING CPU, inside the exceptional bar. This is a run in flight
+ *     — what a build, a test run, a long read looks like from the process table — and no clock is
+ *     allowed to end it before the judge can see the CPU evidence (`BUSY_JUDGE_MS`).
+ *   - Children are present but CONSUMING NOTHING, inside the exceptional bar. That is the hung-tool
+ *     case: a group that stays populated at zero CPU is a wedged run, not a slow one, and it is
+ *     tolerated only to `FROZEN_JUDGE_MS` before the judge is asked to read it.
  *   - The group is EMPTY and the silence has passed the wedge cap. Nothing is running, nothing has
  *     been said for an hour and a half, and there is no fourth thing this could be.
  *   - The worker has been quiet since before it could have started — a run that never produced a
@@ -230,10 +329,31 @@ export function heuristicVerdict(facts: SilenceFacts): null | SupervisorVerdict 
   const { descendants, quietMs, steps } = facts;
   if (descendants === null) return null;
   if (descendants.length > 0) {
-    if (quietMs < LONG_RUN_MS) {
+    const busy = descendants.some(p => p.busy);
+    const count = `${descendants.length} process${descendants.length === 1 ? '' : 'es'}`;
+    if (busy) {
+      // A child consumed CPU across the two samples: work is in flight. Waiting on a clock is the
+      // exact mistake of 2026-09-17 (no clock tells slow from stuck), so this waits up to the
+      // EXCEPTIONAL bar, then escalates to a judge that has been shown the CPU numbers and told
+      // that busy is not a wedge. Never `stop` from here — ending a computing run is the
+      // unrecoverable error.
+      if (quietMs < BUSY_JUDGE_MS) {
+        return {
+          action: 'wait',
+          reason: `quiet ${seconds(quietMs)}, but the work is running: ${count} under it and consuming CPU — ${describeChildren(descendants)}`,
+          recheckMs: RECHECK_MS,
+        };
+      }
+      return null;
+    }
+    // Children present, none consuming CPU across the two samples — a group that stays populated
+    // at zero CPU is what a hung `docker` or an unanswered watch runner looks like. Tolerated to
+    // the same exceptional bar as an empty group, then escalated (never `stop`: freezing is a
+    // judge's or an empty-group's call, not a heuristic's).
+    if (quietMs < FROZEN_JUDGE_MS) {
       return {
         action: 'wait',
-        reason: `quiet ${seconds(quietMs)}, but ${descendants.length} process${descendants.length === 1 ? '' : 'es'} still running under it — ${describeChildren(descendants)}`,
+        reason: `quiet ${seconds(quietMs)}, but ${count} still under it and consuming no CPU — not touching it yet, ${describeChildren(descendants)}`,
         recheckMs: RECHECK_MS,
       };
     }
@@ -368,10 +488,12 @@ export function judgePrompt(facts: SilenceFacts): string {
     : '  (none — it never reached the tracker)';
   const running =
     facts.descendants === null
-      ? '  (could not be read)'
+      ? '  (could not be read — treat as unknown, not as "nothing is running")'
       : facts.descendants.length === 0
         ? '  (none)'
-        : facts.descendants.map(p => `  - ${p.pid} ${clamp(p.command, 160)}`).join('\n');
+        : facts.descendants
+            .map(p => `  - ${p.pid} ${clamp(p.command, 160)} — ${p.busy ? `CONSUMING CPU (${p.cpu})` : `idle (${p.cpu})`}`)
+            .join('\n');
   return [
     // The marker the tracker's message queue filters on (`isNonUserPrompt` in `db/messages.ts`).
     // This prompt is delivered on a judge's stdin INSIDE a project the tracker is watching, so
@@ -401,7 +523,7 @@ export function judgePrompt(facts: SilenceFacts): string {
     'Tracker calls it made, oldest first:',
     steps,
     '',
-    'Processes running under it right now:',
+    'Processes running under it right now, with accumulated CPU time:',
     running,
     '',
     // The task page prints `work_log` in full — every `{"page":"progress"}` entry the run wrote.
@@ -431,6 +553,7 @@ export function judgePrompt(facts: SilenceFacts): string {
     '',
     'What you need to know to judge this:',
     '- Silence is NOT evidence of a wedge. A test suite, a build, a long read or a single long model turn are all minutes of it, and the CLI prints nothing until the run ends.',
+    '- A child process CONSUMING CPU is a run in flight: that is the mechanical proof of life, and no amount of silence counts against it (a build computing for an hour is a build working). Only an IDLE child among running ones is worth reading, and even idle-for-a-while is not stuck on this evidence alone. "Stuck" means an exceptional timeout, not a moderate one.',
     '- Stopping a worker loses everything it has not written to the tracker. Waiting on a wedged worker only costs an idle lane.',
     '- So WAIT unless you can point at something in the evidence above that says the run is over or cannot finish.',
     '- YOU ARE THE JUDGE. If the run has to end, decide what happens to the task. Do not park a question because the choice is hard: "retry it, or split it?" is YOUR call, made on the evidence above, and asking it is the one answer that is always wrong.',
@@ -587,6 +710,22 @@ export async function superviseSilence(
     // looking at the judge's prompt, and the judge had never been asked anything by an account that
     // could answer (2026-09-21).
     const refusal = lockedOutReply(raw);
+    // A CAPPED JUDGE IS NOT A REASON TO TOUCH A RUNNING WORKER. The worker has its own budget — it
+    // may be on another account entirely — and it is still working; the only thing unavailable is
+    // the ruling. So this waits, exactly like the logged-out case, and says which of the two it is.
+    // It waits until the RESET rather than the default recheck, because that is when an answer
+    // becomes possible again, and it hands the cap up so the host can hold the profile.
+    const capped = detectSessionLimit(raw);
+    if (capped) {
+      return {
+        action: 'wait',
+        reason:
+          `quiet ${seconds(facts.quietMs)}; the judge's account is out of budget, not the worker ` +
+          `(it answered "${capped.raw}"${resetWords(capped)}) — leaving the worker running`,
+        recheckMs: capped.resetsAt === undefined ? RECHECK_MS : undefined,
+        limited: capped,
+      };
+    }
     return {
       action: 'wait',
       reason: refusal
@@ -1056,6 +1195,42 @@ function unjudged(facts: ExitFacts, why: string): SupervisorVerdict {
   };
 }
 
+/** "resets 5pm (in 42m)", or nothing at all when the CLI named no time — a fragment, so the
+ *  sentences that carry it read as sentences whether or not a reset was there to read. */
+function resetWords(limit: SessionLimit): string {
+  if (!limit.resetLabel && limit.resetsAt === undefined) return '';
+  const until = limit.resetsAt === undefined ? undefined : untilInWords(limit.resetsAt);
+  if (!limit.resetLabel) return `, resets ${until}`;
+  return `, resets ${limit.resetLabel}${until ? ` (${until})` : ''}`;
+}
+
+/**
+ * THE JUDGE'S ACCOUNT IS OUT OF BUDGET UNTIL A STATED TIME — and unlike every other reason a
+ * ruling cannot be had, this one ENDS BY ITSELF.
+ *
+ * So it is neither `lockedOut` (which freezes the subject on a question, because a logged-out
+ * account stays logged out until a person acts) nor `unjudged` (which hands the task back with a
+ * note and counts the attempt against it). It is a `wait`: the subject keeps its state, the attempt
+ * is not counted, and NO note is written onto it — a handoff reading "the last run got nowhere"
+ * would be a claim about the subject, and nothing was learned about the subject here.
+ *
+ * NOTHING IS ASKED OF THE USER. That is the whole correction: this path parked six questions in
+ * three minutes asking whether six healthy tasks were too big. A cap needs no decision — it needs
+ * the time to pass, or an account the user has already said may be used instead. `limited` carries
+ * the cap to the host, which holds the profile and picks the fallback (`session-limit.ts`).
+ */
+function limited(facts: ExitFacts, limit: SessionLimit): SupervisorVerdict {
+  const when = resetWords(limit) || ', and it named no reset time';
+  return {
+    action: 'wait',
+    reason:
+      `the judge's account is out of budget, not the task — it answered "${limit.raw}"${when}, ` +
+      `so run ${facts.attempt} is not being ruled on and nothing is being asked about the subject`,
+    recheckMs: limit.resetsAt === undefined ? RECHECK_MS : undefined,
+    limited: limit,
+  };
+}
+
 /**
  * THE RULING ON AN ENDED RUN. No heuristics half: "the worker came back with nothing" is already
  * the finding, and the only thing left to decide is what the next run gets — a judgement about the
@@ -1091,6 +1266,12 @@ export async function ruleOnExit(
   // that was never at fault. This escalates immediately — `attempt` is not consulted — because the
   // one thing that fixes it is a person logging the account back in.
   if (!verdict) {
+    // A CAP IS THE SAME CLASS OF FACT, and it was measured doing the same damage on 2026-09-21:
+    // read as prose, it cost a second ask per run and then parked a question about the TASK on six
+    // innocent subjects in three minutes. It is checked FIRST because a capped CLI often says both
+    // (the cap, plus an invitation to log in or upgrade) and the cap is the truer of the two.
+    const capped = detectSessionLimit(first);
+    if (capped) return limited(facts, capped);
     const refusal = lockedOutReply(first);
     if (refusal) return lockedOut(facts, refusal);
   }

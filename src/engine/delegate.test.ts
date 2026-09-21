@@ -822,7 +822,7 @@ describe('the parent gate never spawns into a lane a live worker holds', () => {
 // over other queued messages, and not over `counts.triaging` either, which is a TRACKER-WIDE tally
 // of checkouts with no run identity on them (see `laneCounts`). This is the same check-then-watch,
 // one-item, die contract the agent-facing DOCS (agents/guide-triage-worker.md,
-// agents/guide-worker.md, README.md) already describe, and `hooks/nonstop.sh` /
+// agents/guide-worker.md) already describe, and `hooks/nonstop.sh` /
 // `hooks/subagent.sh` pick it up automatically — they only marshal this shared engine's decision,
 // so no hook-script changes were needed to land it here.
 describe('the triage lane returns one message at a time', () => {
@@ -915,23 +915,16 @@ describe('the triage lane returns one message at a time', () => {
   // still-current rule.
   const docText = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('no longer quotes the old drain rule verbatim in the triage agent doc or the README', () => {
-    for (const rel of ['../agents/guide-triage-worker.md', '../README.md']) {
-      const text = docText(rel);
-      expect(text.includes('DRAINS the whole message queue')).toBe(false);
-    }
+  it('no longer quotes the old drain rule verbatim in the triage agent doc', () => {
+    const text = docText('../agents/guide-triage-worker.md');
+    expect(text.includes('DRAINS the whole message queue')).toBe(false);
   });
 
-  it('describes the check-then-DIE contract in the triage agent doc and the README, with no wait in it', () => {
-    for (const rel of ['../agents/guide-triage-worker.md', '../README.md']) {
-      const text = docText(rel);
-      // PRESENCE: an empty table ends the worker.
-      expect(text.toLowerCase()).toContain('one item per wake');
-    }
+  it('describes the check-then-DIE contract in the triage agent doc, with no wait in it', () => {
+    // PRESENCE: an empty table ends the worker.
+    expect(docText('../agents/guide-triage-worker.md').toLowerCase()).toContain('one item per wake');
     // ABSENCE, in the doc a worker actually READS: the recipe one read and ran. A brief that
-    // regresses to handing one out is the whole defect coming back, branch deleted or not. The
-    // README is exempt — it is the changelog, and it names the removed constants to say they are
-    // removed (and separately quotes `RESIDENT_WAIT_MAX_*` as the identifier oxfmt corrupted).
+    // regresses to handing one out is the whole defect coming back, branch deleted or not.
     const brief = docText('../agents/guide-triage-worker.md');
     expect(brief).not.toContain('--timeout-ms');
     expect(brief).not.toContain('RESIDENT_WAIT_MAX');
@@ -1004,7 +997,7 @@ describe('an obstacle is FILED as a task before the agent returns, in BOTH lanes
 // && bunx nuxt prepare > scratchpad/prepare.log 2>&1; tail prepare.log` failed the `cd`, so
 // `nuxt prepare` never ran, yet `tail` printed a healthy "Types generated in .nuxt" from an EARLIER
 // worker's file at the same path — only a separately echoed exit=1 gave it away. Asserted by
-// PRESENCE in BOTH lane docs; `bin/vp-test` is the in-repo pattern being pointed at.
+// PRESENCE in BOTH lane docs; `scripts/vp-test` is the in-repo pattern being pointed at.
 describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
   const LANE_DOCS = ['../agents/guide-worker.md', '../agents/guide-triage-worker.md'] as const;
@@ -1023,10 +1016,10 @@ describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
       expect(text).toContain("SOMEBODY ELSE'S SUCCESS");
     });
 
-    it(`tells ${rel} to chain with && so a failed cd cannot reach the read, and cites bin/vp-test`, () => {
+    it(`tells ${rel} to chain with && so a failed cd cannot reach the read, and cites scripts/vp-test`, () => {
       const text = laneDoc(rel);
       expect(text).toContain('Chain with `&&`, never `;`');
-      expect(text).toContain('`bin/vp-test`');
+      expect(text).toContain('`scripts/vp-test`');
     });
   }
 });

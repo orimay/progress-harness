@@ -182,6 +182,82 @@
           "type": "string",
           "markdownDescription": "Explicit path to the opencode CLI binary. Leave empty for automatic lookup (PATH plus conventional install dirs). Set from the dashboard's Profiles tab via **Locate opencode…**.",
           "default": ""
+        },
+        "progressHarness.fallbacks": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "type": "string",
+                "markdownDescription": "The profile that gets capped — a `progressHarness.profiles` name."
+              },
+              "fromModel": {
+                "type": "string",
+                "markdownDescription": "Only when that profile is running this model. Omit for a rule covering every model of `from` that has no rule of its own."
+              },
+              "to": {
+                "type": "string",
+                "markdownDescription": "The profile to run instead. It may be the SAME profile as `from` — a different model on one account is the ordinary case when the bound model cannot read images. Writing the rule is the whole permission; switch an account out of every chain with `#progressHarness.disabledProfiles#`."
+              },
+              "toModel": {
+                "type": "string",
+                "markdownDescription": "The model to run on `to`. **Required when the two profiles run different CLIs** (claude and opencode share no model ids): without it nothing is run, because guessing would spend the stand-in account on whatever its roster happens to list first."
+              },
+              "effort": {
+                "type": "string",
+                "markdownDescription": "Effort/variant for the stand-in run. Empty = keep the capped binding’s own, or the CLI’s default."
+              }
+            }
+          },
+          "markdownDescription": "What to run when a profile/model cannot serve — it hit its session/weekly/usage limit, or it cannot read a file the work carries (`opencode/big-pickle` reports no vision). Each rule names the profile that stands aside (and optionally the exact model) and the profile/model to run instead. **A stand-in may itself have a rule**, so chains are followed in order until one pair can serve; a profile listed in `#progressHarness.disabledProfiles#` is stepped over, and a loop or a chain longer than 8 hops is refused out loud. Nothing is ever tried unasked, and every stand-in run is announced. Edit in the dashboard’s Profiles tab."
+        },
+        "progressHarness.disabledProfiles": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "markdownDescription": "Accounts switched OFF. A listed profile runs nothing and is stepped over wherever a `#progressHarness.fallbacks#` chain reaches it — the chain keeps walking rather than stopping. The rules pointing at it stay exactly where they are, so switching it back on restores them. Toggle from the dashboard’s Profiles tab."
+        },
+        "progressHarness.observedIncapable": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "profile",
+              "model",
+              "capability",
+              "at"
+            ],
+            "properties": {
+              "profile": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "capability": {
+                "type": "string",
+                "enum": [
+                  "vision"
+                ]
+              },
+              "at": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            }
+          },
+          "markdownDescription": "Capabilities a model DENIED having while running, written by the harness rather than by hand. A model that answers a screenshot with \"I'm not able to view images\" is remembered here, and from then on it outranks whatever the CLI's own roster claims — so the next task with an image goes down the fallback chain instead of buying another dead run. Cleared with **Forget** on the Profiles tab; a roster that starts claiming the capability again does not clear it by itself."
         }
       }
     }

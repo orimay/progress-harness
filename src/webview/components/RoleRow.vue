@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { PROSE_MEASURE } from '../hierarchy';
   import { computed } from 'vue';
   import type { ModelInfo, Profile, RoleBinding, WorkerRole } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
@@ -74,13 +75,15 @@
 
   const uiFn = tv({
     slots: {
-      block: 'space-y-1',
+      block: 'space-y-1.5',
       head: 'flex items-center gap-2 flex-wrap',
-      label: 'text-[13px] font-medium text-zinc-200',
+      // Triage / Task / Validate are the headings of this panel's three groups, and were set at
+      // 13px/500 zinc-200 — the same as the values in the controls they head.
+      label: 'text-sm font-semibold text-zinc-100',
       controls: 'space-y-1.5',
       controlRow: 'flex items-center gap-2 min-w-0',
       caption: 'text-[11px] font-medium text-zinc-400 w-12 shrink-0',
-      hint: 'text-[11px] text-zinc-500',
+      hint: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap shrink-0',
     },
     variants: {

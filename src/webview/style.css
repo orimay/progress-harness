@@ -1,5 +1,15 @@
 @import 'tailwindcss';
 
+/* One rung the stock zinc ramp does not have. The board paints muted text on zinc-950/900/800
+   surfaces, and between zinc-400 (#9f9fa9) and zinc-500 (#71717b) there is nothing that clears
+   WCAG AA: zinc-500 is 4.12:1 on zinc-950 and zinc-600 only 2.58:1, so both were unreadable and
+   both are gone from this webview. zinc-450 measures 6.21:1 on zinc-950, 5.79:1 on zinc-900 and
+   4.65:1 on zinc-800 — safe on every surface the board uses, while still sitting a visible step
+   below zinc-400 so the two levels of de-emphasis stay two levels. */
+@theme {
+  --color-zinc-450: #8f8f99;
+}
+
 :root {
   color-scheme: dark;
 }
@@ -116,4 +126,6 @@ body {
 }
 
 /* The acceptance-criteria list used to be `.md-checklist`, whose ::before painted a ☐ that looked
-   clickable and was not. Criteria are numbered in TaskRow.vue now, so the rule has no users. */
+   clickable and was not. Criteria are numbered AND marked in TaskRow.vue now — the mark is a real
+   element with its own state, tooltip and screen-reader word, not a ::before glyph — so the rule
+   still has no users. */

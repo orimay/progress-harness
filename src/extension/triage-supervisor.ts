@@ -69,6 +69,15 @@ export interface TriageSupervisorDeps {
   /** The wait before re-serving a message that came back unprocessed. Test seam only — the default
    *  is the flat `NO_RULING_WAIT_MS` (see retry-wait.ts). */
   retryWaitMs?: number;
+  /**
+   * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
+   * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
+   * answer to exactly one of its causes. A lane skipped because its ACCOUNT is out of budget until
+   * a stated time was being told to check the Profiles tab (2026-09-22). The host answers instead,
+   * in its own sentence; `undefined` keeps the old wording, which is still right when nothing
+   * better is known.
+   */
+  skipReason?: () => string | undefined;
 }
 
 export interface TriageSupervisor {
@@ -245,7 +254,10 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       setState(TriageState.working, `triage worker on ${key}`);
       const outcome = await deps.spawn(next).catch(() => TriageSpawn.skipped);
       if (outcome === TriageSpawn.skipped) {
-        setState(TriageState.held, 'no triage worker could be started (lane unconfigured?)');
+        setState(
+          TriageState.held,
+          deps.skipReason?.() ?? 'no triage worker could be started (lane unconfigured?)',
+        );
         // Held, but not LATCHED: binding a profile is a change no live event reports, so the lane
         // looks again by itself rather than waiting for a human to press "Look again" — same
         // ruling as the cap it replaced.

@@ -1,8 +1,14 @@
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
-import type { QuestionRevision, TaskQuestion, TaskRecord, TaskState } from './schema.ts';
+import type {
+  QuestionRevision,
+  TaskMergeCandidate,
+  TaskQuestion,
+  TaskRecord,
+  TaskState,
+} from './schema.ts';
 import { cosineSimilarity, embed, embeddingText } from '../embed.ts';
 import { CONTEXT_ORPHAN_COUNTER } from './context.ts';
-import { isUnresolved, msOf, newQuestionId, shortId } from './schema.ts';
+import { isUnresolved, msOf, shortId } from './schema.ts';
 
 /**
  * Optional TaskRecord keys that must be OMITTED from CREATE when absent (NULL ≠ NONE).
@@ -561,6 +567,35 @@ export async function appendWorkLog(
 }
 
 /**
+ * EVERY TASK'S WORK LOG, most recently touched task first — the durable record the board's activity
+ * dialog pages back through (`extension/activity-history.ts`).
+ *
+ * Three fields and nothing else: the row is otherwise a whole task, embedding and all, and this
+ * walks finished and archived rows as well as live ones — the whole point is the past, which is
+ * exactly where the board's own `listActiveTasks` stops. `limit` bounds the walk; the caller decides
+ * how far back it is willing to go and tells the reader when it has reached that edge.
+ *
+ * ORDER BY `updated_at` orders the TASKS, not the lines: a task carries lines from across its whole
+ * life, so the caller sorts the flattened entries by their own stamps. This ordering is only here so
+ * that a `limit` keeps the tasks that were touched most recently rather than an arbitrary set.
+ *
+ * `updated_at` IS SELECTED, and it has to be: SurrealDB refuses an `ORDER BY` over a field the
+ * projection leaves out — "Missing order idiom `updated_at` in statement selection" — so a two-field
+ * select parses nowhere but in one's head. Nothing reads it off the row.
+ */
+export async function readWorkLogHistory(
+  db: Surreal,
+  limit: number,
+): Promise<{ taskId: string; entries: string[] }[]> {
+  const [rows] = await db.query<[{ id: RecordId<'task'>; work_log?: string[] }[]]>(
+    `SELECT id, work_log, updated_at FROM task WHERE array::len(work_log ?? []) > 0
+     ORDER BY updated_at DESC LIMIT $limit`,
+    { limit },
+  );
+  return (rows ?? []).map(row => ({ taskId: shortId(row.id), entries: row.work_log ?? [] }));
+}
+
+/**
  * Record what a VALIDATE pass found unmet, APPENDING to whatever is already there — see
  * `TaskRecord.ac_gaps`. Additive on purpose: a second validation of a task that was sent back once
  * already adds what it found beside the earlier gaps rather than silently replacing them, so a
@@ -641,39 +676,52 @@ function stem(word: string): string {
 }
 
 /** Lowercased, punctuation-stripped, stopword-filtered, stemmed word set of an AC text — the
- * unit two texts are compared over in `acsRestate`. */
+ * unit two texts are compared over in `acsRestate`.
+ *
+ * Tokens shorter than three characters are noise (`is`, `it`, `an`) EXCEPT when they are purely
+ * numeric: a bare number is very often the whole of what distinguishes two demands ("retry after
+ * 3 failures" / "retry after 5 failures", "1 of 3 resolved" / "2 of 3 resolved"), and dropping it
+ * left those pairs with identical token sets. */
 function acTokens(ac: string): Set<string> {
   return new Set(
     ac
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, ' ')
       .split(/\s+/)
-      .filter(w => w.length > 2 && !AC_STOPWORDS.has(w))
+      .filter(w => (w.length > 2 || /^[0-9]+$/.test(w)) && !AC_STOPWORDS.has(w))
       .map(stem),
   );
 }
 
-/** Fraction of `a`'s tokens (after stopword removal) that also appear in `b`, at whichever of
- * the two token sets is smaller — chosen so a short restatement fully contained in a longer one
- * ("empty state handled" inside "the empty state is now handled correctly") still scores 1, not
- * a diluted Jaccard against the longer set. */
-function tokenOverlap(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) return 0;
+/** True when every token of the smaller set also appears in the larger one — the test `acsRestate`
+ * applies to two ACs.
+ *
+ * Containment, not a ratio, and the measurement says so (triage pkn8gvhx4rga2kl18q3h): a ratio at
+ * whichever set is smaller RISES as the two texts get longer, so two genuinely different demands
+ * built from one sentence template — "<Feature>'s Plus-gated parts are fully hidden when the flag
+ * is in its default (hidden) state", one per feature — differ in exactly one content word and
+ * score (n-1)/n, which crossed the old 0.8 ratio at n = 5 and climbed toward 1.0 as the shared
+ * boilerplate grew. Adding boilerplate made two different demands look MORE identical. Under
+ * containment one unmatched distinguishing token is enough to keep two ACs apart, whatever they
+ * share.
+ *
+ * Asking it of the SMALLER set is what keeps a genuine restatement collapsing: "empty state
+ * handled" is fully contained in "the empty state is now handled correctly", so a hand-retyped
+ * re-ask that only drops or rewords filler still reads as the one demand already contracted. What
+ * containment gives up is the reordered/reworded restatement that adds a word of its own ("user
+ * can choose the embedding model" against "the embedding model can be chosen") — those missed the
+ * old ratio too, and they are exactly what `findRestatedAcDeep`'s embedding pass exists to catch. */
+function tokensContained(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
   const [small, large] = a.size <= b.size ? [a, b] : [b, a];
-  let hits = 0;
-  for (const t of small) if (large.has(t)) hits++;
-  return hits / small.size;
+  for (const t of small) if (!large.has(t)) return false;
+  return true;
 }
-
-/** Threshold for `acsRestate` below which two ACs are treated as genuinely different demands
- * rather than the same one reworded. Chosen loosely: false positives here (over-collapsing) are
- * far cheaper than the bug this exists to close (silently accumulating N near-identical ACs on
- * repeated re-asks of the same outcome). */
-const AC_RESTATE_THRESHOLD = 0.8;
 
 /**
  * True when `a` and `b` are the same underlying acceptance criterion, whether byte-identical
- * (`acKey` match) or a word-variant restatement of it (high token overlap). This is what a
+ * (`acKey` match) or a word-variant restatement of it (one AC's content words all present in the
+ * other's, see `tokensContained`). This is what a
  * `"triage":"link"` of a repeated ask must check BEFORE `appendAcToTask` — the SQL-side
  * `array::union` inside it only collapses exact strings, so retyping the same demand in
  * different words on each re-ask (the triage board is hand-typed per call, see `acKey`) used to
@@ -681,7 +729,7 @@ const AC_RESTATE_THRESHOLD = 0.8;
  */
 export function acsRestate(a: string, b: string): boolean {
   if (acKey(a) === acKey(b)) return true;
-  return tokenOverlap(acTokens(a), acTokens(b)) >= AC_RESTATE_THRESHOLD;
+  return tokensContained(acTokens(a), acTokens(b));
 }
 
 /** First existing AC on `acs` that `ac` restates (see `acsRestate`), if any — the covering-AC
@@ -2934,40 +2982,43 @@ export async function completeTask(
 }
 
 /**
- * Similarity floor for flagging two tasks as the same piece of work, checked at the exact
- * "question/answer point" the user named (right after `answerTask` records a user answer —
+ * Similarity floor for NOMINATING two tasks as possibly the same piece of work, checked at the
+ * exact "question/answer point" the user named (right after `answerTask` records a user answer —
  * see below). Higher than `SEMANTIC_DUPLICATE_THRESHOLD` (0.68, step.ts's capture-time duplicate
  * warning against a short "ask" string): this check runs against each task's FULL content
  * (title+summary+tags+acs+dx_notes) plus the answer text that just landed, so there is more
  * signal to work with and a higher bar is affordable without missing real overlap.
+ *
+ * A NOMINATION, never a verdict — measured on this tracker's own 3553 rows, 2026-09-22. Cosine
+ * over `embeddingText` on 8000 random pairs runs median 0.237, p90 0.454, p99 0.618, and 0.062%
+ * of pairs sit at or above this floor. Over the ~3552 rows every check compares against, that is
+ * ~2 tasks per check clearing the bar by chance alone, and the count grows with the tracker. Nor
+ * does raising the floor help: of the six pairs flagged on 2026-09-21 the WORST — "task search has
+ * no embedder registered, similarity always NaN" against "task view: surface originating message",
+ * two unrelated jobs — scored 0.888, above every real pair but one. No floor separates them.
+ * Hence `TaskRecord.merge_candidates`: what this number can do is put a pair in front of a reader
+ * of both tickets. Only that reader decides.
  */
 export const MERGE_CANDIDATE_THRESHOLD = 0.75;
 
-/** Marks a `TaskQuestion.ask` as one this module parked itself (a "merge candidate?" flag,
- * `parkMergeCandidate` below) rather than one the LLM or user wrote — the flagging point AND the
- * merge point (below, in `answerTask`) are the SAME mechanism (an embedded question) so both
- * halves of "discoverable at those points, and merged when needed" go through one code path.
- * The other task's short id is embedded right after the marker so the answer, when it comes back
- * affirmative, knows what to merge into without any extra lookup table. */
+/** Marks a `TaskQuestion.ask` as a merge-candidate flag this module parked as an embedded
+ * QUESTION. Nothing writes those any more — nominations go to `TaskRecord.merge_candidates`, which
+ * leaves the task actionable (see that field for why the question form was the defect). This
+ * marker and the two readers below survive for the rows ALREADY carrying one: six such questions
+ * were live in this tracker when the field landed, and a "yes" on any of them must still merge.
+ * The other task's short id sits right after the marker, so the answer knows what to merge into
+ * without any lookup table. */
 const MERGE_CANDIDATE_MARKER = '[merge-candidate:';
 
-/** Longest plain line the merge prompt prints per task — enough to tell the two apart, short
+/** Longest plain line a merge nomination prints per task — enough to tell the two apart, short
  * enough that the whole prompt reads in a couple of sentences. */
 const MERGE_CANDIDATE_LINE_LEN = 90;
 
-/** Hard ceiling on a merge-candidate ask. A prompt that asks for a DECISION has to be readable in
- * one pass, so the generator clamps its own output rather than trusting every input to be short.
- * Measured cause of the 2026-09-15 complaint: the old generator interpolated `task.title`, which
- * in this tracker is the whole FILING (routinely thousands of characters of paths, line numbers
- * and shell snippets — see step.ts's `orderText`), so the user was handed ~2000 characters of
- * engineering prose as the context for a yes/no. */
-const MERGE_CANDIDATE_ASK_MAX = 600;
-
-/** One plain sentence naming a task, for a prompt a human reads: the `summary` every task stores
+/** One plain sentence naming a task, for whoever reads a nomination: the `summary` every task stores
  * if there is one, the first sentence of the filing otherwise — never the filing itself. Code
  * spans, newlines and quotes are flattened, since the reader needs to know WHAT the ticket is
  * about, not how it is implemented. */
-function mergeCandidateLine(task: { summary?: string; title: string }): string {
+export function mergeCandidateLine(task: { summary?: string; title: string }): string {
   const source = (task.summary ?? '').trim() || task.title;
   const flat = source
     .replace(/`[^`]*`/g, '')
@@ -2981,34 +3032,8 @@ function mergeCandidateLine(task: { summary?: string; title: string }): string {
     : line;
 }
 
-/**
- * The merge prompt: each task in ONE plain sentence, and — since this generator is code and
- * cannot read two filings and judge whether they are the same piece of work — a plain-words
- * statement of why it is not deciding for itself, so whoever reads it knows the decision is
- * theirs and what it rests on. A similarity number alone is NOT that judgement: it measures how
- * alike the wording is, which is why the reader (a worker first, the user only if the worker
- * genuinely cannot tell) has to open both tickets.
- *
- * Nothing here quotes a task body. The whole string is clamped to `MERGE_CANDIDATE_ASK_MAX` as a
- * belt-and-braces guarantee that no future long input can turn this back into a wall of prose.
- */
-function encodeMergeCandidateAsk(
-  otherSid: string,
-  other: { summary?: string; title: string },
-  self: { summary?: string; title: string },
-): string {
-  const ask =
-    `${MERGE_CANDIDATE_MARKER}${otherSid}] Two tickets may be the same piece of work. ` +
-    `This one: ${mergeCandidateLine(self)}. The other, ${otherSid}: ${mergeCandidateLine(other)}. ` +
-    'Their wording is close, but that alone does not say whether they are one job — read both ' +
-    `and decide: reply "yes" to fold this one into ${otherSid}, or "no" to keep them separate.`;
-  return ask.length > MERGE_CANDIDATE_ASK_MAX
-    ? `${ask.slice(0, MERGE_CANDIDATE_ASK_MAX - 1).trimEnd()}…`
-    : ask;
-}
-
 /** Extracts the other task's short id from a `MERGE_CANDIDATE_MARKER`-flagged ask, or `null` if
- * `ask` was not one of ours. */
+ * `ask` was not one of ours. Read-only history now: see `MERGE_CANDIDATE_MARKER`. */
 function parseMergeCandidateAsk(ask: string): null | string {
   if (!ask.startsWith(MERGE_CANDIDATE_MARKER)) return null;
   const end = ask.indexOf(']', MERGE_CANDIDATE_MARKER.length);
@@ -3016,7 +3041,8 @@ function parseMergeCandidateAsk(ask: string): null | string {
   return ask.slice(MERGE_CANDIDATE_MARKER.length, end);
 }
 
-/** A reply this module treats as "yes, go ahead and merge" — deliberately narrow (a bare
+/** A reply this module treats as "yes, go ahead and merge" on one of the legacy parked questions
+ * (`MERGE_CANDIDATE_MARKER`) — deliberately narrow (a bare
  * "yes"/"y"/"merge", optionally with trailing words) so an ambiguous or explanatory answer never
  * triggers a destructive merge by accident. Anything else is treated as a decline: the question
  * is still recorded as answered (the user's decision, verbatim), the two tasks simply stay
@@ -3038,6 +3064,11 @@ export interface MergeCandidate {
  * related by DESIGN, not "the same piece of work" — merging them would just be `merge`'s existing
  * fold-into-parent case, not this heuristic's job). Returns candidates at or above `threshold`,
  * highest similarity first.
+ *
+ * Pairs ALREADY on `task.merge_candidates` are filtered out, whether still open or settled as
+ * separate work. A pair is put in front of a reader ONCE: re-nominating one a reader has already
+ * ruled on would re-ask a question that has an answer, and the whole point of the field is that
+ * the answer is kept.
  */
 export async function findMergeCandidates(
   db: Surreal,
@@ -3053,6 +3084,11 @@ export async function findMergeCandidates(
   for (const descendant of await getDescendants(db, task.id))
     excluded.add(descendant.id.toString());
 
+  for (const known of task.merge_candidates ?? []) {
+    const row = await findTaskByShortId(db, known.other);
+    if (row) excluded.add(row.id.toString());
+  }
+
   return results
     .filter(r => Number.isFinite(r.similarity) && r.similarity >= threshold)
     .filter(r => !excluded.has(r.task.id.toString()))
@@ -3060,37 +3096,68 @@ export async function findMergeCandidates(
     .sort((a, b) => b.similarity - a.similarity);
 }
 
-/** Parks a merge-candidate question on `task` flagging `candidate` — the safer default over
- * auto-merging (design decision: merging is destructive and hard to reverse on a shared tracker,
- * so overlap SURFACES for a "yes"/"no" rather than silently collapsing two tasks). The reader of
- * that prompt is a WORKER first: it reads both tickets and either merges them or settles the flag
- * as separate work, and escalates to the user only when it genuinely cannot tell (user ruling,
- * 2026-09-15: "you better check yourself the both tickets and decide"). Skips if
- * `task` already carries an unanswered flag for the very same candidate, so re-answering other
- * questions on a task already flagged for this pair never piles up duplicate asks. */
-export async function parkMergeCandidate(
+/**
+ * Record `candidate` on `task` as a pair SOMEONE has to settle — see `TaskRecord.merge_candidates`
+ * for why this is a field on the task and not an embedded question. The task stays ACTIONABLE: the
+ * next worker to pick it up gets the pair in its brief and rules on it, which is what the user
+ * asked for (ruling, 2026-09-15: "you better check yourself the both tickets and decide"), and
+ * escalates to a real question only when a reader of both genuinely cannot tell.
+ *
+ * Appended IN the database, on the same reasoning as `recordAcGaps`: a read-modify-write from here
+ * would lose one of two concurrent detections on the same row, and a lost nomination is a pair
+ * nobody ever looks at. Skips a pair already recorded — open or settled — so repeated detection on
+ * a busy task never piles up the same nomination twice.
+ */
+export async function flagMergeCandidate(
   db: Surreal,
   task: TaskRecord,
   candidate: MergeCandidate,
 ): Promise<void> {
-  const otherSid = shortId(candidate.task.id);
-  const already = (task.questions ?? []).some(
-    q => isUnresolved(q) && parseMergeCandidateAsk(q.ask) === otherSid,
-  );
-  if (already) return;
-  const questions = [
-    ...(task.questions ?? []),
-    {
-      id: newQuestionId(),
-      ask: encodeMergeCandidateAsk(otherSid, candidate.task, task),
-      asked_at: new DateTime(),
-      verify:
-        'both tickets were read and the call was made: merged, or recorded as separate work — ' +
-        'the user is asked only when a reader of both genuinely cannot tell',
-      summary: `possible merge with ${otherSid}: ${mergeCandidateLine(candidate.task)}`,
-    },
-  ];
-  await db.query('UPDATE $id SET questions = $questions', { id: task.id, questions });
+  const other = shortId(candidate.task.id);
+  if ((task.merge_candidates ?? []).some(c => c.other === other)) return;
+  await db.query('UPDATE $id SET merge_candidates = array::concat(merge_candidates ?? [], $add)', {
+    add: [{ at: new Date(), other, similarity: candidate.similarity }],
+    id: task.id,
+  });
+}
+
+/**
+ * A reader's RULING that `other` is separate work from `task` — the second of the two ways a
+ * nomination ends (the first is the merge itself, which deletes one of the two rows and so leaves
+ * no entry to settle). The entry is kept rather than dropped: it is what stops the pair being
+ * nominated again, and `note` is the reader's own words for the next reader.
+ *
+ * Read-modify-write, unlike `flagMergeCandidate`: settling edits one element of the array rather
+ * than appending to it, and SurrealQL has no in-place array element update. The race it loses is
+ * two readers settling two different pairs on one task in the same instant, which costs a
+ * re-nomination — against `flagMergeCandidate`'s race, which would cost a nomination outright.
+ * Returns false when there was no open entry for `other` to settle.
+ */
+export async function settleMergeCandidate(
+  db: Surreal,
+  id: RecordId<'task'>,
+  other: string,
+  note?: string,
+): Promise<boolean> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
+  const task = rows?.[0];
+  if (!task) throw new Error(`settleMergeCandidate: task ${id.toString()} not found`);
+  const entries = task.merge_candidates ?? [];
+  const index = entries.findIndex(c => c.other === other && !c.settled);
+  if (index === -1) return false;
+  const updated = [...entries];
+  updated[index] = { ...updated[index], note, settled: 'separate' };
+  await db.query('UPDATE $id SET merge_candidates = $merge_candidates', {
+    id,
+    merge_candidates: updated,
+  });
+  return true;
+}
+
+/** The nominations on `task` still waiting on a reader — what the dispatch brief prints. Settled
+ * entries are kept on the row as history (see `settleMergeCandidate`) and never shown again. */
+export function openMergeCandidates(task: TaskRecord): TaskMergeCandidate[] {
+  return (task.merge_candidates ?? []).filter(c => !c.settled);
 }
 
 /**
@@ -3132,8 +3199,8 @@ export interface AnswerTaskResult {
    * `id` was folded away, `task` above is now the SURVIVING keeper (not `id`'s own row, which no
    * longer exists), and this names what it merged into. */
   merged?: { into: RecordId<'task'>; title: string };
-  /** Set when this answer's new content surfaced a NEW merge-candidate flag (parked on `task` as
-   * an embedded question, not yet acted on) — the discovery point. */
+  /** Set when this answer's new content NOMINATED a new merge candidate (recorded on `task`'s
+   * `merge_candidates`, not yet settled) — the discovery point. */
   mergeCandidate?: MergeCandidate;
 }
 
@@ -3185,8 +3252,7 @@ export async function answerTask(
     );
   }
 
-  // The merge point: this question is ITSELF a merge-candidate flag parked by
-  // `parkMergeCandidate` (below), so an affirmative reply performs the merge right here, at the
+  // The merge point for a LEGACY parked flag (`MERGE_CANDIDATE_MARKER`): an affirmative reply performs the merge right here, at the
   // exact question/answer point that revealed the overlap — never silently, since it required a
   // human "yes" first (design decision: auto-merging on a shared production tracker is too
   // destructive to do without one).
@@ -3471,9 +3537,9 @@ export async function reviseQuestion(
 /**
  * Shared tail of `answerTask`'s two non-merge-answer paths (feedback reopen, normal question
  * answer): runs `findMergeCandidates` against the just-answered task's current content + the
- * fresh answer text, and — per the safer-default design decision — PARKS a merge-candidate
- * question rather than merging outright when it finds one. Reloads the task afterward so the
- * caller's `task` reflects the newly parked question.
+ * fresh answer text, and RECORDS what it finds on `merge_candidates` for a reader to settle
+ * rather than merging outright. Reloads the task afterward so the caller's `task` carries the new
+ * nomination.
  */
 async function applyMergeDetection(
   db: Surreal,
@@ -3488,7 +3554,7 @@ async function applyMergeDetection(
   });
   const top = candidates[0];
   if (!top) return result;
-  await parkMergeCandidate(db, task, top);
+  await flagMergeCandidate(db, task, top);
   const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
   return { ...result, task: rows?.[0] ?? task, mergeCandidate: top };
 }
@@ -3628,8 +3694,27 @@ export async function mergeTasks(
     ...keeperQuestions,
     ...(fold.questions ?? []).filter(q => !keeperQuestions.some(k => k.id === q.id)),
   ];
+  // Merge candidates carry the same way, and for the same reason: a nomination fold was holding
+  // names a THIRD task that may still be the same work as the surviving one, and the `DELETE $id`
+  // in step 5 would take it with no receipt. Keyed on the other task's short id, keeper's entry
+  // winning (it may already be settled, and a ruling outranks a nomination). Entries naming either
+  // side of THIS merge are dropped: the pair is being decided right now, by the merge itself.
+  const foldSid = shortId(foldId);
+  const keepSid = shortId(keepId);
+  const keeperCandidates = (keeper.merge_candidates ?? []).filter(
+    c => c.other !== foldSid && c.other !== keepSid,
+  );
+  const newCandidates = [
+    ...keeperCandidates,
+    ...(fold.merge_candidates ?? []).filter(
+      c =>
+        c.other !== foldSid &&
+        c.other !== keepSid &&
+        !keeperCandidates.some(k => k.other === c.other),
+    ),
+  ];
   await db.query(
-    `UPDATE $id SET dx_notes = $dx_notes, files = $files, messages = $messages${newAcs.length > 0 ? ', acs = $acs' : ''}${newQuestions.length > 0 ? ', questions = $questions' : ''}`,
+    `UPDATE $id SET dx_notes = $dx_notes, files = $files, messages = $messages${newAcs.length > 0 ? ', acs = $acs' : ''}${newQuestions.length > 0 ? ', questions = $questions' : ''}${newCandidates.length > 0 ? ', merge_candidates = $merge_candidates' : ''}`,
     {
       id: keepId,
       dx_notes: newDxNotes,
@@ -3637,6 +3722,7 @@ export async function mergeTasks(
       messages: newMessages,
       ...(newAcs.length > 0 ? { acs: newAcs } : {}),
       ...(newQuestions.length > 0 ? { questions: newQuestions } : {}),
+      ...(newCandidates.length > 0 ? { merge_candidates: newCandidates } : {}),
     },
   );
 
@@ -3701,6 +3787,25 @@ export async function mergeTasks(
     keepId,
     foldId,
   });
+
+  // 4d. Drop every OTHER task's nomination of fold. `merge_candidates` holds SHORT IDS, not
+  // record links, so no REFERENCE clause reaches them and step 5 would leave entries naming a row
+  // that no longer exists — a reader sent to open a ticket that is gone. Dropped rather than
+  // repointed onto the keeper: the nomination said "these two may be one job", and the fold being
+  // folded is the answer to that, whichever third task was holding it.
+  const [nominatorRows] = await db.query<[Pick<TaskRecord, 'id' | 'merge_candidates'>[]]>(
+    'SELECT id, merge_candidates FROM task WHERE merge_candidates.other CONTAINS $sid',
+    { sid: foldSid },
+  );
+  // The keeper is NOT skipped here, unlike steps 4 and 4b: step 1 only writes `merge_candidates`
+  // when the carried set is non-empty, so a keeper whose ONLY nomination was of the fold still
+  // carries it at this point. This sweep is what clears it.
+  for (const nominator of nominatorRows ?? []) {
+    await db.query('UPDATE $id SET merge_candidates = $merge_candidates', {
+      id: nominator.id,
+      merge_candidates: (nominator.merge_candidates ?? []).filter(c => c.other !== foldSid),
+    });
+  }
 
   // 5. Delete fold — no child recursion (they were moved in step 2) — reusing the delete helpers.
   await db.query('DELETE $id', { id: foldId });

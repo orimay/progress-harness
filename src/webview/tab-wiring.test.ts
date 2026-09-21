@@ -20,7 +20,14 @@ describe('every tab is wired end to end', () => {
   }
 
   it('paints the tabs in pipeline order, with the flow board beside the board it redraws', () => {
-    expect(NAV_TABS.map(t => t.name)).toEqual(['board', 'flow', 'tasks', 'questions', 'profiles']);
+    expect(NAV_TABS.map(t => t.name)).toEqual([
+      'board',
+      'flow',
+      'tasks',
+      'questions',
+      'answers',
+      'profiles',
+    ]);
   });
 
   it('strips nothing from the shell that the names do not know about', () => {

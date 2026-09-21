@@ -50,7 +50,9 @@ function linkDep(name) {
   const src = join(projectRoot, 'node_modules', name);
   const dest = join(installed, 'node_modules', name);
   if (!existsSync(src)) {
-    console.error(`sync-installed: ${name} is not installed — skipping link (searches stay unranked).`);
+    console.error(
+      `sync-installed: ${name} is not installed — skipping link (searches stay unranked).`,
+    );
     return;
   }
   mkdirSync(dirname(dest), { recursive: true });

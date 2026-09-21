@@ -99,11 +99,16 @@
       segmented: 'inline-flex items-center rounded-lg border border-zinc-700 overflow-hidden',
       level:
         'px-2 py-1 text-[11px] font-medium transition-colors border-l border-zinc-700 first:border-l-0',
-      note: 'text-[11px] text-zinc-500',
+      note: 'text-[11px] text-zinc-400',
     },
     variants: {
       on: {
-        true: { level: 'bg-violet-600 text-white' },
+        // A RAISED NEUTRAL, not a brand fill. `bg-violet-600` made the chosen effort level the
+        // single loudest thing on the Profiles tab — louder than the account names and the role
+        // headings — for a setting that is read far less often than either. Selection is shown
+        // the way the tab bar shows it (a lighter surface and a heavier label), so colour is left
+        // to carry meaning rather than rank.
+        true: { level: 'bg-zinc-600 text-zinc-50 font-semibold' },
         false: { level: 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700' },
       },
       off: {

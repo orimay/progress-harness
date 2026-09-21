@@ -1,0 +1,574 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { FallbackRule, Profile } from '../shared/protocol.ts';
+import type { WorkerAssignment } from './harness.ts';
+import {
+  clearAllSessionLimits,
+  clearSessionLimit,
+  detectSessionLimit,
+  LIMIT_WAIT_CAP_MS,
+  LIMIT_WAIT_FLOOR_MS,
+  LIMIT_WAIT_UNKNOWN_MS,
+  limitHold,
+  limitHolds,
+  limitViews,
+  limitWaitMs,
+  noteSessionLimit,
+  pickFor,
+  RESET_MARGIN_MS,
+  sessionLimitAdvice,
+  sessionLimitLine,
+  untilInWords,
+} from './session-limit.ts';
+
+/**
+ * THE SENTENCE THAT COST SIX TASKS A PARKED QUESTION, verbatim from `.guide/harness.log` on
+ * 2026-09-21 at 22:24 (see the module header). Every other string here is from the installed
+ * Claude CLI (v2.1.275) or is the provider error opencode prints through. The point of this file is
+ * that the harness keeps recognising what the CLIs ACTUALLY print.
+ */
+const MEASURED = "You've hit your session limit · resets 1:20am (Europe/Amsterdam)";
+
+const claude = (name: string, models: string[] = ['claude-opus-5']): Profile => ({
+  name,
+  backend: 'claude',
+  models,
+});
+const opencode = (name: string, models: string[] = ['gpt-5-codex']): Profile => ({
+  name,
+  backend: 'opencode',
+  models,
+});
+const asg = (profile: Profile, model = profile.models[0]): WorkerAssignment => ({
+  role: 'task',
+  profile,
+  model,
+});
+
+beforeEach(() => {
+  clearAllSessionLimits();
+});
+
+describe('detectSessionLimit', () => {
+  it('reads the measured sentence and quotes the CLI back', () => {
+    const limit = detectSessionLimit(`some worker prose\n${MEASURED}\n`);
+    expect(limit?.kind).toBe('session');
+    expect(limit?.raw).toContain('hit your session limit');
+    expect(limit?.resetLabel).toBe('1:20am (Europe/Amsterdam)');
+    expect(limit?.resetsAt).toBeTypeOf('number');
+  });
+
+  it('reads the other budgets the CLI names, each as its own kind', () => {
+    expect(detectSessionLimit("You've hit your weekly limit")?.kind).toBe('weekly');
+    expect(detectSessionLimit('Claude usage limit reached')?.kind).toBe('usage');
+    expect(detectSessionLimit('5-hour limit reached, resets at 3pm')?.kind).toBe('usage');
+  });
+
+  it('reads the API-level error, which is what opencode prints through', () => {
+    expect(detectSessionLimit('{"type":"rate_limit_error"}')?.kind).toBe('rate');
+    expect(detectSessionLimit('HTTP 429 Too Many Requests')?.kind).toBe('rate');
+  });
+
+  it('does NOT fire on a worker discussing limits in the code it is fixing', () => {
+    expect(
+      detectSessionLimit('Added a rate limiter; the session limit for the API is configurable.'),
+    ).toBeUndefined();
+    expect(detectSessionLimit('')).toBeUndefined();
+  });
+
+  describe('the reset instant', () => {
+    it('takes a named wall-clock time in the ACCOUNT zone, not this machine', () => {
+      // 2026-09-21T20:24Z is 22:24 in Amsterdam, so 1:20am there is 2h56m away — wherever this runs.
+      const now = Date.parse('2026-09-21T20:24:00Z');
+      const limit = detectSessionLimit(MEASURED, now);
+      expect(limit?.resetsAt).toBe(now + (2 * 60 + 56) * 60_000);
+    });
+
+    it('rolls over to tomorrow when the stated hour is already past', () => {
+      const now = Date.parse('2026-09-21T20:24:00Z'); // 22:24 Amsterdam
+      const limit = detectSessionLimit(
+        'resets 9pm (Europe/Amsterdam) · session limit reached',
+        now,
+      );
+      expect(limit?.resetsAt).toBe(now + (22 * 60 + 36) * 60_000); // next 21:00 there
+    });
+
+    it('takes an epoch from the API error, in seconds or ms', () => {
+      const secs = detectSessionLimit('rate_limit_error resets_at: 1790000000');
+      expect(secs?.resetsAt).toBe(1_790_000_000_000);
+      const ms = detectSessionLimit('rate_limit_error "resets_at":"1790000000000"');
+      expect(ms?.resetsAt).toBe(1_790_000_000_000);
+    });
+
+    it('takes a relative reset as stated', () => {
+      const now = 1_700_000_000_000;
+      expect(detectSessionLimit('usage limit reached, resets in 42 minutes', now)?.resetsAt).toBe(
+        now + 42 * 60_000,
+      );
+    });
+
+    it('keeps a vague reset as words with no instant invented for it', () => {
+      const limit = detectSessionLimit("You've hit your monthly limit · resets next month");
+      expect(limit?.resetsAt).toBeUndefined();
+      expect(limit?.resetLabel).toBe('next month');
+    });
+
+    it('falls back to local time for a zone the runtime does not know', () => {
+      const limit = detectSessionLimit('session limit reached, resets at 3pm (Mars/Olympus)');
+      expect(limit?.resetsAt).toBeTypeOf('number');
+    });
+  });
+});
+
+describe('limitWaitMs', () => {
+  const now = 1_700_000_000_000;
+
+  it('waits to the stated instant plus the margin', () => {
+    expect(limitWaitMs({ kind: 'session', raw: '', resetsAt: now + 600_000 }, now)).toBe(
+      600_000 + RESET_MARGIN_MS,
+    );
+  });
+
+  it('never waits less than the floor, even for a reset already behind us', () => {
+    expect(limitWaitMs({ kind: 'session', raw: '', resetsAt: now - 60_000 }, now)).toBe(
+      LIMIT_WAIT_FLOOR_MS,
+    );
+  });
+
+  it('caps one reading, so a monthly limit is re-asked rather than slept through', () => {
+    expect(limitWaitMs({ kind: 'monthly', raw: '', resetsAt: now + 19 * 864e5 }, now)).toBe(
+      LIMIT_WAIT_CAP_MS,
+    );
+  });
+
+  it('uses the unknown interval when the cap named no time', () => {
+    expect(limitWaitMs({ kind: 'usage', raw: '' }, now)).toBe(LIMIT_WAIT_UNKNOWN_MS);
+  });
+});
+
+describe('the holds', () => {
+  const now = 1_700_000_000_000;
+  const limit = { kind: 'session' as const, raw: MEASURED, resetsAt: now + 600_000 };
+
+  it('holds the ACCOUNT, so any lane asking gets the same answer', () => {
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit, now });
+    expect(limitHold('claude:work', 'claude-opus-5', now)?.until).toBe(
+      now + 600_000 + RESET_MARGIN_MS,
+    );
+    expect(limitHold('claude:personal', 'claude-opus-5', now)).toBeUndefined();
+  });
+
+  it('re-dates rather than stacking, and keeps the first sighting', () => {
+    noteSessionLimit({ profile: 'p', limit, now });
+    const again = noteSessionLimit({
+      profile: 'p',
+      limit: { ...limit, resetsAt: now + 1_200_000 },
+      now: now + 30_000,
+    });
+    expect(again.since).toBe(now);
+    // The reset instant is absolute, so a re-reading holds to the NEW instant, not 30s past it.
+    expect(again.until).toBe(now + 1_200_000 + RESET_MARGIN_MS);
+    expect(limitHolds(now + 30_000)).toHaveLength(1);
+  });
+
+  it('drops an elapsed hold as it is read — expired and never held are one answer', () => {
+    noteSessionLimit({ profile: 'p', limit, now });
+    expect(limitHold('p', undefined, now + 3_600_000)).toBeUndefined();
+    expect(limitHolds(now + 3_600_000)).toHaveLength(0);
+  });
+
+  it('lists holds soonest first, and lets a run that got through clear one', () => {
+    noteSessionLimit({ profile: 'late', limit: { ...limit, resetsAt: now + 3_600_000 }, now });
+    noteSessionLimit({ profile: 'soon', limit, now });
+    expect(limitHolds(now).map(h => h.profile)).toEqual(['soon', 'late']);
+    clearSessionLimit('soon');
+    expect(limitHolds(now).map(h => h.profile)).toEqual(['late']);
+  });
+});
+
+describe('pickFor', () => {
+  const now = 1_700_000_000_000;
+  const work = claude('claude:work');
+  const personal = claude('claude:personal', ['claude-sonnet-5']);
+  const oc = opencode('opencode');
+  const profiles = [work, personal, oc];
+  const limit = { kind: 'session' as const, raw: MEASURED, resetsAt: now + 600_000 };
+  const pick = (fallbacks: FallbackRule[], disabledProfiles: string[] = [], from = work) =>
+    pickFor({
+      assignment: asg(from),
+      profiles,
+      fallbacks,
+      disabledProfiles,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+
+  it('returns the binding untouched when nothing is capped, and says nothing', () => {
+    const choice = pick([{ from: 'claude:work', to: 'claude:personal' }]);
+    expect(choice.assignment?.profile.name).toBe('claude:work');
+    expect(choice.hold).toBeUndefined();
+    expect(choice.reason).toBeUndefined();
+  });
+
+  it('runs the configured, permitted stand-in and announces it', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick([{ from: 'claude:work', to: 'claude:personal' }]);
+    expect(choice.assignment?.profile.name).toBe('claude:personal');
+    expect(choice.assignment?.model).toBe('claude-sonnet-5');
+    expect(choice.fellBackFrom).toBe('claude:work');
+    expect(choice.reason).toContain('running claude:personal');
+  });
+
+  it('prefers the rule for the exact model over the profile-wide one', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick(
+      [
+        { from: 'claude:work', fromModel: 'claude-opus-5', to: 'opencode', toModel: 'gpt-5-codex' },
+        { from: 'claude:work', to: 'claude:personal' },
+      ],
+    );
+    expect(choice.assignment?.profile.name).toBe('opencode');
+  });
+
+  it('waits, naming the missing rule, when the capped profile has none', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick([]);
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('no fallback is configured');
+  });
+
+  /**
+   * SUPERSEDES the 2026-09-21 two-sided consent, by the user's 2026-09-22 ruling: "we don't care
+   * which profile it switches to […] we don't need a confirmation, as we sort of give it when we
+   * set up the fallbacks." Writing the rule is the whole permission.
+   */
+  it('needs no second permission — the rule alone runs the stand-in', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick([{ from: 'claude:work', to: 'claude:personal' }]);
+    expect(choice.assignment?.profile.name).toBe('claude:personal');
+  });
+
+  /** "we need to be able to switch off the whole profile […] then it is just skipped to a further
+   *  fallback" — a disabled profile does not STOP the chain, the walk steps over it. */
+  it('steps over a switched-off profile and keeps following its rules', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick(
+      [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+      ],
+      ['claude:personal'],
+    );
+    expect(choice.assignment?.profile.name).toBe('opencode');
+  });
+
+  it('refuses a rule pointing at an account that no longer exists', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick([{ from: 'claude:work', to: 'gone' }]);
+    expect(choice.reason).toContain('does not exist');
+  });
+
+  it('refuses a cross-CLI rule with no model rather than guessing one', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick([{ from: 'claude:work', to: 'opencode' }]);
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('share no model ids');
+  });
+
+  it('follows a chain past a stand-in that is itself capped', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    noteSessionLimit({ profile: 'claude:personal', limit, now });
+    const choice = pick(
+      [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+      ],
+    );
+    expect(choice.assignment?.profile.name).toBe('opencode');
+    expect(choice.assignment?.model).toBe('gpt-5-codex');
+  });
+
+  it('stops on a chain that loops back and says so', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    noteSessionLimit({ profile: 'claude:personal', limit, now });
+    const choice = pick(
+      [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'claude:work' },
+      ],
+    );
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('loops back');
+  });
+
+  it('waits when every account in the chain is capped', () => {
+    for (const p of ['claude:work', 'claude:personal', 'opencode'])
+      noteSessionLimit({ profile: p, limit, now });
+    const choice = pick(
+      [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+      ],
+    );
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('capped as well');
+  });
+
+  /** User ruling, 2026-09-22: "Fable has a limit that Opus doesn't have." A cap on one model must
+   *  leave the other models on that account running. */
+  it('holds only the model that hit the cap, not the whole account', () => {
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-fable-5', limit, now });
+    expect(pick([]).assignment?.profile.name).toBe('claude:work');
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit, now });
+    expect(pick([]).assignment).toBeUndefined();
+  });
+
+  it('holds every model when the cap named none', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    expect(pick([]).assignment).toBeUndefined();
+  });
+
+  /**
+   * THE CASE THIS WHOLE CHANGE IS FOR. `opencode/big-pickle` cannot read images and
+   * `opencode-go/kimi-k3` on the SAME account can — a hop the old walk refused as a loop, because
+   * `seen` was keyed by profile rather than by profile+model.
+   */
+  it('falls back to a sighted model on the same account when the work needs eyes', () => {
+    const blind = 'opencode/big-pickle';
+    const sighted = 'opencode-go/kimi-k3';
+    const eyes = opencode('opencode', [blind, sighted]);
+    const choice = pickFor({
+      assignment: { ...asg(eyes), model: blind },
+      profiles: [work, personal, eyes],
+      fallbacks: [{ from: 'opencode', fromModel: blind, to: 'opencode', toModel: sighted }],
+      need: 'vision',
+      capable: (_p, m) => m === sighted,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.why).toBe('capability');
+    expect(choice.assignment?.profile.name).toBe('opencode');
+    expect(choice.assignment?.model).toBe(sighted);
+    expect(choice.reason).toContain('cannot read images');
+  });
+
+  it('says nothing at all when the bound model can already see', () => {
+    const choice = pickFor({
+      assignment: asg(oc),
+      profiles,
+      fallbacks: [],
+      need: 'vision',
+      capable: () => true,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.why).toBeUndefined();
+    expect(choice.assignment?.profile.name).toBe('opencode');
+    expect(choice.reason).toBeUndefined();
+  });
+
+  it('walks past a blind hop to the first one that can see', () => {
+    const eyes = opencode('opencode', ['opencode/big-pickle', 'blind-2', 'sees']);
+    const choice = pickFor({
+      assignment: { ...asg(eyes), model: 'opencode/big-pickle' },
+      profiles: [work, personal, eyes],
+      fallbacks: [
+        { from: 'opencode', fromModel: 'opencode/big-pickle', to: 'opencode', toModel: 'blind-2' },
+        { from: 'opencode', fromModel: 'blind-2', to: 'opencode', toModel: 'sees' },
+      ],
+      need: 'vision',
+      capable: (_p, m) => m === 'sees',
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.assignment?.model).toBe('sees');
+  });
+
+  /** "If only non-capable models are set up, give a warning" — the sentence the panel prints. */
+  it('names the gap when nothing in the chain can see', () => {
+    const eyes = opencode('opencode', ['opencode/big-pickle']);
+    const choice = pickFor({
+      assignment: { ...asg(eyes), model: 'opencode/big-pickle' },
+      profiles: [work, personal, eyes],
+      fallbacks: [],
+      need: 'vision',
+      capable: () => false,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('cannot read images');
+    expect(choice.reason).toContain('no fallback is configured');
+  });
+
+  /**
+   * BOTH OBSTACLES IN ONE WALK, which is the thing the two reasons being one mechanism is FOR: the
+   * bound model is out of tokens, the first hop can see but is capped too, the second hop is free
+   * but blind, the third is switched off, and only the fourth has both. Each earlier test moves a
+   * chain for one reason at a time; a walk that mixed them could skip for the wrong one and still
+   * look green in all of them.
+   */
+  it('advances past every hop that is capped, blind or off, to the first with sight and tokens', () => {
+    const chain = opencode('opencode', ['bound', 'capped', 'blind', 'off-model', 'both']);
+    noteSessionLimit({ profile: 'opencode', model: 'bound', limit, now });
+    noteSessionLimit({ profile: 'opencode', model: 'capped', limit, now });
+    const off = opencode('opencode-off', ['off-model']);
+    const choice = pickFor({
+      assignment: { ...asg(chain), model: 'bound' },
+      profiles: [chain, off],
+      fallbacks: [
+        { from: 'opencode', fromModel: 'bound', to: 'opencode', toModel: 'capped' },
+        { from: 'opencode', fromModel: 'capped', to: 'opencode', toModel: 'blind' },
+        { from: 'opencode', fromModel: 'blind', to: 'opencode-off', toModel: 'off-model' },
+        { from: 'opencode-off', to: 'opencode', toModel: 'both' },
+      ],
+      disabledProfiles: ['opencode-off'],
+      need: 'vision',
+      capable: (_p, m) => m !== 'blind',
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.assignment?.model).toBe('both');
+    // The cap on the BOUND pair is what set it off, so that is what the sentence leads with.
+    expect(choice.why).toBe('cap');
+    expect(choice.hold?.model).toBe('bound');
+  });
+
+  /** The mirror: the bound model can see but is capped, and the only free hop is blind. Nothing
+   *  runs — a stand-in that cannot do the work is not a stand-in. */
+  it('refuses a free but blind hop when the work needs eyes', () => {
+    const chain = opencode('opencode', ['bound', 'blind']);
+    noteSessionLimit({ profile: 'opencode', model: 'bound', limit, now });
+    const choice = pickFor({
+      assignment: { ...asg(chain), model: 'bound' },
+      profiles: [chain],
+      fallbacks: [{ from: 'opencode', fromModel: 'bound', to: 'opencode', toModel: 'blind' }],
+      need: 'vision',
+      capable: (_p, m) => m !== 'blind',
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('cannot read images either');
+  });
+
+  /** A profile the user switched off is a third reason the BOUND pair cannot serve, and it has to
+   *  say so: `why` is what the host branches on to announce the move (`runnableFor`). */
+  it('marks the move when the bound profile itself is switched off', () => {
+    const choice = pick([{ from: 'claude:work', to: 'claude:personal' }], ['claude:work']);
+    expect(choice.why).toBeDefined();
+    expect(choice.assignment?.profile.name).toBe('claude:personal');
+    expect(choice.hold).toBeUndefined();
+  });
+
+  it('carries the rule’s effort over to the stand-in', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick(
+      [{ from: 'claude:work', to: 'claude:personal', effort: 'high' }],
+    );
+    expect(choice.assignment?.effort).toBe('high');
+  });
+});
+
+describe('limitViews', () => {
+  const now = 1_700_000_000_000;
+  const work = claude('claude:work');
+  const personal = claude('claude:personal', ['claude-sonnet-5']);
+
+  it('names every lane the cap stops, and what runs instead', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 600_000, resetLabel: '1:20am' },
+      now,
+    });
+    const [view] = limitViews({
+      assignments: { task: asg(work), triage: asg(work), validate: asg(personal) },
+      profiles: [work, personal],
+      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(view.lanes.sort()).toEqual(['task', 'triage']);
+    expect(view.kind).toBe('session');
+    expect(view.resetLabel).toBe('1:20am');
+    expect(view.fallbackTo).toBe('claude:personal (claude-sonnet-5)');
+    expect(view.fallbackBlocked).toBeUndefined();
+  });
+
+  it('re-resolves the rules every frame, so a hold with no rule says why', () => {
+    noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });
+    const [view] = limitViews({
+      assignments: { task: asg(work) },
+      profiles: [work, personal],
+      fallbacks: [],
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(view.fallbackTo).toBeUndefined();
+    expect(view.fallbackBlocked).toContain('no fallback is configured');
+  });
+});
+
+describe('what the person is told', () => {
+  const now = 1_700_000_000_000;
+  const hold = noteSessionLimit.bind(null);
+
+  it('quotes the CLI and says what the harness is doing, never diagnosing the task', () => {
+    const h = hold({
+      profile: 'claude:work',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 600_000, resetLabel: '1:20am' },
+      now,
+    });
+    const line = sessionLimitLine({
+      lane: 'task',
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      hold: h,
+      subject: 'df7orkyk',
+    });
+    expect(line).toContain('out of budget');
+    expect(line).toContain(MEASURED);
+    expect(line).toContain('nothing about the task is in question');
+    expect(line).not.toMatch(/too big|blocked on|keep trying/);
+  });
+
+  it('says a stand-in is running when one is, and how to get one when not', () => {
+    const h = hold({ profile: 'p', limit: { kind: 'usage', raw: 'x' }, now });
+    expect(sessionLimitAdvice(h, 'q (m)')).toContain('you configured as its fallback');
+    expect(sessionLimitAdvice(h)).toContain('progressHarness.fallbacks');
+  });
+
+  it('phrases the wait the way a person reads a clock', () => {
+    expect(untilInWords(now + 42 * 60_000, now)).toBe('in 42m');
+    expect(untilInWords(now + 185 * 60_000, now)).toBe('in 3h 5m');
+    expect(untilInWords(now + 120 * 60_000, now)).toBe('in 2h');
+    expect(untilInWords(now - 1, now)).toBe('now');
+  });
+});
+
+/**
+ * THE WIRING, asserted on the source. Detection and the hold are worth nothing if a lane does not
+ * consult them before spawning, and that is exactly the failure that produced six parked questions
+ * — so the departures this module documents are checked where they have to hold.
+ */
+describe('the lanes actually consult the holds', () => {
+  const read = (f: string) => readFileSync(join(import.meta.dirname, f), 'utf8');
+
+  it('every lane resolves a runnable assignment before it spawns', () => {
+    const src = read('index.ts');
+    for (const lane of ['task', 'triage', 'validate'])
+      expect(src).toContain(`runnableFor('${lane}'`);
+    expect(src).toContain('reportSessionLimit(');
+  });
+
+  it('the judge is told the account is capped instead of being asked to rule', () => {
+    expect(read('supervisor.ts')).toContain('detectSessionLimit');
+    expect(read('index.ts')).toContain('verdict.limited');
+  });
+
+  it('a capped lane says so, rather than blaming an unbound profile', () => {
+    for (const f of ['task-supervisor.ts', 'triage-supervisor.ts', 'validate-supervisor.ts'])
+      expect(read(f)).toContain('skipReason');
+  });
+});

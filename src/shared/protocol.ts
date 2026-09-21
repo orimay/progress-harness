@@ -99,6 +99,46 @@ export interface RoleBinding {
   effort?: EffortLevel;
 }
 
+/**
+ * WHAT RUNS INSTEAD WHEN A PROFILE+MODEL IS CAPPED — one rule, written by the user.
+ *
+ * USER RULING, 2026-09-22: "We also want to be able to fallback to another profile in such case,
+ * if specified and allowed to be fallen back to", and: "keep in mind, that we have Claude and
+ * OpenCode, and they don't share models, so each profile/model may have a corresponding fallback."
+ *
+ * So a rule is keyed by profile AND model, not by profile alone: `claude-opus-5` on a capped Claude
+ * account has no counterpart on the opencode roster, and a stand-in chosen by profile would run
+ * whatever that CLI happens to list first. The rule is the WHOLE permission — user ruling,
+ * 2026-09-22: "we don't care which profile it switches to […] we don't need a confirmation, as we
+ * sort of give it when we set up the fallbacks." An earlier second list of consenting accounts
+ * (`fallbackTargets`) is gone; `progressHarness.disabledProfiles` replaced it with the opposite
+ * gesture, a switch that takes an account out of every chain at once.
+ *
+ * A chain is walked for a REASON, and there are two: the account is out of budget, or its model
+ * cannot do what the work needs — reading an image, above all (`opencode/big-pickle` reports no
+ * vision). Both follow these same rules in the same order.
+ *
+ * These live in `progressHarness.fallbacks`, NOT on `Profile`: profiles are derived from discovered
+ * accounts and rewritten wholesale by "Use this account" (`useAccount` in `profiles.ts`), so a
+ * policy field stored there is one click from being wiped.
+ */
+export interface FallbackRule {
+  /** The capped profile this rule covers (a `Profile.name`). */
+  from: string;
+  /** The capped model. Omitted = every model of `from` that has no rule of its own. */
+  fromModel?: string;
+  /** The profile to run instead (a `Profile.name`); it must also be a permitted target. */
+  to: string;
+  /**
+   * The model to run on `to`. Required whenever the backends differ, and refused rather than
+   * guessed when it is missing — the two CLIs share no model ids, so a stand-in with no model named
+   * would start spending on a model nobody picked (the same rule as a role binding with no model).
+   */
+  toModel?: string;
+  /** Effort for the stand-in run; unset = the CLI's default. */
+  effort?: EffortLevel;
+}
+
 /** One selectable model with what the CLI reported about it (or our annotated fallback). */
 export interface ModelInfo {
   id: string;
@@ -122,6 +162,21 @@ export interface ModelInfo {
    *  opencode's `variants`). Absent/empty = this backend reports no effort support for it, and the
    *  dashboard then offers no selector rather than a setting that would do nothing. */
   effortLevels?: EffortLevel[];
+}
+
+/**
+ * A CAPABILITY A MODEL DENIED HAVING, in its own words, during a run — user ruling, 2026-09-22:
+ * "if model says its incapable, remember." It outranks the roster's claim, because a manifest is a
+ * claim and a run is evidence, and it is cleared only by hand (`forgetIncapability`).
+ */
+export interface ObservedIncapability {
+  profile: string;
+  model: string;
+  capability: 'vision';
+  /** ISO timestamp of the first telling. */
+  at: string;
+  /** The sentence it said it in, so the user can judge the host's reading of it. */
+  evidence?: string;
 }
 
 /** Models offered by one backend we actually profiled, plus where they came from. */
@@ -185,13 +240,6 @@ export interface CaptureAttachment {
 export type WebviewIntentBody =
   | { type: 'acknowledgeNote'; noteId: string }
   /**
-   * The USER has read a RESOLVED question's answer and wants it off the answered list. The mirror
-   * of `acknowledgeNote` for the other direction. Never a delete — the host routes it through the
-   * `question` step page, whose read-back route (`acknowledge` with no task) shows the row still
-   * there afterwards.
-   */
-  | { type: 'acknowledgeQuestion'; questionId: string; taskId: string }
-  /**
    * The USER adds context to a task from the dashboard — the mid-flight half of it especially:
    * a task nobody has started reads its notes when it is dispatched, and a task somebody IS
    * executing gets the note pushed into the running worker (see `StepState.fromUser` in the
@@ -239,18 +287,111 @@ export type WebviewIntentBody =
    */
   | { type: 'discardTask'; taskId: string }
   /**
+   * THE USER MARKS A TASK FINISHED — their own ruling, not a worker's claim.
+   *
+   * The two gestures the design proto makes the PRIMARY per-row move are Done and Postpone (its
+   * list even teaches them: "swipe a task right to finish, left to postpone"), and the board had
+   * neither: it could file work, reorder it, annotate it and throw it away, and that was all. A
+   * reader who had just done a piece of work themselves had no way to say so.
+   *
+   * Routed through the `state` page with `"to":"done"` AND `"fromUser":true` — the second half is
+   * load-bearing. Bare `"to":"done"` is still refused for everyone (it redirects to
+   * `{"page":"complete"}`, which runs a check and demands a stated `checked`/`result` per
+   * criterion), because a worker's own word is not a verdict. The user's word IS: they are who the
+   * criteria were written for. The tracker records the difference rather than hiding it — the
+   * completion carries no executed check and no per-AC verification, and says so on the task.
+   *
+   * Not modal, unlike `discardTask`: this one is undone by `reopenTask` on the same row.
+   */
+  | { type: 'finishTask'; taskId: string }
+  /**
+   * THE USER ASKS SOMETHING BACK — one more turn on a note Claude has already answered, sent from
+   * the note itself on the Answers tab.
+   *
+   * USER, 2026-09-22 (msg:u0x00pgrrjj6g1wvtl6j): _"Harness 'Answers for you' has responses from
+   * LLM, but there's no way for me to ask followup questions (or trigger a task from there, if LLM
+   * sees my response leads to it)"_. The board could show an answer and take it off the screen, and
+   * that was the whole of what a reader could do with one — a reply had to be typed into the Tasks
+   * tab's capture box, where nothing said which answer it was about.
+   *
+   * Routed through `capture-message`, the SAME door `createTask` uses, and that is what serves both
+   * halves of the ask: the words land in the TRIAGE queue, and triage is what decides whether they
+   * are a question to answer with another note or work to file as a task. The host composes the
+   * note's own context into the words after the user's (see `followUpWords`), so the message can be
+   * read without opening the note it came from.
+   *
+   * It does NOT acknowledge the note. Asking something back is not being done with the answer, and
+   * the row stays on the board until the reader says so.
+   */
+  | { type: 'followUpNote'; noteId: string; ask: string }
+  /**
    * The USER changes where a task sits in the queue, by naming the task it should land NEXT TO —
    * never an absolute rank. The webview sends the neighbour because the ANCHOR is what the reader
    * acted on ("above this one"), and the tracker's ranks are midpoints nobody should have to know.
    * Exactly one of `before`/`after` is set. Routed through the `prioritize` step page, so a move
    * also gives the anchor a mark if it had none — see `prioritizeTask`.
    */
+  /**
+   * "SHOW ME THIS FILE" — one attachment's BYTES, asked for by id, so the card can paint the
+   * image or play the video instead of naming it.
+   *
+   * A separate intent rather than a field on the snapshot, and that is the whole point: the board
+   * snapshot carries every attachment's name, kind and size but never its `data` (`board-read.ts`
+   * reads `SELECT * OMIT data`), because one stored file runs to 12 MB and the snapshot is re-sent
+   * on every tracker change. The bytes travel ONCE, for the file a reader actually opened a card
+   * to look at, and the answer is the `attachment` frame below.
+   */
+  /**
+   * "SHOW ME WHAT HAPPENED BEFORE THIS WINDOW OPENED" — one page of activity FURTHER INTO THE PAST
+   * than the reader already has, asked for by the dialog's scroll loader.
+   *
+   * A separate intent rather than a bigger `BoardSnapshot.activity`, and that is the whole point:
+   * the snapshot is re-sent on every tracker change and its feed is the SESSION's (see
+   * `extension/activity.ts` — it starts empty when the window opens and holds 300 lines at most).
+   * History is read from the tracker's own `work_log`, which is the durable record those lines were
+   * written to, and it travels only when a reader has actually opened the dialog and scrolled.
+   *
+   * `before` is the ISO stamp of the OLDEST line the reader already has; the answer holds only
+   * lines strictly older than it. Omitted on the first page, which asks for the newest history
+   * there is. The answer is the `activityHistory` frame below.
+   */
+  | { type: 'loadActivityHistory'; before?: string; limit?: number }
+  | { type: 'loadAttachment'; attachmentId: string }
   | { type: 'lookAgain'; role: WorkerRole }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
   | { type: 'parkAnswer'; taskId: string; questionId: string; answer: string }
+  /**
+   * THE USER SETS A TASK ASIDE — the proto's "postpone", the mirror of `finishTask`.
+   *
+   * Routed through the `state` page with `"to":"feedback"`: a live state (the work is still owed)
+   * that the router will not serve, because `dfsLeaf` only ever hands out a task in `open`. So the
+   * row stops being dispatched without being archived, and the board paints it under `Parked`
+   * beside the question-held rows — the same group, because to a reader they are the same fact:
+   * nothing moves here until you come back to it.
+   *
+   * Undone by `reopenTask`, which is why this one is not modal either.
+   */
+  | { type: 'parkTask'; taskId: string }
   | { type: 'pickOpencode' }
   | { type: 'refreshAccounts' }
   | { type: 'removeClaudeAccount'; accountId: string }
+  /**
+   * THE USER BRINGS A TASK BACK — off `done`, off `archive`, off `feedback` and into `open`, where
+   * the router can serve it again.
+   *
+   * The half that made the other two safe to offer without a confirmation, and the half the board
+   * has been missing since `discardTask` landed: archiving was documented there as "a one-way trip
+   * as far as the dashboard is concerned". It is not one any more.
+   *
+   * `{"page":"state","to":"open"}`, which already knows what reopening costs: a task coming back
+   * from `done`/`validating` has its stale per-AC checks cleared and a note stamped saying the
+   * prior completion evidence no longer holds (see `runState`).
+   *
+   * NOT offered on a question-held row. That state is written by a DB event off the unanswered
+   * count, so setting it to `open` would be reverted by the tracker within the same write — the
+   * way back from there is answering the question, on the Questions tab.
+   */
+  | { type: 'reopenTask'; taskId: string }
   | { type: 'resubscribe' }
   /** Stop every worker NOW — distinct from pause, which only stops the next one. Also pauses, so
    *  the lanes do not immediately spawn replacements for the ones just stopped. */
@@ -269,6 +410,26 @@ export type WebviewIntentBody =
       model?: string;
       effort?: EffortLevel;
     }
+  /**
+   * WHAT TO RUN WHEN `from` (optionally only on `fromModel`) CANNOT SERVE — out of budget, or
+   * unable to read what the work carries. `to: ''` removes the rule, so choosing and unchoosing a
+   * stand-in are the same gesture, and the panel's own remove button sends exactly that.
+   */
+  | {
+      type: 'setFallbackRule';
+      from: string;
+      fromModel?: string;
+      to: string;
+      toModel?: string;
+      effort?: EffortLevel;
+    }
+  /** Switch a whole account on or off — user ruling, 2026-09-22: "we need to be able to switch off
+   *  the whole profile […] then it is just skipped to a further fallback". Switching off leaves
+   *  every rule pointing at it exactly where it was; the chain steps over it and keeps walking. */
+  | { type: 'setProfileEnabled'; profile: string; enabled: boolean }
+  /** Forget a capability this model once denied having — the one way out for a model that gains
+   *  sight in a later release. The roster re-claiming it does NOT clear it by itself. */
+  | { type: 'forgetIncapability'; profile: string; model: string; capability: 'vision' }
   | { type: 'setTrackerRoot'; dir: string }
   /** "Sign in again": run the browser sign-in for an account that ALREADY exists, in its own
    *  config directory. The same flow as adding one, minus making the directory — this is what a
@@ -293,6 +454,23 @@ export type WebviewIntentBody =
    * `extension/folder-ownership.ts` for why the hand-off is ordered that way.
    */
   | { type: 'takeOverFolder' }
+  /**
+   * THE ANSWER LEADS TO WORK — a task filed from the note the reader is looking at, the other half
+   * of the same ask `followUpNote` serves. USER, 2026-09-22 (msg:u0x00pgrrjj6g1wvtl6j): _"…or
+   * trigger a task from there, if LLM sees my response leads to it"_.
+   *
+   * `ask` is the reader's own framing and MAY BE EMPTY, unlike `followUpNote`'s: the note's
+   * ask/answer are grounding enough on their own, and the press is the instruction. The host
+   * composes both into the words (see `taskFromNoteWords`).
+   *
+   * Routed through `capture-message` like every other door onto triage, so what lands is a MESSAGE
+   * and triage is still what writes the task — the webview does not get to file work directly, and
+   * the acceptance criteria are derived where every other task's are.
+   *
+   * It does NOT acknowledge the note, for the same reason a follow-up does not: making work out of
+   * an answer is not being done with it.
+   */
+  | { type: 'createTaskFromNote'; noteId: string; ask: string }
   /** "Delete account": forget an ADDED Claude account entirely — its stored profile, and the
    *  config directory holding its sign-in. The account id is all that travels: the host derives
    *  the directory from it and refuses anything that is not one of its own, so no path the webview
@@ -314,6 +492,24 @@ export type WebviewIntent = WebviewIntentBody & { id?: string };
 
 /** Host -> webview state pushes. */
 export type HostMessage =
+  /**
+   * ONE ATTACHMENT'S BYTES, answering one `loadAttachment`. Base64 without the `data:` prefix —
+   * the same encoding the tracker stores and `CaptureAttachment` sends the other way — plus the
+   * MIME the webview needs to build the `data:` URL it hands an `<img>` or a `<video>`.
+   *
+   * No error field: a file that cannot be read fails the intent, so the refusal reaches the same
+   * `intentFailed` channel as every other one and the card says so where the reader is looking.
+   */
+  /**
+   * ONE PAGE OF PAST ACTIVITY, answering one `loadActivityHistory`. Newest first, every line
+   * strictly older than the `before` the request named — echoed back so a page that arrives after
+   * the reader has scrolled on can still be placed.
+   *
+   * `more` is false only when the host has reached the end of the history it can read: the dialog
+   * stops asking then and says so, instead of firing a request at every scroll event forever.
+   */
+  | { type: 'activityHistory'; before?: string; events: ActivityEvent[]; more: boolean }
+  | { type: 'attachment'; id: string; mime: string; data: string }
   | { type: 'error'; message: string }
   /**
    * ONE INTENT, FINISHED. `ok` carries no payload on purpose: what changed arrives as a snapshot
@@ -340,6 +536,33 @@ export type HostMessage =
  * source of truth for the UI; it is rebuilt and pushed whenever the tracker or agent world
  * changes.
  */
+/**
+ * ONE CAPPED ACCOUNT, as the board paints it. Everything here is a fact, not a diagnosis: the
+ * harness never tells the reader what to do about a cap beyond what they already configured.
+ */
+export interface LimitView {
+  /** The profile (account) on hold — `Profile.name`. */
+  profile: string;
+  /** Which cap the CLI named: session, weekly, monthly, fast, usage or rate. */
+  kind: string;
+  /** The CLI's own sentence, quoted. The board shows it because a paraphrase of a provider's
+   *  limit message is a guess about somebody else's billing. */
+  raw: string;
+  /** Epoch ms the hold runs to — the board counts down to it locally, so the number moves without
+   *  a repaint from the host. */
+  until: number;
+  /** The CLI's own phrase for the reset ("5pm (America/New_York)"), when it gave one. */
+  resetLabel?: string;
+  /** Lanes bound to this account, so the row can say what is actually stopped. */
+  lanes: WorkerRole[];
+  /** What is running in its place, "profile (model)", when a configured fallback took over. */
+  fallbackTo?: string;
+  /** Why no fallback is running, when none is — a missing rule, a target the user has not
+   *  permitted, a cross-CLI rule with no model named, a chain that loops, or a chain whose every
+   *  account is capped too. One sentence, already written for a person. */
+  fallbackBlocked?: string;
+}
+
 export interface BoardSnapshot {
   connected: boolean;
   projectDir: null | string;
@@ -368,14 +591,6 @@ export interface BoardSnapshot {
    *  acknowledged yet — the INVERSE direction from `questions`. Acknowledging one takes it off
    *  this list without deleting the row. */
   notes: BoardNote[];
-  /** Questions ALREADY RESOLVED — the user's own answers and workers' evidence-backed settlements
-   *  — that the user has not acknowledged yet. The other end of a question's life from
-   *  `questions`: that list is a queue to work, this one is a feed to read. Capped (see
-   *  `answeredQuestionsMore`) because the tracker carries hundreds of historical resolutions. */
-  answeredQuestions: BoardAnsweredQuestion[];
-  /** How many more answered-unacknowledged questions exist beyond the ones in
-   *  `answeredQuestions`. Zero = the list is complete. */
-  answeredQuestionsMore: number;
   agents: BoardAgent[];
   /**
    * What has happened so far this session, newest first — worker starts and returns, lane holds,
@@ -391,6 +606,15 @@ export interface BoardSnapshot {
     profiles: Profile[];
     /** Who does which kind of work. */
     roles: RoleBinding[];
+    /**
+     * WHAT RUNS WHEN A PROFILE CANNOT SERVE — capped, or blind to the file the work carries. The
+     * rules are the map (`progressHarness.fallbacks`); `disabledProfiles` is the switch that takes
+     * an account out of every chain without touching them; `observedIncapable` is what the host
+     * LEARNED from a run, which outranks any roster's claim about a model.
+     */
+    fallbacks: FallbackRule[];
+    disabledProfiles: string[];
+    observedIncapable: ObservedIncapability[];
     activeProfile: string;
     /** Every account this machine can run workers as, already in panel order (see
      *  `enumerateAccounts`). A CLI that is not installed contributes no rows, so "one group per
@@ -511,6 +735,130 @@ export interface BoardTaskAttachment {
   description?: string;
 }
 
+/**
+ * ONE MESSAGE A TASK WAS FILED FROM — the words that caused it, verbatim.
+ *
+ * A task is written BY an agent, out of something a person said; the `ask` on the card is already
+ * that agent's restatement. The user's own sentence is a separate row (`MessageRecord`) the task
+ * points at, and until now the only reader of it was the terminal (`linkedMessages` in
+ * `tracker/display.ts`, printed at the top of every `{"page":"start"}`) — so a person reading the
+ * task on the board could not see what they had actually asked for, only what was made of it (user
+ * report, 2026-09-21).
+ *
+ * The `text` is carried IN FULL and never truncated, for the same reason `messageRowFull` fences
+ * it rather than clipping it to 80 characters: a task is judged against the ask, and a clipped ask
+ * is one somebody will act on the wrong half of. The card puts it behind a disclosure instead.
+ */
+export interface BoardTaskMessage {
+  /** The `msg:……` short id, the handle every tracker page addresses this message by — so a reader
+   *  can quote it straight back at an agent. */
+  id: string;
+  /** The message body, verbatim and complete. Rendered as markdown, like every other tracker
+   *  prose field. */
+  text: string;
+  /** ISO stamp of when it was said, for the "when was this asked" the card prints. */
+  createdAt?: string;
+  /**
+   * Whether triage has already consumed this message. TRUE = context only, there is nothing to do
+   * with it here; FALSE = it is still the triage lane's to process. Both states are said in WORDS
+   * on the card and not left to be inferred, exactly as `linkedMessages` says them: linking IS
+   * triage in the usual case, but AC-first triage links with `markProcessed: false` and the
+   * message stays the unprocessed head — so neither reading can be assumed of the other.
+   */
+  triaged: boolean;
+  /** How many shared-context entries (IDE selections, images) came with it. Absent/0 = none; the
+   *  entries themselves live behind the terminal's `chain` page, so the card reports the count
+   *  rather than pretending to show them. */
+  contextCount?: number;
+}
+
+/**
+ * ONE EMBEDDED QUESTION ON A TASK, resolved or not, as the task card paints it.
+ *
+ * A question LIVES ON the task it is about (`TaskQuestion`), so the decisions a piece of work
+ * turned on are part of that work's record — and the board showed none of them on the task: the
+ * Questions tab carried the OPEN queue across every task and nothing else durable, so a question
+ * already answered was readable nowhere but a terminal (user report, 2026-09-21: "task view
+ * doesn't show all the relevant things … questions and answers").
+ *
+ * Distinct from `BoardQuestion` — that is a queue, filtered to what is still unanswered and
+ * addressed to the user; this is one task's OWN history, unfiltered, in the order the tracker
+ * stores it. It is also the ONLY place a resolved question is readable on the board, since the
+ * separate feed of unacknowledged resolutions was removed (user ruling, 2026-09-22).
+ */
+/**
+ * THE SUMMARY THAT MARKS A TASK HELD FOR A DESCRIPTION — written by the host when nothing in reach
+ * can read an attached image, and read by the board to paint that image beside the question.
+ *
+ * It lives in shared code because both ends turn on the same string and neither may import the
+ * other: the extension writes it (`vision-gate.ts`), the webview recognises it (`TaskRow.vue`).
+ * USER RULING, 2026-09-22: "make task blocked until user describes what is on image (and let
+ * preview it)" — the preview is only findable through this marker.
+ */
+export const VISION_HOLD_SUMMARY = 'no model in use can read the attached file';
+
+export interface BoardTaskQuestion {
+  /** The `q……` handle — what `{"page":"answer"}` addresses this question by, so a reader can quote
+   *  it straight back at an agent. */
+  id: string;
+  ask: string;
+  /** The tracker's own ~10-word summary. Carried because `VISION_HOLD_SUMMARY` identifies the one
+   *  question the card paints an image beside. */
+  summary?: string;
+  /** Done-when for the answer: what an answer has to settle. Shown while the question is open. */
+  verify?: string;
+  /** ISO timestamp of when it was parked. */
+  askedAt?: string;
+  /** The USER's answer, verbatim, and nothing else ever — a settlement is `settled` below, kept
+   *  apart exactly as the tracker keeps it so no surface can render an agent's reasoning as
+   *  something the user said. */
+  answer?: string;
+  /** ISO timestamp of the answer. */
+  answeredAt?: string;
+  /** The resolution recorded EVIDENCE determined, written by a worker. Never the user's words. */
+  settled?: string;
+  /** WHAT determined `settled` — the row, file or measurement a reader can go and check. */
+  settledBy?: string;
+  /** Set when the recorded `answer` was RETRACTED as wrong: the replacement it was retracted into.
+   *  The answer itself stays readable (it is the user's, and is never rewritten); this is what
+   *  stops it being read as current, and a card that painted it unmarked would be handing a reader
+   *  a wrong instruction. */
+  answerRetractedTo?: string;
+  /** WHAT says the retracted answer was wrong — normally the user's own later words, quoted. */
+  answerRetractedBy?: string;
+}
+
+/**
+ * ONE CRITERION A WORKER VERIFIED, AND WHAT IT VERIFIED IT WITH — the board's copy of the tracker's
+ * `PersistedAcCheck`.
+ *
+ * The evidence travels with the state on purpose: a tick nobody can interrogate is the same
+ * unexplained glyph the numbered list was built to get rid of. `checked` is the command run or the
+ * file+lines read, `result` is what came back — the two halves a reader needs to decide whether to
+ * believe the tick.
+ */
+export interface BoardTaskAcCheck {
+  /** 1-based index into `acs` — the same number the `AC N` label paints and `complete` indexes. */
+  ac: number;
+  checked: string;
+  result: string;
+}
+
+/**
+ * ANOTHER TASK, NAMED WELL ENOUGH TO BE RECOGNISED — what a relation points at.
+ *
+ * An id alone is not a relation a reader can use: `part of av16v0` says a parent exists and nothing
+ * about what it is, so the row still has to be left to find out. The one-liner travels with the id
+ * for the same reason the state pill carries a word as well as a colour.
+ */
+export interface BoardTaskRef {
+  /** The full tracker id — the same handle `BoardTask.id` carries, so a reader can look it up. */
+  id: string;
+  /** The task's `summary`, its `ask` when it has none, and its id when it has neither. Never
+   *  empty: a chip reading `part of` with nothing after it is worse than no chip. */
+  summary: string;
+}
+
 export interface BoardTask {
   id: string;
   ask: string;
@@ -526,6 +874,19 @@ export interface BoardTask {
   acs?: string[];
   tags?: string[];
   acsTotal?: number;
+  /**
+   * WHICH criteria are already closed — the per-item state that makes the list above a checklist
+   * instead of a numbered paragraph list. One entry per criterion a worker has VERIFIED: `ac` is
+   * its 1-based index into `acs`, `checked` what was actually run or read, `result` what that
+   * showed. Read straight off the tracker's own durable record (`TaskRecord.ac_checks`, written
+   * mid-work by `{"page":"ac"}` and cleared when a done task is reopened), so a tick on the board
+   * and the terminal's "Per-AC progress" line are the same fact and cannot drift apart.
+   *
+   * Absent or empty means nothing is verified yet — the normal state of a task nobody has worked.
+   * It never means "the board does not know": every task the host sends carries this field when it
+   * has any checks at all.
+   */
+  acChecks?: BoardTaskAcCheck[];
   /** The precedence rank AS PRINTED (2 decimals) — a label, never an ordering key. */
   priority?: string;
   /**
@@ -551,6 +912,49 @@ export interface BoardTask {
    * "Attachments (0)" heading.
    */
   attachments?: BoardTaskAttachment[];
+  /**
+   * The messages this task was FILED FROM — what the user actually said, oldest first, in the
+   * order the task stores them. Absent when the task was filed from none (agents file tasks on
+   * each other's behalf too), so no card paints an empty heading.
+   *
+   * Never folded into `ask`: the ask is an agent's restatement of this, and a reader checking
+   * whether the restatement is faithful needs both side by side.
+   */
+  messages?: BoardTaskMessage[];
+  /**
+   * The decisions this task turned on — every embedded question it carries, open and resolved,
+   * in the order the tracker stores (and prints) them. Absent when the task carries none, for the
+   * same reason `notes` is: no card paints an empty "Questions (0)" heading.
+   */
+  questions?: BoardTaskQuestion[];
+  /**
+   * WHAT THIS TASK IS PART OF — the task its `parent` edge points at, or absent when it is a root.
+   *
+   * Without it a subtask reads as free-standing work: the board's list is flat, so the one thing
+   * that says a row is a piece of something bigger — and therefore why it is small, and what
+   * finishing it serves — was readable nowhere but a terminal.
+   */
+  parent?: BoardTaskRef;
+  /**
+   * HOW MANY OF THIS TASK'S CHILDREN ARE STILL UNFINISHED. Absent (never `0`) when none are: a
+   * parent whose children have all landed is not waiting on anything, and a row saying `0 subtasks
+   * left` spends a line to say nothing.
+   *
+   * UNFINISHED ONLY, not `2 of 5`. The board is read from the live task set, so children that are
+   * done or archived are not in the rows this is counted over; the total would cost a second query
+   * per parent, and the number a reader is asking for — what stands between this task and done — is
+   * this one.
+   */
+  children?: number;
+  /**
+   * THE TASKS THIS ONE IS WAITING ON, and only the ones that are still waits: a `blocked_by` edge
+   * pointing at finished work holds nothing and is dropped here, by the tracker's own
+   * `openBlockers` rule rather than a second opinion of it.
+   *
+   * Absent when the task waits on nothing. Note this is not `linked`, which is a COUNT of every
+   * `blocked_by` and `related_to` edge whatever state the other end is in.
+   */
+  blockedBy?: BoardTaskRef[];
 }
 
 /** An open embedded question the dashboard can answer while workers keep running. */
@@ -575,29 +979,6 @@ export interface BoardNote {
   answeredAt?: string;
 }
 
-/**
- * One question whose decision is already made, waiting to be READ. `answer` is the user's own
- * words; `settled` is what recorded evidence determined, written by a worker — they are kept
- * apart here exactly as they are in the tracker, so no surface can render an agent's reasoning as
- * something the user said.
- */
-export interface BoardAnsweredQuestion {
-  /** The `TaskQuestion.id` — `q` + 6 chars, the selector the acknowledge route accepts. */
-  id: string;
-  /** Short id of the task the question is parked on. */
-  taskId: string;
-  ask: string;
-  /** The USER's answer, verbatim. Absent when the question was settled rather than answered. */
-  answer?: string;
-  /** The resolution recorded EVIDENCE determined. Absent when the user answered. */
-  settled?: string;
-  /** What determined `settled` — present whenever `settled` is. */
-  settledBy?: string;
-  /** ISO timestamp of the resolution (the answer's, else the settlement's), for newest-first
-   *  ordering. */
-  resolvedAt?: string;
-}
-
 export interface BoardAgent {
   /** e.g. `guide-worker` / `guide-triage-worker` / `guide-validate-worker` */
   name: string;
@@ -614,6 +995,17 @@ export interface BoardAgent {
   taskSummary?: string;
   /** When this worker started, ISO — the board prints how long it has been running. */
   startedAt?: string;
+  /**
+   * When the run ENDED, ISO — set on `returned`/`failed` and on nothing else, so it is present
+   * exactly when `alive` is false.
+   *
+   * USER REPORT, 2026-09-22: "worker validate done (261s) is not ticking the time". The `(261s)` in
+   * `briefed` is the run's final duration, written once by the host and correct forever; the row's
+   * only LIVE counter was gated on `alive`, so the instant a worker returned every moving number on
+   * its row disappeared and the row froze. This is the stamp the "ended Xs ago" counter ticks
+   * against — the duration of a finished run cannot move, but how long ago it finished can.
+   */
+  endedAt?: string;
   /**
    * The tracker page the worker itself last asked for (`start`, `progress`, `complete`, …). The
    * only line on the row that comes from the WORKER rather than from the host watching it.
@@ -791,6 +1183,16 @@ export interface LaneState {
    * backlog behind it has to say what it is waiting for, not just that it is waiting.
    */
   laneReason?: { task?: string; triage?: string; validate?: string };
+  /**
+   * ACCOUNTS OUT OF BUDGET RIGHT NOW, soonest reset first — empty/absent when none are.
+   *
+   * On the board this is not an error: it is a clock. A capped account is coming back at a stated
+   * time, by itself, with nothing wrong with the work — so the row says which account, until when,
+   * which lanes are waiting on it, and what (if anything) is running in its place. That last part
+   * is the difference between this and every other "lane not working" surface: a fallback is only
+   * ever run because the user configured it, so the board names it rather than hiding it.
+   */
+  limits?: LimitView[];
   /**
    * Per-lane "under supervision" — present only while that lane's worker is silent and the
    * supervisor is judging it. Absent the moment the worker speaks again or returns. See

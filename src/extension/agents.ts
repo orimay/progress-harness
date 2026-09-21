@@ -100,10 +100,11 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
   // failed to do) can be older than its own spawn, so a new run carries nothing across.
   const previous = update.state === 'starting' ? undefined : agents.get(update.agent);
   const taskId = shortTaskId(update.taskId);
+  const ended = update.state === 'returned' || update.state === 'failed';
   const row: BoardAgent = {
     name: update.agent,
     role: laneOf(update),
-    alive: update.state !== 'returned' && update.state !== 'failed',
+    alive: !ended,
     briefed: update.message,
     // A host update carries no step of its own ("spawning…", "done (42s)"), and must not erase the
     // last thing the worker itself said — the row would otherwise lose its only worker-sourced line
@@ -117,6 +118,11 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
       update.state === 'starting' || !previous?.startedAt
         ? new Date().toISOString()
         : previous.startedAt,
+    // Stamped once, on the update that ENDS the run, and kept by every later update about the same
+    // finished worker — a second `returned` (the host says it more than once: the process exit and
+    // the outcome line) must not reset the "ended Xs ago" counter the board ticks against it. A new
+    // run clears it by construction: `previous` is dropped on `starting`.
+    endedAt: ended ? (previous?.endedAt ?? new Date().toISOString()) : undefined,
   };
   if (taskId) heldTasks.add(taskId);
   agents.set(update.agent, row);

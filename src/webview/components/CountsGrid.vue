@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { HEADING, SURFACE } from '../hierarchy';
   import type { BoardCounts } from '../../shared/protocol.ts';
   import { COUNT_GROUPS } from '../useBoard';
 
@@ -32,14 +33,16 @@
 
   const uiFn = tv({
     slots: {
-      panel: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-3',
+      panel: `${SURFACE.panel} space-y-5`,
+      // 20px between the two groups against 8px inside one: a group has to read as a group
+      // before its tiles can be read against each other (proximity).
       group: 'space-y-2',
-      groupTitle: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
+      groupTitle: HEADING.group,
       grid: 'grid grid-cols-2 lg:grid-cols-4 gap-2',
       card: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-3 py-2 min-w-0',
       value: 'text-xl font-semibold tabular-nums leading-none',
       label: 'text-[12px] font-medium text-zinc-200 mt-1',
-      hint: 'text-[11px] text-zinc-500',
+      hint: 'text-[11px] text-zinc-400',
     },
     variants: {
       tone: {
@@ -51,8 +54,9 @@
       },
       zero: {
         // A zero is real information ("nothing is waiting"), but it must not shout as loudly as a
-        // number that needs acting on.
-        true: { value: 'text-zinc-600' },
+        // number that needs acting on — and the TILE steps back with its number, or a grid where
+        // three of seven counts are zero still reads as seven things demanding attention.
+        true: { value: 'text-zinc-450', card: 'border-zinc-800/40 bg-zinc-950/20', label: 'text-zinc-400' },
         false: {},
       },
     },
@@ -82,7 +86,7 @@
         <div
           v-for="item in group.items"
           :key="item.key"
-          :class="ui.card()"
+          :class="ui.card({ zero: counts[item.key] === null || counts[item.key] === 0 })"
           :title="counts[item.key] === null ? UNREAD_TITLE : item.title"
           :aria-label="`${item.label}: ${counts[item.key] ?? 'not read'} — ${counts[item.key] === null ? UNREAD_TITLE : item.title}`"
         >
@@ -96,7 +100,9 @@
           >
             {{ counts[item.key] ?? '—' }}
           </div>
-          <div :class="ui.label()">{{ item.label }}</div>
+          <div :class="ui.label({ zero: counts[item.key] === null || counts[item.key] === 0 })">
+            {{ item.label }}
+          </div>
           <div :class="ui.hint()">{{ item.hint }}</div>
         </div>
       </div>

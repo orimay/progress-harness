@@ -49,7 +49,7 @@
       title: 'text-xs font-semibold text-zinc-300',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
       rows: 'space-y-2',
-      empty: 'text-xs text-zinc-500 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
+      empty: 'text-xs text-zinc-400 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
       add: 'ml-auto rounded-lg text-[11px] font-medium px-2.5 py-1 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 disabled:cursor-progress',
     },
   });

@@ -158,15 +158,29 @@ async function readHelpIndex(): Promise<string> {
 }
 
 /**
- * The actual WORK page of the in-progress task, rendered by the tracker as a resume brief — the
+ * The actual WORK page of the task being resumed, rendered by the tracker as a resume brief — the
  * equivalent of `readNext` for the RESUME case, so the brief can hand the resumed worker the full
- * current contract (body, ACs, its own work log) without a first navigation call. `probe:true`
- * keeps it read-only: the router's claim-on-read branch is what `next` feeds, and resume must
- * never claim a second task — the one being resumed is already in_progress.
+ * current contract (body, ACs, its own work log) without a first navigation call.
+ *
+ * THE TASK ID IS WHAT MAKES THIS READ-ONLY, and the first cut got that wrong in a way that was
+ * silent: it sent a BARE `{"page":"work","role":"task","probe":true}`, reasoning that `probe` kept
+ * the read from claiming. The `work` page does not accept `probe` (`PAGE_FIELDS` in
+ * `src/tracker/step.ts` gives it `task` alone), so every call was REFUSED with a field error,
+ * `runGuide` threw, the `catch` returned '' — and each resumed worker got the literal fallback
+ * string `{"page":"work","role":"task"}` instead of its brief, paying a round trip for what the
+ * brief was built to hand it. Nothing logged, because an empty work page reads exactly like a
+ * tracker that is merely unreachable.
+ *
+ * Naming the task is also the RIGHT guard, which `probe` only pretended to be: a bare
+ * `{"page":"work"}` falls through to `runRouter`, whose task-lane branch CLAIMS the next leaf when
+ * no task is active — precisely what a resume must never do. With `"task"` set, `runWork` resolves
+ * that one row and renders it; it never routes and never claims. So no id means no read: the
+ * fallback text is correct there, and it is the one case where the worker should navigate itself.
  */
-async function readWorkPage(): Promise<string> {
+async function readWorkPage(taskId?: string): Promise<string> {
+  if (taskId === undefined) return '';
   try {
-    return await runGuide(['step', JSON.stringify({ page: 'work', role: 'task', probe: true })], {
+    return await runGuide(['step', JSON.stringify({ page: 'work', task: taskId })], {
       timeoutMs: 30_000,
     });
   } catch {
@@ -425,7 +439,7 @@ async function briefText(
 ): Promise<string> {
   const next = role === 'task' || role === 'triage' ? await readNext() : '';
   const index = role === 'task' || role === 'triage' ? await readHelpIndex() : '';
-  const work = resume ? await readWorkPage() : '';
+  const work = resume ? await readWorkPage(taskId) : '';
   const roleLine =
     role === 'triage'
       ? `TRIAGE worker: turn ONE unprocessed message into tasks. Never execute tasks.${messageId ? ` You were spawned for ${messageId} — work that message only.` : ''} One message per wake, then return.`
@@ -461,9 +475,10 @@ async function briefText(
     'It leaves a working run alone. What it cannot see, it may stop, and a stopped run loses everything it has not logged: ' +
     'the supervisor then decides what happens to the task — it may split it into subtasks, hand it back, or freeze it with ' +
     'a question until the user answers. ' +
-    'So if a step is genuinely long (a build, a big read, a long test run), log what you are about to do BEFORE you start ' +
-    'it, and log again as soon as it returns — that one line is the difference between a supervisor that sees a test run ' +
-    'and one that sees nothing at all. ' +
+    'BEFORE any step that can take minutes (a build, a big read, a long test run), log on the task page what you are about ' +
+    'to do, and log again as soon as it returns — that one line is the difference between a supervisor that sees a test ' +
+    'run and one that sees nothing at all. This is a hard rule, not a suggestion: the supervisor cannot tell slow from ' +
+    'stuck, and you are the only one who can.' +
     'ALSO record WHY in the same log, prefixed inside "text": "[finding] <what you learned that was not obvious>" ' +
     'when you discover something, and "[decision] <what you chose and why>" when you discard an approach or pick one. ' +
     'A later resume and the validator read exactly these words, so write them for an engineer who was not in the room.';

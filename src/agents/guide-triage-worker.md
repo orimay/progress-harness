@@ -43,7 +43,7 @@ NO HOLD. Nothing blocks you back in — not a running task worker, not a queued 
 - Place new/enriched task against existing work: `{"page":"order"}` to check, `{"page":"prioritize","task":"<id>","before"/"after"/"first":...}` or `{"page":"depends","task":"<id>","on":["<blocker-id>"]}` for hard dependency.
 - If message CHANGES in-progress task, use change notice via step page (worker told on next tool call).
 - NEVER commit — not even with `bin/jj-commit`, and never what you did not write: a background triage worker once committed the FOREGROUND task worker's half-written tree, and you cannot tell that tree apart from your own. Never Edit/Write task state directly.
-- Any redirect you will read back gets a UNIQUE path — `mktemp -t <purpose>`, or a filename carrying the message id. The scratchpad is SHARED by every worker in the session, so a conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from an earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so a failed `cd` cannot reach the read. `bin/vp-test` is the pattern: `mktemp` + `trap rm` + prove the run happened by grepping for the runner's own summary.
+- Any redirect you will read back gets a UNIQUE path — `mktemp -t <purpose>`, or a filename carrying the message id. The scratchpad is SHARED by every worker in the session, so a conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from an earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so a failed `cd` cannot reach the read. `scripts/vp-test` is the pattern: `mktemp` + `trap rm` + prove the run happened by grepping for the runner's own summary.
 
 ## What you write down
 

@@ -2,12 +2,16 @@
   import { tv } from 'tailwind-variants';
   import { computed, onMounted, ref } from 'vue';
   import type { HostMessage } from '../shared/protocol.ts';
+  import { acceptActivityHistory } from './activity-history';
+  import { acceptMedia } from './attachment-media';
   import { applyFrame, board, send } from './board-store';
   import { boardReady } from './boot';
   import { acceptHostMessage, onIntentFailure } from './bridge';
+  import AnswersTab from './components/AnswersTab.vue';
   import BoardTab from './components/BoardTab.vue';
   import ErrorBanner from './components/ErrorBanner.vue';
   import FlowTab from './components/FlowTab.vue';
+  import ImagePreviewDialog from './components/ImagePreviewDialog.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import TasksTab from './components/TasksTab.vue';
@@ -24,6 +28,7 @@
     flow: FlowTab,
     tasks: TasksTab,
     questions: QuestionsTab,
+    answers: AnswersTab,
     profiles: ProfilesTab,
   };
 
@@ -47,6 +52,12 @@
     });
     window.addEventListener('message', (ev: MessageEvent<HostMessage>) => {
       acceptHostMessage(ev.data);
+      // One attachment's bytes, answering a card that asked to show it. Its own door because it is
+      // neither a board frame nor an ack: nothing about the board changed, one file arrived.
+      acceptMedia(ev.data);
+      // One page of activity from BEFORE this window opened, answering a dialog that scrolled for
+      // it. Its own door for the same reason: nothing about the board changed, a page arrived.
+      acceptActivityHistory(ev.data);
       // Both board frames go through one door: a whole snapshot, or a patch on top of the last one
       // (see `applyFrame` — a patch that cannot be trusted asks for a whole board instead of being
       // folded, and the board stays as it was until that arrives).
@@ -144,7 +155,7 @@
       headerRow: 'flex items-center justify-between gap-2 flex-wrap',
       brand: 'flex items-center gap-2 min-w-0',
       title: 'text-base font-bold tracking-tight whitespace-nowrap',
-      subtitle: 'text-xs text-zinc-500 truncate min-w-0 hidden sm:inline',
+      subtitle: 'text-xs text-zinc-400 truncate min-w-0 hidden sm:inline',
       pills: 'flex items-center gap-2 flex-wrap',
       // `overflow-x-auto`: this same shell also renders in the activity-bar view, which is narrow
       // enough that the four tabs do not fit — there they scroll sideways instead of disappearing.
@@ -168,7 +179,7 @@
       },
       kind: {
         prompt: { tabBadgeClass: 'text-violet-300' },
-        count: { tabBadgeClass: 'text-zinc-500' },
+        count: { tabBadgeClass: 'text-zinc-300' },
       },
     },
     defaultVariants: { tone: 'neutral', active: false, kind: 'count' },
@@ -259,5 +270,11 @@
         :send="send"
       />
     </main>
+
+    <!-- ONE full-size image view for the whole panel, opened by whichever surface was clicked (a
+         task card's attachments, a held question's file, a thumbnail under the capture box). It
+         lives here rather than on the cards because only one image is ever up at a time and a
+         `<dialog>` per row would be one more element in the DOM for every task on the board. -->
+    <ImagePreviewDialog />
   </div>
 </template>

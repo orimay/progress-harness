@@ -1,0 +1,124 @@
+import type { Surreal } from 'surrealdb';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { TaskRecord } from '../tracker/db/schema.ts';
+import { readBoard } from '../tracker/db/board-read.ts';
+import { createMemDb } from '../tracker/db/engine.ts';
+import { addBlockers, insertTask } from '../tracker/db/tasks.ts';
+import { relationsOf } from './guide.ts';
+
+/**
+ * WHAT A TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON.
+ *
+ * None of the three reached the board before this: `BoardTask` carried no `parent`, no `children`
+ * and no `blockedBy`, so a subtask on the Tasks tab read as free-standing work, a parent showed no
+ * sign that two children stood between it and done, and a task held by a `depends` edge looked
+ * identical to one nobody had picked up.
+ *
+ * Run against a REAL tracker rather than hand-built rows, because the interesting half is not the
+ * arithmetic — it is which rows `readBoard` happens to have in hand. A parent is usually NOT live
+ * (an umbrella above live work sits in `$ancestors`) and a blocker may be finished (it is fetched
+ * into `$blockers` whatever its state), so a fold written against a fixture of live rows would
+ * pass here and print `part of <bare id>` against the real store.
+ */
+
+/** The schema requires an embedding; a test must not load the real model. */
+const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
+
+let db: Surreal;
+beforeEach(async () => {
+  ({ db } = await createMemDb(`relations_${Date.now()}_${Math.random().toString(36).slice(2)}`));
+});
+afterEach(async () => {
+  await db.close();
+});
+
+const mk = (fields: Partial<TaskRecord> & { title: string }): Promise<TaskRecord> =>
+  insertTask(db, { summary: fields.title, ...fields } as never, NO_EMBED);
+
+/** The fold as the board runs it: every live row, resolved against every row the read touched. */
+async function relations(): Promise<
+  Map<string, ReturnType<typeof relationsOf> extends Map<string, infer V> ? V : never>
+> {
+  const board = await readBoard(db);
+  return relationsOf(board.tasks, board.related);
+}
+
+describe('what a task is part of', () => {
+  it('names the parent, and names it by its one-liner rather than its id', async () => {
+    const umbrella = await mk({ title: 'Rework the board layout', state: 'open' });
+    const child = await mk({
+      title: 'Lane section is unreadable',
+      state: 'open',
+      parent: umbrella.id,
+    });
+
+    const parent = (await relations()).get(child.id.toString())?.parent;
+    expect(parent?.summary).toBe('Rework the board layout');
+    expect(parent?.id).toBe(umbrella.id.id);
+  });
+
+  /** An umbrella whose own work is finished still owns its children, and it is NOT in the live set
+   *  the board paints — it comes back in `$ancestors`. Resolving only against the live rows would
+   *  print the id and nothing else, on exactly the deep trees where knowing the parent matters. */
+  it('names a parent that is not itself on the board', async () => {
+    const finished = await mk({ title: 'Redesign the board', state: 'done' });
+    const child = await mk({
+      title: 'Lane section is unreadable',
+      state: 'open',
+      parent: finished.id,
+    });
+
+    expect((await relations()).get(child.id.toString())?.parent?.summary).toBe(
+      'Redesign the board',
+    );
+  });
+
+  it('says nothing at all about a task that is a root', async () => {
+    const root = await mk({ title: 'A task nobody filed under anything', state: 'open' });
+    expect((await relations()).get(root.id.toString())?.parent).toBeUndefined();
+  });
+});
+
+describe('what is left under a task', () => {
+  it('counts the children that are still unfinished', async () => {
+    const umbrella = await mk({ title: 'Rework the board layout', state: 'open' });
+    for (const [title, state] of [
+      ['still open', 'open'],
+      ['being worked', 'in_progress'],
+      ['already landed', 'done'],
+      ['thrown away', 'archived'],
+    ] as const) {
+      await mk({ title, state, parent: umbrella.id });
+    }
+
+    // Two of the four: `done` and `archived` are finished work and stand between nothing and
+    // nothing. This is the number the row prints as "2 subtasks left".
+    expect((await relations()).get(umbrella.id.toString())?.children).toBe(2);
+  });
+
+  it('is absent, not zero, on a task with no unfinished children', async () => {
+    const leaf = await mk({ title: 'A task with nothing under it', state: 'open' });
+    await mk({ title: 'Its only child, finished', state: 'done', parent: leaf.id });
+
+    expect((await relations()).get(leaf.id.toString())?.children).toBeUndefined();
+  });
+});
+
+describe('what a task is waiting on', () => {
+  it('lists the blockers that are still waits, and drops the ones that landed', async () => {
+    const waiting = await mk({ title: 'Migrate the billing webhook', state: 'open' });
+    const unfinished = await mk({ title: 'Ship the new envelope', state: 'open' });
+    const landed = await mk({ title: 'Agree the envelope shape', state: 'done' });
+    await addBlockers(db, waiting.id, [unfinished.id, landed.id]);
+
+    const blockedBy = (await relations()).get(waiting.id.toString())?.blockedBy;
+    // A `blocked_by` edge pointing at finished work holds nothing — the tracker's own
+    // `openBlockers` rule, not a second opinion of it.
+    expect(blockedBy?.map(b => b.summary)).toEqual(['Ship the new envelope']);
+  });
+
+  it('says nothing about a task that waits on nothing', async () => {
+    const free = await mk({ title: 'A task nobody is holding up', state: 'open' });
+    expect((await relations()).get(free.id.toString())?.blockedBy).toBeUndefined();
+  });
+});

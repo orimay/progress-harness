@@ -1,70 +1,180 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { EMPTY_BOARD } from '../shared/empty-board.ts';
+import { NAV_TABS, tabBadge } from './useBoard.ts';
 
 /**
- * THE ANSWERED LIST IS A SURFACE, AND IT IS WIRED END TO END.
+ * THE BOARD SHOWS CLAUDE'S ANSWERS TO THE USER, AND NOT THE USER'S OWN ANSWERS BACK AT THEM.
  *
- * The Vue components are not mounted here on purpose (see vitest.config.ts: the webview is built
- * by the vite config and proven in a real browser). What this file pins is the seam a browser run
- * cannot fail on later without somebody noticing — the four places the answered list has to be
- * named, and the fact that they name the SAME things. Drop `answeredQuestions` from the host
- * projection, or rename the intent on one side only, and the browser run keeps passing against an
- * old build while the real board goes quiet.
+ * USER, 2026-09-22: _"On harness I see questions that I answered. I was expecting to see (and
+ * acknowledge) YOUR ANSWERS TO MY QUESTIONS, not the other way round. … I don't need to see what
+ * I answered here, and don't need to acknowledge that. I should still be able to see/adjust my
+ * responses on tasks (per task)."_
  *
- * The rendered proof (the section painted, an Acknowledge click, the item gone afterwards) is a
- * playwright run against `dist/web/preview.html`. The proof that acknowledging DESTROYS NOTHING is
- * `src/tracker/acknowledge-question.test.ts`, which reads the row back after the write.
+ * This file used to pin the OPPOSITE — it existed to stop anyone dropping the answered-questions
+ * list from the host projection. That list is what the user was complaining about, so the guard is
+ * inverted rather than deleted: the same four seams are checked, and each one now has to be
+ * ABSENT. Without this, the list comes back the next time somebody reads the old docstrings.
+ *
+ * WHAT IS NOT TOUCHED is the tracker's own question lifecycle. `{"page":"question", …,
+ * "acknowledge": true}`, `listAnsweredUnacknowledgedQuestions` and `acknowledgeQuestion` are agent
+ * and terminal surfaces; the user only stopped wanting the list on the board. That half is pinned
+ * below, and proved for real by `src/tracker/acknowledge-question.test.ts`.
+ *
+ * The Vue components are not mounted here on purpose (see vitest.config.ts: the webview is built by
+ * the vite config and proven in a real browser). The rendered proof — the Answers tab painted, an
+ * Acknowledge click, the card gone afterwards — is a playwright run against
+ * `dist/web/preview.html`.
  */
 
 const root = resolve(import.meta.dirname, '../..');
 const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf8');
 
-describe('the answered-questions surface is wired end to end', () => {
-  it('projects the answered list onto the board snapshot', () => {
+describe('the user’s own past answers are off the board', () => {
+  it('is not projected onto the snapshot by the host', () => {
     const guide = read('src/extension/guide.ts');
-    expect(guide).toContain('answeredQuestions:');
-    expect(guide).toContain('answeredQuestionsMore:');
-    // The list is READ in the board's one transaction, with the same page cap the projection
-    // above documents — so the "and N more" line counts against the instant the board describes.
-    expect(guide).toContain('readBoard(db, ANSWERED_QUESTIONS_PAGE)');
-    expect(read('src/tracker/db/board-read.ts')).toContain('foldAnsweredUnacknowledged');
+    expect(guide).not.toContain('answeredQuestions:');
+    expect(guide).not.toContain('answeredQuestionsMore:');
   });
 
-  it('keeps the user’s answer and a worker’s settlement in separate fields', () => {
-    // They are never merged into one "resolution" string. A settlement is a worker's reasoning on
-    // recorded evidence, and no surface may render it as something the user said.
+  it('is not on the wire at all, so no surface can grow one back', () => {
     const protocol = read('src/shared/protocol.ts');
-    expect(protocol).toContain('export interface BoardAnsweredQuestion');
-    expect(protocol).toMatch(/answer\?: string;/);
-    expect(protocol).toMatch(/settled\?: string;/);
+    expect(protocol).not.toContain('export interface BoardAnsweredQuestion');
+    expect(protocol).not.toContain('answeredQuestions:');
+    expect(EMPTY_BOARD).not.toHaveProperty('answeredQuestions');
+    expect(EMPTY_BOARD).not.toHaveProperty('answeredQuestionsMore');
   });
 
-  it('renders both shapes, and labels the settled one as not the user’s words', () => {
+  it('has no acknowledge intent left in the component, the protocol or the host', () => {
+    expect(read('src/webview/components/QuestionsTab.vue')).not.toContain('acknowledgeQuestion');
+    expect(read('src/shared/protocol.ts')).not.toContain("type: 'acknowledgeQuestion'");
+    expect(read('src/extension/index.ts')).not.toContain("case 'acknowledgeQuestion':");
+    expect(read('src/webview/optimistic.ts')).not.toContain('acknowledgeQuestion');
+    expect(read('src/webview/in-flight.ts')).not.toContain('acknowledgeQuestion');
+  });
+
+  it('leaves the Questions tab as the open queue and nothing else', () => {
     const tab = read('src/webview/components/QuestionsTab.vue');
-    expect(tab).toContain('snapshot.answeredQuestions');
-    expect(tab).toContain('Answered questions');
-    expect(tab).toContain('settled on evidence — not your words');
-    // The cap has to be visible: a list silently missing rows is worse than a long one.
-    expect(tab).toContain('answeredQuestionsMore');
+    expect(tab).not.toContain('Answered questions');
+    expect(tab).not.toContain('settled on evidence — not your words');
+    // One list, one heading-free rendering: `QuestionCard` per open question, nothing under it.
+    expect(tab).toContain('<QuestionCard');
+    expect(tab).not.toContain('ui.heading()');
+  });
+});
+
+describe('Claude’s answers to the user have a tab of their own', () => {
+  it('is wired into the strip, in the reading order questions → answers', () => {
+    const names = NAV_TABS.map(t => t.name);
+    expect(names).toContain('answers');
+    expect(names.indexOf('answers')).toBe(names.indexOf('questions') + 1);
+    expect(NAV_TABS.find(t => t.name === 'answers')?.badgeTitle).toBeTruthy();
   });
 
-  it('names the same acknowledge intent in the component, the protocol and the host', () => {
-    expect(read('src/webview/components/QuestionsTab.vue')).toContain(
-      "type: 'acknowledgeQuestion'",
-    );
-    expect(read('src/shared/protocol.ts')).toContain("type: 'acknowledgeQuestion'");
-    const host = read('src/extension/index.ts');
-    expect(host).toContain("case 'acknowledgeQuestion':");
-    // Routed through the `question` step page rather than writing the row here, so the page's
-    // refusals (still open, already acknowledged) hold for the dashboard too.
-    expect(host).toMatch(/page: 'question',[\s\S]{0,120}acknowledge: true/);
+  it('counts the notes waiting, and hides the badge rather than painting a zero', () => {
+    expect(tabBadge('answers', EMPTY_BOARD)).toEqual({ show: false, count: 0, tone: 'prompt' });
+    expect(
+      tabBadge('answers', { ...EMPTY_BOARD, notes: [{ id: 'n1', ask: 'why?', answer: 'because' }] }),
+    ).toEqual({ show: true, count: 1, tone: 'prompt' });
   });
 
-  it('carries an answered question in the preview fixture, so the browser run has one to show', () => {
+  it('names both directions on the card, so neither can be read as the other', () => {
+    const card = read('src/webview/components/NoteCard.vue');
+    expect(card).toContain('You asked');
+    expect(card).toContain('Claude answered');
+    expect(read('src/webview/components/AnswersTab.vue')).toContain("type: 'acknowledgeNote'");
+  });
+
+  /**
+   * ASKING SOMETHING BACK — user, 2026-09-22 (msg:u0x00pgrrjj6g1wvtl6j): _"Harness 'Answers for
+   * you' has responses from LLM, but there's no way for me to ask followup questions (or trigger a
+   * task from there, if LLM sees my response leads to it)"_.
+   *
+   * Pinned on THIS surface and not on `QuestionsTab.vue`: the 2026-09-22 move above left that tab
+   * holding open questions only, so a follow-up control added there would be on a screen that
+   * paints no notes at all.
+   */
+  it('lets the reader ask a follow-up from the note itself, without leaving the tab', () => {
+    const card = read('src/webview/components/NoteCard.vue');
+    // The box, and the button that sends it.
+    expect(card).toContain('<textarea');
+    expect(card).toMatch(/followUp: \[\{ noteId: string/);
+    expect(card).toContain("send('followUp')");
+    // The tab is what sends, through `sendTyped` — a refusal puts the words back in the box rather
+    // than losing a paragraph the reader just wrote.
+    const tab = read('src/webview/components/AnswersTab.vue');
+    expect(tab).toContain("type: 'followUpNote'");
+    expect(tab).toContain('sendTyped');
+    expect(tab).toContain('@follow-up="onFollowUp"');
+  });
+
+  /**
+   * AND MAKING WORK OUT OF IT — the second half of the same sentence: _"(or trigger a task from
+   * there, if LLM sees my response leads to it)"_. Without a control here the reader who saw an
+   * answer that implied work had to leave the tab and retype it into the capture box, which is the
+   * retyping the follow-up box was added to remove.
+   */
+  it('lets the reader file work from the note itself, grounded in its ask and answer', () => {
+    const card = read('src/webview/components/NoteCard.vue');
+    expect(card).toMatch(/makeTask: \[\{ noteId: string/);
+    expect(card).toContain("send('makeTask')");
+    const tab = read('src/webview/components/AnswersTab.vue');
+    expect(tab).toContain("type: 'createTaskFromNote'");
+    expect(tab).toContain('@make-task="onMakeTask"');
+    // The grounding is the host's, off the tracker's own copy of the note — not the board's.
+    expect(read('src/extension/capture-intent.ts')).toContain('export function taskFromNoteWords');
+    expect(read('src/extension/index.ts')).toContain("case 'createTaskFromNote':");
+  });
+
+  it('does not acknowledge the note as a side effect of asking about it', () => {
+    // Asking something back is not being done with the answer: the row stays on the board until
+    // the reader says so, and one control must never fire the other's intent.
+    const card = read('src/webview/components/NoteCard.vue');
+    expect(card).not.toContain("emit('acknowledge', note.id); emit(what");
+    const tab = read('src/webview/components/AnswersTab.vue');
+    expect(tab).not.toMatch(/onFollowUp[\s\S]{0,400}acknowledgeNote/);
+    // Nor of filing work from it: the answer is still there to read after the task is queued.
+    expect(tab).not.toMatch(/onMakeTask[\s\S]{0,400}acknowledgeNote/);
+  });
+
+  it('paints neither note control on the Questions tab, which holds no notes', () => {
+    const tab = read('src/webview/components/QuestionsTab.vue');
+    expect(tab).not.toContain('followUpNote');
+    expect(tab).not.toContain('createTaskFromNote');
+  });
+
+  it('carries a note in the preview fixture, so the browser run has one to show', () => {
     const fixture = read('src/webview/preview/snapshot.js');
-    expect(fixture).toContain('answeredQuestions:');
-    expect(fixture).toContain('answeredQuestionsMore:');
-    expect(fixture).toContain('settledBy:');
+    expect(fixture).toContain('notes: noroot');
+    expect(fixture).toContain('answeredAt:');
+    expect(fixture).not.toContain('answeredQuestions');
+  });
+});
+
+describe('the per-task view keeps what the board stopped showing', () => {
+  const card = read('src/webview/components/TaskRow.vue');
+
+  it('still shows the user’s own answer to every question on the task', () => {
+    expect(card).toContain("{ questionState(q) === 'retracted' ? 'Your answer — retracted' : 'Your answer' }");
+    expect(card).toContain('Settled on evidence — not your words');
+  });
+
+  it('lets an OPEN question be answered from the task itself, through the same intent', () => {
+    expect(card).toContain("type: 'parkAnswer'");
+    // Only while it is open: the tracker refuses a second answer, so an editable box beside a
+    // recorded one would be a control that can only fail.
+    expect(card).toMatch(/v-if="questionState\(q\) === 'open'"[\s\S]{0,400}ui\.answerBox\(\)/);
+  });
+});
+
+describe('the tracker’s own question lifecycle is untouched', () => {
+  it('still acknowledges, and still lists what is unacknowledged', () => {
+    const tasks = read('src/tracker/db/tasks.ts');
+    expect(tasks).toContain('export async function acknowledgeQuestion');
+    expect(tasks).toContain('export async function listAnsweredUnacknowledgedQuestions');
+    expect(read('src/tracker/db/board-read.ts')).toContain('foldAnsweredUnacknowledged');
+    // The `question` step page keeps the verb the agent and the terminal address it by.
+    expect(read('src/tracker/step.ts')).toContain('acknowledgeQuestion');
   });
 });

@@ -24,7 +24,8 @@ describe('the task chip on a worker row', () => {
     expect(panel).toContain('v-else-if="a.taskId"');
     expect(panel).toContain(':title="offBoardTaskTitle(a.taskId)"');
     // A `<span>`, not a disabled button: nothing here is clickable, so nothing looks clickable.
-    expect(panel).toMatch(/offBoardTask: 'ml-auto[^']*'/);
+    // Either quote: the slot became a template literal when it picked up `PROSE_MEASURE`.
+    expect(panel).toMatch(/offBoardTask: [`']ml-auto[^`']*[`']/);
   });
 
   it('says why the link is missing rather than leaving a bare id', () => {
@@ -36,7 +37,7 @@ describe('the task chip on a worker row', () => {
   });
 
   it('sits at the right of the worker and its status, and wraps instead of vanishing', () => {
-    expect(panel).toMatch(/taskLink:\s*\n?\s*'ml-auto/);
+    expect(panel).toMatch(/taskLink:\s*\n?\s*[`']ml-auto/);
     expect(panel).toMatch(/worker: 'flex flex-wrap/);
   });
 });

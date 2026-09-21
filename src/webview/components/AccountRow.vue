@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { BTN, PROSE_MEASURE } from '../hierarchy';
   /**
    * ONE ACCOUNT this machine can run workers as, and the one direct action on it: use it.
    *
@@ -59,7 +60,10 @@
       actions: 'flex items-center gap-1.5 ml-auto',
       button:
         'rounded-md text-[11px] font-medium px-2 py-1 transition-colors disabled:opacity-40 disabled:cursor-progress',
-      detail: 'text-[11px] text-zinc-500',
+      /** Full sentences, and the longest of them measured 154 characters on ONE line on the
+       *  Profiles tab at 1280px before this cap. Same defect as the Right now panel's captions,
+       *  found by the same sweep on 2026-09-23. */
+      detail: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
     },
     variants: {
       inUse: {
@@ -77,9 +81,16 @@
         active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
       },
       intent: {
-        primary: { button: 'bg-sky-600 hover:bg-sky-500 text-white' },
+        primary: { button: 'bg-sky-800 hover:bg-sky-700 text-white' },
         secondary: { button: 'bg-zinc-700 hover:bg-zinc-600' },
-        danger: { button: 'bg-rose-900/50 hover:bg-rose-800/60 text-rose-200' },
+        /** OUTLINE, not a fill. "Delete account" and "Stop using" were solid-tinted chips
+         *  sitting beside the safe action they undo, so the loudest control on an account row
+         *  was the one nobody wants to press by accident. Red arrives on hover, not at rest. */
+        /** OUTLINE, not a fill. "Delete account" and "Stop using" were solid rose chips sitting
+         *  beside the safe action they undo, so the loudest control on an account row was the one
+         *  nobody wants to press by accident. Red arrives on hover, not at rest. The trailing
+         *  metrics put it back at this row's own denser scale. */
+        danger: { button: `${BTN.destructive} rounded-md text-[11px] px-2 py-1` },
       },
     },
     defaultVariants: { inUse: false, tone: 'neutral', intent: 'secondary' },

@@ -110,6 +110,30 @@ describe('runCheckSomewhere', () => {
     expect(run.output).toContain('linked');
   });
 
+  it('links a package’s node_modules however deep the workspace puts it', () => {
+    // The search used to stop at `-maxdepth 4`, so apps/focus-assistant/apps/pwa/node_modules —
+    // five down, and the package whose suites the copy exists to run — was never linked
+    // (task 8478l00j0c2c7snz7xxh). This package sits at the same depth.
+    const root = tree();
+    const pkg = join(root, 'apps', 'web', 'app', 'deep');
+    mkdirSync(join(pkg, 'node_modules', 'right-pad'), { recursive: true });
+    writeFileSync(join(pkg, 'index.js'), 'require("right-pad");\n');
+    writeFileSync(join(pkg, 'node_modules', 'right-pad', 'index.js'), 'module.exports = 2;\n');
+    const run = runCheckSomewhere('node apps/web/app/deep/index.js && echo linked', root, 30_000);
+    expect(run.place).toBe('copy');
+    expect(run.output).toContain('linked');
+  });
+
+  it('tells a file walker in the copy that the tree stops there, not two folders up', () => {
+    // The copy lives under `.guide/`, whose `.gitignore` is `*`. A tool that reads ancestor
+    // ignore files — Tailwind's source scanner, eslint, ripgrep — would find every file in the
+    // copy ignored and walk an empty tree; an empty `.git` is where they stop climbing.
+    const root = tree();
+    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    expect(run.place).toBe('copy');
+    expect(existsSync(join(run.cwd, '.git'))).toBe(true);
+  });
+
   it('runs a check that reaches outside in the real tree, and says why', () => {
     const root = tree();
     // `:` is the shell's no-op, so the words are READ by the classifier and docker is never run.
@@ -148,6 +172,17 @@ describe('runCheckSomewhere', () => {
     const second = runCheckSomewhere('cat src/a.txt', root, 30_000);
     expect(second.cwd).toBe(first.cwd);
     expect(second.output).toBe('second');
+  });
+
+  it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {
+    // The hole this closes: `tree()` builds a root with no `.guide/`, and the copy pool creates
+    // one on the way to `checkspace/`. Without the stamp the folder is plain, so the rsynced copy
+    // of every tracked file below it is offered to the repo as new — thousands of them, which is
+    // exactly what happened in apps/focus-assistant (task yr6lagahaxf3ejmzinq4).
+    const root = tree();
+    expect(existsSync(join(root, '.guide'))).toBe(false);
+    runCheckSomewhere('true', root, 30_000);
+    expect(readFileSync(join(root, '.guide', '.gitignore'), 'utf8')).toBe('*\n');
   });
 
   it('clears the whole pool, and nothing outside it', () => {

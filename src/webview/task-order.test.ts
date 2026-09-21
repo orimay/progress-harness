@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BoardTask } from '../shared/protocol.ts';
-import { moveIntent, moveNeighbour, sortTasksForList } from './task-order.ts';
+import { groupTasksForList, moveIntent, moveNeighbour, sortTasksForList } from './task-order.ts';
 
 /**
  * THE USER SETS THE ORDER OF THE QUEUE, from the list itself.
@@ -89,6 +89,96 @@ describe('an arrow names the row the reader sees next to this one', () => {
     expect(moveNeighbour(mixed, mixed[0], 1)).toBeUndefined();
     expect(moveIntent(mixed, mixed[0], 1)).toBeNull();
     expect(moveIntent(mixed, mixed[1], -1)).toBeNull();
+  });
+});
+
+/**
+ * A HEADING PER RUN OF ROWS, CUT WHERE THE ARROWS ALREADY STOP.
+ *
+ * The list was sorted into these groups from the start and painted as one flat column, so a done
+ * task sat among work that is ready to pick up and an arrow disabled at a group edge looked broken
+ * — nothing on screen drew the edge. The two halves asserted here are the two that make the
+ * heading honest: the words name the group and count it, and the cuts land exactly where
+ * `moveNeighbour` refuses to move a task.
+ */
+describe('the list is painted as headed groups', () => {
+  it('heads each run with the group name and the number of tasks in it', () => {
+    const groups = groupTasksForList([
+      task({ id: 'done-one', state: 'done' }),
+      task({ id: 'open-one' }),
+      task({ id: 'running', state: 'in_progress' }),
+      task({ id: 'open-two' }),
+    ]);
+    expect(groups.map(g => [g.label, g.tasks.length])).toEqual([
+      ['Running', 1],
+      ['Open', 2],
+      ['Done', 1],
+    ]);
+  });
+
+  it('every heading carries a sentence saying what the group is', () => {
+    for (const g of groupTasksForList([
+      task({ id: 'a', state: 'in_progress' }),
+      task({ id: 'b', state: 'validating' }),
+      task({ id: 'c' }),
+      task({ id: 'd', state: 'blocked' }),
+      task({ id: 'e', state: 'open', stateRaw: 'questions' }),
+      task({ id: 'f', state: 'done' }),
+    ])) {
+      expect(g.title.length, `"${g.label}" has no explanation`).toBeGreaterThan(24);
+      // The complaint this grouping answers is an arrow that goes dead for no visible reason, so
+      // the edge it stops at explains itself on hover.
+      expect(g.title, `"${g.label}" does not say where the arrows stop`).toContain('Reorder arrows');
+    }
+  });
+
+  it('keeps states that share a group under ONE heading', () => {
+    // `questions` and `feedback` are one group, and so are `done` and `archived`: an arrow moves
+    // freely between them, so a heading between them would draw a boundary that is not there.
+    const groups = groupTasksForList([
+      task({ id: 'q', state: 'open', stateRaw: 'questions' }),
+      task({ id: 'fb', state: 'open', stateRaw: 'feedback' }),
+      task({ id: 'd', state: 'done' }),
+      task({ id: 'ar', state: 'done', stateRaw: 'archived' }),
+    ]);
+    expect(groups.map(g => [g.label, g.tasks.length])).toEqual([
+      ['Parked', 2],
+      ['Done', 2],
+    ]);
+  });
+
+  it('reads back as the order the arrows are computed against', () => {
+    const tasks = [
+      task({ id: 'done-one', state: 'done' }),
+      task({ id: 'open-one', rank: 2 }),
+      task({ id: 'running', state: 'in_progress' }),
+      task({ id: 'open-two', rank: 1 }),
+    ];
+    expect(ids(groupTasksForList(tasks).flatMap(g => g.tasks))).toEqual(ids(sortTasksForList(tasks)));
+  });
+
+  it('starts a new group exactly where an arrow goes disabled', () => {
+    const tasks = [
+      task({ id: 'running', state: 'in_progress' }),
+      task({ id: 'open-one', rank: 1 }),
+      task({ id: 'open-two', rank: 2 }),
+      task({ id: 'parked', state: 'open', stateRaw: 'questions' }),
+      task({ id: 'done-one', state: 'done' }),
+    ];
+    const groups = groupTasksForList(tasks);
+    const sorted = groups.flatMap(g => g.tasks);
+    // The row each group STARTS with is the one whose up-arrow has nowhere to go, and the row it
+    // ENDS with is the one whose down-arrow has nowhere to go. Nothing in between is dead.
+    const firsts = new Set(groups.map(g => g.tasks[0]?.id));
+    const lasts = new Set(groups.map(g => g.tasks.at(-1)?.id));
+    for (const t of sorted) {
+      expect(moveNeighbour(sorted, t, -1) === undefined, `up arrow on ${t.id}`).toBe(
+        firsts.has(t.id),
+      );
+      expect(moveNeighbour(sorted, t, 1) === undefined, `down arrow on ${t.id}`).toBe(
+        lasts.has(t.id),
+      );
+    }
   });
 });
 

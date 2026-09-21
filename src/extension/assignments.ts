@@ -40,13 +40,30 @@ export function resolveAssignments(
     if (!profileName) continue;
     const profile = byName.get(profileName);
     if (!profile) continue;
-    // A bound model is honoured when the profile offers it (or offers no list at all — the CLI's
-    // live roster is the real gate, and it is wider than the stored one).
-    const model =
-      binding?.model && (profile.models.includes(binding.model) || !profile.models.length)
-        ? binding.model
-        : (profile.models[0] ?? input.defaultModel);
-    resolved[role] = { role, profile, model, effort: binding?.effort };
+    resolved[role] = {
+      role,
+      profile,
+      model: modelFor(profile, binding?.model, input.defaultModel),
+      effort: binding?.effort,
+    };
   }
   return resolved;
+}
+
+/**
+ * WHICH MODEL A PROFILE ACTUALLY RUNS for a wanted id — the one rule, so nothing re-derives it.
+ *
+ * A wanted model is honoured when the profile offers it, or offers no list at all: the CLI's live
+ * roster is the real gate and it is wider than the stored one. Anything else falls to the profile's
+ * own first model, then to the caller's default. Exported because the session-limit stand-in
+ * (`session-limit.ts`) resolves a model for a DIFFERENT profile than the one the lane is bound to,
+ * and a second copy of this rule is a second rule that drifts.
+ */
+export function modelFor(
+  profile: Profile,
+  wanted: string | undefined,
+  defaultModel: string,
+): string {
+  if (wanted && (profile.models.includes(wanted) || !profile.models.length)) return wanted;
+  return profile.models[0] ?? defaultModel;
 }

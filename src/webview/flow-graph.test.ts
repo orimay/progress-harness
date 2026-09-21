@@ -125,7 +125,9 @@ describe('the stops', () => {
   });
 
   it('gives each stop its own place, so no two land on top of each other', () => {
-    const seen = new Set(flowNodes(boardWith({}), WIDE).map(n => `${n.position.x},${n.position.y}`));
+    const seen = new Set(
+      flowNodes(boardWith({}), WIDE).map(n => `${n.position.x},${n.position.y}`),
+    );
     expect(seen.size).toBe(FLOW_STOPS.length);
   });
 });

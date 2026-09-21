@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stampGuideIgnore } from './db/guide-dir.ts';
 import { CHECK_TIMEOUT_MS } from './gate.ts';
 
 /**
@@ -48,6 +49,9 @@ export function holdExclusive(root: string, cmd: string): () => void {
   const file = noteFile(root);
   try {
     mkdirSync(join(root, '.guide'), { recursive: true });
+    // `recursive: true` may have just created `.guide/` — stamp its self-ignore, or the note and
+    // everything the tracker writes beside it shows up as new files in the repo.
+    stampGuideIgnore(root);
     writeFileSync(file, JSON.stringify({ at: Date.now(), cmd, pid: process.pid }));
   } catch {
     // A window that cannot be claimed is the behaviour that existed before this file: the check

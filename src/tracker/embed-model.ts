@@ -19,7 +19,7 @@
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { EMBEDDING_DIM, type Embedder, setEmbedder } from './embed.ts';
+import { type Embedder, EMBEDDING_DIM, setEmbedder } from './embed.ts';
 
 const MODEL = 'Xenova/all-MiniLM-L6-v2';
 

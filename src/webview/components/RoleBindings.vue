@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { computed } from 'vue';
   import type {
     BoardSnapshot,
@@ -103,22 +104,24 @@
 
   const uiFn = tv({
     slots: {
-      section: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-3',
+      section: SURFACE.panel,
       head: 'flex items-center justify-between gap-2 flex-wrap',
-      title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
-      none: 'text-xs text-zinc-500',
-      footer: 'text-[11px] text-zinc-600',
+      title: HEADING.panel,
+      none: 'text-xs text-zinc-400',
+      footer: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
       code: 'font-mono',
       locate: 'flex items-center gap-2 flex-wrap',
-      locateText: 'text-[11px] text-zinc-500',
-      locatePath: 'font-mono text-[11px] text-zinc-500 break-all min-w-0',
+      locateText: 'text-[11px] text-zinc-400',
+      locatePath: 'font-mono text-[11px] text-zinc-400 break-all min-w-0',
       button:
         'px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 border border-zinc-700 disabled:opacity-40 disabled:cursor-progress',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      body: 'space-y-3',
+      // 24px BETWEEN ROLES against 6px inside one. At 12px each role's own trailing hint sat as
+      // close to the NEXT role's heading as to its own controls, so the three groups ran together.
+      body: 'space-y-6',
       sources: 'space-y-1',
       sourceRow: 'flex items-start gap-2 flex-wrap',
-      sourceText: 'text-[11px] text-zinc-500 min-w-0',
+      sourceText: 'text-[11px] text-zinc-400 min-w-0',
       loader:
         'fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 ' +
         'bg-zinc-950/75 backdrop-blur-[2px] text-xs text-zinc-300',

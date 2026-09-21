@@ -3,9 +3,13 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { humanSize } from './paste-images.ts';
 import {
+  ATTACHMENT_LOADING_TITLE,
   ATTACHMENT_UNDESCRIBED_TITLE,
+  attachmentAltText,
   attachmentHandleTitle,
   attachmentKindTitle,
+  attachmentPreviewFailedTitle,
+  attachmentPreviewTitle,
   ATTACHMENTS_TITLE,
 } from './useBoard.ts';
 
@@ -125,8 +129,123 @@ describe('the preview fixture', () => {
     expect(fixture).toContain('attachments: [');
     expect(fixture).toContain("name: 'board-model-picker.png'");
     expect(fixture).toContain("name: 'clipboard-2.png'");
-    // The second one must have NO description — that is the whole point of it being there.
+    // The second one must have NO description — that is the whole point of it being there. Read to
+    // the end of ITS object, not to the end of the array: the array carries a third file now.
     const second = fixture.slice(fixture.indexOf("name: 'clipboard-2.png'"));
-    expect(second.slice(0, second.indexOf('],'))).not.toContain('description:');
+    expect(second.slice(0, second.indexOf('},'))).not.toContain('description:');
+  });
+
+  it('carries a VIDEO too, so the browser run exercises both preview elements', () => {
+    // `<img>` and `<video>` are two branches; a fixture of images alone proves one of them.
+    expect(fixture).toContain("mime: 'video/mp4'");
+    expect(fixture).toContain("name: 'board-freeze.mp4'");
+  });
+});
+
+/**
+ * THE BYTES, FETCHED ONE FILE AT A TIME.
+ *
+ * USER REPORT, 2026-09-22: _"images/videos are not inlined"_. The card named a screenshot and
+ * showed everything about it except the screenshot. The fix cannot be "put the data on the
+ * snapshot" — that is the rule the whole section above exists to keep — so it is a request per
+ * file, answered by its own frame, made only for a card somebody expanded.
+ */
+describe('a card asks for the file it is showing', () => {
+  const protocol = read('src/shared/protocol.ts');
+
+  it('has an intent that names ONE attachment, and a frame that answers it', () => {
+    expect(protocol).toContain("{ type: 'loadAttachment'; attachmentId: string }");
+    expect(protocol).toContain("{ type: 'attachment'; id: string; mime: string; data: string }");
+  });
+
+  it('carries no error field on the frame — a refusal is an intent failure like any other', () => {
+    // Two ways to say "this file could not be read" is one more than the board can act on.
+    const frame = /\{ type: 'attachment';[^}]*\}/.exec(protocol)?.[0] ?? '';
+    expect(frame).not.toContain('error');
+  });
+
+  it('is served by the host out of the tracker, and a missing row THROWS', () => {
+    const host = read('src/extension/index.ts');
+    expect(host).toContain("case 'loadAttachment':");
+    expect(host).toContain('async function sendAttachment(');
+    expect(host).toContain('attachmentBySid(await connectGuide(), attachmentId)');
+    expect(host).toContain('if (!row) throw new Error(`no attachment att:${attachmentId}');
+    expect(host).toContain("post(sender, { type: 'attachment', id: attachmentId,");
+  });
+
+  it('lets a data: URL through the webview CSP for BOTH elements', () => {
+    // `img-src` already carried `data:`; without the same on `media-src` a video preview is
+    // blocked by the policy and shows an empty player with no error anywhere.
+    const host = read('src/extension/index.ts');
+    expect(host).toContain('`img-src ${webview.cspSource} data:`');
+    expect(host).toContain('`media-src ${webview.cspSource} data:`');
+  });
+
+  it('reaches the store through App.vue, beside the board frames', () => {
+    const app = read('src/webview/App.vue');
+    expect(app).toContain("import { acceptMedia } from './attachment-media';");
+    expect(app).toContain('acceptMedia(ev.data);');
+  });
+});
+
+describe('the card paints the file itself', () => {
+  const row = read('src/webview/components/TaskRow.vue');
+
+  it('renders an image as an <img> and a video as a <video>', () => {
+    expect(row).toContain("previewKind(file.mime) === 'image' && mediaReady(file.id)");
+    expect(row).toContain("previewKind(file.mime) === 'video' && mediaReady(file.id)");
+    expect(row).toContain(':src="mediaSrc(file.id)"');
+    expect(row).toContain('controls');
+  });
+
+  it('keeps the name, size and att:<id> chip — the preview is added, never a replacement', () => {
+    // The id is how every `guide attachment …` command addresses the file; a picture is not a
+    // handle, and a reader quoting one at an agent still needs it.
+    expect(row).toContain('{{ file.name }}');
+    expect(row).toContain('att:{{ file.id }}');
+  });
+
+  it('names the image for a reader who cannot see it', () => {
+    expect(row).toContain(':alt="attachmentAltText(file.name, file.description)"');
+    expect(attachmentAltText('clipboard-2.png')).toContain('clipboard-2.png');
+    expect(attachmentAltText('clipboard-2.png', 'The board with the lane open')).toBe(
+      'The board with the lane open',
+    );
+  });
+
+  it('says waiting and failing in WORDS, not as a blank space', () => {
+    expect(row).toContain('loading the {{ previewKind(file.mime) }}…');
+    expect(row).toContain('cannot be shown — {{ mediaMessage(file.id) }}');
+    explains('loading the image…', ATTACHMENT_LOADING_TITLE);
+    explains('cannot be shown', attachmentPreviewFailedTitle('no attachment att:q1x8wd2m'));
+    explains('board-model-picker.png', attachmentPreviewTitle('board-model-picker.png', 'image'));
+  });
+
+  it('asks for the bytes only for a card that is OPEN', () => {
+    // A board can hold dozens of tasks carrying a megabyte each; fetching for collapsed cards
+    // pulls all of it through the port for rows nobody looked at.
+    expect(row).toContain('() => (open.value ? (props.task.attachments ?? []) : []),');
+    expect(row).toContain('if (previewKind(file.mime)) requestMedia(file.id);');
+  });
+});
+
+describe('the preview harness answers like the host', () => {
+  it('serves real encoded bytes for every id the fixture names', () => {
+    const media = read('src/webview/preview/sample-media.js');
+    const fixture = read('src/webview/preview/snapshot.js');
+    for (const id of ['q1x8wd2m0kbe7t5rn9av', '4zpk60s1uhmf3y8qwdla', '7mv3b91qxc4te0dshzpn']) {
+      expect(fixture).toContain(id);
+      expect(media).toContain(id);
+    }
+    expect(media).toContain("mime: 'video/mp4'");
+  });
+
+  it('answers the intent instead of only recording it', () => {
+    const html = read('src/webview/preview/preview.html');
+    expect(html).toContain("if (m.type === 'loadAttachment') answerAttachment(m);");
+    expect(html).toContain("type: 'attachment'");
+    // An unknown id fails the intent, the same way the host does — that is what paints the chip.
+    expect(html).toContain("type: 'intentFailed'");
+    expect(html).toContain('<script src="./sample-media.js"></script>');
   });
 });

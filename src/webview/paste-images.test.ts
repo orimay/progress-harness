@@ -2,40 +2,45 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  attachableFilesFrom,
   attachmentFrom,
-  attachmentsFromPaste,
+  attachmentsFromFiles,
   base64Bytes,
   extensionFor,
+  fileBadge,
   humanSize,
-  imageFilesFrom,
+  isImage,
+  mimeFor,
   PASTE_MAX_BYTES,
   pasteName,
   previewUrl,
+  refusalFor,
 } from './paste-images';
 
 /**
- * PASTING A SCREENSHOT INTO THE CAPTURE BOX — the rules, away from the component.
+ * PUTTING A FILE INTO THE CAPTURE BOX — the rules, away from the component.
  *
- * The user asked for it ("Task capture must allow to paste images"); where the bytes then live is
- * their own ruling `q9ia45k` (the tracker's database). These cover the decisions the box makes
- * before anything is sent: what counts as an image, what a nameless screenshot is called, and what
- * is refused outright rather than stored half-readable.
+ * The user asked for it ("Task capture must allow to paste images", then 2026-09-22: "we must be
+ * able to attach files for LLM to look at"); where the bytes then live is their own ruling
+ * `q9ia45k` (the tracker's database). These cover the decisions the box makes before anything is
+ * sent: what counts as an attachable file, what a nameless screenshot is called, what MIME an
+ * untyped file is filed under, and what is refused outright rather than stored half-readable.
  */
 
 const PNG_1PX =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-/** A stand-in for the clipboard: only the two fields `imageFilesFrom` reads are real. */
+/** A stand-in for the clipboard: only the two fields `attachableFilesFrom` reads are real. */
 const clipboard = (items: { kind: string; type: string; file?: unknown }[]) =>
   ({
     items: items.map(i => ({ ...i, getAsFile: () => i.file ?? null })),
   }) as unknown as DataTransfer;
 
-describe('what counts as a pasted image', () => {
-  it('takes image FILES off the clipboard, in paste order', () => {
+describe('what counts as an attachable file', () => {
+  it('takes FILES off the clipboard, in paste order', () => {
     const a = { name: 'a.png', type: 'image/png' };
     const b = { name: 'b.jpg', type: 'image/jpeg' };
-    const files = imageFilesFrom(
+    const files = attachableFilesFrom(
       clipboard([
         { kind: 'file', type: 'image/png', file: a },
         { kind: 'file', type: 'image/jpeg', file: b },
@@ -46,19 +51,80 @@ describe('what counts as a pasted image', () => {
 
   it('ignores pasted TEXT, even when the text is about an image', () => {
     expect(
-      imageFilesFrom(clipboard([{ kind: 'string', type: 'text/plain', file: { name: 'x' } }])),
+      attachableFilesFrom(clipboard([{ kind: 'string', type: 'text/plain', file: { name: 'x' } }])),
     ).toEqual([]);
   });
 
-  it('ignores a pasted non-image file', () => {
+  /** THE WHOLE POINT of the 2026-09-22 widening: a log or a PDF is context a worker reads, and it
+   *  used to be dropped on the floor here because it was not an image. */
+  it('takes a pasted NON-image file too', () => {
+    const pdf = { name: 'spec.pdf', type: 'application/pdf' };
+    const log = { name: 'run.log', type: '' };
     expect(
-      imageFilesFrom(clipboard([{ kind: 'file', type: 'application/pdf', file: { name: 'x' } }])),
-    ).toEqual([]);
+      attachableFilesFrom(
+        clipboard([
+          { kind: 'file', type: 'application/pdf', file: pdf },
+          { kind: 'file', type: '', file: log },
+        ]),
+      ),
+    ).toEqual([pdf, log]);
   });
 
   it('survives a paste with no clipboard data at all', () => {
-    expect(imageFilesFrom(null)).toEqual([]);
-    expect(imageFilesFrom(undefined)).toEqual([]);
+    expect(attachableFilesFrom(null)).toEqual([]);
+    expect(attachableFilesFrom(undefined)).toEqual([]);
+  });
+
+  it('knows which of them needs eyes', () => {
+    expect(isImage({ mime: 'IMAGE/PNG' })).toBe(true);
+    expect(isImage({ mime: 'application/pdf' })).toBe(false);
+    expect(isImage({ mime: 'text/plain' })).toBe(false);
+  });
+});
+
+describe('the MIME an untyped file is filed under', () => {
+  it('keeps what the browser said, when it said anything', () => {
+    expect(mimeFor({ name: 'a.png', type: 'image/png' })).toBe('image/png');
+    expect(mimeFor({ name: 'spec.pdf', type: 'application/pdf' })).toBe('application/pdf');
+  });
+
+  /** A `.log` has no registered type, so the browser hands back `''` — which would produce
+   *  `data:;base64,…` and an attachment nobody can store. */
+  it('reads the extension when it did not, and says text where that is obvious', () => {
+    expect(mimeFor({ name: 'run.log', type: '' })).toBe('text/plain');
+    expect(mimeFor({ name: 'Dockerfile', type: '' })).toBe('application/octet-stream');
+    expect(mimeFor({ name: 'archive.bin', type: '' })).toBe('application/octet-stream');
+  });
+});
+
+describe('the square that stands in for a file with no picture', () => {
+  it('is the extension, short and upper case', () => {
+    expect(fileBadge('run.log')).toBe('LOG');
+    expect(fileBadge('spec.pdf')).toBe('PDF');
+    expect(fileBadge('notes.tar.gz')).toBe('GZ');
+  });
+
+  it('says FILE when there is no extension to show', () => {
+    expect(fileBadge('Dockerfile')).toBe('FILE');
+    expect(fileBadge('')).toBe('FILE');
+  });
+});
+
+describe('what the box says when it did not take everything', () => {
+  it('stays quiet when everything landed', () => {
+    expect(refusalFor({ asked: 2, read: 2, blindImages: 0 })).toBe('');
+  });
+
+  it('names the ceiling for a file it could not read', () => {
+    const said = refusalFor({ asked: 2, read: 1, blindImages: 0 });
+    expect(said).toContain('One file was not attached');
+    expect(said).toContain('12.0 MB');
+  });
+
+  it('sends a refused IMAGE to the Profiles tab, which is where that is fixed', () => {
+    const said = refusalFor({ asked: 1, read: 1, blindImages: 1 });
+    expect(said).toContain('no model in use can read one');
+    expect(said).toContain('Profiles tab');
   });
 });
 
@@ -114,8 +180,8 @@ describe('turning a data URL into what the intent carries', () => {
 });
 
 describe('a whole paste', () => {
-  it('reads every image on the clipboard and drops what it must refuse', async () => {
-    // A minimal FileReader: `attachmentsFromPaste` is the only caller and it wants a data URL.
+  it('reads every file handed in and drops what it must refuse', async () => {
+    // A minimal FileReader: `attachmentsFromFiles` is the only caller and it wants a data URL.
     class FakeReader {
       result: null | string = null;
       onload: (() => void) | null = null;
@@ -135,13 +201,13 @@ describe('a whole paste', () => {
         url: `data:image/png;base64,${PNG_1PX}`,
       };
       const unreadable = { name: 'broken.png', type: 'image/png' };
-      const out = await attachmentsFromPaste(
-        clipboard([
-          { kind: 'file', type: 'image/png', file: good },
-          { kind: 'file', type: 'image/png', file: unreadable },
-        ]),
-      );
-      expect(out).toEqual([{ name: 'clipboard-1.png', mime: 'image/png', data: PNG_1PX }]);
+      // What an untyped `.log` actually looks like coming out of a FileReader.
+      const log = { name: 'run.log', type: '', url: 'data:;base64,aGVsbG8=' };
+      const out = await attachmentsFromFiles([good, unreadable, log] as unknown as File[]);
+      expect(out).toEqual([
+        { name: 'clipboard-1.png', mime: 'image/png', data: PNG_1PX },
+        { name: 'run.log', mime: 'text/plain', data: 'aGVsbG8=' },
+      ]);
     } finally {
       (globalThis as { FileReader: unknown }).FileReader = prev;
     }
@@ -157,7 +223,24 @@ describe('the capture box itself', () => {
   it('handles @paste and sends what it collected with the task', () => {
     const src = readFileSync(resolve(__dirname, 'components/TasksTab.vue'), 'utf8');
     expect(src).toContain('@paste');
-    expect(src).toContain('attachmentsFromPaste');
+    expect(src).toContain('attachableFilesFrom');
     expect(src).toContain('attachments:');
+  });
+
+  /** The clipboard is not enough: the file a worker needs is usually one on disk, and there has to
+   *  be a control that opens it. */
+  it('offers a file picker that takes any file, not just images', () => {
+    const src = readFileSync(resolve(__dirname, 'components/TasksTab.vue'), 'utf8');
+    expect(src).toContain('type="file"');
+    expect(src).toContain('multiple');
+    expect(src).not.toContain('accept="image');
+    expect(src).toContain('@click="pickFiles"');
+  });
+
+  /** USER RULING, 2026-09-22: "if no visual capability, forbid attachments" — about IMAGES. A log
+   *  needs no eyes, and refusing one for blindness would refuse the whole feature. */
+  it('scopes the blindness refusal to images', () => {
+    const src = readFileSync(resolve(__dirname, 'components/TasksTab.vue'), 'utf8');
+    expect(src).toContain('blind.value ? found.filter(a => !isImage(a)) : found');
   });
 });

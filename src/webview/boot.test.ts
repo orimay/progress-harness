@@ -61,7 +61,10 @@ describe('nothing that writes is reachable before the first snapshot', () => {
 
   it('holds the capture box and the reorder arrows', () => {
     const tasks = read('components/TasksTab.vue');
-    expect(tasks.match(/:disabled="[^"]*!boardReady[^"]*"/g)?.length).toBe(2);
+    // The text box, the Capture button, and the Attach picker. The third writes nothing by itself,
+    // but a file attached to a capture that cannot be filed is a dead end — the picker is held on
+    // the same flag as the button it feeds.
+    expect(tasks.match(/:disabled="[^"]*!boardReady[^"]*"/g)?.length).toBe(3);
     expect(tasks).toContain('boardReady.value && !!moveNeighbour(');
   });
 

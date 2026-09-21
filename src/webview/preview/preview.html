@@ -15,11 +15,85 @@
     </style>
     <script>
       window.__intents = [];
-      window.acquireVsCodeApi = () => ({ postMessage: m => window.__intents.push(m) });
+      window.acquireVsCodeApi = () => ({
+        postMessage: m => {
+          window.__intents.push(m);
+          // `loadAttachment` is the one intent that has an ANSWER — a card asking for the bytes of
+          // a file the snapshot deliberately does not carry. Stubbing the post alone leaves every
+          // image preview stuck on "loading", which is not what the board does.
+          if (m.type === 'loadAttachment') answerAttachment(m);
+          // `loadActivityHistory` is the other intent with an ANSWER — the activity dialog asking
+          // for one page of log from BEFORE this window opened. Without a stub the dialog opens on
+          // the three feed lines the snapshot carries and its loader spins forever, which is the
+          // opposite of what the board does.
+          if (m.type === 'loadActivityHistory') answerActivityHistory(m);
+        },
+      });
+
+      /**
+       * A stretch of past activity, newest first, deep enough that the dialog has to page more
+       * than once before it runs out — which is the only way to look at the scroll loader at all.
+       * The host reads the real thing out of every task's `work_log`.
+       */
+      const HISTORY_PAGE = 60;
+      const HISTORY = Array.from({ length: 214 }, (_, i) => {
+        const kinds = ['progress', 'finding', 'decision', 'worker'];
+        const at = new Date(Date.parse('2026-09-16T11:50:00.000Z') - (i + 1) * 23 * 60000);
+        return {
+          id: `h${i}`,
+          at: at.toISOString(),
+          kind: kinds[i % kinds.length],
+          taskId: 'wgsyhjqw4cnguul50x51',
+          text: `Earlier work, ${i + 1} pages back — the log keeps going past the moment this window opened.`,
+        };
+      });
+
+      function answerActivityHistory(m) {
+        const older = m.before ? HISTORY.filter(e => e.at < m.before) : HISTORY;
+        const events = older.slice(0, HISTORY_PAGE);
+        setTimeout(() => {
+          window.postMessage(
+            {
+              type: 'activityHistory',
+              before: m.before,
+              events,
+              more: older.length > HISTORY_PAGE,
+            },
+            '*',
+          );
+          if (m.id) window.postMessage({ type: 'intentSettled', id: m.id }, '*');
+        }, 0);
+      }
+
+      function answerAttachment(m) {
+        const file = (window.__attachmentBytes || {})[m.attachmentId];
+        // Next tick, like the host: the request is registered before its ack can settle it.
+        setTimeout(() => {
+          if (file)
+            window.postMessage(
+              { type: 'attachment', id: m.attachmentId, mime: file.mime, data: file.data },
+              '*',
+            );
+          if (!m.id) return;
+          // An id with no bytes fails the INTENT, exactly as the host does for a row it cannot
+          // find — that is what paints the "cannot be shown" chip rather than a silent blank.
+          window.postMessage(
+            file
+              ? { type: 'intentSettled', id: m.id }
+              : {
+                  type: 'intentFailed',
+                  id: m.id,
+                  message: `no attachment att:${m.attachmentId} in this tracker`,
+                },
+            '*',
+          );
+        }, 0);
+      }
     </script>
   </head>
   <body>
     <div id="app"></div>
+    <script src="./sample-media.js"></script>
     <script src="./main.js"></script>
     <script src="./snapshot.js"></script>
   </body>

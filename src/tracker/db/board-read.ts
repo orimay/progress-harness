@@ -1,8 +1,9 @@
 import type { Surreal } from 'surrealdb';
-import type { AttachmentMeta, MessageAttachments } from './attachments.ts';
+import type { AttachmentMeta } from './attachments.ts';
+import type { MessageProvenance } from './messages.ts';
 import type { ClaudeNoteRecord, TaskRecord } from './schema.ts';
 import { foldTaskAttachments } from './attachments.ts';
-import { TRIAGING_COUNT_QUERY, UNPROCESSED_COUNT_QUERY } from './messages.ts';
+import { foldTaskMessages, TRIAGING_COUNT_QUERY, UNPROCESSED_COUNT_QUERY } from './messages.ts';
 import { ANSWERED_UNACKNOWLEDGED_NOTES_QUERY } from './notes.ts';
 import {
   type AnsweredQuestion,
@@ -56,9 +57,26 @@ export interface BoardRead {
    * from the map, which is the vast majority of them.
    */
   attachments: Map<string, AttachmentMeta[]>;
+  /**
+   * The messages each live task was FILED FROM, by `task.id.toString()`, oldest first —
+   * `getMessagesForTask`'s set for every row at once, and the provenance the task card shows. A
+   * task filed from no message is absent from the map.
+   */
+  messages: Map<string, MessageProvenance[]>;
   questions: OpenQuestion[];
   answered: { page: AnsweredQuestion[]; total: number };
   notes: ClaudeNoteRecord[];
+  /**
+   * EVERY TASK ROW THIS READ TOUCHED, by `id.toString()` — the live set, the priority-marked set,
+   * the whole ancestor closure above them and every blocker they point at.
+   *
+   * It exists so a relation can be RESOLVED rather than printed as a bare id: the parent a live
+   * task names is usually not itself live (an umbrella parent sits in `$ancestors`), and a blocker
+   * is fetched into `$blockers` precisely so `openBlockers` never has to guess at a missing row.
+   * Both are already on this snapshot; keying them is the whole cost, and it keeps the relation
+   * fold inside the ONE instant everything else here describes.
+   */
+  related: Map<string, TaskRecord>;
   /** `activeTask`: the in-progress row a lane would resume, leaf before umbrella parent. */
   resume: null | TaskRecord;
   /** `nextLeaf`: what the router would serve, walked over the forest read in this same instant. */
@@ -74,9 +92,16 @@ interface BoardRows extends SelectionRows {
   blockers: TaskRecord[];
   openQuestions: TaskRecord[];
   questioned: TaskRecord[];
-  /** Attachment REFS only, for every message the live tasks were filed from — a message row also
-   *  carries its whole text, and none of it is wanted here. */
-  messages: MessageAttachments[];
+  /**
+   * Every message the live tasks were filed from: the attachment refs the file walk needs, AND the
+   * text itself, which the task card shows as the task's provenance (`foldTaskMessages`).
+   *
+   * The text used to be omitted here on purpose — this walk only wanted the refs. It is read now
+   * because the board has a second reader for it, and reading it costs nothing extra: these rows
+   * were already being fetched, in this same transaction, by id. `data` stays out (that is the
+   * `$attachments` select below) — the bytes are the expensive part, not the prose.
+   */
+  messages: MessageProvenance[];
   /** The attachment rows those refs point at, bytes excluded (`OMIT data`). */
   attachments: AttachmentMeta[];
   notes: ClaudeNoteRecord[];
@@ -99,7 +124,7 @@ LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);
 LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
 LET $msgRefs = array::distinct(array::flatten($live.map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
-LET $messages = (SELECT id, attachments FROM $msgRefs);
+LET $messages = (SELECT id, attachments, text, context, created_at, processed_at FROM $msgRefs);
 LET $attRefs = array::distinct(array::flatten($messages.map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
 LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
@@ -157,6 +182,19 @@ function assertRowSets(rows: BoardRows): void {
   );
 }
 
+/** Several row sets folded into one lookup by `id.toString()`. Later sets never overwrite an
+ *  earlier row: the sets overlap (a blocker is often live too) and they are the SAME row, read in
+ *  the same transaction, so which copy wins is not a choice worth making twice. */
+function keyById(sets: TaskRecord[][]): Map<string, TaskRecord> {
+  const byId = new Map<string, TaskRecord>();
+  for (const set of sets)
+    for (const task of set) {
+      const key = task.id.toString();
+      if (!byId.has(key)) byId.set(key, task);
+    }
+  return byId;
+}
+
 export async function readBoard(
   db: Surreal,
   answeredPage = ANSWERED_QUESTIONS_PAGE,
@@ -179,9 +217,11 @@ export async function readBoard(
     triaging: rows.triaging[0]?.count ?? 0,
     tasks: dedupeById(rows.live),
     attachments: foldTaskAttachments(rows.live, rows.messages, rows.attachments),
+    messages: foldTaskMessages(rows.live, rows.messages),
     questions: foldOpenQuestions(rows.openQuestions),
     answered: foldAnsweredUnacknowledged(rows.questioned, answeredPage),
     notes: rows.notes,
+    related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers]),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),
   };

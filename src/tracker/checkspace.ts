@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
+import { stampGuideIgnore } from './db/guide-dir.ts';
 import { holdExclusive } from './exclusive.ts';
 import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
 
@@ -93,6 +94,19 @@ function spaceRoot(root: string): string {
   return join(root, '.guide', 'checkspace');
 }
 
+/**
+ * Make the copy folder, and leave `.guide/` ignored whether or not it already existed.
+ *
+ * `recursive: true` will happily bring `.guide/` into being on the way to `checkspace/`, and this
+ * is the one place where that folder appearing unignored is expensive: the next `syncCopy` puts a
+ * copy of every tracked file inside it, so the repo is offered the whole tree as new files at once
+ * (task yr6lagahaxf3ejmzinq4). `stampGuideIgnore` is the cheap `existsSync` that prevents it.
+ */
+function makeSpaceRoot(root: string): void {
+  mkdirSync(spaceRoot(root), { recursive: true });
+  stampGuideIgnore(root);
+}
+
 /** Commands learnt to need the real tree, one per line — the memory `isolationMisfire` writes. */
 function learntFile(root: string): string {
   return join(spaceRoot(root), 'real-tree.txt');
@@ -110,7 +124,7 @@ export function learntRealTree(root: string, cmd: string): boolean {
 /** Remember that it cannot, so the wasted run happens once and never again. */
 export function learnRealTree(root: string, cmd: string): void {
   try {
-    mkdirSync(spaceRoot(root), { recursive: true });
+    makeSpaceRoot(root);
     const held = (() => {
       try {
         return readFileSync(learntFile(root), 'utf8');
@@ -225,7 +239,38 @@ function syncCopy(root: string, dir: string, budgetMs: number): boolean {
   });
   if (r.error || r.status !== 0) return false;
   linkModules(root, dir);
+  stampTreeBoundary(dir);
   return true;
+}
+
+/**
+ * THE COPY IS A TREE OF ITS OWN, AND HAS TO SAY SO.
+ *
+ * Every tool that walks files while respecting `.gitignore` — Tailwind's source scanner, eslint,
+ * ripgrep — collects the ignore files of its ANCESTORS as well as its own, and stops climbing at
+ * the first directory holding a `.git`. The copy lives under `.guide/`, and `.guide/.gitignore`
+ * says `*` (`stampGuideIgnore`, so the tracker's state never shows up as thousands of new files).
+ * Nothing in the copy is ignored BY the copy — but from inside it, every file in it is ignored by
+ * a rule two directories up, and a scanner that believes that finds an empty tree.
+ *
+ * It is not a hypothetical: `apps/focus-assistant/apps/pwa`'s browser-mode vitest projects passed
+ * in the real tree and failed in the copy because Tailwind found no source files there, emitted no
+ * utilities, and a spec measuring what `grow` does measured a layout with no `grow` in it — a
+ * green-looking suite with one wrong number in it, which is the worst shape a false red can take
+ * (task 8478l00j0c2c7snz7xxh; measured 2026-09-23: 14/14 in the tree, 13/14 in the copy, and 14/14
+ * in the copy again with `.guide/.gitignore` moved aside for the length of the run).
+ *
+ * An empty `.git` directory is the whole fix: it is what those walkers look for, and it costs git
+ * itself nothing — inside the stamped copy `git status` and `git ls-files` print the same
+ * `fatal: not a git repository` they print in a directory with no `.git` at all. `.git` is in
+ * `NEVER_COPIED`, so rsync neither copies over it nor `--delete`s it away.
+ */
+function stampTreeBoundary(dir: string): void {
+  try {
+    mkdirSync(join(dir, '.git'), { recursive: true });
+  } catch {
+    // Unstamped, the copy still runs every check that does not walk files by gitignore.
+  }
 }
 
 /**
@@ -277,21 +322,34 @@ const STALE_WARM_MS = 10 * 60_000;
  * EVERY `node_modules` IN THE TREE, LINKED RATHER THAN COPIED — including the nested ones, because
  * a pnpm workspace puts one in every package and a package whose own is missing resolves nothing.
  * `--delete` above removes a link whose target went away, so this runs after every sync.
+ *
+ * EVERY means every: no depth limit. The search used to stop at `-maxdepth 4`, which in this
+ * monorepo found 14 of the 19 and missed `apps/focus-assistant/apps/pwa/node_modules` — the
+ * package whose test suites this whole module exists to run — because it sits five directories
+ * down (task 8478l00j0c2c7snz7xxh). A depth is the wrong knob anyway: how deep a workspace nests
+ * its packages is the workspace's business.
+ *
+ * What keeps it cheap instead is pruning. Every found `node_modules` is pruned, so the farm inside
+ * it is never walked, and so is everything in `NEVER_COPIED` — which matters most for `.guide`,
+ * since the copies live there and walking them would mean walking a copy of the tree per copy.
  */
 function linkModules(root: string, dir: string): void {
+  const pruned = NEVER_COPIED.filter(name => name !== 'node_modules');
   const found = ask(
     'find',
     [
       '.',
-      '-maxdepth',
-      '4',
+      '(',
+      ...pruned.flatMap((name, index) => (index === 0 ? ['-name', name] : ['-o', '-name', name])),
+      ')',
+      '-prune',
+      '-o',
       '-type',
       'd',
       '-name',
       'node_modules',
-      '-not',
-      '-path',
-      '*/node_modules/*',
+      '-prune',
+      '-print',
     ],
     root,
   );
@@ -301,8 +359,11 @@ function linkModules(root: string, dir: string): void {
     const target = join(root, rel);
     const link = join(dir, rel);
     if (existsSync(link)) continue;
+    // Only where the package itself was copied. A `node_modules` under something the copy does not
+    // have — build output, an ignored folder — would conjure that folder back into being as a
+    // shell holding one symlink, and nothing in the copy would ever resolve through it.
+    if (!existsSync(join(link, '..'))) continue;
     try {
-      mkdirSync(join(link, '..'), { recursive: true });
       symlinkSync(target, link);
     } catch {
       // A package whose modules could not be linked fails loudly in the run itself, which is
@@ -330,7 +391,7 @@ function claimCopy(root: string): null | { dir: string; lock: string } {
       // No lock file at all — the copy is free, which is what the claim below finds out.
     }
     try {
-      mkdirSync(spaceRoot(root), { recursive: true });
+      makeSpaceRoot(root);
       closeSync(openSync(lock, 'wx'));
       return { dir, lock };
     } catch {

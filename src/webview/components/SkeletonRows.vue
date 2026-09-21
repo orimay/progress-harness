@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { SURFACE } from '../hierarchy';
 
   /**
    * PLACEHOLDER ROWS FOR A LIST THAT IS STILL BEING READ.
@@ -20,7 +21,8 @@
   const uiFn = tv({
     slots: {
       wrap: 'space-y-2',
-      row: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-2',
+      // A row standing in for content that has not arrived: the ordinary rung, tighter inside.
+      row: `${SURFACE.panel} space-y-2`,
       // `motion-reduce`: a pulse is a nicety, and for a reader who asked for less motion it is not
       // worth the cost — the shape alone already says "not yet".
       bar: 'h-2.5 rounded bg-zinc-800 animate-pulse motion-reduce:animate-none',

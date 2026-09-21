@@ -175,6 +175,22 @@
               'The wording on screen says which worker the change reaches',
             ],
             acsTotal: 3,
+            // A MIX, on purpose: two criteria closed with the evidence that closed them, one still
+            // open. A fixture where every criterion is in the same state cannot show whether the
+            // checklist marks them apart at all — which is exactly how the list stayed a numbered
+            // paragraph list unnoticed.
+            acChecks: [
+              {
+                ac: 1,
+                checked: 'Opened the board with a worker alive and used both pickers',
+                result: 'model and effort both change from the board, no tab switch',
+              },
+              {
+                ac: 3,
+                checked: 'Read the picker subtitle at sidebar width',
+                result: '"reaches the NEXT worker" — names which worker the change reaches',
+              },
+            ],
             tags: ['ui', 'workers'],
             priority: '-1.10',
             linked: 2,
@@ -204,9 +220,44 @@
                 measuredThen: false,
               },
             ],
+            // WHAT WAS ACTUALLY SAID to cause this task. Both lifecycle states, because the card
+            // paints them differently and neither may be assumed of the other: linking IS triage in
+            // the usual case, but AC-first triage links with `markProcessed: false` and leaves the
+            // message at the head of the queue. The first is also long enough to fold, so the
+            // browser run exercises the <details> path as well as the plain one.
+            messages: [
+              {
+                id: 'u8d03e4z4wbbsw89cwwf',
+                text:
+                  'The lane header needs a model picker. Right now every worker runs on whatever ' +
+                  'the extension was started with, and the only way to change it is to edit ' +
+                  'settings.json and reload the window — which kills whatever was running. Put the ' +
+                  'choice on the header beside the effort control, greyed while a worker is ' +
+                  'running, and make it cover the validate lane too. I do not want to guess which ' +
+                  'model reviewed something after the fact. And while you are in there: the ' +
+                  'validate lane has been running on whatever the task lane was last set to, ' +
+                  'which is how a cheap model ended up reviewing its own work twice last week. ' +
+                  'The two lanes need their own settings and the header needs to say which is ' +
+                  'which, out loud, not by position.',
+                createdAt: '2026-09-12T09:12:00.000Z',
+                triaged: true,
+                contextCount: 2,
+              },
+              {
+                id: 'r5ke19towq2m4xbz7chp',
+                text: 'Also the picker should remember the last model per lane, not globally.',
+                createdAt: '2026-09-12T09:13:40.000Z',
+                triaged: false,
+              },
+            ],
             // THE FILES THAT CAME WITH THE ASK: one an agent has already opened and written up,
             // one nobody has looked at yet. Both shapes, because the card paints them differently
             // and the second is the one that has to say so instead of showing a blank line.
+            //
+            // THE THIRD IS A VIDEO, and it is here because an inline preview is two different
+            // elements (`<img>` and `<video>`) reached by two different branches: a fixture with
+            // only images proves half of it. `sample-media.js` answers all three ids with real
+            // encoded bytes, so a browser run either decodes them or shows an empty box.
             attachments: [
               {
                 id: 'q1x8wd2m0kbe7t5rn9av',
@@ -223,8 +274,21 @@
                 mime: 'image/png',
                 size: 1_648_902,
               },
+              {
+                id: '7mv3b91qxc4te0dshzpn',
+                name: 'board-freeze.mp4',
+                mime: 'video/mp4',
+                size: 3_204_118,
+                description:
+                  'Screen recording of the board freezing: the lane rows stop updating while the ' +
+                  'worker keeps printing, and the panel only repaints after a reload.',
+              },
             ],
             createdAt: '2026-09-12T09:14:00.000Z',
+            // AN UMBRELLA: the two rows below are filed under this one, and neither has landed. A
+            // parent used to show no sign of that at all — it read as a task somebody could just
+            // pick up, when in fact two others stand between it and done.
+            children: 2,
           },
           {
             id: 'av16v05lkh9s53os690h',
@@ -239,16 +303,124 @@
             tags: ['ui'],
             priority: '-0.40',
             linked: 1,
+            // THE DECISIONS THIS TASK TURNED ON, one of every shape the card paints: still waiting
+            // on the user (which is what `stateRaw: 'questions'` above means), answered in their
+            // own words, answered and then RETRACTED as wrong, and settled by a worker on recorded
+            // evidence. The last two are the ones worth looking at in a browser — neither may read
+            // as the user's current word.
+            questions: [
+              {
+                id: 'qm4t0rb',
+                ask: 'Should the summary lead the expanded task, or the done-when?',
+                verify: 'The user names one of the two, and the card is ordered that way.',
+                askedAt: '2026-09-17T08:15:00.000Z',
+              },
+              {
+                id: 'qh82vce',
+                ask: 'Should the full body stay on the card at all once the summary leads it?',
+                answer:
+                  'Keep it, but folded. I still read it — I just should not have to scroll past it every time.',
+                answeredAt: '2026-09-16T14:30:00.000Z',
+              },
+              {
+                id: 'qp05wxa',
+                ask: 'Which tab should the context notes live on?',
+                answer: 'Give them their own tab beside Questions.',
+                answeredAt: '2026-09-15T17:02:00.000Z',
+                answerRetractedTo:
+                  'The notes are on the task card itself — one task is read in one place.',
+                answerRetractedBy:
+                  'The user, later the same day: "no, not another tab — put it on the task".',
+              },
+              {
+                id: 'qz93kfd',
+                ask: 'Does the board already receive each task’s notes, or does the host have to send them?',
+                settled:
+                  'It receives them — the host folds `dx_notes` onto the snapshot with the tracker’s own parser.',
+                settledBy: '`notesOf` in src/extension/guide.ts',
+              },
+            ],
             createdAt: '2026-09-09T11:02:00.000Z',
+            // A CHILD: this is one piece of the task above, and the row says so without being
+            // opened. Filed under it, so it is also one of that task's two unfinished subtasks.
+            parent: {
+              id: 'wgsyhjqw4cnguul50x51',
+              summary: 'Model and effort must be one-click and switchable while workers run',
+            },
           },
           {
             id: '1pqhc8zwiaocwgdbujw4',
             ask: 'The Lane section on the board is unreadable; make it say something.',
+            // STILL `open`, and that is the point: the tracker DERIVES blockedness from the
+            // `blocked_by` edge rather than storing a state for it, so this row wears the same
+            // amber `open` pill as a task nobody has picked up. The relation chip is the only
+            // thing that says it is stalled.
             state: 'open',
             stateRaw: 'open',
             summary: 'Lane section is unreadable',
             tags: ['ui'],
+            linked: 1,
             createdAt: '2026-09-10T08:30:00.000Z',
+            parent: {
+              id: 'wgsyhjqw4cnguul50x51',
+              summary: 'Model and effort must be one-click and switchable while workers run',
+            },
+            blockedBy: [
+              {
+                id: 'av16v05lkh9s53os690h',
+                summary: 'Task view leads with the long description; rework the layout',
+              },
+            ],
+          },
+          // THE TASKS THE OPEN QUESTIONS BELOW ARE PARKED ON. They have to be here: a task holding
+          // an open question is in state `questions`, which is LIVE, so the host reads it into
+          // `tasks` in the same transaction that builds `questions` — and a fixture whose question
+          // points at a task the list does not contain paints a board that cannot happen, which is
+          // exactly why the preview could not catch a question card that never named its task.
+          {
+            id: 'efdqt9dqt65l5vsxd9ot',
+            ask:
+              'The Progress Harness UI needs a rethink — the board, the tabs and the way work is ' +
+              'read off it. Which way that rethink goes is the open question below.',
+            state: 'blocked',
+            stateRaw: 'questions',
+            summary: 'Rethink the Progress Harness UI',
+            verify: 'The chosen approach is agreed and the redesign follows it.',
+            tags: ['ui'],
+            createdAt: '2026-09-15T09:30:00.000Z',
+            questions: [
+              {
+                id: 'qbyhb1i',
+                ask:
+                  'You asked for a rethink of the Progress Harness UI. Two ways to do it: (a) redesign the board ' +
+                  'wholesale — new layout, new information hierarchy; or (b) fix the current layout in place, ' +
+                  'control by control. Which do you want? It decides task:wgsyhjqw4cnguul50x51 too.',
+                verify: 'The user names (a) or (b), and the redesign follows it.',
+                askedAt: '2026-09-15T09:40:00.000Z',
+              },
+            ],
+          },
+          {
+            id: '49izvw2ae79j5s64wg6t',
+            ask: 'A workspace that was running when it was closed should say so when it is opened again.',
+            state: 'blocked',
+            stateRaw: 'questions',
+            summary: 'Workspace remembers whether its lanes were running',
+            createdAt: '2026-09-15T10:00:00.000Z',
+            questions: [
+              {
+                id: 'qn5ddje',
+                ask: 'Should a workspace where you pressed Continue work resume running the next time you open it?',
+                askedAt: '2026-09-15T10:05:00.000Z',
+              },
+              // Already settled, and still on the task — the other end of the same list.
+              {
+                id: 'qk31vba',
+                ask: 'Does the tracker already store the answers the user gave to embedded questions?',
+                settled: 'It does — every answer lives on its own question, on the task it is about.',
+                settledBy: 'TaskQuestion.answer in src/tracker/db/schema.ts',
+              },
+            ],
           },
           {
             id: '8rm49o5jc37i33k66ovq',
@@ -259,6 +431,9 @@
             createdAt: '2026-09-14T16:45:00.000Z',
           },
         ],
+    // EVERY OPEN QUESTION THE TASKS ABOVE CARRY, flattened — which is exactly what the host does
+    // (`foldOpenQuestions` over the tasks in state `questions`). Three of them, which is the
+    // `questions: 3` the counts tile reports.
     questions: noroot
       ? []
       : [
@@ -278,31 +453,37 @@
             ask: 'Should a workspace where you pressed Continue work resume running the next time you open it?',
             askedAt: '2026-09-15T10:05:00.000Z',
           },
+          {
+            id: 'qm4t0rb',
+            taskId: 'av16v05lkh9s53os690h',
+            ask: 'Should the summary lead the expanded task, or the done-when?',
+            verify: 'The user names one of the two, and the card is ordered that way.',
+            askedAt: '2026-09-17T08:15:00.000Z',
+          },
         ],
-    // The OTHER end of a question's life: decisions already made, waiting to be read and cleared.
-    // One answered by the user and one settled on evidence, because the two render differently —
-    // a settlement is never presented as the user's words.
-    answeredQuestions: noroot
+    // THE ANSWERS TAB'S OWN CONTENT: things the USER asked Claude, already answered and not yet
+    // acknowledged (`claude_note`). This is the direction the user said they were waiting on
+    // (2026-09-22), so the preview has to be able to paint it — one long answer and one short,
+    // because the card's reading measure is only testable against prose that overruns it.
+    notes: noroot
       ? []
       : [
           {
-            id: 'qw7p2kd',
-            taskId: 'r9pt3004xyyclml0andt',
-            ask: 'Should acknowledging an answer delete it, or only take it off the board?',
+            id: 'n4k2p9',
+            ask: 'Why does the board re-read the whole tracker on every write instead of patching?',
             answer:
-              'Only take it off the board. I want to be able to go back and read what was decided.',
-            resolvedAt: '2026-09-16T11:20:00.000Z',
+              'It does patch — `applyFrame` folds a delta onto the last snapshot and only asks for a ' +
+              'whole board when the patch cannot be trusted. The full read still happens on boot and ' +
+              'after a root switch, because those are the two moments the board has nothing to fold onto.',
+            answeredAt: '2026-09-16T10:12:00.000Z',
           },
           {
-            id: 'qk31vba',
-            taskId: '49izvw2ae79j5s64wg6t',
-            ask: 'Does the tracker already store the answers the user gave to embedded questions?',
-            settled: 'It does — every answer lives on its own question, on the task it is about.',
-            settledBy: 'TaskQuestion.answer in src/tracker/db/schema.ts',
-            resolvedAt: '2026-09-16T09:05:00.000Z',
+            id: 'n8w1cq',
+            ask: 'Did the validator ever reject a task twice for the same criterion?',
+            answer: 'Once — task:av16v05l, AC2, on 2026-09-19. The second rejection named the same line.',
+            answeredAt: '2026-09-17T14:40:00.000Z',
           },
         ],
-    answeredQuestionsMore: noroot ? 0 : 3,
     // Two worker rows, because there are two cases to look at: a worker on a task the Tasks tab
     // holds (its chip is a link), and a worker whose task has left that list — finished, or from
     // another tracker altogether (its chip is printed, not linked). The fixture used to carry
@@ -353,6 +534,11 @@
             alive: false,
             taskId: 'e4i700l5r32dsx0mwort',
             briefed: 'worker validate done (69s)',
+            // The finished row the "is not ticking the time" report was about. `briefed` carries the
+            // run's final duration and never moves; `endedAt` is what the row's live "done … ago"
+            // counter ticks against, so the preview has to carry it or the one row that exercises
+            // the counter paints without it.
+            endedAt: new Date(Date.now() - 134_000).toISOString(),
           },
         ]
       : [],

@@ -201,7 +201,7 @@ export function unreportedTestRun(cmd: string, output: string): string | undefin
     'the check ran a test runner, exited 0, and printed NO run summary — that is the shape of a ' +
     'run that never happened, not of a passing suite. Checks run on a pipe, never a tty, and ' +
     '`vp test` needs a pty: redirected, it can exit 0 having run nothing. Re-run it through the ' +
-    'pty wrapper — `vp-test <args>` (plugins/progress-guide/bin/vp-test) — or ' +
+    'pty wrapper — `scripts/vp-test <args>`, from the project root — or ' +
     '`script -q "$(mktemp -t vptest)" vpx vp test <args> < /dev/null`, and let the summary reach ' +
     "this check's output."
   );
@@ -221,23 +221,26 @@ export interface CheckResult {
  * REFUSAL (see `runCheck`), so this default has to be wide enough for the honest whole-suite check
  * of the package the gate itself lives in — otherwise the cheapest way past the gate is to narrow
  * the check with `-t <filter>` until it fits, i.e. the gate teaches a worker to verify LESS than it
- * ran. Derived from measurement, not taste: `bun test packages/guide-cli` from the repo root ran
- * 261.7s on 2026-09-05 (888 tests / 25 files) and `src/step.test.ts` alone ~156s on 2026-09-04, so
- * the old 120_000 killed exactly that check. 540_000 is twice the slowest run measured, rounded up
- * to the minute, which leaves the 600_000 ceiling `complete` accepts as declarable headroom above
- * it.
+ * ran. Derived from measurement, not taste: the old 120_000 killed exactly that check, because the
+ * bun-based fork this tree came from took 261.7s for its whole suite (2026-09-05, 888 tests / 25
+ * files) and ~156s for its largest file alone. 540_000 is twice the slowest run measured then,
+ * rounded up to the minute, which leaves the 600_000 ceiling `complete` accepts as declarable
+ * headroom above it.
  *
- * THAT SIZING HAS SINCE BEEN OUTGROWN, and raising the number is not the answer (8mtljl5n0rwrb8h09h6n).
- * The same suite measured 733s on 2026-09-20 (1336 tests / 54 files), past even the 600_000
- * ceiling, so a live whole-suite check cannot be declared at any budget. It should not be: a
- * BATCHED run of that package starves on a loaded machine and manufactures timeout-shaped reds
- * (`packages/guide-cli/AGENTS.md`, "A BATCHED run STARVES"), so a bigger budget would buy a check
- * that is slow AND unreliable, while a check able to hold a lane for a quarter of an hour is its
- * own problem. The supported route for a whole-suite gate is to run the suite OFF the clock and
- * have the check judge the captured log in milliseconds:
- *   `packages/guide-cli/scripts/bun-test-strict.sh --verdict-only <log> --full`
+ * A budget is the WRONG lever for a suite that outgrows it, and raising the number is not the
+ * answer (8mtljl5n0rwrb8h09h6n): that same fork went on to measure 733s (2026-09-20, 1336 tests /
+ * 54 files), past even the 600_000 ceiling, so no live whole-suite check could be declared at any
+ * budget — and a check able to hold a lane for a quarter of an hour is its own problem anyway. The
+ * supported route for a whole-suite gate is to run the suite OFF the clock and have the check
+ * judge the captured log in milliseconds:
+ *   `vscode-ext/progress-harness/scripts/test-strict.sh --verdict-only <log> --full`
  * which refuses a log older than any source file and a log covering fewer files than the suite
- * has, so neither a stale log nor a quietly narrowed run can pass for the whole run. */
+ * has, so neither a stale log nor a quietly narrowed run can pass for the whole run.
+ *
+ * THIS package is not such a suite today: the whole vitest run measured 26.75s on 2026-09-22
+ * (1748 tests / 127 files), so its honest whole-suite check fits the default budget many times
+ * over. The headroom above stays anyway — the budget serves every project the tracker is run in,
+ * not just this one. */
 export const CHECK_TIMEOUT_MS = 540_000;
 
 /** The child-process seam `runCheck` spawns through. It exists so a test can hand `runCheck` a

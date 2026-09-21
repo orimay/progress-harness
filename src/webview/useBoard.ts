@@ -7,8 +7,10 @@ import {
   type BoardAgent,
   type BoardCounts,
   type BoardSnapshot,
+  type BoardTask,
   type DiscoveredAccount,
   type EffortLevel,
+  type FallbackRule,
   type ModelInfo,
   type Profile,
   type ProfileBackend,
@@ -44,10 +46,17 @@ export function backendOk(dev: BoardSnapshot['dev'] | undefined, profile: string
   return p.backend === 'claude' || (dev?.opencodeAvailable ?? false);
 }
 
+/**
+ * `feedback` reads `parked`, the same word `questions` does, because that is what the reader did to
+ * it: the board's Park control writes this state, and a pill answering a press of "Park" with the
+ * tracker's internal word for the column would be the row disagreeing with the button and with the
+ * `Parked` heading it just moved under. The two are still told apart where the difference is worth
+ * a sentence — `STATE_TITLE` below says which kind of parked each one is.
+ */
 export const STATE_LABEL: Record<string, string> = {
   in_progress: 'running',
   questions: 'parked',
-  feedback: 'feedback',
+  feedback: 'parked',
   validating: 'checking',
 };
 
@@ -60,7 +69,8 @@ export const STATE_TITLE: Record<string, string> = {
     'Its own worker called it finished — the validate lane is checking that independently. Not done until it passes, and it can still come back.',
   archived: 'Task completed and archived from the active list',
   questions: 'Task paused waiting for a decision — answer the question to resume work',
-  feedback: 'Parked for the user — feedback (a decision or an answer) is owed before it proceeds',
+  feedback:
+    'Set aside — no worker is given it until you reopen it. Also where feedback owed to the user lands: a decision or an answer is wanted before the work goes on.',
   blocked:
     'Task cannot proceed right now — needs another task to complete or a condition to be met',
 };
@@ -122,8 +132,9 @@ export const NAV_TABS: NavTab[] = [
     name: 'tasks',
     label: 'Tasks',
     title:
-      'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one at the top.',
-    badgeTitle: '',
+      'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one in the box at the bottom of the panel.',
+    badgeTitle:
+      'How much work is still to do: tasks ready to pick up plus tasks being worked on right now. Parked, checking, blocked, done and archived rows are not counted.',
   },
   {
     name: 'questions',
@@ -131,6 +142,13 @@ export const NAV_TABS: NavTab[] = [
     title:
       'Decisions a worker parked for you. Each one has a task waiting on it — answering here lets that task continue.',
     badgeTitle: 'How many questions are waiting for your answer right now',
+  },
+  {
+    name: 'answers',
+    label: 'Answers',
+    title:
+      'Claude’s replies to things YOU asked it. Nothing here is something you wrote — read one and acknowledge it to take it off the board.',
+    badgeTitle: 'How many answers to your own questions are waiting for you to read',
   },
   {
     name: 'profiles',
@@ -383,6 +401,73 @@ export function filesTitle(files: number): string {
   return `${files} file${files === 1 ? '' : 's'} recorded as touched by this task's work.`;
 }
 
+/**
+ * THE SAME FACTS, SAID ON A ROW NOBODY HAS OPENED.
+ *
+ * The four below name what a count on a COLLAPSED task row means. They exist because a bare
+ * `3 notes` on a row is a number with no noun a reader can trust: the expanded card explains each
+ * section in a sentence (`NOTES_TITLE` and its neighbours), and a row that shows the count without
+ * ever showing that sentence would be asking the reader to guess. Each one also says the count is
+ * behind the expand, so the row explains its own next click.
+ */
+export function acProgressTitle(verified: number, total: number): string {
+  return verified === total
+    ? `All ${total} acceptance criteria are verified — every one carries the evidence a worker recorded for it. Expand the task to read them.`
+    : `${verified} of ${total} acceptance criteria are verified; the rest carry nothing yet. Expand the task to read which, and the evidence behind each tick.`;
+}
+
+export function notesCountTitle(notes: number): string {
+  return `${notes} context note${notes === 1 ? '' : 's'} added since this task was filed — background, corrections and findings. Expand the task to read them.`;
+}
+
+export function taskMessagesCountTitle(messages: number): string {
+  return `${messages} originating message${messages === 1 ? '' : 's'} — what the user actually said to cause this task. Expand the task to read them verbatim.`;
+}
+
+export function attachmentsCountTitle(attachments: number): string {
+  return `${attachments} file${attachments === 1 ? '' : 's'} arrived with this task, usually pasted screenshots. Expand the task to see them and what an earlier reader recorded about each.`;
+}
+
+/**
+ * WHAT A TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON — said in words.
+ *
+ * The three below name the relation chips on a task row. A flat list is what made them necessary:
+ * nothing about a row's position says it is a piece of something bigger, that four pieces stand
+ * between it and done, or that it is stalled rather than merely unclaimed — and a reader ordering
+ * the list by eye needs exactly those three facts to see which item is holding the others up.
+ *
+ * Each chip carries the other task's ONE-LINER, not its id: `part of av16v0` says a parent exists
+ * and nothing about what it is, so the row still has to be left to find out.
+ */
+export function parentTitle(summary: string, id: string): string {
+  return `This task is one piece of “${summary}” (${id}) — finishing it is part of finishing that. The parent is a row of its own on this list.`;
+}
+
+export function childrenTitle(children: number): string {
+  return children === 1
+    ? '1 subtask of this task is still unfinished, so this task cannot finish until it does. Finished subtasks are not counted here.'
+    : `${children} subtasks of this task are still unfinished, so this task cannot finish until they are. Finished subtasks are not counted here.`;
+}
+
+export function blockedByTitle(blockers: { id: string; summary: string }[]): string {
+  const named = blockers.map(b => `“${b.summary}” (${b.id})`).join(', ');
+  return blockers.length === 1
+    ? `Waiting on ${named}. No worker is given this task until that one is done — it is stalled, not merely unclaimed.`
+    : `Waiting on ${blockers.length} unfinished tasks: ${named}. No worker is given this task until all of them are done.`;
+}
+
+/** The chip's own words — the first blocker by name, and how many more there are behind it. A
+ *  chip that listed four titles would be longer than the row it sits under; the tooltip above
+ *  names every one of them. */
+export function blockedByLabel(blockers: { summary: string }[]): string {
+  const first = blockers[0]?.summary ?? '';
+  return blockers.length > 1 ? `waiting on ${first} +${blockers.length - 1} more` : `waiting on ${first}`;
+}
+
+export function childrenLabel(children: number): string {
+  return `${children} subtask${children === 1 ? '' : 's'} left`;
+}
+
 export function stateLabel(raw?: string): string {
   return STATE_LABEL[raw ?? ''] ?? raw ?? '';
 }
@@ -398,17 +483,44 @@ export function stateTone(raw?: string): Tone {
   return 'open';
 }
 
-/** Profile count / open-question count shown next to the tab labels. */
+/**
+ * HOW MUCH WORK IS ON THE BOARD, as a reader would count it: the rows they would act on — ready to
+ * pick up, or being worked on right now.
+ *
+ * Read off `stateRaw`, never `state`, because the two disagree exactly where it matters: a
+ * question-held task travels as `state: 'open'` with `stateRaw: 'questions'` (see `task-order.ts`),
+ * so a count keyed on `state` would fold Parked in and say the same number twice — once here and
+ * once on the Questions badge. Done and archived are out for the reason the badge exists at all: a
+ * number a reader cannot act on is not a size, it is noise.
+ */
+export function actionableTaskCount(tasks: readonly BoardTask[]): number {
+  return tasks.filter(t => {
+    const state = t.stateRaw ?? t.state;
+    return state === 'open' || state === 'in_progress';
+  }).length;
+}
+
+/** Task / open-question / profile counts shown next to the tab labels. */
 export function tabBadge(
   activeTab: string,
   snapshot: BoardSnapshot,
 ): { show: boolean; count: number; tone: 'count' | 'prompt' } {
+  if (activeTab === 'tasks') {
+    const count = actionableTaskCount(snapshot.tasks);
+    return { show: count > 0, count, tone: 'count' };
+  }
   if (activeTab === 'questions')
     return {
       show: snapshot.questions.length > 0,
       count: snapshot.questions.length,
       tone: 'prompt',
     };
+  // The same `prompt` tone as Questions: both tabs hold something addressed to the reader
+  // personally, and this one is the direction they said they were waiting on.
+  if (activeTab === 'answers') {
+    const count = snapshot.notes?.length ?? 0;
+    return { show: count > 0, count, tone: 'prompt' };
+  }
   if (activeTab === 'profiles')
     return {
       show: (snapshot.dev?.profiles.length ?? 0) > 0,
@@ -825,9 +937,18 @@ export function profileSelectTitle(role: string): string {
 }
 
 /**
- * An acceptance criterion is NUMBERED, not ticked. The list used to paint a bare `☐` in front of
- * every line, which reads as a checkbox that ought to be clickable and is not: ACs are closed by
- * a worker from the command line, one at a time, by this number.
+ * AN ACCEPTANCE CRITERION IS NUMBERED **AND** MARKED. The number is the handle — ACs are closed by
+ * a worker from the command line, one at a time, by this number — and the mark is its state.
+ *
+ * The list used to paint a bare `☐` in front of every line and that was removed for two reasons
+ * that both still hold: the box reads as a checkbox that ought to be clickable and is not, and
+ * nothing on screen said what an unticked one meant. Neither of them is an argument for showing NO
+ * state, which is what was left behind — a numbered paragraph list of criteria with no way to see
+ * which are already satisfied (user report, 2026-09-22: "checklist looks nothing like checklist,
+ * neither feels like one"). So the state is back as a MARK rather than a box: never interactive,
+ * never a bare glyph — each one carries the evidence behind it in its tooltip (`acVerifiedTitle`),
+ * with the heading counting the verified ones in words and `ACS_TITLE` saying what the two marks
+ * mean.
  */
 export function acLabel(index: number): string {
   return `AC ${index + 1}`;
@@ -835,6 +956,33 @@ export function acLabel(index: number): string {
 
 export function acTitle(index: number, total: number): string {
   return `Acceptance criterion ${index + 1} of ${total}. Each one is closed on its own, with its own evidence — this number is how a worker closes it.`;
+}
+
+/** The heading over the list: how many criteria there are, and how many are already closed. The
+ *  count is the legend for the marks — it names what a ✓ means in words, where colour and glyph
+ *  alone cannot. */
+export function acsHeading(total: number, verified: number): string {
+  return verified > 0
+    ? `Acceptance criteria (${total}, ${verified} verified)`
+    : `Acceptance criteria (${total})`;
+}
+
+export const ACS_TITLE =
+  'The separately-checked criteria this task is completed against. Each one is closed on its own, with its own evidence: ✓ means a worker recorded what it ran and what that showed, ○ means nothing has been recorded against it yet. The marks are a record, not a control — a criterion is closed by the worker doing the work, never from here.';
+
+/** The mark's own tooltip when the criterion IS closed: the evidence, so the tick can be checked
+ *  rather than taken on faith. */
+export function acVerifiedTitle(index: number, check: { checked: string; result: string }): string {
+  return `AC ${index + 1} is VERIFIED. Checked: ${check.checked} — result: ${check.result}. Recorded by the worker that ran it; it stands until something overturns it.`;
+}
+
+export function acOpenTitle(index: number): string {
+  return `AC ${index + 1} is not verified yet — nothing has been recorded against it. A worker closes it with its own evidence while doing the work; it cannot be ticked from here.`;
+}
+
+/** The state in words, for a reader who gets no colour and no glyph. */
+export function acStateLabel(verified: boolean): string {
+  return verified ? 'Verified' : 'Not verified';
 }
 
 /**
@@ -883,8 +1031,135 @@ export function attachmentKindTitle(mime: string, size: string): string {
   return `A ${mime} file of ${size}, as the source reported it. The bytes are in the tracker database, not on disk — nothing here reads the file itself.`;
 }
 
+/**
+ * THE FILE, SHOWN. A description is one reader's account of an image; the image is the evidence
+ * the task was filed on, and a card that names it without showing it makes the reader run a
+ * terminal command to see what the ask is about (user report, 2026-09-22: "images/videos are not
+ * inlined").
+ */
+export function attachmentPreviewTitle(name: string, kind: string): string {
+  return `${name}, shown as it was pasted. The ${kind} is fetched from the tracker database only for a card you opened — it never travels with the board itself, which is why it appears a moment after the rest.`;
+}
+
+/**
+ * THE SMALL COPY IS A DOOR.
+ *
+ * USER, 2026-09-22: _"attached images could live closer to input, with preview on click"_. The
+ * copy on the card is capped (`max-h-64`) so a screenshot cannot push the task off the screen it
+ * was filed to explain — at that size a screenshot of a board is a shape, and none of the text in
+ * it can be read. Clicking it opens the same bytes at full size over the panel.
+ */
+export function attachmentOpenTitle(name: string): string {
+  return `Click to see ${name} at full size over the board. The copy here is deliberately small so it cannot push the rest of the task off screen; nothing else is fetched, it is the same image already loaded.`;
+}
+
+/** The one control that is always on the full-size view, said in words beside the key that does
+ *  the same thing — a modal with no visible way out is a trap for anyone not reaching for Esc. */
+export const IMAGE_PREVIEW_CLOSE_TITLE =
+  'Put the image away and go back to the board. Esc does the same, and so does a click on the dimmed area around it.';
+
+/** Alt text: the description when an agent wrote one, the file's own name when nobody has. */
+export function attachmentAltText(name: string, description?: string): string {
+  const said = (description ?? '').trim();
+  return said === '' ? `${name} — attached to this task, not described yet` : said;
+}
+
+export const ATTACHMENT_LOADING_TITLE =
+  'The bytes for this file are on their way from the tracker database. Nothing is wrong: the board snapshot carries no files (one runs to megabytes and the board is re-sent on every change), so each one is fetched when a reader opens the card it is on.';
+
+export function attachmentPreviewFailedTitle(message: string): string {
+  return `This file could not be read out of the tracker, so there is nothing to show: ${message}. The name, kind and size above are from the board snapshot and are still accurate.`;
+}
+
+/**
+ * THE FILE BESIDE THE QUESTION THAT IS WAITING ON IT.
+ *
+ * USER RULING, 2026-09-22: "if no visual capability, forbid attachments, if task already there,
+ * make task blocked until user describes what is on image (and let preview it)". A question asking
+ * what is on a file, with only the file's NAME in reach, asks the reader to describe something they
+ * are not looking at — so the held question paints the image itself, the same bytes and the same
+ * `loadAttachment` frame the attachments surface below it uses.
+ */
+export const QUESTION_PREVIEW_TITLE =
+  'The file this question is about, shown here so it can be described without scrolling away from the box the description goes in. Nothing in the fallback chain can read it, which is why a person is being asked.';
+
 export const ATTACHMENT_UNDESCRIBED_TITLE =
   'Nobody has opened this file and written down what is in it yet, so there is nothing to read here — only the file itself. The first agent to open it is asked to record what it saw, and that description then shows in this spot for everyone after.';
+
+/**
+ * WHAT THE TASK WAS MADE OUT OF, NAMED.
+ *
+ * A task is written by an AGENT out of something a person said. Everything else on this card — the
+ * title, the done-when, the criteria — is that agent's restatement, and the only way to tell a
+ * faithful restatement from a drifted one is to read the sentence it came from. The tracker has
+ * always carried it (`task.messages`) and always printed it at the top of a worker's brief
+ * (`linkedMessages` in `tracker/display.ts`); the board showed it nowhere.
+ *
+ * The lifecycle line under each message is the tracker's own distinction and is not decorative: a
+ * linked message is USUALLY triaged, because linking is what triage does, but AC-first triage links
+ * with `markProcessed: false` and leaves the message at the head of the queue. Saying "already
+ * triaged" over a message still waiting is the exact error `linkedMessages` was rewritten to stop.
+ */
+export const TASK_MESSAGES_TITLE =
+  'What was actually said to cause this task — the user’s own words, verbatim, oldest first. Everything else on this card is an agent’s restatement of these, so this is what to check a task against when it looks like it drifted. The same block `guide show` prints at the top of a worker’s brief.';
+
+export function messageHandleTitle(id: string): string {
+  return `Message id msg:${id} — how every tracker command addresses it. Quote it to an agent to re-read the message, or to walk the chain of what was said around it.`;
+}
+
+export const MESSAGE_TRIAGED_TITLE =
+  'Triage has already turned this message into work — this task is (part of) the result. It is here as context only: there is nothing left to do with the message itself.';
+
+export const MESSAGE_UNPROCESSED_TITLE =
+  'This message is still in the triage queue: it caused this task, but triage has not finished with it, so it may yet produce more work. The triage lane owns it — nothing here should act on it as though it were settled.';
+
+export function messageContextTitle(count: number): string {
+  return `${count} piece${count === 1 ? '' : 's'} of shared context came with this message — IDE selections or images captured alongside the words. The entries themselves are not on this card; “guide chain” prints them in full.`;
+}
+
+/** When a message was said, in full — a task is often judged by whether the ask predates a ruling,
+ *  and a "Sep 21" is not enough to settle that. */
+export function messageSaidAtTitle(ts: string): string {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? ts : `Said ${d.toLocaleString()}`;
+}
+
+/**
+ * THE DECISIONS A TASK TURNED ON, NAMED.
+ *
+ * A question lives on its task, and the four states it can be read in are the tracker's own (see
+ * `questionsBlock` in `tracker/display.ts`): waiting on the user, answered by them, answered and
+ * then RETRACTED as wrong, or settled by a worker on recorded evidence. The last two are the ones
+ * these titles exist for — both look like "there is an answer here" and neither is one the reader
+ * should act on as the user's current word.
+ */
+export const TASK_QUESTIONS_TITLE =
+  'Decisions this task turned on — questions parked on it, with whatever resolved each one. Every question it carries, open or resolved, in the order they were asked: the same list `guide show` prints in a terminal. The Questions tab only carries the ones still waiting on you.';
+
+export function questionHandleTitle(id: string): string {
+  return `Question id ${id} — how every command addresses this question. Quote it to an agent to answer, settle, revise or move it.`;
+}
+
+export const QUESTION_OPEN_TITLE =
+  'Waiting on a decision from you. This task stays parked — no worker will pick it up — until this is answered. Answer it in the box below, or on the Questions tab with every other open question.';
+
+export const QUESTION_ANSWERED_TITLE =
+  'Answered by you, in your own words, and kept verbatim — which is why it is not editable: a recorded answer is never rewritten under a worker who has already acted on it. Ask an agent to retract it if it was wrong, and what stands instead is recorded beside it.';
+
+export const QUESTION_SETTLED_TITLE =
+  'NOT your words. A worker found that recorded evidence or the code already determined this, and wrote down what determined it — so the question cleared without costing you an interruption. Check what it names if you disagree.';
+
+export function questionSettledByTitle(settledBy: string): string {
+  return `What determined this settlement, and what to go and check if it looks wrong: ${settledBy}`;
+}
+
+export function questionRetractedTitle(replacement: string): string {
+  return `RETRACTED — this recorded answer was found to be wrong, so do NOT act on it. What stands instead: ${replacement}. The words stay shown because the answer was yours and is never rewritten.`;
+}
+
+export function questionRetractedByTitle(retractedBy: string): string {
+  return `What says the recorded answer was wrong — normally your own later words: ${retractedBy}`;
+}
 
 /**
  * THE ACTIVITY FEED'S VOCABULARY.
@@ -973,6 +1248,36 @@ export function runningFor(startedAt: string | undefined, now = Date.now()): str
 }
 
 /**
+ * How long ago a FINISHED run ended — the counter that keeps a returned worker's row alive.
+ *
+ * USER REPORT, 2026-09-22: "worker validate done (261s) / is not ticking the time". Every moving
+ * number on a worker row was gated on `alive` (the elapsed counter) or returned empty for a dead
+ * worker (`quietFor`), so the moment a run returned the row froze on the host's one-shot
+ * `done (261s)` line — a sentence that is not wrong, just not a clock. The run's duration cannot
+ * move once it is over; how long ago it finished is the thing that can, and it is what a reader
+ * squinting at a still row actually wants to know.
+ *
+ * Deliberately shares `runningFor`'s formatting: both answer "how long since this instant", and a
+ * row printing `4m 09s` above and `4m 9s` below reads as two different clocks.
+ */
+export function endedFor(
+  agent: { alive: boolean; endedAt?: string },
+  now = Date.now(),
+): string {
+  if (agent.alive) return '';
+  return runningFor(agent.endedAt, now);
+}
+
+/** Hover sentence for that counter — which of the row's two durations this one is. */
+export function endedTitle(agent: { endedAt?: string }): string {
+  return (
+    `This run finished at ${agent.endedAt ?? 'an unrecorded time'}, and this counter ticks every second from then. ` +
+    'It is time since the worker stopped, not how long it ran — the run’s own duration is in the line to the left and does not change. ' +
+    'The row stays until the next worker takes this lane, so a long number here means nothing has been started since.'
+  );
+}
+
+/**
  * How long a worker may go without saying anything before the board stops calling it busy.
  *
  * A worker talks by calling `guide step` — reading its task, recording progress, checking a
@@ -1051,9 +1356,178 @@ export function offBoardTaskTitle(taskId: string): string {
   );
 }
 
+/**
+ * THE SAME SENTENCE FOR A REFERENCE NOBODY IS WORKING — a `task:<id>` written into prose, or the
+ * task a question is parked on. `offBoardTaskTitle` above leads with "the worker is on it", which
+ * is true on a worker row and nowhere else.
+ */
+export function offBoardRefTitle(taskId: string): string {
+  return (
+    `Task ${taskId} is not on the Tasks tab: that list holds this folder’s unfinished tasks, and ` +
+    'this one is either finished, archived, or from another tracker.'
+  );
+}
+
+/**
+ * WHAT A TASK IS CALLED, IN WORDS: its summary when it has one, else its full ask.
+ *
+ * One rule, because a task that reads one way on its own row and another way where it is linked is
+ * two different things to the reader. The collapsed task heading, the chip on a worker row and the
+ * task a question is parked on all name it with this.
+ */
+export function taskTitleOf(task: { ask: string; summary?: string }): string {
+  return (task.summary?.trim() || task.ask).trim();
+}
+
 /** The link on a worker row and on a feed line. Says where it goes BEFORE it is clicked. */
 export function taskLinkTitle(taskId: string, summary?: string): string {
   return summary
     ? `Open task ${taskId} on the Tasks tab — “${summary}”. It is expanded and scrolled to.`
     : `Open task ${taskId} on the Tasks tab, expanded and scrolled to.`;
+}
+
+/**
+ * ── FALLBACK CHAINS, AS THE PROFILES TAB SHOWS THEM ─────────────────────────────────────────────
+ *
+ * The SAME walk the host performs when a lane cannot serve (`extension/session-limit.ts`'s
+ * `pickFor`), done here over the same settings, so the editor shows what will really happen rather
+ * than a drawing of the user's intention. Kept pure and in this file for the same reason every
+ * other board derivation is: it is asserted on directly, and the component that paints it is left
+ * with no decisions in it.
+ *
+ * USER RULING, 2026-09-22: "and those fallbacks may have fallbacks of their own." So this returns
+ * the whole chain, in order, each hop carrying whether it is USABLE and why not when it is not —
+ * the refusals the host makes, in the same words, because a rule that will be refused at 2am should
+ * say so while the user is looking at it.
+ *
+ * A SKIPPED HOP IS NOT A STOPPED CHAIN. A switched-off account (`disabledProfiles`) is drawn, marked
+ * skipped, and the walk carries on through it — user ruling, 2026-09-22: "then it is just skipped
+ * to a further fallback". Only a `blocked` hop ends the chain.
+ *
+ * SIGHT IS DRAWN TOO. `sees` says whether that hop could read an image, so a chain whose every hop
+ * is blind can say so where it is configured rather than at the moment a task needs it.
+ */
+export const MAX_CHAIN_HOPS = 8;
+
+export interface ChainHop {
+  /** The profile this hop runs, and the model it would run. */
+  profile: string;
+  model?: string;
+  /** Absent = this hop is fine. Present = the chain STOPS here, and this is the sentence why. */
+  blocked?: string;
+  /** This account is switched off: drawn, passed over, and the walk goes on. */
+  skipped?: boolean;
+  /** Whether this hop can read images, when the caller asked (`canSee`). */
+  sees?: boolean;
+}
+
+/**
+ * CAN THIS PAIR READ AN IMAGE, as far as the editor can tell — the mirror of the host's `modelCan`
+ * (`extension/model-capability.ts`), over the roster the host already sent and the incapabilities
+ * it already observed. The host is the authority; this exists so a chain can be drawn sighted or
+ * blind while the user is still configuring it, rather than only at the moment a task needs eyes.
+ *
+ * UNKNOWN MEANS CAPABLE, exactly as the host has it: a model nobody has described is assumed to
+ * see, because the alternative is routing work away from a model that would have handled it fine.
+ */
+export function canSeeImages(
+  dev: BoardSnapshot['dev'] | undefined,
+  profile: Profile,
+  model: string,
+): boolean {
+  const observed = dev?.observedIncapable ?? [];
+  if (observed.some(o => o.profile === profile.name && o.model === model && o.capability === 'vision'))
+    return false;
+  const listed = modelChoicesFor(dev, profile.backend).find(m => m.id === model);
+  if (!listed?.capabilities?.length) return true;
+  return listed.capabilities.includes('vision');
+}
+
+export function fallbackChain(opts: {
+  profiles: Profile[];
+  fallbacks: FallbackRule[];
+  disabledProfiles?: string[];
+  /** Answers "could this pair read an image?" — omitted when the caller does not care. */
+  canSee?: (profile: Profile, model: string) => boolean;
+  from: string;
+  fromModel?: string;
+}): ChainHop[] {
+  const byName = new Map(opts.profiles.map(p => [p.name, p]));
+  const disabled = new Set(opts.disabledProfiles ?? []);
+  const seen = new Set([`${opts.from}\u0000${opts.fromModel ?? ''}`]);
+  const hops: ChainHop[] = [];
+  let current = byName.get(opts.from);
+  let model = opts.fromModel;
+  if (!current) return hops;
+
+  for (let hop = 0; hop < MAX_CHAIN_HOPS; hop++) {
+    const rule =
+      opts.fallbacks.find(r => r.from === current?.name && r.fromModel === model) ??
+      opts.fallbacks.find(r => r.from === current?.name && !r.fromModel);
+    if (!rule) return hops;
+    const target = byName.get(rule.to);
+    if (!target) {
+      hops.push({ profile: rule.to, blocked: 'there is no such account any more' });
+      return hops;
+    }
+    if (!rule.toModel && target.backend !== current.backend) {
+      hops.push({
+        profile: target.name,
+        blocked: `runs ${target.backend}, not ${current.backend} — the two share no model ids, so this rule needs a model`,
+      });
+      return hops;
+    }
+    const next = rule.toModel ?? (target.models.includes(model ?? '') ? model : target.models[0]);
+    const pair = `${target.name}\u0000${next ?? ''}`;
+    if (seen.has(pair)) {
+      hops.push({
+        profile: target.name,
+        model: next,
+        blocked: 'the chain loops back here',
+      });
+      return hops;
+    }
+    seen.add(pair);
+    model = next;
+    hops.push({
+      profile: target.name,
+      model,
+      ...(disabled.has(target.name) ? { skipped: true } : {}),
+      ...(opts.canSee ? { sees: opts.canSee(target, model ?? '') } : {}),
+    });
+    current = target;
+  }
+  hops.push({ profile: '…', blocked: `a chain may be ${MAX_CHAIN_HOPS} accounts long, no more` });
+  return hops;
+}
+
+/**
+ * CAN ANYTHING HERE READ AN IMAGE — asked before a file is accepted, not after it is stored.
+ *
+ * USER RULING, 2026-09-22: "if no visual capability, forbid attachments". A refusal the person sees
+ * while they are still holding the file beats an attachment that lands and is silently never looked
+ * at. So the question is not "does some account own a sighted model" but "would any WORK reach
+ * one": each bound lane counts if its own model can see, or if its chain reaches a hop that can.
+ *
+ * True when no lane is bound at all — there is nothing to judge yet, and refusing a paste on an
+ * unconfigured board would be a wall in front of the first thing a person does.
+ */
+export function anyLaneCanSee(dev: BoardSnapshot['dev'] | undefined): boolean {
+  const profiles = dev?.profiles ?? [];
+  const off = new Set(dev?.disabledProfiles ?? []);
+  const lanes = (dev?.roles ?? []).filter(r => r.profile && r.model);
+  if (!lanes.length) return true;
+  return lanes.some(lane => {
+    const p = profiles.find(x => x.name === lane.profile);
+    if (!p) return false;
+    if (!off.has(p.name) && canSeeImages(dev, p, lane.model as string)) return true;
+    return fallbackChain({
+      profiles,
+      fallbacks: dev?.fallbacks ?? [],
+      disabledProfiles: [...off],
+      canSee: (target, m) => canSeeImages(dev, target, m),
+      from: p.name,
+      fromModel: lane.model,
+    }).some(h => h.sees === true && !h.blocked && !h.skipped);
+  });
 }

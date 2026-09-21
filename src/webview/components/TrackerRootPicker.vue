@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { HEADING, SURFACE } from '../hierarchy';
   import { computed } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { BUSY_TITLE, isAnyBusy } from '../in-flight';
@@ -49,14 +50,20 @@
 
   const uiFn = tv({
     slots: {
-      panel: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-2',
+      // WHICH FOLDER, not WHAT IS IN IT. This is context for every number below it and it is
+      // touched about once a project, so it keeps its place at the top of the tab — a count is
+      // meaningless until the folder it counts is named — and gives up its visual weight instead:
+      // the quiet rung, with the group label to match. It used to be a full bordered panel,
+      // indistinguishable from the counts and from Right now, which handed the top of the page to
+      // the least important thing on it.
+      panel: `${SURFACE.quiet} space-y-2`,
       head: 'flex items-baseline gap-2 flex-wrap',
-      title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
+      title: HEADING.group,
       row: 'flex items-center gap-2 min-w-0 flex-wrap',
       caption: 'text-[11px] font-medium text-zinc-400 shrink-0',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      path: 'text-[11px] text-zinc-500 break-all',
-      note: 'text-[11px] text-zinc-500',
+      path: 'text-[11px] text-zinc-400 break-all',
+      note: 'text-[11px] text-zinc-400',
       warn: 'rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-200',
     },
     variants: {

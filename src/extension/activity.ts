@@ -20,6 +20,11 @@
  * on each task, which is what a resume and the validator read. A second persisted copy here would
  * be a second source of truth for the same sentences.
  *
+ * REACHING FURTHER BACK than this buffer is `activity-history.ts`'s job, and it reads that same
+ * durable `work_log` rather than growing this one: the feed here rides in EVERY snapshot, so its
+ * size is a cost paid on every tracker change, while history travels only when a reader has opened
+ * the activity dialog and scrolled.
+ *
  * The entries carry `taskId` so the webview can link each line into the task it is about.
  */
 import type { WorkerRole } from '../shared/protocol.ts';
@@ -85,7 +90,7 @@ export function recordActivity(event: {
  * prefixed `[finding]` or `[decision]` (the brief asks for exactly those two markers). Anything that
  * does not match is still shown — with the stamp we do have — rather than dropped.
  */
-function parseEntry(entry: string): { at?: string; kind: ActivityKind; text: string } {
+export function parseEntry(entry: string): { at?: string; kind: ActivityKind; text: string } {
   const stamped = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(entry.trim());
   const at = stamped && !Number.isNaN(Date.parse(stamped[1])) ? stamped[1] : undefined;
   const rest = (at && stamped ? stamped[2] : entry).trim();

@@ -39,8 +39,6 @@ const snap = (roots: TrackerRootOption[], current: string): BoardSnapshot => ({
   tasks: [],
   questions: [],
   notes: [],
-  answeredQuestions: [],
-  answeredQuestionsMore: 0,
   agents: [],
   lane: {
     paused: true,

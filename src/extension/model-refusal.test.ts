@@ -153,7 +153,9 @@ describe('the lanes are wired to it', () => {
   });
 
   it('reports a refused TRIAGE run too, the lane with no judge to protect', () => {
-    expect(host).toMatch(/reportModelRefusal\(\{\s*lane: 'triage',\s*assignment: triage,/);
+    // `runnable`, not the lane's binding: a refusal is recorded against the account that ACTUALLY
+    // ran, which differs from the binding whenever a stand-in is covering a capped one.
+    expect(host).toMatch(/reportModelRefusal\(\{\s*lane: 'triage',\s*assignment: runnable,/);
   });
 
   it('retries a lone refusal and only hands a STREAK to the judge, with the refusals named', () => {

@@ -42,7 +42,7 @@ export type LiveLane = (typeof LiveLane)[keyof typeof LiveLane];
  *
  * Matched as a substring, and by BARE name, for the two ways a real worker's type reaches record 2:
  * plugin agents resolve scoped (`progress-guide:guide-worker`), while a settings-side
- * `~/.claude/agents/` copy is spawned under its bare name (README.md:113) and the hook stores
+ * `~/.claude/agents/` copy is spawned under its bare name, and the hook stores
  * whichever was passed. Same rule, same two names, as `other_lane_live()` in hooks/subagent.sh:208-213
  * — the one existing allowlist over this store. The tolerance runs in the safe direction: failing to
  * recognise a real worker would report an idle tracker while one is running, which is the worse

@@ -8,6 +8,7 @@ import type {
   TaskQuestion,
   TaskRecord,
   TaskState,
+  TopicRecord,
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
 import { runCheckSomewhere } from './checkspace.ts';
@@ -70,6 +71,19 @@ import {
   markNotesReported,
 } from './db/notes.ts';
 import { isUnresolved, msOf, newQuestionId } from './db/schema.ts';
+import type { TopicAnswer, TopicCandidate } from './db/topics.ts';
+import {
+  addTopicEntry,
+  deleteTopicEntry,
+  findTopicAnswer,
+  findTopicEntryById,
+  listTopicEntries,
+  listTopicEntriesForTags,
+  listTopicTags,
+  normalizeTopicTag,
+  rankTopicsFor,
+} from './db/topics.ts';
+import { embeddingText } from './embed.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
 import {
   acKey,
@@ -104,6 +118,7 @@ import {
   findTaskByExactAsk,
   findTaskByShortId,
   findTasksCoveringAc,
+  flagMergeCandidate,
   getBlockedBy,
   getChildren,
   getDescendants,
@@ -126,8 +141,8 @@ import {
   moveTask,
   nextLeaf,
   openBlockers,
+  openMergeCandidates,
   outrankingLeaf,
-  parkMergeCandidate,
   type PickExplanation,
   prioritizeTask,
   type PriorityPlacement,
@@ -142,6 +157,7 @@ import {
   searchTasks,
   selectionViewFor,
   setTaskState,
+  settleMergeCandidate,
   settleQuestion,
   stampChangeNotice,
   stripTablePrefix,
@@ -351,6 +367,11 @@ interface StepState {
   tag?: string;
   constraints?: string;
   confirm?: boolean;
+  /** `merge` only: the OTHER half of settling a merge nomination — "I read both tickets and they
+   * are NOT one job". Writes the ruling onto `task`'s `merge_candidates` entry for `to` and merges
+   * nothing, so the pair is never nominated again. No `confirm` gate: recording a ruling destroys
+   * nothing. */
+  separate?: boolean;
   tasks?: string | string[];
   template?: PartDraft[];
   targets?: string[];
@@ -448,6 +469,17 @@ interface StepState {
   note?: string;
   /** `ClaudeNoteRecord.id` — the ONLY selector the `note` page accepts to answer a previously
    * pending note (mirrors `question`'s id-not-position rule). */
+  /** `topic` only: a `TopicRecord` handle (`t` + 6 base36 chars), the id the page prints beside
+   * every entry. The ONLY selector for removing one — positions in a tag's list drift as entries
+   * are appended, the same id-not-position rule `question` and `noteId` follow. */
+  topicId?: string;
+  /**
+   * `question` only: "the topics this task carries do NOT answer this — park it for the user
+   * anyway". The override on the topic-answer path (`resolveQuestionFromTopics`), and the reason
+   * that path is allowed to be decisive: a worker that disagrees with the entry it was answered
+   * from pays one call to say so, while the user pays nothing either way.
+   */
+  escalate?: boolean;
   noteId?: string;
   /** `note` only. WITH `noteId`: the USER acknowledges that answered note — it leaves the board
    * and stays readable (see `ClaudeNoteRecord.acknowledged_at`). WITHOUT `noteId`: list what has
@@ -582,6 +614,11 @@ const StepSchema = Type.Object(
     tag: Type.Optional(Type.String()),
     constraints: Type.Optional(Type.String()),
     confirm: Type.Optional(Type.Boolean()),
+    // `merge`'s OTHER exit. It was on the interface, in PAGE_FIELDS['merge'] and read by the
+    // handler, but never declared here — so the one call that records "I read both tickets and
+    // they are NOT one job" was rejected by validation as an undeclared field, and the merge page
+    // had no working "not the same job" exit at all.
+    separate: Type.Optional(Type.Boolean()),
     tasks: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     template: Type.Optional(Type.Array($PartDraft)),
     targets: Type.Optional(Type.Array(Type.String())),
@@ -613,6 +650,8 @@ const StepSchema = Type.Object(
     text: Type.Optional(Type.String()),
     note: Type.Optional(Type.String()),
     noteId: Type.Optional(Type.String()),
+    topicId: Type.Optional(Type.String()),
+    escalate: Type.Optional(Type.Boolean()),
     acknowledge: Type.Optional(Type.Boolean()),
     to: Type.Optional(Type.String()),
     query: Type.Optional(Type.String()),
@@ -1035,10 +1074,12 @@ const PAGE_FIELDS = {
     'settled',
     'evidence',
     'acknowledge',
+    'topicId',
+    'escalate',
   ],
   'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge'],
   'discovery': ['task', 'text'],
-  'state': ['task', 'to'],
+  'state': ['task', 'to', 'fromUser'],
   'reject': ['task', 'acGaps', 'reason'],
   'session-status': [],
   'next': [],
@@ -1058,12 +1099,13 @@ const PAGE_FIELDS = {
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
+  'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags'],
   'questions': ['question'],
   'expiring': ['limit'],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
-  'merge': ['task', 'to', 'confirm'],
+  'merge': ['task', 'to', 'confirm', 'separate', 'why'],
   'group': ['parent', 'children', 'confirm', 'ask', 'summary'],
   'order': [],
   'prioritize': ['task', 'before', 'after', 'first', 'clear', 'why'],
@@ -4305,6 +4347,133 @@ function acceptanceCriteria(task: TaskRecord, indent = '    '): string[] {
 }
 
 /**
+ * THE WORK LOG, BOUNDED — the one renderer every BRIEF page uses (`start`, `work`, `show`).
+ *
+ * The log used to be dumped whole on all three. It is append-only and unbounded, so a long-running
+ * task's brief grows without limit: measured 2026-09-22 on `task:mycrl1e7zepxze9e7ggz`, 44 entries
+ * rendered a 72,828-byte `start` page whose ask did not begin until byte 35,116. Every caller that
+ * hands an agent a size-capped preview instead of the whole of stdout therefore delivered a page
+ * with no title, no done-when and no criteria on it — and two consecutive workers read that as an
+ * empty task and spent their whole turn budget writing plans (notes dx7ec038 / dx3da125).
+ *
+ * So the brief pages show the TAIL — the entries a resume actually continues from — inside a hard
+ * character budget, and say out loud when there is more. `{"page":"progress","task":"<id>"}` with
+ * no "text" still prints the log entire and is the named move; that page carries nothing else, so
+ * the log is the head of it and survives a preview that the brief could not.
+ *
+ * Nothing is CLAMPED here, only withheld: a half-printed entry reads as a complete one, and the
+ * validator judges these words.
+ */
+const WORK_LOG_WINDOW = 8;
+const WORK_LOG_BUDGET = 4_000;
+
+function workLogLines(task: TaskRecord, sid: string): string[] {
+  const log = task.work_log ?? [];
+  if (log.length === 0) return [];
+  const shown: string[] = [];
+  let budget = WORK_LOG_BUDGET;
+  for (const entry of log.slice(-WORK_LOG_WINDOW).reverse()) {
+    if (shown.length > 0 && entry.length > budget) break;
+    budget -= entry.length;
+    shown.unshift(entry);
+  }
+  const withheld = log.length - shown.length;
+  return [
+    `Work log (${log.length} entr${log.length === 1 ? 'y' : 'ies'} — real, not reconstructed)` +
+      (withheld === 0
+        ? ', oldest first:'
+        : ` — showing the LAST ${shown.length}. The other ${withheld} ` +
+          `${withheld === 1 ? 'is' : 'are'} NOT on this page: read the log entire with ` +
+          `{"page":"progress","task":"${sid}"} (no "text" — it prints and changes nothing):`),
+    ...shown.map(entry => `  ${entry}`),
+  ];
+}
+
+/**
+ * The explicit answer to "this task's ask did not render", printed in place of the ask block.
+ *
+ * A worker handed a page with no ask on it cannot tell that from a task that genuinely holds
+ * nothing, and its only visible failure mode is looking lazy — it writes a plan, because a plan is
+ * the one thing an agent can produce without knowing what was asked. That is exactly what the two
+ * runs on `task:mycrl1e7zepxze9e7ggz` did. Silence is what made it unreadable; so the page says it
+ * in as many words and names ONE move.
+ */
+function isUnreadableAsk(task: TaskRecord): boolean {
+  return (
+    orderText(task).trim() === '' &&
+    (task.verify ?? '').trim() === '' &&
+    (task.acs ?? []).every(a => a.trim() === '')
+  );
+}
+
+function unreadableAskRefusal(sid: string, echo: Record<string, unknown>): number {
+  return promptError(
+    echo,
+    `${sid} HAS NO READABLE ASK — its title, done-when and acceptance criteria are all empty in the tracker, so this page has nothing to hand you.`,
+    'Do not start it and do not invent one: a plan written against an empty ask is the failure this ' +
+      `message exists to replace. Hand it back — {"page":"question","task":"${sid}","ask":"<what is this task meant to accomplish?>"} — which parks it on the user and ends your run.`,
+    '{"help":"question"} = park a decision the user has to make.',
+  );
+}
+
+/**
+ * THE ASK, FIRST — title, done-when and numbered criteria, printed before ancestry, linked
+ * messages, prior notes or the work log.
+ *
+ * ORDER IS THE FIX. `start` used to reach the contract only at the very end, inside
+ * `subagentDispatchBlock`, behind every unbounded section on the page; `work` printed the criteria
+ * behind the work log. Whatever a caller truncates, it truncates the TAIL — so the three fields
+ * without which a worker cannot act now sit where no truncation can reach them, and the page can
+ * grow again without ever costing the ask.
+ *
+ * It repeats a few lines the dispatch block below prints again with their payload templates. That
+ * duplication IS the property: the brief lower down is what a worker composes `complete` from, and
+ * this block is what guarantees it knows what it was asked even if the brief never arrives.
+ */
+function askFirstLines(sid: string, task: TaskRecord): string[] {
+  const ask = orderText(task).trim();
+  const verify = task.verify?.trim() ?? '';
+  return [
+    `THE ASK — ${sid}: ${ask === '' ? '(no title recorded)' : ask}`,
+    ...fullBodyReadLine(sid, task, '  '),
+    `  done-when: ${verify === '' ? '(none recorded — set one before you build)' : verify}`,
+    ...acceptanceCriteria(task, '  '),
+    '',
+  ];
+}
+
+/**
+ * MERGE CHECK — the pairs overlap detection nominated for this task, and the two commands that
+ * settle one. Printed in the dispatch brief and on the work page, beside the acceptance criteria,
+ * because this brief IS the whole contract a fresh worker gets.
+ *
+ * The decision is the WORKER's (user ruling, 2026-09-15: "you better check yourself the both
+ * tickets and decide"). It used to be parked as an embedded question instead, which made the task
+ * non-actionable and left the USER as the only possible reader — six tasks stopped dead that way
+ * on 2026-09-21. Nothing here asks the user anything; a worker that has read both tickets and
+ * genuinely cannot tell still has `{"page":"question"}`, and that escalation is the only path to
+ * them.
+ *
+ * Both commands are spelled out in full, and the read-both-first instruction comes before either:
+ * the similarity number says the WORDING is close, which on this tracker happens to ~2 unrelated
+ * tasks per check by chance alone (see `MERGE_CANDIDATE_THRESHOLD`). It is a reason to look, never
+ * a reason to merge.
+ */
+function mergeCheckLines(sid: string, task: TaskRecord, indent = '    '): string[] {
+  const open = openMergeCandidates(task);
+  if (open.length === 0) return [];
+  return [
+    `${indent}MERGE CHECK (${open.length}) — YOURS to settle, before the work. Read BOTH tickets first:`,
+    ...open.flatMap(c => [
+      `${indent}  ${c.other} — wording ${c.similarity.toFixed(2)} close to this one. Read it: {"page":"show","task":"${c.other}"}`,
+      `${indent}     same job  → {"page":"merge","task":"${c.other}","to":"${sid}","confirm":true} (folds ${c.other} into ${sid})`,
+      `${indent}     separate  → {"page":"merge","task":"${sid}","to":"${c.other}","separate":true,"why":"<what makes them different>"}`,
+    ]),
+    `${indent}  A close score means the WORDING is close — nothing more. Decide from the tickets.`,
+  ];
+}
+
+/**
  * Every ancestor of a loaded context, NEAREST first (parent, grandparent, …). The one walk of the
  * parent chain in this file: six pages render an ancestry block and each used to carry its own
  * copy of this loop, so they drifted. Formatting still belongs to the pages — they genuinely
@@ -4436,6 +4605,9 @@ function taskContractLines(sid: string, task: TaskRecord, inherited: string[] = 
     ...fullBodyReadLine(sid, task),
     `    done-when: ${task.verify ?? '(none — set one before dispatching)'}`,
     ...acceptanceCriteria(task),
+    // BEFORE the inherited block and the answered decisions: settling a nomination can mean this
+    // task is about to stop existing, and that is worth knowing before reading its contract.
+    ...mergeCheckLines(sid, task),
     // AFTER the task's own criteria, never before: what the subagent owns leads, what it merely
     // inherits follows behind its provenance label.
     ...inherited,
@@ -4851,6 +5023,12 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     const unstartable = await claimRefusal(db, task, { page: 'start', task: sid, ...lane });
     if (unstartable !== null) return unstartable;
   }
+  // BEFORE the done-when gate below, which answers the NARROWER question ("this task has no
+  // verify") and would otherwise swallow the case where the whole ask is missing — handing a
+  // worker a page that looks like an ordinary "set a done-when and start" prompt for a task that
+  // holds nothing at all. See `unreadableAskRefusal`.
+  if (isUnreadableAsk(task) && !state.verify)
+    return unreadableAskRefusal(sid, { page: 'start', task: sid, ...lane });
   if (!task.verify && !state.verify) {
     console.log(stepLine({ page: 'start', task: sid, ...lane }));
     console.log('');
@@ -4883,6 +5061,19 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   await flushChangeNotice(db, task.id);
   pendingReviewLine(task, sid);
 
+  // THE ASK, before anything else this page prints — see `askFirstLines`. Everything below it
+  // (ancestry, linked messages, the work log, the dispatch brief) is context around an ask the
+  // worker already has, which is the order that survives a caller handing back only the head of
+  // this page.
+  for (const line of askFirstLines(sid, task)) console.log(line);
+
+  // THE STANDING RULES FOR THIS ASK, immediately after it and before every other section, because
+  // this page has four exits (the quality gate, the review checklist, the validator's read-only
+  // exit, and the started brief at the bottom) and a worker that leaves by any of them has to have
+  // read them. One place, all four. See `topicContextLines`.
+  const topicContext = await topicContextLines(db, task);
+  for (const line of topicContext) console.log(line);
+
   // Load and display recursive context
   const context = await loadRecursiveContext(db, task.id);
   for (const line of ancestryLines(context, { messageCount: true })) console.log(line);
@@ -4901,13 +5092,8 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // Handoff log: real work already logged on THIS task, in its own words — never reconstructed or
   // fabricated by whoever resumes it. Shown unconditionally (not gated behind the quality-review
   // branch below) so it surfaces on every start, including a plain resume of an already-started
-  // task. See {"page":"progress"} / TaskRecord.work_log.
-  if (task.work_log && task.work_log.length > 0) {
-    console.log(
-      `Work log so far (${task.work_log.length} entr${task.work_log.length === 1 ? 'y' : 'ies'} — real, not reconstructed):`,
-    );
-    for (const entry of task.work_log) console.log(`  ${entry}`);
-  }
+  // task. BOUNDED — see `workLogLines` for what that costs and what names the rest.
+  for (const line of workLogLines(task, sid)) console.log(line);
 
   // Quality review gate: check for prior work / dx_notes. A validator (`readOnly`) reads this block
   // but is never GATED by it — the gate asks "is this ready to START?", a task in `validating`
@@ -4991,6 +5177,13 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
   const startAttachments = attachmentListing(await attachmentsForTask(db, task));
   if (startAttachments !== '') console.log(startAttachments);
+  // Before starting the work: which standing context this task is about (see
+  // `topicIndexPromptLines`). Last, beside the other "what to send next" lines, never inside the
+  // brief — it is a call to make, not a fact about the task.
+  for (const line of await topicIndexPromptLines(db, task, {
+    contextShown: topicContext.length > 0,
+  }))
+    console.log(line);
   console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
   return 0;
@@ -5475,10 +5668,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
     // `vp test` wants a pty and this check runs on a pipe: redirected it has been measured exiting
     // 0 having printed no summary and run nothing, which an exit-code gate reads as a green suite.
-    // `vp-test` (plugins/progress-guide/bin) attaches the pty and refuses that shape; gate.ts
-    // refuses it here too, so naming the safe form up front saves a rejected completion.
+    // `scripts/vp-test` (repo root — it is NOT on PATH as a bare name) attaches the pty and
+    // refuses that shape; gate.ts refuses it here too, so naming the safe form up front saves a
+    // rejected completion.
     console.log(
-      '  vitest: `vp-test --run <file>`, NOT `vpx vp test` — it needs a pty and this check has none.',
+      '  vitest: `scripts/vp-test --run <file>`, NOT `vpx vp test` — it needs a pty and this check has none.',
     );
     console.log('Prose can be faked. A passing command cannot. {"help":"complete"}');
     return 0;
@@ -5503,7 +5697,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       `"check" is missing from this complete — ${sid} cannot be stamped on prose alone.`,
       'Add "check": "<shell cmd, exit 0 = done>" (runs from project root — use absolute or ' +
         'repo-relative paths) and re-send. guide runs it and refuses a non-zero exit.\n' +
-        '  A vitest check goes through `vp-test --run <file>` (pty); a bare `vpx vp test` can exit 0 having run nothing.\n' +
+        '  A vitest check goes through `scripts/vp-test --run <file>` (pty); a bare `vpx vp test` can exit 0 having run nothing.\n' +
         '  Certain you DID send one? then the shell ate the field before guide-cli parsed the payload ' +
         '(an apostrophe or a backtick inside the quoted argument, or a `\\` escape JSON does not define) — ' +
         'the object arrived valid, just one field shorter. Do not re-quote it on the command line: write it with ' +
@@ -5903,16 +6097,16 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
       `✓ answer recorded on ${sid} — reopened (open), not done. Finish the actual work, then {"page":"complete"}.`,
     );
     // Discovery point: a feedback answer's new content can reveal overlap with another task too
-    // — same detection, same flag-not-auto-merge treatment as the embedded-question path above.
+    // — same detection, same record-not-auto-merge treatment as the embedded-question path above.
     const candidates = await findMergeCandidates(db, reopened, state.answer);
     const top = candidates[0];
     if (top) {
-      await parkMergeCandidate(db, reopened, top);
+      await flagMergeCandidate(db, reopened, top);
       console.log(
         clampVerdict(
           `⚠ possible merge: ${sid} may be the same work as ${shortId(top.task.id)} ` +
-            `"${orderText(top.task)}" (similarity ${top.similarity.toFixed(2)}) — flagged as a new ` +
-            `question on ${sid}; answer it "yes"/"merge" or "no".`,
+            `"${orderText(top.task)}" (similarity ${top.similarity.toFixed(2)}) — recorded on ` +
+            `${sid} for the next worker on it to settle. ${sid} stays actionable.`,
         ),
       );
     }
@@ -5967,14 +6161,14 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
     );
   }
   // Discovery point: this answer's new content overlapped with another task above the merge
-  // threshold — flagged (not auto-merged) as a new embedded question on ${sid}; a "yes"/"merge"
-  // reply to THAT question is what actually performs the merge, at its own answer point.
+  // threshold — RECORDED (not auto-merged, and not parked as a question) on the task, for whoever
+  // next works it to read both tickets and rule. The task stays actionable meanwhile.
   if (mergeCandidate) {
     console.log(
       clampVerdict(
         `⚠ possible merge: ${sid} may be the same work as ${shortId(mergeCandidate.task.id)} ` +
           `"${orderText(mergeCandidate.task)}" (similarity ${mergeCandidate.similarity.toFixed(2)}) — ` +
-          `flagged as a new question on ${sid}; answer it "yes"/"merge" or "no".`,
+          `recorded on ${sid} for the next worker on it to settle. ${sid} stays actionable.`,
       ),
     );
   }
@@ -6041,6 +6235,24 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     console.log(
       'The "ask" is read by the USER and rendered as markdown — {"help":"writing"} says how to write one they can answer at a glance.',
     );
+    // BEFORE the ask is even written — the earliest point the index can save the interruption, and
+    // the cheapest one, because nothing has been composed yet. `resolveQuestionFromTopics` catches
+    // the same task one call later; this only means the worker reads the rule before it writes a
+    // question about it.
+    const carried = await listTopicEntriesForTags(db, task.tags ?? []);
+    if (carried.length > 0) {
+      console.log('');
+      console.log(
+        clampVerdict(
+          `${sid} carries ${carried.length} topic(s) of standing context, and it is read against your ask before the user is — a question one of these answers is answered from it and never parked:`,
+        ),
+      );
+      for (const { tag, entries } of carried) {
+        console.log(`  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`);
+        for (const line of entries.flatMap(topicEntryLines)) console.log(line);
+      }
+      console.log('');
+    }
     console.log('{"help":"question"} = full guidance.');
     return 0;
   }
@@ -6097,6 +6309,12 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       '{"help":"question"} = park a user decision · {"help":"enrich"} = tell the working agent something.',
     );
   }
+  // ─── The index answers first ───────────────────────────────────────────────────────────────
+  // Before a question costs the user anything, the standing context this task was tagged with is
+  // read against the ask. Nothing below this line runs when it already answers. See
+  // `resolveQuestionFromTopics`.
+  const fromIndex = await resolveQuestionFromTopics(db, state, task, sid);
+  if (fromIndex !== undefined) return fromIndex;
   const questionId = newQuestionId();
   const questions = [
     ...(task.questions ?? []),
@@ -6132,6 +6350,172 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   // a return condition, so it gets the same prompt as `complete` — a worker that parked is if
   // anything MORE likely to have hit something worth filing.
   if (task.state === 'in_progress') printObstaclePrompt();
+  return 0;
+}
+
+/**
+ * THE AUTO-ANSWER: can the index already answer the question this worker is about to park?
+ *
+ * The user's ask behind it: "if this answers the LLM's question, it goes ahead and autoanswers
+ * (maybe even before placing a question, so the task worker progress is not interrupted)". A
+ * question parked on the user freezes its task (`task_questions_state`) and waits for a human; a
+ * question the standing context already answers should cost neither.
+ *
+ * Returns an exit code once it has handled the call, or `undefined` to mean "park it normally" —
+ * which is what a task carrying no index context gets, so nothing changes for the tasks nobody has
+ * filed a topic against.
+ *
+ * FOUR OUTCOMES, in the order they are tried:
+ *   escalate  `"escalate": true`        the worker has read the context and says it does not
+ *                                       answer — park for the user, unchanged.
+ *   chosen    `"topicId": "t......"`    the worker names the entry that answers it.
+ *   automatic (a carried topic clears `TOPIC_ANSWER_BAR` against the ask) — settled on the spot.
+ *   interposed (carried context, none of it close enough) — the park is REFUSED, every carried
+ *                                       entry is printed verbatim, and the worker picks one of the
+ *                                       two calls above.
+ *
+ * Why the interposed branch exists at all, and why it refuses rather than parks: the automatic
+ * match cannot be trusted on its own. The real embedder is registered only by `cli-main.ts` and the
+ * extension host (`embed-model.ts`), so in a VSIX install and in the whole test suite the cosine
+ * half of the score is NaN and a bar-clearing match means "the ask repeated the tag's own words".
+ * That catches the easy case and misses most of the rest — and every miss it does not catch by
+ * hand is a user interruption for something already written down. So a task that carries standing
+ * context never parks a question until somebody has looked at that context: either the score did,
+ * or the worker did. Neither path reaches the user.
+ *
+ * The settled question is RECORDED on the task, never swallowed: `questionsBlock` renders it as
+ * "settled on evidence (NOT the user's words)" with the entry that determined it, so what the
+ * index decided is as auditable as what a user answered. It is resolved at birth, so the task is
+ * never flipped to 'questions', the worker keeps its lane, and `{"page":"questions"}` — which
+ * lists the UNRESOLVED set — never shows it to the user.
+ *
+ * An escalation after an automatic answer leaves BOTH rows on the task: the settlement the index
+ * offered, and the real question beside it. That is the record worth keeping — a rejected
+ * settlement is the clearest evidence there is that an index entry needs fixing.
+ */
+async function resolveQuestionFromTopics(
+  db: Surreal,
+  state: StepState,
+  task: TaskRecord,
+  sid: string,
+): Promise<number | undefined> {
+  if (state.escalate === true) return undefined;
+  const ask = String(state.ask ?? '');
+  const carried = await listTopicEntriesForTags(db, task.tags ?? []);
+  if (carried.length === 0) return undefined;
+
+  if (state.topicId !== undefined && state.topicId.trim() !== '') {
+    const entry = await findTopicEntryById(db, state.topicId.trim());
+    // Only a tag this task CARRIES may answer it — the same gate the automatic match is held to.
+    // An entry from an unvetted subject is a rule nobody judged to govern this work.
+    const owner = entry && carried.find(c => c.tag === entry.tag);
+    if (!entry || !owner)
+      return promptError(
+        { page: 'question', task: sid, topicId: state.topicId },
+        entry
+          ? `topic entry ${state.topicId} is filed under "${entry.tag}", which ${sid} does not carry.`
+          : `no topic entry "${state.topicId}" found.`,
+        entry
+          ? `Judge that subject onto the task first ({"page":"topic","task":"${sid}"}), or answer from one of the entries ${sid} already carries — re-send the ask with no "topicId" to see them.`
+          : 'Re-send the same ask with no "topicId" and the entries this task carries are printed with their handles.',
+        '{"help":"question"} = park / move / revise / settle an open decision.',
+      );
+    return settleQuestionFromTopic(db, state, task, sid, ask, {
+      entry,
+      relevance: 1,
+      tag: entry.tag,
+    });
+  }
+
+  const match = await findTopicAnswer(db, task.tags ?? [], ask);
+  if (match) return settleQuestionFromTopic(db, state, task, sid, ask, match);
+
+  console.log(stepLine({ page: 'question', task: sid }));
+  console.log('');
+  console.log(
+    clampVerdict(
+      `Step: question — NOT parked. ${sid} carries ${carried.length} topic(s) of standing context, and it is read before the user is.`,
+    ),
+  );
+  console.log(`  your ask: ${ask}`);
+  console.log('');
+  for (const { tag, entries } of carried) {
+    console.log(`  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`);
+    for (const line of entries.flatMap(topicEntryLines)) console.log(line);
+  }
+  console.log('');
+  console.log(
+    `If one of them answers you, answer FROM it — nothing reaches the user and ${sid} stays yours:`,
+  );
+  console.log(
+    `  {"page":"question","task":"${sid}","ask":"<the same ask>","topicId":"<the [t......] handle above>"}`,
+  );
+  console.log('If none of them does, say so and it goes to the user:');
+  console.log(
+    `  {"page":"question","task":"${sid}","ask":"<the same ask>","verify":"<done-when>","summary":"<~10 words>","escalate":true}`,
+  );
+  console.log(
+    'One of those entries wrong or out of date? Fix the INDEX rather than working around it: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
+  );
+  console.log('Nothing was written.');
+  return 0;
+}
+
+/**
+ * Mint the question ALREADY SETTLED from one index entry — the write both answering paths share.
+ *
+ * `settled` holds the entry's text VERBATIM, for the reason the whole store exists (`topicEntryLines`):
+ * a rule paraphrased into an answer is a different rule. `settled_by` names the tag and the entry's
+ * handle, so the reader of the settlement can go and read — or fix — what determined it.
+ *
+ * It never touches `answer`: the user did not speak, and if they later disagree their answer
+ * overrides this in place, with the index's version still readable beside it (`display.ts`).
+ */
+async function settleQuestionFromTopic(
+  db: Surreal,
+  state: StepState,
+  task: TaskRecord,
+  sid: string,
+  ask: string,
+  answer: TopicAnswer,
+): Promise<number> {
+  const handle = shortId(answer.entry.id);
+  const questionId = newQuestionId();
+  const now = new DateTime();
+  const questions = [
+    ...(task.questions ?? []),
+    {
+      ask,
+      asked_at: now,
+      id: questionId,
+      settled: answer.entry.text,
+      settled_at: now,
+      settled_by: `topic "${answer.tag}" entry [${handle}] in the index`,
+      summary: state.summary,
+      verify: state.verify,
+    },
+  ];
+  await updateTaskFields(db, task.id, { questions });
+  console.log(stepLine({ page: 'question', task: sid }));
+  console.log('');
+  console.log(
+    clampVerdict(
+      `✓ question ${questionId} on ${sid} ANSWERED FROM THE INDEX — the user was not asked, ${sid} was not parked, and it is still yours.`,
+    ),
+  );
+  console.log(`  ask:           ${ask}`);
+  console.log(`  answered from: topic "${answer.tag}", entry [${handle}]`);
+  for (const line of topicEntryLines(answer.entry)) console.log(line);
+  console.log('');
+  console.log(
+    'Those are the words the index holds, verbatim — act on them as part of the ask and carry on.',
+  );
+  console.log(
+    `If that entry genuinely does NOT answer you, say so and the question goes to the user: {"page":"question","task":"${sid}","ask":"<the same ask>","verify":"<done-when>","summary":"<~10 words>","escalate":true}`,
+  );
+  console.log(
+    `Wrong or out of date? Fix the INDEX rather than working around it, or every later task is answered the same way: {"page":"topic","topicId":"${handle}","clear":true}.`,
+  );
   return 0;
 }
 
@@ -6988,6 +7372,81 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
+/**
+ * THE USER CLOSES A TASK THEMSELVES — `{"page":"state","to":"done","fromUser":true}`, and nothing
+ * else reaches this function.
+ *
+ * WHAT IT IS NOT: a cheaper `complete`. No check is run, no evidence is quoted and no criterion is
+ * verified here, because the caller is not claiming any of those things — they are ruling that the
+ * work is finished. So the one thing this must never do is leave a row a later reader mistakes for
+ * a validated completion: the stamp it writes says, in words, that nothing was checked and who
+ * decided. `lastVerificationStamp` reads dx_notes, so that sentence is what `complete`'s
+ * already-done refusal and every receipt that quotes a task's verification will print back.
+ *
+ * It lands on `done` and not `validating`: a validator exists to re-check a WORKER's claim, and
+ * there is no claim here to re-check. The two gates it does keep are the two that would LOSE
+ * something — an unanswered question is a decision the user was about to make, and an unfinished
+ * subtask is work still standing under a parent about to be called finished.
+ *
+ * `completeTask`, never a bare `setTaskState`: closing a blocker has to strip it out of every
+ * dependent's `blocked_by` and tick the archive countdowns, exactly as a worker's completion does.
+ */
+async function runUserFinish(db: Surreal, task: TaskRecord, sid: string): Promise<number> {
+  if ((CLOSED_STATES as readonly TaskState[]).includes(task.state))
+    return promptError(
+      { page: 'state', task: sid, to: 'done' },
+      `${sid} is already [${task.state}] — there is nothing to finish.`,
+      `Bring it back first if that is what you meant: {"page":"state","task":"${sid}","to":"open"}.`,
+      STATE_HELP,
+    );
+  const openQuestions = (task.questions ?? []).filter(isUnresolved).length;
+  if (openQuestions > 0)
+    return promptError(
+      { page: 'state', task: sid, to: 'done' },
+      `${sid} has ${openQuestions} unanswered question(s) — closing it would lose the decision they are waiting on.`,
+      `Answer them first: {"page":"answer","task":"${sid}","question":"<id>","answer":"<your words>"} — on the board, that is the Questions tab.`,
+      STATE_HELP,
+    );
+  const children = await getChildren(db, task.id);
+  const unfinished = children.filter(c => c.state !== 'done' && c.state !== 'archived');
+  if (unfinished.length > 0)
+    return promptError(
+      { page: 'state', task: sid, to: 'done' },
+      `${sid} has ${unfinished.length} unfinished subtask(s): ` +
+        unfinished.map(c => `${shortId(c.id)} [${c.state}] "${orderText(c)}"`).join(', ') +
+        '.',
+      'Finish or discard each of them first — a parent called finished over standing subtasks says the subtree is done when it is not.',
+      STATE_HELP,
+    );
+
+  const stamp =
+    'Verified: NOT VERIFIED HERE — the USER marked this finished from the dashboard. ' +
+    'No check was executed and no acceptance criterion was verified by this completion; ' +
+    'it is the user\'s own ruling that the work is done.';
+  const { unblocked, expiring } = await completeTask(db, task.id, { landDone: true });
+  await updateTaskFields(db, task.id, {
+    dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
+    ...(task.pending_review ? { pending_review: undefined } : {}),
+  });
+  await appendWorkLog(db, task.id, `[user] marked done from the dashboard — ${stamp}`);
+  emitTaskNotification(sid, 'stopped', `The user marked task "${orderText(task)}" done`);
+
+  console.log(stepLine({ page: 'state', task: sid, to: 'done', fromUser: true }));
+  console.log(
+    clampVerdict(`\u2713 ${sid} "${orderText(task)}" \u2192 done \u2014 the user's ruling, unchecked.`),
+  );
+  if (unblocked.length > 0) {
+    console.log('');
+    console.log(`${unblocked.length} task(s) unblocked — they waited only on ${sid}:`);
+    for (const t of unblocked) console.log(`  ${shortId(t.id)}  "${orderText(t)}"`);
+  }
+  if (expiring.length > 0) {
+    console.log('');
+    console.log(`${expiring.length} archived/context row(s) reached the end of their countdown.`);
+  }
+  return 0;
+}
+
 async function runState(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
   if (!task)
@@ -7014,7 +7473,17 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
   // not ... marking a task done when it is not, is a no-go"). REFUSED and redirected, never
   // silently re-routed: naming the right page is the pattern every other guard here uses, and a
   // caller that lands on `complete` gets the criteria board it actually has to answer.
+  //
+  // ONE EXCEPTION, and it is not a loophole in that gate — it is the person the gate answers to.
+  // `"fromUser": true` says the call came from the USER's own hand on the dashboard (the same flag
+  // `enrich` uses for the host's writes, and the host is its only sender). The criteria are
+  // written FOR the user; when they say a piece of work is finished, there is no second opinion to
+  // gather and nothing for a validator to re-check. An AGENT still gets the refusal below, word
+  // for word, because a worker's own word is exactly what the gate distrusts. What the escape may
+  // NOT do is make the two look alike afterwards: a user completion carries no executed check and
+  // no per-AC result, so `runUserFinish` writes that down on the task in as many words.
   if (state.to === 'done') {
+    if (state.fromUser === true) return runUserFinish(db, task, sid);
     return promptError(
       { page: 'state', task: sid },
       `${sid} cannot be marked done from here — this page writes a state word and verifies nothing.`,
@@ -7532,6 +8001,10 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   // The write half was never checkable from the caller side: this is the read-back that confirms
   // the note landed on the task the caller meant, and shows what it now sits after.
   console.log(`Read the note list back: {"page":"show","task":"${shortId(task.id)}"}`);
+  // New context can change what the task is ABOUT — so the index is worth re-reading against it.
+  // `task` is the row as it was read, whose `dx_notes` predate this append; the ranking only gets
+  // sharper once the note is in it, and re-fetching for a pointer line is not worth the read.
+  for (const line of await topicIndexPromptLines(db, task)) console.log(line);
   return 0;
 }
 
@@ -8158,10 +8631,7 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
     for (const line of notes) console.log(line);
     for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
   }
-  if (task.work_log && task.work_log.length > 0) {
-    console.log(`Work log (${task.work_log.length}) — real work done, oldest first:`);
-    for (const entry of task.work_log) console.log(`  ${entry}`);
-  }
+  for (const line of workLogLines(task, sid)) console.log(line);
   const questionLines = questionsBlock(task);
   if (questionLines) console.log(questionLines);
   if (children.length > 0) {
@@ -8178,6 +8648,8 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
   // not satisfy pays to open the image again (user ruling q9ia45k).
   const listing = attachmentListing(await attachmentsForTask(db, task));
   if (listing !== '') console.log(listing);
+  // Having just reviewed it, the reader is in the best position there is to say what it is about.
+  for (const line of await topicIndexPromptLines(db, task)) console.log(line);
   console.log('Read-only: nothing was written.');
   return 0;
 }
@@ -9582,6 +10054,34 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     );
   const targetSid = shortId(target.id);
 
+  // Settling a nomination as SEPARATE work — the non-destructive half of the merge decision, and
+  // the reason a worker never has to hand this back to the user. Answered before the confirm gate
+  // because there is nothing to confirm: no row is folded, no row is deleted, the reader's ruling
+  // is simply recorded so the pair stops being nominated (db/tasks.ts `settleMergeCandidate`).
+  if (state.separate === true) {
+    const why = (state.why ?? '').trim();
+    if (!why)
+      return promptError(
+        { page: 'merge', separate: true, task: dupSid, to: targetSid },
+        'no reason given for keeping them separate.',
+        `Add "why": "<what makes ${dupSid} and ${targetSid} different jobs>" — the next reader of ${dupSid} gets your words, and that is what stops the pair being flagged again.`,
+        '{"help":"merge"} = merge duplicate tasks, or record two as separate work.',
+      );
+    const settled = await settleMergeCandidate(db, duplicate.id, targetSid, why);
+    if (!settled)
+      return promptError(
+        { page: 'merge', separate: true, task: dupSid, to: targetSid },
+        `${dupSid} has no open merge nomination for ${targetSid}.`,
+        `Nothing to settle — either it was settled already, or the pair was never flagged. Check ${dupSid}'s MERGE CHECK block: {"page":"work","task":"${dupSid}"}.`,
+        '{"help":"merge"} = merge duplicate tasks, or record two as separate work.',
+      );
+    console.log(
+      `✓ recorded: ${dupSid} and ${targetSid} are SEPARATE work — "${why}". Nothing was merged.`,
+    );
+    console.log(`  ${dupSid} keeps its own work; the pair will not be flagged again.`);
+    return 0;
+  }
+
   if (state.confirm !== true) {
     // Second call: show confirmation
     const dupChildren = await getChildren(db, duplicate.id);
@@ -10558,6 +11058,384 @@ async function runThoughts(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
+// ─── topic (the per-tag index of reusable context) ───────────────────────────
+
+/**
+ * One entry as every surface of the page prints it: its handle, then its text VERBATIM.
+ *
+ * Never clamped, never re-wrapped, and continuation lines are NOT re-indented — returning the
+ * context exactly as it was authored is the whole product of this store, and the next reader of
+ * these lines is a worker being briefed from them, not only a human skimming a list. The handle
+ * therefore sits on its own line whenever the text has more than one, so the prefix cannot eat
+ * into the first line's indentation either.
+ */
+function topicEntryLines(entry: TopicRecord): string[] {
+  const lines = entry.text.split('\n');
+  if (lines.length === 1) return [`  [${shortId(entry.id)}] ${entry.text}`];
+  return [`  [${shortId(entry.id)}]`, ...lines];
+}
+
+/**
+ * `topic` — the per-tag INDEX of reusable context: rules, patterns, preferences and standing
+ * answers, filed under the subject they are about (`focus-assistant/ui`) instead of under a task.
+ *
+ * It exists so a thing is said ONCE. The user's ask: "We really need this, so that we didn't have
+ * to repeat over and over the same rules, patterns, approaches". A `{"page":"discovery"}` row is
+ * the wrong home for that — it is owned by the tasks that cite it and expires when none do (see
+ * `TopicRecord`), so a standing rule kept there dies with the last task that happened to need it.
+ *
+ *   (nothing)                     the index: every tag that has context, and how much
+ *   "tag"                         read one tag back — every entry under it, in authoring order
+ *   "tag" + "text"                file an entry under that tag (APPENDS; never overwrites)
+ *   "topicId" + "clear"           remove one entry (preview first, then "confirm": true)
+ *   "task"                        rank the index against ONE task — what each subject is about,
+ *                                 closest first, so the reader can judge which apply
+ *   "task" + "tags"               set the ones that do (append-only, index tags only)
+ *
+ * Writing is append-only on purpose, so a second rule about the UI cannot silently replace the
+ * first; `clear` is the correction path, since an index nobody can fix would keep teaching a
+ * typo to every task carrying the tag.
+ */
+/** How many candidates one search prints before it says "and N more". Ten fits a screen; a
+ *  reader who wants the rest has the whole index one call away. */
+const TOPIC_CANDIDATE_LIMIT = 10;
+
+/** How many unset topics the one-line prompt names at `start`/`show`/`enrich`/`retag`. Enough to
+ *  show the reader whether a search is worth a call, short enough to stay one line. */
+const TOPIC_PROMPT_NAMES = 3;
+
+/**
+ * THE POINTER AT THE INDEX, printed at the four moments the ask names: before starting a task,
+ * after reviewing it, when extending its context, and when its tags change.
+ *
+ * It names the closest UNSET topics rather than only counting them, because a bare "the index has
+ * 9 tags" tells a worker nothing about whether looking is worth a call. It prints the CONTEXT of
+ * none of them — that is `topicContextLines`, which injects what the task's tags ALREADY carry.
+ * This line is about the ones nobody has judged yet, which is why it stays a pointer.
+ *
+ * Empty index → no lines at all: a tracker nobody has filed anything into must not grow a line of
+ * advice on every page.
+ *
+ * Ranked LEXICALLY (`semantic: false`). `show` and `start` embed nothing today, and the real
+ * embedder is a lazy ~345MB load (`embed-model.ts`) — paying it to order three names on a read
+ * page is the wrong trade. The deliberate search below ranks with both signals.
+ */
+async function topicIndexPromptLines(
+  db: Surreal,
+  task: TaskRecord,
+  options: { contextShown?: boolean } = {},
+): Promise<string[]> {
+  const candidates = await rankTopicsFor(db, embeddingText(task), task.tags, { semantic: false });
+  if (candidates.length === 0) return [];
+  const sid = shortId(task.id);
+  const carried = candidates.filter(c => c.carried).map(c => c.tag);
+  const closest = candidates
+    .filter(c => !c.carried && c.relevance > 0)
+    .slice(0, TOPIC_PROMPT_NAMES)
+    .map(c => c.tag);
+  const parts = [`Topics — ${candidates.length} tag(s) in the index carry standing context`];
+  // Named here only when the entries themselves were NOT printed above (`topicContextLines`):
+  // on a page that just handed the worker the whole of `focus-assistant/ui`, a second line saying
+  // the task carries `focus-assistant/ui` is the restatement this tracker is supposed to be
+  // deleting. On `show`, `enrich` and `retag` nothing was printed, so the tag names still inform.
+  if (carried.length > 0 && options.contextShown !== true)
+    parts.push(`this task carries ${carried.join(', ')}`);
+  if (closest.length > 0) parts.push(`closest unset: ${closest.join(', ')}`);
+  return [
+    `${parts.join('; ')}.`,
+    '  Judge which apply — they hold rules you would otherwise be told again — and set them: ' +
+      `{"page":"topic","task":"${sid}"}`,
+  ];
+}
+
+/**
+ * THE INJECTION — everything the index holds under the topics this task CARRIES, verbatim, printed
+ * into the brief the worker reads before it builds anything.
+ *
+ * This is the half the store was written for. The user's ask: "each task could look up once what is
+ * relevant, and load it into context. We really need this, so that we didn't have to repeat over
+ * and over the same rules, patterns, approaches". `topicIndexPromptLines` points a reader AT the
+ * index and `runTopicForTask` is where it judges and tags; neither of them tells the next worker
+ * anything, and the next worker is the one that would otherwise be told the rule again by hand.
+ *
+ * VERBATIM, never clamped, never summarised — see `topicEntryLines`. A rule paraphrased into a
+ * brief is a different rule, and the worker has no way to tell which one it is being held to.
+ *
+ * Only tags the index HOLDS something under appear: a task's `tags` also carry whatever
+ * `capture`/`triage`/`retag` wrote, and naming those here would print a header over nothing.
+ *
+ * The correction call rides along because this is the surface where a wrong rule DOES damage —
+ * the worker reading it is about to act on it, and a worker that cannot see how to fix the index
+ * works around the rule instead, silently, leaving the next worker to hit the same wall.
+ */
+async function topicContextLines(db: Surreal, task: TaskRecord): Promise<string[]> {
+  const carried = await listTopicEntriesForTags(db, task.tags ?? []);
+  if (carried.length === 0) return [];
+  return [
+    `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with, and what the index holds under them. These are rules, patterns and answers already given: act on them as part of the ask, and do not ask to be told them again.`,
+    ...carried.flatMap(({ tag, entries }) => [
+      `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
+      ...entries.flatMap(topicEntryLines),
+    ]),
+    '  One of them wrong or out of date? Fix the INDEX rather than working around it, or every later task is taught the same thing: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
+    '',
+  ];
+}
+
+/**
+ * `topic` + `task` — the index READ AGAINST one task: what each subject is about, closest first,
+ * and the call that sets the ones the reader judges to apply.
+ *
+ * Split from `runTopic` because it is the page's other half: everything else on `topic` addresses
+ * the index itself (file an entry, read a tag, remove one), and these two addresses a TASK. The
+ * two halves are refused in one call for the same reason — a payload carrying both says two
+ * different things, and guessing which was meant would write the wrong one.
+ */
+async function runTopicForTask(db: Surreal, state: StepState): Promise<number> {
+  const conflicts: string[] = [];
+  if (state.tag !== undefined) conflicts.push('"tag"');
+  if (state.text !== undefined) conflicts.push('"text"');
+  if (state.topicId !== undefined) conflicts.push('"topicId"');
+  if (state.clear !== undefined) conflicts.push('"clear"');
+  if (conflicts.length > 0)
+    return promptError(
+      { page: 'topic', task: state.task },
+      `"task" cannot be combined with ${conflicts.join(', ')}.`,
+      '"task" searches the index FOR that task and sets what applies; "tag"/"text"/"topicId" ' +
+        'read and write the index itself. Send one or the other.',
+      '{"help":"topic"} = the per-tag index of reusable context.',
+    );
+
+  const ref = (state.task ?? '').replace(/^task:/, '');
+  const task = await findTaskByShortId(db, ref);
+  if (!task)
+    return promptError(
+      { page: 'topic', task: ref },
+      `task "${ref}" not found.`,
+      'Check the short id. Ids are exact keys — {"page":"search"} ranks by MEANING and cannot find one.',
+      '{"help":"topic"} = the per-tag index of reusable context.',
+    );
+
+  const indexed = await listTopicTags(db);
+  const wanted = [
+    ...new Set(
+      normalizeList(state.tags)
+        .map(normalizeTopicTag)
+        .filter(t => t !== ''),
+    ),
+  ];
+  if (wanted.length > 0) return assignTopicTags(db, task, wanted, indexed);
+  return showTopicCandidates(db, task);
+}
+
+/**
+ * SET the topics a reader judged to apply — append-only on the task's tags, and all-or-nothing.
+ *
+ * Only tags the index actually carries: this page exists to connect a task to standing context,
+ * so a tag nothing is filed under would connect it to nothing while looking like it had worked.
+ * A plain tag with no context behind it is `retag`'s job, and the refusal says so.
+ *
+ * All-or-nothing because a half-applied call is the one state a retry cannot reason about: the
+ * caller would not know which half landed, and re-sending would look like a fresh mistake.
+ */
+async function assignTopicTags(
+  db: Surreal,
+  task: TaskRecord,
+  wanted: string[],
+  indexed: { tag: string; entries: number }[],
+): Promise<number> {
+  const sid = shortId(task.id);
+  const known = new Map(indexed.map(t => [t.tag, t.entries]));
+  const unknown = wanted.filter(t => !known.has(t));
+  if (unknown.length > 0)
+    return promptError(
+      { page: 'topic', task: sid, tags: wanted },
+      `nothing is filed under ${unknown.map(t => `"${t}"`).join(', ')} — no tag was applied.`,
+      indexed.length === 0
+        ? 'The index is empty. File the context first: {"page":"topic","tag":"<subject>","text":"<the rule>"}.'
+        : `The index carries: ${indexed.map(t => t.tag).join(', ')}. File context under a new ` +
+          'subject first ({"page":"topic","tag":"<subject>","text":"<the rule>"}), or apply a ' +
+          'plain tag that carries none with {"page":"retag"}.',
+      '{"help":"topic"} = the per-tag index of reusable context.',
+    );
+
+  const already = wanted.filter(t => task.tags.includes(t));
+  const added = wanted.filter(t => !task.tags.includes(t));
+  if (added.length > 0) await updateTaskFields(db, task.id, { tags: [...task.tags, ...added] });
+
+  console.log(stepLine({ page: 'topic', task: sid, tags: wanted }));
+  console.log('');
+  const withCount = (t: string): string => {
+    const n = known.get(t) ?? 0;
+    return `${t} (${n} entr${n === 1 ? 'y' : 'ies'})`;
+  };
+  if (added.length > 0)
+    console.log(
+      clampVerdict(`✓ ${sid} "${orderText(task)}" now carries ${added.map(withCount).join(', ')}.`),
+    );
+  if (already.length > 0)
+    console.log(`  already carried: ${already.join(', ')} — nothing written twice.`);
+  console.log(`Read the task back: {"page":"show","task":"${sid}"}.`);
+  console.log(`Search the index again whenever its tags change: {"page":"topic","task":"${sid}"}.`);
+  return 0;
+}
+
+/** The candidate list itself — every tag that carries context, closest first, each with the one
+ *  line that says what it is about. Nothing is applied and nothing is hidden: the reader judges. */
+async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<number> {
+  const sid = shortId(task.id);
+  const candidates = await rankTopicsFor(db, embeddingText(task), task.tags);
+  console.log(stepLine({ page: 'topic', task: sid }));
+  console.log('');
+  if (candidates.length === 0) {
+    console.log('Step: topic — the index is empty. Nothing has been filed under any tag yet.');
+    console.log('');
+    console.log('File the first entry: {"page":"topic","tag":"<subject>","text":"<the rule>"}.');
+    return 0;
+  }
+  console.log(
+    clampVerdict(
+      `Step: topic — ${candidates.length} tag(s) in the index, closest first for ${sid} "${orderText(task)}":`,
+    ),
+  );
+  const shown = candidates.slice(0, TOPIC_CANDIDATE_LIMIT);
+  const column = Math.max(...shown.map(c => c.tag.length)) + 2;
+  for (const c of shown) {
+    const count = `${c.entries} entr${c.entries === 1 ? 'y' : 'ies'}`;
+    console.log(`  ${c.tag.padEnd(column)}${c.relevance.toFixed(2)}  ${count}  ·  ${c.description}`);
+  }
+  if (candidates.length > shown.length)
+    console.log(
+      `  … ${candidates.length - shown.length} more — the whole index: {"page":"topic"}.`,
+    );
+  const carried = candidates.filter(c => c.carried).map(c => c.tag);
+  if (carried.length > 0) console.log(`  already on this task: ${carried.join(', ')}`);
+  console.log('');
+  console.log(
+    'The score orders the list, it does not decide it — judge a topic the way you judge a skill ' +
+      'by its description, and read one in full before you set it: {"page":"topic","tag":"<tag>"}.',
+  );
+  const offer = shown.filter(c => !c.carried).map(c => c.tag);
+  console.log(
+    offer.length === 0
+      ? 'This task already carries every topic listed above.'
+      : `Set the ones that apply: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
+  );
+  return 0;
+}
+
+async function runTopic(db: Surreal, state: StepState): Promise<number> {
+  // The index read AGAINST a task, and the tags set on it — the page's other half.
+  if (state.task !== undefined) return runTopicForTask(db, state);
+
+  // Removing one entry — the correction path. Preview first (like `delete-context`): the caller
+  // sees the exact text it is about to take out of every future brief before it goes.
+  if (state.topicId || state.clear === true) {
+    if (!state.topicId)
+      return promptError(
+        { page: 'topic', clear: true },
+        'no entry named.',
+        'Add "topicId": "<entry handle>" — the [t......] id printed beside each entry.',
+        '{"help":"topic"} = the per-tag index of reusable context.',
+      );
+    const entry = await findTopicEntryById(db, state.topicId);
+    if (!entry)
+      return promptError(
+        { page: 'topic', topicId: state.topicId },
+        `no topic entry "${state.topicId}" found.`,
+        'Read a tag back to see its entry ids: {"page":"topic","tag":"<tag>"}.',
+        '{"help":"topic"} = the per-tag index of reusable context.',
+      );
+    if (state.clear !== true) {
+      console.log(stepLine({ page: 'topic', topicId: state.topicId }));
+      console.log('');
+      console.log(`Step: topic — entry ${shortId(entry.id)} under "${entry.tag}":`);
+      for (const line of topicEntryLines(entry)) console.log(line);
+      console.log('');
+      console.log(
+        `Remove it: {"page":"topic","topicId":"${shortId(entry.id)}","clear":true,"confirm":true}.`,
+      );
+      return 0;
+    }
+    if (state.confirm !== true) {
+      console.log(stepLine({ page: 'topic', topicId: state.topicId, clear: true }));
+      console.log('');
+      console.log(`Step: topic — this would remove one entry from "${entry.tag}":`);
+      for (const line of topicEntryLines(entry)) console.log(line);
+      console.log('');
+      console.log('Nothing was written. Add "confirm": true to remove it. Irreversible.');
+      return 0;
+    }
+    await deleteTopicEntry(db, entry.id);
+    const left = await listTopicEntries(db, entry.tag);
+    console.log(`✓ entry ${shortId(entry.id)} removed from "${entry.tag}".`);
+    console.log(
+      left.length === 0
+        ? `"${entry.tag}" now has no context — it is off the index until something is filed under it again.`
+        : `"${entry.tag}" still carries ${left.length} entr${left.length === 1 ? 'y' : 'ies'}.`,
+    );
+    return 0;
+  }
+
+  const tag = typeof state.tag === 'string' ? normalizeTopicTag(state.tag) : '';
+
+  // The INDEX — what exists, so a reader can choose among topics before reading any of them.
+  if (!tag) {
+    const tags = await listTopicTags(db);
+    console.log(stepLine({ page: 'topic' }));
+    console.log('');
+    if (tags.length === 0) {
+      console.log('Step: topic — the index is empty. Nothing has been filed under any tag yet.');
+    } else {
+      console.log(`Step: topic — ${tags.length} topic(s) carry context:`);
+      const column = Math.max(...tags.map(t => t.tag.length)) + 2;
+      for (const t of tags) {
+        console.log(
+          `  ${t.tag.padEnd(column)}${t.entries} entr${t.entries === 1 ? 'y' : 'ies'}  ·  read: {"page":"topic","tag":"${t.tag}"}`,
+        );
+      }
+    }
+    console.log('');
+    console.log('File context under a tag: {"page":"topic","tag":"<tag>","text":"<the rule>"}.');
+    console.log(
+      'Tag it the way tasks are tagged (verbatim match), e.g. "focus-assistant/ui" — that is how',
+    );
+    console.log('a task carrying the tag finds this context.');
+    return 0;
+  }
+
+  // Authoring — append one entry under the tag.
+  if (typeof state.text === 'string' && state.text.trim() !== '') {
+    const { entry, created } = await addTopicEntry(db, { tag, text: state.text });
+    const count = (await listTopicEntries(db, tag)).length;
+    console.log(
+      created
+        ? `✓ filed under "${tag}" as [${shortId(entry.id)}] — the tag now carries ${count} entr${count === 1 ? 'y' : 'ies'}.`
+        : `✓ already filed under "${tag}" as [${shortId(entry.id)}] — identical text, nothing written twice.`,
+    );
+    console.log(`Read it back: {"page":"topic","tag":"${tag}"}.`);
+    return 0;
+  }
+
+  // Reading one tag back.
+  const entries = await listTopicEntries(db, tag);
+  console.log(stepLine({ page: 'topic', tag }));
+  console.log('');
+  if (entries.length === 0) {
+    console.log(`Step: topic — nothing is filed under "${tag}".`);
+    console.log('');
+    console.log(`File the first entry: {"page":"topic","tag":"${tag}","text":"<the rule>"}.`);
+    console.log('See what tags do exist: {"page":"topic"}.');
+    return 0;
+  }
+  console.log(`Step: topic — "${tag}" (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}):`);
+  for (const entry of entries) for (const line of topicEntryLines(entry)) console.log(line);
+  console.log('');
+  console.log(`Add another: {"page":"topic","tag":"${tag}","text":"<the rule>"}.`);
+  console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
+  return 0;
+}
+
 /**
  * Dispatch preference over EFFECTIVE states, in the user's own words: "in_progress, open,
  * questions, feedback". `questions` is deliberately absent from the DISPATCHABLE half of that
@@ -10692,6 +11570,10 @@ async function renderWorkPage(
   lane: { role?: string },
 ): Promise<number> {
   const sid = shortId(task.id);
+  // Same guard the handout page carries, for the same reason: `work` is the RESUME surface, so a
+  // task whose ask is empty reaches a worker through this door too, and silence here reads exactly
+  // as it does on `start`. See `unreadableAskRefusal`.
+  if (isUnreadableAsk(task)) return unreadableAskRefusal(sid, { page: 'work', task: sid, ...lane });
   console.log(stepLine({ page: 'work', task: sid, ...lane }));
   console.log('');
   await flushChangeNotice(db, task.id);
@@ -10699,26 +11581,27 @@ async function renderWorkPage(
   console.log(`Work: ${sid} "${orderText(task)}" [${task.state}]${progressSince(task)}`);
   for (const line of fullBodyReadLine(sid, task, '')) console.log(line);
   if (task.verify) console.log(`Verify: ${task.verify}`);
-  // Handoff log — see the same block on `start`. The WORK page is the resume surface (a worker
-  // re-entering with a bare `{"role":"task"}` lands here, not on `start`), and this is the ONLY
-  // place an in-progress task's own record of what was already done is available to a resumed
-  // worker. Without it, "resume" would mean restarting blind: the interrupted run's progress is
-  // persisted but unreachable to the one agent that needs it.
-  if (task.work_log && task.work_log.length > 0) {
-    console.log(
-      `Work log so far (${task.work_log.length} entr${task.work_log.length === 1 ? 'y' : 'ies'} — real, not reconstructed):`,
-    );
-    for (const entry of task.work_log) console.log(`  ${entry}`);
-  }
-  // Parity with `start`/`prioritize`/`depends`: a worker gets the same answer to "why did the
-  // router pick THIS?" — for the task this page is actually about.
-  const why = await explainPick(db, task.id);
-  if (why) console.log(explainPickLine(why));
   // A worker re-entering with a bare `{"role":"task"}` lands HERE, not on `start` — the parent
   // starts the task before dispatching, so `start`'s brief is scrollback the fresh worker never
   // saw. Without these lines the ACs are persisted but unreachable to the one agent that needs
   // them: this page is its entire contract.
+  //
+  // ABOVE the work log, never below it. The log is append-only and the criteria used to sit behind
+  // the whole of it, so on a long-running task a caller that truncates delivered a resume page
+  // carrying no contract at all — the failure `askFirstLines` documents, reached through the other
+  // door.
   for (const line of acceptanceCriteria(task, '')) console.log(line);
+  for (const line of mergeCheckLines(sid, task, '')) console.log(line);
+  // Handoff log — see the same block on `start`. The WORK page is the resume surface (a worker
+  // re-entering with a bare `{"role":"task"}` lands here, not on `start`), and this is the ONLY
+  // place an in-progress task's own record of what was already done is available to a resumed
+  // worker. Without it, "resume" would mean restarting blind: the interrupted run's progress is
+  // persisted but unreachable to the one agent that needs it. BOUNDED — see `workLogLines`.
+  for (const line of workLogLines(task, sid)) console.log(line);
+  // Parity with `start`/`prioritize`/`depends`: a worker gets the same answer to "why did the
+  // router pick THIS?" — for the task this page is actually about.
+  const why = await explainPick(db, task.id);
+  if (why) console.log(explainPickLine(why));
   // Durable per-AC progress — the running tally the `ac` page maintains mid-work. A resumed worker
   // needs to know exactly which ACs are already verified and which still need work, without having
   // to re-read the complete gate or reconstruct the history. Compact: one line, no duplication of
@@ -11166,17 +12049,16 @@ const HELP_TOPICS: Record<string, string> = {
     'file, runs a test or greps the change is enough. A check that ENDS in a test runner must let\n' +
     "the runner's summary through, and is refused if it exits 0 without one — that is the shape of\n" +
     'a run that never happened. vitest needs a pty and this check has none, so run it as\n' +
-    '`vp-test --run <file>` (plugins/progress-guide/bin/vp-test), never a bare `vpx vp test`.\n' +
+    '`scripts/vp-test --run <file>` from the project root, never a bare `vpx vp test`.\n' +
     `WHERE it runs: ${CHECK_CWD_TOKEN} — the PROJECT ROOT, not the task's app directory. A path or\n` +
     'a runner that only resolves inside an app fails here for a reason that reads like a bad path;\n' +
     'prefix an absolute `cd <dir> && ` when the check needs one.\n' +
     'Slow check? The default budget is ' +
     `${CHECK_TIMEOUT_MS}ms and the hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
     'way inside that. Narrowing the check to fit the clock verifies less than you meant.\n' +
-    "A suite too slow for even the ceiling is NOT a reason to check less — guide-cli's own suite\n" +
-    'is one, at ~733s. Run it YOURSELF, off the clock, keep the log, and let the check judge the\n' +
-    'log in milliseconds:\n' +
-    '  "check": "packages/guide-cli/scripts/bun-test-strict.sh --verdict-only <log> --full"\n' +
+    'A suite too slow for even the ceiling is NOT a reason to check less. Run it YOURSELF, off\n' +
+    'the clock, keep the log, and let the check judge the log in milliseconds:\n' +
+    '  "check": "vscode-ext/progress-harness/scripts/test-strict.sh --verdict-only <log> --full"\n' +
     'That route is only worth anything because it refuses the two logs that would otherwise pass\n' +
     'for a whole green run: one that any source file is NEWER than (exit 7 — the tree moved after\n' +
     'the run, so the log describes something else), and, with --full, one covering fewer files than\n' +
@@ -11276,6 +12158,19 @@ const HELP_TOPICS: Record<string, string> = {
     'park what the recorded evidence or the code already determines: that costs an interruption and\n' +
     'freezes the task for nothing.\n' +
     '\n' +
+    'THE INDEX ANSWERS FIRST. If the task carries topics ({"help":"topic"}), the standing context\n' +
+    'filed under them is read against your ask BEFORE the user is. When an entry covers it, the\n' +
+    'question is answered from that entry on the spot — settled, recorded on the task, and the task\n' +
+    'is NOT parked or released, so you keep it and carry on. When the task carries context but none\n' +
+    'of it is close enough, the park is REFUSED and every carried entry is printed in full, with two\n' +
+    'ways on: answer from the one that covers it,\n' +
+    '{"page":"question","task":"<id>","ask":"<the same ask>","topicId":"<the [t......] handle>"},\n' +
+    'or say the context does not answer you and send it to the user by adding "escalate": true to\n' +
+    'the same payload. Neither route asks the user, so a rule already written down never costs an\n' +
+    'interruption twice. An entry that answered you WRONGLY is a bug in the index — fix it there\n' +
+    '({"page":"topic","topicId":"<handle>","clear":true}), or every later task is answered the same\n' +
+    'way.\n' +
+    '\n' +
     'Four more verbs on this page, all addressing an existing question BY ID (never by position):\n' +
     '\n' +
     'MOVE a question parked on the wrong task instead of deleting it:\n' +
@@ -11360,7 +12255,10 @@ const HELP_TOPICS: Record<string, string> = {
     '"in-progress" answers the same bans {"page":"start"} does — one task at a time, and never\n' +
     'one that is dependency-blocked or sits under a parked/blocked ancestor.\n' +
     'Reopening a done task stamps an audit note (prior evidence is stale) and CLEARS its\n' +
-    "per-criterion verification (ac_checks) — the old done verdict's claims do not survive rework.",
+    "per-criterion verification (ac_checks) — the old done verdict's claims do not survive rework.\n" +
+    'The one path to "done" here is the USER\'s own hand on the dashboard, which sends\n' +
+    '"fromUser": true alongside it — not a payload an agent writes. It skips no gate you could\n' +
+    'have satisfied: it runs no check and verifies no criterion, and it stamps the task saying so.',
 
   'reject':
     "Send a task BACK to a worker with the unmet criteria recorded on it — the validate lane's\n" +
@@ -11657,6 +12555,28 @@ const HELP_TOPICS: Record<string, string> = {
     'be aimed at anything you find here. A row another one has RETIRED is flagged "SUPERSEDED by\n' +
     '<id>" and sorted below every live match; the row that replaced it says "supersedes <id>".',
 
+  'topic':
+    'The per-tag INDEX of reusable context — rules, patterns, preferences and standing answers,\n' +
+    'filed under the SUBJECT they are about instead of under a task. Say a thing once here and\n' +
+    'every task carrying that tag can be briefed from it, instead of it being restated per task.\n' +
+    '  (nothing)                  the index: every tag that has context, and how much\n' +
+    '  "tag": "<tag>"             read one tag back — every entry under it, in authoring order\n' +
+    '  "tag" + "text": "<rule>"   file an entry under that tag\n' +
+    '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
+    '  "task": "<short id>"       rank the index against ONE task: what each subject is about,\n' +
+    '                             closest first, so you can judge which ones it is actually about\n' +
+    '  "task" + "tags": ["<tag>"] set the ones that apply (adds to the task\'s tags, never\n' +
+    '                             replaces them; only tags the index carries)\n' +
+    'SEARCH IT AT FOUR MOMENTS — before starting a task, after reviewing it, when you extend its\n' +
+    'context, and when its tags change. The ranking is a HINT for ordering: judge a topic the way\n' +
+    'you judge a skill by its description, and read a tag in full before you set it.\n' +
+    'Writing APPENDS — a second entry under a tag never overwrites the first, and re-sending\n' +
+    'identical text writes nothing twice. Text comes back exactly as authored, never clamped.\n' +
+    'Tag it the way TASKS are tagged and spell it identically (e.g. "focus-assistant/ui"): the\n' +
+    'tag is stored verbatim so it matches a task\'s own tags. NOT {"page":"discovery"}, which\n' +
+    'writes a task-owned context row that expires once no task cites it — a standing rule filed\n' +
+    'there dies with the last task that needed it.',
+
   'delete-context':
     'Remove ONE row from the shared context table (what {"page":"discovery"} writes when it is\n' +
     'given no "task"). "context": "<context short id>", then "confirm": true. The first call is a\n' +
@@ -11742,6 +12662,14 @@ const HELP_TOPICS: Record<string, string> = {
     'fold, and an unresolved one parks the TARGET until it is answered. The confirm preview names\n' +
     'each unresolved question with the exact {"page":"question",…,"move_to":"<task>"} command that\n' +
     'relocates it, for a decision that belongs on some other task instead.\n' +
+    'SETTLING A MERGE NOMINATION as separate work is the SAME page, and the answer to half of\n' +
+    'them: "task": "<the flagged task>", "to": "<the other one>", "separate": true, "why":\n' +
+    '"<what makes them different jobs>". It merges NOTHING — it records your ruling on the\n' +
+    'flagged task so the pair is never flagged again, and your words are what the next reader of\n' +
+    'it sees. No confirm, because nothing is destroyed. The nomination came from wording\n' +
+    'similarity alone, which on a tracker this size hits unrelated tasks routinely, so READ BOTH\n' +
+    'tickets ({"page":"show","task":"<id>"}) and rule. That call is yours, not the user\'s — park\n' +
+    'a {"page":"question"} only if you have read both and genuinely cannot tell.\n' +
     'Not {"page":"group"} (gather siblings under one parent, all rows survive) and not\n' +
     '{"page":"move"} (reparent one task, nothing is folded).',
 
@@ -12041,6 +12969,7 @@ function runHelp(state: StepState): number {
       ['discovery', 'Log a finding'],
       ['delete', 'Remove task + subtree'],
       ['context', 'Read the shared context table (find a finding by its words)'],
+      ['topic', 'The per-tag index of reusable context — file a standing rule, read a tag back'],
       ['delete-context', 'Remove one shared-context row (what discovery wrote)'],
       ['supersede-context', 'Retire a shared-context row a newer one replaced (it stays readable)'],
       [
@@ -12204,6 +13133,12 @@ async function runRetag(db: Surreal, state: StepState): Promise<number> {
   // `lastStepState()` reads. Verified 2026-09-06: the delegated echo is still the final STEP line.
   console.log(stepLine({ page: 'retag', tag, tasks: taskIds }));
   console.log(`✓ tag "${tag}" applied to ${applied} task(s).`);
+  // Tags just changed, which is one of the four moments the topic index is meant to be searched.
+  // Pointed at the FIRST task named: one prompt per task would bury the delegated page below, and
+  // the call it hands over carries the id, so retargeting it is an edit of one field.
+  const firstRef = taskIds[0]?.replace(/^task:/, '');
+  const promptFor = firstRef === undefined ? null : await findTaskByShortId(db, firstRef);
+  if (promptFor) for (const line of await topicIndexPromptLines(db, promptFor)) console.log(line);
   console.log('');
   if (state.message) return runTriage(db, state);
   return runRouter(db, state);
@@ -12671,6 +13606,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'retract-answer': runRetractAnswer,
   'link-context': runLinkContext,
   'context': runContext,
+  'topic': runTopic,
   'questions': runQuestions,
   'expiring': runExpiring,
   'archive-done': runArchiveDone,

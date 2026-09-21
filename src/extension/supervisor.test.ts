@@ -49,19 +49,69 @@ describe('the heuristics rule only where the evidence is unambiguous', () => {
     const verdict = heuristicVerdict(
       factsOf({
         quietMs: 720_000,
-        descendants: [{ pid: 2, command: 'node /repo/node_modules/.bin/vitest run' }],
+        // `busy: true` is the "consumed CPU between the two samples" reading — what a live build
+        // or test run looks like from the process table.
+        descendants: [
+          { pid: 2, command: 'node /repo/node_modules/.bin/vitest run', busy: true, cpu: '0:04.17' },
+        ],
       }),
     );
     expect(verdict?.action).toBe('wait');
     // The command is IN the sentence: "quiet for 12 minutes" and "vitest is running" are the same
     // fact read two ways, and only one of them is worth showing a person.
     expect(verdict?.reason).toContain('vitest');
+    // And the reason names the proof of life, not just the silence: a clock saying nothing against
+    // a process that is consuming CPU.
+    expect(verdict?.reason).toContain('consuming CPU');
   });
 
-  it('escalates a long silence EVEN WITH children — a hung tool keeps the group populated forever', () => {
+  it('tolerates children at ZERO cpu to the same exceptional bar as an empty group — a hung docker at sixty minutes is still not touched', () => {
+    // MEASURED 2026-09-23: the old design asked the judge after 30 minutes of children ANY state
+    // ("LONG_RUN_MS"), and a worker deep in a genuine build surfed on the childhood of that window.
+    // A child that consumed NO cpu across the two samples is the hung-tool case, and it is given
+    // the full hour and a half — the user's measure, "stuck is an exceptional timeout, not a
+    // moderate one" — before the judge is even asked.
+    const verdict = heuristicVerdict(
+      factsOf({
+        quietMs: 3_600_000,
+        descendants: [{ pid: 2, command: 'docker build .', busy: false, cpu: '0:00.00' }],
+      }),
+    );
+    expect(verdict?.action).toBe('wait');
+    expect(verdict?.reason).toContain('no CPU');
+  });
+
+  it('escalates children that have consumed no CPU for an exceptional window — a frozen tool is not a slow one', () => {
     expect(
       heuristicVerdict(
-        factsOf({ quietMs: 3_600_000, descendants: [{ pid: 2, command: 'docker build .' }] }),
+        factsOf({
+          quietMs: 7_200_000,
+          descendants: [{ pid: 2, command: 'docker build .', busy: false, cpu: '0:00.05' }],
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it('does not end a COMPUTING run on a clock — the busy bar is exceptional, not moderate', () => {
+    // A child consuming CPU at sixty minutes is still left alone (the old 30-minute LONG_RUN_MS
+    // asked the judge then; the point of reading the process table is that a clock has no opinion
+    // about a run that demonstrably IS doing something).
+    const atAnHour = heuristicVerdict(
+      factsOf({
+        quietMs: 3_600_000,
+        descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '12:04.17' }],
+      }),
+    );
+    expect(atAnHour?.action).toBe('wait');
+    // Only past TWO HOURS of a busy run does it even ask the judge — and then the judge is shown
+    // the CPU evidence and told that busy is not a wedge, so the ruling is evidence's, not the
+    // clock's.
+    expect(
+      heuristicVerdict(
+        factsOf({
+          quietMs: 9_000_000,
+          descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '12:04.17' }],
+        }),
       ),
     ).toBeNull();
   });
@@ -146,11 +196,12 @@ describe('the case file and the judge’s own command line', () => {
     const prompt = judgePrompt(
       factsOf({
         steps: [{ page: 'progress', task: 'task:a', at: '2026-09-17T15:00:00Z' }],
-        descendants: [{ pid: 2, command: 'npx vitest run' }],
+        descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '0:04.17' }],
         stdoutTail: 'running the suite',
       }),
     );
     expect(prompt).toContain('npx vitest run');
+    expect(prompt).toContain('CONSUMING CPU (0:04.17)');
     expect(prompt).toContain('progress');
     expect(prompt).toContain('running the suite');
     expect(prompt).toContain('Silence is NOT evidence of a wedge');
@@ -223,11 +274,14 @@ describe('reading the run', () => {
     expect(subjectTask([], 'task:a')).toBe('task:a');
   });
 
-  it('lists a real process group without counting the leader, and answers null for a dead one', () => {
-    const own = descendantsOf(process.pid);
+  it('lists a real process group without counting the leader, and answers null for a dead one', async () => {
+    // The real two-sample read: a tiny gap keeps the test fast while exercising the true seam (a
+    // newborn process is "busy", the leader is never counted).
+    const own = await descendantsOf(process.pid, { sampleGapMs: 1 });
     expect(own === null || own.every(p => p.pid !== process.pid)).toBe(true);
-    expect(descendantsOf(-1)).toBeNull();
-    expect(descendantsOf(0)).toBeNull();
+    expect(own === null || own.length === 0 || own.some(p => typeof p.busy === 'boolean')).toBe(true);
+    expect(await descendantsOf(-1)).toBeNull();
+    expect(await descendantsOf(0)).toBeNull();
   });
 });
 

@@ -177,6 +177,18 @@ export class AuthStatusCache {
     return inFlight;
   }
 
+  /**
+   * RECORD WHAT A RUN JUST PROVED, without spending a probe to be told it again.
+   *
+   * A worker or a judge that came back with `Not logged in · Please run /login` has answered this
+   * question more directly than the probe can: the CLI refused to run as that account. Taken as an
+   * ordinary cached answer, so it ages out after `AUTH_CACHE_MS` like any other and a sign-in the
+   * user does in the meantime is picked up by the next probe — this never pins an account as out.
+   */
+  note(configDir: string, status: AuthStatus): void {
+    this.entries.set(configDir, { at: this.now(), status });
+  }
+
   /** Forget what we know about one directory (or all of them), because something that changes the
    *  answer just happened: a sign-in finished, or a run came back refused for auth. */
   refresh(configDir?: string): void {

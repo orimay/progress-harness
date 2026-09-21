@@ -147,6 +147,16 @@ export interface TaskSupervisorDeps {
   connect: () => Promise<Surreal>;
   /** Run ONE task worker on this ONE task, resolving when it (and any validate pass) has returned. */
   spawn: (task: TaskRecord) => Promise<TaskSpawn>;
+  /**
+   * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
+   * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
+   * answer to exactly one of its causes. A lane skipped because its ACCOUNT is out of budget until
+   * a stated time was being told to check the Profiles tab (2026-09-22). The host answers instead,
+   * in its own sentence; `undefined` keeps the old wording, which is still right when nothing
+   * better is known.
+   */
+  skipReason?: () => string | undefined;
+
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: TaskState, detail: string) => void;
   /**
@@ -693,7 +703,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         await unclaim(db, claimed, next);
         setState(
           TaskState.held,
-          `no task worker could be started for ${key} — the task lane has no profile bound (Profiles tab)`,
+          deps.skipReason?.() ??
+            `no task worker could be started for ${key} — the task lane has no profile bound (Profiles tab)`,
         );
         lookAgainIn(UNATTENDED_HOLD_MS);
         return;

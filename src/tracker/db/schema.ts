@@ -219,6 +219,14 @@ export function newNoteId(): string {
   return out;
 }
 
+/** Mint a `TopicRecord` id: `t` + 6 lowercase base36 chars — same shape as `newNoteId`,
+ * `t`-prefixed so a topic-entry handle can never be mistaken for a note or a question. */
+export function newTopicId(): string {
+  let out = 't';
+  for (let i = 0; i < 6; i++) out += Math.floor(Math.random() * 36).toString(36);
+  return out;
+}
+
 /**
  * Mechanism B: something the USER asked CLAUDE (wants context, an explanation, more detail) —
  * the INVERSE direction from `TaskQuestion` (a decision Claude needs FROM the user). Claude
@@ -272,6 +280,25 @@ export interface TaskAcGap {
   gap: string;
   /** When the validator recorded it. */
   at: Timestamp;
+}
+
+/**
+ * One nomination from overlap detection: another task whose wording is close enough that SOMEONE
+ * has to read both and decide — see `TaskRecord.merge_candidates`.
+ */
+export interface TaskMergeCandidate {
+  /** The other task's short id, as every worker-facing page names a task. */
+  other: string;
+  /** Cosine similarity at the moment of nomination. Evidence for a reader, never a verdict. */
+  similarity: number;
+  /** When detection nominated the pair. */
+  at: Timestamp;
+  /** Set once a reader has RULED: `separate` = read both, they are not one job. A merged pair
+   *  leaves no entry at all, because one of the two rows no longer exists. */
+  settled?: 'separate';
+  /** The reader's own words for why they are separate — read by the next reader, and the reason
+   *  this pair is never nominated again. */
+  note?: string;
 }
 
 export interface TaskRecord {
@@ -332,6 +359,36 @@ export interface TaskRecord {
    * every read is `?? []`-guarded.
    */
   ac_gaps?: TaskAcGap[];
+  /**
+   * PAIRS OVERLAP DETECTION NOMINATED, for a READER to settle — not a question for the user.
+   *
+   * MEASURED 2026-09-21 22:24-22:28: six tasks were parked with a "merge candidate?" question in
+   * three minutes (`uppmbipx`, `gf5hiy5w`, `df7orkyk`, `7js4smjr`, `coiceoh2`, `rxuvvl7j`), and
+   * every one of them stopped dead waiting on a human. The flag was written into `questions[]`,
+   * and an unanswered question makes a task non-actionable by derivation (`hasOpenQuestion`) — so
+   * the mechanism guaranteed the USER was the only possible reader, while the prompt it carried
+   * said the opposite ("the user is asked only when a reader of both genuinely cannot tell"). The
+   * 2026-09-15 ruling — "you better check yourself the both tickets and decide" — had been written
+   * into the prose and never into the code path.
+   *
+   * MEASURED 2026-09-22 against this tracker's own 3553 rows: similarity CANNOT settle these.
+   * Cosine over `embeddingText` on a random 8000 pairs is median 0.237, p99 0.618, and 0.062% sit
+   * at or above the 0.75 flagging floor — which over 3552 candidate rows is ~2 tasks per check
+   * that clear the bar by chance alone. And no floor separates them: the worst pairing of the six,
+   * "task search has no embedder registered" against "task view: surface originating message",
+   * scores 0.888. Detection can NOMINATE; only a reader of both tickets can decide.
+   *
+   * Hence this field rather than a question, on the exact precedent of `ac_gaps` (user ruling,
+   * 2026-09-17): what a reader must act on is recorded ON THE TASK and leaves it actionable, and
+   * `questions[]` is kept for decisions a human genuinely owns. The worker that next picks the
+   * task up gets the pair in its brief and settles it — `{"page":"merge"}` to fold them, or
+   * `{"page":"merge","separate":true}` to record them as separate work — and parks a real question
+   * only on its own escalation, which is the one path the 2026-09-15 ruling left open.
+   *
+   * Settled entries are KEPT, so a pair ruled separate is never nominated a second time. ABSENT on
+   * every row written before the field existed, so every read is `?? []`-guarded.
+   */
+  merge_candidates?: TaskMergeCandidate[];
   why?: string;
   files: string[];
   /**
@@ -613,6 +670,38 @@ export interface ContextRecord {
 }
 
 /**
+ * ONE entry in the per-tag topic index — a reusable rule, pattern, preference or standing answer,
+ * filed under the SUBJECT it is about rather than under any task. The thing the user asked for so
+ * that "we strive for the best UI/UX/DX/AX ever possible" is said ONCE and read by every worker
+ * whose task touches `focus-assistant/ui`, instead of being restated on each one.
+ *
+ * Not a `ContextRecord`, and the difference is lifetime, not shape: a context row is born owned by
+ * the tasks that cite it and counts down to deletion the moment none do, which is exactly wrong
+ * for a standing rule — the rule has to survive the last task that needed it, so that the NEXT
+ * task can be briefed from it. See the `topic` DDL block.
+ *
+ * One row per ENTRY, not per tag. A tag accumulates entries over time and the page that writes
+ * them only ever appends, so recording a second rule about the UI can never overwrite the first
+ * — the same never-silently-overwrite rule `answerNote`/`answerTask` enforce.
+ */
+export interface TopicRecord {
+  /** `id.id` is the minted handle from `newTopicId` (`t` + 6 base36 chars) — how one entry is
+   * addressed for removal, since positions in a tag's list drift as entries are added. */
+  id: RecordId<'topic'>;
+  /**
+   * The subject this entry is filed under, e.g. `focus-assistant/ui`. Stored VERBATIM (trimmed
+   * only): it is matched against `TaskRecord.tags`, which `retag`/`capture`/`triage` also write
+   * verbatim, so lower-casing or re-punctuating here would key the index on a string no task
+   * carries and the downstream injection would silently find nothing.
+   */
+  tag: string;
+  /** The context itself, exactly as authored — what a reader of this tag is told. */
+  text: string;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+/**
  * DDL copied verbatim from docs/superpowers/specs/2026-07-01-interactive-progress-cli-design.md
  * § "DB Schema" (record REFERENCE clauses verified by spike/references.ts and spike/ddl.surql
  * on the native daemon — v3.0.0 originally, re-verified on the v3.2.4 it is now pinned to — and on
@@ -753,6 +842,12 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_gaps[*].ac  ON task TYPE int;
   DEFINE FIELD IF NOT EXISTS ac_gaps[*].gap ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_gaps[*].at  ON task TYPE datetime;
+  DEFINE FIELD IF NOT EXISTS merge_candidates                ON task TYPE option<array<object>>;  -- pairs a reader must settle (see TaskRecord.merge_candidates)
+  DEFINE FIELD IF NOT EXISTS merge_candidates[*].other       ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS merge_candidates[*].similarity  ON task TYPE float;
+  DEFINE FIELD IF NOT EXISTS merge_candidates[*].at          ON task TYPE datetime;
+  DEFINE FIELD IF NOT EXISTS merge_candidates[*].settled     ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS merge_candidates[*].note        ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS why         ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS files       ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS dx_notes    ON task TYPE option<string>;
@@ -951,6 +1046,25 @@ const SCHEMA_DDL = `
   -- listCountingDownContexts); 63 of 126 rows carry one.
   DEFINE INDEX IF NOT EXISTS context_counter   ON context FIELDS counter;
   DEFINE INDEX IF NOT EXISTS context_embedding ON context FIELDS embedding HNSW DIMENSION 384 DIST COSINE;
+
+  -- =====================================================================
+  -- topic table (see TopicRecord) — the per-tag INDEX of reusable context
+  -- =====================================================================
+  -- One row = one entry filed under one tag. Deliberately NOT the context table: a context row is
+  -- owned by the tasks that cite it and is deleted once none do (see the counter field above),
+  -- while a topic entry is the standing rule for a SUBJECT (focus-assistant/ui) and outlives every
+  -- task that ever read it.
+
+  DEFINE TABLE IF NOT EXISTS topic SCHEMAFULL;
+
+  DEFINE FIELD IF NOT EXISTS tag        ON topic TYPE string ASSERT string::len($value) > 0;
+  DEFINE FIELD IF NOT EXISTS text       ON topic TYPE string ASSERT string::len($value) > 0;
+  DEFINE FIELD IF NOT EXISTS created_at ON topic TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD IF NOT EXISTS updated_at ON topic TYPE datetime VALUE time::now();
+
+  -- Not UNIQUE: a tag accumulates entries (one rule per row), which is what makes authoring
+  -- append-only — a second entry never silently overwrites the first.
+  DEFINE INDEX IF NOT EXISTS topic_tag ON topic FIELDS tag;
 
   -- =====================================================================
   -- claude_note table (see ClaudeNoteRecord) — Mechanism B: something the USER asked CLAUDE,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
+  import { PROSE_MEASURE } from '../hierarchy';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
 
   const props = defineProps<{
@@ -28,8 +29,8 @@
       row: 'flex items-start justify-between gap-2',
       corner: 'flex items-center gap-2 shrink-0',
       title: 'text-xs font-semibold mb-0.5',
-      text: 'text-[13px] break-words',
-      note: 'text-[11px]',
+      text: `text-[13px] break-words ${PROSE_MEASURE}`,
+      note: `text-[11px] ${PROSE_MEASURE}`,
       button:
         'shrink-0 rounded-lg text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 px-2.5 py-1 transition-colors disabled:opacity-40 disabled:cursor-progress',
     },

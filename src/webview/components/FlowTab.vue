@@ -3,6 +3,7 @@
   import { Handle, type NodeMouseEvent, Position, useVueFlow, VueFlow } from '@vue-flow/core';
   import '@vue-flow/core/dist/style.css';
   import { tv } from 'tailwind-variants';
+  import { PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
@@ -160,15 +161,17 @@
       card: 'rounded-lg border bg-zinc-900/80 px-3 py-2 text-left cursor-pointer transition-colors',
       value: 'text-xl font-semibold tabular-nums leading-none',
       label: 'text-[12px] font-medium text-zinc-200 mt-1 leading-tight',
-      hint: 'text-[11px] text-zinc-500 leading-tight',
+      hint: 'text-[11px] text-zinc-400 leading-tight',
       also: 'text-[11px] text-violet-300 mt-1',
       workers: 'text-[10px] text-sky-300 mt-1',
-      side: 'w-full lg:w-64 shrink-0 rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 overflow-y-auto max-h-48 lg:max-h-none',
+      // `space-y-0`: this list sets its own gaps per child, and the panel token's rhythm would
+      // double them. The token is still what draws it, so the middle rung lives in ONE place.
+      side: `${SURFACE.panel} space-y-0 w-full lg:w-64 shrink-0 overflow-y-auto max-h-48 lg:max-h-none`,
       sideTitle: 'text-xs font-semibold text-zinc-300',
-      sideHint: 'text-[11px] text-zinc-500 mt-1',
+      sideHint: 'text-[11px] text-zinc-400 mt-1',
       taskBtn:
         'w-full text-left text-[12px] text-zinc-300 hover:text-white hover:bg-zinc-800 rounded px-2 py-1 line-clamp-2',
-      legend: 'text-[11px] text-zinc-600',
+      legend: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
       fit: 'rounded-lg border border-zinc-800/70 bg-zinc-950/80 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800',
     },
     variants: {
@@ -179,9 +182,20 @@
         question: { card: 'border-violet-500/40', value: 'text-violet-300' },
         neutral: { card: 'border-zinc-700/60', value: 'text-zinc-300' },
       },
-      // A zero is real information, but it must not shout as loudly as a number that needs acting
-      // on — the same rule the counts grid follows, so the two surfaces read alike.
-      zero: { true: { value: 'text-zinc-600' }, false: {} },
+      /**
+       * A zero is real information, but it must not shout as loudly as a number that needs acting
+       * on — the same rule the counts grid follows, so the two surfaces read alike.
+       *
+       * THE WHOLE STOP STEPS BACK, not just the digit. Dimming the number alone left an empty stop
+       * carrying the same accent border, the same fill and the same white label as a stop holding
+       * twelve tasks, so a seven-node graph had seven equal focal points and the eye had nothing to
+       * land on. Emptied of its accent it recedes, and where the work actually IS stands out.
+       * Declared after `tone` so it wins the border.
+       */
+      zero: {
+        true: { value: 'text-zinc-450', card: 'border-zinc-800/60 bg-zinc-900/40', label: 'text-zinc-400' },
+        false: {},
+      },
       picked: { true: { card: 'ring-1 ring-sky-400/70' }, false: {} },
     },
     defaultVariants: { tone: 'neutral', zero: false, picked: false },
@@ -259,6 +273,7 @@
                 :class="
                   ui.card({
                     tone: data.stop.tone,
+                    zero: data.count === null || data.count === 0,
                     picked: selected === id,
                   })
                 "
@@ -268,12 +283,17 @@
               >
                 <div
                   :class="
-                    ui.value({ tone: data.stop.tone, zero: data.count === null || data.count === 0 })
+                    ui.value({
+                      tone: data.stop.tone,
+                      zero: data.count === null || data.count === 0,
+                    })
                   "
                 >
                   {{ countText(data) }}
                 </div>
-                <div :class="ui.label()">{{ data.stop.label }}</div>
+                <div :class="ui.label({ zero: data.count === null || data.count === 0 })">
+                  {{ data.stop.label }}
+                </div>
                 <div :class="ui.hint()">{{ data.stop.hint }}</div>
                 <div
                   v-if="data.also"

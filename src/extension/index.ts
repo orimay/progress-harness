@@ -22,8 +22,22 @@ import {
   type WebviewIntent,
   type WorkerRole,
 } from '../shared/protocol.ts';
-import { captureAttachments } from '../tracker/db/attachments.ts';
+import {
+  attachmentsForMessage,
+  attachmentsForTask,
+  attachmentBySid,
+  captureAttachments,
+  cliInvocation,
+  describeAttachment,
+} from '../tracker/db/attachments.ts';
+import {
+  shortId,
+  type AttachmentRecord,
+  type MessageRecord,
+  type TaskRecord,
+} from '../tracker/db/schema.ts';
 import { openedConnection } from '../tracker/db/daemon.ts';
+import { findNoteById } from '../tracker/db/notes.ts';
 import {
   clearStopRequest,
   createGuideDir,
@@ -32,7 +46,13 @@ import {
   requestStop,
   setGuideDirCreation,
 } from '../tracker/db/guide-dir.ts';
-import { findTaskByShortId, listTasksAwaitingValidation } from '../tracker/db/tasks.ts';
+import {
+  completeTask,
+  findQuestionById,
+  findTaskByShortId,
+  listTasksAwaitingValidation,
+  readWorkLogHistory,
+} from '../tracker/db/tasks.ts';
 import { registerModelEmbedder } from '../tracker/embed-model.ts';
 import { exclusiveHold } from '../tracker/exclusive.ts';
 import { addedAccountDir } from './accounts.ts';
@@ -44,6 +64,12 @@ import {
   recordActivity,
   resetActivity,
 } from './activity.ts';
+import {
+  activityHistoryPage,
+  HISTORY_PAGE,
+  HISTORY_TASK_CAP,
+  resetActivityHistory,
+} from './activity-history.ts';
 import { noteWorkerActivity } from './agent-runtime.ts';
 import {
   applyWorkerUpdate,
@@ -58,7 +84,13 @@ import { resolveAssignments } from './assignments.ts';
 import { AuthStatusCache } from './auth-status.ts';
 import { boardReadDelta, type BoardReadFacts, frameDelta } from './board-diagnostics.ts';
 import { createFrameSender, type FrameSender } from './board-frames.ts';
-import { capturedMessageId, captureWords } from './capture-intent.ts';
+import {
+  type AnsweredNote,
+  capturedMessageId,
+  captureWords,
+  followUpWords,
+  taskFromNoteWords,
+} from './capture-intent.ts';
 import { startClaudeLogin } from './claude-login.ts';
 import { cachedFor } from './config-cache.ts';
 import { resolveExecutable } from './exec.ts';
@@ -89,6 +121,15 @@ import { intentFailureMessage } from './intent-failure.ts';
 import { intentListener } from './intent-listener.ts';
 import { appendLogLine, logFilePath, setLogFileRoot } from './log-file.ts';
 import {
+  detectVisionRefusal,
+  forgetIncapability,
+  modelCan,
+  rememberIncapability,
+} from './model-capability.ts';
+import { needsEyes, visionGate, VISION_HOLD_SUMMARY, type VisionGate } from './vision-gate.ts';
+import { visionRunLine, visionRunPrompt, type VisionContext } from './vision-run.ts';
+import { visionRunner } from './vision-runner.ts';
+import {
   clearModelRefusals,
   countModelRefusal,
   detectModelRefusal,
@@ -108,22 +149,41 @@ import {
   deleteProfile,
   discoverAccounts,
   ensureModelsDiscovery,
+  loadFallbacks,
+  loadDisabledProfiles,
+  loadObservedIncapable,
   loadProfiles,
   loadRoles,
   modelsFor,
   modelsLoading,
   opencodeCmd,
   setActiveProfile,
+  setFallbackRule,
+  saveObservedIncapable,
+  setProfileEnabled,
   setOpencodeBin,
   setRoleBinding,
   useAccount,
 } from './profiles.ts';
+import {
+  detectSessionLimit,
+  limitHold,
+  limitHolds,
+  limitViews,
+  noteSessionLimit,
+  pickFor,
+  type LimitHold,
+  type SessionLimit,
+  sessionLimitAdvice,
+  sessionLimitLine,
+} from './session-limit.ts';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
 import { releaseStrandedTasks } from './stranded-tasks.ts';
 import {
   descendantsOf,
   type ExitFacts,
   judgeRunner,
+  lockedOutReply,
   ruleOnExit,
   type SplitPart,
   subjectTask,
@@ -841,8 +901,6 @@ async function runIntent(
   switch (msg.type) {
     case 'acknowledgeNote':
       return acknowledgeNote(msg.noteId).then(queueSnapshotPush);
-    case 'acknowledgeQuestion':
-      return acknowledgeQuestion(msg.taskId, msg.questionId).then(queueSnapshotPush);
     case 'addClaudeAccount':
       return addClaudeAccount();
     case 'addTaskContext':
@@ -903,12 +961,24 @@ async function runIntent(
       return queueSnapshotPush();
     case 'discardTask':
       return discardTask(msg.taskId).then(queueSnapshotPush);
+    case 'finishTask':
+      return finishTask(msg.taskId).then(queueSnapshotPush);
+    case 'createTaskFromNote':
+      return taskFromNote(msg.noteId, msg.ask).then(queueSnapshotPush);
+    case 'followUpNote':
+      return followUpNote(msg.noteId, msg.ask).then(queueSnapshotPush);
+    case 'loadActivityHistory':
+      return sendActivityHistory(sender, msg.before, msg.limit);
+    case 'loadAttachment':
+      return sendAttachment(sender, msg.attachmentId);
     case 'lookAgain':
       return lookAgain(msg.role);
     case 'moveTask':
       return moveTask(msg.taskId, msg.before, msg.after).then(queueSnapshotPush);
     case 'parkAnswer':
       return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
+    case 'parkTask':
+      return parkTask(msg.taskId).then(queueSnapshotPush);
     case 'pickOpencode': {
       // Let the user hand us the opencode binary when automatic lookup can't find it.
       const picked = await vscode.window.showOpenDialog({
@@ -933,6 +1003,8 @@ async function runIntent(
       // repaints off a fresh one.
       invalidateConfigSection();
       return queueSnapshotPush();
+    case 'reopenTask':
+      return reopenTask(msg.taskId).then(queueSnapshotPush);
     case 'removeClaudeAccount':
       return removeClaudeAccount(msg.accountId);
     case 'setActiveProfile':
@@ -941,6 +1013,28 @@ async function runIntent(
       return queueSnapshotPush();
     case 'setPaused':
       return applyPaused(context, msg.paused);
+    case 'setFallbackRule':
+      await setFallbackRule({
+        from: msg.from,
+        fromModel: msg.fromModel,
+        to: msg.to,
+        toModel: msg.toModel,
+        effort: msg.effort,
+      });
+      invalidateConfigSection();
+      return queueSnapshotPush();
+    // USER RULING, 2026-09-22: "if model says its incapable, remember." A memory that cannot be
+    // cleared is a verdict, so the panel can drop one: the pair is trusted again until it refuses.
+    case 'forgetIncapability':
+      await saveObservedIncapable(
+        forgetIncapability(loadObservedIncapable(), msg.profile, msg.model, msg.capability),
+      );
+      invalidateConfigSection();
+      return queueSnapshotPush();
+    case 'setProfileEnabled':
+      await setProfileEnabled(msg.profile, msg.enabled);
+      invalidateConfigSection();
+      return queueSnapshotPush();
     case 'setRoleBinding':
       await setRoleBinding(msg.role, msg.profile, msg.model, msg.effort);
       invalidateConfigSection();
@@ -973,6 +1067,49 @@ async function runIntent(
       return;
     }
   }
+}
+
+/**
+ * SERVE ONE FILE'S BYTES to the reader that asked for them.
+ *
+ * The only path by which an attachment's `data` ever reaches a webview. It is read per id and
+ * pushed as its own frame instead of riding the snapshot, because the snapshot is re-sent on every
+ * tracker change and one stored file is up to 12 MB of base64 (see `BoardTaskAttachment`, which
+ * has no `data` field at all, and `board-read.ts`'s `SELECT * OMIT data`).
+ *
+ * A file nobody can find THROWS, so the refusal travels the ack channel (`intentFailed`) and the
+ * card can say why it is showing no picture — rather than a frame the webview would have to
+ * invent a meaning for.
+ */
+/**
+ * SERVE ONE PAGE OF PAST ACTIVITY to the dialog that scrolled for it.
+ *
+ * The only path by which anything older than this window's own feed reaches a webview. It reads the
+ * tracker's `work_log` over every task (`activity-history.ts` says why that, and why it is read once
+ * and paged in memory) and pushes the page as its own frame rather than growing the snapshot, which
+ * is re-sent on every tracker change.
+ *
+ * A read that FAILS throws, so the refusal travels the ack channel (`intentFailed`) and the dialog
+ * can say why it stopped loading — rather than an empty page the reader would read as "that is all
+ * there ever was".
+ */
+async function sendActivityHistory(
+  sender: vscode.Webview,
+  before: string | undefined,
+  limit: number | undefined,
+): Promise<void> {
+  const page = await activityHistoryPage(
+    async () => readWorkLogHistory(await connectGuide(), HISTORY_TASK_CAP),
+    before,
+    limit ?? HISTORY_PAGE,
+  );
+  post(sender, { type: 'activityHistory', before, events: page.events, more: page.more });
+}
+
+async function sendAttachment(sender: vscode.Webview, attachmentId: string): Promise<void> {
+  const row = await attachmentBySid(await connectGuide(), attachmentId);
+  if (!row) throw new Error(`no attachment att:${attachmentId} in this tracker`);
+  post(sender, { type: 'attachment', id: attachmentId, mime: row.mime, data: row.data });
 }
 
 /**
@@ -1384,7 +1521,7 @@ async function ruleOnSilence(
   let verdict: SupervisorVerdict;
   try {
     verdict = await superviseSilence(
-      { ...report, descendants: descendantsOf(report.pid), taskView, transcripts },
+      { ...report, descendants: await descendantsOf(report.pid), taskView, transcripts },
       { judge },
     );
   } catch (err) {
@@ -1464,15 +1601,327 @@ function judgeFor(
 ): ((prompt: string) => Promise<string>) | undefined {
   const asg = assignments.validate ?? assignments.task;
   if (!asg) return undefined;
-  const run = judgeRunner(asg.profile, asg.model, { cwd: projectRootDir() });
   return async prompt => {
-    // A JUDGE WHOSE ACCOUNT IS SIGNED OUT IS NOT ASKED. Spawning it costs seconds and answers
-    // exactly this sentence anyway; the supervisor reads it (`lockedOutReply`) as an account
-    // problem and stops, instead of retrying and then asking the user about the task.
-    const blocked = await signedOutReason(asg);
-    if (blocked) return `Not logged in · Please run /login — ${blocked}`;
-    return run(prompt);
+    // A JUDGE WHOSE ACCOUNT IS SIGNED OUT IS NOT ASKED ON THAT ACCOUNT — it is asked on the one the
+    // user configured to stand in for it. The walk is the lanes' own (`pickFor`), so a rule written
+    // for a lane covers its judge, and a stand-in is announced rather than used quietly.
+    //
+    // WITHOUT a stand-in this still returns the CLI's own sentence instead of spending a spawn to
+    // be told it: the supervisor reads it (`lockedOutReply`) as an account problem and freezes the
+    // task on a question the USER can act on, which is the right last resort and is unchanged.
+    // A JUDGE WHOSE ACCOUNT IS OUT OF BUDGET IS NOT ASKED EITHER, and that path is untouched: the
+    // sentence it returns is one `detectSessionLimit` reads, so the supervisor rules `limited` from
+    // the hold already on record and the HOST decides what stands in (`holdAccount`).
+    const hold = limitHold(asg.profile.name);
+    if (hold) return hold.limit.raw;
+    const profiles = loadProfiles();
+    const choice = pickFor({
+      assignment: asg,
+      profiles,
+      fallbacks: loadFallbacks(),
+      disabledProfiles: loadDisabledProfiles(),
+      signedOut: await signedOutSet(profiles),
+      defaultModel: DEFAULT_MODELS[0],
+    });
+    if (!choice.assignment) {
+      return `Not logged in · Please run /login — ${choice.reason ?? (await signedOutReason(asg))}`;
+    }
+    if (choice.fellBackFrom) {
+      log(`judge: ${choice.reason}`);
+      recordActivity({ kind: 'system', text: `the judge is ${choice.reason}` });
+    }
+    return judgeRunner(choice.assignment.profile, choice.assignment.model, {
+      cwd: projectRootDir(),
+    })(prompt);
   };
+}
+
+/**
+ * ── SESSION CAPS ────────────────────────────────────────────────────────────────────────────────
+ *
+ * USER RULING, 2026-09-22: "we need to track session limit hit, then wait until it specified, then
+ * continue, and not wait for N rounds. We also want to be able to fallback to another profile in
+ * such case, if specified and allowed to be fallen back to."
+ *
+ * MEASURED 2026-09-21, 22:24–22:28, and the reason this exists: one account hit its session limit
+ * and the harness read the CLI's sentence as a worker that had done nothing. In four minutes it
+ * spawned run after run on six different tasks — `uppmbipx`, `gf5hiy5w`, `df7orkyk`, `7js4smjr`,
+ * `coiceoh2`, `rxuvvl7j` — asked the judge (on the same capped account) twice per run, counted four
+ * fruitless attempts each, and then parked a question on every one of them asking whether the TASK
+ * was too big. Nothing was wrong with any of the six.
+ *
+ * THREE THINGS FOLLOW, and each is a departure from how every other failure is handled here:
+ *
+ *   1. THE HOLD IS ON THE ACCOUNT, not on the lane and not on the subject (unlike a refusal
+ *      streak). Three lanes share one profile; a cap seen by the validate lane must stop the task
+ *      lane's next spawn without either knowing the other exists. `session-limit.ts` keeps it.
+ *   2. THE WAIT IS UNTIL THE STATED RESET — not a backoff, not a round count. This is the one wait
+ *      in the harness with a real answer to "what is it for": at that instant the account works
+ *      again. Nothing is counted against the task, no attempt is recorded, and no judge is asked.
+ *   3. A FALLBACK RUNS ONLY IF CONFIGURED BOTH WAYS. Reconciling with the standing NO SILENT
+ *      FALLBACK ruling (`model-refusal.ts`, 2026-09-21): configured and announced is the opposite
+ *      of silent. Every stand-in run says on the lane's row whose budget it is spending and why.
+ */
+
+/** Why a lane skipped its spawn, when a cap is the reason — handed to the supervisors so the row
+ *  says "capped until 5pm" instead of their generic "no profile bound". Cleared when it spawns. */
+const limitSkip: { task?: string; triage?: string; validate?: string } = {};
+
+/** Accounts already put in front of the user this session. The log and the feed carry every cap;
+ *  the notification fires once per account, because the cap does not change while it holds. */
+const limitsTold = new Set<string>();
+
+/** The one-shot wake at the soonest reset. One timer for every hold: it re-arms itself each time a
+ *  cap is recorded or a reset passes, so N capped accounts never mean N timers. */
+let limitWake: null | ReturnType<typeof setTimeout> = null;
+
+/**
+ * WAKE THE LANES WHEN THE SOONEST ACCOUNT COMES BACK — the "then continue" half of the ruling, and
+ * the reason nothing has to be pressed. Without it the lanes would still recover, on the 5-minute
+ * unattended recheck, which is up to five minutes of a working account sitting idle.
+ */
+function scheduleLimitWake(): void {
+  if (limitWake !== null) clearTimeout(limitWake);
+  limitWake = null;
+  const next = limitHolds()[0];
+  if (!next) return;
+  // +1s so the hold has definitely elapsed by the time `limitHold` is re-read; a wake that fires a
+  // millisecond early would skip again and re-arm, which is harmless but pointless.
+  limitWake = setTimeout(
+    () => {
+      limitWake = null;
+      const still = limitHolds();
+      for (const lane of ALL_ROLES) {
+        if (limitSkip[lane] && !still.length) limitSkip[lane] = undefined;
+      }
+      recordActivity({
+        kind: 'system',
+        text: still.length
+          ? `a session limit has reset; ${still.length} account${still.length > 1 ? 's are' : ' is'} still capped — the lanes are looking again`
+          : 'the session limit has reset — the lanes are looking again, with nothing changed about the work',
+      });
+      triageSupervisor?.retry();
+      taskSupervisor?.retry();
+      validateSupervisor?.retry();
+      void queueSnapshotPush();
+      // Another account may still be held, with a later reset: re-arm for it.
+      scheduleLimitWake();
+    },
+    Math.max(1_000, next.until - Date.now() + 1_000),
+  );
+}
+
+/**
+ * A RUN ENDED AND THE CLI SAID THE ACCOUNT IS OUT OF BUDGET — the read that used to be missing, and
+ * the read that must happen BEFORE `reportModelRefusal` and before the judge. Returns the hold when
+ * the output carries a cap, by which time it has been recorded against the profile, logged, put in
+ * the feed, written onto the lane's row and (once per account) shown to the user with what they can
+ * do about it. `undefined` means this run's emptiness is an ordinary emptiness and belongs to the
+ * judge.
+ *
+ * What it deliberately does NOT do: touch `exitStreak`, ask the judge, or write anything onto the
+ * task. Nothing was learned about the subject, so nothing is recorded against it.
+ */
+function reportSessionLimit(opts: {
+  lane: WorkerRole;
+  assignment: WorkerAssignment;
+  text: string;
+  subject?: string;
+  taskId?: string;
+}): LimitHold | undefined {
+  const limit = detectSessionLimit(opts.text);
+  if (!limit) return undefined;
+  return holdAccount({ ...opts, limit });
+}
+
+/** The half of `reportSessionLimit` that acts, shared with the judge's own cap (`verdict.limited`):
+ *  a cap the JUDGE ran into is a cap on that account just the same, and holding it is what stops
+ *  the next run from asking the same dead account for a ruling. */
+function holdAccount(opts: {
+  lane: WorkerRole;
+  assignment: WorkerAssignment;
+  limit: SessionLimit;
+  subject?: string;
+  taskId?: string;
+}): LimitHold {
+  const profile = opts.assignment.profile.name;
+  const hold = noteSessionLimit({ profile, model: opts.assignment.model, limit: opts.limit });
+  // What would run in its place, if the user has said one may — resolved here so the log, the feed
+  // and the row all name the same stand-in the next spawn will actually pick.
+  const stand = pickFor({
+    assignment: opts.assignment,
+    profiles: loadProfiles(),
+    fallbacks: loadFallbacks(),
+    disabledProfiles: loadDisabledProfiles(),
+    defaultModel: DEFAULT_MODELS[0],
+  });
+  const fallbackTo = stand.assignment
+    ? `${stand.assignment.profile.name} (${stand.assignment.model})`
+    : undefined;
+  const line = sessionLimitLine({
+    lane: opts.lane,
+    profile,
+    model: opts.assignment.model,
+    hold,
+    subject: opts.subject ? shortTaskId(opts.subject) : undefined,
+    fallbackTo,
+  });
+  log(`session limit [${opts.lane}] ${line}`);
+  recordActivity({
+    // `system`, not `worker`: no worker did this and no worker is being described. The harness is
+    // stating a fact about an account.
+    kind: 'system',
+    lane: opts.lane,
+    taskId: shortTaskId(opts.taskId),
+    text: line,
+  });
+  // EVERY lane bound to this account, not just the one that found out. That is the whole point of
+  // holding the account: the other two would otherwise spawn into the same wall within seconds.
+  const assignments = buildAssignments();
+  for (const lane of ALL_ROLES) {
+    if (assignments[lane]?.profile.name !== profile) continue;
+    limitSkip[lane] = stand.assignment ? undefined : (stand.reason ?? line);
+    laneReasons[lane] = limitSkip[lane];
+  }
+  if (!limitsTold.has(profile)) {
+    limitsTold.add(profile);
+    void vscode.window
+      .showWarningMessage(sessionLimitAdvice(hold, fallbackTo), 'Open the panel')
+      .then(picked => {
+        if (picked) void vscode.commands.executeCommand('progress-harness.openPanel');
+      });
+  }
+  scheduleLimitWake();
+  void queueSnapshotPush();
+  return hold;
+}
+
+/**
+ * A RUN ENDED AND THE CLI SAID NOBODY IS SIGNED IN — the expired-token twin of
+ * `reportSessionLimit`, read in the same place and before anything downstream turns it into a
+ * statement about the TASK. `true` means this run's emptiness was an account, not a subject.
+ *
+ * The CLI's own refusal is better evidence than a probe, so it is written straight into the auth
+ * cache (`note`): the very next spawn's `runnableFor` sees the account as out and takes the
+ * configured stand-in instead of spawning into the same wall. The entry ages out like any other
+ * probe, so a sign-in the user does in the meantime is picked up without anything being pressed.
+ *
+ * Claude only, because that is the only backend whose sign-in state this harness can hold. An
+ * opencode run that prints an auth error still reaches the judge, exactly as it did before.
+ */
+function reportSignedOut(opts: {
+  lane: WorkerRole;
+  assignment: WorkerAssignment;
+  text: string;
+  subject?: string;
+  taskId?: string;
+}): boolean {
+  if (opts.assignment.profile.backend !== 'claude') return false;
+  const refusal = lockedOutReply(opts.text);
+  if (!refusal) return false;
+  const profile = opts.assignment.profile.name;
+  const dir = opts.assignment.profile.claudeConfigDir ?? '';
+  authStatus.note(dir, { state: 'out' });
+  invalidateConfigSection();
+  const line =
+    `the ${opts.lane} lane's account ${profile} is signed out — it answered "${refusal}"` +
+    `${opts.subject ? ` on ${shortTaskId(opts.subject)}` : ''}, so nothing about the ` +
+    `${opts.subject ? 'task' : 'work'} is in question; the lane looks again for a configured ` +
+    'fallback account, and asks for a sign-in when there is none';
+  log(`signed out [${opts.lane}] ${line}`);
+  // `system`, not `worker`: no worker did this, and none is being described.
+  recordActivity({ kind: 'system', lane: opts.lane, taskId: shortTaskId(opts.taskId), text: line });
+  // EVERY lane on that account, not just the one that found out — the same reason the cap holds the
+  // whole profile: the other two would spawn into the same refusal within seconds.
+  const assignments = buildAssignments();
+  for (const lane of ALL_ROLES) {
+    if (assignments[lane]?.profile.name === profile) laneReasons[lane] = line;
+  }
+  // LOOK AGAIN AT ONCE, which is the "retry the same task under the fallback" half: the next pass
+  // through `runnableFor` either picks the stand-in or stops with a sentence saying there is none.
+  triageSupervisor?.retry();
+  taskSupervisor?.retry();
+  validateSupervisor?.retry();
+  void queueSnapshotPush();
+  return true;
+}
+
+/**
+ * WHICH CLAUDE ACCOUNTS ARE SIGNED OUT RIGHT NOW, as a predicate `pickFor` can ask of any profile
+ * in a chain. Every claude profile is probed in one round rather than one at a time, because the
+ * walk may reach any of them and the probes share a 60-second cache (`auth-status.ts`).
+ *
+ * ONLY A PROBE THAT SAYS "out" COUNTS. `unknown` — a CLI that could not be run, an answer this
+ * harness will not guess at — leaves the profile in the chain, exactly as `signedOutReason` leaves
+ * a lane running: the one thing worse than a dead spawn is stepping over a working account.
+ */
+async function signedOutSet(profiles: Profile[]): Promise<(profile: Profile) => boolean> {
+  const out = new Set<string>();
+  await Promise.all(
+    profiles
+      .filter(p => p.backend === 'claude')
+      .map(async p => {
+        if ((await authStatus.get(p.claudeConfigDir ?? '')).state === 'out') out.add(p.name);
+      }),
+  );
+  return profile => out.has(profile.name);
+}
+
+/**
+ * WHAT A LANE MAY ACTUALLY RUN RIGHT NOW — the one decision point every lane's spawn goes through,
+ * and the place all three facts about an ACCOUNT that make spawning pointless are answered: it is
+ * out of budget, it is switched off, or its credentials have expired. Each is cheaper to check than
+ * to discover from a dead run, and each one now walks the SAME configured fallback chain.
+ *
+ * THE EXPIRED-TOKEN HALF IS NEW — user message, 2026-09-22: "if some task of harness dies due to
+ * profile token expiration, we may try to continue same session with another profile, if fallback
+ * is valid." This used to be a flat refusal (`signedOutReason`) sitting IN FRONT of the walk, so a
+ * lane whose account had expired stopped dead with a configured stand-in a line away. The refusal
+ * is now the last hop of the chain rather than the first answer, and `signedOutReason` is left to
+ * the one caller that still needs a sentence rather than a choice.
+ *
+ * `undefined` means nothing may run and `limitSkip[lane]` says why, in one sentence, on the row.
+ * Anything else is the assignment to spawn with — the bound one when its account is free, or the
+ * configured stand-in, which is ANNOUNCED here and never just quietly used.
+ */
+async function runnableFor(
+  lane: WorkerRole,
+  assignment: WorkerAssignment,
+): Promise<undefined | WorkerAssignment> {
+  const profiles = loadProfiles();
+  const choice = pickFor({
+    assignment,
+    profiles,
+    fallbacks: loadFallbacks(),
+    disabledProfiles: loadDisabledProfiles(),
+    signedOut: await signedOutSet(profiles),
+    defaultModel: DEFAULT_MODELS[0],
+  });
+  // Nothing happened: the bound pair can serve. The common case, and it says nothing at all.
+  //
+  // READ OFF `why`, NOT OFF `hold`. A cap is not the only thing that moves an assignment — a bound
+  // profile the user has SWITCHED OFF is stepped over with no hold anywhere, and keying off `hold`
+  // made that hop silent (against the 2026-09-21 no-silent-fallback ruling) and, when the chain ran
+  // out, returned `undefined` with `limitSkip[lane]` cleared, so the lane stopped without a word on
+  // its row. `why` is the flag for "the bound pair could not serve", whatever the reason was.
+  if (!choice.why) {
+    limitSkip[lane] = undefined;
+    return choice.assignment;
+  }
+  const what = choice.why === 'cap' ? 'session limit' : 'fallback';
+  if (!choice.assignment) {
+    limitSkip[lane] = choice.reason;
+    laneReasons[lane] = choice.reason;
+    log(`${what} [${lane}] ${choice.reason}`);
+    return undefined;
+  }
+  limitSkip[lane] = undefined;
+  // ONE LINE PER STAND-IN RUN, not one per cap: which account is being spent, on whose behalf, and
+  // that the user configured it. This is the sentence that keeps a fallback from being silent.
+  const line = `the ${lane} lane is running ${choice.assignment.profile.name} (${choice.assignment.model}) instead of ${choice.fellBackFrom} — ${choice.reason}`;
+  log(`${what} [${lane}] ${line}`);
+  recordActivity({ kind: 'lane', lane, text: line });
+  return choice.assignment;
 }
 
 /**
@@ -1496,6 +1945,25 @@ function clearExitStreak(lane: WorkerRole, subject: string): void {
  * because the second identical popup teaches nobody anything and gets dismissed unread.
  */
 const refusalsTold = new Set<string>();
+
+/**
+ * STOPPED BY YOU IS NOT A STALL. USER RULING, 2026-09-22: the judge does not step in when the lanes
+ * were stopped by hand. A worker SIGTERMed by "Stop workers" — or one still running when spawning
+ * was paused — comes back with the same empty footprint as a run that went nowhere, and everything
+ * downstream would then be a ruling about the TASK: a handoff note, a split, or a question parked
+ * on a row the user only wanted to stop touching.
+ *
+ * The run says nothing, so nothing is claimed about it: `exitStreak` is left exactly as it was,
+ * neither counted nor cleared, and the tracker is not written to. The lane is stopped anyway, so
+ * `skipped` is what the caller returns.
+ */
+function stoppedByUser(lane: WorkerRole, subject: string): boolean {
+  if (!paused) return false;
+  const line = `${lane}: the run on ${shortTaskId(subject)} came back with nothing AFTER you stopped the lanes — nothing is judged and nothing is written on the task`;
+  log(line);
+  recordActivity({ kind: 'lane', lane, taskId: shortTaskId(subject), text: line });
+  return true;
+}
 
 /**
  * A RUN THE PROVIDER REFUSED IS NOT A RUN THAT DID NOTHING — see `model-refusal.ts` for the
@@ -1599,6 +2067,9 @@ async function ruleOnStalledExit(opts: {
   result: WorkerResult;
   backend: Profile['backend'];
   judge?: (prompt: string) => Promise<string>;
+  /** WHOSE ACCOUNT the judge runs on — so a cap the JUDGE hit is held against the right profile.
+   *  It is usually not this lane's: the judge is the validate binding when there is one. */
+  judgeAssignment?: WorkerAssignment;
   /** The state the tracker must still be in for the ruling to apply — the task lane holds
    *  `in_progress`, the validate lane `validating`. */
   held: 'in_progress' | 'validating';
@@ -1665,6 +2136,32 @@ async function ruleOnStalledExit(opts: {
     },
   );
   log(`supervisor [${lane}] on an ended run: ${verdict.action} — ${verdict.reason}`);
+  // THE JUDGE ITSELF WAS OUT OF BUDGET. The ruling is a `wait` with the cap attached, and nothing
+  // was decided about the subject — so the attempt this call just counted is retracted, the JUDGE's
+  // account goes on hold (not this lane's, which may be a different one entirely), and the lane is
+  // told to wait rather than to serve the same subject into the same dead judge.
+  if (verdict.limited) {
+    if (attempt <= 1) exitStreak.delete(key);
+    else exitStreak.set(key, attempt - 1);
+    if (opts.judgeAssignment) {
+      holdAccount({
+        lane,
+        assignment: opts.judgeAssignment,
+        limit: verdict.limited,
+        subject: opts.subject,
+        taskId,
+      });
+    }
+    recordActivity({
+      kind: 'lane',
+      lane,
+      taskId: shortTaskId(taskId),
+      text: verdict.reason,
+    });
+    clearSupervision(lane);
+    void queueSnapshotPush();
+    return 'wait';
+  }
   // The ruling is in; what is left is applying it, which is this host's own work and not a wait.
   if (supervised[lane]?.ended)
     supervised[lane] = { ...supervised[lane], judging: false, note: verdict.reason };
@@ -2027,18 +2524,47 @@ function startTriageSupervisor(context: vscode.ExtensionContext): void {
         );
         return TriageSpawn.skipped;
       }
-      const blocked = await signedOutReason(triage);
-      if (blocked) {
-        laneReasons.triage = `triage cannot start: ${blocked}`;
-        log(`triage: a message is waiting but ${blocked}`);
-        return TriageSpawn.skipped;
-      }
+      // OUT OF BUDGET, SWITCHED OFF AND SIGNED OUT ARE ONE KIND OF FACT, and they are answered in
+      // one place: the account either works right now or it does not, and a run into one that does
+      // not costs seconds and produces the CLI's refusal sentence. This is also where a configured
+      // stand-in takes over — see the SESSION CAPS block.
+      const runnable = await runnableFor('triage', triage);
+      if (!runnable) return TriageSpawn.skipped;
+      // AND A FILE THE TRIAGE MODEL CANNOT SEE IS LOOKED AT FIRST — the task lane's twin, one lane
+      // earlier, because a pasted screenshot is faced HERE before any task exists to carry it.
+      await describedForTriage(harness, runnable, message);
       // ONE worker, ONE message, awaited to completion: the supervisor spawns the next only after
       // this promise settles, which is what makes "one triage worker at a time" true.
-      const triaged = await runWorker(harness, triage, {
+      const triaged = await runWorker(harness, runnable, {
         role: 'triage',
         messageId: String(message.id),
       });
+      // BEFORE THE REFUSAL READ AND BEFORE ANY RULING. A capped account returns the same empty
+      // footprint as a lazy run, and everything downstream of here would then be a statement about
+      // the MESSAGE. Nothing is counted and nobody is asked: the account is held until its reset
+      // and the lane is woken then.
+      if (
+        reportSessionLimit({
+          lane: 'triage',
+          assignment: runnable,
+          text: triaged.stdoutTail,
+          subject: String(message.id),
+        })
+      ) {
+        return TriageSpawn.skipped;
+      }
+      // AND AN EXPIRED TOKEN, read in the same breath and for the same reason: the run died on the
+      // account, not on the message, and the lane looks again for a configured stand-in.
+      if (
+        reportSignedOut({
+          lane: 'triage',
+          assignment: runnable,
+          text: triaged.stdoutTail,
+          subject: String(message.id),
+        })
+      ) {
+        return TriageSpawn.skipped;
+      }
       // This lane has no judge to protect from the event — it re-serves an unprocessed message by
       // itself — so reporting IS the whole fix here: without it a refused triage run is invisible,
       // and the board only shows the same message coming back unprocessed again and again.
@@ -2049,14 +2575,20 @@ function startTriageSupervisor(context: vscode.ExtensionContext): void {
       // the first refusal.
       reportModelRefusal({
         lane: 'triage',
-        assignment: triage,
+        assignment: runnable,
         result: triaged,
         subject: String(message.id),
       });
       return TriageSpawn.worked;
     },
+    // The lane's own `skipped` wording is a guess about configuration; when the host knows the
+    // real reason (an account out of budget until a stated time) it answers instead.
+    skipReason: () => limitSkip.triage,
     onState: (state, detail) => {
-      laneReasons.triage = state === 'working' ? undefined : detail;
+      // A CAP OUTRANKS THE LANE'S OWN DETAIL on the row. The lane says "held, looking again in 5m",
+      // which is true and useless; the cap says which account, until when, and whether a stand-in
+      // is running. Both are logged; the row carries the one a person can act on.
+      laneReasons.triage = state === 'working' ? undefined : (limitSkip.triage ?? detail);
       log(`triage supervisor: ${state} — ${detail}`);
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
@@ -2100,19 +2632,49 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
         return TaskSpawn.skipped;
       }
       const taskId = String(task.id);
-      const blocked = await signedOutReason(assignment);
-      if (blocked) {
-        laneReasons.task = `the task lane cannot start: ${blocked}`;
-        log(`task: ${shortTaskId(taskId)} is servable but ${blocked}`);
-        return TaskSpawn.skipped;
-      }
+      // See the triage twin: a capped or signed-out account is caught here rather than discovered
+      // from a dead run, and a configured stand-in is picked and announced here (SESSION CAPS).
+      const runnable = await runnableFor('task', assignment);
+      if (!runnable) return TaskSpawn.skipped;
+      // AND A FILE NOBODY HAS LOOKED AT IS LOOKED AT FIRST — by a model that can, or by the person,
+      // who is asked. `false` means the task is now held on that question and nothing spawns.
+      if (!(await lookedAtAttachments(harness, runnable, task))) return TaskSpawn.skipped;
       // ONE worker, ONE task, awaited to completion: the supervisor spawns the next only after
       // this promise settles, which is what makes "one task worker at a time" true.
-      const worked = await runWorker(harness, assignment, {
+      const worked = await runWorker(harness, runnable, {
         role: 'task',
         taskId,
         resume: task.state === 'in_progress',
       });
+      // THE CAP IS READ FIRST — before the footprint is even interpreted. This is the line whose
+      // absence cost six tasks four fruitless attempts and a parked question each on 2026-09-21:
+      // the account was out of budget and every read below this point would have been a diagnosis
+      // of the task. `skipped`, so the lane holds instead of going round — the reset wakes it.
+      if (
+        reportSessionLimit({
+          lane: 'task',
+          assignment: runnable,
+          text: worked.stdoutTail,
+          subject: taskId,
+          taskId,
+        })
+      ) {
+        return TaskSpawn.skipped;
+      }
+      // AND THE EXPIRED-TOKEN TWIN, read here for the same reason the cap is: below this line every
+      // reading of an empty run becomes a diagnosis of the TASK, and this run never got a turn.
+      // `skipped` hands the task straight back, and the look-again picks the fallback account.
+      if (
+        reportSignedOut({
+          lane: 'task',
+          assignment: runnable,
+          text: worked.stdoutTail,
+          subject: taskId,
+          taskId,
+        })
+      ) {
+        return TaskSpawn.skipped;
+      }
       // ONLY A FINISHED UNIT OF WORK IS HANDED OVER. This used to enqueue on EVERY return, on the
       // strength of the worker having called `start` — so a worker that resumed, logged a next
       // step and quit sent its still-in-progress task to a validator, which then had to notice the
@@ -2135,9 +2697,10 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
         // `REFUSALS_BEFORE_THE_JUDGE` times running, retrying has stopped working and the run does
         // go to the judge — told the truth about it (`refused`), so it rules on the refusals and
         // not on the task.
+        if (stoppedByUser('task', taskId)) return TaskSpawn.skipped;
         const refused = reportModelRefusal({
           lane: 'task',
-          assignment,
+          assignment: runnable,
           result: worked,
           subject: taskId,
           taskId,
@@ -2151,8 +2714,9 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
           subject: taskId,
           taskId: worked.workedTaskId ?? taskId,
           result: worked,
-          backend: assignment.profile.backend,
+          backend: runnable.profile.backend,
           judge: judgeFor(harness.assignments),
+          judgeAssignment: harness.assignments.validate ?? harness.assignments.task,
           held: 'in_progress',
           refused: refused?.facts,
         });
@@ -2189,8 +2753,14 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
       // and it answers to the validate lane's own claim, not to this one.
       stopWorkersFor(String(task.id), 'task');
     },
+    // The lane's own `skipped` wording is a guess about configuration; when the host knows the
+    // real reason (an account out of budget until a stated time) it answers instead.
+    skipReason: () => limitSkip.task,
     onState: (state, detail) => {
-      laneReasons.task = state === 'working' ? undefined : detail;
+      // A CAP OUTRANKS THE LANE'S OWN DETAIL on the row. The lane says "held, looking again in 5m",
+      // which is true and useless; the cap says which account, until when, and whether a stand-in
+      // is running. Both are logged; the row carries the one a person can act on.
+      laneReasons.task = state === 'working' ? undefined : (limitSkip.task ?? detail);
       log(`task supervisor: ${state} — ${detail}`);
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
@@ -2224,15 +2794,57 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
         );
         return ValidateSpawn.skipped;
       }
-      const blocked = await signedOutReason(validate);
-      if (blocked) {
-        laneReasons.validate = `the validate lane cannot start: ${blocked}`;
-        log(`validate: ${shortTaskId(taskId)} is waiting to be checked but ${blocked}`);
-        return ValidateSpawn.skipped;
+      // See the triage twin (SESSION CAPS). This lane matters most of the three: its profile is
+      // also the JUDGE's, so a cap or an expired token here would otherwise be discovered once per
+      // run, per lane.
+      const runnable = await runnableFor('validate', validate);
+      if (!runnable) return ValidateSpawn.skipped;
+      // #2: A VERDICT ABOUT NOTHING IS NOT A VALIDATION. A task whose own worker reported it
+      // finished with no progress logged and no check filed carries nothing for a validator to
+      // READ — the completion is the only evidence, and a validator over it files nothing back
+      // (MEASURED 2026-09-23: a validate session that used 0 tokens in 1 turn and added exactly
+      // that). The row is sitting in `validating` with empty hands, so the answer is to land it
+      // done and drop the id — one DB write instead of a model run.
+      if (await taskCarriesNoEvidenceToRecheck(taskId)) {
+        const label = shortTaskId(taskId) ?? taskId;
+        log(`validate: ${label} — no work done and no checks claimed, landed done without a validator`);
+        recordActivity({
+          kind: 'lane',
+          lane: 'validate',
+          taskId: label,
+          text: 'nothing to re-check — no work logged, no checks claimed: landed done without a validator',
+        });
+        return ValidateSpawn.unneeded;
       }
       // ONE worker, ONE task, awaited to completion: this lane spawns the next only after this
       // promise settles. It does NOT hold up the task lane, which is the point of the split.
-      const ran = await runWorker(harness, validate, { role: 'validate', taskId });
+      const ran = await runWorker(harness, runnable, { role: 'validate', taskId });
+      // Before the footprint is read, as in the task lane: a validator that hit a cap checked
+      // nothing, and "the validator filed no answer" would be a claim about this task.
+      if (
+        reportSessionLimit({
+          lane: 'validate',
+          assignment: runnable,
+          text: ran.stdoutTail,
+          subject: taskId,
+          taskId,
+        })
+      ) {
+        return ValidateSpawn.skipped;
+      }
+      // AND THE EXPIRED-TOKEN TWIN: a validator whose account is signed out checked nothing, and
+      // "the validator filed no answer" would be a claim about this task.
+      if (
+        reportSignedOut({
+          lane: 'validate',
+          assignment: runnable,
+          text: ran.stdoutTail,
+          subject: taskId,
+          taskId,
+        })
+      ) {
+        return ValidateSpawn.skipped;
+      }
       // THE SAME READING AS THE TASK LANE. A validator that ended the run or moved the task filed
       // an answer; one that only read the file and exited filed nothing, and re-running it on the
       // same evidence is the loop. That exit goes to the judge, which writes the next validator a
@@ -2242,9 +2854,10 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
         // never reaches the judge and never becomes a reject or a question about the task — until
         // the same subject has been refused `REFUSALS_BEFORE_THE_JUDGE` times in a row, which is a
         // fact about the lane and goes to the judge with the refusals named.
+        if (stoppedByUser('validate', taskId)) return ValidateSpawn.skipped;
         const refused = reportModelRefusal({
           lane: 'validate',
-          assignment: validate,
+          assignment: runnable,
           result: ran,
           subject: taskId,
           taskId,
@@ -2255,8 +2868,9 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
           subject: taskId,
           taskId,
           result: ran,
-          backend: validate.profile.backend,
+          backend: runnable.profile.backend,
           judge: judgeFor(harness.assignments),
+          judgeAssignment: harness.assignments.validate ?? harness.assignments.task,
           held: 'validating',
           refused: refused?.facts,
         });
@@ -2265,8 +2879,14 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
       clearExitStreak('validate', taskId);
       return ValidateSpawn.worked;
     },
+    // The lane's own `skipped` wording is a guess about configuration; when the host knows the
+    // real reason (an account out of budget until a stated time) it answers instead.
+    skipReason: () => limitSkip.validate,
     onState: (state, detail) => {
-      laneReasons.validate = state === 'working' ? undefined : detail;
+      // A CAP OUTRANKS THE LANE'S OWN DETAIL on the row. The lane says "held, looking again in 5m",
+      // which is true and useless; the cap says which account, until when, and whether a stand-in
+      // is running. Both are logged; the row carries the one a person can act on.
+      laneReasons.validate = state === 'working' ? undefined : (limitSkip.validate ?? detail);
       log(`validate supervisor: ${state} — ${detail}`);
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
@@ -2300,6 +2920,8 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
 }
 
 async function parkAnswer(taskId: string, questionId: string, answer: string): Promise<void> {
+  // ASKED BEFORE IT IS ANSWERED, because answering closes the question this has to recognise.
+  const held = await isVisionHold(questionId);
   const payload = JSON.stringify({
     page: 'answer',
     task: taskId,
@@ -2307,6 +2929,75 @@ async function parkAnswer(taskId: string, questionId: string, answer: string): P
     answer,
   });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
+  if (held) await describeFromAnswer(taskId, answer);
+}
+
+/**
+ * THE NO-EVIDENCE GATE (improvement #2): skip the validator when the completed task carries
+ * nothing to re-check. A task that arrived in `validating` with NO progress logged and NO check
+ * filed is a completion whose only evidence is the completion itself — spawning an agent to read it
+ * is the exact "validate of nothing" the lane exists to avoid (a session that used 0 tokens in 1
+ * turn, MEASURED 2026-09-23, `placedance` task `964385bc`). Since there is nothing behind the row,
+ * it does not wait: it lands `done` (see `completeTask`'s `landDone`, built for exactly this
+ * reading) and the queue drops the id.
+ *
+ * CONSERVATIVE BY CONSTRUCTION. Only a CONFIRMED reading of BOTH empty returns true; an unreadable
+ * row, an absent task or a single logged entry still gets its validator. Skipping on a lie would
+ * mark work done that was not; sending an empty row to a validator costs one run.
+ */
+async function taskCarriesNoEvidenceToRecheck(taskId: string): Promise<boolean> {
+  try {
+    const db = await connectGuide();
+    const task = await findTaskByShortId(db, taskId);
+    if (!task) return false;
+    if ((task.work_log?.length ?? 0) > 0 || (task.ac_checks?.length ?? 0) > 0) return false;
+    await completeTask(db, task.id, { landDone: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Was this the question a blind harness parked on an attachment nobody could read? */
+async function isVisionHold(questionId: string): Promise<boolean> {
+  try {
+    const db = await connectToRoot();
+    const found = await findQuestionById(db, questionId);
+    return found?.question.summary === VISION_HOLD_SUMMARY;
+  } catch {
+    // Unreadable: treat it as an ordinary answer. Writing a description that was never asked for
+    // would be worse than not writing one that was.
+    return false;
+  }
+}
+
+/**
+ * The user's own words become the attachment's description — verbatim, to every undescribed image
+ * on the task, which is exactly the set the question named. USER RULING, 2026-09-22: the task is
+ * "blocked until user describes what is on image", and this is what unblocks it: the next dispatch
+ * finds a described file and the lane spawns on its own model.
+ */
+async function describeFromAnswer(taskId: string, answer: string): Promise<void> {
+  const words = answer.trim();
+  if (words === '') return;
+  try {
+    const db = await connectToRoot();
+    const task = await findTaskByShortId(db, shortTaskId(taskId) ?? taskId);
+    if (!task) return;
+    const rows = await attachmentsForTask(db, task);
+    for (const row of rows) {
+      if (!row.mime.startsWith('image/')) continue;
+      if ((row.description ?? '').trim() !== '') continue;
+      await describeAttachment(db, shortId(row.id), words);
+      const line = `${row.name} is described in your words now — every worker on this task reads that instead of the file`;
+      log(`vision ${line}`);
+      recordActivity({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
+    }
+  } catch (err) {
+    log(
+      `vision could not record your description — ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 /**
@@ -2404,6 +3095,63 @@ async function discardTask(taskId: string): Promise<void> {
 }
 
 /**
+ * THE THREE STATE MOVES A READER OF THE BOARD MAKES ON A ROW — finish it, set it aside, bring it
+ * back. Written together because they are one control group and their rules only make sense as a
+ * set; each is a single `state` page call, the SAME page an agent uses, for the reason
+ * `discardTask` gives above: one meaning of each state word, not two.
+ *
+ * NONE of them asks first, and `discardTask` above still does. The difference is not how big the
+ * change is, it is whether the board can undo it: discard was the only move with no way back from
+ * the dashboard, and `reopenTask` is now that way back for all three. A modal in front of a
+ * reversible one-press move is a second press charged for nothing.
+ *
+ * Which control a row is offered is decided in the webview (`TaskRow.vue`), off the same state the
+ * pill is painted from. The page's own refusals still stand behind that — a task with an open
+ * question cannot be finished, a parent cannot be finished over standing subtasks — and travel
+ * back through `intentFailed` into the board's error banner.
+ */
+async function finishTask(taskId: string): Promise<void> {
+  // `fromUser` is what the state page's done-escape turns on (see `runUserFinish` in step.ts).
+  // The host is its only sender: an agent's bare `"to":"done"` is still refused and redirected to
+  // the completion gate, which runs a check and wants a result per criterion. The user is not
+  // walking around that gate — they are the party it defers to, and the task is stamped saying the
+  // completion was theirs and unchecked.
+  const payload = JSON.stringify({ page: 'state', task: taskId, to: 'done', fromUser: true });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  recordActivity({
+    kind: 'system',
+    text: `you marked ${shortTaskId(taskId) ?? taskId} done`,
+    taskId: shortTaskId(taskId),
+  });
+}
+
+async function parkTask(taskId: string): Promise<void> {
+  // `feedback`, the tracker's "waiting on the user" state: live (the work is still owed) but never
+  // served, because the router only ever hands out a task in `open` (`dfsLeaf`). That is exactly
+  // what postponing means — off the queue without being thrown away — and the board already paints
+  // it under `Parked` beside the question-held rows.
+  const payload = JSON.stringify({ page: 'state', task: taskId, to: 'feedback' });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  recordActivity({
+    kind: 'system',
+    text: `you parked ${shortTaskId(taskId) ?? taskId}`,
+    taskId: shortTaskId(taskId),
+  });
+}
+
+async function reopenTask(taskId: string): Promise<void> {
+  // The page knows what reopening a finished task costs and does it here too: the stale per-AC
+  // checks are cleared and an audit note says the prior completion evidence no longer holds.
+  const payload = JSON.stringify({ page: 'state', task: taskId, to: 'open' });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  recordActivity({
+    kind: 'system',
+    text: `you reopened ${shortTaskId(taskId) ?? taskId}`,
+    taskId: shortTaskId(taskId),
+  });
+}
+
+/**
  * The USER clears an answered Mechanism B note off the board. Routed through the SAME `step` page
  * an agent would use rather than writing the row here, so the page's refusals (unanswered note,
  * already acknowledged) hold for the dashboard too. Never a delete — see
@@ -2415,19 +3163,47 @@ async function acknowledgeNote(noteId: string): Promise<void> {
 }
 
 /**
- * The USER clears an answered/settled question off the board's answered list. Routed through the
- * SAME `question` step page an agent would use, so its refusals (a question still open, an already
- * acknowledged one) hold for the dashboard too. Never a delete — see
- * `TaskQuestion.acknowledged_at`, and `{"page":"question","acknowledge":true}` reads the row back.
+ * THE USER ASKS SOMETHING BACK, from the note they are reading — see `followUpNote` in
+ * `shared/protocol.ts` for why this is a captured MESSAGE and not another note.
+ *
+ * An empty ask files NOTHING: `followUpWords` returns `''` for one, because context with no
+ * question in front of it is a recap addressed to no one.
  */
-async function acknowledgeQuestion(taskId: string, questionId: string): Promise<void> {
-  const payload = JSON.stringify({
-    page: 'question',
-    task: taskId,
-    question: questionId,
-    acknowledge: true,
-  });
-  await runGuide(['step', payload], { timeoutMs: 30_000 });
+async function followUpNote(noteId: string, ask: string): Promise<void> {
+  if (ask.trim() === '') return;
+  const words = followUpWords(ask, await answeredNote(noteId));
+  await runGuide(['capture-message', words]);
+}
+
+/**
+ * THE ANSWER LEADS TO WORK, filed from the note the reader is looking at — see `createTaskFromNote`
+ * in `shared/protocol.ts`.
+ *
+ * NO EMPTY-ASK GUARD, which is the one way this differs from `followUpNote` above: the note is the
+ * subject, so a press with an empty box still has something to say. `taskFromNoteWords` never
+ * returns `''`, so there is no capture here that could file nothing.
+ */
+async function taskFromNote(noteId: string, ask: string): Promise<void> {
+  const words = taskFromNoteWords(ask, await answeredNote(noteId));
+  await runGuide(['capture-message', words]);
+}
+
+/**
+ * The note a capture is being sent FROM, read back out of the tracker rather than taken off the
+ * webview's copy: the snapshot's `ask`/`answer` are what the board last painted, and these compose
+ * the words that become a permanent message. Reading it here also makes a note that has since been
+ * deleted (or a junk id) a refusal the user sees, instead of a message filed about nothing.
+ *
+ * Refusals reach the banner: `runIntent`'s caller reports a throw, and there is no state to undo
+ * because nothing is written before the read succeeds.
+ */
+async function answeredNote(noteId: string): Promise<AnsweredNote> {
+  const note = await findNoteById(await connectGuide(), noteId);
+  if (!note) throw new Error(`no note ${noteId} on this tracker — it may have been removed`);
+  if (note.answer === undefined) {
+    throw new Error(`note ${noteId} has no answer yet, so there is nothing to act on`);
+  }
+  return { id: noteId, ask: note.ask, answer: note.answer };
 }
 
 /**
@@ -2542,6 +3318,8 @@ async function selectTrackerRoot(context: vscode.ExtensionContext, dir: string):
   // The feed is per project: lines about tasks in the folder just left would read as this folder's
   // history, and their task links would point at ids this tracker does not hold.
   resetActivity();
+  // The read-through history cache is per project too, for the same reason and with the same links.
+  resetActivityHistory();
   recordActivity({ kind: 'system', text: `board switched to ${dir}` });
   // Decide the NEW folder before the lanes attach to it — the same ordering as activation.
   await turnOwnership(context);
@@ -2651,6 +3429,9 @@ function readConfigSection(): {
       model: assignments.task?.model ?? DEFAULT_MODELS[0],
       profiles,
       roles: loadRoles(),
+      fallbacks: loadFallbacks(),
+      disabledProfiles: loadDisabledProfiles(),
+      observedIncapable: loadObservedIncapable(),
       activeProfile: activeProfile(),
       accounts: accountsWithAuth(),
       opencodeAvailable: opencodeCmd() !== null,
@@ -2700,8 +3481,6 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
     tasks,
     questions,
     notes,
-    answeredQuestions,
-    answeredQuestionsMore,
     workLogs,
     liveLane,
     nextTask,
@@ -2713,8 +3492,6 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
         tasks: [],
         questions: [],
         notes: [],
-        answeredQuestions: [],
-        answeredQuestionsMore: 0,
         workLogs: [],
         liveLane: null,
         nextTask: null,
@@ -2780,8 +3557,6 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
     tasks,
     questions,
     notes,
-    answeredQuestions,
-    answeredQuestionsMore,
     // The workers list is painted from the host's own worker registry, NOT rebuilt empty here: a
     // running worker has to survive every repaint this snapshot competes with (the live tracker
     // subscription pushes one on every write), or its row blinks in and out while it runs.
@@ -2847,8 +3622,6 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
       tasks: [],
       questions: [],
       notes: [],
-      answeredQuestions: [],
-      answeredQuestionsMore: 0,
       agents: agentsWithTaskSummaries([]),
       activity: activityFeed(),
       lane: laneState(null),
@@ -2899,6 +3672,15 @@ function laneState(waitingAgent: null | string, nextUp?: LaneState['nextUp']): L
         ? { validate: laneReasons.validate }
         : {}),
     },
+    // ACCOUNTS ON HOLD, and what will run in their place — resolved fresh every frame, so a rule
+    // the user adds while a cap is running shows up without a reload (see `limitViews`).
+    limits: limitViews({
+      assignments: buildAssignments(),
+      profiles: loadProfiles(),
+      fallbacks: loadFallbacks(),
+      disabledProfiles: loadDisabledProfiles(),
+      defaultModel: DEFAULT_MODELS[0],
+    }),
     // Only for a lane that HAS a worker being judged. See `LaneSupervision`.
     supervised: {
       ...(supervised.task ? { task: supervised.task } : {}),
@@ -3073,7 +3855,10 @@ function webviewHtml(webview: vscode.Webview, context: vscode.ExtensionContext):
   const csp = [
     "default-src 'none'",
     `img-src ${webview.cspSource} data:`,
-    `media-src ${webview.cspSource}`,
+    // `data:` on BOTH, and for one reason: an attachment's bytes reach this document as a `data:`
+    // URL (the `attachment` frame), so a video preview is blocked outright without it — exactly as
+    // an image preview would be without the `data:` already on `img-src`.
+    `media-src ${webview.cspSource} data:`,
     `style-src ${webview.cspSource} 'unsafe-inline'`,
     `font-src ${webview.cspSource}`,
     `script-src 'nonce-${nonce}' ${webview.cspSource}`,
@@ -3106,6 +3891,7 @@ export function deactivate(): void {
   stopBoardWatch();
   stopOwnershipWatch();
   resetActivity();
+  resetActivityHistory();
   void triageSupervisor?.stop();
   triageSupervisor = undefined;
   void taskSupervisor?.stop();
@@ -3114,4 +3900,369 @@ export function deactivate(): void {
   validateSupervisor = undefined;
   resetAgents();
   disposeGuide();
+}
+
+/**
+ * ── WHEN A TASK CARRIES A FILE THE LANE CANNOT SEE ──────────────────────────────────────────────
+ *
+ * USER RULING, 2026-09-22: "if the lane faces the image or file it needs to look at, and it's not
+ * capable of doing it, it must fall back to what is capable, for just this piece of work", and
+ * "if no visual capability […] make task blocked until user describes what is on image".
+ *
+ * Checked at the spawn, next to the cap check, and for the same reason: it is a fact about the
+ * account that makes the run pointless, and it is cheaper to know than to discover from a worker
+ * that stared at a filename. `false` means the lane does NOT spawn — the task is now held on a
+ * question only a person can answer.
+ */
+async function lookedAtAttachments(
+  harness: HarnessContext,
+  assignment: WorkerAssignment,
+  task: TaskRecord,
+): Promise<boolean> {
+  const taskId = String(task.id);
+  const read = async (): Promise<AttachmentRecord[]> =>
+    attachmentsForTask(await connectToRoot(), task);
+  let rows;
+  try {
+    rows = await read();
+  } catch (err) {
+    // A tracker that cannot be read is not a reason to hold the task — the lane runs, and the
+    // worst case is the same one that existed before any of this: a file nobody described.
+    log(`vision: could not read the attachments of ${shortTaskId(taskId)} — ${err instanceof Error ? err.message : String(err)}`);
+    return true;
+  }
+  const end = await walkForDescriptions(harness, assignment, rows, read, {
+    tag: shortTaskId(taskId),
+    context: { title: task.title, acceptanceCriteria: task.acs, originating: task.original },
+  });
+  if (end.kind === 'clear') return true;
+  if (end.kind === 'blocked') return holdForDescription(end, taskId);
+  // RETRY: the look did not happen, and the lane does NOT run in its place. A worker turned loose
+  // on a file it cannot read is the single most expensive thing this gate can buy — it reads a
+  // listing saying the file was never opened, works around it or stalls, and the judge then pays
+  // for a ruling on the result. Skipping costs one dispatch; the next one tries the look again.
+  return false;
+}
+
+/**
+ * ── THE SAME GATE, ONE LANE EARLIER: A CAPTURED MESSAGE NOBODY HAS LOOKED AT ────────────────────
+ *
+ * The task lane was only ever half the answer. A pasted screenshot arrives on a MESSAGE, and the
+ * triage worker is the first model to face it: `attachmentListing` (tracker/step.ts) hands it
+ * `not described yet — open it, then record what you saw` for every undescribed file, so a triage
+ * lane bound to a blind model is told to do the one thing it cannot do, with no fallback anywhere
+ * on that path. Same ruling as the task lane's, same walk, same announcement.
+ *
+ * ONE DIFFERENCE, AND IT IS THE BLOCKED CASE. A message has no task to park a question on — that
+ * machinery is the tracker's, and it is keyed by task. So when nothing configured can see, triage
+ * RUNS: it files the task from the words it has, and the task lane's gate then holds THAT task on
+ * the description question, which is the same person answering the same question one step later.
+ * Always `true` for that reason — this gate describes, it never stops triage.
+ */
+async function describedForTriage(
+  harness: HarnessContext,
+  assignment: WorkerAssignment,
+  message: MessageRecord,
+): Promise<boolean> {
+  const sid = shortId(message.id);
+  const read = async (): Promise<AttachmentRecord[]> =>
+    attachmentsForMessage(await connectToRoot(), message);
+  let rows;
+  try {
+    rows = await read();
+  } catch (err) {
+    log(`vision: could not read the attachments of msg:${sid} — ${err instanceof Error ? err.message : String(err)}`);
+    return true;
+  }
+  const end = await walkForDescriptions(harness, assignment, rows, read, {
+    context: {
+      title: `Triage of a captured message (msg:${sid})`,
+      originating: message.text,
+    },
+  });
+  if (end.kind === 'blocked') {
+    const line = `nothing configured can read the ${end.attachments.length === 1 ? 'file' : 'files'} on msg:${sid} — triage runs on its words, and the task it files is held on a description`;
+    log(`vision ${line}`);
+    recordActivity({ kind: 'system', text: line });
+  }
+  return true;
+}
+
+/**
+ * THE LOOKS ONE MODEL GETS AT ONE FILE before the chain stops buying them.
+ *
+ * A side-run that dies, goes quiet or comes back having written nothing is the same fact from a
+ * spender's point of view: this hop did not produce a description and it cost tokens to find out.
+ * Two of those and the hop is written off FOR THAT FILE — not for every file, because "it fell over
+ * on a 12MB screenshot" says nothing about the next one.
+ */
+const VISION_ATTEMPT_CAP = 2;
+
+/** In memory on purpose: it is about the runs THIS window bought, and a reload is a fair reason to
+ *  try again. What is worth surviving a reload — a model that says it cannot see — is remembered in
+ *  settings instead (`observedIncapable`). */
+const visionAttempts = new Map<string, number>();
+const attemptKey = (sid: string, profile: string, model: string): string =>
+  `${sid}\u0000${profile}\u0000${model}`;
+
+/** True when this hop has already spent its looks on EVERY file in front of it — nothing left for
+ *  it to try, so the walk steps over it instead of paying the same run again. */
+function visionSpent(profile: string, model: string, sids: string[]): boolean {
+  return (
+    sids.length > 0 &&
+    sids.every(
+      sid => (visionAttempts.get(attemptKey(sid, profile, model)) ?? 0) >= VISION_ATTEMPT_CAP,
+    )
+  );
+}
+
+function countVisionLook(sids: string[], profile: string, model: string): void {
+  for (const sid of sids) {
+    const key = attemptKey(sid, profile, model);
+    visionAttempts.set(key, (visionAttempts.get(key) ?? 0) + 1);
+  }
+}
+
+/** The gate both lanes ask, over the capabilities and the fallback chain as they read right now. */
+function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): VisionGate {
+  const seeable = (profile: Profile, model: string, capability: 'vision') =>
+    modelCan({
+      capability,
+      profile: profile.name,
+      model,
+      roster: modelsFor(profile.backend).models,
+      observed: loadObservedIncapable(),
+    });
+  const attachments = rows.map(r => ({
+    sid: shortId(r.id),
+    name: r.name,
+    mime: r.mime,
+    description: r.description,
+  }));
+  // The files the walk is actually trying to get described — what "this hop is spent" is measured
+  // against. The BOUND lane is never judged on it: spending is about stand-ins, and a lane that can
+  // see its own file must still read `clear` however many looks somebody else wasted.
+  const unseen = attachments.filter(needsEyes).map(a => a.sid);
+  return visionGate({
+    assignment,
+    attachments,
+    capable: seeable,
+    standIn: () =>
+      pickFor({
+        assignment,
+        profiles: loadProfiles(),
+        fallbacks: loadFallbacks(),
+        disabledProfiles: loadDisabledProfiles(),
+        need: 'vision',
+        capable: (profile, model) =>
+          !visionSpent(profile.name, model, unseen) && seeable(profile, model, 'vision'),
+        defaultModel: DEFAULT_MODELS[0],
+      }).assignment,
+  });
+}
+
+/** What the files belong to, in the only two shapes that carry them: the task a lane is about to
+ *  work, or the message a triage worker is about to read. `tag` is the id the feed marks its lines
+ *  with — absent for a message, which has no task row to hang them on yet. */
+interface VisionSubject {
+  tag?: string;
+  context: VisionContext;
+}
+
+/**
+ * ── THE WALK: LOOK, CHECK THAT SOMETHING WAS WRITTEN, AND ONLY THEN LET THE LANE GO ─────────────
+ *
+ * Three ways a look can fail to produce a description, and each one used to be paid for again on
+ * the very next dispatch:
+ *
+ *  - the model REFUSES ("I can't see images"). It was remembered, and then the blind lane ran
+ *    anyway — a whole worker run over a file nobody had read, plus the judge's ruling on whatever
+ *    it did instead. Now the refusal only moves the walk one hop down the chain, which is what the
+ *    chain is for.
+ *  - the model DESCRIBES IN ITS ANSWER and never calls `guide attachment describe`. The file is
+ *    exactly as it was, so the next dispatch gated the same way and bought the same run, forever.
+ *    Now the answer is salvaged — it IS the description — and written to the file here.
+ *  - the run DIES or goes quiet. Nothing recorded it, so the same wedged model was re-bought on
+ *    every dispatch. Now it counts against that hop (`VISION_ATTEMPT_CAP`) and the walk moves on.
+ *
+ * The walk ends `clear` (everything described), `blocked` (the chain is out of hops, so a person is
+ * asked) or `retry` (one hop failed and others remain — the lane does not run, and the next
+ * dispatch picks the walk up where it left off).
+ */
+type VisionEnd = Extract<VisionGate, { kind: 'blocked' | 'clear' }> | { kind: 'retry' };
+
+/** What one look produced, in the only terms the walk decides on. */
+type LookOutcome = 'described' | 'failed' | 'refused';
+
+/** A hard stop on the walk itself, matching the chain's own (`MAX_FALLBACK_HOPS`): a settings file
+ *  that somehow keeps producing hops must not keep producing spawns. */
+const MAX_VISION_HOPS = 8;
+
+async function walkForDescriptions(
+  harness: HarnessContext,
+  assignment: WorkerAssignment,
+  rows: AttachmentRecord[],
+  reread: () => Promise<AttachmentRecord[]>,
+  subject: VisionSubject,
+): Promise<VisionEnd> {
+  let current = rows;
+  for (let hop = 0; hop < MAX_VISION_HOPS; hop += 1) {
+    const gate = visionGateFor(assignment, current);
+    if (gate.kind !== 'side-run') return gate;
+    const outcome = await runVisionSideRun(harness, gate, assignment, subject);
+    if (outcome === 'described') return { kind: 'clear' };
+    try {
+      current = await reread();
+    } catch {
+      // The tracker went away mid-walk. Whatever the look wrote is in it; the next dispatch reads
+      // the truth rather than this stale copy.
+      return { kind: 'retry' };
+    }
+    // A refusal is DEFINITIVE and already remembered, so the next hop is worth trying in this same
+    // pass. A failure is not: it may be a rate limit or a cold CLI, and buying the whole rest of
+    // the chain on the strength of one dead spawn is the waste this walk exists to stop.
+    if (outcome === 'failed') return { kind: 'retry' };
+  }
+  return { kind: 'retry' };
+}
+
+/** The side-run itself: one sighted model, one look, one description, and the lane resumes on its
+ *  own model. Announced — USER RULING, 2026-09-21: no silent fallback. */
+async function runVisionSideRun(
+  harness: HarnessContext,
+  gate: Extract<VisionGate, { kind: 'side-run' }>,
+  bound: WorkerAssignment,
+  subject: VisionSubject,
+): Promise<LookOutcome> {
+  const stand = gate.assignment;
+  const onBehalfOf = `${bound.profile.name} (${bound.model})`;
+  const sids = gate.attachments.map(a => a.sid);
+  const line = visionRunLine({
+    profile: stand.profile.name,
+    model: stand.model,
+    onBehalfOf,
+    count: gate.attachments.length,
+  });
+  log(`vision ${line}`);
+  recordActivity({ kind: 'system', text: line, taskId: subject.tag });
+  const prompt = visionRunPrompt({
+    context: subject.context,
+    attachments: gate.attachments,
+    cli: cliInvocation(),
+    onBehalfOf,
+  });
+  let out: string;
+  try {
+    out = await visionRunner({
+      profile: stand.profile,
+      model: stand.model,
+      projectRoot: harness.projectRoot,
+      guideCliBin: harness.guideCliBin,
+      nodeBin: harness.nodeBin,
+    })(prompt);
+  } catch (err) {
+    const failed = `the look at ${gate.attachments.length} file(s) for ${onBehalfOf} did not finish — ${err instanceof Error ? err.message : String(err)}`;
+    log(`vision ${failed}`);
+    recordActivity({ kind: 'system', text: failed, taskId: subject.tag });
+    countVisionLook(sids, stand.profile.name, stand.model);
+    void queueSnapshotPush();
+    return 'failed';
+  }
+  // A MODEL THAT SAYS IT CANNOT SEE HAS TOLD US A FACT — user ruling, 2026-09-22: "if model says
+  // its incapable, remember." This is the only moment it ever says so, and remembering it is what
+  // stops the harness buying the same dead run at every dispatch.
+  if (detectVisionRefusal(out)) {
+    await saveObservedIncapable(
+      rememberIncapability(loadObservedIncapable(), {
+        profile: stand.profile.name,
+        model: stand.model,
+        capability: 'vision',
+        at: new Date().toISOString(),
+        evidence: out.slice(-400).trim(),
+      }),
+    );
+    const said = `${stand.profile.name} (${stand.model}) says it cannot read images either — it will be stepped over from now on`;
+    log(`vision ${said}`);
+    recordActivity({ kind: 'system', text: said, taskId: subject.tag });
+    void queueSnapshotPush();
+    return 'refused';
+  }
+  const landed = await descriptionsLanded(gate, out, stand, subject);
+  countVisionLook(landed ? [] : sids, stand.profile.name, stand.model);
+  void queueSnapshotPush();
+  return landed ? 'described' : 'failed';
+}
+
+/**
+ * DID ANYTHING ACTUALLY GET WRITTEN — and if the answer is in the run's own words, write it.
+ *
+ * A describer that transcribed the screenshot into its answer and forgot the command has done all
+ * the expensive part of the work. Throwing that away and buying the identical run again is the
+ * worst trade in this file, so the answer is salvaged into the file it was about.
+ *
+ * Only when ONE file was left undescribed: with two, an answer covering both cannot be split
+ * without guessing which half belongs to which, and a description filed against the wrong image is
+ * worse than a missing one — every later lane reads it as fact.
+ */
+async function descriptionsLanded(
+  gate: Extract<VisionGate, { kind: 'side-run' }>,
+  out: string,
+  stand: WorkerAssignment,
+  subject: VisionSubject,
+): Promise<boolean> {
+  let db;
+  try {
+    db = await connectToRoot();
+  } catch {
+    return false;
+  }
+  const missing: string[] = [];
+  for (const file of gate.attachments) {
+    const row = await attachmentBySid(db, file.sid);
+    if ((row?.description ?? '').trim() === '') missing.push(file.sid);
+  }
+  if (missing.length === 0) return true;
+  const said = out.trim();
+  if (missing.length !== gate.attachments.length || missing.length !== 1 || said.length < 40)
+    return false;
+  await describeAttachment(db, missing[0], said);
+  const salvaged = `${stand.profile.name} (${stand.model}) described att:${missing[0]} in its answer without filing it — recorded from what it said`;
+  log(`vision ${salvaged}`);
+  recordActivity({ kind: 'system', text: salvaged, taskId: subject.tag });
+  return true;
+}
+
+/**
+ * Nothing in reach can look: the task goes out of the pool on a question, which is the machinery
+ * the tracker already has for "a person has to decide before this moves". The answer is written to
+ * the attachment by the host, and a description a person typed is worth exactly as much as one a
+ * model wrote — every later lane reads them identically.
+ */
+async function holdForDescription(
+  gate: Extract<VisionGate, { kind: 'blocked' }>,
+  taskId: string,
+): Promise<boolean> {
+  try {
+    await runGuide(
+      [
+        'step',
+        JSON.stringify({
+          page: 'question',
+          task: taskId,
+          ask: gate.ask,
+          summary: VISION_HOLD_SUMMARY,
+          verify: 'the file has a description every worker can read',
+          role: 'task',
+        }),
+      ],
+      { timeoutMs: 30_000 },
+    );
+    const line = `held ${shortTaskId(taskId)} — no model in use can read its ${gate.attachments.length === 1 ? 'attachment' : 'attachments'}, so it waits on a description`;
+    log(`vision ${line}`);
+    recordActivity({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
+  } catch (err) {
+    log(`vision could not hold ${shortTaskId(taskId)} — ${err instanceof Error ? err.message : String(err)}`);
+  }
+  void queueSnapshotPush();
+  return false;
 }

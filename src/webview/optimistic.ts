@@ -1,5 +1,6 @@
 import {
   type BoardSnapshot,
+  type BoardTask,
   LanePhase,
   type RoleBinding,
   type WebviewIntentBody,
@@ -107,14 +108,6 @@ function acknowledgeNoteOp(noteId: string): Optimistic {
   return snapshot => ({ ...snapshot, notes: snapshot.notes.filter(n => n.id !== noteId) });
 }
 
-function acknowledgeQuestionOp(questionId: string): Optimistic {
-  return snapshot => {
-    const answered = snapshot.answeredQuestions.filter(q => q.id !== questionId);
-    if (answered.length === snapshot.answeredQuestions.length) return snapshot;
-    return { ...snapshot, answeredQuestions: answered };
-  };
-}
-
 /**
  * Settings writes: the host stores them and sends the whole board back, which is a full rebuild
  * for a change the webview can already describe exactly. `dev` absent means the board has not been
@@ -157,8 +150,13 @@ function deleteProfileOp(name: string): Optimistic {
  * that means the count has not been read, and inventing a 1 over an unknown is the same lie the
  * zero counts were (see `UNREAD_COUNTS`). The row the reader sees for the words themselves is the
  * capture queue's, not a fabricated task — see `capture-queue.ts`.
+ *
+ * Shared by EVERY door onto `capture-message`: the Tasks tab's capture box (`createTask`), and
+ * both things an answered note can send — a follow-up (`followUpNote`) and work the answer leads to
+ * (`createTaskFromNote`). None of them knows what triage will make of the words, and each queues
+ * exactly one message, so the honest paint is the same for all three.
  */
-function createTaskOp(): Optimistic {
+function capturedWordsOp(): Optimistic {
   return snapshot =>
     snapshot.counts.unprocessed === null
       ? snapshot
@@ -166,6 +164,36 @@ function createTaskOp(): Optimistic {
           ...snapshot,
           counts: { ...snapshot.counts, unprocessed: snapshot.counts.unprocessed + 1 },
         };
+}
+
+/**
+ * A ROW CHANGING STATE, PAINTED ON THE PRESS — finish, park and reopen.
+ *
+ * Optimistic where `discardTask` is not, and the difference is that these three are not ASKED
+ * about: the host sends them straight through, so there is no dismissal for the board to snap back
+ * from. What the webview can compute correctly is the whole visible effect — the pill, and through
+ * `taskGroup` the heading the row sits under — because the state word the tracker will store is
+ * exactly the one being sent.
+ *
+ * BOTH words, because the host sends both and they are not the same word. `stateRaw` is the
+ * tracker's own state and is what the grouping and the pill read (`task-order.ts` and `TaskRow.vue`
+ * both take `stateRaw ?? state`); `state` is the board's compact domain, which `boardState` in the
+ * host folds `feedback` down to `blocked` in. Parking therefore pairs `blocked` with `feedback` —
+ * writing `feedback` into both would type-error, and writing `blocked` into both would lose the
+ * word the Parked heading is chosen by.
+ *
+ * A refusal drops the op and the row goes back where the host has it, with the tracker's own
+ * sentence in the error banner — an unanswered question or a standing subtask both refuse a finish.
+ */
+function taskStateOp(
+  taskId: string,
+  state: BoardTask['state'],
+  stateRaw: NonNullable<BoardTask['stateRaw']>,
+): Optimistic {
+  return snapshot => ({
+    ...snapshot,
+    tasks: snapshot.tasks.map(t => (t.id === taskId ? { ...t, state, stateRaw } : t)),
+  });
 }
 
 /**
@@ -183,14 +211,20 @@ export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined
   switch (intent.type) {
     case 'acknowledgeNote':
       return acknowledgeNoteOp(intent.noteId);
-    case 'acknowledgeQuestion':
-      return acknowledgeQuestionOp(intent.questionId);
     case 'createTask':
-      return createTaskOp();
+    case 'createTaskFromNote':
+    case 'followUpNote':
+      return capturedWordsOp();
     case 'deleteProfile':
       return deleteProfileOp(intent.name);
+    case 'finishTask':
+      return taskStateOp(intent.taskId, 'done', 'done');
     case 'moveTask':
       return moveTaskOp(intent);
+    case 'parkTask':
+      return taskStateOp(intent.taskId, 'blocked', 'feedback');
+    case 'reopenTask':
+      return taskStateOp(intent.taskId, 'open', 'open');
     case 'setActiveProfile':
       return setActiveProfileOp(intent.name);
     case 'setPaused':

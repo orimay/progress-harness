@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   /**
    * The Profiles tab: who the workers run AS.
    *
@@ -14,6 +15,7 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { profileLabel } from '../useBoard';
   import AccountGroups from './AccountGroups.vue';
+  import FallbackChains from './FallbackChains.vue';
   import RoleBindings from './RoleBindings.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
@@ -29,14 +31,14 @@
 
   const uiFn = tv({
     slots: {
-      library: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 p-3 space-y-3',
+      library: SURFACE.panel,
       head: 'flex items-center justify-between gap-2 flex-wrap',
-      title: 'text-xs font-semibold text-zinc-400 uppercase tracking-wide',
+      title: HEADING.panel,
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      muted: 'text-[11px] text-zinc-600',
-      helper: 'text-[11px] text-zinc-600',
-      button:
-        'rounded-lg text-xs font-medium px-3 py-1.5 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 disabled:cursor-progress',
+      muted: 'text-[11px] text-zinc-450',
+      // Measured. Full-width in the editor tab this ran past 200 characters a line.
+      helper: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
+      button: `${BTN.secondary} disabled:cursor-progress`,
     },
     variants: {
       tone: {
@@ -50,6 +52,11 @@
 
 <template>
   <RoleBindings
+    :dev="dev"
+    :send="send"
+  />
+
+  <FallbackChains
     :dev="dev"
     :send="send"
   />

@@ -287,6 +287,16 @@ function recordToModel(rec: Record<string, unknown>, backend: ProfileBackend): M
   );
 }
 
+/**
+ * What the CATALOG alone says this model can do — no heuristic, no guess. `undefined` means the
+ * table has never heard of the id, which `model-capability` has to be able to tell apart from "the
+ * table says it cannot": `heuristicCaps` answers `['tool use']` for every unknown opencode id, and
+ * reading that as a denial of vision would send the whole machine down a fallback chain.
+ */
+export function catalogCapabilities(id: string): string[] | undefined {
+  return KNOWN[id]?.capabilities;
+}
+
 export function enrich(info: ModelInfo, backend: ProfileBackend): ModelInfo {
   const known = KNOWN[info.id];
   info.label ??= known?.label ?? derivedLabel(info.id);

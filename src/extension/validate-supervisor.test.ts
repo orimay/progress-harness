@@ -163,6 +163,54 @@ describe('the validate lane serves its own queue', () => {
     await sup.stop();
   });
 
+  it('drops a task there is nothing to re-check — no validator runs for it, and the drain moves on', async () => {
+    // THE NO-EVIDENCE GATE (improvement #2): the host read the task before spawning anything and
+    // answered "nothing to verify" — no work done, no checks claimed — landing it done itself. So
+    // `unneeded` is an ANSWER, like `worked`: the id leaves the queue and the lane never spends a
+    // worker on it (a validator over such a task files nothing: 0 tokens in 1 turn, 2026-09-23).
+    // The contrast with `skipped` above is the whole rule: skipped KEEPS the id and no worker even
+    // exists to run it; unneeded DROPS the id because nothing could be checked in the first place.
+    const seen: string[] = [];
+    const lines: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.unneeded;
+      },
+      onState: (_state, detail) => lines.push(detail),
+    });
+    sup.start();
+    sup.enqueue('task:empty');
+    sup.enqueue('task:real');
+    await settle();
+    // The host's `spawn` hook runs (that is where the evidence gate answers), and the answer it
+    // brings back — `unneeded` — DROPS the id there and then, unlike `skipped`: nothing is held,
+    // no model worker ever touched the task, and the drain moves straight on.
+    expect(seen).toEqual(['task:empty', 'task:real']);
+    expect(sup.pending()).toBe(0);
+    expect(lines.some(d => d.includes('task:empty') && d.includes('nothing to re-check'))).toBe(true);
+    await sup.stop();
+  });
+
+  it('never hands a needed-no-worker task back to the queue — a wake and a backlog cannot re-run it', async () => {
+    const seen: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.unneeded;
+      },
+      backlog: async () => (seen.includes('task:empty') ? [] : ['task:empty']),
+    });
+    sup.start();
+    await settle();
+    // It IS still `validating` nowhere now: the host landed it done, so the backlog has nothing to
+    // find. But even a backlog that lied must not make the lane spawn for it a second time.
+    sup.wake();
+    await settle();
+    expect(seen).toEqual(['task:empty']);
+    await sup.stop();
+  });
+
   it('picks up a task a previous session left awaiting validation, with no handoff', async () => {
     // The whole point of the `validating` state: nobody enqueues `task:before` — it is simply still
     // sitting in that state in the tracker, and asking is enough to find it.

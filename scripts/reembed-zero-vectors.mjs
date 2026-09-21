@@ -24,8 +24,8 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { embed, embeddingText } from '../src/tracker/embed.ts';
 import { registerModelEmbedder } from '../src/tracker/embed-model.ts';
+import { embed, embeddingText } from '../src/tracker/embed.ts';
 
 const HOST = '127.0.0.1';
 
