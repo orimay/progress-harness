@@ -12354,11 +12354,16 @@ const HELP_TOPICS: Record<string, string> = {
     'acceptance criteria, "constraints", "evidence", enrich/discovery notes and progress lines are\n' +
     'all rendered as MARKDOWN in the UI a person looks at, so markdown is the display format, not a\n' +
     'nicety: a 400-word paragraph is painted as a 400-word paragraph.\n' +
+    'WRITE IT FOR THE READER WHO WAS NOT THERE: every field is read LATER, in isolation — by a\n' +
+    'fresh worker, by the validator, by the user inspecting the board — so it must name what, whom\n' +
+    'and where in plain words. Never leave a situation the reader has to guess from context you did\n' +
+    'not write.\n' +
     'FORMAT: short paragraphs split by a blank line · "- " bullets for anything enumerable ·\n' +
     '`backticks` for identifiers, paths and commands · **bold** only for the one thing that matters ·\n' +
     'no headings above "###", no ASCII tables, no wall of text.\n' +
-    'LANGUAGE: plain English sentences, acronyms expanded on first use, and enough context for the\n' +
-    'thing being described — not the whole history around it.\n' +
+    'LANGUAGE: the same language as the task, its messages and the context this text is written\n' +
+    'against — English only when nothing there names another. Plain sentences, acronyms expanded on\n' +
+    'first use, and enough context for the thing being described — not the whole history around it.\n' +
     'ACCEPTANCE CRITERIA: one checkable statement each ("`guide step` rejects a payload with no\n' +
     'task id"), never a paragraph holding several.\n' +
     'QUESTIONS have a different reader — the USER, who has not seen this code and is being\n' +
