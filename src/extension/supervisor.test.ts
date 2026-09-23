@@ -636,7 +636,6 @@ describe('ruling on a worker that already exited', () => {
   it('never comes back with "nothing was decided" — the harness rules if the judge will not', async () => {
     for (const judge of [
       undefined,
-      () => Promise.reject(new Error('claude: command not found')),
       async () => 'I think it is fine?',
     ]) {
       const verdict = await ruleOnExit(exitOf(), { judge });
@@ -644,6 +643,31 @@ describe('ruling on a worker that already exited', () => {
       expect(verdict.action).toBe('release');
       expect(verdict.note).toContain('ended without changing anything');
       expect(verdict.action).not.toBe('wait');
+    }
+  });
+
+  it('reads a judge that refused to RUN as an account fact, counting nothing against the task', async () => {
+    // MEASURED 2026-09-23: a judge that exited 1 with an API error on stderr cost four false
+    // "run N ended with nothing" notes on a healthy task and parked a question about whether the
+    // TASK was too big. A judge that cannot run has read nothing, so the run is not counted, no
+    // note is written onto the subject, and nothing is asked about it — even at the old bar where
+    // a question used to be parked.
+    for (const [err, kind] of [
+      ['the judge exited 1 without answering: err_fae2fede', 'api'],
+      ['the judge exited 2 without answering: claude: command not found', 'spawn'],
+      ['the judge did not answer within 420s', 'timeout'],
+    ] as const) {
+      const verdict = await ruleOnExit(exitOf({ attempt: ASK_THE_USER_AFTER }), {
+        judge: async () => {
+          throw new Error(err);
+        },
+      });
+      expect(verdict.action).toBe('wait');
+      expect(verdict.judgeRefused?.kind).toBe(kind);
+      expect(verdict.judgeRefused?.why).toContain(err);
+      expect(verdict.reason).toContain('the judge could not be run');
+      expect(verdict.note).toBeUndefined();
+      expect(verdict.question).toBeUndefined();
     }
   });
 

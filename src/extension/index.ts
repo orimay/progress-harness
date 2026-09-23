@@ -178,6 +178,13 @@ import {
   sessionLimitAdvice,
   sessionLimitLine,
 } from './session-limit.ts';
+import {
+  classifyJudgeRefusal,
+  type JudgeRunError,
+  noteJudgeFailed,
+  noteJudgeSucceeded,
+  rememberedJudgeRefusals,
+} from './judge-audit.ts';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
 import { releaseStrandedTasks } from './stranded-tasks.ts';
 import {
@@ -1407,7 +1414,14 @@ function buildHarnessContext(context: vscode.ExtensionContext): HarnessContext |
     // The judge is the VALIDATE lane's profile when there is one — the lane whose whole job is
     // already to read somebody else's run — and the task lane's otherwise. With neither bound
     // there is no judge, and `superviseSilence` falls back to waiting rather than guessing.
-    onSilence: report => ruleOnSilence(report, judgeFor(assignments)),
+    onSilence: report =>
+      ruleOnSilence(
+        report,
+        judgeFor(assignments, {
+          lane: report.role,
+          taskId: report.role === 'triage' ? undefined : subjectTask(report.steps, report.subject),
+        }),
+      ),
     onStopped: onSupervisorStop,
     onUpdate: upd => {
       // The worker is talking again (or gone): whatever the supervisor was weighing is over.
@@ -1599,6 +1613,7 @@ async function ruleOnSilence(
  */
 function judgeFor(
   assignments: Partial<Record<WorkerRole, WorkerAssignment>>,
+  opts?: { lane?: WorkerRole; taskId?: string },
 ): ((prompt: string) => Promise<string>) | undefined {
   const asg = assignments.validate ?? assignments.task;
   if (!asg) return undefined;
@@ -1622,12 +1637,18 @@ function judgeFor(
     // the refused spawn reveals it. So each pair that refuses is fed back into the walk as broken,
     // and the standing-in account (or account-model) rules instead. The loop follows the chain, so
     // it can do no more hops than the chain's own bound; when the chain is out, the last refusal is
-    // rethrown and today's `unjudged` wording is exactly what it was.
+    // rethrown and the supervisor reads it as the account fact it is (`judgeUnavailable`).
+    //
+    // THE WALK STARTS FROM WHAT THIS SESSION ALREADY LEARNED. A spawn's refusal is remembered
+    // (`judge-audit.ts`), and the NEXT ruling — the validate lane's on the task lane's heels — must
+    // not pay the same dead spawn to re-learn it: the remembered pairs seed the walk's `dead` set,
+    // and a pair that RULES is forgotten, so a recovered account is the bound judge again the
+    // moment it can be.
     const hold = limitHold(asg.profile.name);
     if (hold) return hold.limit.raw;
     const profiles = loadProfiles();
     const signedOut = await signedOutSet(profiles);
-    const dead = new Set<string>();
+    const dead = new Set<string>(rememberedJudgeRefusals());
     let lastRefusal: unknown;
     do {
       const choice = pickFor({
@@ -1637,15 +1658,19 @@ function judgeFor(
         disabledProfiles: loadDisabledProfiles(),
         signedOut,
         defaultModel: DEFAULT_MODELS[0],
-        // A pair this ask already watched refuse to run is stepped over like any other unusable
-        // account, and the walk continues from its own rules.
+        // A pair this ask already watched refuse to run — or that an earlier ruling watched refuse
+        // and the audit still remembers — is stepped over like any other unusable account, and the
+        // walk continues from its own rules.
         broken: (profile, model) => dead.has(`${profile.name}\u0000${model}`),
       });
       if (!choice.assignment) {
         // The chain is out. If a spawn genuinely refused, its own error is the truer sentence for
-        // the supervisor to read as the account problem it is; otherwise the unresolved pre-flight
-        // refusal (nothing configured, nothing signed in) keeps today's stop-and-ask wording.
+        // the supervisor to read as the account problem it is. And a refusal the WALK skipped on
+        // remembered evidence never spawned — so there is no error to rethrow — but it is still an
+        // account fact, and it must reach the supervisor as one (`judgeUnavailable`) rather than as
+        // prose that gets re-asked and ends as an unjudged question about the task.
         if (lastRefusal) throw lastRefusal;
+        if (choice.why === 'runFailed') throw new Error(choice.reason ?? 'a judge account could not be run, and none of its configured stand-ins could');
         return `Not logged in · Please run /login — ${choice.reason ?? (await signedOutReason(asg))}`;
       }
       if (choice.fellBackFrom) {
@@ -1653,15 +1678,31 @@ function judgeFor(
         recordActivity({ kind: 'system', text: `the judge is ${choice.reason}` });
       }
       try {
-        return await judgeRunner(choice.assignment.profile, choice.assignment.model, {
+        const ruling = await judgeRunner(choice.assignment.profile, choice.assignment.model, {
           cwd: projectRootDir(),
         })(prompt);
+        // A pair that RULED is a healthy pair — it read a case to the end. Forgetting it lets a
+        // recovered account be the bound judge again on the next ruling.
+        noteJudgeSucceeded(choice.assignment.profile.name, choice.assignment.model);
+        return ruling;
       } catch (err) {
-        // The ruling is not lost: name the pair as refusing to start, announce the hop, and let the
-        // walk hand the next account over. `lastRefusal` keeps the final sentence honest.
+        // The ruling is not lost: name the pair as refusing to start, REMEMBER it so no later
+        // ruling pays the same spawn, announce the hop, and let the walk hand the next account
+        // over. `lastRefusal` keeps the final sentence honest.
         lastRefusal = err;
         dead.add(`${choice.assignment.profile.name}\u0000${choice.assignment.model}`);
         const what = err instanceof Error ? err.message : String(err);
+        const detail = err as JudgeRunError;
+        noteJudgeFailed({
+          profile: choice.assignment.profile.name,
+          model: choice.assignment.model,
+          err: what,
+          kind: classifyJudgeRefusal(what),
+          ...(detail.exitCode !== undefined ? { exitCode: detail.exitCode } : {}),
+          durationMs: detail.durationMs ?? 0,
+          lane: opts?.lane,
+          taskId: opts?.taskId,
+        });
         log(
           `judge: ${choice.assignment.profile.name} (${choice.assignment.model}) could not be run (${what})` +
             ` — retrying the ruling on the configured stand-in`,
@@ -2196,6 +2237,23 @@ async function ruleOnStalledExit(opts: {
         taskId,
       });
     }
+    recordActivity({
+      kind: 'lane',
+      lane,
+      taskId: shortTaskId(taskId),
+      text: verdict.reason,
+    });
+    clearSupervision(lane);
+    void queueSnapshotPush();
+    return 'wait';
+  }
+  // THE JUDGE ITSELF COULD NOT BE RUN, which is an ACCOUNT fact, not a subject fact — the same
+  // shape as the cap above. The attempt this call just counted is retracted, the ruling is a
+  // `wait`, and the pairs that refused were already remembered by `judgeFor` (`judge-audit.ts`),
+  // so the next ruling walks past them instead of paying the dead spawn again.
+  if (verdict.judgeRefused) {
+    if (attempt <= 1) exitStreak.delete(key);
+    else exitStreak.set(key, attempt - 1);
     recordActivity({
       kind: 'lane',
       lane,
@@ -2759,7 +2817,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext): void {
           taskId: worked.workedTaskId ?? taskId,
           result: worked,
           backend: runnable.profile.backend,
-          judge: judgeFor(harness.assignments),
+          judge: judgeFor(harness.assignments, { lane: 'task', taskId: worked.workedTaskId ?? taskId }),
           judgeAssignment: harness.assignments.validate ?? harness.assignments.task,
           held: 'in_progress',
           refused: refused?.facts,
@@ -2913,7 +2971,7 @@ function startValidateSupervisor(context: vscode.ExtensionContext): void {
           taskId,
           result: ran,
           backend: runnable.profile.backend,
-          judge: judgeFor(harness.assignments),
+          judge: judgeFor(harness.assignments, { lane: 'validate', taskId }),
           judgeAssignment: harness.assignments.validate ?? harness.assignments.task,
           held: 'validating',
           refused: refused?.facts,

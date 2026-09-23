@@ -65,6 +65,7 @@ import type { Profile } from '../shared/protocol.ts';
 import type { SilenceReport, StepObservation, WorkerFootprint } from './agent-runtime.ts';
 import { resolveExecutable } from './exec.ts';
 import { disablePluginsArgs } from './plugins.ts';
+import { classifyJudgeRefusal, judgeRunError, type JudgeRefusalKind } from './judge-audit.ts';
 import { detectSessionLimit, type SessionLimit, untilInWords } from './session-limit.ts';
 
 /** One process running under the worker, as `ps` reports it. */
@@ -171,6 +172,12 @@ export interface SupervisorVerdict {
    *  one — and to fall back to a configured account if there is one (`session-limit.ts`). Absent on
    *  every other verdict, so a host that ignores it just keeps the plain `wait`. */
   limited?: SessionLimit;
+  /** THE JUDGE ITSELF COULD NOT BE RUN — its process refused to start (exit code, API error refs
+   *  on stderr, a missing binary), which is a fact about the account and its environment, never
+   *  about the task it was to judge. Set only by `judgeUnavailable()`, and read by the host exactly
+   *  like `limited`: the run's attempt is retracted, and the pairs that refused were remembered
+   *  (`judge-audit.ts`) so the next ruling walks past them instead of paying the dead spawn again. */
+  judgeRefused?: { kind: JudgeRefusalKind; why: string };
 }
 
 /**
@@ -797,13 +804,19 @@ export function judgeRunner(
       // the extension host happened to be launched with.
       const env = { ...process.env, ...accountEnv };
       if (!accountEnv.CLAUDE_CONFIG_DIR) delete env.CLAUDE_CONFIG_DIR;
+      const startedAt = Date.now();
       let child: ChildProcess;
       try {
         // IN THE WORKSPACE: the read-only tools above are worth nothing pointed at the extension
         // host's own directory. This is the same tree the worker it is judging is working in.
         child = spawn(cmd, args, { cwd: opts?.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
+        reject(
+          judgeRunError({
+            err: err instanceof Error ? err.message : String(err),
+            durationMs: Date.now() - startedAt,
+          }),
+        );
         return;
       }
       let out = '';
@@ -820,7 +833,12 @@ export function judgeRunner(
         } catch {
           /* already gone */
         }
-        reject(new Error(`the judge did not answer within ${Math.round(timeoutMs / 1000)}s`));
+        reject(
+          judgeRunError({
+            err: `the judge did not answer within ${Math.round(timeoutMs / 1000)}s`,
+            durationMs: Date.now() - startedAt,
+          }),
+        );
       }, timeoutMs);
       child.stdout?.on('data', (d: Buffer) => {
         out += d.toString();
@@ -834,7 +852,7 @@ export function judgeRunner(
         if (done) return;
         done = true;
         clearTimeout(timer);
-        reject(err);
+        reject(judgeRunError({ err: err.message, durationMs: Date.now() - startedAt }));
       });
       child.on('close', code => {
         if (done) return;
@@ -842,12 +860,15 @@ export function judgeRunner(
         clearTimeout(timer);
         // A CLI that failed says so on stderr and writes nothing to stdout. Resolving that as an
         // empty answer reported it as "the judge said nothing readable", which is true and useless;
-        // the rejection carries the reason the CLI actually gave.
+        // the rejection carries the reason the CLI actually gave, with the exit status and the
+        // runtime attached so the audit can name them.
         if (!out.trim()) {
           reject(
-            new Error(
-              `the judge exited ${code ?? 'with no status'} without answering${err.trim() ? `: ${err.trim().split('\n').slice(-3).join(' ')}` : ''}`,
-            ),
+            judgeRunError({
+              err: `the judge exited ${code ?? 'with no status'} without answering${err.trim() ? `: ${err.trim().split('\n').slice(-3).join(' ')}` : ''}`,
+              ...(code !== null && code !== undefined ? { exitCode: code } : {}),
+              durationMs: Date.now() - startedAt,
+            }),
           );
           return;
         }
@@ -1195,6 +1216,30 @@ function unjudged(facts: ExitFacts, why: string): SupervisorVerdict {
   };
 }
 
+/**
+ * THE JUDGE COULD NOT BE ASKED AT ALL — its CLI refused to start (exit code, API error refs on
+ * stderr, a missing binary). There is no run to read and nothing about the subject to decide,
+ * because the same spawn would refuse ANY other case identically: the failure belongs to the
+ * account, not to the task.
+ *
+ * So it gets the `limited` treatment, not the `unjudged` one. MEASURED 2026-09-23: a judge that
+ * exited 1 cost four false "run N ended with nothing" notes on a healthy task and parked a
+ * question about whether the TASK was too big. `wait` instead: no attempt is counted, no note is
+ * written onto the subject, no question is parked, and the refusal is handed up so the host
+ * remembers the pair (`judge-audit.ts`) and walks past it next time.
+ */
+function judgeUnavailable(facts: ExitFacts, why: string): SupervisorVerdict {
+  return {
+    action: 'wait',
+    reason:
+      `${why} — a judge that cannot run has read nothing, so run ${facts.attempt} says nothing about ` +
+      'the subject either: it is not being counted, nothing was written onto the task, and nothing ' +
+      'is asked about it',
+    recheckMs: RECHECK_MS,
+    judgeRefused: { kind: classifyJudgeRefusal(why), why },
+  };
+}
+
 /** "resets 5pm (in 42m)", or nothing at all when the CLI named no time — a fragment, so the
  *  sentences that carry it read as sentences whether or not a reset was there to read. */
 function resetWords(limit: SessionLimit): string {
@@ -1246,19 +1291,25 @@ export async function ruleOnExit(
   if (!deps.judge) {
     return unjudged(facts, 'no judge profile is configured to rule on this run');
   }
+  let lastJudgeRefusal: string | undefined;
   const ask = async (prompt: string): Promise<null | string> => {
     try {
       return await deps.judge!(prompt);
     } catch (err) {
-      deps.onRaw?.(
-        `the judge could not be run: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      // Keep the refusal: a judge that could not run is an account fact, and the NEXT decision —
+      // `wait` instead of `unjudged` — is made off exactly what the CLI said.
+      lastJudgeRefusal =
+        `the judge could not be run: ${err instanceof Error ? err.message : String(err)}`;
+      deps.onRaw?.(lastJudgeRefusal);
       return null;
     }
   };
 
   const first = await ask(exitPrompt(facts));
-  if (first === null) return unjudged(facts, 'the judge could not be run');
+  // ONLY A JUDGE THAT REFUSED TO RUN ENDS HERE. `ask` returns null exactly when the judge threw,
+  // and a thrown judge is by construction an account problem (the prompt was never answered — the
+  // CLI refused to start) — so nothing was read and nothing was learned about the subject.
+  if (first === null) return judgeUnavailable(facts, lastJudgeRefusal!);
   const verdict = parseVerdict(first);
   // NO SECOND ASK, AND NO QUESTION ABOUT THE TASK. A logged-out CLI will say the same four words to
   // every prompt, on every lane, for as long as it is logged out, so asking twice doubles the cost
@@ -1303,7 +1354,7 @@ export async function ruleOnExit(
       '"note" saying what you would have needed to know.',
     ].join('\n'),
   );
-  if (second === null) return unjudged(facts, 'the judge could not be run a second time');
+  if (second === null) return judgeUnavailable(facts, lastJudgeRefusal!);
   const retried = parseVerdict(second);
   if (retried && retried.action !== 'wait') return retried;
   deps.onRaw?.(

@@ -276,4 +276,16 @@ describe('the lanes and the judge actually walk it', () => {
     // The retry may not out-walk the chain it follows.
     expect(body).toContain('} while (dead.size <= MAX_FALLBACK_HOPS);');
   });
+
+  /** The memory is the fix past the first spawn: a refusal is LEARNED, so the very next ruling —
+   *  the validate lane on the task lane's heels — walks past the pair instead of paying the same
+   *  dead spawn to learn it again. A pair that rules is forgotten, so a recovered account is the
+   *  judge again. */
+  it('starts the walk from what earlier rulings already learned, and forgets a pair that ruled', () => {
+    const fn = host.slice(host.indexOf('function judgeFor('));
+    const body = fn.slice(0, fn.indexOf('\n}\n'));
+    expect(body).toContain('new Set<string>(rememberedJudgeRefusals())');
+    expect(body).toContain('noteJudgeFailed({');
+    expect(body).toContain('noteJudgeSucceeded(');
+  });
 });
