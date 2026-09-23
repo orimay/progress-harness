@@ -11931,30 +11931,30 @@ const HELP_TOPICS: Record<string, string> = {
     'behaves as {"page":"entry"} — see {"help":"entry"}.',
 
   'triage':
-    'Triage processes one unprocessed message at a time, oldest first. First extract the\n' +
-    'Acceptance Criteria (ACs) the message implies — every independently verifiable outcome.\n' +
-    'Then resolve EVERY AC: either extract a new task or link an existing one. Only when all\n' +
-    'ACs are resolved does "done" finish the message. Zero-work claim: {"acs":[],"no_work":true}\n' +
-    '— but only after reading the previous message and its linked tasks for context.\n' +
-    'acs[] is ONLY for demands the task is verified against. A dev-server note, background info,\n' +
-    'or an investigation finding ("turns out X was already fixed") is NOT an AC — do not list it\n' +
-    'in acs[], even alongside a real one. It belongs on the task as context: {"page":"enrich"} for\n' +
-    'background/notes, {"page":"discovery"} for a finding. See {"help":"contract"} for the full split.\n' +
-    'Before finishing a create/enrich, check open tasks for ordering: {"page":"prioritize"} ranks\n' +
-    'the new/enriched task ahead of or behind specific ones; {"page":"depends"} declares a hard\n' +
-    'wait when it must never run before another lands. See {"help":"contract"}.\n' +
-    'A message pin that is NOT the head is ANSWERED, not refused: you get that message body,\n' +
-    'the id of the head, and one recording exit — {"page":"triage","message":"<id>",\n' +
-    '"covered_by":"<msg-or-task-id>"} — for when you can already see it repeats an earlier\n' +
-    'message, or an ask an existing task carries. That links and dispositions the message you\n' +
-    'name; it never opens it and never touches the head. Anything else on a non-head message:\n' +
-    'report and end your turn, and never re-send the payload against the head — that message\n' +
-    'was served to another worker. A refusal saying ALREADY PROCESSED means your work LANDED,\n' +
-    'not that it failed: read what it landed on with {"page":"chain","message":"<id>"}.\n' +
-    'READ-ONLY CHECK: {"role":"triage","page":"triage","probe":true} lists the queue without\n' +
-    'waiting and without checking the head message out — "probe":true suppresses the only write\n' +
-    'on the path. Use it to satisfy the contract duty to check the message table when the brief\n' +
-    'forbids opening the bounded wait.\n' +
+    'Process one unprocessed message at a time, oldest first. Extract the Acceptance\n' +
+    'Criteria (ACs) the message implies — every independently verifiable outcome — then\n' +
+    'resolve EVERY AC: a new task ({"page":"extract"}) or a link to an existing one\n' +
+    '({"page":"link"}). Only when all ACs are resolved does "done" finish the message.\n' +
+    'ZERO WORK: {"acs":[],"no_work":true} — only after reading the previous message and its\n' +
+    'linked tasks for context.\n' +
+    'acs[] is ONLY for demands the task is VERIFIED against. A dev-server note, background\n' +
+    'info or an investigation finding ("turns out X was already fixed") is NOT an AC, even\n' +
+    'alongside a real one — it belongs on the task as context ({"page":"enrich"}) or as a\n' +
+    'finding ({"page":"discovery"}). See {"help":"contract"} for the split.\n' +
+    'Before finishing a create/enrich, place it among the open work: {"page":"prioritize"}\n' +
+    'ranks it ahead of or behind specific tasks; {"page":"depends"} declares a hard wait\n' +
+    'when it must never run before another lands. See {"help":"contract"}.\n' +
+    'A MESSAGE PIN that is NOT the head is ANSWERED, not refused: you get that message\n' +
+    'body, the head\'s id, and ONE recording exit — {"page":"triage","message":"<id>",\n' +
+    '"covered_by":"<msg-or-task-id>"} — for when it repeats an earlier message or an ask an\n' +
+    'existing task carries. That links and disposes the named message; it never opens it\n' +
+    'and never touches the head. Anything else on a non-head message: report and end your\n' +
+    'turn — never re-send the payload against the head; that message went to another\n' +
+    'worker. A refusal saying ALREADY PROCESSED means your work LANDED, not that it\n' +
+    'failed: read what it landed on with {"page":"chain","message":"<id>"}.\n' +
+    'READ-ONLY CHECK: {"role":"triage","page":"triage","probe":true} lists the queue\n' +
+    'without waiting and without checking the head out — "probe":true suppresses the only\n' +
+    'write on the path. Use it when the brief forbids opening the bounded wait.\n' +
     'EPISTEMIC STATUS — every measurement you write into a task says what KIND of claim it is,\n' +
     'because a restatement strips provenance and the next reader cannot tell an inherited claim\n' +
     'from a tested one. OBSERVED: say HOW — the command run, the file+lines read, the URL\n' +
@@ -11965,33 +11965,37 @@ const HELP_TOPICS: Record<string, string> = {
     'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   'extract':
-    'Create a new task for one AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
+    'Create a new task for ONE AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
     '(done-when: NAME the exact target artifact + evidence — story id/URL/file+command),\n' +
     '"summary" (~10 words). Optional: "type" ("task"|"feedback"),\n' +
-    '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip the task\n' +
-    'and claim zero-work at triage ({"acs":[],"no_work":true}) instead.\n' +
-    'Every prose field here is rendered as MARKDOWN for a human reader — how to write it (format,\n' +
-    'plain language, one checkable statement per AC): {"help":"writing"}.\n' +
-    '"confirm":true is NOT always the last step: if a LIVE task is already contracted to this\n' +
-    'exact AC, that task is reprinted and NOTHING is written — a merge is a judgement about task\n' +
-    'identity, so it is never taken for you. Answer with "duplicateAction":"merge" +\n' +
-    '"duplicateTarget":"<short-id>" to fold into it, or "duplicateAction":"create" to extract the\n' +
-    'task as asked anyway. Merging resolves ONLY that one AC; the message stays in the queue.\n' +
-    'The AC being extracted must itself be a verifiable demand, not context or a finding — those\n' +
-    'go on the task via {"page":"enrich"} / {"page":"discovery"} once it exists, never into acs[].\n' +
-    '"type":"feedback" is still WORK the USER needs from Claude (a real decision/investigation),\n' +
-    'not merely a question — it still needs a real "verify" and only closes via {"page":"complete"}\n' +
-    'with a passing check, same as "task". If instead the USER asked Claude something (wants\n' +
-    'context/explanation) and Claude should just answer it and report once at the end without any\n' +
-    'task ever gating on it, use {"page":"note"} — never "type":"feedback" for that.\n' +
-    'Unclear? Create the task ANYWAY, then attach the question(s) to it — never stall for lack\n' +
-    'of a task to hang a question on:\n' +
+    '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip the\n' +
+    'task and claim zero-work at triage ({"acs":[],"no_work":true}) instead.\n' +
+    'Every prose field here renders as MARKDOWN for a human reader — format, plain\n' +
+    'language, one checkable statement per AC: {"help":"writing"}.\n' +
+    '"confirm":true is NOT always the last step: if a LIVE task already contracts to this\n' +
+    'exact AC, it is reprinted and NOTHING is written — a merge is a judgement about task\n' +
+    'identity, never taken for you. Answer with "duplicateAction":"merge" +\n' +
+    '"duplicateTarget":"<short-id>" to fold into it, or "duplicateAction":"create" to\n' +
+    'extract the task as asked anyway. Merging resolves ONLY that one AC; the message\n' +
+    'stays in the queue.\n' +
+    'The AC being extracted must be a verifiable demand, not context or a finding — those\n' +
+    'go onto the task via {"page":"enrich"} / {"page":"discovery"} once it exists, never\n' +
+    'into acs[] (the split: {"help":"contract"}).\n' +
+    '"type":"feedback" is still WORK the USER needs from Claude — a real decision or\n' +
+    'investigation, not merely a question. It still needs a real "verify" and only closes\n' +
+    'via {"page":"complete"} with a passing check, same as "task". The reverse case — the\n' +
+    'USER asked Claude something (context/explanation) that Claude simply answers and\n' +
+    'reports once at the end, gating no task — is {"page":"note"}, never\n' +
+    '"type":"feedback" for that.\n' +
+    'UNCLEAR? Create the task ANYWAY, then attach the question(s) to it — never stall\n' +
+    'for lack of a task to hang a question on:\n' +
     '{"page":"question","task":"<the id extract just printed>","ask":"<one sentence>",\n' +
-    '"verify":"<done-when>","summary":"<~10 words>"}. One task may carry several questions;\n' +
-    'each unresolved one keeps it non-actionable until it is resolved, and the answers become\n' +
-    "part of the task's context. Attach only what is genuinely the USER's — a preference, or a\n" +
-    'call about their own machine, product or priorities. Anything the recorded evidence or the\n' +
-    'code already determines is settled by the worker instead ({"help":"question"}), never parked.\n' +
+    '"verify":"<done-when>","summary":"<~10 words>"}. One task may carry several\n' +
+    'questions; each unresolved one keeps it non-actionable, and the answers become part\n' +
+    "of the task's context. Attach only what is genuinely the USER's — a preference, or a\n" +
+    'call about their own machine, product or priorities. Anything the recorded evidence\n' +
+    'or the code already determines is settled by the worker instead\n' +
+    '({"help":"question"}), never parked.\n' +
     'EPISTEMIC STATUS — every measurement you write into a task says what KIND of claim it is,\n' +
     'because a restatement strips provenance and the next reader cannot tell an inherited claim\n' +
     'from a tested one. OBSERVED: say HOW — the command run, the file+lines read, the URL\n' +
