@@ -135,7 +135,7 @@ describe('the host applies the powers in the only safe order', () => {
     // answered by the configured stand-in (`pickFor`), and the workspace is the same either way.
     const fn = host.slice(host.indexOf('function judgeFor('));
     expect(fn.slice(0, fn.indexOf('\n}\n'))).toContain(
-      'judgeRunner(choice.assignment.profile, choice.assignment.model, {\n      cwd: projectRootDir(),\n    })',
+      'judgeRunner(choice.assignment.profile, choice.assignment.model, {\n          cwd: projectRootDir(),\n        })',
     );
   });
 

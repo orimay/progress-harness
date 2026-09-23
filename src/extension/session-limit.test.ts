@@ -469,6 +469,75 @@ describe('pickFor', () => {
     );
     expect(choice.assignment?.effort).toBe('high');
   });
+
+  /** THE DEAD SPAWN IS AN ACCOUNT FACT, discovered where no probe can see it (measured 2026-09-23:
+   *  the judge exited 1 with an API error — nothing on stdout, a "ref" on stderr). `broken` steps a
+   *  pair the walk would otherwise hand straight back, so the configured stand-in is consulted —
+   *  this is how the judge's runtime fallback works. */
+  it('moves a bound pair that was asked and refused to run, saying which and why', () => {
+    const choice = pickFor({
+      assignment: asg(work),
+      profiles,
+      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
+      defaultModel: 'claude-opus-5',
+      now,
+      broken: p => p.name === 'claude:work',
+    });
+    expect(choice.why).toBe('runFailed');
+    expect(choice.assignment?.profile.name).toBe('claude:personal');
+    expect(choice.fellBackFrom).toBe('claude:work');
+    expect(choice.reason).toContain('could not be run');
+    expect(choice.reason).toContain('running claude:personal');
+  });
+
+  it('names the unconfigured dead account rather than blaming the work', () => {
+    const choice = pickFor({
+      assignment: asg(work),
+      profiles,
+      fallbacks: [],
+      defaultModel: 'claude-opus-5',
+      now,
+      broken: p => p.name === 'claude:work',
+    });
+    expect(choice.why).toBe('runFailed');
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('could not be run');
+    expect(choice.reason).toContain('no fallback is configured');
+  });
+
+  it('walks past a stand-in that itself could not be run', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pickFor({
+      assignment: asg(work),
+      profiles,
+      fallbacks: [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+      ],
+      defaultModel: 'claude-opus-5',
+      now,
+      broken: p => p.name === 'claude:personal',
+    });
+    expect(choice.assignment?.profile.name).toBe('opencode');
+    expect(choice.assignment?.model).toBe('gpt-5-codex');
+  });
+
+  it('ends with the dead hop named when every hop could not run', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pickFor({
+      assignment: asg(work),
+      profiles,
+      fallbacks: [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+      ],
+      defaultModel: 'claude-opus-5',
+      now,
+      broken: p => p.name === 'claude:personal' || p.name === 'opencode',
+    });
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.reason).toContain('could not be run');
+  });
 });
 
 describe('limitViews', () => {

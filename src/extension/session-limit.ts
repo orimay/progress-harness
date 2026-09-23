@@ -346,8 +346,9 @@ export function untilInWords(until: number, now = Date.now()): string {
 
 /** WHY an assignment had to move, or could not. `cap` = the account is out of budget; `signedOut` =
  *  its credentials have expired and the CLI will not run as it; `capability` = the model cannot do
- *  what this piece of work needs. Absent = nothing was in the way. */
-export type FallbackWhy = 'cap' | 'capability' | 'signedOut';
+ *  what this piece of work needs; `runFailed` = the CLI was asked and died without answering — a
+ *  fact no probe can see, discovered by the spawn that refused. Absent = nothing was in the way. */
+export type FallbackWhy = 'cap' | 'capability' | 'runFailed' | 'signedOut';
 
 /** What to run for a lane right now, and what happened to the binding it asked for. */
 export interface RunnableChoice {
@@ -378,7 +379,9 @@ export interface RunnableChoice {
  * this only stops a chain that is genuinely eight accounts long — which is a configuration mistake
  * worth naming rather than following.
  */
-const MAX_FALLBACK_HOPS = 8;
+/** The chain's hard bound, also public: a retry that follows the chain (the judge's runtime
+ *  fallback in `index.ts`) must not out-walk the chain it is following. */
+export const MAX_FALLBACK_HOPS = 8;
 
 /**
  * WHICH ASSIGNMENT ACTUALLY RUNS, given the caps AND the capabilities in force — the one decision
@@ -429,6 +432,14 @@ export function pickFor(opts: {
    * a working account. Absent = nothing is known about any account, so nothing moves for it.
    */
   signedOut?: (profile: Profile) => boolean;
+  /**
+   * Pairs (profile, model) this caller has already ASKED and watched refuse to run — the CLI died
+   * without answering, which `signedOut` cannot predict (a probe knows nothing about a model the
+   * API refuses). Treated exactly like a signed-out or capped hop: stepped over, and walked past.
+   * This is how the judge gets its fallback for a dead spawn: the walk that used to cover account
+   * state a probe can see now also covers the account state only a refused run reveals.
+   */
+  broken?: (profile: Profile, model: string) => boolean;
   defaultModel: string;
   now?: number;
 }): RunnableChoice {
@@ -436,17 +447,31 @@ export function pickFor(opts: {
   const disabled = new Set(opts.disabledProfiles ?? []);
   const can = (p: Profile, m: string) => !opts.need || (opts.capable?.(p, m) ?? true);
   const out = (p: Profile) => opts.signedOut?.(p) ?? false;
+  const broken = (p: Profile, m: string) => opts.broken?.(p, m) ?? false;
 
   const boundHold = limitHold(opts.assignment.profile.name, opts.assignment.model, now);
   const boundBlind = !can(opts.assignment.profile, opts.assignment.model);
   const boundOut = out(opts.assignment.profile);
+  const boundBroken = broken(opts.assignment.profile, opts.assignment.model);
   // Nothing in the way: the ordinary case, and it says nothing at all.
-  if (!boundHold && !boundBlind && !boundOut && !disabled.has(opts.assignment.profile.name)) {
+  if (
+    !boundHold &&
+    !boundBlind &&
+    !boundOut &&
+    !boundBroken &&
+    !disabled.has(opts.assignment.profile.name)
+  ) {
     return { assignment: opts.assignment };
   }
   // A cap first: a capped account that is ALSO signed out is still an account whose budget returns
   // at a stated time, and that clock is the more useful of the two facts to carry.
-  const why: FallbackWhy = boundHold ? 'cap' : boundOut ? 'signedOut' : 'capability';
+  const why: FallbackWhy = boundHold
+    ? 'cap'
+    : boundOut
+      ? 'signedOut'
+      : boundBroken
+        ? 'runFailed'
+        : 'capability';
 
   const byName = new Map(opts.profiles.map(p => [p.name, p]));
   const seen = new Set([`${opts.assignment.profile.name}\u0000${opts.assignment.model}`]);
@@ -493,7 +518,8 @@ export function pickFor(opts: {
     const off = disabled.has(target.name);
     const blind = !can(target, targetModel);
     const targetOut = out(target);
-    if (!off && !targetHold && !blind && !targetOut) {
+    const targetBroken = broken(target, targetModel);
+    if (!off && !targetHold && !blind && !targetOut && !targetBroken) {
       return {
         why,
         ...(boundHold ? { hold: boundHold } : {}),
@@ -523,7 +549,9 @@ export function pickFor(opts: {
         ? `its fallback "${target.name}" is capped as well (until ${resetWords(targetHold)})`
         : targetOut
           ? `its fallback "${target.name}" is signed out as well — sign it in from the Profiles tab`
-          : `its fallback "${target.name}" (${targetModel}) cannot ${needWords(opts.need)} either`;
+          : targetBroken
+            ? `its fallback "${target.name}" (${targetModel}) could not be run — the CLI exited without answering`
+            : `its fallback "${target.name}" (${targetModel}) cannot ${needWords(opts.need)} either`;
     from = target;
     model = targetModel;
   }
@@ -571,6 +599,13 @@ function noRuleReason(opts: {
       'rule to run a different account instead.'
     );
   }
+  if (opts.why === 'runFailed') {
+    return (
+      `${opts.profile} (${opts.model}) could not be run — the CLI exited without answering${which}, ` +
+      'and no fallback is configured for it; add a progressHarness.fallbacks rule pointing at a ' +
+      'different account.'
+    );
+  }
   const hold = limitHold(opts.profile, opts.model);
   const until = hold ? ` until ${resetWords(hold)}` : '';
   return (
@@ -612,7 +647,9 @@ function movedReason(opts: {
       ? `is capped until ${resetWords(opts.hold)}`
       : opts.why === 'signedOut'
         ? 'is signed out of the Claude CLI — its credentials have expired'
-        : `cannot ${needWords(opts.need)}`;
+        : opts.why === 'runFailed'
+          ? 'could not be run — the CLI exited without answering'
+          : `cannot ${needWords(opts.need)}`;
   return (
     `${opts.from} (${opts.fromModel}) ${because} — running ${opts.to} (${opts.toModel}) instead, ` +
     'as configured'

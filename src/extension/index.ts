@@ -166,6 +166,7 @@ import {
   useAccount,
 } from './profiles.ts';
 import {
+  MAX_FALLBACK_HOPS,
   detectSessionLimit,
   limitHold,
   limitHolds,
@@ -1612,27 +1613,70 @@ function judgeFor(
     // A JUDGE WHOSE ACCOUNT IS OUT OF BUDGET IS NOT ASKED EITHER, and that path is untouched: the
     // sentence it returns is one `detectSessionLimit` reads, so the supervisor rules `limited` from
     // the hold already on record and the HOST decides what stands in (`holdAccount`).
+    //
+    // AND A JUDGE THAT IS ASKED AND DIES IS ASKED AGAIN FROM THE CHAIN — measured 2026-09-23: the
+    // judge exited 1 with an API error on stderr and nothing on stdout, so the closure rejected,
+    // `ruleOnExit` read `unjudged('the judge could not be run')`, and four runs of a healthy task
+    // each paid the same dead spawn and the task was parked on a question about ITSELF. The pre-
+    // spawn walk cannot see this class — the pair is not signed out, not capped, not disabled; only
+    // the refused spawn reveals it. So each pair that refuses is fed back into the walk as broken,
+    // and the standing-in account (or account-model) rules instead. The loop follows the chain, so
+    // it can do no more hops than the chain's own bound; when the chain is out, the last refusal is
+    // rethrown and today's `unjudged` wording is exactly what it was.
     const hold = limitHold(asg.profile.name);
     if (hold) return hold.limit.raw;
     const profiles = loadProfiles();
-    const choice = pickFor({
-      assignment: asg,
-      profiles,
-      fallbacks: loadFallbacks(),
-      disabledProfiles: loadDisabledProfiles(),
-      signedOut: await signedOutSet(profiles),
-      defaultModel: DEFAULT_MODELS[0],
-    });
-    if (!choice.assignment) {
-      return `Not logged in · Please run /login — ${choice.reason ?? (await signedOutReason(asg))}`;
-    }
-    if (choice.fellBackFrom) {
-      log(`judge: ${choice.reason}`);
-      recordActivity({ kind: 'system', text: `the judge is ${choice.reason}` });
-    }
-    return judgeRunner(choice.assignment.profile, choice.assignment.model, {
-      cwd: projectRootDir(),
-    })(prompt);
+    const signedOut = await signedOutSet(profiles);
+    const dead = new Set<string>();
+    let lastRefusal: unknown;
+    do {
+      const choice = pickFor({
+        assignment: asg,
+        profiles,
+        fallbacks: loadFallbacks(),
+        disabledProfiles: loadDisabledProfiles(),
+        signedOut,
+        defaultModel: DEFAULT_MODELS[0],
+        // A pair this ask already watched refuse to run is stepped over like any other unusable
+        // account, and the walk continues from its own rules.
+        broken: (profile, model) => dead.has(`${profile.name}\u0000${model}`),
+      });
+      if (!choice.assignment) {
+        // The chain is out. If a spawn genuinely refused, its own error is the truer sentence for
+        // the supervisor to read as the account problem it is; otherwise the unresolved pre-flight
+        // refusal (nothing configured, nothing signed in) keeps today's stop-and-ask wording.
+        if (lastRefusal) throw lastRefusal;
+        return `Not logged in · Please run /login — ${choice.reason ?? (await signedOutReason(asg))}`;
+      }
+      if (choice.fellBackFrom) {
+        log(`judge: ${choice.reason}`);
+        recordActivity({ kind: 'system', text: `the judge is ${choice.reason}` });
+      }
+      try {
+        return await judgeRunner(choice.assignment.profile, choice.assignment.model, {
+          cwd: projectRootDir(),
+        })(prompt);
+      } catch (err) {
+        // The ruling is not lost: name the pair as refusing to start, announce the hop, and let the
+        // walk hand the next account over. `lastRefusal` keeps the final sentence honest.
+        lastRefusal = err;
+        dead.add(`${choice.assignment.profile.name}\u0000${choice.assignment.model}`);
+        const what = err instanceof Error ? err.message : String(err);
+        log(
+          `judge: ${choice.assignment.profile.name} (${choice.assignment.model}) could not be run (${what})` +
+            ` — retrying the ruling on the configured stand-in`,
+        );
+        recordActivity({
+          kind: 'system',
+          text:
+            `the judge could not be run as ${choice.assignment.profile.name} (${choice.assignment.model}) — ${what}; ` +
+            'the configured stand-in is being asked instead',
+        });
+      }
+      // One retry pass per hop the chain itself allows; the `broken` set only grows, so this
+      // terminates the moment the walk has nothing left to hand over.
+    } while (dead.size <= MAX_FALLBACK_HOPS);
+    throw lastRefusal;
   };
 }
 
@@ -4016,6 +4060,16 @@ function visionSpent(profile: string, model: string, sids: string[]): boolean {
   );
 }
 
+/**
+ * FILES A LOOK IS UNDER WAY ON RIGHT NOW — including a look the host has stopped waiting for.
+ *
+ * The wait is abandoned on silence but the child is not (`VISION_QUIET_MS`), so without this the
+ * next dispatch would gate the same undescribed file and spawn a SECOND describer over the first —
+ * paying twice for one answer, which is the whole thing this walk was written to stop. Cleared when
+ * the child actually exits, whenever that is.
+ */
+const visionLooking = new Set<string>();
+
 function countVisionLook(sids: string[], profile: string, model: string): void {
   for (const sid of sids) {
     const key = attemptKey(sid, profile, model);
@@ -4109,6 +4163,9 @@ async function walkForDescriptions(
   for (let hop = 0; hop < MAX_VISION_HOPS; hop += 1) {
     const gate = visionGateFor(assignment, current);
     if (gate.kind !== 'side-run') return gate;
+    // Somebody is already looking at one of these — possibly a run whose silence the host gave up
+    // waiting on. The lane waits for that answer rather than buying a second one.
+    if (gate.attachments.some(a => visionLooking.has(a.sid))) return { kind: 'retry' };
     const outcome = await runVisionSideRun(harness, gate, assignment, subject);
     if (outcome === 'described') return { kind: 'clear' };
     try {
@@ -4152,6 +4209,7 @@ async function runVisionSideRun(
     onBehalfOf,
   });
   let out: string;
+  for (const sid of sids) visionLooking.add(sid);
   try {
     out = await visionRunner({
       profile: stand.profile,
@@ -4159,6 +4217,12 @@ async function runVisionSideRun(
       projectRoot: harness.projectRoot,
       guideCliBin: harness.guideCliBin,
       nodeBin: harness.nodeBin,
+      // On the child's real exit, not on the host's patience running out: a look left running is
+      // still a look, and a second one over the same file would be paying twice for one answer.
+      onExit: () => {
+        for (const sid of sids) visionLooking.delete(sid);
+        void queueSnapshotPush();
+      },
     })(prompt);
   } catch (err) {
     const failed = `the look at ${gate.attachments.length} file(s) for ${onBehalfOf} did not finish — ${err instanceof Error ? err.message : String(err)}`;

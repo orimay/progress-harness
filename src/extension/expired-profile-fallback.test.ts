@@ -255,8 +255,25 @@ describe('the lanes and the judge actually walk it', () => {
     const fn = host.slice(host.indexOf('function judgeFor('));
     const body = fn.slice(0, fn.indexOf('\n}\n'));
     expect(body).toContain('pickFor({');
-    expect(body).toContain('signedOut: await signedOutSet(profiles)');
+    // Probed once per ask, then fed to every pass of the retry walk — the judge asks through the
+    // same signed-out chain the lanes do.
+    expect(body).toContain('await signedOutSet(profiles)');
+    expect(body).toContain('signedOut,');
     // And still short-circuits a capped account without spending a spawn — that path is untouched.
     expect(body).toContain('if (hold) return hold.limit.raw;');
+  });
+
+  /** MEASURED 2026-09-23: the judge exited 1 with an API error, so the pre-spawn gate (probe,
+   *  caps) could never see the account was dead — the clamp on the runway was the refused spawn
+   *  itself. `judgeFor` must mark the pair it watched die and feed it back into the walk, so the
+   *  ruling is retried on the configured stand-in rather than handed back unjudged. */
+  it('feeds a judge that refused to run back into the walk as broken', () => {
+    const fn = host.slice(host.indexOf('function judgeFor('));
+    const body = fn.slice(0, fn.indexOf('\n}\n'));
+    expect(body).toContain('broken: (profile, model) => dead.has(');
+    expect(body).toContain('try {');
+    expect(body).toContain('catch (err) {');
+    // The retry may not out-walk the chain it follows.
+    expect(body).toContain('} while (dead.size <= MAX_FALLBACK_HOPS);');
   });
 });
