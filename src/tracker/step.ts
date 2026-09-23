@@ -12848,58 +12848,84 @@ const HELP_TOPICS: Record<string, string> = {
     'Linked tasks are kept. Requires "confirm": true.',
 
   'contract':
-    'Task management rules:\n' +
-    '  · One task, one subagent, one at a time: a started task is executed by a FRESH subagent,\n' +
-    '    never in the main thread — the main thread only drives the step protocol.\n' +
-    '  · Verify must NAME the exact target artifact + evidence (story id/URL/file+command)\n' +
-    '    — the surface the USER is looking at.\n' +
-    '  · Complete ONLY with fresh evidence produced against that named artifact.\n' +
-    '  · A BUG is fixed test-first: write the test that reproduces it, watch it FAIL, then fix\n' +
-    '    — the completion evidence names that test.\n' +
-    '  · Overlapping ask → merge/extend the existing item (via step protocol), not a new task.\n' +
-    '    An "extend X" ask: look up what X already spawned before creating anything — ' +
-    '{"page":"chain","message":"<X\'s originating msg id>","depth":0} returns its linked task(s)\n' +
-    '    (message → task provenance); no msg id in hand → {"page":"search","query":"X"}. See\n' +
-    '    {"help":"chain"} / {"help":"extend"}.\n' +
-    '  · Respawning an umbrella → enumerate its old children first so nothing is lost.\n' +
-    '  · Merge-then-split: when several OPEN tasks share a topic but do not fully overlap (e.g.\n' +
-    '    one says "enrichment should update tags", another says "enrichment should update\n' +
-    '    embedding"), do not leave them as separate siblings and do not force one into the other.\n' +
-    "    First merge/group them under the shared topic — preserving each task's own extra\n" +
-    '    context (dx_notes, ACs) rather than dropping the parts that do not overlap — then split\n' +
-    '    that merged group into properly grouped and sequenced subtasks, one AC each. This is the\n' +
-    '    default move for overlapping-but-not-identical asks, not a special case reserved for\n' +
-    '    when a user explicitly asks for it. Worked example: task mlo4uxbqg2p6r41grcij ("Redesign\n' +
-    '    the task enrichment & completion-integrity model") grouped several overlapping\n' +
-    '    enrichment-related asks under one umbrella, then split into sequenced subtasks including\n' +
-    '    1azztzm80e853sm6clvz, qevow83rj1d1070d6jxb and 7nhd2fbssoqwb8y74nty — each keeping its\n' +
-    '    own AC/context instead of being collapsed into a single vague task.\n' +
-    '  · Per message, extract to the MAXIMUM: one task per AC, finer ACs become subtasks.\n' +
-    '  · Duplicates are deliberate re-asks, re-extract them in full.\n' +
-    '  · A message stays unlinked ONLY if it implies zero work, and only after reading the\n' +
-    '    previous message + its linked tasks for context.\n' +
-    '  · ACs vs context — two different things, never conflate them:\n' +
-    '      - acs[] (triage/capture/extend/link) = what the task is VERIFIED against — a demand\n' +
-    "        from the user's message. A cold worker reads acs to know what to build/prove.\n" +
-    '      - dx_notes ("enrich") = freeform CONTEXT that enriches understanding — background,\n' +
-    '        nuance, prior findings. Never checked at completion; never mistaken for an AC.\n' +
-    '  · Adding an AC never silently rewrites title/summary/tags — guide-cli has no model inside\n' +
-    '    it to judge whether new wording still fits, so it never guesses. Every AC-add site\n' +
-    '    (triage link/merge) instead PRINTS a "reconsider title/summary/tags" nudge naming the\n' +
-    '    task; the agent that read the new AC judges whether the gist changed and, if so, calls\n' +
-    '    {"page":"revise",...} to rewrite them. Revising title/summary/tags recomputes the\n' +
-    '    embedding automatically (updateTaskFields) — no separate regen step exists or is needed.\n' +
-    '    See {"help":"revise"}.\n' +
-    '  · Creating or enriching a task is also the moment to place it among existing open work —\n' +
-    '    check {"page":"order"} (or a quick {"page":"search"}) for open tasks it should run\n' +
-    '    ahead of or behind, and rank it with {"page":"prioritize","task":"<id>",\n' +
-    '    "before"/"after"/"first":...} when it should. If ordering alone is not enough — the\n' +
-    '    new/enriched task must NEVER be routed to execution before another task lands, not just\n' +
-    '    "sooner" — declare it instead: {"page":"depends","task":"<id>","on":["<blocker-id>"]}\n' +
-    '    keeps the whole subtree out of the router until every named blocker is done. Priority is\n' +
-    '    the soft "run before/after" case; depends is the hard "must not start before" case — reach\n' +
-    '    for depends whenever a priority mark could still be raced past by something else finishing\n' +
-    '    first. See {"help":"prioritize"} / {"help":"depends"}.',
+    'Task management rules — everything a task, ask and criterion is governed by, grouped:\n' +
+    '\n' +
+    '  EXECUTION: one task, one subagent, one at a time, and what a completion must prove:\n' +
+    '    {"help":"contract-worker"}.\n' +
+    '  EXTRACTION: how an ask becomes tasks — one task per AC, re-asks, unlinked messages:\n' +
+    '    {"help":"contract-extract"}.\n' +
+    '  OVERLAP: overlapping asks, extend, respawning an umbrella, merge-then-split:\n' +
+    '    {"help":"contract-merge"}.\n' +
+    '  ACs vs CONTEXT: two different things, never conflated:\n' +
+    '    {"help":"contract-context"}.\n' +
+    '  EDITING: adding an AC never rewrites title/summary/tags:\n' +
+    '    {"help":"contract-edit"}.\n' +
+    '  PLACEMENT: where new/enriched work sits among the open tasks:\n' +
+    '    {"help":"contract-schedule"}.',
+
+  'contract-worker':
+    'ONE TASK, ONE SUBAGENT, ONE AT A TIME. A started task is executed by a FRESH\n' +
+    'subagent, never in the main thread — the main thread only drives the step protocol.\n' +
+    'VERIFY must NAME the exact target artifact + evidence (story id/URL/file+command) —\n' +
+    'the surface the USER is looking at. Complete ONLY with fresh evidence produced\n' +
+    'against that named artifact.\n' +
+    'A BUG is fixed test-first: write the test that reproduces it, watch it FAIL, then\n' +
+    'fix — the completion evidence names that test.',
+
+  'contract-extract':
+    'PER MESSAGE, extract to the MAXIMUM: one task per AC, finer ACs become subtasks.\n' +
+    'Duplicates are DELIBERATE re-asks, re-extract them in full.\n' +
+    'A message stays UNLINKED only if it implies zero work, and only after reading the\n' +
+    'previous message + its linked tasks for context.',
+
+  'contract-merge':
+    'OVERLAPPING ASK → merge/extend the existing item (via step protocol), not a new task.\n' +
+    'An "extend X" ask: look up what X already spawned before creating anything —\n' +
+    '{"page":"chain","message":"<X\'s originating msg id>","depth":0} returns its linked\n' +
+    'task(s) (message → task provenance); no msg id in hand → {"page":"search","query":"X"}.\n' +
+    'See {"help":"chain"} / {"help":"extend"}.\n' +
+    'RESPAWNING AN UMBRELLA → enumerate its old children first so nothing is lost.\n' +
+    'MERGE-THEN-SPLIT: when several OPEN tasks share a topic but do not fully overlap (e.g.\n' +
+    'one says "enrichment should update tags", another says "enrichment should update\n' +
+    'embedding"), do not leave them as separate siblings and do not force one into the\n' +
+    'other. First merge/group them under the shared topic — preserving each task\'s own\n' +
+    'extra context (dx_notes, ACs) rather than dropping the parts that do not overlap —\n' +
+    'then split that merged group into properly grouped and sequenced subtasks, one AC\n' +
+    'each. This is the default move for overlapping-but-not-identical asks, not a special\n' +
+    'case reserved for when a user explicitly asks for it. Worked example: task\n' +
+    'mlo4uxbqg2p6r41grcij ("Redesign the task enrichment & completion-integrity model")\n' +
+    'grouped several overlapping enrichment-related asks under one umbrella, then split\n' +
+    'into sequenced subtasks including 1azztzm80e853sm6clvz, qevow83rj1d1070d6jxb and\n' +
+    '7nhd2fbssoqwb8y74nty — each keeping its own AC/context instead of being collapsed\n' +
+    'into a single vague task.',
+
+  'contract-context':
+    'ACs vs CONTEXT — two different things, never conflate them:\n' +
+    '  · acs[] (triage/capture/extend/link) = what the task is VERIFIED against — a demand\n' +
+    "    from the user's message. A cold worker reads acs to know what to build/prove.\n" +
+    '  · dx_notes ("enrich") = freeform CONTEXT that enriches understanding — background,\n' +
+    '    nuance, prior findings. Never checked at completion; never mistaken for an AC.',
+
+  'contract-edit':
+    'ADDING AN AC NEVER SILENTLY REWRITES title/summary/tags — guide-cli has no model\n' +
+    'inside it to judge whether new wording still fits, so it never guesses. Every AC-add\n' +
+    'site (triage link/merge) instead PRINTS a "reconsider title/summary/tags" nudge\n' +
+    'naming the task; the agent that read the new AC judges whether the gist changed and,\n' +
+    'if so, calls {"page":"revise",...} to rewrite them. Revising title/summary/tags\n' +
+    'recomputes the embedding automatically (updateTaskFields) — no separate regen step\n' +
+    'exists or is needed. See {"help":"revise"}.',
+
+  'contract-schedule':
+    'CREATING OR ENRICHING A TASK is also the moment to place it among existing open\n' +
+    'work — check {"page":"order"} (or a quick {"page":"search"}) for open tasks it\n' +
+    'should run ahead of or behind, and rank it with {"page":"prioritize","task":"<id>",\n' +
+    '"before"/"after"/"first":...} when it should. If ordering alone is not enough — the\n' +
+    'new/enriched task must NEVER be routed to execution before another task lands, not\n' +
+    'just "sooner" — declare it instead: {"page":"depends","task":"<id>","on":\n' +
+    '["<blocker-id>"]} keeps the whole subtree out of the router until every named blocker\n' +
+    'is done. Priority is the soft "run before/after" case; depends is the hard "must not\n' +
+    'start before" case — reach for depends whenever a priority mark could still be raced\n' +
+    'past by something else finishing first. See {"help":"prioritize"} / {"help":"depends"}.',
 
   'revise':
     "Rewrite a task's done-when, body, summary and/or tags — any subset, in one call — WITHOUT\n" +
