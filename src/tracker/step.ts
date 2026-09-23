@@ -12134,78 +12134,115 @@ const HELP_TOPICS: Record<string, string> = {
     "task keeps its own notes — nothing is removed from it, so the parent's history stays true.",
 
   'question':
-    'Park a USER decision as an embedded question on the task it is about: "task": "<short-id>",\n' +
-    '"ask": "<one sentence>", "verify": "<done-when>", "summary": "<~10 words>". Write the ask so\n' +
-    'it stands alone — the user who answers may never have seen this project: include the decision,\n' +
-    'the concrete options, and the motivating context, in plain language (no task ids, page names,\n' +
-    'file paths, or jargon) — enough context for THIS decision and not a line more, so it is\n' +
-    'understandable at a glance. It is rendered as markdown; how to write it: {"help":"writing"}.\n' +
-    'The task becomes NON-ACTIONABLE until resolved (never worked in the\n' +
-    'meantime). The stop gate asks the USER via AskUserQuestion; the answer is recorded with\n' +
-    '{"page":"answer","task":"<id>","question":"<question id>","answer":"..."} and reopens the task.\n' +
-    'The decision can never be lost or detached from the work it belongs to.\n' +
+    'Park / move / revise / settle a decision the USER has to make — the page hinges on\n' +
+    'whose call it is. The question hangs on the task it is about, so it can never be\n' +
+    'lost or detached from the work it belongs to. A parked question makes the task\n' +
+    'NON-ACTIONABLE until resolved (never worked in the meantime); answering it reopens\n' +
+    'the task for real work.\n' +
     '\n' +
-    'ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: "role": "task". Parking releases the task, so a\n' +
-    'park by anyone other than the worker holding it EVICTS that worker mid-run (it can then\n' +
-    'neither re-start — "one task at a time" — nor edit a file, since the edit guard needs a task\n' +
-    'in-progress). Only a caller that declares the task lane may park on an in-progress task;\n' +
-    'every other caller is refused and the holder is told it happened. Parking your OWN decision\n' +
-    'pauses your OWN task, which is what this page is for.\n' +
+    'Pick the verb:\n' +
+    '- WRITE the ask so a user who was not there understands it at a glance:\n' +
+    '  {"help":"question-writing"}.\n' +
+    '- PARK the decision — the payload, what is actually theirs, when the topic index\n' +
+    '  answers instead: {"help":"question-park"}.\n' +
+    '- ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: {"help":"question-lane"}.\n' +
+    '- MOVE a question parked on the wrong task: {"help":"question-move"}.\n' +
+    '- SETTLE what recorded evidence or the code ALREADY determines: {"help":"question-settle"}.\n' +
+    '- REVISE an unresolved question whose premises died: {"help":"question-revise"}.\n' +
+    '- ACKNOWLEDGE when the USER has read the resolution: {"help":"question-acknowledge"}.\n' +
     '\n' +
-    'PARK ONLY WHAT IS ACTUALLY THEIRS. Before parking, check whether the codebase or the tracker\n' +
-    'already answers it — read the components, tests, docs and task bodies that touch it. Park a\n' +
-    "genuine PREFERENCE, or a decision about the user's own machine, product or priorities. Do NOT\n" +
-    'park what the recorded evidence or the code already determines: that costs an interruption and\n' +
-    'freezes the task for nothing.\n' +
+    'A question is NEVER deleted; it stays readable on its task.',
+
+  'question-writing':
+    'WRITE THE ASK FOR THE READER WHO WAS NOT THERE. The user who answers may never have\n' +
+    'seen this project and is being interrupted mid-work, so the ask must stand alone:\n' +
+    '- the DECISION they must make,\n' +
+    '- the concrete OPTIONS, with the tradeoff of each in a clause,\n' +
+    '- the motivating CONTEXT this decision needs and nothing beyond it,\n' +
+    'in plain language, understandable at a glance.\n' +
+    'NO task ids, page names, file paths or jargon as the only context. The ask is\n' +
+    'rendered as markdown — the full doctrine on every prose field: {"help":"writing"}.\n' +
+    '"summary" is ~10 plain words; "verify" says what answer unblocks the work.',
+
+  'question-park':
+    'Park a decision the USER genuinely has to make:\n' +
+    '{"page":"question","task":"<short-id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.\n' +
+    'The task becomes NON-ACTIONABLE until resolved — never worked in the meantime. The\n' +
+    'stop gate asks the USER via AskUserQuestion; their answer is recorded with\n' +
+    '{"page":"answer","task":"<id>","question":"<question id>","answer":"..."} and reopens\n' +
+    'the task for real work. The decision can never be lost or detached from the work it\n' +
+    'belongs to.\n' +
     '\n' +
-    'THE INDEX ANSWERS FIRST. If the task carries topics ({"help":"topic"}), the standing context\n' +
-    'filed under them is read against your ask BEFORE the user is. When an entry covers it, the\n' +
-    'question is answered from that entry on the spot — settled, recorded on the task, and the task\n' +
-    'is NOT parked or released, so you keep it and carry on. When the task carries context but none\n' +
-    'of it is close enough, the park is REFUSED and every carried entry is printed in full, with two\n' +
-    'ways on: answer from the one that covers it,\n' +
+    'PARK ONLY WHAT IS ACTUALLY THEIRS. Before parking, check whether the codebase or the\n' +
+    'tracker already answers it — read the components, tests, docs and task bodies that\n' +
+    'touch it. Park a genuine PREFERENCE, or a decision about the user\'s own machine,\n' +
+    'product or priorities. Do NOT park what the recorded evidence or the code already\n' +
+    'determines: that costs an interruption and freezes the task for nothing.\n' +
+    '\n' +
+    'THE INDEX ANSWERS FIRST. If the task carries topics ({"help":"topic"}), the standing\n' +
+    'context filed under them is read against your ask BEFORE the user is. When an entry\n' +
+    'covers it, the question is answered from that entry on the spot — settled, recorded\n' +
+    'on the task, and the task is NOT parked or released, so you keep it and carry on.\n' +
+    'When the task carries context but none of it is close enough, the park is REFUSED and\n' +
+    'every carried entry is printed in full, with two ways on: answer from the one that\n' +
+    'covers it,\n' +
     '{"page":"question","task":"<id>","ask":"<the same ask>","topicId":"<the [t......] handle>"},\n' +
-    'or say the context does not answer you and send it to the user by adding "escalate": true to\n' +
-    'the same payload. Neither route asks the user, so a rule already written down never costs an\n' +
-    'interruption twice. An entry that answered you WRONGLY is a bug in the index — fix it there\n' +
-    '({"page":"topic","topicId":"<handle>","clear":true}), or every later task is answered the same\n' +
-    'way.\n' +
-    '\n' +
-    'Four more verbs on this page, all addressing an existing question BY ID (never by position):\n' +
-    '\n' +
-    'MOVE a question parked on the wrong task instead of deleting it:\n' +
-    '{"page":"question","task":"<from>","question":"<question id>","move_to":"<to>"} — the question\n' +
-    'travels verbatim, the source task becomes completable again, and the destination carries the\n' +
-    'decision. Use this whenever an unrelated parked question is blocking a finished task.\n' +
-    '\n' +
-    'SETTLE a question the recorded evidence or the code ALREADY DETERMINES — you may do this\n' +
-    'yourself, without the user:\n' +
-    '{"page":"question","task":"<id>","question":"<question id>","settled":"<what the evidence\n' +
-    'determines, one sentence>","evidence":"<the task, context row, file or measurement a reader can\n' +
-    'go and check>"}. Both fields are required; a settlement with no evidence is REFUSED, the same\n' +
-    'way a shared-context row is never retired into thin air but only into the row that replaced it.\n' +
-    'A settlement is NOT an answer: it is stored in its own field, printed with its own marker and\n' +
-    'the label "settled on evidence (NOT the user\'s words)", and it leaves the answer empty — so it\n' +
-    'can never be replayed as something the user said, and their real answer still overrides it in\n' +
-    'place later. The question is never deleted; it stays readable on its task. NEVER settle a\n' +
-    "genuine PREFERENCE, or a call about the user's own machine, product or priorities — those stay\n" +
-    'parked for them however convenient settling would be.\n' +
-    '\n' +
-    'REVISE an unresolved question whose premises died (the diagnosis it was written from was later\n' +
-    'disproved, or it is stale or over-broad):\n' +
-    '{"page":"question","task":"<id>","question":"<question id>","ask":"...","verify":"...",\n' +
-    '"summary":"..."} — any subset; the superseded wording is kept readable (revisions[0] is always\n' +
-    'the original) and the question stays unanswered. Correct it here instead of parking a SECOND\n' +
-    'question and asking the user the same thing twice, once wrongly. Refused once the question is\n' +
-    'answered or settled — rewriting the ask would re-point words or evidence already recorded\n' +
-    'against it.\n' +
-    '\n' +
+    'or say the context does not answer you and send it to the user by adding\n' +
+    '"escalate": true to the same payload. Neither route asks the user, so a rule already\n' +
+    'written down never costs an interruption twice. An entry that answered you WRONGLY is\n' +
+    'a bug in the index — fix it there ({"page":"topic","topicId":"<handle>","clear":true}),\n' +
+    'or every later task is answered the same way.',
+
+  'question-lane':
+    'ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: "role": "task". Parking releases the task,\n' +
+    'so a park by anyone OTHER than the worker holding it EVICTS that worker mid-run (it\n' +
+    'can then neither re-start — "one task at a time" — nor edit a file, since the edit\n' +
+    'guard needs a task in-progress). Only a caller that declares the task lane may park on\n' +
+    'an in-progress task; every other caller is refused and the holder is told it happened.\n' +
+    'Parking your OWN decision pauses your OWN task, which is what this page is for.',
+
+  'question-move':
+    'MOVE a question parked on the WRONG task instead of deleting it:\n' +
+    '{"page":"question","task":"<from>","question":"<question id>","move_to":"<to>"} — the\n' +
+    'question travels verbatim, the source task becomes completable again, and the\n' +
+    'destination carries the decision. Use this whenever an unrelated parked question is\n' +
+    'blocking a finished task. Every verb addresses an existing question BY ID, never by\n' +
+    'position.',
+
+  'question-settle':
+    'SETTLE a question the recorded evidence or the code ALREADY DETERMINES — you may do\n' +
+    'this yourself, without the user:\n' +
+    '{"page":"question","task":"<id>","question":"<question id>","settled":"<what the\n' +
+    'evidence determines, one sentence>","evidence":"<the task, context row, file or\n' +
+    'measurement a reader can go and check>"}. Both fields are REQUIRED; a settlement with\n' +
+    'no evidence is REFUSED, the same way a shared-context row is never retired into thin\n' +
+    'air but only into the row that replaced it.\n' +
+    'A settlement is NOT an answer: it is stored in its own field, printed with its own\n' +
+    'marker and the label "settled on evidence (NOT the user\'s words)", and it leaves the\n' +
+    'answer empty — so it can never be replayed as something the user said, and their real\n' +
+    'answer still overrides it in place later. The question is never deleted; it stays\n' +
+    'readable on its task. NEVER settle a genuine PREFERENCE, or a call about the user\'s\n' +
+    'own machine, product or priorities — those stay parked for them however convenient\n' +
+    'settling would be.',
+
+  'question-revise':
+    'REVISE an unresolved question whose premises died — the diagnosis it was written from\n' +
+    'was later disproved, or it is stale or over-broad:\n' +
+    '{"page":"question","task":"<id>","question":"<question id>","ask":"...","verify":"...","summary":"..."} —\n' +
+    'any subset; the superseded wording is kept readable (revisions[0] is always the\n' +
+    'original) and the question stays unanswered. Correct it here instead of parking a\n' +
+    'SECOND question and asking the user the same thing twice, once wrongly. REFUSED once\n' +
+    'the question is answered or settled — rewriting the ask would re-point words or\n' +
+    'evidence already recorded against it.',
+
+  'question-acknowledge':
     'ACKNOWLEDGE a question the USER has read the resolution of:\n' +
-    '{"page":"question","task":"<id>","question":"<qid>","acknowledge":true} — it leaves the\n' +
-    'Progress Harness answered list WITHOUT being deleted, and\n' +
-    '{"page":"question","acknowledge":true} (no task) reads the acknowledged ones back. This is the\n' +
-    "USER's gesture, not yours, and it is refused on a question that is still open: an open one\n" +
-    'leaves the board by being answered or settled, never by being acknowledged.',
+    '{"page":"question","task":"<id>","question":"<qid>","acknowledge":true} — it leaves\n' +
+    'the Progress Harness answered list WITHOUT being deleted, and\n' +
+    '{"page":"question","acknowledge":true} (no task) reads the acknowledged ones back.\n' +
+    'This is the USER\'s gesture, not yours, and it is REFUSED on a question that is still\n' +
+    'open: an open one leaves the board by being answered or settled, never by being\n' +
+    'acknowledged.',
 
   'answer':
     "Record the user's answer on an embedded question and reopen its task for work.\n" +
