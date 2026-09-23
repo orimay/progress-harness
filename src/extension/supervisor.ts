@@ -380,7 +380,7 @@ export function heuristicVerdict(facts: SilenceFacts): null | SupervisorVerdict 
       action: 'stop',
       reason: `quiet ${seconds(quietMs)} with nothing running under it and ${wrote ? 'progress recorded on the task' : 'no tracker call at all'} — treating it as wedged`,
       question: {
-        ask: `A worker on ${headline ? `the task "${headline}"` : 'this task'} went ${seconds(quietMs)} without a tracker call or a byte of output, with no process running under it, and was stopped${wrote ? ' — what it did record is in the work log above' : ' — it never reached the tracker, so nothing was recorded'}. No judge was available to read the run, which is the only reason this is being asked of you rather than decided. Should this task be tried again as it stands, or does something about it need to change first?`,
+        ask: `A worker on ${headline ? `the task "${headline}"` : 'this task'} was stopped after ${seconds(quietMs)} of silence — no tracker call, no output, no process running under it${wrote ? '; what it did record is in the work log above' : '; it never reached the tracker, so nothing was recorded'}. No judge was available to read the run, which is the only reason this is being asked of you rather than decided.\n\nShould the task be tried again as it stands, or does something about it need to change first?`,
         summary: 'retry the task, or change it first?',
         verify: 'the user has said whether this task is retried as-is or reworked',
       },
@@ -696,7 +696,7 @@ export async function superviseSilence(
   if (!deps.judge) {
     return {
       action: 'wait',
-      reason: `quiet ${seconds(facts.quietMs)} and the heuristics cannot tell whether it is working — no judge profile is configured, so it is left to run`,
+      reason: `quiet ${seconds(facts.quietMs)} and the process probes cannot tell whether it is working — no judge profile is configured, so it is left to run`,
       recheckMs: RECHECK_MS,
     };
   }
@@ -1113,8 +1113,9 @@ function lockedOut(facts: ExitFacts, refusal: string): SupervisorVerdict {
     note: harnessNote(facts),
     question: {
       ask:
-        `The supervisor cannot rule on anything right now: the judge CLI answers every prompt with "${refusal}", ` +
-        'so this run came back unjudged and so will the next one, on every lane. Log the account the judge runs under back in (`/login` in that profile), then answer this to put the task back into the pool. Nothing about the task itself is known to be wrong.',
+        `The judge account is logged out. Every prompt gets the same reply — "${refusal}" — so this run came back ` +
+        'unjudged and the next one will too, on every lane. Nothing about the task itself is known to be wrong.\n\n' +
+        'Log the account the judge runs under back in (`/login` in that profile), then answer this question to put the task back into the pool.',
       summary: 'the judge account is logged out — log it in?',
       verify: 'the judge account is logged in again and the user has released this task',
     },
@@ -1205,7 +1206,7 @@ function unjudged(facts: ExitFacts, why: string): SupervisorVerdict {
       reason: `${why} — and this is run ${facts.attempt} in a row on this subject that ended with nothing, so it is being put to you rather than tried again`,
       note,
       question: {
-        ask: `${facts.attempt} runs in a row on this have ended without changing anything, and the supervisor could not be reached to rule on any of them (${why}). What should happen to it — is it too big, is it blocked on something, or should the lane keep trying?`,
+        ask: `${facts.attempt} runs in a row on this task have ended without changing anything, and the supervisor could not be reached to rule on any of them — ${why}.\n\nWhat should happen to the task next: is it too big, is it blocked on something, or should the lane keep trying?`,
       },
     };
   }

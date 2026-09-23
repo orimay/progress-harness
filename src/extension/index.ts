@@ -2409,7 +2409,7 @@ function defaultFreeze(
   const title = taskHeadline(taskView);
   const names = title ? `the task "${title}"` : 'this task';
   return {
-    ask: `The worker on ${names} was stopped by the supervisor: ${reason}. The supervisor could not settle this one on its own, which is why it is with you. Nothing will pick the task up until you answer, because the next worker would most likely go the same way. Should it be tried again as it stands, or does something about it need to change first?`,
+    ask: `The worker on ${names} was stopped by the supervisor: ${reason}.\n\nThe supervisor could not settle this on its own, which is why it is with you. Nothing will pick the task up until you answer — the next worker would most likely go the same way. Should it be tried again as it stands, or does something about it need to change first?`,
     summary: title
       ? `retry "${clampLine(title, 60)}", or change it first?`
       : 'retry the task, or change it first?',
