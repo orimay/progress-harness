@@ -12043,52 +12043,81 @@ const HELP_TOPICS: Record<string, string> = {
   'complete':
     'Finish a task. Requires BOTH "evidence" (prose: what you verified, against the NAMED\n' +
     'artifact, fresh after the last change) AND "check" (a shell command that exits 0 only\n' +
-    'when truly done — guide runs it now). No passing command, no completion. A check that\n' +
-    'REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass", ": verified",\n' +
-    '"true; true": every branch trivial means nothing was inspected. One branch that reads a\n' +
-    'file, runs a test or greps the change is enough. A check that ENDS in a test runner must let\n' +
-    "the runner's summary through, and is refused if it exits 0 without one — that is the shape of\n" +
-    'a run that never happened. vitest needs a pty and this check has none, so run it as\n' +
-    '`scripts/vp-test --run <file>` from the project root, never a bare `vpx vp test`.\n' +
+    'when truly done — guide runs it now). No passing command, no completion.\n' +
+    '\n' +
+    'What a check may and may not be: {"help":"complete-check"}.\n' +
+    'What evidence is worth anything: {"help":"complete-evidence"}.\n' +
+    'What counts as a verified criterion: {"help":"complete-acs"}.\n' +
+    'When the task cannot complete yet: {"help":"complete-gate"}.\n' +
+    '\n' +
     `WHERE it runs: ${CHECK_CWD_TOKEN} — the PROJECT ROOT, not the task's app directory. A path or\n` +
-    'a runner that only resolves inside an app fails here for a reason that reads like a bad path;\n' +
-    'prefix an absolute `cd <dir> && ` when the check needs one.\n' +
+    'a runner that only resolves inside an app fails here for a reason that reads like a bad\n' +
+    'path; prefix an absolute `cd <dir> && ` when the check needs one.\n' +
     'Slow check? The default budget is ' +
     `${CHECK_TIMEOUT_MS}ms and the hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
     'way inside that. Narrowing the check to fit the clock verifies less than you meant.\n' +
-    'A suite too slow for even the ceiling is NOT a reason to check less. Run it YOURSELF, off\n' +
-    'the clock, keep the log, and let the check judge the log in milliseconds:\n' +
+    'A suite too slow for even the ceiling is NOT a reason to check less. Run it YOURSELF,\n' +
+    'off the clock, keep the log, and let the check judge the log in milliseconds:\n' +
     '  "check": "vscode-ext/progress-harness/scripts/test-strict.sh --verdict-only <log> --full"\n' +
-    'That route is only worth anything because it refuses the two logs that would otherwise pass\n' +
-    'for a whole green run: one that any source file is NEWER than (exit 7 — the tree moved after\n' +
-    'the run, so the log describes something else), and, with --full, one covering fewer files than\n' +
-    'the suite has (exit 8 — the quiet narrowing). Name the log in your "evidence" too.\n' +
-    'A BUG is fixed test-first: the test that reproduces it is written FIRST and seen failing\n' +
-    'before the fix, and the evidence names that test — a fix nothing failed for proves nothing.\n' +
-    "ACs are the task's CONTRACT, not context, and none of them may be assumed. Every criterion is\n" +
-    'verified INDIVIDUALLY: go check it, then record what you actually ran/read and what it showed —\n' +
+    'That route is only worth anything because it refuses the two logs that would otherwise\n' +
+    'pass for a whole green run: one that any source file is NEWER than (exit 7 — the tree\n' +
+    'moved after the run, so the log describes something else), and, with --full, one covering\n' +
+    'fewer files than the suite has (exit 8 — the quiet narrowing). Name the log in your\n' +
+    '"evidence" too.',
+
+  'complete-check':
+    'WHAT A CHECK MUST DO. It is a shell command that exits 0 only when truly done. A check\n' +
+    'that REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass",\n' +
+    '": verified", "true; true": every branch trivial means nothing was inspected. One branch\n' +
+    'that reads a file, runs a test or greps the change is enough.\n' +
+    'A check that ENDS in a test runner must let the runner\'s summary through, and is refused\n' +
+    'if it exits 0 without one — that is the shape of a run that never happened. vitest needs\n' +
+    'a pty and this check has none, so run it as `scripts/vp-test --run <file>` from the\n' +
+    'project root, never a bare `vpx vp test`.\n' +
+    'The check runs at the PROJECT ROOT, never in the task\'s app directory — a path or a\n' +
+    'runner that only resolves inside an app fails for a reason that reads like a bad path,\n' +
+    'so prefix an absolute `cd <dir> && ` when the check needs one ({"help":"complete"} for\n' +
+    'where it runs and the budget).',
+
+  'complete-evidence':
+    'WHAT EVIDENCE IS WORTH ANYTHING. "evidence" is prose: what you verified, against the\n' +
+    'NAMED artifact, fresh after the last change. A fix nothing failed for proves nothing:\n' +
+    'a BUG is fixed test-first — the test that reproduces it is written FIRST and seen\n' +
+    'failing before the fix, and the evidence names that test. When the check judged a\n' +
+    'captured log (see {"help":"complete"}), name that log in your "evidence" too.',
+
+  'complete-acs':
+    'WHAT COUNTS AS A VERIFIED CRITERION. ACs are the task\'s CONTRACT, not context, and none\n' +
+    'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
+    'record what you actually ran/read and what it showed —\n' +
     '"acChecks": [{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>"}],\n' +
-    'one entry per criterion. A bulk confirmation ("acDecisions": [1,2,3]) is REJECTED: an index\n' +
-    'says nothing about what was checked. A task with NO acs still has one criterion — its done-when.\n' +
-    'A BRANCH task (one with subtasks) is asked only about the criteria its subtasks do not cover:\n' +
-    'the page prints the parent ACs and the subtask ACs side by side, and YOU make the coverage call\n' +
-    '— "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each criterion a finished subtask\n' +
-    'already verified; everything else you verify here.\n' +
-    'If a criterion is NOT fulfilled, do not force it through and do not leave it to guesswork —\n' +
-    'spawn subtasks to fulfill it first: {"page":"split","task":"<short-id>"} or\n' +
-    '{"page":"extend","task":"<short-id>"} — BOTH add subtasks to this task, and a task with\n' +
-    'subtasks cannot complete while any child is not done (split is all-or-nothing), so neither\n' +
-    'is where an OUT-OF-SCOPE finding goes: that is {"page":"capture", ..., "confirm": true},\n' +
-    'which files at root in one call and leaves this task completable.\n' +
-    'ONE exception, and you must declare it: a SURVEY/PLAN task whose done-when is that the plan\n' +
-    'EXISTS (a census, a decision, a set of filed follow-ups) and whose children are work it does\n' +
-    'NOT perform. Re-send with "subtreeOwned": false. It lifts only the parent gate: you still\n' +
-    'verify EVERY criterion yourself, "acCoverage" is refused (nothing unfinished can carry a\n' +
-    'verification), and the stamp records the declaration plus the subtasks left open. If any\n' +
-    "criterion is really a subtask's outcome, this is an UMBRELLA — finish the subtasks instead.\n" +
-    'If new ACs/context landed on this task WHILE it was in-progress (a "PENDING REVIEW" banner),\n' +
-    're-read it — {"page":"work"} or {"page":"start"} — then add "acknowledgeReview": true once\n' +
-    'reconciled; complete refuses "done" until that flag is cleared.',
+    'one entry per criterion. A bulk confirmation ("acDecisions": [1,2,3]) is REJECTED: an\n' +
+    'index says nothing about what was checked. A task with NO acs still has one criterion —\n' +
+    'its done-when.\n' +
+    'A BRANCH task (one with subtasks) is asked only about the criteria its subtasks do not\n' +
+    'cover: the page prints the parent ACs and the subtask ACs side by side, and YOU make the\n' +
+    'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +
+    'criterion a finished subtask already verified; everything else you verify here.',
+
+  'complete-gate':
+    'WHEN THE TASK CANNOT COMPLETE YET. If a criterion is NOT fulfilled, do not force it\n' +
+    'through and do not leave it to guesswork — spawn subtasks to fulfill it first:\n' +
+    '{"page":"split","task":"<short-id>"} or {"page":"extend","task":"<short-id>"} — BOTH add\n' +
+    'subtasks to this task, and a task with subtasks cannot complete while any child is not\n' +
+    'done (split is all-or-nothing), so neither is where an OUT-OF-SCOPE finding goes: that\n' +
+    'is {"page":"capture", ..., "confirm": true}, which files at root in one call and leaves\n' +
+    'this task completable.\n' +
+    'ONE exception, and you must declare it: a SURVEY/PLAN task whose done-when is that the\n' +
+    'plan EXISTS (a census, a decision, a set of filed follow-ups) and whose children are\n' +
+    'work it does NOT perform. Re-send with "subtreeOwned": false. It lifts only the parent\n' +
+    'gate: you still verify EVERY criterion yourself, "acCoverage" is refused (nothing\n' +
+    'unfinished can carry a verification), and the stamp records the declaration plus the\n' +
+    'subtasks left open. If any criterion is really a subtask\'s outcome, this is an\n' +
+    'UMBRELLA — finish the subtasks instead.\n' +
+    'If new ACs/context landed on this task WHILE it was in-progress (a "PENDING REVIEW"\n' +
+    'banner), re-read it — {"page":"work"} or {"page":"start"} — then add\n' +
+    '"acknowledgeReview": true once reconciled; complete refuses "done" until that flag is\n' +
+    'cleared.',
 
   'fulfillment':
     'Confirm a message is addressed. When all linked tasks are done, this page surfaces the\n' +
