@@ -409,7 +409,13 @@ export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEd
 export function workerCommand(brief: WorkerBrief): WorkerCommand {
   if (brief.profile.backend === 'opencode') {
     const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? null;
-    const args = ['run', '--model', brief.model];
+    // `--print-logs` IS NOT DEBUG NOISE, IT IS THE ONLY CHANNEL. MEASURED 2026-09-24: `opencode run`
+    // against a CAPPED model printed `build · <model>` and NOTHING ELSE, then exited 0 — the cap
+    // (`AI_APICallError: Rate limit exceeded`) is written to the log stream, which is off unless
+    // this flag is set. So a capped account looked exactly like a worker that did nothing: no hold
+    // was ever taken, nothing waited for the reset, and the same account was spawned again on the
+    // next dispatch. USER, 2026-09-24: "I know for sure it is out of limits, so it must stop."
+    const args = ['run', '--print-logs', '--model', brief.model];
     // opencode's name for an effort level is a model `variant` ("provider-specific reasoning
     // effort"), so the same per-stage setting rides that flag there.
     if (brief.effort) args.push('--variant', brief.effort);

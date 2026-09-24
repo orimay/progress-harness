@@ -1,6 +1,6 @@
 import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Profile, RoleBinding, WorkerRole } from '../shared/protocol.ts';
+import type { LaneStep, Profile, WorkerRole } from '../shared/protocol.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { workerCommand } from './agent-runtime.ts';
@@ -61,16 +61,15 @@ afterEach(async () => {
 /**
  * The host's own spawn path, minus the subprocess: read the settings AS THEY ARE NOW
  * (`resolveAssignments`, exactly as `buildHarnessContext` does per spawn) and build the real
- * command line for it. `roles` is mutable so a test can change the binding mid-run the way
- * `setRoleBinding` does.
+ * command line for it. `steps` is mutable so a test can rewrite the lane's first step mid-run the
+ * way `setLaneStep` does.
  */
-function laneSpawner(roles: RoleBinding[], gate?: Promise<void>) {
+function laneSpawner(steps: LaneStep[], gate?: Promise<void>) {
   const workers: SpawnedWorker[] = [];
   const spawn = async (task: { id: unknown }): Promise<TaskSpawn> => {
     const assignments = resolveAssignments({
       profiles: [PROFILE],
-      roles,
-      activeProfile: 'default',
+      chains: [{ role: 'task', steps }],
       allRoles: ALL_ROLES,
       defaultModel: 'claude-sonnet-4-5',
     });
@@ -101,12 +100,12 @@ function laneSpawner(roles: RoleBinding[], gate?: Promise<void>) {
 describe('model + effort changed while a worker runs', () => {
   it('starts the NEXT worker on the model picked mid-run, carrying it on the command line', async () => {
     await insertTask(db, { title: 'the task being worked now', summary: 'running' }, NO_EMBED);
-    const roles: RoleBinding[] = [{ role: 'task', profile: 'default', model: 'claude-sonnet-4-5' }];
+    const steps: LaneStep[] = [{ profile: 'default', model: 'claude-sonnet-4-5' }];
     let release: () => void = () => undefined;
     const gate = new Promise<void>(resolve => {
       release = resolve;
     });
-    const lane = laneSpawner(roles, gate);
+    const lane = laneSpawner(steps, gate);
 
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -117,8 +116,8 @@ describe('model + effort changed while a worker runs', () => {
     expect(lane.workers[0].argv).toContain('claude-sonnet-4-5');
 
     // The user switches model AND effort on the Board while that worker is mid-run: exactly the
-    // write `setRoleBinding` performs.
-    roles[0] = { role: 'task', profile: 'default', model: 'claude-opus-5', effort: 'max' };
+    // write `setLaneStep` performs on step 0.
+    steps[0] = { profile: 'default', model: 'claude-opus-5', effort: 'max' };
     // A second task is waiting, so the lane has somewhere to apply the new choice.
     await insertTask(db, { title: 'the task after it', summary: 'next' }, NO_EMBED);
     await settle(150);
@@ -153,14 +152,12 @@ describe('model + effort changed while a worker runs', () => {
 
   it('never kills or retargets the worker already running — it finishes on its original model', async () => {
     await insertTask(db, { title: 'worker already running on this', summary: 'running' }, NO_EMBED);
-    const roles: RoleBinding[] = [
-      { role: 'task', profile: 'default', model: 'claude-sonnet-4-5', effort: 'low' },
-    ];
+    const steps: LaneStep[] = [{ profile: 'default', model: 'claude-sonnet-4-5', effort: 'low' }];
     let release: () => void = () => undefined;
     const gate = new Promise<void>(resolve => {
       release = resolve;
     });
-    const lane = laneSpawner(roles, gate);
+    const lane = laneSpawner(steps, gate);
 
     const sup = createTaskSupervisor({
       connect: () => Promise.resolve(db),
@@ -172,10 +169,10 @@ describe('model + effort changed while a worker runs', () => {
     expect(startedWith).toContain('claude-sonnet-4-5');
     expect(startedWith).toContain('low');
 
-    // Change the binding to something quite different, twice, while that worker runs.
-    roles[0] = { role: 'task', profile: 'default', model: 'claude-opus-5', effort: 'max' };
+    // Change the step to something quite different, twice, while that worker runs.
+    steps[0] = { profile: 'default', model: 'claude-opus-5', effort: 'max' };
     await settle(120);
-    roles[0] = { role: 'task', profile: 'default', model: 'claude-haiku-4-5' };
+    steps[0] = { profile: 'default', model: 'claude-haiku-4-5' };
     await settle(120);
 
     // NOT killed, NOT restarted, NOT retargeted: same single worker, same argv it started with.
@@ -195,25 +192,24 @@ describe('model + effort changed while a worker runs', () => {
   });
 
   it('resolves the model at spawn time, so the level a model does not offer is never inherited', () => {
-    // `resolveAssignments` is what every spawn reads; a binding change is visible to the very next
-    // call and to nothing else.
-    const roles: RoleBinding[] = [{ role: 'task', profile: 'default', model: 'claude-sonnet-4-5' }];
+    // `resolveAssignments` is what every spawn reads; a change to the lane's first step is visible
+    // to the very next call and to nothing else.
+    const steps: LaneStep[] = [{ profile: 'default', model: 'claude-sonnet-4-5' }];
     const read = () =>
       resolveAssignments({
         profiles: [PROFILE],
-        roles,
-        activeProfile: 'default',
+        chains: [{ role: 'task', steps }],
         allRoles: ALL_ROLES,
         defaultModel: 'claude-sonnet-4-5',
       }).task;
 
     expect(read()?.model).toBe('claude-sonnet-4-5');
     expect(read()?.effort).toBeUndefined();
-    roles[0] = { role: 'task', profile: 'default', model: 'claude-opus-5', effort: 'xhigh' };
+    steps[0] = { profile: 'default', model: 'claude-opus-5', effort: 'xhigh' };
     expect(read()?.model).toBe('claude-opus-5');
     expect(read()?.effort).toBe('xhigh');
-    // No effort in the binding = no `--effort` on the command line at all (the CLI's own default).
-    roles[0] = { role: 'task', profile: 'default', model: 'claude-opus-5' };
+    // No effort in the step = no `--effort` on the command line at all (the CLI's own default).
+    steps[0] = { profile: 'default', model: 'claude-opus-5' };
     const asg = read();
     const { args } = workerCommand({
       role: 'task',

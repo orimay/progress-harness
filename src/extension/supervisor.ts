@@ -893,7 +893,9 @@ export function judgeCommand(
     // prompt asks it to read, and the tracker is not reachable from it either way (no `guide` shim
     // on this child's PATH, unlike a worker's).
     const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
-    return { cmd: base, args: ['run', '--model', model], env: {} };
+    // `--print-logs` so a cap, or any other provider error, is said out loud rather than
+    // leaving an empty answer and a 0 exit — see `workerCommand` for what that cost.
+    return { cmd: base, args: ['run', '--print-logs', '--model', model], env: {} };
   }
   const args = ['-p', '--model', model, '--output-format', 'text', '--allowedTools', JUDGE_TOOLS];
   // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`) sends

@@ -15,7 +15,6 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { profileLabel } from '../useBoard';
   import AccountGroups from './AccountGroups.vue';
-  import FallbackChains from './FallbackChains.vue';
   import RoleBindings from './RoleBindings.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
@@ -52,11 +51,6 @@
 
 <template>
   <RoleBindings
-    :dev="dev"
-    :send="send"
-  />
-
-  <FallbackChains
     :dev="dev"
     :send="send"
   />

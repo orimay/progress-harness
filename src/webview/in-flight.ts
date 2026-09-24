@@ -63,16 +63,18 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
     case 'signInAccount':
     case 'useAccount':
       return intent.accountId;
-    // A fallback rule is one row per (capped account, model), and the rows sit under each other:
-    // keyed on the account alone, setting one row's stand-in would grey out its neighbours.
-    case 'setFallbackRule':
-      return `${intent.from}:${intent.fromModel ?? ''}`;
     case 'setProfileEnabled':
       return intent.profile;
     case 'forgetIncapability':
       return `${intent.profile}:${intent.model}`;
-    case 'setRoleBinding':
-      return intent.role;
+    // ONE KEY PER ROW OF ONE LANE. A lane's steps sit under each other and each saves on its own,
+    // so keying on the role alone would grey out a whole chain while one row's model is being
+    // written. A move keys on the row that was GRABBED, which is the one the user is waiting on.
+    case 'removeLaneStep':
+    case 'setLaneStep':
+      return `${intent.role}:${intent.index}`;
+    case 'moveLaneStep':
+      return `${intent.role}:${intent.from}`;
     case 'setTrackerRoot':
       return intent.dir;
     case 'stopWorker':

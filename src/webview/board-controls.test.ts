@@ -71,14 +71,15 @@ describe('a control that paints a value still names its purpose', () => {
     }
   }
 
-  for (const role of ['Triage', 'Task', 'Validate']) {
-    it(`the account dropdown for ${role} work names the role`, () => {
+  for (const role of ['triage worker', 'task worker', 'validate worker']) {
+    it(`the account dropdown on a row of the ${role} chain names the lane`, () => {
       expect(profileSelectLabel(role)).toContain(role);
       const title = profileSelectTitle(role);
       expect(title).toContain(role);
-      // “off” is a real option and the least obvious one, so it is spelled out.
-      expect(title).toMatch(/off/);
-      expect(title).toMatch(/unrun/);
+      // A switched-off account is still pickable and is the least obvious option, so what it does
+      // is spelled out rather than left to the pill on the row.
+      expect(title).toMatch(/switched off/);
+      expect(title).toMatch(/row below/);
     });
   }
 

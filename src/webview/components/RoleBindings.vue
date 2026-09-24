@@ -2,25 +2,11 @@
   import { tv } from 'tailwind-variants';
   import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { computed } from 'vue';
-  import type {
-    BoardSnapshot,
-    EffortLevel,
-    ProfileBackend,
-    WebviewIntent,
-    WorkerRole,
-  } from '../../shared/protocol.ts';
+  import type { BoardSnapshot, WebviewIntent, WorkerRole } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
-  import {
-    backendLabel,
-    bindingFor,
-    effortFor,
-    fallbackChoice,
-    modelsLoading,
-    optionsFor,
-    profileIntent,
-  } from '../useBoard';
-  import RoleRow from './RoleRow.vue';
+  import { backendLabel, modelsLoading } from '../useBoard';
+  import LaneChainCard from './LaneChainCard.vue';
 
   const props = defineProps<{
     dev: BoardSnapshot['dev'] | undefined;
@@ -55,52 +41,11 @@
     })),
   );
 
-  const backendOf = (role: WorkerRole): ProfileBackend | undefined =>
-    profiles.value.find(p => p.name === bindingFor(props.dev, role)?.profile)?.backend;
-
-  const offlineFor = (role: WorkerRole) => {
-    const backend = backendOf(role);
-    return backend ? fallbackChoice(props.dev, backend) : false;
-  };
-
   const locateOpencode = () => props.send({ type: 'pickOpencode' });
 
   /** The host opens a native file picker for this and answers only once it closes, so the wait is
    *  as long as the user takes — exactly the case where a second press must not open a second. */
   const locateBusy = computed(() => isBusy(controlKey('pickOpencode')));
-
-  const onProfile = (role: WorkerRole, name: string) => {
-    props.send(profileIntent(role, name));
-  };
-
-  const onModel = (role: WorkerRole, model: string) => {
-    const b = bindingFor(props.dev, role);
-    if (!b || b.profile === 'off') return;
-    // The new model has its OWN effort levels: carry the current one over only if it offers it,
-    // never leave a level set that this model would reject.
-    const levels = optionsFor(props.dev, role).find(m => m.id === model)?.effortLevels ?? [];
-    const keep = b.effort && levels.includes(b.effort) ? b.effort : undefined;
-    props.send({
-      type: 'setRoleBinding',
-      role,
-      profile: b.profile,
-      model,
-      ...(keep ? { effort: keep } : {}),
-    });
-  };
-
-  const onEffort = (role: WorkerRole, eff: { model: string; effort: string }) => {
-    const b = bindingFor(props.dev, role);
-    if (b && b.profile !== 'off')
-      props.send({
-        type: 'setRoleBinding',
-        role,
-        profile: b.profile,
-        model: eff.model,
-        // '' is the "cli default" option: send no effort at all so the CLI decides.
-        ...(eff.effort ? { effort: eff.effort as EffortLevel } : {}),
-      });
-  };
 
   const uiFn = tv({
     slots: {
@@ -141,7 +86,11 @@
 <template>
   <section :class="ui.section()">
     <div :class="ui.head()">
-      <span :class="ui.title()">Who does each kind of work</span>
+      <span
+        :class="ui.title()"
+        title="Each lane runs the first row of its list that it can. A row below is a stand-in, reached when everything above it is capped, signed out, switched off, or cannot do what the work needs."
+        >Who does each kind of work</span
+      >
       <span
         v-if="dev?.opencodePath"
         :class="ui.locatePath()"
@@ -191,24 +140,18 @@
         v-else-if="profiles.length === 0"
         :class="ui.none()"
       >
-        No account is in use yet — pick one below with “Use this account”, then bind it to the
+        No account is in use yet — pick one below with “Use this account”, then add it to the
         triage and task lanes.
       </div>
 
-      <RoleRow
+      <LaneChainCard
         v-for="m in ROLE_META"
         :key="m.role"
+        :dev="dev"
         :role="m.role"
         :label="m.label"
         :hint="m.hint"
-        :profiles="profiles"
-        :binding="bindingFor(dev, m.role) ?? { role: m.role, profile: 'off' }"
-        :models="optionsFor(dev, m.role)"
-        :offline="offlineFor(m.role)"
-        :effort="effortFor(dev, m.role)"
-        @profile="(name: string) => onProfile(m.role, name)"
-        @model="(model: string) => onModel(m.role, model)"
-        @effort="(eff: { model: string; effort: string }) => onEffort(m.role, eff)"
+        :send="send"
       />
 
       <div

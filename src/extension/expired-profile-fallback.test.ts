@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { FallbackRule, Profile } from '../shared/protocol.ts';
+import type { LaneStep, Profile } from '../shared/protocol.ts';
 import { AuthStatusCache } from './auth-status.ts';
-import type { WorkerAssignment } from './harness.ts';
 import { clearAllSessionLimits, noteSessionLimit, pickFor } from './session-limit.ts';
 import { lockedOutReply, ruleOnExit, type ExitFacts } from './supervisor.ts';
 
@@ -38,18 +37,17 @@ const personal = claude('claude:personal', ['claude-sonnet-5']);
 const spare = claude('claude:spare', ['claude-haiku-4-5-20251001']);
 const profiles = [work, personal, spare];
 
-const asg = (profile: Profile): WorkerAssignment => ({
-  role: 'task',
-  profile,
-  model: profile.models[0],
-});
+const head: LaneStep = { profile: 'claude:work', model: 'claude-opus-5' };
+const toPersonal: LaneStep = { profile: 'claude:personal', model: 'claude-sonnet-5' };
+const toSpare: LaneStep = { profile: 'claude:spare', model: 'claude-haiku-4-5-20251001' };
 
-/** The task lane's own call, with only the expired-account half varied. */
-const pick = (opts: { fallbacks: FallbackRule[]; out: string[]; disabled?: string[] }) =>
+/** The task lane's own call, with only the expired-account half varied. Step 0 is the dead account
+ *  every case here starts from; `steps` is the rest of the lane's chain below it. */
+const pick = (opts: { steps?: LaneStep[]; out: string[]; disabled?: string[] }) =>
   pickFor({
-    assignment: asg(work),
+    role: 'task',
+    steps: [head, ...(opts.steps ?? [])],
     profiles,
-    fallbacks: opts.fallbacks,
     disabledProfiles: opts.disabled ?? [],
     signedOut: p => opts.out.includes(p.name),
     defaultModel: 'claude-opus-5',
@@ -74,7 +72,7 @@ beforeEach(() => {
 describe('a profile whose credentials have expired, WITH a fallback configured', () => {
   it('runs the same work under the stand-in instead of stopping', () => {
     const choice = pick({
-      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
+      steps: [toPersonal],
       out: ['claude:work'],
     });
     expect(choice.assignment?.profile.name).toBe('claude:personal');
@@ -86,7 +84,7 @@ describe('a profile whose credentials have expired, WITH a fallback configured',
   /** USER RULING, 2026-09-21: no silent fallback. The move names both ends and the reason. */
   it('says whose budget it is spending and why, rather than moving quietly', () => {
     const choice = pick({
-      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
+      steps: [toPersonal],
       out: ['claude:work'],
     });
     expect(choice.why).toBe('signedOut');
@@ -95,25 +93,22 @@ describe('a profile whose credentials have expired, WITH a fallback configured',
     expect(choice.reason).toContain('running claude:personal');
   });
 
-  /** The same walk the cap takes: a hop that cannot serve is stepped over, not treated as the end
+  /** The same walk the cap takes: a step that cannot serve is stepped over, not treated as the end
    *  of the chain — so an expired account behind an expired account still lands somewhere. */
-  it('walks past a fallback that is itself expired, disabled or capped', () => {
-    const chain: FallbackRule[] = [
-      { from: 'claude:work', to: 'claude:personal' },
-      { from: 'claude:personal', to: 'claude:spare' },
-    ];
+  it('walks past a step that is itself expired, disabled or capped', () => {
+    const chain = [toPersonal, toSpare];
     expect(
-      pick({ fallbacks: chain, out: ['claude:work', 'claude:personal'] }).assignment?.profile.name,
+      pick({ steps: chain, out: ['claude:work', 'claude:personal'] }).assignment?.profile.name,
     ).toBe('claude:spare');
     expect(
-      pick({ fallbacks: chain, out: ['claude:work'], disabled: ['claude:personal'] }).assignment
+      pick({ steps: chain, out: ['claude:work'], disabled: ['claude:personal'] }).assignment
         ?.profile.name,
     ).toBe('claude:spare');
     noteSessionLimit({
       profile: 'claude:personal',
       limit: { kind: 'session', raw: "You've hit your session limit" },
     });
-    expect(pick({ fallbacks: chain, out: ['claude:work'] }).assignment?.profile.name).toBe(
+    expect(pick({ steps: chain, out: ['claude:work'] }).assignment?.profile.name).toBe(
       'claude:spare',
     );
   });
@@ -125,10 +120,7 @@ describe('a profile whose credentials have expired, WITH a fallback configured',
    * task.
    */
   it('gives the judge a live account to answer from', async () => {
-    const judge = pick({
-      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
-      out: ['claude:work'],
-    }).assignment;
+    const judge = pick({ steps: [toPersonal], out: ['claude:work'] }).assignment;
     expect(judge?.profile.name).toBe('claude:personal');
     const verdict = await ruleOnExit(exitOf(), {
       // The stand-in is signed in, so it rules on the run instead of answering EXPIRED.
@@ -171,20 +163,17 @@ describe('a profile whose credentials have expired, WITH a fallback configured',
 
 describe('the same expired profile with NO usable fallback', () => {
   it('names the account and both ways out, rather than blaming the work', () => {
-    const choice = pick({ fallbacks: [], out: ['claude:work'] });
+    const choice = pick({ out: ['claude:work'] });
     expect(choice.assignment).toBeUndefined();
     expect(choice.why).toBe('signedOut');
     expect(choice.reason).toContain('claude:work');
-    expect(choice.reason).toContain('no fallback is configured');
+    expect(choice.reason).toContain('no step below it');
     expect(choice.reason).toContain('sign it in');
   });
 
-  it('refuses a chain whose every hop is itself signed out', () => {
+  it('refuses a chain whose every step is itself signed out', () => {
     const choice = pick({
-      fallbacks: [
-        { from: 'claude:work', to: 'claude:personal' },
-        { from: 'claude:personal', to: 'claude:spare' },
-      ],
+      steps: [toPersonal, toSpare],
       out: ['claude:work', 'claude:personal', 'claude:spare'],
     });
     expect(choice.assignment).toBeUndefined();
@@ -192,9 +181,9 @@ describe('the same expired profile with NO usable fallback', () => {
     expect(choice.reason).toContain('signed out as well');
   });
 
-  it('refuses a fallback the user has switched off, and says which', () => {
+  it('refuses a step the user has switched off, and says which', () => {
     const choice = pick({
-      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
+      steps: [toPersonal],
       out: ['claude:work'],
       disabled: ['claude:personal'],
     });
@@ -274,7 +263,7 @@ describe('the lanes and the judge actually walk it', () => {
     expect(body).toContain('try {');
     expect(body).toContain('catch (err) {');
     // The retry may not out-walk the chain it follows.
-    expect(body).toContain('} while (dead.size <= MAX_FALLBACK_HOPS);');
+    expect(body).toContain('} while (dead.size <= steps.length);');
   });
 
   /** The memory is the fix past the first spawn: a refusal is LEARNED, so the very next ruling —

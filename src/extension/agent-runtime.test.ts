@@ -69,7 +69,7 @@ describe('worker command carries the chosen effort level', () => {
         profile: { name: 'oc', backend: 'opencode', models: [] },
       }),
     );
-    expect(args.slice(0, 3)).toEqual(['run', '--model', 'opencode-go/glm-5.3']);
+    expect(args.slice(0, 4)).toEqual(['run', '--print-logs', '--model', 'opencode-go/glm-5.3']);
     const i = args.indexOf('--variant');
     expect(args[i + 1]).toBe('max');
   });

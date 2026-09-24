@@ -1,9 +1,12 @@
 import {
   type BoardSnapshot,
   type BoardTask,
+  type EffortLevel,
   LanePhase,
-  type RoleBinding,
+  type LaneChain,
+  type LaneStep,
   type WebviewIntentBody,
+  type WorkerRole,
 } from '../shared/protocol.ts';
 
 /**
@@ -109,24 +112,88 @@ function acknowledgeNoteOp(noteId: string): Optimistic {
 }
 
 /**
+ * Answering closes the question's time in the OPEN queue — the card's whole point, and the only
+ * thing the intent is guaranteed to do: the words are recorded, the question is not open any more.
+ * It is removed ONLY from `snapshot.questions` (what the Questions tab draws); the task's own list
+ * (`BoardTask.questions`) keeps it, answered, exactly where `TaskRow.vue` means it to stay — the
+ * one place an answer remains readable on the board. Painting the task's state over too would be a
+ * guess at what the tracker derives from the unanswered count; this is not a guess.
+ */
+function answerQuestionOp(questionId: string): Optimistic {
+  return snapshot => ({
+    ...snapshot,
+    questions: snapshot.questions.filter(q => q.id !== questionId),
+  });
+}
+
+/**
  * Settings writes: the host stores them and sends the whole board back, which is a full rebuild
  * for a change the webview can already describe exactly. `dev` absent means the board has not been
  * read yet, and then there is nothing to change optimistically either.
  */
-function setRoleBindingOp(
-  intent: Extract<WebviewIntentBody, { type: 'setRoleBinding' }>,
+function setLaneStepOp(
+  intent: Extract<WebviewIntentBody, { type: 'setLaneStep' }>,
 ): Optimistic {
-  const bound: RoleBinding = {
-    role: intent.role,
-    profile: intent.profile,
-    ...(intent.model === undefined ? {} : { model: intent.model }),
-    ...(intent.effort === undefined ? {} : { effort: intent.effort }),
-  };
   return snapshot => {
     if (!snapshot.dev) return snapshot;
-    const others = snapshot.dev.roles.filter(r => r.role !== bound.role);
-    return { ...snapshot, dev: { ...snapshot.dev, roles: [...others, bound] } };
+    const steps = [...(snapshot.dev.laneChains.find(c => c.role === intent.role)?.steps ?? [])];
+    if (intent.index < 0 || intent.index > steps.length) return snapshot;
+    const prev = steps[intent.index];
+    const profile = intent.profile ?? prev?.profile ?? '';
+    const step: LaneStep = {
+      profile,
+      model: intent.model ?? (profile === prev?.profile ? prev.model : ''),
+      ...(intent.effort ?? (profile === prev?.profile ? prev?.effort : undefined)
+        ? { effort: (intent.effort ?? prev?.effort) as EffortLevel }
+        : {}),
+      ...(intent.off ?? prev?.off ? { off: true } : {}),
+    };
+    // The host refuses a step with no model, so painting one here would show a row that the next
+    // snapshot silently takes away.
+    if (!step.profile || !step.model) return snapshot;
+    steps[intent.index] = step;
+    return { ...snapshot, dev: { ...snapshot.dev, laneChains: withLaneSteps(snapshot.dev.laneChains, intent.role, steps) } };
   };
+}
+
+function removeLaneStepOp(role: WorkerRole, index: number): Optimistic {
+  return snapshot => {
+    if (!snapshot.dev) return snapshot;
+    const steps = snapshot.dev.laneChains.find(c => c.role === role)?.steps ?? [];
+    if (index < 0 || index >= steps.length) return snapshot;
+    return {
+      ...snapshot,
+      dev: {
+        ...snapshot.dev,
+        laneChains: withLaneSteps(
+          snapshot.dev.laneChains,
+          role,
+          steps.filter((_, i) => i !== index),
+        ),
+      },
+    };
+  };
+}
+
+function moveLaneStepOp(role: WorkerRole, from: number, to: number): Optimistic {
+  return snapshot => {
+    if (!snapshot.dev) return snapshot;
+    const steps = [...(snapshot.dev.laneChains.find(c => c.role === role)?.steps ?? [])];
+    if (from < 0 || from >= steps.length || to < 0 || to >= steps.length || from === to)
+      return snapshot;
+    const [lifted] = steps.splice(from, 1);
+    steps.splice(to, 0, lifted);
+    return {
+      ...snapshot,
+      dev: { ...snapshot.dev, laneChains: withLaneSteps(snapshot.dev.laneChains, role, steps) },
+    };
+  };
+}
+
+/** The chains with one lane's steps replaced, the lane's own entry created if it had none. */
+function withLaneSteps(chains: LaneChain[], role: WorkerRole, steps: LaneStep[]): LaneChain[] {
+  const next = chains.map(c => (c.role === role ? { role, steps } : c));
+  return next.some(c => c.role === role) ? next : [...next, { role, steps }];
 }
 
 function setActiveProfileOp(name: string): Optimistic {
@@ -236,6 +303,8 @@ export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined
       return taskStateOp(intent.taskId, 'done', 'done');
     case 'moveTask':
       return moveTaskOp(intent);
+    case 'parkAnswer':
+      return answerQuestionOp(intent.questionId);
     case 'parkTask':
       return taskStateOp(intent.taskId, 'blocked', 'feedback');
     case 'reopenTask':
@@ -244,8 +313,12 @@ export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined
       return setActiveProfileOp(intent.name);
     case 'setPaused':
       return setPausedOp(intent.paused);
-    case 'setRoleBinding':
-      return setRoleBindingOp(intent);
+    case 'setLaneStep':
+      return setLaneStepOp(intent);
+    case 'removeLaneStep':
+      return removeLaneStepOp(intent.role, intent.index);
+    case 'moveLaneStep':
+      return moveLaneStepOp(intent.role, intent.from, intent.to);
     default:
       return undefined;
   }

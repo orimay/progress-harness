@@ -35,7 +35,7 @@ describe('visionCommand', () => {
 
   it('runs an opencode model through its own CLI, on the named model', () => {
     const oc: Profile = { name: 'opencode', backend: 'opencode', models: ['kimi-k2.6'] };
-    expect(visionCommand(oc, 'kimi-k2.6').args).toEqual(['run', '--model', 'kimi-k2.6']);
+    expect(visionCommand(oc, 'kimi-k2.6').args).toEqual(['run', '--print-logs', '--model', 'kimi-k2.6']);
   });
 
   // USER RULING, 2026-09-23: the hard limits are gone. A run is bounded by turns, the way a worker

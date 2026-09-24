@@ -10,7 +10,7 @@ import {
   type BoardTask,
   type DiscoveredAccount,
   type EffortLevel,
-  type FallbackRule,
+  type LaneStep,
   type ModelInfo,
   type Profile,
   type ProfileBackend,
@@ -25,17 +25,15 @@ export type Tone = 'active' | 'blocked' | 'done' | 'neutral' | 'ok' | 'open' | '
 
 const NEEDED: WorkerRole[] = ['triage', 'task'];
 
-/** All lanes ready: triage + task bound to a known, runnable profile AND a model. The model is not
- *  a detail here — a binding without one spawns nothing at all (`resolveAssignments`), so a board
- *  that called that ready would hide its own banner over a lane that never starts. */
+/** All lanes ready: triage + task have a first step on a known, runnable profile. A step always
+ *  names a model (`readLaneChains` drops one that does not), so a lane with a first step is a lane
+ *  that spawns — a board that called an empty chain ready would hide its own banner over a lane
+ *  that never starts. */
 export function isReady(dev: BoardSnapshot['dev'] | undefined): boolean {
-  const roles = dev?.roles ?? [];
   const names = new Set((dev?.profiles ?? []).map(p => p.name));
   return NEEDED.every(r => {
-    const b = roles.find(x => x.role === r);
-    return (
-      !!b && b.profile !== 'off' && !!b.model && names.has(b.profile) && backendOk(dev, b.profile)
-    );
+    const step = laneSteps(dev, r)[0];
+    return !!step && names.has(step.profile) && backendOk(dev, step.profile);
   });
 }
 
@@ -532,8 +530,39 @@ export function tabBadge(
 
 // ---------- Profiles / roles vocabulary ----------
 
-export function bindingFor(dev: BoardSnapshot['dev'] | undefined, role: WorkerRole) {
-  return dev?.roles.find(r => r.role === role);
+/** One lane's chain, top to bottom. Empty for a lane the user has not filled in — which is a lane
+ *  left unrun, and the only way to leave one unrun now. */
+export function laneSteps(
+  dev: BoardSnapshot['dev'] | undefined,
+  role: WorkerRole,
+): readonly LaneStep[] {
+  return dev?.laneChains?.find(c => c.role === role)?.steps ?? [];
+}
+
+export function stepAt(
+  dev: BoardSnapshot['dev'] | undefined,
+  role: WorkerRole,
+  index: number,
+): LaneStep | undefined {
+  return laneSteps(dev, role)[index];
+}
+
+/**
+ * WHICH STEP THE LANE ACTUALLY RUNS, as far as the board can tell: the first one that is neither
+ * switched off itself nor on a switched-off account. `undefined` when every step is off, which is
+ * a lane the user has switched off a row at a time rather than emptied.
+ *
+ * The HOST decides this for real — caps, expired tokens and refused spawns are things only it
+ * knows (`pickFor`) — so this is what the card SAYS, not what runs. It answers the one question
+ * the card must answer without a round trip: which row is `runs now` and which are stand-ins.
+ */
+export function runningStep(
+  dev: BoardSnapshot['dev'] | undefined,
+  role: WorkerRole,
+): number | undefined {
+  const off = new Set(dev?.disabledProfiles ?? []);
+  const at = laneSteps(dev, role).findIndex(st => !st.off && !off.has(st.profile));
+  return at === -1 ? undefined : at;
 }
 
 export function backendLabel(backend: ProfileBackend): string {
@@ -654,11 +683,13 @@ function sameModelId(id: string): string {
  *  if the CLI no longer lists it, so the selection never silently vanishes. When the binding's id
  *  is only an alias of a listed model (dated / suffixed id), the REAL row is used — never a bare id
  *  that would drop the model's capabilities and effort levels. */
-export function optionsFor(dev: BoardSnapshot['dev'] | undefined, role: WorkerRole): ModelInfo[] {
-  const b = bindingFor(dev, role);
-  const p = b ? dev?.profiles.find(x => x.name === b.profile) : undefined;
+export function modelsForProfile(
+  dev: BoardSnapshot['dev'] | undefined,
+  profile: string,
+  model?: string,
+): ModelInfo[] {
+  const p = dev?.profiles.find(x => x.name === profile);
   const list = p ? modelChoicesFor(dev, p.backend) : [];
-  const model = b?.model;
   if (!model) return list;
   const linedUp = list.find(m => m.id === model || sameModelId(m.id) === sameModelId(model));
   if (linedUp) return list;
@@ -713,15 +744,6 @@ export function modelBadges(
   return chips;
 }
 
-/** The effort a role's binding is set to, or null when unset (CLI default). */
-export function effortFor(
-  dev: BoardSnapshot['dev'] | undefined,
-  role: WorkerRole,
-): EffortLevel | null {
-  const b = bindingFor(dev, role);
-  return b?.effort ?? null;
-}
-
 /** True when a backend's roster came from the fallback (CLI unreachable) rather than the live CLI. */
 export function fallbackChoice(
   dev: BoardSnapshot['dev'] | undefined,
@@ -730,65 +752,68 @@ export function fallbackChoice(
   return dev?.modelChoices.find(m => m.backend === backend)?.source === 'fallback';
 }
 
-// ---------- Changing a role's profile / model / effort ----------
+// ---------- Editing one step of one lane ----------
 
 /**
- * The `setRoleBinding` intent for pointing a role at another ACCOUNT. It carries the profile and
- * NOTHING ELSE: picking an account must never pick a model too. It used to send the first model of
- * that backend's roster (Fable, at the head of the claude list), so a switch of account silently
- * re-pointed the lane at a model nobody chose and the next worker started spending on it. With no
- * model in the frame the picker reads "select a model…" and the lane stays unrun until the user
- * picks one — see `resolveAssignments`, which refuses to spawn a modelless binding.
+ * The `setLaneStep` intent for pointing a step at another MODEL — the ONLY gesture that can create
+ * a step, because a step names a model or it is not a step (see `LaneStep`).
+ *
+ * `profile` is passed in rather than read off the snapshot: a row the user is still filling in has
+ * picked an account and nothing else, and that account exists only in the card until this frame is
+ * sent. The new model has its OWN effort levels, so the level currently stored is carried over only
+ * when the new model offers it, never left set to one that model would reject.
  */
-export function profileIntent(role: WorkerRole, profile: string): WebviewIntent {
-  return { type: 'setRoleBinding', role, profile };
-}
-
-/**
- * The `setRoleBinding` intent for pointing a role at another MODEL, or null when the role has no
- * profile bound (nothing to retarget). It lives here because two places change the same binding
- * now — the Profiles tab and the Board's next-worker control — and they must build the identical
- * frame: the new model has its OWN effort levels, so the currently bound level is carried over
- * only when the new model offers it, never left set to a level that model would reject.
- */
-export function modelIntent(
-  dev: BoardSnapshot['dev'] | undefined,
-  role: WorkerRole,
-  model: string,
-): null | WebviewIntent {
-  const b = bindingFor(dev, role);
-  if (!b || b.profile === 'off') return null;
-  const levels = optionsFor(dev, role).find(m => m.id === model)?.effortLevels ?? [];
-  const keep = b.effort && levels.includes(b.effort) ? b.effort : undefined;
+export function modelIntent(opts: {
+  dev: BoardSnapshot['dev'] | undefined;
+  role: WorkerRole;
+  index: number;
+  profile: string;
+  model: string;
+}): WebviewIntent {
+  const prev = stepAt(opts.dev, opts.role, opts.index);
+  const keep =
+    prev?.profile === opts.profile &&
+    prev?.effort &&
+    (modelsForProfile(opts.dev, opts.profile).find(m => m.id === opts.model)?.effortLevels ?? [])
+      .includes(prev.effort)
+      ? prev.effort
+      : undefined;
   return {
-    type: 'setRoleBinding',
-    role,
-    profile: b.profile,
-    model,
+    type: 'setLaneStep',
+    role: opts.role,
+    index: opts.index,
+    profile: opts.profile,
+    model: opts.model,
     ...(keep ? { effort: keep } : {}),
   };
 }
 
 /**
- * The `setRoleBinding` intent for picking an EFFORT level, or null when the role is unbound. The
- * model rides along so the write stays atomic right after a model change (the snapshot has not
- * come back yet when the level is clicked). `''` is the "cli default" choice: the frame then
- * carries no effort at all, so the CLI decides.
+ * The `setLaneStep` intent for picking an EFFORT level. The model rides along so the write stays
+ * atomic right after a model change (the snapshot has not come back yet when the level is
+ * clicked). `''` is the "cli default" choice: the frame then carries no effort at all, so the CLI
+ * decides — and the host, which merges onto the stored step, is told so by the empty string.
  */
-export function effortIntent(
-  dev: BoardSnapshot['dev'] | undefined,
-  role: WorkerRole,
-  pick: { model: string; effort: string },
-): null | WebviewIntent {
-  const b = bindingFor(dev, role);
-  if (!b || b.profile === 'off') return null;
+export function effortIntent(opts: {
+  role: WorkerRole;
+  index: number;
+  profile: string;
+  pick: { model: string; effort: string };
+}): WebviewIntent {
   return {
-    type: 'setRoleBinding',
-    role,
-    profile: b.profile,
-    model: pick.model,
-    ...(pick.effort ? { effort: pick.effort } : {}),
+    type: 'setLaneStep',
+    role: opts.role,
+    index: opts.index,
+    profile: opts.profile,
+    model: opts.pick.model,
+    ...(opts.pick.effort ? { effort: opts.pick.effort as EffortLevel } : {}),
   };
+}
+
+/** Switch ONE ROW off, leaving it in the chain — the per-step half of the two off switches. The
+ *  account-wide one (`setProfileEnabled`) is unchanged and still lives on the Profiles tab. */
+export function stepOffIntent(role: WorkerRole, index: number, off: boolean): WebviewIntent {
+  return { type: 'setLaneStep', role, index, off };
 }
 
 /* ------------------------------------------------------------------ tracker root picker ------ */
@@ -927,13 +952,65 @@ export function effortLevelTitle(lane: string, level: string): string {
     : `Pass no effort flag at all: the CLI picks how hard the model thinks for the next ${lane}.`;
 }
 
-/** The account/profile dropdown on a role row. `role` is the painted role label, e.g. "Triage". */
+/** The account dropdown on one row of a lane's chain. `role` is the painted lane label, e.g.
+ *  "triage worker". */
 export function profileSelectLabel(role: string): string {
-  return `Account that runs ${role} work`;
+  return `Account that runs this row of the ${role} chain`;
 }
 
 export function profileSelectTitle(role: string): string {
-  return `Which signed-in account runs ${role} work — or “off”, to leave ${role} work unrun. Accounts are detected from the CLIs on this machine and listed below.`;
+  return (
+    `Which account this row of the ${role} chain runs as. Accounts are detected from the CLIs on ` +
+    'this machine. Every one of them is offered, including an account switched off on this tab: ' +
+    'the lane steps over a row it cannot run and tries the row below it instead.'
+  );
+}
+
+/**
+ * WHAT ONE ROW OF A LANE'S CHAIN IS DOING RIGHT NOW, in the words the card shows — user ruling,
+ * 2026-09-21, still binding: no silent fallback. A lane that is running its second choice says so
+ * where it is configured, not only in the log after the fact.
+ *
+ * ONLY WHAT THE BOARD CAN HONESTLY SEE. The two off switches are settings, so they are stated
+ * flatly. A cap, an expired sign-in or a refused spawn is known to the HOST at the moment of the
+ * spawn (`pickFor`) and can move the work further down between two frames — so a row below the
+ * first live one reads "stands in", never "will not run".
+ */
+export function stepStanding(opts: {
+  index: number;
+  running: number | undefined;
+  off: boolean;
+  accountOff: boolean;
+}): { label: string; title: string; tone: 'off' | 'runs' | 'standby' } {
+  if (opts.off)
+    return {
+      label: 'switched off',
+      title:
+        'This row is switched off. It stays in the chain and is stepped over — switch it back on to let this lane run it again.',
+      tone: 'off',
+    };
+  if (opts.accountOff)
+    return {
+      label: 'account switched off',
+      title:
+        'This account is switched off for everything, on the Profiles tab below. The row stands and the lane runs the next one it can.',
+      tone: 'off',
+    };
+  if (opts.running === opts.index)
+    return {
+      label: 'runs now',
+      title:
+        'The row this lane starts its next worker from. A cap, an expired sign-in or a refused spawn moves the work down the chain at the moment of the spawn, and the log and the activity feed say so when it does.',
+      tone: 'runs',
+    };
+  return {
+    label: 'stands in',
+    title:
+      opts.running === undefined
+        ? 'Every row of this lane is switched off, so the lane runs nothing. Switch one back on.'
+        : `A stand-in: this lane runs row #${opts.running + 1} unless it cannot serve — capped, signed out, or unable to do what the work needs — and then it walks down to this one.`,
+    tone: 'standby',
+  };
 }
 
 /**
@@ -1387,41 +1464,6 @@ export function taskLinkTitle(taskId: string, summary?: string): string {
 }
 
 /**
- * ── FALLBACK CHAINS, AS THE PROFILES TAB SHOWS THEM ─────────────────────────────────────────────
- *
- * The SAME walk the host performs when a lane cannot serve (`extension/session-limit.ts`'s
- * `pickFor`), done here over the same settings, so the editor shows what will really happen rather
- * than a drawing of the user's intention. Kept pure and in this file for the same reason every
- * other board derivation is: it is asserted on directly, and the component that paints it is left
- * with no decisions in it.
- *
- * USER RULING, 2026-09-22: "and those fallbacks may have fallbacks of their own." So this returns
- * the whole chain, in order, each hop carrying whether it is USABLE and why not when it is not —
- * the refusals the host makes, in the same words, because a rule that will be refused at 2am should
- * say so while the user is looking at it.
- *
- * A SKIPPED HOP IS NOT A STOPPED CHAIN. A switched-off account (`disabledProfiles`) is drawn, marked
- * skipped, and the walk carries on through it — user ruling, 2026-09-22: "then it is just skipped
- * to a further fallback". Only a `blocked` hop ends the chain.
- *
- * SIGHT IS DRAWN TOO. `sees` says whether that hop could read an image, so a chain whose every hop
- * is blind can say so where it is configured rather than at the moment a task needs it.
- */
-export const MAX_CHAIN_HOPS = 8;
-
-export interface ChainHop {
-  /** The profile this hop runs, and the model it would run. */
-  profile: string;
-  model?: string;
-  /** Absent = this hop is fine. Present = the chain STOPS here, and this is the sentence why. */
-  blocked?: string;
-  /** This account is switched off: drawn, passed over, and the walk goes on. */
-  skipped?: boolean;
-  /** Whether this hop can read images, when the caller asked (`canSee`). */
-  sees?: boolean;
-}
-
-/**
  * CAN THIS PAIR READ AN IMAGE, as far as the editor can tell — the mirror of the host's `modelCan`
  * (`extension/model-capability.ts`), over the roster the host already sent and the incapabilities
  * it already observed. The host is the authority; this exists so a chain can be drawn sighted or
@@ -1443,64 +1485,6 @@ export function canSeeImages(
   return listed.capabilities.includes('vision');
 }
 
-export function fallbackChain(opts: {
-  profiles: Profile[];
-  fallbacks: FallbackRule[];
-  disabledProfiles?: string[];
-  /** Answers "could this pair read an image?" — omitted when the caller does not care. */
-  canSee?: (profile: Profile, model: string) => boolean;
-  from: string;
-  fromModel?: string;
-}): ChainHop[] {
-  const byName = new Map(opts.profiles.map(p => [p.name, p]));
-  const disabled = new Set(opts.disabledProfiles ?? []);
-  const seen = new Set([`${opts.from}\u0000${opts.fromModel ?? ''}`]);
-  const hops: ChainHop[] = [];
-  let current = byName.get(opts.from);
-  let model = opts.fromModel;
-  if (!current) return hops;
-
-  for (let hop = 0; hop < MAX_CHAIN_HOPS; hop++) {
-    const rule =
-      opts.fallbacks.find(r => r.from === current?.name && r.fromModel === model) ??
-      opts.fallbacks.find(r => r.from === current?.name && !r.fromModel);
-    if (!rule) return hops;
-    const target = byName.get(rule.to);
-    if (!target) {
-      hops.push({ profile: rule.to, blocked: 'there is no such account any more' });
-      return hops;
-    }
-    if (!rule.toModel && target.backend !== current.backend) {
-      hops.push({
-        profile: target.name,
-        blocked: `runs ${target.backend}, not ${current.backend} — the two share no model ids, so this rule needs a model`,
-      });
-      return hops;
-    }
-    const next = rule.toModel ?? (target.models.includes(model ?? '') ? model : target.models[0]);
-    const pair = `${target.name}\u0000${next ?? ''}`;
-    if (seen.has(pair)) {
-      hops.push({
-        profile: target.name,
-        model: next,
-        blocked: 'the chain loops back here',
-      });
-      return hops;
-    }
-    seen.add(pair);
-    model = next;
-    hops.push({
-      profile: target.name,
-      model,
-      ...(disabled.has(target.name) ? { skipped: true } : {}),
-      ...(opts.canSee ? { sees: opts.canSee(target, model ?? '') } : {}),
-    });
-    current = target;
-  }
-  hops.push({ profile: '…', blocked: `a chain may be ${MAX_CHAIN_HOPS} accounts long, no more` });
-  return hops;
-}
-
 /**
  * CAN ANYTHING HERE READ AN IMAGE — asked before a file is accepted, not after it is stored.
  *
@@ -1515,19 +1499,13 @@ export function fallbackChain(opts: {
 export function anyLaneCanSee(dev: BoardSnapshot['dev'] | undefined): boolean {
   const profiles = dev?.profiles ?? [];
   const off = new Set(dev?.disabledProfiles ?? []);
-  const lanes = (dev?.roles ?? []).filter(r => r.profile && r.model);
-  if (!lanes.length) return true;
-  return lanes.some(lane => {
-    const p = profiles.find(x => x.name === lane.profile);
-    if (!p) return false;
-    if (!off.has(p.name) && canSeeImages(dev, p, lane.model as string)) return true;
-    return fallbackChain({
-      profiles,
-      fallbacks: dev?.fallbacks ?? [],
-      disabledProfiles: [...off],
-      canSee: (target, m) => canSeeImages(dev, target, m),
-      from: p.name,
-      fromModel: lane.model,
-    }).some(h => h.sees === true && !h.blocked && !h.skipped);
-  });
+  const chains = (dev?.laneChains ?? []).filter(c => c.steps.length);
+  if (!chains.length) return true;
+  return chains.some(chain =>
+    chain.steps.some(step => {
+      if (step.off || off.has(step.profile)) return false;
+      const p = profiles.find(x => x.name === step.profile);
+      return !!p && canSeeImages(dev, p, step.model);
+    }),
+  );
 }

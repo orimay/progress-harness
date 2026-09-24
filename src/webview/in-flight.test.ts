@@ -199,9 +199,19 @@ describe('the key a component builds and the key the store builds', () => {
       intent: { type: 'setActiveProfile', name: 'p1' },
     },
     { built: controlKey('deleteProfile', 'p1'), intent: { type: 'deleteProfile', name: 'p1' } },
+    // Keyed on LANE AND POSITION: the three controls of one row write the same step and wait as
+    // one, while the rows above and below stay live.
     {
-      built: controlKey('setRoleBinding', 'task'),
-      intent: { type: 'setRoleBinding', role: 'task', profile: 'p1' },
+      built: controlKey('setLaneStep', 'task:1'),
+      intent: { type: 'setLaneStep', role: 'task', index: 1, profile: 'p1', model: 'm' },
+    },
+    {
+      built: controlKey('removeLaneStep', 'task:1'),
+      intent: { type: 'removeLaneStep', role: 'task', index: 1 },
+    },
+    {
+      built: controlKey('moveLaneStep', 'task:1'),
+      intent: { type: 'moveLaneStep', role: 'task', from: 1, to: 0 },
     },
     { built: controlKey('setTrackerRoot', '/r'), intent: { type: 'setTrackerRoot', dir: '/r' } },
     // Keyed on the LANE, not on a value: one held lane being told to look again must not grey out
@@ -221,12 +231,20 @@ describe('the key a component builds and the key the store builds', () => {
     expect(controlKeyFor({ type: 'setPaused', paused: true })).toBe(
       controlKeyFor({ type: 'setPaused', paused: false }),
     );
-    // Same for a role row: the profile being chosen is the VALUE, the role is the control.
-    expect(controlKeyFor({ type: 'setRoleBinding', role: 'task', profile: 'a' })).toBe(
-      controlKeyFor({ type: 'setRoleBinding', role: 'task', profile: 'b' }),
+    // Same for a chain row: the account being chosen is the VALUE, the row is the control — and a
+    // row is a lane and a position, so the row below it is a different control.
+    expect(
+      controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'a', model: 'm' }),
+    ).toBe(controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'b', model: 'm' }));
+    expect(
+      controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'a', model: 'm' }),
+    ).not.toBe(
+      controlKeyFor({ type: 'setLaneStep', role: 'task', index: 1, profile: 'a', model: 'm' }),
     );
-    expect(controlKeyFor({ type: 'setRoleBinding', role: 'task', profile: 'a' })).not.toBe(
-      controlKeyFor({ type: 'setRoleBinding', role: 'triage', profile: 'a' }),
+    expect(
+      controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'a', model: 'm' }),
+    ).not.toBe(
+      controlKeyFor({ type: 'setLaneStep', role: 'triage', index: 0, profile: 'a', model: 'm' }),
     );
   });
 });
@@ -302,9 +320,11 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // screen (`image-preview.ts` is handed the `src` the small copy is painting), so there is no
   // host round trip to report and nothing a second press could duplicate.
   'ImagePreviewDialog.vue': ['closeImagePreview()', 'onBackdrop'],
-  // The picker that OPENS a per-model fallback row writes nothing: it adds a row to the card, and
-  // the row's own target picker is what reaches the host.
-  'FallbackChains.vue': ['(m: string) => openRow(r.profile.name, m)'],
+  // Opening the row at the bottom of a lane's chain writes NOTHING: the draft lives in the card
+  // until it names both an account and a model, and it is the model picker inside that row which
+  // reaches the host (user ruling, 2026-09-24: "Must be no preselected model on account, user must
+  // always pick manually, then it is saved").
+  'LaneChainCard.vue': ['adding = true'],
   // The flow board writes NOTHING: a stop is selected, a task is opened on the Tasks tab, and the
   // parked stop hands the reader to the Questions tab. All three only move the view.
   'FlowTab.vue': ['openTask(t.id)', "openTab('questions')"],

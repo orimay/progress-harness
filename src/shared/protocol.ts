@@ -89,7 +89,9 @@ export interface DiscoveredAccount {
   authWhy?: string;
 }
 
-/** Which profile (+ which of its models) does a given kind of work. */
+/** LEGACY, read once and never written: `progressHarness.roles`, the single binding a lane had
+ *  before `LaneChain` gave it a whole ordered list. Kept only so `migrateLaneChains` can read what
+ *  is already in the user's settings. */
 export interface RoleBinding {
   role: WorkerRole;
   profile: string;
@@ -100,6 +102,59 @@ export interface RoleBinding {
 }
 
 /**
+ * ── ONE LANE'S ORDERED PREFERENCE, AS THE USER WROTE IT ─────────────────────────────────────────
+ *
+ * USER RULING, 2026-09-24: "each lane should have its own set of profile/model fallbacks … Triage
+ * lane: work/sonnet-5, personal/sonnet-5, opencode/big-pickle, opencode/muse-spark-1.3. Of course,
+ * via a nice UI. Then we don't need complex fallback editor. And we can disable profiles or these
+ * rows individually, just causing them to fallback rather than disappear."
+ *
+ * So a lane is a LIST, not a binding plus a graph of rules keyed by (profile, model) that every
+ * lane shared. The graph could not express "triage prefers personal, task prefers work" without two
+ * rules that contradicted each other, and it could not be read off the screen either — the row a
+ * lane would actually run was three lookups away from the row the lane was bound to.
+ *
+ * Step 0 is what the lane runs. Every later step is what runs when the one above it cannot: capped,
+ * switched off at the account, switched off at the step, signed out, refused by the CLI, or unable
+ * to do what the work needs. The walk is `pickFor` in `extension/session-limit.ts`, and it is the
+ * same walk for all of those reasons because they are the same shape of problem.
+ *
+ * AN EMPTY CHAIN IS A LANE LEFT UNRUN — what `profile: 'off'` used to say on a `RoleBinding`.
+ *
+ * NO STEP MAY LACK A MODEL. User ruling, 2026-09-24: "Must be no preselected model on account, user
+ * must always pick manually, then it is saved." A stored step with no model is dropped as it is
+ * read (`loadLaneChains`) rather than filled in from a roster's head, which is how three lanes once
+ * came to spend on a model nobody picked.
+ */
+export interface LaneStep {
+  /** The account to run — a `Profile.name`. */
+  profile: string;
+  /** The model to run on it. Always explicit: the two CLIs share no model ids, so nothing is ever
+   *  guessed from a backend's roster. */
+  model: string;
+  /** Effort for this step's runs (claude `--effort`, opencode `--variant`); unset = CLI default. */
+  effort?: EffortLevel;
+  /**
+   * The user switched THIS STEP off — the per-row twin of `progressHarness.disabledProfiles`, which
+   * switches a whole account off everywhere. Both are stepped over and neither deletes anything:
+   * "we can disable profiles or these rows individually, just causing them to fallback rather than
+   * disappear."
+   */
+  off?: boolean;
+}
+
+/** One lane's chain, in preference order. */
+export interface LaneChain {
+  role: WorkerRole;
+  steps: LaneStep[];
+}
+
+/**
+ * LEGACY, read once by `migrateLaneChains` and never written again: `progressHarness.fallbacks`,
+ * the graph of stand-in rules that `LaneChain` replaced with one ordered list per lane. The history
+ * below is why the graph existed and is kept because every rule it describes is still honoured —
+ * as steps, after the migration walks it.
+ *
  * WHAT RUNS INSTEAD WHEN A PROFILE+MODEL IS CAPPED — one rule, written by the user.
  *
  * USER RULING, 2026-09-22: "We also want to be able to fallback to another profile in such case,
@@ -405,29 +460,42 @@ export type WebviewIntentBody =
    * was reloaded answers to nothing here and keeps its task `in_progress` forever.
    */
   | { type: 'setPaused'; paused: boolean }
-  | {
-      type: 'setRoleBinding';
-      role: WorkerRole;
-      profile: string;
-      model?: string;
-      effort?: EffortLevel;
-    }
   /**
-   * WHAT TO RUN WHEN `from` (optionally only on `fromModel`) CANNOT SERVE — out of budget, or
-   * unable to read what the work carries. `to: ''` removes the rule, so choosing and unchoosing a
-   * stand-in are the same gesture, and the panel's own remove button sends exactly that.
+   * ── EDITING ONE LANE'S CHAIN ────────────────────────────────────────────────────────────────
+   *
+   * Three intents over `LaneChain.steps`, one per gesture the lane card offers. Each one is applied
+   * by the host to the WHOLE chain in a single settings write, so an order change is never half
+   * applied and a step never lands between two writes of its neighbours.
+   *
+   * `index` is the step's position in the lane's own list, 0-based; step 0 is what the lane runs.
+   * An index the chain does not have is ignored rather than appended — the card and the host can be
+   * a frame apart, and a stale click must not invent a row.
+   *
+   * THERE IS NO "add step" INTENT. A row being filled in names no model yet, and a stored step with
+   * no model is not a step — user ruling, 2026-09-24: "Must be no preselected model on account,
+   * user must always pick manually, then it is saved." So the new row is a DRAFT in the card, and
+   * reaches settings as `setLaneStep` at `index === steps.length` once it names both.
    */
   | {
-      type: 'setFallbackRule';
-      from: string;
-      fromModel?: string;
-      to: string;
-      toModel?: string;
+      type: 'setLaneStep';
+      role: WorkerRole;
+      index: number;
+      /** A step given a NEW account keeps no model: the rosters are disjoint per backend, and even
+       *  within one the old id may be something this account cannot run. The card asks again. */
+      profile?: string;
+      /** `''` is never sent: a step with no model is not a step (see `LaneStep`). */
+      model?: string;
+      /** `''` means "the CLI's default" and clears the stored level. */
       effort?: EffortLevel;
+      off?: boolean;
     }
+  | { type: 'removeLaneStep'; role: WorkerRole; index: number }
+  /** Reorder within one lane. `from`/`to` are positions in the chain AFTER the step is lifted out,
+   *  which is what the up/down buttons compute. */
+  | { type: 'moveLaneStep'; role: WorkerRole; from: number; to: number }
   /** Switch a whole account on or off — user ruling, 2026-09-22: "we need to be able to switch off
    *  the whole profile […] then it is just skipped to a further fallback". Switching off leaves
-   *  every rule pointing at it exactly where it was; the chain steps over it and keeps walking. */
+   *  every step naming it exactly where it was; the chain steps over it and keeps walking. */
   | { type: 'setProfileEnabled'; profile: string; enabled: boolean }
   /** Forget a capability this model once denied having — the one way out for a model that gains
    *  sight in a later release. The roster re-claiming it does NOT clear it by itself. */
@@ -624,15 +692,15 @@ export interface BoardSnapshot {
     model: string;
     /** Configured worker profiles (selected model ids, account labels — never credentials). */
     profiles: Profile[];
-    /** Who does which kind of work. */
-    roles: RoleBinding[];
     /**
-     * WHAT RUNS WHEN A PROFILE CANNOT SERVE — capped, or blind to the file the work carries. The
-     * rules are the map (`progressHarness.fallbacks`); `disabledProfiles` is the switch that takes
-     * an account out of every chain without touching them; `observedIncapable` is what the host
-     * LEARNED from a run, which outranks any roster's claim about a model.
+     * WHO DOES WHICH KIND OF WORK, AND WHAT STANDS IN — one ordered chain per lane
+     * (`progressHarness.laneChains`). Step 0 is what the lane runs; the rest are its fallbacks, in
+     * the user's own order. `disabledProfiles` is the switch that takes a whole ACCOUNT out of
+     * every chain without touching any of them; `LaneStep.off` is the same switch on one row;
+     * `observedIncapable` is what the host LEARNED from a run, which outranks any roster's claim
+     * about a model.
      */
-    fallbacks: FallbackRule[];
+    laneChains: LaneChain[];
     disabledProfiles: string[];
     observedIncapable: ObservedIncapability[];
     activeProfile: string;

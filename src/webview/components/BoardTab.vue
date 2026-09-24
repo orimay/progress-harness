@@ -6,6 +6,7 @@
   import { isBlocked } from '../ownership';
   import { isReady } from '../useBoard';
   import ActivityDialog from './ActivityDialog.vue';
+  import ActivityPanel from './ActivityPanel.vue';
   import CountsGrid from './CountsGrid.vue';
   import RightNowPanel from './RightNowPanel.vue';
   import TrackerRootPicker from './TrackerRootPicker.vue';
@@ -20,12 +21,15 @@
    *                            lanes are working ON: how big the pool is, and how much of it this
    *                            window has finished, is the question a glance at the board asks.
    *   3. WHAT is happening? — is a worker running, and the one control that starts or stops it
-   *   4. WHAT has been done?— ONE BUTTON to the activity log. USER, 2026-09-22: _"who needs this
-   *                            wall shown by default?"_ — the feed used to sit open here, a few
-   *                            hundred lines of other people's sentences underneath the lanes, and
-   *                            it is the one thing on this tab nobody comes to the board FOR. It
-   *                            opens in `ActivityDialog`, which also walks back past this window's
-   *                            own feed into the tracker's work log as the reader scrolls.
+   *   4. WHAT has been done?— THE FEED, open, at the foot of the tab. USER, 2026-09-24: it belongs
+   *                            "always open on the board". This reverses the 2026-09-22 reading of
+   *                            _"who needs this wall shown by default?"_, which put it behind a
+   *                            dialog: the wall the question was about is the one nobody could
+   *                            escape, not the log itself, and a board that says a worker is
+   *                            running and nothing about what it has done answers half a question.
+   *                            The dialog stays as the door to the PAST — it walks back past this
+   *                            window's own feed into the tracker's work log as the reader scrolls,
+   *                            which a panel fed by the snapshot cannot do.
    *
    * There is no "model for the next worker" block any more: model and effort are chosen per lane on
    * the Profiles tab, and a second set of pickers here was the same setting painted twice.
@@ -97,15 +101,17 @@
         @look-again="send({ type: 'lookAgain', role: $event })"
       />
 
-      <!-- NOT the feed itself. One control, and the count on it is this window's own feed — the
-           dialog reads further back than that on its own once it is open. -->
+      <!-- THIS WINDOW'S FEED, open. The button beside it is not a second copy: it opens the same
+           list walked backwards into the tracker's work log, which is older than this window. -->
+      <ActivityPanel :events="snapshot.activity ?? []" />
+
       <button
         type="button"
         :class="ui.activity()"
-        title="Open the activity log: every worker start and return, every lane change, and the workers' own progress, findings and decisions. It opens on what has happened in this window and keeps loading further into the past as you scroll."
+        title="Walk further back than this window: the same log, loading older entries out of the tracker's work log as you scroll."
         @click="activityOpen = true"
       >
-        Activity log ({{ snapshot.activity?.length ?? 0 }} this window)
+        Earlier activity ({{ snapshot.activity?.length ?? 0 }} in this window so far)
       </button>
 
       <ActivityDialog

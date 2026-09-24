@@ -45,10 +45,11 @@
  * the lane's row, in the log and in the activity feed. Configured and announced is the opposite of
  * silent.
  */
-import type { FallbackRule, LimitView, Profile, WorkerRole } from '../shared/protocol.ts';
+import type { LaneChain, LaneStep, LimitView, Profile, WorkerRole } from '../shared/protocol.ts';
 import type { ModelCapability } from './model-capability.ts';
 import type { WorkerAssignment } from './harness.ts';
 import { modelFor } from './assignments.ts';
+import { stepsFor } from './lane-chains.ts';
 
 /** Which budget ran out, as the CLI names it. Display only — every kind is handled the same way. */
 export type LimitKind = 'fast' | 'monthly' | 'rate' | 'session' | 'usage' | 'weekly';
@@ -88,6 +89,13 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp }[] = [
   { kind: 'rate', re: /\brate_limit_error\b/i },
   { kind: 'rate', re: /\brate limit (?:exceeded|reached)\b/i },
   { kind: 'rate', re: /\b429 too many requests\b/i },
+  // OPENCODE'S FREE-TIER WORDING, read out of the installed binary (1.18.30): `GO_UPSELL_MESSAGE`
+  // is the literal string "Free usage exceeded, subscribe to Go", and its free-tier dialog says
+  // "Free limit reached". The CLI's own cap line is `Rate limit exceeded`, which the rate pattern
+  // above already reads — MEASURED 2026-09-24 by running `opencode run --model opencode/big-pickle`
+  // while that model was capped. These two are the free-tier phrasing of the same fact.
+  { kind: 'usage', re: /\bfree usage exceeded\b/i },
+  { kind: 'usage', re: /\bfree limit reached\b/i },
 ];
 
 /** `resets_at` as the API reports it: unix seconds (or ms, which is why the width is measured). */
@@ -347,8 +355,15 @@ export function untilInWords(until: number, now = Date.now()): string {
 /** WHY an assignment had to move, or could not. `cap` = the account is out of budget; `signedOut` =
  *  its credentials have expired and the CLI will not run as it; `capability` = the model cannot do
  *  what this piece of work needs; `runFailed` = the CLI was asked and died without answering — a
- *  fact no probe can see, discovered by the spawn that refused. Absent = nothing was in the way. */
-export type FallbackWhy = 'cap' | 'capability' | 'runFailed' | 'signedOut';
+ *  fact no probe can see, discovered by the spawn that refused; `switchedOff` = the user turned the
+ *  account off on the Profiles tab. Absent = nothing was in the way.
+ *
+ *  USER RULING, 2026-09-24: "i should be able to select disabled profile. It will just cause
+ *  fallbacks." A switched-off account is a legal thing to bind a lane to — the switch does not
+ *  unpick it, it only moves the work down the chain. It had no `why` of its own and fell under
+ *  `capability`, so the lane was told its model "cannot do this" when the truth was that the user
+ *  had flipped a switch, and the advice was to add a rule pointing at a model that can. */
+export type FallbackWhy = 'cap' | 'capability' | 'runFailed' | 'signedOut' | 'switchedOff';
 
 /** What to run for a lane right now, and what happened to the binding it asked for. */
 export interface RunnableChoice {
@@ -379,23 +394,6 @@ export interface RunnableChoice {
   resumeTo?: { profile: string; model: string };
 }
 
-/**
- * HOW LONG A CHAIN OF STAND-INS MAY BE — user ruling, 2026-09-22: "and those fallbacks may have
- * fallbacks of their own."
- *
- * So a fallback is not a single hop but a PREFERENCE ORDER, written as a chain: the work account
- * falls back to the personal one, which falls back to opencode. The walk below follows it until it
- * finds an account that is permitted and not itself capped, which is what makes the order mean what
- * it reads like — every link is tried, in order, before the lane gives up and waits.
- *
- * The bound is generous and it is not a policy: it is the loop guard's partner. Cycles are caught
- * exactly by `seen` (a chain that returns to an account already tried stops there and says so), so
- * this only stops a chain that is genuinely eight accounts long — which is a configuration mistake
- * worth naming rather than following.
- */
-/** The chain's hard bound, also public: a retry that follows the chain (the judge's runtime
- *  fallback in `index.ts`) must not out-walk the chain it is following. */
-export const MAX_FALLBACK_HOPS = 8;
 
 /**
  * WHICH ASSIGNMENT ACTUALLY RUNS, given the caps AND the capabilities in force — the one decision
@@ -431,10 +429,12 @@ export const MAX_FALLBACK_HOPS = 8;
  * (`auth-status.ts`) — this module stays free of the CLI, exactly as it is free of `vscode`.
  */
 export function pickFor(opts: {
-  assignment: WorkerAssignment;
+  /** The lane whose chain this is — carried straight onto the assignment that comes back. */
+  role: WorkerRole;
+  /** The lane's chain in the user's order. Step 0 is what it wants to run; the rest stand in. */
+  steps: LaneStep[];
   profiles: Profile[];
-  fallbacks: FallbackRule[];
-  /** `progressHarness.disabledProfiles` — profiles to step over wherever they appear. */
+  /** `progressHarness.disabledProfiles` — whole accounts to step over wherever they appear. */
   disabledProfiles?: string[];
   /** The capability this piece of work NEEDS. Absent = only a cap can move the assignment. */
   need?: ModelCapability;
@@ -449,7 +449,7 @@ export function pickFor(opts: {
   /**
    * Pairs (profile, model) this caller has already ASKED and watched refuse to run — the CLI died
    * without answering, which `signedOut` cannot predict (a probe knows nothing about a model the
-   * API refuses). Treated exactly like a signed-out or capped hop: stepped over, and walked past.
+   * API refuses). Treated exactly like a signed-out or capped step: stepped over, and walked past.
    * This is how the judge gets its fallback for a dead spawn: the walk that used to cover account
    * state a probe can see now also covers the account state only a refused run reveals.
    */
@@ -462,182 +462,174 @@ export function pickFor(opts: {
   const can = (p: Profile, m: string) => !opts.need || (opts.capable?.(p, m) ?? true);
   const out = (p: Profile) => opts.signedOut?.(p) ?? false;
   const broken = (p: Profile, m: string) => opts.broken?.(p, m) ?? false;
+  const byName = new Map(opts.profiles.map(p => [p.name, p]));
 
-  const boundHold = limitHold(opts.assignment.profile.name, opts.assignment.model, now);
-  const boundBlind = !can(opts.assignment.profile, opts.assignment.model);
-  const boundOut = out(opts.assignment.profile);
-  const boundBroken = broken(opts.assignment.profile, opts.assignment.model);
-  // Nothing in the way: the ordinary case, and it says nothing at all.
-  if (
-    !boundHold &&
-    !boundBlind &&
-    !boundOut &&
-    !boundBroken &&
-    !disabled.has(opts.assignment.profile.name)
-  ) {
-    return { assignment: opts.assignment };
-  }
-  // A cap first: a capped account that is ALSO signed out is still an account whose budget returns
-  // at a stated time, and that clock is the more useful of the two facts to carry.
-  const why: FallbackWhy = boundHold
-    ? 'cap'
-    : boundOut
-      ? 'signedOut'
-      : boundBroken
-        ? 'runFailed'
-        : 'capability';
-
-  // The earliest live hold the walk meets — the hop the lanes step to when it lifts (see
-  // `RunnableChoice.resumeAt`). Kept from the bound hold and every target hold the walk passes.
+  // The earliest live hold the walk meets — the step the lanes move to when it lifts (see
+  // `RunnableChoice.resumeAt`). Kept from step 0's hold and from every step the walk passes over.
   let resume: { until: number; profile: string; model: string } | undefined;
   const noteHeld = (until: number, profile: string, model: string) => {
     if (!resume || until < resume.until) resume = { until, profile, model };
   };
-  if (boundHold) noteHeld(boundHold.until, opts.assignment.profile.name, opts.assignment.model);
   const withResume = (o: Omit<RunnableChoice, 'resumeAt' | 'resumeTo'>): RunnableChoice =>
     resume
       ? { ...o, resumeAt: resume.until, resumeTo: { profile: resume.profile, model: resume.model } }
       : o;
 
-  const byName = new Map(opts.profiles.map(p => [p.name, p]));
-  const seen = new Set([`${opts.assignment.profile.name}\u0000${opts.assignment.model}`]);
-  let from = opts.assignment.profile;
-  let model = opts.assignment.model;
+  /** What is in this step's way, or `undefined` when nothing is. Asked identically of step 0 and of
+   *  every step below it: they are the same question, and one answer keeps them from drifting. */
+  const obstacle = (
+    profile: Profile,
+    model: string,
+    step: LaneStep,
+  ): FallbackWhy | undefined => {
+    const hold = limitHold(profile.name, model, now);
+    // A cap first: an account that is ALSO signed out is still one whose budget returns at a stated
+    // time, and that clock is the more useful of the two facts to carry. A cap outranks the switch;
+    // the switch outranks everything a probe derived, because it is the one reason the USER chose.
+    if (hold) return 'cap';
+    if (step.off || disabled.has(profile.name)) return 'switchedOff';
+    if (out(profile)) return 'signedOut';
+    if (broken(profile, model)) return 'runFailed';
+    if (!can(profile, model)) return 'capability';
+    return undefined;
+  };
+
+  const head = opts.steps[0];
+  // A LANE WITH NO CHAIN IS A LANE LEFT UNRUN, and it is not an obstacle — there is nothing to
+  // announce and nothing to wait for. The caller never reaches here with one (`resolveAssignments`
+  // gives it no assignment either), and if it does, silence is the honest answer.
+  if (!head) return {};
+  const headProfile = byName.get(head.profile);
+  if (!headProfile) {
+    return {
+      why: 'capability',
+      reason:
+        `the ${opts.role} lane's first step names "${head.profile}", which is not an account in use ` +
+        '— pick one for it on the Profiles tab, or remove the step.',
+    };
+  }
+  const headModel = modelFor(headProfile, head.model, opts.defaultModel);
+  const headWhy = obstacle(headProfile, headModel, head);
+  const boundHold = limitHold(headProfile.name, headModel, now);
+  // Nothing in the way: the ordinary case, and it says nothing at all.
+  if (!headWhy) {
+    return {
+      assignment: {
+        role: opts.role,
+        profile: headProfile,
+        model: headModel,
+        ...(head.effort ? { effort: head.effort } : {}),
+      },
+    };
+  }
+  if (boundHold) noteHeld(boundHold.until, headProfile.name, headModel);
+
+  // WHY THE LANE MOVED is step 0's obstacle and only step 0's: the later steps explain why the
+  // stand-in is the one it is (`refusal`), never what happened to the lane.
+  const why = headWhy;
   let refusal: string | undefined;
 
-  for (let hop = 0; hop < MAX_FALLBACK_HOPS; hop++) {
-    const rule = ruleFor(opts.fallbacks, from.name, model);
-    if (!rule) {
-      return withResume({
-        why,
-        ...(boundHold ? { hold: boundHold } : {}),
-        reason:
-          refusal ??
-          noRuleReason({
-            why,
-            profile: from.name,
-            model,
-            need: opts.need,
-            bound: from.name === opts.assignment.profile.name,
-          }),
-      });
-    }
-    const target = byName.get(rule.to);
+  for (const step of opts.steps.slice(1)) {
+    const target = byName.get(step.profile);
     if (!target) {
-      refusal = `its fallback names a profile that does not exist ("${rule.to}") — add it on the Profiles tab or fix the rule`;
-      return withResume({ why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) });
+      refusal = `its next step names an account that is not in use ("${step.profile}")`;
+      continue;
     }
-    // The two CLIs share no model ids, so a cross-backend stand-in with no model named would start
-    // spending on whatever that roster happens to list first. Refused, not guessed.
-    if (!rule.toModel && target.backend !== from.backend) {
-      refusal = `its fallback "${target.name}" runs a different CLI (${target.backend}) and the rule names no "toModel" — the two share no model ids, so nothing was run`;
-      return withResume({ why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) });
-    }
-    const targetModel = modelFor(target, rule.toModel, opts.defaultModel);
-    const pair = `${target.name}\u0000${targetModel}`;
-    if (seen.has(pair)) {
-      refusal = `its fallback chain loops back to "${target.name}" (${targetModel})`;
-      return withResume({ why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) });
-    }
-    seen.add(pair);
-    const targetHold = limitHold(target.name, targetModel, now);
-    const off = disabled.has(target.name);
-    const blind = !can(target, targetModel);
-    const targetOut = out(target);
-    const targetBroken = broken(target, targetModel);
-    if (!off && !targetHold && !blind && !targetOut && !targetBroken) {
+    const model = modelFor(target, step.model, opts.defaultModel);
+    const blocked = obstacle(target, model, step);
+    if (!blocked) {
       return withResume({
         why,
         ...(boundHold ? { hold: boundHold } : {}),
-        fellBackFrom: opts.assignment.profile.name,
+        fellBackFrom: headProfile.name,
         assignment: {
-          role: opts.assignment.role,
+          role: opts.role,
           profile: target,
-          model: targetModel,
-          effort: rule.effort ?? opts.assignment.effort,
+          model,
+          ...(step.effort ? { effort: step.effort } : {}),
         },
         reason: movedReason({
           why,
           hold: boundHold,
-          from: opts.assignment.profile.name,
-          fromModel: opts.assignment.model,
+          from: headProfile.name,
+          fromModel: headModel,
           to: target.name,
-          toModel: targetModel,
+          toModel: model,
           need: opts.need,
         }),
       });
     }
-    if (targetHold) noteHeld(targetHold.until, target.name, targetModel);
-    // This hop cannot serve either: keep walking ITS rules, and remember why it was passed over so
-    // the sentence at the end names the last real obstacle rather than a generic "nothing ran".
-    refusal = off
-      ? `its fallback "${target.name}" is switched off`
-      : targetHold
-        ? `its fallback "${target.name}" is capped as well (until ${resetWords(targetHold)})`
-        : targetOut
-          ? `its fallback "${target.name}" is signed out as well — sign it in from the Profiles tab`
-          : targetBroken
-            ? `its fallback "${target.name}" (${targetModel}) could not be run — the CLI exited without answering`
-            : `its fallback "${target.name}" (${targetModel}) cannot ${needWords(opts.need)} either`;
-    from = target;
-    model = targetModel;
+    const stepHold = limitHold(target.name, model, now);
+    if (stepHold) noteHeld(stepHold.until, target.name, model);
+    // This step cannot serve either: keep walking, and remember why it was passed over so the
+    // sentence at the end names the last real obstacle rather than a generic "nothing ran".
+    refusal =
+      blocked === 'switchedOff'
+        ? `its next step "${target.name}" (${model}) is switched off`
+        : blocked === 'cap' && stepHold
+          ? `its next step "${target.name}" (${model}) is capped as well (until ${resetWords(stepHold)})`
+          : blocked === 'signedOut'
+            ? `its next step "${target.name}" is signed out as well — sign it in from the Profiles tab`
+            : blocked === 'runFailed'
+              ? `its next step "${target.name}" (${model}) could not be run — the CLI exited without answering`
+              : `its next step "${target.name}" (${model}) cannot ${needWords(opts.need)} either`;
   }
+
+  // The chain is out. One sentence naming what stopped the lane and what happens now.
   return withResume({
     why,
     ...(boundHold ? { hold: boundHold } : {}),
-    reason: stopped(
-      why,
-      boundHold,
-      refusal ??
-        `its fallback chain is longer than ${MAX_FALLBACK_HOPS} accounts, which is a rule loop or a mistake`,
-      opts.assignment.profile.name,
-    ),
+    reason: refusal
+      ? stopped(why, boundHold, refusal, headProfile.name)
+      : noRuleReason({
+          why,
+          role: opts.role,
+          profile: headProfile.name,
+          model: headModel,
+          need: opts.need,
+        }),
   });
-}
-
-/** The rule covering this profile+model: an exact one first, then the profile-wide one. */
-function ruleFor(rules: FallbackRule[], profile: string, model: string): FallbackRule | undefined {
-  return (
-    rules.find(r => r.from === profile && r.fromModel === model) ??
-    rules.find(r => r.from === profile && !r.fromModel)
-  );
 }
 
 function noRuleReason(opts: {
   why: FallbackWhy;
+  role: WorkerRole;
   profile: string;
   model: string;
   need?: ModelCapability;
-  bound: boolean;
 }): string {
-  const which = opts.bound ? '' : ' (reached as a fallback from the bound profile)';
+  const add = `add a step below it in the ${opts.role} lane's chain`;
   if (opts.why === 'capability') {
     return (
-      `${opts.profile} (${opts.model}) cannot ${needWords(opts.need)}${which} and no fallback is ` +
-      'configured for it — add a progressHarness.fallbacks rule pointing at a model that can.'
+      `${opts.profile} (${opts.model}) cannot ${needWords(opts.need)} and the ${opts.role} lane has ` +
+      `no step below it — ${add} naming a model that can.`
     );
   }
   // THE STOP-AND-ASK OF LAST RESORT, in one sentence rather than a parked question: an expired
   // token with no stand-in configured needs a person, and both ways out are named.
   if (opts.why === 'signedOut') {
     return (
-      `${opts.profile} (${opts.model}) is signed out of the Claude CLI${which} and no fallback is ` +
-      'configured for it — sign it in from the Profiles tab, or add a progressHarness.fallbacks ' +
-      'rule to run a different account instead.'
+      `${opts.profile} (${opts.model}) is signed out of the Claude CLI and the ${opts.role} lane has ` +
+      `no step below it — sign it in from the Profiles tab, or ${add} to run a different account.`
+    );
+  }
+  if (opts.why === 'switchedOff') {
+    return (
+      `${opts.profile} (${opts.model}) is switched off and the ${opts.role} lane has no step below ` +
+      `it — switch it back on, or ${add} naming the account that stands in for it.`
     );
   }
   if (opts.why === 'runFailed') {
     return (
-      `${opts.profile} (${opts.model}) could not be run — the CLI exited without answering${which}, ` +
-      'and no fallback is configured for it; add a progressHarness.fallbacks rule pointing at a ' +
-      'different account.'
+      `${opts.profile} (${opts.model}) could not be run — the CLI exited without answering — and the ` +
+      `${opts.role} lane has no step below it; ${add} naming a different account.`
     );
   }
   const hold = limitHold(opts.profile, opts.model);
   const until = hold ? ` until ${resetWords(hold)}` : '';
   return (
-    `${opts.profile} (${opts.model}) is capped${until}${which} and no fallback is configured for it — ` +
-    'the lane waits for the reset. Add a progressHarness.fallbacks rule to run a different account instead.'
+    `${opts.profile} (${opts.model}) is capped${until} and the ${opts.role} lane has no step below ` +
+    `it — the lane waits for the reset. ${add[0].toUpperCase()}${add.slice(1)} to run a different account instead.`
   );
 }
 
@@ -651,6 +643,9 @@ function stopped(
 ): string {
   if (why === 'cap' && hold) {
     return `${hold.profile} is capped until ${resetWords(hold)}, and ${detail} — the lane waits for the reset`;
+  }
+  if (why === 'switchedOff') {
+    return `${bound} is switched off, and ${detail} — nothing runs until it is switched back on or a step below it can`;
   }
   if (why === 'signedOut') {
     return `${bound} is signed out of the Claude CLI, and ${detail} — nothing runs until one of them is signed in`;
@@ -672,11 +667,13 @@ function movedReason(opts: {
   const because =
     opts.why === 'cap' && opts.hold
       ? `is capped until ${resetWords(opts.hold)}`
-      : opts.why === 'signedOut'
-        ? 'is signed out of the Claude CLI — its credentials have expired'
-        : opts.why === 'runFailed'
-          ? 'could not be run — the CLI exited without answering'
-          : `cannot ${needWords(opts.need)}`;
+      : opts.why === 'switchedOff'
+        ? 'is switched off on the Profiles tab'
+        : opts.why === 'signedOut'
+          ? 'is signed out of the Claude CLI — its credentials have expired'
+          : opts.why === 'runFailed'
+            ? 'could not be run — the CLI exited without answering'
+            : `cannot ${needWords(opts.need)}`;
   return (
     `${opts.from} (${opts.fromModel}) ${because} — running ${opts.to} (${opts.toModel}) instead, ` +
     'as configured'
@@ -732,7 +729,8 @@ export function sessionLimitLine(opts: {
 export function limitViews(opts: {
   assignments: Partial<Record<WorkerRole, WorkerAssignment>>;
   profiles: Profile[];
-  fallbacks: FallbackRule[];
+  /** Every lane's chain — the stand-in is resolved per LANE now, because each has its own order. */
+  chains: LaneChain[];
   disabledProfiles?: string[];
   defaultModel: string;
   now?: number;
@@ -746,14 +744,15 @@ export function limitViews(opts: {
         opts.assignments[role]?.profile.name === hold.profile &&
         (!hold.model || opts.assignments[role]?.model === hold.model),
     );
-    // Any lane on that account answers the fallback question identically — the rules are keyed by
-    // profile and model, and every lane on this account is running the same pair.
-    const bound = lanes.map(role => opts.assignments[role]).find(Boolean);
-    const stand = bound
+    // EACH LANE ANSWERS THE FALLBACK QUESTION ITS OWN WAY NOW — two lanes on one capped account may
+    // step to two different stand-ins, because the order is per lane. The card names the first
+    // lane's, which is the one whose row sits at the top of the group it describes.
+    const lane = lanes[0];
+    const stand = lane
       ? pickFor({
-          assignment: bound,
+          role: lane,
+          steps: stepsFor(opts.chains, lane),
           profiles: opts.profiles,
-          fallbacks: opts.fallbacks,
           disabledProfiles: opts.disabledProfiles,
           defaultModel: opts.defaultModel,
           now,
@@ -773,7 +772,7 @@ export function limitViews(opts: {
           : {}),
       // The promotion, when it is to someone ELSE before this account's own reset: work capped for
       // 20m while personal lifts in 23s → the card says "then personal in 23s — that cap lifts
-      // first". When the earliest hop IS this account itself, its own countdown already says the
+      // first". When the earliest step IS this account itself, its own countdown already says the
       // whole story, so nothing extra is painted.
       ...(stand?.resumeAt !== undefined &&
       stand.resumeTo &&
@@ -792,5 +791,5 @@ export function sessionLimitAdvice(hold: LimitHold, fallbackTo?: string): string
   const head = `${hold.profile} has hit its limit — "${hold.limit.raw}". The harness waits until ${resetWords(hold)} and then carries on by itself.`;
   return fallbackTo
     ? `${head} Meanwhile it is running ${fallbackTo}, which you configured as its fallback.`
-    : `${head} To keep working through a cap, add a progressHarness.fallbacks rule for this profile naming the account and model that should run instead.`;
+    : `${head} To keep working through a cap, add a step below it in the lane's chain naming the account and model that should run instead.`;
 }

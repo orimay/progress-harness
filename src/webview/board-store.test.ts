@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardSnapshot, BoardTask, WebviewIntentBody } from '../shared/protocol.ts';
+import type {
+  BoardQuestion,
+  BoardSnapshot,
+  BoardTask,
+  WebviewIntentBody,
+} from '../shared/protocol.ts';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
 
 /**
@@ -102,6 +107,47 @@ describe('the painted board', () => {
     expect(posted[0].type).toBe('stopWorkers');
     acceptHostMessage({ type: 'intentSettled', id: lastId() });
     await done;
+  });
+
+  it('answers a question off the queue at once — and rolls the card back if refused', async () => {
+    const q: BoardQuestion = { id: 'q111111', taskId: 'a', ask: 'which colour?' };
+    const withQuestions = (questions: BoardQuestion[]): BoardSnapshot => ({
+      ...server(true),
+      questions,
+    });
+    applySnapshot(withQuestions([q]));
+
+    // Answering is the intent's own confirmation, so the card leaves on the press — no `confirmed`
+    // frame waits between the click and the paint.
+    const done = sendIntent({ type: 'parkAnswer', taskId: 'a', questionId: q.id, answer: 'blue' });
+    expect(board.value.questions).toEqual([]);
+    expect(pendingOps.value).toBe(1);
+
+    acceptHostMessage({ type: 'intentFailed', id: lastId(), message: 'already answered' });
+    await expect(done).rejects.toThrow('already answered');
+    expect(pendingOps.value).toBe(0);
+    expect(board.value.questions).toEqual([q]);
+  });
+
+  it('lets the real snapshot settle an answer in flight without a snap-back', async () => {
+    const q: BoardQuestion = { id: 'q111111', taskId: 'a', ask: 'which colour?' };
+    const withQuestions = (questions: BoardQuestion[]): BoardSnapshot => ({
+      ...server(true),
+      questions,
+    });
+    applySnapshot(withQuestions([q]));
+
+    const done = sendIntent({ type: 'parkAnswer', taskId: 'a', questionId: q.id, answer: 'blue' });
+    expect(board.value.questions).toEqual([]);
+
+    // The host repaints BEFORE the ack; a stale board without the question must not bring the card
+    // back while the op is still live.
+    applySnapshot(withQuestions([]));
+    expect(board.value.questions).toEqual([]);
+    acceptHostMessage({ type: 'intentSettled', id: lastId() });
+    await done;
+    expect(pendingOps.value).toBe(0);
+    expect(board.value.questions).toEqual([]);
   });
 
   it('paints a confirmed task move only after `confirmed`, never on the press', async () => {

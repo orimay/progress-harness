@@ -253,7 +253,7 @@ describe('the case file and the judge’s own command line', () => {
     // A bare `opencode` would be spawned out of an extension host PATH that often lacks it, and a
     // judge that cannot start is a silence nobody rules on.
     expect(cmd.endsWith('opencode')).toBe(true);
-    expect(args).toEqual(['run', '--model', 'anthropic/claude-opus-5']);
+    expect(args).toEqual(['run', '--print-logs', '--model', 'anthropic/claude-opus-5']);
     // No claude-only flags leak into the other backend's command line.
     expect(args).not.toContain('--output-format');
     expect(args).not.toContain('-p');

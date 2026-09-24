@@ -4,15 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityEvent, WebviewIntentBody } from '../shared/protocol.ts';
 
 /**
- * THE ACTIVITY LOG IS BEHIND A DOOR, AND THE DOOR REACHES THE PAST.
+ * THE ACTIVITY LOG IS ON THE BOARD, AND A DOOR BESIDE IT REACHES THE PAST.
  *
  * USER, 2026-09-22: _"who needs this wall shown by default? a dialog may reveal with scroll loader
- * the log, now to past"_. Two promises, and each is proven here against the thing that can break
- * it:
+ * the log, now to past"_ — which built the door. USER, 2026-09-24: the log itself belongs "always
+ * open on the board", so the door now leads only to what is OLDER than this window. Two promises,
+ * and each is proven here against the thing that can break it:
  *
- *   1. NOT ON THE BOARD — a SOURCE walk of `BoardTab.vue`, because the tab is a template this tree
- *      has no renderer for (see `vitest.config.ts`) and "is the feed painted by default" is a
- *      question about what the template contains.
+ *   1. ON THE BOARD — a SOURCE walk of `BoardTab.vue`, because the tab is a template this tree has
+ *      no renderer for (see `vitest.config.ts`) and "is the feed painted" is a question about what
+ *      the template contains.
  *   2. REACHING THE PAST — the real store, driven through the real bridge: what it asks the host
  *      for, what it does with a page that comes back, and when it stops asking. That is the half a
  *      source walk cannot decide, because a scroll handler that never sends anything looks exactly
@@ -57,24 +58,25 @@ beforeEach(() => {
   resetActivityHistory();
 });
 
-describe('the board no longer paints the feed by default', () => {
-  it('renders no ActivityPanel of its own', () => {
-    // The whole of the user's first sentence. A panel here is a few hundred lines of other
-    // people's sentences between the reader and everything else on the tab.
-    expect(boardTab).not.toMatch(/<ActivityPanel/);
+describe('the feed is on the board, and the dialog is the door to the past', () => {
+  /**
+   * USER, 2026-09-24: the activity log belongs "always open on the board". The 2026-09-22 reading
+   * of _"who needs this wall shown by default?"_ put it behind a dialog; that is reversed here, and
+   * only the half the panel cannot do — walking back past this window into the tracker's work log —
+   * stays behind the door.
+   */
+  it('paints the feed on the board, with nothing to press first', () => {
+    expect(boardTab).toMatch(/<ActivityPanel :events="snapshot\.activity \?\? \[\]" \/>/);
   });
 
-  it('paints one control that opens the log instead', () => {
+  it('still keeps the door to the older log, and it opens shut', () => {
     expect(boardTab).toMatch(/<ActivityDialog/);
     expect(boardTab).toContain('activityOpen = true');
     expect(boardTab).toContain('@close="activityOpen = false"');
-  });
-
-  it('opens closed — a dialog that is open by default is the wall again', () => {
     expect(boardTab).toContain('const activityOpen = ref(false)');
   });
 
-  it('is the only place the list is painted', () => {
+  it('paints the same list in both, from the one component', () => {
     expect(dialog).toMatch(/<ActivityPanel/);
   });
 });

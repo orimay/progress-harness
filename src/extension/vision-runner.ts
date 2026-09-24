@@ -69,7 +69,9 @@ export function visionCommand(
 ): { cmd: string; args: string[]; env: Record<string, string> } {
   if (profile.backend === 'opencode') {
     const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
-    return { cmd: base, args: ['run', '--model', model], env: {} };
+    // `--print-logs` so a cap, or any other provider error, is said out loud rather than
+    // leaving an empty answer and a 0 exit — see `workerCommand` for what that cost.
+    return { cmd: base, args: ['run', '--print-logs', '--model', model], env: {} };
   }
   const args = [
     '-p',

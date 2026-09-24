@@ -27,7 +27,7 @@ const harness = readFileSync(join(__dirname, 'harness.ts'), 'utf8');
 
 describe('what the worker is asked to say about a criterion', () => {
   it('asks for the command and the output, not for a conclusion', () => {
-    expect(harness).toContain('WHEN YOU CLAIM A CRITERION, claim only what you actually saw');
+    expect(harness).toContain('CLAIM ONLY WHAT YOU SAW');
     expect(harness).toContain('written so the next reader can repeat it exactly');
     expect(harness).toContain('not your conclusion about it');
     // The counter-example is in the brief itself: the two shapes side by side are what make the
@@ -36,8 +36,8 @@ describe('what the worker is asked to say about a criterion', () => {
   });
 
   it('gives an honest "I could not check this" a cheaper path than a fabricated pass', () => {
-    expect(harness).toContain('do NOT dress it as a pass');
-    expect(harness).toContain('nobody is penalised for it');
+    expect(harness).toContain('Do NOT dress it as a pass');
+    expect(harness).toContain('nobody penalised');
     expect(harness).toContain('[finding] AC<N> not verified');
   });
 

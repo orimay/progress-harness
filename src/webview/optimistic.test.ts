@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
-import { type BoardSnapshot, type BoardTask, LanePhase } from '../shared/protocol.ts';
+import {
+  type BoardQuestion,
+  type BoardSnapshot,
+  type BoardTask,
+  type LaneStep,
+  LanePhase,
+} from '../shared/protocol.ts';
 import { optimisticFor } from './optimistic.ts';
 import { moveIntent, sortTasksForList } from './task-order.ts';
 
@@ -104,6 +110,54 @@ describe('optimistic acknowledgements', () => {
   });
 });
 
+describe('optimistic parkAnswer', () => {
+  const q = (id: string, taskId: string): BoardQuestion => ({ id, taskId, ask: id });
+
+  it('takes the answered question off the open queue at once', () => {
+    const before: BoardSnapshot = {
+      ...EMPTY_BOARD,
+      tasks: [task('t1')],
+      questions: [q('q111111', 't1'), q('q222222', 't2')],
+    };
+    const after = optimisticFor({
+      type: 'parkAnswer',
+      taskId: 't1',
+      questionId: 'q111111',
+      answer: 'yes',
+    })!(before);
+    expect(after.questions.map(x => x.id)).toEqual(['q222222']);
+    // The task rows are untouched: the answer belongs to the queue card, and the task keeps its own
+    // questions for the task view to read (an answered one stays readable there by design).
+    expect(after.tasks).toEqual(before.tasks);
+    expect(before.questions).toHaveLength(2);
+  });
+
+  it('leaves another open question on the same task alone', () => {
+    const before: BoardSnapshot = {
+      ...EMPTY_BOARD,
+      questions: [q('q111111', 't1'), q('q222222', 't1')],
+    };
+    const after = optimisticFor({
+      type: 'parkAnswer',
+      taskId: 't1',
+      questionId: 'q111111',
+      answer: 'yes',
+    })!(before);
+    expect(after.questions.map(x => x.id)).toEqual(['q222222']);
+  });
+
+  it('does not touch the snapshot it was given', () => {
+    const before: BoardSnapshot = { ...EMPTY_BOARD, questions: [q('q111111', 't1')] };
+    optimisticFor({
+      type: 'parkAnswer',
+      taskId: 't1',
+      questionId: 'q111111',
+      answer: 'no',
+    })!(before);
+    expect(before.questions.map(x => x.id)).toEqual(['q111111']);
+  });
+});
+
 describe('optimistic settings writes', () => {
   const withDev = (dev: Partial<NonNullable<BoardSnapshot['dev']>>): BoardSnapshot => ({
     ...EMPTY_BOARD,
@@ -111,24 +165,80 @@ describe('optimistic settings writes', () => {
       guideCmd: 'guide',
       model: 'm',
       profiles: [],
-      roles: [],
+      laneChains: [],
       activeProfile: '',
       ...dev,
     } as NonNullable<BoardSnapshot['dev']>,
   });
 
-  it('replaces the binding for the role, leaving the other roles alone', () => {
-    const before = withDev({ roles: [{ role: 'triage', profile: 'p1' }] });
+  const chain = (...steps: LaneStep[]) => withDev({ laneChains: [{ role: 'task', steps }] });
+  const s1: LaneStep = { profile: 'p1', model: 'm1' };
+  const s2: LaneStep = { profile: 'p2', model: 'm2' };
+
+  it('writes one step of one lane, leaving the other lanes alone', () => {
+    const before = withDev({
+      laneChains: [{ role: 'triage', steps: [s1] }],
+    });
     const after = optimisticFor({
-      type: 'setRoleBinding',
+      type: 'setLaneStep',
       role: 'task',
+      index: 0,
       profile: 'p2',
       model: 'm2',
     })!(before);
-    expect(after.dev!.roles).toEqual([
-      { role: 'triage', profile: 'p1' },
-      { role: 'task', profile: 'p2', model: 'm2' },
+    expect(after.dev!.laneChains).toEqual([
+      { role: 'triage', steps: [s1] },
+      { role: 'task', steps: [s2] },
     ]);
+  });
+
+  it('appends the row being added at the bottom of the chain', () => {
+    const after = optimisticFor({
+      type: 'setLaneStep',
+      role: 'task',
+      index: 1,
+      profile: 'p2',
+      model: 'm2',
+    })!(chain(s1));
+    expect(after.dev!.laneChains[0].steps).toEqual([s1, s2]);
+  });
+
+  /** A step with no model is not a step — painting one would show a row the next snapshot takes
+   *  away again, because the host refuses to store it (user ruling, 2026-09-24: "Must be no
+   *  preselected model on account, user must always pick manually, then it is saved"). */
+  it('paints nothing for a row that has an account but no model yet', () => {
+    const before = chain(s1);
+    expect(optimisticFor({ type: 'setLaneStep', role: 'task', index: 1, profile: 'p2' })!(before)).toBe(
+      before,
+    );
+    // The same for switching a stored row's account: the model it had is not the new account's.
+    const swapped = optimisticFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'p2' })!(
+      before,
+    );
+    expect(swapped).toBe(before);
+  });
+
+  it('switches one row off without moving it, and keeps its model', () => {
+    const after = optimisticFor({ type: 'setLaneStep', role: 'task', index: 0, off: true })!(
+      chain(s1, s2),
+    );
+    expect(after.dev!.laneChains[0].steps).toEqual([{ ...s1, off: true }, s2]);
+  });
+
+  it('removes and reorders rows, and ignores a position the chain does not have', () => {
+    const before = chain(s1, s2);
+    expect(
+      optimisticFor({ type: 'removeLaneStep', role: 'task', index: 0 })!(before).dev!.laneChains[0]
+        .steps,
+    ).toEqual([s2]);
+    expect(
+      optimisticFor({ type: 'moveLaneStep', role: 'task', from: 1, to: 0 })!(before).dev!
+        .laneChains[0].steps,
+    ).toEqual([s2, s1]);
+    expect(optimisticFor({ type: 'removeLaneStep', role: 'task', index: 5 })!(before)).toBe(before);
+    expect(optimisticFor({ type: 'moveLaneStep', role: 'task', from: 0, to: 9 })!(before)).toBe(
+      before,
+    );
   });
 
   it('switches the default account and removes a deleted profile', () => {

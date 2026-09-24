@@ -28,11 +28,11 @@
    * sentence a reader has to guess at.
    *
    * THE LIST ONLY. Its chrome, its scrolling and its walk into the past belong to
-   * `ActivityDialog.vue`, which is the one place this is painted: USER, 2026-09-22 — _"who needs
-   * this wall shown by default?"_ — so it is no longer a panel sitting open on the board. It paints
-   * every line it is handed, because the dialog's scroll loader is what bounds how many that is;
-   * the old "show all 300" disclosure would have been a second, contradictory answer to the same
-   * question.
+   * `ActivityDialog.vue`. It is painted in two places and is the same list in both: open at the
+   * foot of the board (USER, 2026-09-24 — "always open on the board") and inside the dialog, which
+   * is where the walk back past this window happens. It paints every line it is handed, because the
+   * caller is what bounds how many that is; the old "show all 300" disclosure would have been a
+   * second, contradictory answer to the same question.
    */
   const props = defineProps<{ events: ActivityEvent[] }>();
 

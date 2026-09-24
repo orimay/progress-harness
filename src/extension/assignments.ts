@@ -1,25 +1,30 @@
 /**
  * Which profile, model and effort each lane's NEXT worker runs with, resolved from plain data.
  *
- * Pure on purpose: the extension host reads the settings (`progressHarness.profiles` / `roles` /
- * `activeProfile`) and hands them in, so the resolution itself is testable without `vscode`. That
+ * Pure on purpose: the extension host reads the settings (`progressHarness.profiles` /
+ * `laneChains`) and hands them in, so the resolution itself is testable without `vscode`. That
  * matters because this function is the whole of "switch the model at runtime": it is called INSIDE
  * each lane's spawn callback (see `buildHarnessContext` in `index.ts`), so every worker is started
- * from the binding as it reads at that instant. A worker already running is untouched — its model
- * is already on its command line — which is exactly the pause semantics the Board states on
- * screen, for the same underlying reason.
+ * from the chain as it reads at that instant. A worker already running is untouched — its model is
+ * already on its command line — which is exactly the pause semantics the Board states on screen,
+ * for the same underlying reason.
+ *
+ * WHAT THIS RESOLVES IS STEP 0 AND ONLY STEP 0 — the pair the lane WANTS to run. Whether it can is
+ * a different question with a different answer every minute (a cap, a switch, an expired token),
+ * and it is asked by `pickFor` in `session-limit.ts` over the whole chain at the moment of the
+ * spawn. Resolving a later step here would answer it hours early and silently.
  */
-import type { Profile, RoleBinding, WorkerRole } from '../shared/protocol.ts';
+import type { LaneChain, Profile, WorkerRole } from '../shared/protocol.ts';
 import type { WorkerAssignment } from './harness.ts';
+import { stepsFor } from './lane-chains.ts';
 
 export interface AssignmentInputs {
   profiles: Profile[];
-  roles: RoleBinding[];
-  /** `progressHarness.activeProfile` — the fallback for a role with no binding of its own. */
-  activeProfile?: string;
+  /** `progressHarness.laneChains`, already read (`readLaneChains`). */
+  chains: LaneChain[];
   /** Roles to resolve, in the host's order. */
   allRoles: WorkerRole[];
-  /** Model used when neither the binding nor the profile names one. */
+  /** Model used when the step's own model is not one this profile offers. */
   defaultModel: string;
 }
 
@@ -29,22 +34,20 @@ export function resolveAssignments(
   const byName = new Map(input.profiles.map(p => [p.name, p]));
   const resolved: Partial<Record<WorkerRole, WorkerAssignment>> = {};
   for (const role of input.allRoles) {
-    const binding = input.roles.find(r => r.role === role);
-    // A BINDING WITH NO MODEL IS NOT RUNNABLE. Picking an account on the Profiles tab writes the
-    // profile alone (see `profileIntent`), and filling the gap in here with the head of the roster
-    // would be this host choosing the model — the next worker would start spending on a model
-    // nobody picked. The lane stays unrun, exactly as `off` does, until the user picks one.
-    if (binding?.profile && !binding.model) continue;
-    // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
-    const profileName = binding?.profile || input.activeProfile || input.profiles[0]?.name;
-    if (!profileName) continue;
-    const profile = byName.get(profileName);
+    // AN EMPTY CHAIN IS A LANE LEFT UNRUN, and so is one whose first step names an account that is
+    // no longer configured. Both used to be spelled `profile: 'off'`; neither is filled in from
+    // anywhere here — user ruling, 2026-09-24: "Must be no preselected model on account, user must
+    // always pick manually, then it is saved." A step with no model never reaches this function at
+    // all: `readLaneChains` drops it as it reads it.
+    const step = stepsFor(input.chains, role)[0];
+    if (!step) continue;
+    const profile = byName.get(step.profile);
     if (!profile) continue;
     resolved[role] = {
       role,
       profile,
-      model: modelFor(profile, binding?.model, input.defaultModel),
-      effort: binding?.effort,
+      model: modelFor(profile, step.model, input.defaultModel),
+      ...(step.effort ? { effort: step.effort } : {}),
     };
   }
   return resolved;

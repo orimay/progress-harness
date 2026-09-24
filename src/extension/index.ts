@@ -149,24 +149,25 @@ import {
   deleteProfile,
   discoverAccounts,
   ensureModelsDiscovery,
-  loadFallbacks,
   loadDisabledProfiles,
+  loadLaneChains,
   loadObservedIncapable,
   loadProfiles,
-  loadRoles,
+  migrateLaneChainsOnce,
   modelsFor,
   modelsLoading,
+  moveLaneStep,
   opencodeCmd,
+  removeLaneStep,
   setActiveProfile,
-  setFallbackRule,
   saveObservedIncapable,
+  setLaneStep,
   setProfileEnabled,
   setOpencodeBin,
-  setRoleBinding,
   useAccount,
 } from './profiles.ts';
+import { stepsFor } from './lane-chains.ts';
 import {
-  MAX_FALLBACK_HOPS,
   detectSessionLimit,
   limitHold,
   limitHolds,
@@ -629,6 +630,12 @@ export function activate(context: vscode.ExtensionContext): void {
     log(line);
     recordActivity({ kind: 'system', text: line });
   }
+  // BRING THE OLD ROLE BINDINGS AND FALLBACK GRAPH FORWARD, once. `loadLaneChains` already reads
+  // them as chains until this write lands, so nothing waits on it — it is here only so the user
+  // ends up with a `laneChains` they can see and edit. Both old keys are left where they are.
+  void migrateLaneChainsOnce().catch(err => {
+    log(`could not write the migrated lane chains: ${String(err)}`);
+  });
   chosenRoot = context.workspaceState.get<string>(TRACKER_ROOT_KEY);
   log(
     chosenRoot
@@ -1021,14 +1028,23 @@ async function runIntent(
       return queueSnapshotPush();
     case 'setPaused':
       return applyPaused(context, msg.paused);
-    case 'setFallbackRule':
-      await setFallbackRule({
-        from: msg.from,
-        fromModel: msg.fromModel,
-        to: msg.to,
-        toModel: msg.toModel,
+    case 'setLaneStep':
+      await setLaneStep({
+        role: msg.role,
+        index: msg.index,
+        profile: msg.profile,
+        model: msg.model,
         effort: msg.effort,
+        off: msg.off,
       });
+      invalidateConfigSection();
+      return queueSnapshotPush();
+    case 'removeLaneStep':
+      await removeLaneStep(msg.role, msg.index);
+      invalidateConfigSection();
+      return queueSnapshotPush();
+    case 'moveLaneStep':
+      await moveLaneStep(msg.role, msg.from, msg.to);
       invalidateConfigSection();
       return queueSnapshotPush();
     // USER RULING, 2026-09-22: "if model says its incapable, remember." A memory that cannot be
@@ -1041,10 +1057,6 @@ async function runIntent(
       return queueSnapshotPush();
     case 'setProfileEnabled':
       await setProfileEnabled(msg.profile, msg.enabled);
-      invalidateConfigSection();
-      return queueSnapshotPush();
-    case 'setRoleBinding':
-      await setRoleBinding(msg.role, msg.profile, msg.model, msg.effort);
       invalidateConfigSection();
       return queueSnapshotPush();
     case 'setTrackerRoot':
@@ -1390,8 +1402,7 @@ async function removeClaudeAccount(accountId: string): Promise<void> {
 export function buildAssignments(): Partial<Record<WorkerRole, WorkerAssignment>> {
   return resolveAssignments({
     profiles: loadProfiles(),
-    roles: loadRoles(),
-    activeProfile: activeProfile(),
+    chains: loadLaneChains(),
     allRoles: ALL_ROLES,
     defaultModel: DEFAULT_MODELS[0],
   });
@@ -1649,12 +1660,13 @@ function judgeFor(
     const profiles = loadProfiles();
     const signedOut = await signedOutSet(profiles);
     const dead = new Set<string>(rememberedJudgeRefusals());
+    const steps = stepsFor(loadLaneChains(), asg.role);
     let lastRefusal: unknown;
     do {
       const choice = pickFor({
-        assignment: asg,
+        role: asg.role,
+        steps,
         profiles,
-        fallbacks: loadFallbacks(),
         disabledProfiles: loadDisabledProfiles(),
         signedOut,
         defaultModel: DEFAULT_MODELS[0],
@@ -1714,9 +1726,9 @@ function judgeFor(
             'the configured stand-in is being asked instead',
         });
       }
-      // One retry pass per hop the chain itself allows; the `broken` set only grows, so this
+      // One retry pass per step the lane's own chain has; the `broken` set only grows, so this
       // terminates the moment the walk has nothing left to hand over.
-    } while (dead.size <= MAX_FALLBACK_HOPS);
+    } while (dead.size <= steps.length);
     throw lastRefusal;
   };
 }
@@ -1834,9 +1846,9 @@ function holdAccount(opts: {
   // What would run in its place, if the user has said one may — resolved here so the log, the feed
   // and the row all name the same stand-in the next spawn will actually pick.
   const stand = pickFor({
-    assignment: opts.assignment,
+    role: opts.lane,
+    steps: stepsFor(loadLaneChains(), opts.lane),
     profiles: loadProfiles(),
-    fallbacks: loadFallbacks(),
     disabledProfiles: loadDisabledProfiles(),
     defaultModel: DEFAULT_MODELS[0],
   });
@@ -1975,9 +1987,9 @@ async function runnableFor(
 ): Promise<undefined | WorkerAssignment> {
   const profiles = loadProfiles();
   const choice = pickFor({
-    assignment,
+    role: lane,
+    steps: stepsFor(loadLaneChains(), lane),
     profiles,
-    fallbacks: loadFallbacks(),
     disabledProfiles: loadDisabledProfiles(),
     signedOut: await signedOutSet(profiles),
     defaultModel: DEFAULT_MODELS[0],
@@ -3599,8 +3611,7 @@ function readConfigSection(): {
       guideCmd: 'in-process tracker',
       model: assignments.task?.model ?? DEFAULT_MODELS[0],
       profiles,
-      roles: loadRoles(),
-      fallbacks: loadFallbacks(),
+      laneChains: loadLaneChains(),
       disabledProfiles: loadDisabledProfiles(),
       observedIncapable: loadObservedIncapable(),
       activeProfile: activeProfile(),
@@ -3848,7 +3859,7 @@ function laneState(waitingAgent: null | string, nextUp?: LaneState['nextUp']): L
     limits: limitViews({
       assignments: buildAssignments(),
       profiles: loadProfiles(),
-      fallbacks: loadFallbacks(),
+      chains: loadLaneChains(),
       disabledProfiles: loadDisabledProfiles(),
       defaultModel: DEFAULT_MODELS[0],
     }),
@@ -4230,9 +4241,9 @@ function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): 
     capable: seeable,
     standIn: () =>
       pickFor({
-        assignment,
+        role: assignment.role,
+        steps: stepsFor(loadLaneChains(), assignment.role),
         profiles: loadProfiles(),
-        fallbacks: loadFallbacks(),
         disabledProfiles: loadDisabledProfiles(),
         need: 'vision',
         capable: (profile, model) =>
@@ -4275,8 +4286,8 @@ type VisionEnd = Extract<VisionGate, { kind: 'blocked' | 'clear' }> | { kind: 'r
 /** What one look produced, in the only terms the walk decides on. */
 type LookOutcome = 'described' | 'failed' | 'refused';
 
-/** A hard stop on the walk itself, matching the chain's own (`MAX_FALLBACK_HOPS`): a settings file
- *  that somehow keeps producing hops must not keep producing spawns. */
+/** A hard stop on the walk itself: a chain that somehow keeps producing hops must not keep
+ *  producing spawns. */
 const MAX_VISION_HOPS = 8;
 
 async function walkForDescriptions(

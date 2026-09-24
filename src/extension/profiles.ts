@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 /**
  * Worker-profile configuration: which engine/account each kind of work runs as, and which models
- * it offers. Everything lives in VS Code settings (`progressHarness.profiles`, `roles`,
- * `activeProfile`); no secrets are stored — `backend:'claude'` runs through a signed-in Claude Code
+ * it offers. Everything lives in VS Code settings (`progressHarness.profiles`,
+ * `laneChains`, `activeProfile`); no secrets are stored — `backend:'claude'` runs through a signed-in Claude Code
  * config directory, `backend:'opencode'` runs through the installed opencode CLI and its own auth.
  *
  * Models are profiled from the installed CLIs so the dashboard shows EVERY model the CLI offers
@@ -23,6 +23,8 @@ import type {
   DiscoveredAccount,
   EffortLevel,
   FallbackRule,
+  LaneChain,
+  LaneStep,
   ModelChoice,
   ModelInfo,
   Profile,
@@ -38,7 +40,6 @@ import {
   scanClaudeAccountDirs,
   storedProfile,
 } from './accounts.ts';
-import { ruleTargetNotIn, rulesSourcedFrom, rulesTargeting } from './fallback-rules.ts';
 import { resolveExecutable } from './exec.ts';
 import type { ObservedIncapability } from './model-capability.ts';
 import {
@@ -52,6 +53,13 @@ import {
   parseOpencodeVerbose,
   withEffortLevels,
 } from './model-catalog.ts';
+import {
+  migrateLaneChains,
+  moveStep,
+  readLaneChains,
+  stepsFor,
+  withSteps,
+} from './lane-chains.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -357,16 +365,22 @@ export function loadProfiles(): Profile[] {
   return profiles.map(p => adoptStoredProfile(p, accounts));
 }
 
+/**
+ * WHAT THE USER WROTE, AND NOTHING ELSE.
+ *
+ * USER RULING, 2026-09-24: "Must be no preselected model on account, user must always pick
+ * manually, then it is saved." This used to synthesise a binding for every role when none were
+ * stored — the FIRST STORED PROFILE at `DEFAULT_MODELS[0]`. Measured the same day: the stored
+ * profiles began with an opencode account, so all three lanes ran as opencode at `claude-fable-5`,
+ * a pair nobody picked and one the account cannot even run (`judge: OC (claude-fable-5) could not
+ * be run`), while `activeProfile` — the account the Profiles tab calls "default for unbound roles"
+ * — was never consulted. A default that spends money on a model nobody chose is worse than a lane
+ * that does not run, and an unbound lane already has a place to say so on the board.
+ */
 export function loadRoles(): RoleBinding[] {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const raw = cfg.get<unknown>('roles');
-  const roles = Array.isArray(raw) ? raw.filter(isRoleBinding) : [];
-  // Default: everything through the first profile (or the migrated default), Sonnet.
-  if (roles.length === 0 && loadProfiles()[0]) {
-    const def = loadProfiles()[0].name;
-    return ALL_ROLES.map(role => ({ role, profile: def, model: DEFAULT_MODELS[0] }));
-  }
-  return roles;
+  return Array.isArray(raw) ? raw.filter(isRoleBinding) : [];
 }
 
 export function activeProfile(): string {
@@ -400,35 +414,22 @@ export async function useAccount(accountId: string): Promise<void> {
   if (!activeProfile()) await setActiveProfile(stored.name);
 }
 
+/**
+ * Delete an account, and take it out of every chain that named it.
+ *
+ * The old graph REFUSED this while a rule pointed at the account, because a rule naming a profile
+ * that no longer exists froze the chain the first time it was walked. A chain does not have that
+ * failure mode: a step is a row in a list, so removing the account removes its rows and the lane
+ * simply has a shorter list. The user loses exactly what they deleted and nothing else.
+ */
 export async function deleteProfile(name: string): Promise<void> {
-  const rules = loadFallbacks();
-  // Refuse rather than freeze: a chain that still points AT this account as its stand-in cannot be
-  // walked once the account is gone ("names a profile that does not exist"), and the refusal would
-  // stop every lane on that chain. Repointing or removing the rule first is the user's gesture.
-  const targeted = rulesTargeting(rules, name);
-  if (targeted.length > 0) {
-    const sample = targeted[0];
-    throw new Error(
-      `${targeted.length} fallback rule${targeted.length > 1 ? 's' : ''} still ` +
-        `${targeted.length > 1 ? 'name' : 'names'} this account as their stand-in ` +
-        `(${sample.from} → ${sample.to}). Repoint or remove ${
-          targeted.length > 1 ? 'them' : 'it'
-        } in the Fallback chains panel first.`,
-    );
-  }
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const next = loadProfiles().filter(p => p.name !== name);
   await cfg.update('profiles', next, vscode.ConfigurationTarget.Global);
-  const roles = loadRoles().filter(r => r.profile !== name);
-  await cfg.update('roles', roles, vscode.ConfigurationTarget.Global);
-  // The rules this account itself fed are dead weight now — nothing can reach them — so they drop
-  // with it rather than linger as inert leftovers. (The OTHER direction was refused above.)
-  const sourced = rulesSourcedFrom(rules, name);
-  if (sourced.length > 0) {
-    await cfg.update(
-      'fallbacks',
-      rules.filter(r => r.from !== name),
-      vscode.ConfigurationTarget.Global,
+  const chains = loadLaneChains();
+  if (chains.some(c => c.steps.some(st => st.profile === name))) {
+    await saveLaneChains(
+      chains.map(c => ({ role: c.role, steps: c.steps.filter(st => st.profile !== name) })),
     );
   }
   const disabled = loadDisabledProfiles();
@@ -443,25 +444,29 @@ export async function deleteProfile(name: string): Promise<void> {
 }
 
 /**
- * ── FALLBACK CHAINS ─────────────────────────────────────────────────────────────────────────────
+ * ── ONE ORDERED CHAIN PER LANE ──────────────────────────────────────────────────────────────────
+ *
+ * USER RULING, 2026-09-24: "each lane should have its own set of profile/model fallbacks … Then we
+ * don't need complex fallback editor. And we can disable profiles or these rows individually, just
+ * causing them to fallback rather than disappear."
  *
  * WHY THIS IS SETTINGS AND NOT A FIELD ON `Profile`: profiles are DISCOVERED, and `useAccount`
  * replaces a stored profile WHOLESALE from what the account says about itself. Anything the USER
- * decided would be overwritten the next time they pressed "use this account". So the policy lives
- * beside the role bindings, which survive the same way, and is keyed by profile NAME.
+ * decided would be overwritten the next time they pressed "use this account". So the chains live
+ * beside the rest of the policy and are keyed by profile NAME.
  *
- * ONE KEY, NOT TWO. An earlier cut required a second list (`fallbackTargets`) naming the accounts
- * that consented to stand in. That is SUPERSEDED — user ruling, 2026-09-22: "we don't care which
- * profile it switches to […] if we have a fallback, be that same or different account, we don't
- * need a confirmation, as we sort of give it when we set up the fallbacks." Writing the rule is the
- * consent.
+ * Two off switches, both kept — user ruling, 2026-09-22: "we need to be able to switch off the
+ * whole profile, if needed, by a toggle, at any given time, then it is just skipped to a further
+ * fallback." `disabledProfiles` switches an ACCOUNT off everywhere at once; `off` on a step
+ * switches one ROW of one lane off. Either way the walk steps over it and carries on down the
+ * chain rather than stopping. See `session-limit.ts`, and `model-refusal.ts` for the NO SILENT
+ * FALLBACK ruling all of this answers to: every stand-in that runs is announced.
  *
- * What replaced it is the opposite gesture, from the same ruling: "we need to be able to switch off
- * the whole profile, if needed, by a toggle, at any given time, then it is just skipped to a
- * further fallback." That is `disabledProfiles` — a profile listed there is stepped over wherever
- * it appears in a chain, and the walk carries on down its rules rather than stopping. See
- * `session-limit.ts`, and `model-refusal.ts` for the NO SILENT FALLBACK ruling all of this answers
- * to: every stand-in that runs is announced.
+ * NOTHING HERE WRITES AN INCOMPLETE STEP. A row the user is still filling in is a draft in the
+ * webview, and reaches settings only once it names both an account and a model — user ruling,
+ * 2026-09-24: "Must be no preselected model on account, user must always pick manually, then it is
+ * saved." A write that would store a modelless step is ignored, because `readLaneChains` would drop
+ * it on the next read anyway and the row would vanish under the user's hands.
  */
 function isFallbackRule(v: unknown): v is FallbackRule {
   const r = v as FallbackRule;
@@ -477,12 +482,111 @@ function isFallbackRule(v: unknown): v is FallbackRule {
   );
 }
 
-/** The configured chains, most specific first: a rule naming a model outranks the profile-wide one
- *  for the same profile, which is the order `pickRunnable` reads them in. */
-export function loadFallbacks(): FallbackRule[] {
+/** The retired `progressHarness.fallbacks` graph. Read by the migration and by nothing else. */
+function legacyFallbacks(): FallbackRule[] {
   const raw = vscode.workspace.getConfiguration('progressHarness').get<unknown>('fallbacks');
-  const rules = Array.isArray(raw) ? raw.filter(isFallbackRule) : [];
-  return [...rules].sort((a, b) => (b.fromModel ? 1 : 0) - (a.fromModel ? 1 : 0));
+  return Array.isArray(raw) ? raw.filter(isFallbackRule) : [];
+}
+
+/** What the old `roles` + `fallbacks` pair means as chains, computed fresh. */
+function migratedChains(): LaneChain[] {
+  return migrateLaneChains({
+    roles: loadRoles(),
+    fallbacks: legacyFallbacks(),
+    profiles: loadProfiles(),
+    allRoles: ALL_ROLES,
+    defaultModel: DEFAULT_MODELS[0],
+  });
+}
+
+/**
+ * THE CHAINS, whether or not the migration has been written yet.
+ *
+ * `laneChains` unset is not the same as `laneChains: []` — the first is a user who has never had
+ * this setting, the second is a user who emptied every lane. Only the unset case migrates, and it
+ * migrates ON EVERY READ until `migrateLaneChainsOnce` lands the write, so the harness behaves
+ * correctly from the first spawn of the session rather than from whenever that write settles.
+ */
+export function loadLaneChains(): LaneChain[] {
+  const cfg = vscode.workspace.getConfiguration('progressHarness');
+  const set = cfg.inspect<unknown>('laneChains');
+  const stored =
+    set?.workspaceFolderValue ?? set?.workspaceValue ?? set?.globalValue ?? undefined;
+  if (stored === undefined) return migratedChains();
+  return readLaneChains(stored);
+}
+
+/** Write the migration once, at activation. Leaves `roles` and `fallbacks` exactly where they are:
+ *  a chain that migrated wrong can then be compared against what it came from. */
+export async function migrateLaneChainsOnce(): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('progressHarness');
+  const set = cfg.inspect<unknown>('laneChains');
+  if (
+    set?.workspaceFolderValue !== undefined ||
+    set?.workspaceValue !== undefined ||
+    set?.globalValue !== undefined
+  )
+    return;
+  await saveLaneChains(migratedChains());
+}
+
+async function saveLaneChains(next: LaneChain[]): Promise<void> {
+  await vscode.workspace
+    .getConfiguration('progressHarness')
+    .update('laneChains', next, vscode.ConfigurationTarget.Global);
+}
+
+/**
+ * Set one step of one lane. Fields left out keep what the step already had, so the off switch and
+ * the effort picker each send only what they changed.
+ *
+ * `index === steps.length` APPENDS — that is how a lane's new bottom row is born, and it is the
+ * only index past the end this accepts. Anything further is a stale click from a chain that has
+ * since been reordered, and is dropped rather than silently appended somewhere else.
+ */
+export async function setLaneStep(opts: {
+  role: WorkerRole;
+  index: number;
+  profile?: string;
+  model?: string;
+  effort?: EffortLevel;
+  off?: boolean;
+}): Promise<void> {
+  const chains = loadLaneChains();
+  const steps = [...stepsFor(chains, opts.role)];
+  if (opts.index < 0 || opts.index > steps.length) return;
+  const prev = steps[opts.index];
+  const next: LaneStep = {
+    profile: opts.profile ?? prev?.profile ?? '',
+    // A NEW ACCOUNT CARRIES NO MODEL OVER: the rosters are disjoint per backend and even within one
+    // the previous id may be one this account cannot run.
+    model: opts.model ?? (opts.profile && opts.profile !== prev?.profile ? '' : (prev?.model ?? '')),
+    ...(opts.effort ?? prev?.effort ? { effort: (opts.effort ?? prev?.effort) as EffortLevel } : {}),
+    ...(opts.off ?? prev?.off ? { off: true } : {}),
+  };
+  if (!next.profile || !next.model) return;
+  steps[opts.index] = next;
+  await saveLaneChains(withSteps(chains, opts.role, steps));
+}
+
+/** Drop one row. An index the chain does not have leaves it untouched. */
+export async function removeLaneStep(role: WorkerRole, index: number): Promise<void> {
+  const chains = loadLaneChains();
+  const steps = stepsFor(chains, role);
+  if (index < 0 || index >= steps.length) return;
+  await saveLaneChains(
+    withSteps(
+      chains,
+      role,
+      steps.filter((_, i) => i !== index),
+    ),
+  );
+}
+
+/** Reorder one lane — which row runs first is the whole point of the chain being a list. */
+export async function moveLaneStep(role: WorkerRole, from: number, to: number): Promise<void> {
+  const chains = loadLaneChains();
+  await saveLaneChains(withSteps(chains, role, moveStep(stepsFor(chains, role), from, to)));
 }
 
 /** The accounts switched OFF right now. Empty — the default — means every configured account may
@@ -496,28 +600,9 @@ export function loadDisabledProfiles(): string[] {
     : [];
 }
 
-/**
- * Write one rule, keyed by `from` + `fromModel` so a profile-wide rule and a per-model one coexist
- * (that pair is what `ruleFor` looks up). `to === ''` DELETES the rule — the editor's "none", so
- * removing a stand-in is the same gesture as choosing one.
- */
-export async function setFallbackRule(rule: FallbackRule): Promise<void> {
-  // A `to` naming no stored profile is a chain that freezes the first time it is walked (see
-  // `fallback-rules.ts`) — refused at the write so it can never be created through the panel.
-  const invalid = ruleTargetNotIn(rule, loadProfiles().map(p => p.name));
-  if (invalid) throw new Error(invalid);
-  const next = loadFallbacks().filter(
-    r => !(r.from === rule.from && (r.fromModel ?? '') === (rule.fromModel ?? '')),
-  );
-  if (rule.to) next.push(rule);
-  await vscode.workspace
-    .getConfiguration('progressHarness')
-    .update('fallbacks', next, vscode.ConfigurationTarget.Global);
-}
-
-/** Switch an account on or off. Switching OFF leaves every rule pointing at it exactly where it
- *  is, on purpose: the chains are the user's map of what should happen, and a toggle is a thing you
- *  flick back. The panel draws it struck through, and the walk steps over it. */
+/** Switch an account on or off. Switching OFF leaves every step naming it exactly where it is, on
+ *  purpose: the chains are the user's map of what should happen, and a toggle is a thing you flick
+ *  back. The panel draws it struck through, and the walk steps over it. */
 export async function setProfileEnabled(profile: string, enabled: boolean): Promise<void> {
   const next = loadDisabledProfiles().filter(n => n !== profile);
   if (!enabled) next.push(profile);
@@ -559,19 +644,6 @@ export async function saveObservedIncapable(next: ObservedIncapability[]): Promi
   await vscode.workspace
     .getConfiguration('progressHarness')
     .update('observedIncapable', next, vscode.ConfigurationTarget.Global);
-}
-
-export async function setRoleBinding(
-  role: WorkerRole,
-  profile: string,
-  model?: string,
-  effort?: EffortLevel,
-): Promise<void> {
-  const next = loadRoles().filter(r => r.role !== role);
-  next.push({ role, profile, model, effort });
-  await vscode.workspace
-    .getConfiguration('progressHarness')
-    .update('roles', next, vscode.ConfigurationTarget.Global);
 }
 
 /** The CLI name this machine runs opencode as. Honors an explicit `opencodeBin` setting (picked via
