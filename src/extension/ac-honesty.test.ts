@@ -28,7 +28,9 @@ const harness = readFileSync(join(__dirname, 'harness.ts'), 'utf8');
 describe('what the worker is asked to say about a criterion', () => {
   it('asks for the command and the output, not for a conclusion', () => {
     expect(harness).toContain('CLAIM ONLY WHAT YOU SAW');
-    expect(harness).toContain('written so the next reader can repeat it exactly');
+    expect(harness).toContain(
+      'written so the next reader can repeat it exactly',
+    );
     expect(harness).toContain('not your conclusion about it');
     // The counter-example is in the brief itself: the two shapes side by side are what make the
     // rule actionable for a worker that has just run a suite.
@@ -50,7 +52,9 @@ describe('what the validator is asked to do with it', () => {
   it('re-runs the named check instead of inventing a second one', () => {
     expect(harness).toContain('Use that as a MAP, not as proof');
     expect(harness).toContain('RE-RUN the command it named');
-    expect(harness).toContain('Do not invent a second way to check a criterion');
+    expect(harness).toContain(
+      'Do not invent a second way to check a criterion',
+    );
   });
 
   it('spends its own thinking on what the worker could not check', () => {
@@ -59,7 +63,9 @@ describe('what the validator is asked to do with it', () => {
   });
 
   it('still treats a mismatch as the finding it is', () => {
-    expect(harness).toContain('does not match what the command prints now is a gap');
+    expect(harness).toContain(
+      'does not match what the command prints now is a gap',
+    );
     // And the old blanket distrust — what made the lane redo everything — survives only as the
     // comment explaining why it went, never as a line a validator is handed.
     const distrust = harness

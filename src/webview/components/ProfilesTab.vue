@@ -17,7 +17,10 @@
   import AccountGroups from './AccountGroups.vue';
   import RoleBindings from './RoleBindings.vue';
 
-  const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
+  const props = defineProps<{
+    snapshot: BoardSnapshot;
+    send: (i: WebviewIntent) => void;
+  }>();
 
   const dev = computed(() => props.snapshot.dev);
   const activeProfile = computed(() => dev.value?.activeProfile ?? '');
@@ -82,15 +85,27 @@
       @set-active="(name: string) => send({ type: 'setActiveProfile', name })"
       @remove="(name: string) => send({ type: 'deleteProfile', name })"
       @add-claude-account="send({ type: 'addClaudeAccount' })"
-      @delete-account="(accountId: string) => send({ type: 'removeClaudeAccount', accountId })"
-      @sign-in="(accountId: string) => send({ type: 'signInAccount', accountId })"
+      @delete-account="
+        (accountId: string) => send({ type: 'removeClaudeAccount', accountId })
+      "
+      @sign-in="
+        (accountId: string) => send({ type: 'signInAccount', accountId })
+      "
+      @set-enabled="
+        (p: { name: string; enabled: boolean }) =>
+          send({
+            type: 'setProfileEnabled',
+            profile: p.name,
+            enabled: p.enabled,
+          })
+      "
     />
 
     <div :class="ui.head()">
       <span :class="ui.helper()">
-        Accounts are discovered, never typed: the CLIs are looked up on this machine and each one's
-        signed-in accounts are read from its own config. Sign in or out with the CLI itself and this
-        list follows.
+        Accounts are discovered, never typed: the CLIs are looked up on this
+        machine and each one's signed-in accounts are read from its own config.
+        Sign in or out with the CLI itself and this list follows.
       </span>
       <button
         :class="ui.button()"
@@ -102,7 +117,9 @@
             : 'Re-read the installed CLIs and their signed-in accounts — use this right after signing in or out with one of them'
         "
         :aria-label="
-          refreshBusy ? 'Re-reading the accounts — waiting for the board' : 'Re-check accounts'
+          refreshBusy
+            ? 'Re-reading the accounts — waiting for the board'
+            : 'Re-check accounts'
         "
         @click="send({ type: 'refreshAccounts' })"
       >

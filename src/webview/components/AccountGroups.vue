@@ -30,6 +30,7 @@
     addClaudeAccount: [];
     deleteAccount: [accountId: string];
     signIn: [accountId: string];
+    setEnabled: [{ name: string; enabled: boolean }];
   }>();
 
   /** Making the account directory and opening its terminal is a host round-trip, so the button
@@ -49,7 +50,8 @@
       title: 'text-xs font-semibold text-zinc-300',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
       rows: 'space-y-2',
-      empty: 'text-xs text-zinc-400 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
+      empty:
+        'text-xs text-zinc-400 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
       add: 'ml-auto rounded-lg text-[11px] font-medium px-2.5 py-1 transition-colors bg-zinc-800/80 hover:bg-zinc-700 text-zinc-300 disabled:opacity-40 disabled:cursor-progress',
     },
   });
@@ -72,9 +74,10 @@
       v-else-if="!groups.length"
       :class="ui.empty()"
     >
-      No agent CLI was found on this machine, so there is no account to run workers as. Install
-      Claude Code or opencode and sign in with it — this panel then lists its accounts by itself;
-      there is nothing to add here by hand.
+      No agent CLI was found on this machine, so there is no account to run
+      workers as. Install Claude Code or opencode and sign in with it — this
+      panel then lists its accounts by itself; there is nothing to add here by
+      hand.
     </div>
 
     <section
@@ -112,7 +115,9 @@
               : 'Add another Claude account: name it, and your browser opens to sign that account in. It then appears in this list with its own email, and workers bound to it run with CLAUDE_CONFIG_DIR pointing at its own config directory under ~/.claude-accounts.'
           "
           :aria-label="
-            addBusy ? 'Adding a Claude account — waiting for the board' : 'Add a Claude account'
+            addBusy
+              ? 'Adding a Claude account — waiting for the board'
+              : 'Add a Claude account'
           "
           @click="$emit('addClaudeAccount')"
         >
@@ -132,6 +137,13 @@
           @remove="$emit('remove', row.profile?.name ?? row.account.id)"
           @delete-account="$emit('deleteAccount', row.account.id)"
           @sign-in="$emit('signIn', row.account.id)"
+          @set-enabled="
+            (enabled: boolean) =>
+              $emit('setEnabled', {
+                name: row.profile?.name ?? row.account.id,
+                enabled,
+              })
+          "
         />
       </div>
     </section>

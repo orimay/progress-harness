@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardSnapshot, DiscoveredAccount, Profile } from '../shared/protocol.ts';
+import type {
+  BoardSnapshot,
+  DiscoveredAccount,
+  Profile,
+} from '../shared/protocol.ts';
 import { accountGroups, profileLabel, useAccountIntent } from './useBoard.ts';
 
 /**
@@ -35,11 +39,15 @@ const ACCOUNTS: DiscoveredAccount[] = [
     backend: 'opencode',
     id: 'opencode',
     label: 'opencode CLI sign-in',
-    detail: 'opencode reports no user account, only the providers it is signed in to: opencode-go',
+    detail:
+      'opencode reports no user account, only the providers it is signed in to: opencode-go',
   },
 ];
 
-const dev = (profiles: Profile[], activeProfile = ''): NonNullable<BoardSnapshot['dev']> => ({
+const dev = (
+  profiles: Profile[],
+  activeProfile = '',
+): NonNullable<BoardSnapshot['dev']> => ({
   guideCmd: 'in-process tracker',
   model: 'claude-sonnet-4-5',
   profiles,
@@ -57,6 +65,22 @@ const dev = (profiles: Profile[], activeProfile = ''): NonNullable<BoardSnapshot
 });
 
 describe('accountGroups', () => {
+  /** The account-wide off switch is a fact ABOUT THE ROW, read from the snapshot where it is
+   *  stored (`disabledProfiles`) so the row and the lane cards can never disagree about it. */
+  it('marks a row whose account is switched off, and only that row', () => {
+    const profiles: Profile[] = [
+      { name: 'work@example.com', backend: 'claude', models: [] },
+      { name: 'opencode', backend: 'opencode', models: [] },
+    ];
+    const rows = accountGroups({
+      ...dev(profiles),
+      disabledProfiles: ['opencode'],
+    }).flatMap(g => g.rows);
+    expect(rows.filter(r => r.switchedOff).map(r => r.profile?.name)).toEqual([
+      'opencode',
+    ]);
+  });
+
   it('groups by detected CLI and keeps every account of a CLI as its own row', () => {
     const groups = accountGroups(dev([]));
     expect(groups.map(g => g.backend)).toEqual(['claude', 'opencode']);
@@ -87,7 +111,13 @@ describe('accountGroups', () => {
   it('shows a profile from the tool-first era on the account it has always run as', () => {
     // A typed slot with no account on it, adopted by the host onto the current sign-in.
     const legacy: Profile[] = [
-      { name: 'default', backend: 'claude', claudeConfigDir: '', account: PERSONAL, models: [] },
+      {
+        name: 'default',
+        backend: 'claude',
+        claudeConfigDir: '',
+        account: PERSONAL,
+        models: [],
+      },
     ];
     const rows = accountGroups(dev(legacy, 'default'))[0].rows;
     expect(rows[0].inUse).toBe(true);
@@ -118,8 +148,15 @@ describe('useAccountIntent', () => {
 describe('profileLabel', () => {
   it('reads as the account, falling back to the stored key only when there is no account', () => {
     expect(
-      profileLabel({ name: 'claude:work', backend: 'claude', account: WORK, models: [] }),
+      profileLabel({
+        name: 'claude:work',
+        backend: 'claude',
+        account: WORK,
+        models: [],
+      }),
     ).toBe(WORK);
-    expect(profileLabel({ name: 'default', backend: 'claude', models: [] })).toBe('default');
+    expect(
+      profileLabel({ name: 'default', backend: 'claude', models: [] }),
+    ).toBe('default');
   });
 });

@@ -87,7 +87,10 @@ export function readLaneChains(raw: unknown): LaneChain[] {
 }
 
 /** One lane's steps — empty for a lane with no chain, which is a lane left unrun. */
-export function stepsFor(chains: readonly LaneChain[], role: WorkerRole): LaneStep[] {
+export function stepsFor(
+  chains: readonly LaneChain[],
+  role: WorkerRole,
+): LaneStep[] {
   return chains.find(c => c.role === role)?.steps ?? [];
 }
 
@@ -104,8 +107,18 @@ export function withSteps(
 
 /** Lift the step at `from` and drop it in at `to`, both positions in the lane's own list. An index
  *  the chain does not have leaves it untouched — a stale click must never reorder something else. */
-export function moveStep(steps: readonly LaneStep[], from: number, to: number): LaneStep[] {
-  if (from < 0 || from >= steps.length || to < 0 || to >= steps.length || from === to)
+export function moveStep(
+  steps: readonly LaneStep[],
+  from: number,
+  to: number,
+): LaneStep[] {
+  if (
+    from < 0 ||
+    from >= steps.length ||
+    to < 0 ||
+    to >= steps.length ||
+    from === to
+  )
     return [...steps];
   const next = [...steps];
   const [lifted] = next.splice(from, 1);
@@ -134,7 +147,9 @@ export function migrateLaneChains(opts: {
 }): LaneChain[] {
   const byName = new Map(opts.profiles.map(p => [p.name, p]));
   // Most specific first, the order `ruleFor` looks a rule up in.
-  const rules = [...opts.fallbacks].sort((a, b) => (b.fromModel ? 1 : 0) - (a.fromModel ? 1 : 0));
+  const rules = [...opts.fallbacks].sort(
+    (a, b) => (b.fromModel ? 1 : 0) - (a.fromModel ? 1 : 0),
+  );
   const ruleFor = (profile: string, model: string): FallbackRule | undefined =>
     rules.find(r => r.from === profile && r.fromModel === model) ??
     rules.find(r => r.from === profile && !r.fromModel);
@@ -143,7 +158,8 @@ export function migrateLaneChains(opts: {
     const binding = opts.roles.find(r => r.role === role);
     const steps: LaneStep[] = [];
     // `off` was the old "leave this lane unrun", and a binding with no model never ran either.
-    if (!binding || binding.profile === 'off' || !binding.model) return { role, steps };
+    if (!binding || binding.profile === 'off' || !binding.model)
+      return { role, steps };
     const head = byName.get(binding.profile);
     if (!head) return { role, steps };
     let from = head;

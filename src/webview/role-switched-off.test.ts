@@ -17,10 +17,14 @@ import { describe, expect, it } from 'vitest';
  */
 
 const dir = import.meta.dirname;
-const read = (...parts: string[]): string => readFileSync(resolve(dir, ...parts), 'utf8');
+const read = (...parts: string[]): string =>
+  readFileSync(resolve(dir, ...parts), 'utf8');
 const row = read('components', 'LaneStepRow.vue');
 const card = read('components', 'LaneChainCard.vue');
 const bindings = read('components', 'RoleBindings.vue');
+const account = read('components', 'AccountRow.vue');
+const groups = read('components', 'AccountGroups.vue');
+const profilesTab = read('components', 'ProfilesTab.vue');
 
 describe('a chain row on an account that is switched off', () => {
   it('offers every stored account, switched off or not', () => {
@@ -43,5 +47,47 @@ describe('a chain row on an account that is switched off', () => {
   it('reads the switch from the snapshot, not from a second copy of it', () => {
     expect(card).toContain(':switched-off="dev?.disabledProfiles ?? []"');
     expect(bindings).toContain(':dev="dev"');
+  });
+});
+
+/**
+ * ...AND THE SWITCH ITSELF HAS TO BE REACHABLE. Two switches, and only the per-row one lives on a
+ * lane card — user ruling, 2026-09-22: "we need to be able to switch off the whole profile, if
+ * needed, by a toggle, at any given time, then it is just skipped to a further fallback."
+ *
+ * MEASURED 2026-09-24: the account-wide toggle was the ONLY control that sent `setProfileEnabled`,
+ * and it sat on the fallback editor the chains replaced. Deleting that editor left every account in
+ * `disabledProfiles` switched off with nothing on the board able to switch it back on — the setting
+ * became a one-way door, reachable only by hand-editing settings.json. So what is pinned here is
+ * that SOMETHING sends the intent, and that it is the account's own row.
+ */
+describe('switching a whole account off and on again', () => {
+  it('has a control that sends the account-wide switch', () => {
+    expect(account).toContain("$emit('setEnabled', row.switchedOff)");
+    expect(groups).toContain("$emit('setEnabled', {");
+    expect(profilesTab).toContain("type: 'setProfileEnabled'");
+    expect(profilesTab).toContain('profile: p.name');
+    expect(profilesTab).toContain('enabled: p.enabled');
+  });
+
+  it('offers it as a toggle, both ways, rather than only off', () => {
+    expect(account).toContain("row.switchedOff ? 'Switch on' : 'Switch off'");
+    expect(account).toContain(':aria-pressed="!row.switchedOff"');
+  });
+
+  /** The wait is per account: one row waiting on the host leaves every other account's live. */
+  it('waits on its own write only', () => {
+    expect(account).toContain(
+      "isBusy(controlKey('setProfileEnabled', profileName.value))",
+    );
+    expect(account).toContain(':aria-busy="enabledBusy"');
+  });
+
+  /** Switching off is not "Stop using": nothing configured is thrown away, which is the whole
+   *  reason both controls exist on the same row. */
+  it('says the account keeps its profile and its lane steps', () => {
+    expect(account).toContain('row.switchedOff');
+    expect(account).toContain('stepped over to the row below');
+    expect(account).toContain('switching back on restores them');
   });
 });

@@ -1,7 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { FallbackRule, Profile, RoleBinding, WorkerRole } from '../shared/protocol.ts';
+import type {
+  FallbackRule,
+  Profile,
+  RoleBinding,
+  WorkerRole,
+} from '../shared/protocol.ts';
 import {
   MAX_MIGRATED_STEPS,
   migrateLaneChains,
@@ -27,7 +32,11 @@ import {
 
 const ALL_ROLES: WorkerRole[] = ['triage', 'task', 'validate'];
 
-const work: Profile = { name: 'claude:work', backend: 'claude', models: ['claude-sonnet-5'] };
+const work: Profile = {
+  name: 'claude:work',
+  backend: 'claude',
+  models: ['claude-sonnet-5'],
+};
 const personal: Profile = {
   name: 'claude:personal',
   backend: 'claude',
@@ -41,7 +50,13 @@ const oc: Profile = {
 const profiles = [work, personal, oc];
 
 const migrate = (roles: RoleBinding[], fallbacks: FallbackRule[] = []) =>
-  migrateLaneChains({ roles, fallbacks, profiles, allRoles: ALL_ROLES, defaultModel: 'claude-opus-5' });
+  migrateLaneChains({
+    roles,
+    fallbacks,
+    profiles,
+    allRoles: ALL_ROLES,
+    defaultModel: 'claude-opus-5',
+  });
 
 describe('what a stored chain means', () => {
   it('keeps the steps in the order they were written, per lane', () => {
@@ -54,7 +69,10 @@ describe('what a stored chain means', () => {
         ],
       },
     ]);
-    expect(stepsFor(chains, 'triage').map(s => s.profile)).toEqual(['claude:work', 'OC']);
+    expect(stepsFor(chains, 'triage').map(s => s.profile)).toEqual([
+      'claude:work',
+      'OC',
+    ]);
     expect(stepsFor(chains, 'task')).toEqual([]);
   });
 
@@ -83,13 +101,28 @@ describe('what a stored chain means', () => {
       {
         role: 'task',
         steps: [
-          { profile: 'claude:work', model: 'claude-sonnet-5', effort: 'high', off: true },
-          { profile: 'claude:personal', model: 'claude-sonnet-5', off: false, effort: '' },
+          {
+            profile: 'claude:work',
+            model: 'claude-sonnet-5',
+            effort: 'high',
+            off: true,
+          },
+          {
+            profile: 'claude:personal',
+            model: 'claude-sonnet-5',
+            off: false,
+            effort: '',
+          },
         ],
       },
     ]);
     expect(chain.steps).toEqual([
-      { profile: 'claude:work', model: 'claude-sonnet-5', effort: 'high', off: true },
+      {
+        profile: 'claude:work',
+        model: 'claude-sonnet-5',
+        effort: 'high',
+        off: true,
+      },
       { profile: 'claude:personal', model: 'claude-sonnet-5' },
     ]);
   });
@@ -97,9 +130,18 @@ describe('what a stored chain means', () => {
   it('ignores anything that is not a lane, and a second chain for a lane it already read', () => {
     const chains = readLaneChains([
       'nonsense',
-      { role: 'judge', steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }] },
-      { role: 'task', steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }] },
-      { role: 'task', steps: [{ profile: 'claude:personal', model: 'claude-sonnet-5' }] },
+      {
+        role: 'judge',
+        steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }],
+      },
+      {
+        role: 'task',
+        steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }],
+      },
+      {
+        role: 'task',
+        steps: [{ profile: 'claude:personal', model: 'claude-sonnet-5' }],
+      },
       { role: 'validate' },
     ]);
     expect(chains.map(c => c.role)).toEqual(['task', 'validate']);
@@ -115,21 +157,24 @@ describe('what a stored chain means', () => {
 
 describe('editing one lane', () => {
   const base = readLaneChains([
-    { role: 'task', steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }] },
+    {
+      role: 'task',
+      steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }],
+    },
   ]);
 
   it('replaces one lane’s steps and leaves the others alone', () => {
-    const next = withSteps(
-      [...base, { role: 'triage', steps: [] }],
-      'task',
-      [{ profile: 'OC', model: 'opencode/big-pickle' }],
-    );
+    const next = withSteps([...base, { role: 'triage', steps: [] }], 'task', [
+      { profile: 'OC', model: 'opencode/big-pickle' },
+    ]);
     expect(stepsFor(next, 'task')[0].profile).toBe('OC');
     expect(next.map(c => c.role)).toEqual(['task', 'triage']);
   });
 
   it('gives a lane that had no chain one', () => {
-    const next = withSteps(base, 'validate', [{ profile: 'claude:work', model: 'claude-sonnet-5' }]);
+    const next = withSteps(base, 'validate', [
+      { profile: 'claude:work', model: 'claude-sonnet-5' },
+    ]);
     expect(next.map(c => c.role)).toEqual(['task', 'validate']);
   });
 
@@ -157,12 +202,22 @@ describe('bringing the old roles and fallback graph forward', () => {
     const chains = migrate(
       [
         { role: 'triage', profile: 'claude:work', model: 'claude-sonnet-5' },
-        { role: 'task', profile: 'OC', model: 'opencode/big-pickle', effort: 'high' },
+        {
+          role: 'task',
+          profile: 'OC',
+          model: 'opencode/big-pickle',
+          effort: 'high',
+        },
       ],
       [
         { from: 'claude:work', to: 'claude:personal' },
         { from: 'claude:personal', to: 'OC', toModel: 'opencode/big-pickle' },
-        { from: 'OC', fromModel: 'opencode/big-pickle', to: 'OC', toModel: 'opencode/muse-spark-1.3' },
+        {
+          from: 'OC',
+          fromModel: 'opencode/big-pickle',
+          to: 'OC',
+          toModel: 'opencode/muse-spark-1.3',
+        },
       ],
     );
     expect(stepsFor(chains, 'triage')).toEqual([
@@ -182,17 +237,29 @@ describe('bringing the old roles and fallback graph forward', () => {
   /** The order `ruleFor` read them in: a rule naming the model outranks the profile-wide one, so a
    *  user who had both keeps the chain they were actually getting. */
   it('prefers the rule for the exact model over the profile-wide one', () => {
-    const chains = migrate([{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }], [
-      { from: 'claude:work', to: 'claude:personal' },
-      { from: 'claude:work', fromModel: 'claude-sonnet-5', to: 'OC', toModel: 'opencode/big-pickle' },
+    const chains = migrate(
+      [{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }],
+      [
+        { from: 'claude:work', to: 'claude:personal' },
+        {
+          from: 'claude:work',
+          fromModel: 'claude-sonnet-5',
+          to: 'OC',
+          toModel: 'opencode/big-pickle',
+        },
+      ],
+    );
+    expect(stepsFor(chains, 'task').map(s => s.profile)).toEqual([
+      'claude:work',
+      'OC',
     ]);
-    expect(stepsFor(chains, 'task').map(s => s.profile)).toEqual(['claude:work', 'OC']);
   });
 
   it('carries a rule’s effort onto the step it produced', () => {
-    const chains = migrate([{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }], [
-      { from: 'claude:work', to: 'claude:personal', effort: 'low' },
-    ]);
+    const chains = migrate(
+      [{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }],
+      [{ from: 'claude:work', to: 'claude:personal', effort: 'low' }],
+    );
     expect(stepsFor(chains, 'task')[1]).toEqual({
       profile: 'claude:personal',
       model: 'claude-sonnet-5',
@@ -203,10 +270,13 @@ describe('bringing the old roles and fallback graph forward', () => {
   /** A graph could loop; a list cannot. The loop ends where the walk used to end — at the pair it
    *  had already visited — so the chain the user gets is the chain the old walk would have run. */
   it('ends a loop at the pair it has already seen', () => {
-    const chains = migrate([{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }], [
-      { from: 'claude:work', to: 'claude:personal' },
-      { from: 'claude:personal', to: 'claude:work' },
-    ]);
+    const chains = migrate(
+      [{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }],
+      [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'claude:work' },
+      ],
+    );
     expect(stepsFor(chains, 'task')).toEqual([
       { profile: 'claude:work', model: 'claude-sonnet-5' },
       { profile: 'claude:personal', model: 'claude-sonnet-5' },
@@ -221,7 +291,9 @@ describe('bringing the old roles and fallback graph forward', () => {
     }));
     const chains = migrateLaneChains({
       roles: [{ role: 'task', profile: 'p0', model: 'm0' }],
-      fallbacks: many.slice(0, -1).map((p, i) => ({ from: p.name, to: `p${i + 1}` })),
+      fallbacks: many
+        .slice(0, -1)
+        .map((p, i) => ({ from: p.name, to: `p${i + 1}` })),
       profiles: many,
       allRoles: ALL_ROLES,
       defaultModel: 'claude-opus-5',
@@ -232,14 +304,22 @@ describe('bringing the old roles and fallback graph forward', () => {
   it('stops at a rule the old walk refused to follow', () => {
     // An account that is gone, and a cross-CLI rule naming no model: neither could ever run.
     expect(
-      stepsFor(migrate([{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }], [
-        { from: 'claude:work', to: 'deleted-account' },
-      ]), 'task'),
+      stepsFor(
+        migrate(
+          [{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }],
+          [{ from: 'claude:work', to: 'deleted-account' }],
+        ),
+        'task',
+      ),
     ).toEqual([{ profile: 'claude:work', model: 'claude-sonnet-5' }]);
     expect(
-      stepsFor(migrate([{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }], [
-        { from: 'claude:work', to: 'OC' },
-      ]), 'task'),
+      stepsFor(
+        migrate(
+          [{ role: 'task', profile: 'claude:work', model: 'claude-sonnet-5' }],
+          [{ from: 'claude:work', to: 'OC' }],
+        ),
+        'task',
+      ),
     ).toEqual([{ profile: 'claude:work', model: 'claude-sonnet-5' }]);
   });
 
@@ -253,7 +333,11 @@ describe('bringing the old roles and fallback graph forward', () => {
       [
         { role: 'triage', profile: 'off' },
         { role: 'task', profile: 'claude:work' },
-        { role: 'validate', profile: 'deleted-account', model: 'claude-sonnet-5' },
+        {
+          role: 'validate',
+          profile: 'deleted-account',
+          model: 'claude-sonnet-5',
+        },
       ],
       [{ from: 'claude:work', to: 'claude:personal' }],
     );
@@ -275,7 +359,9 @@ describe('the host migrates once and destroys nothing', () => {
   const host = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
 
   it('writes the migration only when the setting has never been set, in any scope', () => {
-    const fn = src.slice(src.indexOf('export async function migrateLaneChainsOnce'));
+    const fn = src.slice(
+      src.indexOf('export async function migrateLaneChainsOnce'),
+    );
     const body = fn.slice(0, fn.indexOf('\n}\n'));
     expect(body).toContain('workspaceFolderValue !== undefined');
     expect(body).toContain('workspaceValue !== undefined');
@@ -288,7 +374,9 @@ describe('the host migrates once and destroys nothing', () => {
   it('reads an empty stored value as an answer, not as an absence', () => {
     const fn = src.slice(src.indexOf('export function loadLaneChains'));
     const body = fn.slice(0, fn.indexOf('\n}\n'));
-    expect(body).toContain('if (stored === undefined) return migratedChains();');
+    expect(body).toContain(
+      'if (stored === undefined) return migratedChains();',
+    );
   });
 
   it('leaves the old keys exactly where they are', () => {

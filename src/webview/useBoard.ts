@@ -21,7 +21,15 @@ import {
 } from '../shared/protocol.ts';
 
 /** The tones components paint with; each component maps these into its own tv variants. */
-export type Tone = 'active' | 'blocked' | 'done' | 'neutral' | 'ok' | 'open' | 'question' | 'warn';
+export type Tone =
+  | 'active'
+  | 'blocked'
+  | 'done'
+  | 'neutral'
+  | 'ok'
+  | 'open'
+  | 'question'
+  | 'warn';
 
 const NEEDED: WorkerRole[] = ['triage', 'task'];
 
@@ -38,7 +46,10 @@ export function isReady(dev: BoardSnapshot['dev'] | undefined): boolean {
 }
 
 /** Whether a profile's backend can actually run on this machine. */
-export function backendOk(dev: BoardSnapshot['dev'] | undefined, profile: string): boolean {
+export function backendOk(
+  dev: BoardSnapshot['dev'] | undefined,
+  profile: string,
+): boolean {
   const p = dev?.profiles.find(x => x.name === profile);
   if (!p) return false;
   return p.backend === 'claude' || (dev?.opencodeAvailable ?? false);
@@ -66,7 +77,8 @@ export const STATE_TITLE: Record<string, string> = {
   validating:
     'Its own worker called it finished — the validate lane is checking that independently. Not done until it passes, and it can still come back.',
   archived: 'Task completed and archived from the active list',
-  questions: 'Task paused waiting for a decision — answer the question to resume work',
+  questions:
+    'Task paused waiting for a decision — answer the question to resume work',
   feedback:
     'Set aside — no worker is given it until you reopen it. Also where feedback owed to the user lands: a decision or an answer is wanted before the work goes on.',
   blocked:
@@ -78,15 +90,18 @@ export const ROLE_TITLE: Record<string, string> = {
   task: 'Works on tasks from the task queue — reads acceptance criteria, makes edits, runs verification checks',
   triage:
     'Processes unprocessed messages — turns user requests into tasks and questions, one message at a time',
-  validate: 'Reviews completed work to verify it meets the requirements before marking as done',
+  validate:
+    'Reviews completed work to verify it meets the requirements before marking as done',
 };
 
 /** Plain-language explanations for header/status pills, shown on hover. */
 export const HEADER_PILL_TITLE: Record<string, string> = {
   tracker: 'Connected to the guide-cli tracker database',
   offline: 'Cannot reach the tracker — check that guide-cli is running',
-  validate: 'Validation stage enabled — completed work will be reviewed before marking as done',
-  watch: 'Automatic gate watcher active — workers spawn as work becomes available',
+  validate:
+    'Validation stage enabled — completed work will be reviewed before marking as done',
+  watch:
+    'Automatic gate watcher active — workers spawn as work becomes available',
   question: 'Embedded question awaiting an answer',
 };
 
@@ -146,7 +161,8 @@ export const NAV_TABS: NavTab[] = [
     label: 'Answers',
     title:
       'Claude’s replies to things YOU asked it. Nothing here is something you wrote — read one and acknowledge it to take it off the board.',
-    badgeTitle: 'How many answers to your own questions are waiting for you to read',
+    badgeTitle:
+      'How many answers to your own questions are waiting for you to read',
   },
   {
     name: 'profiles',
@@ -183,7 +199,8 @@ export const COUNT_GROUPS: CountGroup[] = [
   {
     key: 'work',
     label: 'Tasks in this folder',
-    title: 'How the tasks in the tracker this board is pointed at are currently split up.',
+    title:
+      'How the tasks in the tracker this board is pointed at are currently split up.',
     items: [
       {
         key: 'open',
@@ -330,10 +347,9 @@ export function laneAgents(agents: BoardAgent[]): {
   byRole: Record<WorkerRole, BoardAgent[]>;
   other: BoardAgent[];
 } {
-  const byRole = Object.fromEntries(LANE_COPY.map(l => [l.role, [] as BoardAgent[]])) as Record<
-    WorkerRole,
-    BoardAgent[]
-  >;
+  const byRole = Object.fromEntries(
+    LANE_COPY.map(l => [l.role, [] as BoardAgent[]]),
+  ) as Record<WorkerRole, BoardAgent[]>;
   const other: BoardAgent[] = [];
   for (const agent of agents) (byRole[agent.role] ?? other).push(agent);
   return { byRole, other };
@@ -447,7 +463,9 @@ export function childrenTitle(children: number): string {
     : `${children} subtasks of this task are still unfinished, so this task cannot finish until they are. Finished subtasks are not counted here.`;
 }
 
-export function blockedByTitle(blockers: { id: string; summary: string }[]): string {
+export function blockedByTitle(
+  blockers: { id: string; summary: string }[],
+): string {
   const named = blockers.map(b => `“${b.summary}” (${b.id})`).join(', ');
   return blockers.length === 1
     ? `Waiting on ${named}. No worker is given this task until that one is done — it is stalled, not merely unclaimed.`
@@ -459,7 +477,9 @@ export function blockedByTitle(blockers: { id: string; summary: string }[]): str
  *  names every one of them. */
 export function blockedByLabel(blockers: { summary: string }[]): string {
   const first = blockers[0]?.summary ?? '';
-  return blockers.length > 1 ? `waiting on ${first} +${blockers.length - 1} more` : `waiting on ${first}`;
+  return blockers.length > 1
+    ? `waiting on ${first} +${blockers.length - 1} more`
+    : `waiting on ${first}`;
 }
 
 export function childrenLabel(children: number): string {
@@ -477,7 +497,8 @@ export function stateTitle(raw?: string): string {
 export function stateTone(raw?: string): Tone {
   if (raw === 'in_progress' || raw === 'validating') return 'active';
   if (raw === 'done' || raw === 'archived') return 'done';
-  if (raw === 'questions' || raw === 'feedback' || raw === 'blocked') return 'blocked';
+  if (raw === 'questions' || raw === 'feedback' || raw === 'blocked')
+    return 'blocked';
   return 'open';
 }
 
@@ -561,7 +582,9 @@ export function runningStep(
   role: WorkerRole,
 ): number | undefined {
   const off = new Set(dev?.disabledProfiles ?? []);
-  const at = laneSteps(dev, role).findIndex(st => !st.off && !off.has(st.profile));
+  const at = laneSteps(dev, role).findIndex(
+    st => !st.off && !off.has(st.profile),
+  );
   return at === -1 ? undefined : at;
 }
 
@@ -597,6 +620,14 @@ export interface AccountRow {
   active: boolean;
   /** True when the stored profile predates account-bound profiles (its key is not an account id). */
   adopted: boolean;
+  /**
+   * This account is in `progressHarness.disabledProfiles`: switched off for EVERYTHING at once.
+   * Every lane step naming it is stepped over — user ruling, 2026-09-22: "we need to be able to
+   * switch off the whole profile, if needed, by a toggle, at any given time, then it is just
+   * skipped to a further fallback." The account itself is untouched, which is what makes this a
+   * toggle rather than "Stop using".
+   */
+  switchedOff: boolean;
 }
 
 export interface AccountGroup {
@@ -606,7 +637,9 @@ export interface AccountGroup {
   rows: AccountRow[];
 }
 
-export function accountGroups(dev: BoardSnapshot['dev'] | undefined): AccountGroup[] {
+export function accountGroups(
+  dev: BoardSnapshot['dev'] | undefined,
+): AccountGroup[] {
   const accounts = dev?.accounts ?? [];
   const profiles = dev?.profiles ?? [];
   const active = dev?.activeProfile ?? '';
@@ -624,11 +657,17 @@ export function accountGroups(dev: BoardSnapshot['dev'] | undefined): AccountGro
       inUse: !!profile,
       active: !!profile && profile.name === active,
       adopted: !!profile && profile.name !== account.id,
+      switchedOff:
+        !!profile && (dev?.disabledProfiles ?? []).includes(profile.name),
     };
     const group = groups.find(g => g.backend === account.backend);
     if (group) group.rows.push(row);
     else
-      groups.push({ backend: account.backend, label: backendLabel(account.backend), rows: [row] });
+      groups.push({
+        backend: account.backend,
+        label: backendLabel(account.backend),
+        rows: [row],
+      });
   }
   return groups;
 }
@@ -647,7 +686,9 @@ export function fmtTokens(n?: number): string {
 }
 
 export function fmtPrice(n?: number): string {
-  return n === undefined ? '' : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  return n === undefined
+    ? ''
+    : `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
 /** Price line for a model, ALWAYS present: `$0.15/$0.60`, `free` for 0/0, `price n/a` when the CLI
@@ -691,7 +732,9 @@ export function modelsForProfile(
   const p = dev?.profiles.find(x => x.name === profile);
   const list = p ? modelChoicesFor(dev, p.backend) : [];
   if (!model) return list;
-  const linedUp = list.find(m => m.id === model || sameModelId(m.id) === sameModelId(model));
+  const linedUp = list.find(
+    m => m.id === model || sameModelId(m.id) === sameModelId(model),
+  );
   if (linedUp) return list;
   return [{ id: model }, ...list];
 }
@@ -709,7 +752,12 @@ export function modelBadges(
   m: ModelInfo,
   effort?: null | string,
 ): { label: string; title?: string; icon?: string; chipClass?: string }[] {
-  const chips: { label: string; title?: string; icon?: string; chipClass?: string }[] = [];
+  const chips: {
+    label: string;
+    title?: string;
+    icon?: string;
+    chipClass?: string;
+  }[] = [];
   const cap = (icon: string, chipClass: string) => ({ icon, chipClass });
   for (const c of (m.capabilities ?? []).slice(0, 4)) {
     chips.push({
@@ -749,7 +797,9 @@ export function fallbackChoice(
   dev: BoardSnapshot['dev'] | undefined,
   backend: ProfileBackend,
 ): boolean {
-  return dev?.modelChoices.find(m => m.backend === backend)?.source === 'fallback';
+  return (
+    dev?.modelChoices.find(m => m.backend === backend)?.source === 'fallback'
+  );
 }
 
 // ---------- Editing one step of one lane ----------
@@ -774,8 +824,10 @@ export function modelIntent(opts: {
   const keep =
     prev?.profile === opts.profile &&
     prev?.effort &&
-    (modelsForProfile(opts.dev, opts.profile).find(m => m.id === opts.model)?.effortLevels ?? [])
-      .includes(prev.effort)
+    (
+      modelsForProfile(opts.dev, opts.profile).find(m => m.id === opts.model)
+        ?.effortLevels ?? []
+    ).includes(prev.effort)
       ? prev.effort
       : undefined;
   return {
@@ -812,7 +864,11 @@ export function effortIntent(opts: {
 
 /** Switch ONE ROW off, leaving it in the chain — the per-step half of the two off switches. The
  *  account-wide one (`setProfileEnabled`) is unchanged and still lives on the Profiles tab. */
-export function stepOffIntent(role: WorkerRole, index: number, off: boolean): WebviewIntent {
+export function stepOffIntent(
+  role: WorkerRole,
+  index: number,
+  off: boolean,
+): WebviewIntent {
   return { type: 'setLaneStep', role, index, off };
 }
 
@@ -841,7 +897,10 @@ export function rootWhereTitle(o: TrackerRootOption): string {
 }
 
 /** The tracker chip: present-and-what-it-is, or absent-and-what-that-means. Never bare words. */
-export function rootTrackerChip(o: TrackerRootOption): { label: string; title: string } {
+export function rootTrackerChip(o: TrackerRootOption): {
+  label: string;
+  title: string;
+} {
   return o.hasTracker
     ? {
         label: 'has a tracker',
@@ -898,7 +957,10 @@ export function rootOptions(snapshot: BoardSnapshot): {
  * is already on is null on purpose: the host would tear the live subscription down and rebuild it
  * against the same folder, which reads as the board blinking for no reason.
  */
-export function rootIntent(snapshot: BoardSnapshot, dir: string): null | WebviewIntent {
+export function rootIntent(
+  snapshot: BoardSnapshot,
+  dir: string,
+): null | WebviewIntent {
   if (!dir || dir === snapshot.root) return null;
   return { type: 'setTrackerRoot', dir };
 }
@@ -1049,7 +1111,10 @@ export const ACS_TITLE =
 
 /** The mark's own tooltip when the criterion IS closed: the evidence, so the tick can be checked
  *  rather than taken on faith. */
-export function acVerifiedTitle(index: number, check: { checked: string; result: string }): string {
+export function acVerifiedTitle(
+  index: number,
+  check: { checked: string; result: string },
+): string {
   return `AC ${index + 1} is VERIFIED. Checked: ${check.checked} — result: ${check.result}. Recorded by the worker that ran it; it stands until something overturns it.`;
 }
 
@@ -1138,7 +1203,9 @@ export const IMAGE_PREVIEW_CLOSE_TITLE =
 /** Alt text: the description when an agent wrote one, the file's own name when nobody has. */
 export function attachmentAltText(name: string, description?: string): string {
   const said = (description ?? '').trim();
-  return said === '' ? `${name} — attached to this task, not described yet` : said;
+  return said === ''
+    ? `${name} — attached to this task, not described yet`
+    : said;
 }
 
 export const ATTACHMENT_LOADING_TITLE =
@@ -1281,7 +1348,8 @@ export const ACTIVITY_KIND_COPY: Record<
   },
   system: {
     label: 'harness',
-    title: 'The harness itself: your pause and resume, and the folder the board is pointed at.',
+    title:
+      'The harness itself: your pause and resume, and the folder the board is pointed at.',
     tone: 'neutral',
   },
 };
@@ -1312,7 +1380,10 @@ export function activityTimeTitle(at: string): string {
  * Pass `now` from the ticking clock (`clock.ts`) to get a counter that moves; the `Date.now()`
  * default is for the one-shot callers (titles, tests).
  */
-export function runningFor(startedAt: string | undefined, now = Date.now()): string {
+export function runningFor(
+  startedAt: string | undefined,
+  now = Date.now(),
+): string {
   if (!startedAt) return '';
   const ms = now - Date.parse(startedAt);
   if (!Number.isFinite(ms) || ms < 0) return '';
@@ -1478,9 +1549,18 @@ export function canSeeImages(
   model: string,
 ): boolean {
   const observed = dev?.observedIncapable ?? [];
-  if (observed.some(o => o.profile === profile.name && o.model === model && o.capability === 'vision'))
+  if (
+    observed.some(
+      o =>
+        o.profile === profile.name &&
+        o.model === model &&
+        o.capability === 'vision',
+    )
+  )
     return false;
-  const listed = modelChoicesFor(dev, profile.backend).find(m => m.id === model);
+  const listed = modelChoicesFor(dev, profile.backend).find(
+    m => m.id === model,
+  );
   if (!listed?.capabilities?.length) return true;
   return listed.capabilities.includes('vision');
 }

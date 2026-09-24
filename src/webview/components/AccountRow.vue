@@ -13,11 +13,24 @@
   import type { AccountRow } from '../useBoard';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
 
-  const props = defineProps<{ row: AccountRow; backendLabel: string; backendOk: boolean }>();
+  const props = defineProps<{
+    row: AccountRow;
+    backendLabel: string;
+    backendOk: boolean;
+  }>();
 
-  defineEmits<{ use: []; setActive: []; remove: []; deleteAccount: []; signIn: [] }>();
+  defineEmits<{
+    use: [];
+    setActive: [];
+    remove: [];
+    deleteAccount: [];
+    signIn: [];
+    setEnabled: [enabled: boolean];
+  }>();
 
-  const initial = computed(() => (props.row.account.label.trim().charAt(0) || '?').toUpperCase());
+  const initial = computed(() =>
+    (props.row.account.label.trim().charAt(0) || '?').toUpperCase(),
+  );
 
   /**
    * THE SAME SUBJECT THE PARENT SENDS. `ProfilesTab` turns each emit into an intent naming this row
@@ -25,15 +38,38 @@
    * for the two profile writes — so the keys are built from exactly those values here. A row keyed
    * on anything else would leave the pressed button live and grey a different account's.
    */
-  const profileName = computed(() => props.row.profile?.name ?? props.row.account.id);
-  const useBusy = computed(() => isBusy(controlKey('useAccount', props.row.account.id)));
-  const activeBusy = computed(() => isBusy(controlKey('setActiveProfile', profileName.value)));
-  const removeBusy = computed(() => isBusy(controlKey('deleteProfile', profileName.value)));
+  const profileName = computed(
+    () => props.row.profile?.name ?? props.row.account.id,
+  );
+  const useBusy = computed(() =>
+    isBusy(controlKey('useAccount', props.row.account.id)),
+  );
+  const activeBusy = computed(() =>
+    isBusy(controlKey('setActiveProfile', profileName.value)),
+  );
+  const removeBusy = computed(() =>
+    isBusy(controlKey('deleteProfile', profileName.value)),
+  );
   // Only an account the panel ADDED can be deleted: the CLI's own sign-in carries no config
   // directory of ours, and deleting it is the CLI's business, not this panel's.
-  const deletable = computed(() => (props.row.account.claudeConfigDir ?? '') !== '');
+  const deletable = computed(
+    () => (props.row.account.claudeConfigDir ?? '') !== '',
+  );
   const deleteBusy = computed(() =>
     isBusy(controlKey('removeClaudeAccount', props.row.account.id)),
+  );
+
+  /**
+   * THE ACCOUNT-WIDE OFF SWITCH LIVES HERE. Two switches, and they are not the same thing: a lane
+   * card's `off` takes ONE ROW of ONE lane out, this takes the account out of everything at once —
+   * user ruling, 2026-09-22: "we need to be able to switch off the whole profile, if needed, by a
+   * toggle, at any given time, then it is just skipped to a further fallback."
+   *
+   * Neither is "Stop using": the profile, its lane steps and this row all stay exactly where they
+   * are, so switching back on restores what was configured rather than asking for it again.
+   */
+  const enabledBusy = computed(() =>
+    isBusy(controlKey('setProfileEnabled', profileName.value)),
   );
 
   /**
@@ -46,7 +82,9 @@
    */
   const signedOut = computed(() => props.row.account.auth === 'out');
   const authUnknown = computed(() => props.row.account.auth === 'unknown');
-  const signInBusy = computed(() => isBusy(controlKey('signInAccount', props.row.account.id)));
+  const signInBusy = computed(() =>
+    isBusy(controlKey('signInAccount', props.row.account.id)),
+  );
 
   const uiFn = tv({
     slots: {
@@ -68,14 +106,23 @@
     variants: {
       inUse: {
         true: { card: 'border-sky-500/40 bg-sky-500/5' },
-        false: { card: 'border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700' },
+        false: {
+          card: 'border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700',
+        },
       },
       backend: {
-        claude: { avatar: 'bg-violet-500/15 text-violet-300 border border-violet-500/25' },
-        opencode: { avatar: 'bg-sky-500/15 text-sky-300 border border-sky-500/25' },
+        claude: {
+          avatar:
+            'bg-violet-500/15 text-violet-300 border border-violet-500/25',
+        },
+        opencode: {
+          avatar: 'bg-sky-500/15 text-sky-300 border border-sky-500/25',
+        },
       },
       tone: {
-        ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        ok: {
+          pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+        },
         warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
         neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
         active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
@@ -90,13 +137,18 @@
          *  beside the safe action they undo, so the loudest control on an account row was the one
          *  nobody wants to press by accident. Red arrives on hover, not at rest. The trailing
          *  metrics put it back at this row's own denser scale. */
-        danger: { button: `${BTN.destructive} rounded-md text-[11px] px-2 py-1` },
+        danger: {
+          button: `${BTN.destructive} rounded-md text-[11px] px-2 py-1`,
+        },
       },
     },
     defaultVariants: { inUse: false, tone: 'neutral', intent: 'secondary' },
   });
 
-  const ui = uiFn({ inUse: props.row.inUse, backend: props.row.account.backend });
+  const ui = uiFn({
+    inUse: props.row.inUse,
+    backend: props.row.account.backend,
+  });
 </script>
 
 <template>
@@ -131,6 +183,12 @@
           :class="ui.pill({ tone: 'ok' })"
           title="A worker profile is stored for this account — the roles below can be pointed at it"
           >in use</span
+        >
+        <span
+          v-if="row.switchedOff"
+          :class="ui.pill({ tone: 'warn' })"
+          title="Switched off for everything: no lane runs on this account, and every lane step naming it is stepped over to the row below. Nothing is lost — switch it back on and the steps run again."
+          >switched off</span
         >
         <span
           v-if="row.active"
@@ -169,7 +227,9 @@
                 : `Sign this account back in: your browser opens and you approve it there, exactly as when it was added. Nothing else about the account changes — its config directory, its profile and its role bindings stay as they are.`
             "
             :aria-label="
-              signInBusy ? 'Signing this account in — waiting for the browser' : 'Sign in'
+              signInBusy
+                ? 'Signing this account in — waiting for the browser'
+                : 'Sign in'
             "
             @click="$emit('signIn')"
           >
@@ -186,7 +246,9 @@
                 : `Create a worker profile bound to this exact account (${row.account.label}) on the ${backendLabel}. Nothing to name — the model and effort are picked per lane on the Board.`
             "
             :aria-label="
-              useBusy ? 'Setting this account up — waiting for the board' : 'Use this account'
+              useBusy
+                ? 'Setting this account up — waiting for the board'
+                : 'Use this account'
             "
             @click="$emit('use')"
           >
@@ -203,11 +265,35 @@
                 : 'Make this the account that roles with no binding of their own run as'
             "
             :aria-label="
-              activeBusy ? 'Making this the default — waiting for the board' : 'Make default'
+              activeBusy
+                ? 'Making this the default — waiting for the board'
+                : 'Make default'
             "
             @click="$emit('setActive')"
           >
             {{ activeBusy ? 'Making default…' : 'Make default' }}
+          </button>
+          <button
+            v-if="row.inUse"
+            :class="ui.button({ intent: 'secondary' })"
+            :disabled="enabledBusy"
+            :aria-busy="enabledBusy"
+            :aria-pressed="!row.switchedOff"
+            :title="
+              enabledBusy
+                ? BUSY_TITLE
+                : row.switchedOff
+                  ? `Switch ${row.account.label} back on. The lane steps naming it run again, in the positions they already have.`
+                  : `Switch ${row.account.label} off everywhere at once. It stays configured: every lane step naming it is stepped over to the row below rather than going dead, and switching back on restores them.`
+            "
+            :aria-label="
+              row.switchedOff
+                ? `Switch ${row.account.label} back on for every lane`
+                : `Switch ${row.account.label} off for every lane`
+            "
+            @click="$emit('setEnabled', row.switchedOff)"
+          >
+            {{ row.switchedOff ? 'Switch on' : 'Switch off' }}
           </button>
           <button
             v-if="row.inUse"
@@ -220,7 +306,9 @@
                 : 'Stop using this account for workers. The account itself is untouched — it stays signed in to its CLI and can be used again with one click.'
             "
             :aria-label="
-              removeBusy ? 'Dropping this account — waiting for the board' : 'Stop using'
+              removeBusy
+                ? 'Dropping this account — waiting for the board'
+                : 'Stop using'
             "
             @click="$emit('remove')"
           >
@@ -237,7 +325,9 @@
                 : `Delete this account: its config directory (${row.account.claudeConfigDir}) is removed, which signs it out on this machine. Asks first. Signing it back in means going through the browser again.`
             "
             :aria-label="
-              deleteBusy ? 'Deleting this account — waiting for the board' : 'Delete account'
+              deleteBusy
+                ? 'Deleting this account — waiting for the board'
+                : 'Delete account'
             "
             @click="$emit('deleteAccount')"
           >

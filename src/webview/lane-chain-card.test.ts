@@ -19,7 +19,10 @@ import { laneSteps, runningStep, stepStanding } from './useBoard';
  *      settings never sees it.
  */
 
-const dev = (steps: LaneStep[], disabledProfiles: string[] = []): BoardSnapshot['dev'] =>
+const dev = (
+  steps: LaneStep[],
+  disabledProfiles: string[] = [],
+): BoardSnapshot['dev'] =>
   ({
     profiles: [],
     disabledProfiles,
@@ -27,7 +30,10 @@ const dev = (steps: LaneStep[], disabledProfiles: string[] = []): BoardSnapshot[
   }) as unknown as BoardSnapshot['dev'];
 
 const work: LaneStep = { profile: 'claude:work', model: 'claude-opus-5' };
-const personal: LaneStep = { profile: 'claude:personal', model: 'claude-sonnet-5' };
+const personal: LaneStep = {
+  profile: 'claude:personal',
+  model: 'claude-sonnet-5',
+};
 
 describe('which row the card says runs', () => {
   it('is the first one, when nothing is switched off', () => {
@@ -37,12 +43,16 @@ describe('which row the card says runs', () => {
   /** Both off switches step over a row and neither removes it — the row keeps its place in the
    *  order, which is the whole difference between switching a row off and deleting it. */
   it('steps over a row switched off, and over a row on a switched-off account', () => {
-    expect(runningStep(dev([{ ...work, off: true }, personal]), 'task')).toBe(1);
+    expect(runningStep(dev([{ ...work, off: true }, personal]), 'task')).toBe(
+      1,
+    );
     expect(runningStep(dev([work, personal], ['claude:work']), 'task')).toBe(1);
   });
 
   it('is nobody when every row is off, rather than falling back to the first', () => {
-    expect(runningStep(dev([{ ...work, off: true }], ['claude:work']), 'task')).toBeUndefined();
+    expect(
+      runningStep(dev([{ ...work, off: true }], ['claude:work']), 'task'),
+    ).toBeUndefined();
     expect(runningStep(dev([]), 'task')).toBeUndefined();
     expect(laneSteps(dev([]), 'triage')).toEqual([]);
   });
@@ -50,7 +60,13 @@ describe('which row the card says runs', () => {
 
 describe('what a row says about itself', () => {
   const standing = (over: Partial<Parameters<typeof stepStanding>[0]>) =>
-    stepStanding({ index: 0, running: 0, off: false, accountOff: false, ...over });
+    stepStanding({
+      index: 0,
+      running: 0,
+      off: false,
+      accountOff: false,
+      ...over,
+    });
 
   it('names the row the lane starts from', () => {
     expect(standing({}).label).toBe('runs now');
@@ -67,8 +83,12 @@ describe('what a row says about itself', () => {
 
   it('distinguishes the row’s own off switch from the account-wide one', () => {
     expect(standing({ off: true, running: 1 }).label).toBe('switched off');
-    expect(standing({ accountOff: true, running: 1 }).label).toBe('account switched off');
-    expect(standing({ accountOff: true, running: 1 }).title).toContain('Profiles tab');
+    expect(standing({ accountOff: true, running: 1 }).label).toBe(
+      'account switched off',
+    );
+    expect(standing({ accountOff: true, running: 1 }).title).toContain(
+      'Profiles tab',
+    );
   });
 
   /**
@@ -77,7 +97,12 @@ describe('what a row says about itself', () => {
    * can see, or the card would state as settled something that changes between two frames.
    */
   it('never claims a row will not run', () => {
-    for (const over of [{}, { index: 1, running: 0 }, { off: true }, { accountOff: true }])
+    for (const over of [
+      {},
+      { index: 1, running: 0 },
+      { off: true },
+      { accountOff: true },
+    ])
       expect(standing(over).label).not.toContain('will not');
   });
 });
@@ -98,10 +123,16 @@ describe('the card itself', () => {
   /** A half-filled row is not sent: the draft lives in the card, and only `onModel` writes. */
   it('holds a row with no model in the card instead of storing it', () => {
     const onProfile = card.slice(card.indexOf('const onProfile'));
-    expect(onProfile.slice(0, onProfile.indexOf('};'))).toContain('drafts.value');
-    expect(onProfile.slice(0, onProfile.indexOf('};'))).not.toContain('props.send');
+    expect(onProfile.slice(0, onProfile.indexOf('};'))).toContain(
+      'drafts.value',
+    );
+    expect(onProfile.slice(0, onProfile.indexOf('};'))).not.toContain(
+      'props.send',
+    );
     const onModel = card.slice(card.indexOf('const onModel'));
-    expect(onModel.slice(0, onModel.indexOf('\n  };'))).toContain('props.send(modelIntent(');
+    expect(onModel.slice(0, onModel.indexOf('\n  };'))).toContain(
+      'props.send(modelIntent(',
+    );
     expect(row).toContain('pick a model — this row is not saved');
   });
 
@@ -109,7 +140,9 @@ describe('the card itself', () => {
    *  overwriting the row at the bottom of the chain. */
   it('opens the new row at the end of the chain and closes it once it is stored', () => {
     expect(card).toContain('{ index: steps.value.length, step: null }');
-    expect(card).toContain('if (index === steps.value.length) adding.value = false;');
+    expect(card).toContain(
+      'if (index === steps.value.length) adding.value = false;',
+    );
     expect(card).toContain(':disabled="adding || !profiles.length"');
   });
 
