@@ -179,6 +179,7 @@ import {
   sessionLimitAdvice,
   sessionLimitLine,
 } from './session-limit.ts';
+import { probeOpencodeReset } from './opencode-reset.ts';
 import {
   classifyJudgeRefusal,
   type JudgeRunError,
@@ -1890,7 +1891,39 @@ function holdAccount(opts: {
   }
   scheduleLimitWake();
   void queueSnapshotPush();
+  void timeOpencodeCap(opts.assignment, opts.limit);
   return hold;
+}
+
+/**
+ * OPENCODE NAMES NO RESET, SO THE GATEWAY IS ASKED FOR ONE — see `opencode-reset.ts` for the wire
+ * capture. Runs AFTER the hold is taken and changes only its clock: a cap the CLI stated is a cap
+ * whether or not anyone can time it, so every failure here is silent and leaves the 15-minute
+ * re-ask in place. Only for opencode, and only when the CLI gave no instant of its own — claude
+ * prints its reset in the sentence itself, and a measured header must not overwrite it.
+ */
+async function timeOpencodeCap(assignment: WorkerAssignment, limit: SessionLimit): Promise<void> {
+  if (assignment.profile.backend !== 'opencode') return;
+  if (limit.resetsAt !== undefined) return;
+  const resetsAt = await probeOpencodeReset({ model: assignment.model });
+  if (resetsAt === undefined) return;
+  const profile = assignment.profile.name;
+  // Nothing may be resurrected: if the hold has already gone (the reset passed, or the user cleared
+  // it), re-noting the cap here would hold an account nobody has seen fail since.
+  if (!limitHold(profile, assignment.model)) return;
+  const hold = noteSessionLimit({
+    profile,
+    model: assignment.model,
+    // The label is what the ROW prints beside the live countdown, so it says where the time came
+    // from rather than restating a number that is already ticking two words to its left.
+    limit: { ...limit, resetsAt, resetLabel: "when opencode's gateway says it retries" },
+  });
+  log(
+    `session limit [${profile}] opencode gave no reset time, its gateway did: ` +
+      `retry-after puts ${assignment.model} back at ${new Date(hold.until).toISOString()}`,
+  );
+  scheduleLimitWake();
+  void queueSnapshotPush();
 }
 
 /**
