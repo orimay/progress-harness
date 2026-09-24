@@ -748,6 +748,48 @@ describe('limitViews', () => {
     expect(view.nextUp).toBeUndefined();
   });
 
+  /**
+   * MEASURED 2026-09-24, 21:43 (`.guide/harness.log`): `claude:personal` hit its session limit, the
+   * task lane stepped to the row below and RAN it — "falling back to OC (opencode/big-pickle), as
+   * configured" — and the board's card for that same cap read "no lane is bound to it · no fallback
+   * configured for it — add one in the Profiles tab". The fallback doing its job is what removed the
+   * capped account from every assignment, and the view read assignments only.
+   */
+  it('finds the stand-in from the chain when the lane has moved off the capped account', () => {
+    noteSessionLimit({ profile: 'claude:personal', limit: { kind: 'session', raw: MEASURED }, now });
+    const oc = opencode('opencode');
+    const [view] = limitViews({
+      // What the lane is running NOW: the stand-in, not the capped account.
+      assignments: { task: { ...asg(oc), model: 'gpt-5-codex' } },
+      profiles: [work, personal, oc],
+      chains: taskChain(toPersonal, toOc),
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(view.fallbackTo).toBe('opencode (gpt-5-codex)');
+    expect(view.fallbackBlocked).toBeUndefined();
+    expect(view.lanes).toEqual(['task']);
+    // ...and that lane is NOT held up: it is working, on the row below. The two lists differ, which
+    // is the only thing that keeps the row from saying "waiting on it" about a working lane.
+    expect(view.stopped).toEqual([]);
+  });
+
+  it('keeps the lanes it actually stops apart from the lanes that merely list it', () => {
+    noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });
+    const [view] = limitViews({
+      assignments: { triage: { ...asg(work), role: 'triage' } },
+      profiles: [work, personal],
+      chains: [
+        { role: 'triage', steps: [head] },
+        { role: 'task', steps: [head, toPersonal] },
+      ],
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(view.stopped).toEqual(['triage']);
+    expect(view.lanes).toEqual(['triage', 'task']);
+  });
+
   /** Two lanes on one capped account may stand in differently, because the order is per lane. */
   it('answers per lane, not per account', () => {
     noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });

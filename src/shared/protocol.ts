@@ -632,8 +632,16 @@ export interface LimitView {
   until: number;
   /** The CLI's own phrase for the reset ("5pm (America/New_York)"), when it gave one. */
   resetLabel?: string;
-  /** Lanes bound to this account, so the row can say what is actually stopped. */
+  /**
+   * Every lane this cap touches: the ones running as this account AND the ones that merely have it
+   * somewhere in their chain. The second kind is why the list exists at all — a lane that already
+   * stepped to its stand-in is no longer assigned the capped account, and reading only assignments
+   * made the board announce "no lane is bound to it" about the very lane the cap had just moved.
+   */
   lanes: WorkerRole[];
+  /** Of those, the ones actually HELD UP — assigned this account and unable to run until the reset.
+   *  A lane in `lanes` but not here has a stand-in and is working; the row says which. */
+  stopped: WorkerRole[];
   /** What is running in its place, "profile (model)", when a configured fallback took over. */
   fallbackTo?: string;
   /** Why no fallback is running, when none is — a missing rule, a target the user has not

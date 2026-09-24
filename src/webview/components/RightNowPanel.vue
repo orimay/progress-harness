@@ -427,10 +427,21 @@
             : minutes < 60
               ? `in ${minutes}m`
               : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
-      const lanes =
-        limit.lanes.length === 0
-          ? 'no lane is bound to it'
-          : `${limit.lanes.join(', ')} ${limit.lanes.length === 1 ? 'lane is' : 'lanes are'} waiting on it`;
+      // WAITING AND STEPPED PAST ARE NOT THE SAME SENTENCE. A lane assigned this account is held
+      // until the reset; a lane that only has it in its chain has already moved to the row below
+      // and is working. Saying "waiting on it" about the second kind, right above a line that names
+      // what is running instead, is the board contradicting itself in two consecutive lines.
+      const held = limit.stopped ?? [];
+      const past = limit.lanes.filter(l => !held.includes(l));
+      const phrase = (roles: string[], one: string, many: string) =>
+        `${roles.join(', ')} ${roles.length === 1 ? `lane ${one}` : `lanes ${many}`}`;
+      const parts = [
+        ...(held.length ? [phrase(held, 'is waiting on it', 'are waiting on it')] : []),
+        ...(past.length
+          ? [phrase(past, 'has it further down its chain', 'have it further down their chains')]
+          : []),
+      ];
+      const lanes = parts.length ? parts.join(' · ') : 'no lane is bound to it';
       const resumeAfter = limit.resumeAt ? limit.resumeAt - now.value : 0;
       const resumeWords =
         limit.resumeAt === undefined

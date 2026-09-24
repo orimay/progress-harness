@@ -744,10 +744,29 @@ export function limitViews(opts: {
         opts.assignments[role]?.profile.name === hold.profile &&
         (!hold.model || opts.assignments[role]?.model === hold.model),
     );
+    // LANES THAT HAVE THE CAPPED PAIR IN THEIR CHAIN, whatever they are running right now.
+    //
+    // MEASURED 2026-09-24, 21:43: the cap on `claude:personal` bit, the task lane stepped to its
+    // configured next row (`OC (opencode/big-pickle)`) and RAN it — the log says so in those words.
+    // From that moment no assignment pointed at the capped account any more, so `lanes` was empty,
+    // no chain was consulted, and the board told the user the opposite of what had just happened:
+    // "no lane is bound to it · no fallback configured for it — add one in the Profiles tab". The
+    // fallback working is exactly what erased the evidence that it exists. A cap belongs to an
+    // ACCOUNT (see the head of this file), so the question "what stands in for it" is answered from
+    // the CHAINS, which say what the next spawn will do, not from an assignment that has already
+    // moved on.
+    const chainLanes = opts.chains
+      .filter(c =>
+        c.steps.some(
+          s => s.profile === hold.profile && (!hold.model || s.model === hold.model),
+        ),
+      )
+      .map(c => c.role)
+      .filter(role => !lanes.includes(role));
     // EACH LANE ANSWERS THE FALLBACK QUESTION ITS OWN WAY NOW — two lanes on one capped account may
     // step to two different stand-ins, because the order is per lane. The card names the first
     // lane's, which is the one whose row sits at the top of the group it describes.
-    const lane = lanes[0];
+    const lane = lanes[0] ?? chainLanes[0];
     const stand = lane
       ? pickFor({
           role: lane,
@@ -764,7 +783,8 @@ export function limitViews(opts: {
       raw: hold.limit.raw,
       until: hold.until,
       ...(hold.limit.resetLabel ? { resetLabel: hold.limit.resetLabel } : {}),
-      lanes,
+      lanes: [...lanes, ...chainLanes],
+      stopped: lanes,
       ...(stand?.assignment
         ? { fallbackTo: `${stand.assignment.profile.name} (${stand.assignment.model})` }
         : stand?.reason
