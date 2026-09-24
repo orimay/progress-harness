@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BoardSnapshot, BoardTask } from '../shared/protocol.ts';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
-import { optimisticFor } from './optimistic';
+import { confirmedMove, optimisticFor } from './optimistic';
 import { groupTasksForList } from './task-order';
 import { stateLabel, stateTitle } from './useBoard';
 
@@ -14,9 +14,14 @@ import { stateLabel, stateTitle } from './useBoard';
  * `TaskRow.vue` sent two intents, and of the protocol's task-touching intents none moved a task's
  * state except into the archive. The design proto treats the two that were missing as the PRIMARY
  * per-row gesture: every row carries `Done` and `Postpone`, and its list teaches "swipe a task
- * right to finish, left to postpone". Reopen is the third because it is what makes the first two
- * safe to offer on a single press with no confirmation.
+ * right to finish, left to postpone". Reopen is the third because it is the way the first two
+ * came back from.
  *
+ * THE HOST ASKS FIRST — USER RULING 2026-09-24: every task button confirms, because a mis-click
+ * costs too much (a done nobody checked, a finished task handed to a worker again). The press
+ * sends the intent, the host opens a modal, and only its confirm writes — and the webview paints
+ * the move optimistically only when the host's `confirmed` frame arrives, never on the press, so
+ * a dismissal changes nothing on screen.
  * The component is not mounted (this tree has no renderer under vitest — see `vitest.config.ts`),
  * so this is the same division the sibling suites use: the pure modules are DRIVEN, and the parts
  * that only exist in a template or in the host are read out of the source.
@@ -81,6 +86,20 @@ describe('the host turns each press into one `state` page call', () => {
     );
   });
 
+  it('posts the `confirmed` frame AFTER the modal, BEFORE the write it greenlights', () => {
+    // The paint must ride on the user's yes, and the yes arrives as a frame between the confirm
+    // and the `step` — so the webview moves the row while the write streams in, and the repaint
+    // and the ack land on top of that in order. The confirm label itself is what the gate wants.
+    for (const move of ['finishTask', 'parkTask', 'reopenTask'])
+      expect(host).toContain(
+        "{ type: 'confirmed', id: intentId }",
+      );
+    const confirm = host.indexOf('{ type: \'confirmed\', id: intentId }');
+    const write = host.indexOf("page: 'state', task: taskId, to: 'done', fromUser: true");
+    expect(confirm).toBeGreaterThan(-1);
+    expect(write).toBeGreaterThan(confirm);
+  });
+
   it('parks onto `feedback` — live, but never served', () => {
     expect(host).toContain("case 'parkTask':");
     expect(host).toContain("JSON.stringify({ page: 'state', task: taskId, to: 'feedback' })");
@@ -92,8 +111,10 @@ describe('the host turns each press into one `state` page call', () => {
   });
 
   it('repaints the board once each write has landed', () => {
+    // The intent id and sender travel in too: the handler posts the sender's `confirmed` frame
+    // between the modal and the write, which needs both of them.
     for (const fn of ['finishTask', 'parkTask', 'reopenTask'])
-      expect(host).toContain(`${fn}(msg.taskId).then(queueSnapshotPush)`);
+      expect(host).toContain(`${fn}(msg.taskId, msg.id, sender).then(queueSnapshotPush)`);
   });
 });
 
@@ -130,26 +151,29 @@ describe('the completion gate is not opened for anyone else', () => {
   });
 });
 
-describe('the row moves into the matching group on the press', () => {
+describe('the row moves into the matching group once the user has said yes', () => {
   it('finishing puts it under Done', () => {
     const before = boardOf(task({ id: 'a' }));
     expect(groupOf(before, 'a')).toBe('Open');
-    const after = optimisticFor({ type: 'finishTask', taskId: 'a' })!(before);
-    expect(groupOf(after, 'a')).toBe('Done');
+    const painted = optimisticFor({ type: 'finishTask', taskId: 'a' })!(before);
+    expect(groupOf(painted, 'a')).toBe('Done');
   });
 
   it('parking puts it under Parked, beside the rows a question is holding', () => {
-    const before = boardOf(task({ id: 'a' }), task({ id: 'b', state: 'blocked', stateRaw: 'questions' }));
-    const after = optimisticFor({ type: 'parkTask', taskId: 'a' })!(before);
-    expect(groupOf(after, 'a')).toBe('Parked');
-    expect(groupOf(after, 'a')).toBe(groupOf(after, 'b'));
+    const before = boardOf(
+      task({ id: 'a' }),
+      task({ id: 'b', state: 'blocked', stateRaw: 'questions' }),
+    );
+    const painted = optimisticFor({ type: 'parkTask', taskId: 'a' })!(before);
+    expect(groupOf(painted, 'a')).toBe('Parked');
+    expect(groupOf(painted, 'a')).toBe(groupOf(painted, 'b'));
   });
 
   it('reopening a finished row puts it back under Open', () => {
     const before = boardOf(task({ id: 'a', state: 'done', stateRaw: 'done' }));
     expect(groupOf(before, 'a')).toBe('Done');
-    const after = optimisticFor({ type: 'reopenTask', taskId: 'a' })!(before);
-    expect(groupOf(after, 'a')).toBe('Open');
+    const painted = optimisticFor({ type: 'reopenTask', taskId: 'a' })!(before);
+    expect(groupOf(painted, 'a')).toBe('Open');
   });
 
   it('moves the derived word too, so no reopened row keeps a `blocked` pill', () => {
@@ -162,6 +186,20 @@ describe('the row moves into the matching group on the press', () => {
     expect(back.tasks[0]).toMatchObject({ state: 'open', stateRaw: 'open' });
   });
 
+  it('uses the same confirm set as the host modals — the excluded ones can never paint early', () => {
+    for (const intent of [
+      { type: 'finishTask', taskId: 'a' },
+      { type: 'parkTask', taskId: 'a' },
+      { type: 'reopenTask', taskId: 'a' },
+    ]) {
+      expect(optimisticFor({ ...intent } as never)).toBeDefined();
+      expect(confirmedMove({ ...intent } as never)).toBe(true);
+    }
+    // Discard asks too, but has no optimistically predictable paint: exclusion from BOTH is what
+    // keeps a dismissal from ever flashing a row onto or off the board.
+    expect(confirmedMove({ type: 'discardTask', taskId: 'a' } as never)).toBe(false);
+  });
+
   it('says "parked" on the pill of a row the reader just parked', () => {
     // The tracker's word for that column is `feedback`, and painting it would have the row
     // disagreeing with both the button that moved it and the `Parked` heading it landed under.
@@ -172,9 +210,9 @@ describe('the row moves into the matching group on the press', () => {
     expect(stateTitle('feedback')).toContain('until you reopen it');
   });
 
-  it('touches only the row that was pressed', () => {
+  it('leaves an untouched row alone under the same fold', () => {
     const before = boardOf(task({ id: 'a' }), task({ id: 'b' }));
-    const after = optimisticFor({ type: 'finishTask', taskId: 'a' })!(before);
-    expect(after.tasks.find(t => t.id === 'b')).toEqual(before.tasks.find(t => t.id === 'b'));
+    const painted = optimisticFor({ type: 'finishTask', taskId: 'a' })!(before);
+    expect(painted.tasks.find(t => t.id === 'b')).toEqual(before.tasks.find(t => t.id === 'b'));
   });
 });

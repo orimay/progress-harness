@@ -167,13 +167,15 @@ function capturedWordsOp(): Optimistic {
 }
 
 /**
- * A ROW CHANGING STATE, PAINTED ON THE PRESS — finish, park and reopen.
+ * A ROW CHANGING STATE, PAINTED ON THE CONFIRM — finish, park and reopen.
  *
- * Optimistic where `discardTask` is not, and the difference is that these three are not ASKED
- * about: the host sends them straight through, so there is no dismissal for the board to snap back
- * from. What the webview can compute correctly is the whole visible effect — the pill, and through
- * `taskGroup` the heading the row sits under — because the state word the tracker will store is
- * exactly the one being sent.
+ * USER RULING 2026-09-24: every task button asks first, so even a move whose outcome is fully
+ * predictable must not paint on the press — the user can still say no, and a row painted on the
+ * press would come back on every dismissal. What the board CAN compute is all applied when the
+ * host posts `confirmed` for the intent: the pill, and through `taskGroup` the heading the row
+ * sits under, because the state word the tracker will store is exactly the one being sent. The op
+ * is dropped by the ack (`intentSettled`) or rolled back by the refusal (`intentFailed`), and the
+ * row that was confirmed but refused snaps back with the tracker's own words in the banner.
  *
  * BOTH words, because the host sends both and they are not the same word. `stateRaw` is the
  * tracker's own state and is what the grouping and the pill read (`task-order.ts` and `TaskRow.vue`
@@ -181,9 +183,6 @@ function capturedWordsOp(): Optimistic {
  * host folds `feedback` down to `blocked` in. Parking therefore pairs `blocked` with `feedback` —
  * writing `feedback` into both would type-error, and writing `blocked` into both would lose the
  * word the Parked heading is chosen by.
- *
- * A refusal drops the op and the row goes back where the host has it, with the tracker's own
- * sentence in the error banner — an unanswered question or a standing subtask both refuse a finish.
  */
 function taskStateOp(
   taskId: string,
@@ -196,6 +195,19 @@ function taskStateOp(
   });
 }
 
+/** The confirmed task-button intents — the ones whose optimistic op waits on the host's
+ *  `confirmed` frame instead of the press. Must stay the same set the host's `confirmTaskAction`
+ *  sits on, or a move either paints before the user said yes or never paints at all. */
+const CONFIRMED_MOVES = new Set<WebviewIntentBody['type']>([
+  'finishTask',
+  'parkTask',
+  'reopenTask',
+]);
+
+export function confirmedMove(intent: WebviewIntentBody): boolean {
+  return CONFIRMED_MOVES.has(intent.type);
+}
+
 /**
  * The optimistic version of an intent, or `undefined` for one that stays pessimistic.
  *
@@ -204,8 +216,11 @@ function taskStateOp(
  * says "stopping" while the host waits for it. Painting the workers gone would be a claim the host
  * cannot keep.
  *
- * `discardTask` is out for the same reason and one more: the host ASKS before it archives, so the
- * user can still say no. A row painted gone on the press would come back on every dismissal.
+ * `discardTask` stays out: the host ASKS before it archives (USER RULING 2026-09-24), and even a
+ * confirmed discard takes the row off a board whose groups and counts the webview does not fully
+ * re-derive — the snapshot that answers the write is the honest paint there. The other three
+ * confirmed moves DO paint, but only on the host's `confirmed` frame (`board-store` applies them
+ * from there), never on the press.
  */
 export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined {
   switch (intent.type) {

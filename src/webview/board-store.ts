@@ -4,7 +4,7 @@ import { applyDelta } from '../shared/board-delta.ts';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
 import { reportIntentFailure, sendTracked } from './bridge.ts';
 import { controlKeyFor, resetInFlight, trackInFlight } from './in-flight.ts';
-import { type Optimistic, optimisticFor } from './optimistic.ts';
+import { type Optimistic, confirmedMove, optimisticFor } from './optimistic.ts';
 
 /**
  * THE BOARD AS PAINTED = the last snapshot the host sent, plus the changes the user has made that
@@ -12,8 +12,9 @@ import { type Optimistic, optimisticFor } from './optimistic.ts';
  *
  * Two halves, deliberately kept apart: `server` is replaced wholesale by every snapshot (it is the
  * truth and nothing here may edit it), and `ops` are the in-flight optimistic changes, folded over
- * it in the order they were made. An op lives from the click until its intent is acked or refused
- * — never longer, so a board left alone always converges on what the host says.
+ * it in the order they were made. An op lives from the CONFIRM — or, for a non-confirmed intent,
+ * from the click — until its intent is acked or refused — never longer, so a board left alone
+ * always converges on what the host says.
  *
  * A plain module rather than Pinia: this is one snapshot and a short list, and Pinia Colada — the
  * thing actually worth adopting for it — earns its keep only once reads are split per domain
@@ -98,10 +99,24 @@ export function sendIntent(intent: WebviewIntentBody): Promise<void> {
     const apply = optimisticFor(intent);
     if (!apply) return sendTracked(intent);
     const id = nextOpId++;
-    ops.value = [...ops.value, { id, apply }];
     const drop = () => {
       ops.value = ops.value.filter(op => op.id !== id);
     };
+    // A CONFIRMED task button paints only once the user has said yes: the row must not move on the
+    // press, only on the host's `confirmed` frame. Everything else paints on the press, as before.
+    if (confirmedMove(intent)) {
+      const pending = sendTracked(intent, {
+        onConfirm: () => {
+          if (ops.value.some(op => op.id === id)) return;
+          ops.value = [...ops.value, { id, apply }];
+        },
+      });
+      return pending.then(drop, (err: unknown) => {
+        drop();
+        throw err;
+      });
+    }
+    ops.value = [...ops.value, { id, apply }];
     return sendTracked(intent).then(drop, (err: unknown) => {
       drop();
       throw err;

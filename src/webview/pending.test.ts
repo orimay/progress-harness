@@ -84,4 +84,30 @@ describe('pending intent tracker', () => {
     expect(h.tracker.accept({ type: 'intentSettled', id: 'id-1' })).toBe(true);
     expect(h.tracker.accept({ type: 'intentSettled', id: 'id-1' })).toBe(false);
   });
+
+  it("runs a send's confirm hook on `confirmed`, and still waits for the real ack", async () => {
+    const h = harness();
+    let painted = 0;
+    const done = h.tracker.send(
+      { type: 'finishTask', taskId: 'a' },
+      { onConfirm: () => painted++ },
+    );
+    expect(painted).toBe(0);
+    expect(h.tracker.accept({ type: 'confirmed', id: 'id-1' })).toBe(true);
+    expect(painted).toBe(1);
+    // NOT an ack: the write's outcome is still coming, so the intent stays pending and its
+    // timeout stays armed.
+    expect(h.tracker.pendingCount()).toBe(1);
+    expect(h.liveTimers()).toBe(1);
+    expect(h.tracker.accept({ type: 'intentSettled', id: 'id-1' })).toBe(true);
+    await expect(done).resolves.toBeUndefined();
+    expect(h.tracker.pendingCount()).toBe(0);
+    expect(painted).toBe(1);
+  });
+
+  it('ignores a `confirmed` for an id it never sent', () => {
+    const h = harness();
+    void h.tracker.send({ type: 'boot' });
+    expect(h.tracker.accept({ type: 'confirmed', id: 'from-another-window' })).toBe(false);
+  });
 });

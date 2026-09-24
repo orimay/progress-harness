@@ -23,12 +23,20 @@ export class IntentTimeout extends Error {
 
 export interface PendingTracker {
   /** Send an intent and resolve when the host says it landed; reject with the tracker's own words
-   *  when it refused, or `IntentTimeout` when no answer arrives at all. */
-  send: (intent: WebviewIntentBody) => Promise<void>;
-  /** Feed every host message in; non-ack frames are ignored. True = this frame was an ack. */
+   *  when it refused, or `IntentTimeout` when no answer arrives at all. `hooks.onConfirm` fires if
+   *  and when the host posts `confirmed` for this intent — the user picked the modal's label, so a
+   *  caller applies the intent's optimistic effect only then, never on the press. */
+  send: (intent: WebviewIntentBody, hooks?: PendingHooks) => Promise<void>;
+  /** Feed every host message in; non-ack frames are ignored. True = this frame was an ack or a
+   *  confirmation. */
   accept: (msg: HostMessage) => boolean;
   /** How many intents are still unanswered — what "saving…" is painted from. */
   pendingCount: () => number;
+}
+
+/** Per-send hooks, keyed off the host's own frames so the webview and the host agree on timing. */
+export interface PendingHooks {
+  onConfirm?: () => void;
 }
 
 export interface TrackerOptions {
@@ -50,7 +58,7 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
   const mintId = opts.mintId ?? (() => crypto.randomUUID());
   const waiting = new Map<
     string,
-    { reject: (err: Error) => void; resolve: () => void; timer: unknown }
+    { reject: (err: Error) => void; resolve: () => void; timer: unknown; onConfirm?: () => void }
   >();
 
   const settle = (id: string, err?: Error): boolean => {
@@ -66,14 +74,23 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
     return true;
   };
 
+  /** The user confirmed the modal for one in-flight intent: run its hook, do NOT settle — the ack
+   *  that decides the write's outcome still has to arrive. Unknown ids are a no-op, like acks. */
+  const confirm = (id: string): boolean => {
+    const entry = waiting.get(id);
+    if (!entry) return false;
+    entry.onConfirm?.();
+    return true;
+  };
+
   return {
-    send: (intent: WebviewIntentBody): Promise<void> => {
+    send: (intent: WebviewIntentBody, hooks?: PendingHooks): Promise<void> => {
       const id = mintId();
       return new Promise<void>((resolve, reject) => {
         const timer = schedule(() => {
           settle(id, new IntentTimeout(intent.type));
         }, PENDING_TIMEOUT_MS);
-        waiting.set(id, { resolve, reject, timer });
+        waiting.set(id, { resolve, reject, timer, onConfirm: hooks?.onConfirm });
         opts.onChange?.();
         // Posting LAST: a host that answers synchronously (or a fake that does, in a test) must
         // find the entry already registered, or its ack is dropped as unknown.
@@ -83,6 +100,7 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
     accept: (msg: HostMessage): boolean => {
       if (msg.type === 'intentSettled') return settle(msg.id);
       if (msg.type === 'intentFailed') return settle(msg.id, new Error(msg.message));
+      if (msg.type === 'confirmed') return confirm(msg.id);
       return false;
     },
     pendingCount: () => waiting.size,

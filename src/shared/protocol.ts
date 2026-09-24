@@ -301,7 +301,9 @@ export type WebviewIntentBody =
    * criteria were written for. The tracker records the difference rather than hiding it — the
    * completion carries no executed check and no per-AC verification, and says so on the task.
    *
-   * Not modal, unlike `discardTask`: this one is undone by `reopenTask` on the same row.
+   * Modal, like `discardTask`: the host asks "are you sure" before the move lands. USER RULING
+   * 2026-09-24 — every task button confirms; an accidental done stamps a task finished nothing
+   * checked, and that is not a bill a later click pays for.
    */
   | { type: 'finishTask'; taskId: string }
   /**
@@ -519,6 +521,15 @@ export type HostMessage =
    */
   | { type: 'intentFailed'; id: string; message: string }
   | { type: 'intentSettled'; id: string }
+  /**
+   * THE USER PICKED THE CONFIRM LABEL — intent `id` is greenlit, and the webview may paint its
+   * optimistic effect now, while the write streams in behind it.
+   *
+   * NOT an ack: the intent stays pending until `intentSettled`/`intentFailed`. The confirmed task
+   * handlers post it between the modal and the write, so the frames reach the webview in order —
+   * paint on `confirmed`, then the outcome.
+   */
+  | { type: 'confirmed'; id: string }
   /**
    * ONLY WHAT MOVED, on top of the frame numbered `version - 1`.
    *

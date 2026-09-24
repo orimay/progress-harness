@@ -103,6 +103,44 @@ describe('the painted board', () => {
     acceptHostMessage({ type: 'intentSettled', id: lastId() });
     await done;
   });
+
+  it('paints a confirmed task move only after `confirmed`, never on the press', async () => {
+    // USER RULING 2026-09-24: finish/park/reopen ask first, so the row must not move when the
+    // button is pressed — only when the host posts that the user picked the modal's label.
+    const a: BoardTask = { id: 'a', ask: 'do it', state: 'open', stateRaw: 'open' };
+    const boardOf = (tasks: BoardTask[]): BoardSnapshot => ({ ...server(true), tasks });
+    applySnapshot(boardOf([a]));
+
+    const done = sendIntent({ type: 'parkTask', taskId: 'a' });
+    expect(pendingOps.value).toBe(0);
+    expect(board.value.tasks[0].state).toBe('open');
+
+    acceptHostMessage({ type: 'confirmed', id: lastId() });
+    expect(pendingOps.value).toBe(1);
+    expect(board.value.tasks[0]).toMatchObject({ state: 'blocked', stateRaw: 'feedback' });
+
+    applySnapshot(boardOf([{ ...a, state: 'blocked', stateRaw: 'feedback' }]));
+    acceptHostMessage({ type: 'intentSettled', id: lastId() });
+    await done;
+    expect(pendingOps.value).toBe(0);
+    expect(board.value.tasks[0].state).toBe('blocked');
+  });
+
+  it('rolls a confirmed move back to the server state when the write is refused', async () => {
+    const a: BoardTask = { id: 'a', ask: 'do it', state: 'open', stateRaw: 'open' };
+    const boardOf = (tasks: BoardTask[]): BoardSnapshot => ({ ...server(true), tasks });
+    applySnapshot(boardOf([a]));
+
+    const done = sendIntent({ type: 'finishTask', taskId: 'a' });
+    acceptHostMessage({ type: 'confirmed', id: lastId() });
+    expect(board.value.tasks[0]).toMatchObject({ state: 'done', stateRaw: 'done' });
+
+    acceptHostMessage({ type: 'intentFailed', id: lastId(), message: 'has a standing subtask' });
+    await expect(done).rejects.toThrow('has a standing subtask');
+    expect(pendingOps.value).toBe(0);
+    // The server never changed, and nothing of the op is left folded over it.
+    expect(board.value).toEqual(boardOf([a]));
+  });
 });
 
 describe('frames from the host', () => {

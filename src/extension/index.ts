@@ -970,7 +970,7 @@ async function runIntent(
     case 'discardTask':
       return discardTask(msg.taskId).then(queueSnapshotPush);
     case 'finishTask':
-      return finishTask(msg.taskId).then(queueSnapshotPush);
+      return finishTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
     case 'createTaskFromNote':
       return taskFromNote(msg.noteId, msg.ask).then(queueSnapshotPush);
     case 'followUpNote':
@@ -986,7 +986,7 @@ async function runIntent(
     case 'parkAnswer':
       return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
     case 'parkTask':
-      return parkTask(msg.taskId).then(queueSnapshotPush);
+      return parkTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
     case 'pickOpencode': {
       // Let the user hand us the opencode binary when automatic lookup can't find it.
       const picked = await vscode.window.showOpenDialog({
@@ -1012,7 +1012,7 @@ async function runIntent(
       invalidateConfigSection();
       return queueSnapshotPush();
     case 'reopenTask':
-      return reopenTask(msg.taskId).then(queueSnapshotPush);
+      return reopenTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
     case 'removeClaudeAccount':
       return removeClaudeAccount(msg.accountId);
     case 'setActiveProfile':
@@ -3169,31 +3169,55 @@ async function moveTask(taskId: string, before?: string, after?: string): Promis
  * is concerned, and the confirmation names the task it is about to take away. A dismissal returns
  * having done nothing, which is why this intent has no optimistic version (see `optimisticFor`).
  */
+/**
+ * THE ONE MODAL "are you sure" GATE the task row's moves share — every button on a task costs a
+ * real runner when mis-clicked, and the board itself cannot pay for that. USER RULING 2026-09-24:
+ * ALL of them confirm, done/park/reopen/discard alike — the old argument was reversibility (the
+ * board can undo each), and the ruling threw it out: an accidental `reopen` hands a finished task
+ * to a worker who will do it again, which is a bill the undo cannot refund. Same shape and same
+ * dismiss-behavior as the discard dialog that started this: on anything but the confirm label the
+ * task is untouched.
+ */
+async function confirmTaskAction(
+  heading: string,
+  taskId: string,
+  detail: string,
+  confirmLabel: string,
+): Promise<boolean> {
+  const label = taskLabel(taskId);
+  const picked = await vscode.window.showWarningMessage(
+    `${heading} “${clampLine(label, 80)}”?`,
+    { modal: true, detail },
+    confirmLabel,
+  );
+  return picked === confirmLabel;
+}
+
 async function discardTask(taskId: string): Promise<void> {
-  const task = lastSnapshot?.tasks.find(t => t.id === taskId);
-  // The first of the two that is actually written — `??` would keep an empty string, which is a
-  // confirmation dialog asking about “”.
-  const label = [task?.summary, task?.ask].map(text => text?.trim()).find(text => text) ?? taskId;
-  const confirmed = await vscode.window.showWarningMessage(
-    `Discard “${clampLine(label, 80)}”?`,
-    {
-      modal: true,
-      detail:
-        'It is archived: off the board, out of every lane, and no worker will be given it. ' +
-        'Nothing is deleted — its work log and history are kept, and an agent can reopen it with ' +
-        `{"page":"state","task":"${shortTaskId(taskId) ?? taskId}","to":"open"}.`,
-    },
+  const confirmed = await confirmTaskAction(
+    'Discard',
+    taskId,
+    'It is archived: off the board, out of every lane, and no worker will be given it. ' +
+      'Nothing is deleted — its work log and history are kept, and an agent can reopen it with ' +
+      `{"page":"state","task":"${shortTaskId(taskId) ?? taskId}","to":"open"}.`,
     'Discard task',
   );
-  if (confirmed !== 'Discard task') return; // dismissed — the task is untouched
+  if (!confirmed) return; // dismissed — the task is untouched
 
   const payload = JSON.stringify({ page: 'state', task: taskId, to: 'archive' });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
   recordActivity({
     kind: 'system',
-    text: `you discarded ${shortTaskId(taskId) ?? taskId}: ${label}`,
+    text: `you discarded ${shortTaskId(taskId) ?? taskId}: ${taskLabel(taskId)}`,
     taskId: shortTaskId(taskId),
   });
+}
+
+/** The task's name for a confirmation dialog and an activity line — the first of summary/ask that
+ *  is actually written (`??` would keep an empty string, which is a dialog asking about “”). */
+function taskLabel(taskId: string): string {
+  const task = lastSnapshot?.tasks.find(t => t.id === taskId);
+  return [task?.summary, task?.ask].map(text => text?.trim()).find(text => text) ?? taskId;
 }
 
 /**
@@ -3202,22 +3226,44 @@ async function discardTask(taskId: string): Promise<void> {
  * set; each is a single `state` page call, the SAME page an agent uses, for the reason
  * `discardTask` gives above: one meaning of each state word, not two.
  *
- * NONE of them asks first, and `discardTask` above still does. The difference is not how big the
- * change is, it is whether the board can undo it: discard was the only move with no way back from
- * the dashboard, and `reopenTask` is now that way back for all three. A modal in front of a
- * reversible one-press move is a second press charged for nothing.
+ * EVERY ONE OF THEM CONFIRMS FIRST, like `discardTask` — USER RULING 2026-09-24: a mis-click on a
+ * task button is too expensive to leave one-press. The earlier design charged no second press to a
+ * reversible move (`reopenTask` is the way back for all three), and the ruling overrode it: an
+ * accidental finish or discard is a task stamped done that never was, an accidental reopen is a
+ * finished task handed back to a worker who does the work again. None of that is undone by a click
+ * on `Reopen`, so the modal sits on all four moves now.
  *
  * Which control a row is offered is decided in the webview (`TaskRow.vue`), off the same state the
  * pill is painted from. The page's own refusals still stand behind that — a task with an open
  * question cannot be finished, a parent cannot be finished over standing subtasks — and travel
  * back through `intentFailed` into the board's error banner.
+ *
+ * The press costs a confirm, and the confirm does not cost a wait: each handler posts the sender's
+ * `confirmed` frame right after the modal's label is picked, so the webview paints the move
+ * optimistically while the `step` call is still in flight — optimism backs onto the confirmation,
+ * not onto the click.
  */
-async function finishTask(taskId: string): Promise<void> {
+async function finishTask(
+  taskId: string,
+  intentId?: string,
+  sender?: vscode.Webview,
+): Promise<void> {
   // `fromUser` is what the state page's done-escape turns on (see `runUserFinish` in step.ts).
   // The host is its only sender: an agent's bare `"to":"done"` is still refused and redirected to
   // the completion gate, which runs a check and wants a result per criterion. The user is not
   // walking around that gate — they are the party it defers to, and the task is stamped saying the
   // completion was theirs and unchecked.
+  const confirmed = await confirmTaskAction(
+    'Mark done',
+    taskId,
+    'It is marked finished as YOUR ruling: no check is run and no criterion is verified, and the ' +
+      'task records it that way. A finished task is never given to a worker again.',
+    'Mark done',
+  );
+  if (!confirmed) return;
+  // The user said yes — tell the webview BEFORE the write so its paint of the move comes up while
+  // the `step` call is still in flight, then the repaint and the ack land on top of it in order.
+  if (intentId && sender) post(sender, { type: 'confirmed', id: intentId });
   const payload = JSON.stringify({ page: 'state', task: taskId, to: 'done', fromUser: true });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
   recordActivity({
@@ -3227,11 +3273,20 @@ async function finishTask(taskId: string): Promise<void> {
   });
 }
 
-async function parkTask(taskId: string): Promise<void> {
+async function parkTask(taskId: string, intentId?: string, sender?: vscode.Webview): Promise<void> {
   // `feedback`, the tracker's "waiting on the user" state: live (the work is still owed) but never
   // served, because the router only ever hands out a task in `open` (`dfsLeaf`). That is exactly
   // what postponing means — off the queue without being thrown away — and the board already paints
   // it under `Parked` beside the question-held rows.
+  const confirmed = await confirmTaskAction(
+    'Postpone',
+    taskId,
+    'It stays on the board under Parked and keeps its history, but no worker is given it until ' +
+      'you bring it back.',
+    'Postpone',
+  );
+  if (!confirmed) return;
+  if (intentId && sender) post(sender, { type: 'confirmed', id: intentId });
   const payload = JSON.stringify({ page: 'state', task: taskId, to: 'feedback' });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
   recordActivity({
@@ -3241,9 +3296,23 @@ async function parkTask(taskId: string): Promise<void> {
   });
 }
 
-async function reopenTask(taskId: string): Promise<void> {
+async function reopenTask(
+  taskId: string,
+  intentId?: string,
+  sender?: vscode.Webview,
+): Promise<void> {
   // The page knows what reopening a finished task costs and does it here too: the stale per-AC
   // checks are cleared and an audit note says the prior completion evidence no longer holds.
+  const confirmed = await confirmTaskAction(
+    'Reopen',
+    taskId,
+    'It goes back to the open queue and a worker can pick it up again — which is real work, paid ' +
+      'for, on a task (perhaps) you did not mean to touch. On a finished task the stale per-criterion ' +
+      'verification is cleared and an audit note records it.',
+    'Reopen',
+  );
+  if (!confirmed) return;
+  if (intentId && sender) post(sender, { type: 'confirmed', id: intentId });
   const payload = JSON.stringify({ page: 'state', task: taskId, to: 'open' });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
   recordActivity({

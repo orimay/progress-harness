@@ -1,5 +1,5 @@
 import type { HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
-import { createPendingTracker } from './pending.ts';
+import { createPendingTracker, type PendingHooks } from './pending.ts';
 import { plain } from './plain.ts';
 
 declare const acquireVsCodeApi: () => {
@@ -19,9 +19,11 @@ const tracker = createPendingTracker({
 /**
  * Send and AWAIT — for a caller that wants to know, e.g. to keep its own control disabled, to
  * un-do an optimistic change, or to put the user's typed words back in the box it emptied.
+ * `hooks.onConfirm` runs when the host posts `confirmed` for this intent (the user picked the
+ * modal's label) — so an optimistic change backs onto the confirmation, not the press.
  */
-export function sendTracked(intent: WebviewIntentBody): Promise<void> {
-  return tracker.send(intent);
+export function sendTracked(intent: WebviewIntentBody, hooks?: PendingHooks): Promise<void> {
+  return tracker.send(intent, hooks);
 }
 
 /**

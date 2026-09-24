@@ -383,6 +383,11 @@
    * so they are reached by looking at the list, which is the whole point of them. Discard stays
    * behind the fold because it is the one control that takes the task away.
    *
+   * EVERY ONE CONFIRMS FIRST now, like `discard` — USER RULING 2026-09-24: a mis-click on a task
+   * button costs too much to leave one-press, and the damage (a task nobody checked stamped done, a
+   * finished task handed to a worker again) is not anything the row's own Reopen pays for. Each
+   * title says so, the way discard's does, so the modal is never a surprise.
+   *
    * SWAPPED, not disabled. The board's habit is to keep a control painted and say why it is dead
    * (the queue arrows at a group edge, discard on a running task), and that is right for a
    * condition that CHANGES — move the row and the arrow comes back. "This task is not finished, so
@@ -423,8 +428,8 @@
       ? BUSY_TITLE
       : reopenBlocked.value ||
         (settled.value
-          ? 'Reopen this task: it goes back to the open queue and a worker can pick it up again. Its per-criterion verification is cleared and a note records that the old completion evidence is stale.'
-          : 'Bring this task back into the open queue, where a worker can pick it up again.'),
+          ? 'Reopen this task: it goes back to the open queue and a worker can pick it up again. Its per-criterion verification is cleared and a note records that the old completion evidence is stale. You are asked to confirm first.'
+          : 'Bring this task back into the open queue, where a worker can pick it up again. You are asked to confirm first.'),
   );
   const reopen = () => props.send({ type: 'reopenTask', taskId: props.task.id });
 
@@ -442,13 +447,13 @@
     finishBusy.value
       ? BUSY_TITLE
       : liveBlocked.value ||
-        'Mark this task finished — your own ruling, so no check is run and no criterion is verified. The task records that, and Reopen brings it back.',
+        'Mark this task finished — your own ruling, so no check is run and no criterion is verified. The task records that, and Reopen brings it back. You are asked to confirm first.',
   );
   const parkTitle = computed(() =>
     parkBusy.value
       ? BUSY_TITLE
       : liveBlocked.value ||
-        'Set this task aside: it stays on the board under Parked and keeps its history, but no worker is given it until you reopen it.',
+        'Set this task aside: it stays on the board under Parked and keeps its history, but no worker is given it until you reopen it. You are asked to confirm first.',
   );
   const finish = () => props.send({ type: 'finishTask', taskId: props.task.id });
   const park = () => props.send({ type: 'parkTask', taskId: props.task.id });

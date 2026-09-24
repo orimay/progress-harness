@@ -40,7 +40,10 @@ describe('the host turns that press into an archive', () => {
   });
 
   it('asks first, modally, and does nothing at all when dismissed', () => {
-    expect(host).toContain("if (confirmed !== 'Discard task') return;");
+    // The gate only answers yes to the exact confirm label, and the caller walks away on anything
+    // else — a dismissal must not archive and then undo.
+    expect(host).toContain('return picked === confirmLabel;');
+    expect(host).toContain('if (!confirmed) return;');
     // The confirmation is BEFORE the write: a dismissal must not archive and then undo.
     const ask = host.indexOf("'Discard task',");
     const write = host.indexOf("page: 'state', task: taskId, to: 'archive'");
