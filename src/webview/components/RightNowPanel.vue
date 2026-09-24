@@ -431,10 +431,25 @@
         limit.lanes.length === 0
           ? 'no lane is bound to it'
           : `${limit.lanes.join(', ')} ${limit.lanes.length === 1 ? 'lane is' : 'lanes are'} waiting on it`;
+      const resumeAfter = limit.resumeAt ? limit.resumeAt - now.value : 0;
+      const resumeWords =
+        limit.resumeAt === undefined
+          ? ''
+          : resumeAfter <= 0
+            ? 'now'
+            : Math.round(resumeAfter / 60_000) < 1
+              ? 'in under a minute'
+              : (() => {
+                  const minutes = Math.round(resumeAfter / 60_000);
+                  return minutes < 60
+                    ? `in ${minutes}m`
+                    : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+                })();
       return {
         ...limit,
         clock,
         lanes,
+        resumeWords,
         // The CLI's own sentence, quoted and clamped: a paraphrase of somebody else's billing
         // message would be a guess, and the whole string is on hover either way.
         quote: clamp(limit.raw, 90),
@@ -648,6 +663,12 @@
           :class="ui.limitBlocked()"
         >
           no fallback configured for it — add one in the Profiles tab to keep working through a cap
+        </div>
+        <div
+          v-if="limit.nextUp"
+          :class="ui.limitFallback()"
+        >
+          then {{ limit.nextUp }} {{ limit.resumeWords }} — that cap lifts first, so the lanes hop to it before this account returns
         </div>
         <div :class="ui.limitBlocked()">it answered “{{ limit.quote }}”</div>
       </div>

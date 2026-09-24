@@ -561,6 +561,15 @@ export interface LimitView {
    *  permitted, a cross-CLI rule with no model named, a chain that loops, or a chain whose every
    *  account is capped too. One sentence, already written for a person. */
   fallbackBlocked?: string;
+  /**
+   * THE PROMOTION — when the walk follows a chain of capped accounts, the earliest instant ANY of
+   *  them lifts its cap (epoch ms), so the board can say "then personal in 23s" before this
+   *  account's own reset (the running stand-in steps to that hop first). Absent = nothing lifts
+   *  before this account's own reset, or the move was not cap-driven.
+   */
+  resumeAt?: number;
+  /** The pair that lifts at `resumeAt`, "profile (model)", when it is not this account itself. */
+  nextUp?: string;
 }
 
 export interface BoardSnapshot {

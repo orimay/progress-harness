@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
  * Worker-profile configuration: which engine/account each kind of work runs as, and which models
  * it offers. Everything lives in VS Code settings (`progressHarness.profiles`, `roles`,
  * `activeProfile`); no secrets are stored — `backend:'claude'` runs through a signed-in Claude Code
- * config directory, `backend:'opencode'` runs through the installed opencode CLI and its own auth. The old single-key `progressHarness.apiKey` is migrated to a `default` profile.
+ * config directory, `backend:'opencode'` runs through the installed opencode CLI and its own auth.
  *
  * Models are profiled from the installed CLIs so the dashboard shows EVERY model the CLI offers
  * together with its capabilities and limits — never a hand-typed id. The two backends are profiled
@@ -38,6 +38,7 @@ import {
   scanClaudeAccountDirs,
   storedProfile,
 } from './accounts.ts';
+import { ruleTargetNotIn, rulesSourcedFrom, rulesTargeting } from './fallback-rules.ts';
 import { resolveExecutable } from './exec.ts';
 import type { ObservedIncapability } from './model-capability.ts';
 import {
@@ -345,20 +346,10 @@ async function probeOpencodeModels(): Promise<Probed> {
   return { models: [], note: '' };
 }
 
-const LEGACY_KEY = 'apiKey';
-
 export function loadProfiles(): Profile[] {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const raw = cfg.get<unknown>('profiles');
   const profiles = Array.isArray(raw) ? raw.filter(isProfile) : [];
-  if (profiles.length === 0) {
-    // Back-compat: turn a legacy single key into a default profile so existing users aren't empty.
-    const legacy = cfg.get<string>(LEGACY_KEY) ?? process.env.ANTHROPIC_API_KEY;
-    if (legacy) {
-      const p: Profile = { name: 'default', backend: 'claude', models: [...DEFAULT_MODELS] };
-      profiles.push(p);
-    }
-  }
   // Profiles stored in the tool-first era have no account on them. They are adopted onto their
   // CLI's default account — the one they were already running as — keeping their stored name, which
   // is the key every role binding points at. Nothing is renamed and nothing is dropped.
@@ -410,11 +401,44 @@ export async function useAccount(accountId: string): Promise<void> {
 }
 
 export async function deleteProfile(name: string): Promise<void> {
+  const rules = loadFallbacks();
+  // Refuse rather than freeze: a chain that still points AT this account as its stand-in cannot be
+  // walked once the account is gone ("names a profile that does not exist"), and the refusal would
+  // stop every lane on that chain. Repointing or removing the rule first is the user's gesture.
+  const targeted = rulesTargeting(rules, name);
+  if (targeted.length > 0) {
+    const sample = targeted[0];
+    throw new Error(
+      `${targeted.length} fallback rule${targeted.length > 1 ? 's' : ''} still ` +
+        `${targeted.length > 1 ? 'name' : 'names'} this account as their stand-in ` +
+        `(${sample.from} → ${sample.to}). Repoint or remove ${
+          targeted.length > 1 ? 'them' : 'it'
+        } in the Fallback chains panel first.`,
+    );
+  }
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const next = loadProfiles().filter(p => p.name !== name);
   await cfg.update('profiles', next, vscode.ConfigurationTarget.Global);
   const roles = loadRoles().filter(r => r.profile !== name);
   await cfg.update('roles', roles, vscode.ConfigurationTarget.Global);
+  // The rules this account itself fed are dead weight now — nothing can reach them — so they drop
+  // with it rather than linger as inert leftovers. (The OTHER direction was refused above.)
+  const sourced = rulesSourcedFrom(rules, name);
+  if (sourced.length > 0) {
+    await cfg.update(
+      'fallbacks',
+      rules.filter(r => r.from !== name),
+      vscode.ConfigurationTarget.Global,
+    );
+  }
+  const disabled = loadDisabledProfiles();
+  if (disabled.includes(name)) {
+    await cfg.update(
+      'disabledProfiles',
+      disabled.filter(n => n !== name),
+      vscode.ConfigurationTarget.Global,
+    );
+  }
   if (activeProfile() === name) await setActiveProfile(next[0]?.name ?? '');
 }
 
@@ -478,6 +502,10 @@ export function loadDisabledProfiles(): string[] {
  * removing a stand-in is the same gesture as choosing one.
  */
 export async function setFallbackRule(rule: FallbackRule): Promise<void> {
+  // A `to` naming no stored profile is a chain that freezes the first time it is walked (see
+  // `fallback-rules.ts`) — refused at the write so it can never be created through the panel.
+  const invalid = ruleTargetNotIn(rule, loadProfiles().map(p => p.name));
+  if (invalid) throw new Error(invalid);
   const next = loadFallbacks().filter(
     r => !(r.from === rule.from && (r.fromModel ?? '') === (rule.fromModel ?? '')),
   );

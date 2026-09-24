@@ -2456,6 +2456,20 @@ export async function getChildren(db: Surreal, id: RecordId<'task'>): Promise<Ta
  * "add a blocker" flow: the `depends` page (declare a hard wait) and the `interrupt` page (adds
  * the interrupting task's id to the paused active task's `blocked_by`).
  */
+/** The ancestor of `taskId` that `blockerId` is, or `null` when it is none. A task may never
+ *  wait on its own parent (or any ancestor): the router serves children BEFORE their parent, so a
+ *  parent its children wait on can never run and the whole subtree stalls (measured on
+ *  5ym19beqhjrnqkitlnj8: eight children each blocked on their own parent put nine tasks out of
+ *  reach). `addBlockers` refuses such an edge and the `depends` page says how to restructure. */
+export async function blockedByAncestor(
+  db: Surreal,
+  taskId: RecordId<'task'>,
+  blockerId: RecordId<'task'>,
+): Promise<TaskRecord | null> {
+  const target = blockerId.toString();
+  return (await getAncestors(db, taskId)).find(a => a.id.toString() === target) ?? null;
+}
+
 export async function addBlockers(
   db: Surreal,
   id: RecordId<'task'>,
@@ -2464,11 +2478,16 @@ export async function addBlockers(
   const current = await getTask(db, id);
   if (!current) throw new Error(`addBlockers: task ${id.toString()} not found`);
 
+  const ancestors = new Set((await getAncestors(db, id)).map(a => a.id.toString()));
   const merged = [...(current.blocked_by ?? [])];
   const seen = new Set(merged.map(b => b.toString()));
   for (const blockerId of blockerIds) {
     const key = blockerId.toString();
     if (key === id.toString() || seen.has(key)) continue;
+    if (ancestors.has(key))
+      throw new Error(
+        `addBlockers: ${key} is an ancestor of ${id.toString()} — a child may never wait on its parent or ancestor (children are served before their parent); carve the needed part OUT as a sibling child and wait on THAT instead`,
+      );
     seen.add(key);
     merged.push(blockerId);
   }

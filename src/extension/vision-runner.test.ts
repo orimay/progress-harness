@@ -47,12 +47,27 @@ describe('visionCommand', () => {
   });
 });
 
-describe('what ends a look that is still going', () => {
+describe('what a silent look costs, and what it does not', () => {
   const src = readFileSync(new URL('./vision-runner.ts', import.meta.url), 'utf8');
 
   // The distinction is the whole point: a describer reading a 12MB screenshot, retrying a rate
   // limit or writing a long transcription is WORKING, and a duration cap cannot tell that apart
   // from a wedge. Every byte it writes buys it the full window again.
+  // USER RULING, 2026-09-23: the cases a timer used to answer are what the supervisor answers for a
+  // worker. A describer has no task state and no transcript for a judge to rule on, so the rule it
+  // keeps is the half that matters — nothing here ends a run. The window ends the WAIT.
+  it('never kills the child it stopped waiting for', () => {
+    const give = src.slice(src.indexOf('function giveUp'), src.indexOf('child.stdout?.on'));
+    expect(give).not.toContain('kill');
+    expect(give).toContain('child.unref()');
+    expect(give).toContain('left running');
+  });
+
+  it('tells the host when the child really exits, wait or no wait', () => {
+    const close = src.slice(src.indexOf("child.on('close'"));
+    expect(close.indexOf('opts.onExit?.()')).toBeLessThan(close.indexOf('if (done) return;'));
+  });
+
   it('watches silence, and resets the watch on every byte from either pipe', () => {
     expect(src).toContain('export const VISION_QUIET_MS');
     expect(src).not.toContain('VISION_TIMEOUT_MS');
@@ -64,7 +79,7 @@ describe('what ends a look that is still going', () => {
   });
 
   it('says it was silence, not slowness, when it does give up', () => {
-    expect(src).toContain('said nothing for');
+    expect(src).toContain('has said nothing for');
     expect(src).not.toContain('did not finish within');
   });
 

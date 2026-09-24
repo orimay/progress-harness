@@ -363,6 +363,20 @@ export interface RunnableChoice {
   fellBackFrom?: string;
   /** One sentence for the lane's row, the log and the feed. Absent only when nothing happened. */
   reason?: string;
+  /**
+   * The SCHEDULED HOME-COMING of a chain, when a cap is what moved it — user ruling, 2026-09-24:
+   * the "pair must register the delay for when it becomes available again", and the lane switches
+   * through the SMALLEST wait first: work capped for 1245s and personal for 23s means opencode runs
+   * now, the lanes step to personal at 23s, and to work at 1245s. So this is the earliest instant in
+   * which ANY account the walk stepped over is free again, and `resumeTo` is the pair to step to
+   * then — the most preferred hop that is actually reachable at that moment. Absent = no cap is
+   * involved in this decision (signed-out, blind model, dead spawn), so nothing has a clock to name.
+   * The global re-pick is one timer across all holds (`scheduleLimitWake` in `index.ts`); this is
+   * the same fact in the choice, so the board can say it and a caller can plan on it.
+   */
+  resumeAt?: number;
+  /** The pair whose cap lifts at `resumeAt`, as the walk's next hop. */
+  resumeTo?: { profile: string; model: string };
 }
 
 /**
@@ -473,6 +487,18 @@ export function pickFor(opts: {
         ? 'runFailed'
         : 'capability';
 
+  // The earliest live hold the walk meets — the hop the lanes step to when it lifts (see
+  // `RunnableChoice.resumeAt`). Kept from the bound hold and every target hold the walk passes.
+  let resume: { until: number; profile: string; model: string } | undefined;
+  const noteHeld = (until: number, profile: string, model: string) => {
+    if (!resume || until < resume.until) resume = { until, profile, model };
+  };
+  if (boundHold) noteHeld(boundHold.until, opts.assignment.profile.name, opts.assignment.model);
+  const withResume = (o: Omit<RunnableChoice, 'resumeAt' | 'resumeTo'>): RunnableChoice =>
+    resume
+      ? { ...o, resumeAt: resume.until, resumeTo: { profile: resume.profile, model: resume.model } }
+      : o;
+
   const byName = new Map(opts.profiles.map(p => [p.name, p]));
   const seen = new Set([`${opts.assignment.profile.name}\u0000${opts.assignment.model}`]);
   let from = opts.assignment.profile;
@@ -482,7 +508,7 @@ export function pickFor(opts: {
   for (let hop = 0; hop < MAX_FALLBACK_HOPS; hop++) {
     const rule = ruleFor(opts.fallbacks, from.name, model);
     if (!rule) {
-      return {
+      return withResume({
         why,
         ...(boundHold ? { hold: boundHold } : {}),
         reason:
@@ -494,24 +520,24 @@ export function pickFor(opts: {
             need: opts.need,
             bound: from.name === opts.assignment.profile.name,
           }),
-      };
+      });
     }
     const target = byName.get(rule.to);
     if (!target) {
       refusal = `its fallback names a profile that does not exist ("${rule.to}") — add it on the Profiles tab or fix the rule`;
-      return { why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) };
+      return withResume({ why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) });
     }
     // The two CLIs share no model ids, so a cross-backend stand-in with no model named would start
     // spending on whatever that roster happens to list first. Refused, not guessed.
     if (!rule.toModel && target.backend !== from.backend) {
       refusal = `its fallback "${target.name}" runs a different CLI (${target.backend}) and the rule names no "toModel" — the two share no model ids, so nothing was run`;
-      return { why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) };
+      return withResume({ why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) });
     }
     const targetModel = modelFor(target, rule.toModel, opts.defaultModel);
     const pair = `${target.name}\u0000${targetModel}`;
     if (seen.has(pair)) {
       refusal = `its fallback chain loops back to "${target.name}" (${targetModel})`;
-      return { why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) };
+      return withResume({ why, ...(boundHold ? { hold: boundHold } : {}), reason: stopped(why, boundHold, refusal, opts.assignment.profile.name) });
     }
     seen.add(pair);
     const targetHold = limitHold(target.name, targetModel, now);
@@ -520,7 +546,7 @@ export function pickFor(opts: {
     const targetOut = out(target);
     const targetBroken = broken(target, targetModel);
     if (!off && !targetHold && !blind && !targetOut && !targetBroken) {
-      return {
+      return withResume({
         why,
         ...(boundHold ? { hold: boundHold } : {}),
         fellBackFrom: opts.assignment.profile.name,
@@ -539,8 +565,9 @@ export function pickFor(opts: {
           toModel: targetModel,
           need: opts.need,
         }),
-      };
+      });
     }
+    if (targetHold) noteHeld(targetHold.until, target.name, targetModel);
     // This hop cannot serve either: keep walking ITS rules, and remember why it was passed over so
     // the sentence at the end names the last real obstacle rather than a generic "nothing ran".
     refusal = off
@@ -555,7 +582,7 @@ export function pickFor(opts: {
     from = target;
     model = targetModel;
   }
-  return {
+  return withResume({
     why,
     ...(boundHold ? { hold: boundHold } : {}),
     reason: stopped(
@@ -565,7 +592,7 @@ export function pickFor(opts: {
         `its fallback chain is longer than ${MAX_FALLBACK_HOPS} accounts, which is a rule loop or a mistake`,
       opts.assignment.profile.name,
     ),
-  };
+  });
 }
 
 /** The rule covering this profile+model: an exact one first, then the profile-wide one. */
@@ -744,6 +771,18 @@ export function limitViews(opts: {
         : stand?.reason
           ? { fallbackBlocked: stand.reason }
           : {}),
+      // The promotion, when it is to someone ELSE before this account's own reset: work capped for
+      // 20m while personal lifts in 23s → the card says "then personal in 23s — that cap lifts
+      // first". When the earliest hop IS this account itself, its own countdown already says the
+      // whole story, so nothing extra is painted.
+      ...(stand?.resumeAt !== undefined &&
+      stand.resumeTo &&
+      stand.resumeTo.profile !== hold.profile
+        ? {
+            resumeAt: stand.resumeAt,
+            nextUp: `${stand.resumeTo.profile} (${stand.resumeTo.model})`,
+          }
+        : {}),
     };
   });
 }

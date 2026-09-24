@@ -125,3 +125,23 @@ describe('no lane falls back silently, whatever moved it', () => {
     expect(body).toContain("recordActivity({ kind: 'lane', lane, text: line });");
   });
 });
+
+/**
+ * A LOOK THE HOST STOPPED WAITING FOR IS STILL A LOOK (2026-09-23). The child is never killed on
+ * silence, so the file it is describing must not be handed to a second describer in the meantime —
+ * that would pay twice for one answer, which is what this whole walk exists to stop.
+ */
+describe('one file, one look at a time', () => {
+  it('skips the pass while a look is under way on any of the files', () => {
+    expect(host).toContain('const visionLooking = new Set<string>();');
+    expect(host).toContain(
+      "if (gate.attachments.some(a => visionLooking.has(a.sid))) return { kind: 'retry' };",
+    );
+  });
+
+  it('holds the file until the child really exits, not until the wait ends', () => {
+    expect(host).toContain('for (const sid of sids) visionLooking.add(sid);');
+    const exit = host.slice(host.indexOf('onExit: () => {'));
+    expect(exit.slice(0, 200)).toContain('visionLooking.delete(sid)');
+  });
+});

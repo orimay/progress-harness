@@ -517,13 +517,13 @@ async function briefText(
    * comes back as a rejection recorded against this worker's own log.
    */
   const acHonestyRule =
-    'WHEN YOU CLAIM A CRITERION, claim only what you actually saw. Each acChecks entry is read by the validator and by a human: ' +
-    '"checked" is the command you RAN or the file+lines you READ, written so the next reader can repeat it exactly; ' +
-    '"result" is what CAME BACK — the exit code, the counts, the line itself — not your conclusion about it ' +
+    'CLAIM ONLY WHAT YOU SAW. Each acChecks entry read by the validator and by a human: ' +
+    '"checked" = the command you RAN or the file+lines you READ, written so the next reader can repeat it exactly; ' +
+    '"result" = what CAME BACK — the exit code, the counts, the line itself — not your conclusion about it ' +
     '("47 passed, 0 failed" and "exit 0, prints the new footer", not "tests pass" or "works as expected"). ' +
-    'If you could NOT verify a criterion, do NOT dress it as a pass: leave it unclaimed, log what you could not check and why ' +
-    '({"page":"progress","task":"<id>","text":"[finding] AC<N> not verified — <why>"}), and finish the run or hand the task back. ' +
-    'That is the cheap move and nobody is penalised for it: a VALIDATOR re-runs the commands you named, so a pass you did not see ' +
+    'Could NOT verify a criterion? Do NOT dress it as a pass: leave it unclaimed, log why ' +
+    '({"page":"progress","task":"<id>","text":"[finding] AC<N> not verified — <why>"}), finish the run or hand the task back. ' +
+    'Cheap move, nobody penalised: a VALIDATOR re-runs the commands you named, so a pass you did not see ' +
     'fails there and returns as a rejection on this task with your log beside it, while a criterion you flagged tells it exactly where to look.';
   /**
    * CRITERIA FIRST, AND CRITERIA ADDED AS THEY ARE FOUND — a POINTER into the tracker topic that
@@ -546,10 +546,10 @@ async function briefText(
    */
   const criteriaRule =
     'THE ACCEPTANCE CRITERIA ARE THE SPEC, AND THEY COME FIRST — test-first, not a form filled in at the end: ' +
-    'when you FILE work (triage, capture, extend) the criteria are written before anyone executes it, each naming what would prove it; ' +
-    'when you DO work, making them true IS the work. ' +
-    'If the work reveals a demand they do not cover — an edge case, another caller, a second surface the same fix has to reach — ' +
-    'ADD it instead of carrying it in your head: {"page":"revise","task":"<id>","acs":["<the new criterion>"]} appends and dedupes, ' +
+    'FILE work (triage, capture, extend): write criteria before anyone executes it, each naming what would prove it. ' +
+    'DO work: making them true IS the work. ' +
+    'Work reveals a demand they do not cover (edge case, another caller, second surface)? ' +
+    'ADD it, do not carry it: {"page":"revise","task":"<id>","acs":["<the new criterion>"]} appends and dedupes, ' +
     'so nothing already agreed is lost. Log why it appeared, then satisfy it in this run or file that piece as a child task. ' +
     'From then on it is part of the contract, checked like any other. NEVER drop a criterion to make a completion pass. ' +
     'Full rule, including what "acDrops" is actually for: {"help":"criteria"}.';

@@ -76,11 +76,6 @@
     "configuration": {
       "title": "Progress Harness",
       "properties": {
-        "progressHarness.apiKey": {
-          "type": "string",
-          "markdownDescription": "**Legacy.** API key for the direct-API driver. Migrated automatically to a `default` profile on first run; most users never need it — workers prefer a signed-in Claude Code account or opencode.",
-          "default": ""
-        },
         "progressHarness.profiles": {
           "type": "array",
           "items": {
@@ -157,16 +152,6 @@
           "type": "string",
           "markdownDescription": "**Legacy.** Model served to worker lanes. Migrated automatically to a `default` profile on first run.",
           "default": "claude-sonnet-4-5"
-        },
-        "progressHarness.baseUrl": {
-          "type": "string",
-          "markdownDescription": "Messages-API base URL for an OpenAI-compatible provider. Leave empty for the Anthropic endpoint.",
-          "default": ""
-        },
-        "progressHarness.maxTokens": {
-          "type": "number",
-          "markdownDescription": "Maximum tokens per worker turn.",
-          "default": 4096
         },
         "progressHarness.mcp.enabled": {
           "type": "boolean",

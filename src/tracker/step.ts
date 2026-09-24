@@ -97,6 +97,7 @@ import {
   appendAcToTask,
   appendWorkLog,
   archiveAllDone,
+  blockedByAncestor,
   clearPriority,
   completeTask,
   countCountingDownTasks,
@@ -10672,6 +10673,24 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
         'Name a different task.',
         help,
       );
+    if (state.clear !== true) {
+      const ancestor = await blockedByAncestor(db, task.id, blocker.id);
+      if (ancestor) {
+        const isParent = task.parent?.toString() === blocker.id.toString();
+        return promptError(
+          { page: 'depends' },
+          `${shortId(blocker.id)} is ${sid}'s own ${
+            isParent ? 'parent' : 'ancestor'
+          } — a child may never wait on its parent.`,
+          `Children are served BEFORE their parent, so a parent a child waits on can never run and the whole subtree stalls. If ${sid} needs a specific part of ${shortId(
+            ancestor.id,
+          )} done first, carve that part OUT as a sibling child of it ({"page":"split","task":"${shortId(
+            ancestor.id,
+          )}",...}), then wait on THAT child instead.`,
+          help,
+        );
+      }
+    }
     if (state.clear !== true && (await wouldCreateBlockCycle(db, task.id, blocker.id)))
       return promptError(
         { page: 'depends' },

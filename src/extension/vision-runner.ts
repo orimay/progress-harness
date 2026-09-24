@@ -18,14 +18,19 @@ import type { Profile } from '../shared/protocol.ts';
 import { resolveExecutable } from './exec.ts';
 
 /**
- * NO WALL CLOCK ON A RUN THAT IS WORKING — the same rule the worker command states
- * (`DEFAULT_WORKER_TIMEOUT_MS` is gone: "a worker is stopped because its task left the lane's
- * state, or because the judge ruled, never because a number ran out").
+ * NOTHING HERE KILLS A RUN — the rule the worker command states ("a worker is stopped because its
+ * task left the lane's state, or because the judge ruled, never because a number ran out"), and the
+ * one `runWorker` keeps by asking a supervisor instead of a timer.
  *
- * What is left here is a SILENCE watch, not a duration cap: the timer is reset by every byte the
- * child writes, so a side-run that is reading a large image, retrying a rate limit or writing a
- * long transcription is never cut off for taking its time. Only a child that has said nothing at
- * all for this long is killed, and the lane it holds is the reason there is a watch at all.
+ * A describer is not a lane worker and there is nothing for a judge to rule on — it has no task
+ * state, no transcript of decisions, and a judge spawn costs more than the look it would be judging
+ * — so what this number governs is how long the HOST WAITS, not how long the child may live. When a
+ * look has been silent this long the wait is abandoned and the lane gets on with its next dispatch;
+ * the child keeps running, and if it writes the description a minute later the file simply has one
+ * (`descriptionsLanded` reads the tracker, never this promise).
+ *
+ * Silence, not duration: every byte from either pipe buys the full window again, so a look that is
+ * reading a 12MB screenshot or waiting out a rate limit is never given up on for being slow.
  */
 export const VISION_QUIET_MS = 300_000;
 
@@ -50,8 +55,11 @@ export interface VisionSpawn {
   /** Same two the worker shim needs (`agent-runtime.ts`): the bundled CLI and the node to run it. */
   guideCliBin: string;
   nodeBin: string;
-  /** How long the child may say NOTHING before the look is abandoned. Never a cap on its length. */
+  /** How long the host WAITS on a silent look. Never a cap on the child's life — see above. */
   quietMs?: number;
+  /** Called when the child finally exits, including long after the wait was abandoned. The host
+   *  uses it to stop holding the file as "a look is under way". */
+  onExit?: () => void;
 }
 
 /** The command line, split out so it can be asserted without spawning anything. */
@@ -130,15 +138,14 @@ export function visionRunner(opts: VisionSpawn): (prompt: string) => Promise<str
       // next write — a run that "timed out" while it was in fact stuck writing a warning.
       let errOut = '';
       let done = false;
+      /** STOP WAITING, DO NOT STOP THE RUN. The child is left alone — killing it would throw away
+       *  everything it has looked at and not yet written, which is the exact trade the worker
+       *  timeout was deleted for. `unref` so a look outliving the window cannot hold the host open. */
       function giveUp(): void {
         if (done) return;
         done = true;
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          /* already gone */
-        }
-        reject(new Error(`the side-run said nothing for ${Math.round(quietMs / 1000)}s`));
+        child.unref();
+        reject(new Error(`the look has said nothing for ${Math.round(quietMs / 1000)}s — left running`));
       }
       child.stdout?.on('data', (d: Buffer) => {
         heard();
@@ -151,15 +158,19 @@ export function visionRunner(opts: VisionSpawn): (prompt: string) => Promise<str
         if (errOut.length > 8_000) errOut = errOut.slice(-8_000);
       });
       child.on('error', err => {
+        clearTimeout(quiet);
+        opts.onExit?.();
         if (done) return;
         done = true;
-        clearTimeout(quiet);
         reject(err);
       });
       child.on('close', () => {
+        clearTimeout(quiet);
+        // ALWAYS, even when nobody is waiting any more: a look that finished after the window is
+        // the one case where the host is still holding the file as "being looked at".
+        opts.onExit?.();
         if (done) return;
         done = true;
-        clearTimeout(quiet);
         // A CLI that failed says so on stderr and writes nothing to stdout. The REFUSAL case is not
         // a failure though — "I cannot read images" is an answer, and it arrives on stdout.
         if (!out.trim()) {

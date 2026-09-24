@@ -315,6 +315,116 @@ describe('pickFor', () => {
     expect(choice.reason).toContain('capped as well');
   });
 
+  /**
+   * THE PROMOTION — user ruling, 2026-09-24: the pair must register the delay until it is back, and
+   * the lane switches through the SMALLEST wait first. A chain of two capped accounts says exactly
+   * when it comes home: `resumeAt` is the earliest instant ANY of them lifts, `resumeTo` the pair to
+   * step to then. The global re-pick is one timer across all holds (`scheduleLimitWake`); these
+   * tests pin the facts that timer and the board paint from.
+   */
+  it('schedules the home-coming through the smallest wait first (work 1245s, personal 23s)', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 1_245_000 },
+      now,
+    });
+    noteSessionLimit({
+      profile: 'claude:personal',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 123_000 },
+      now,
+    });
+    const chain: FallbackRule[] = [
+      { from: 'claude:work', to: 'claude:personal' },
+      { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+    ];
+    const choice = (at: number) =>
+      pickFor({
+        assignment: asg(work),
+        profiles,
+        fallbacks: chain,
+        defaultModel: 'claude-opus-5',
+        now: at,
+      });
+
+    // Right now only opencode can serve, and the FIRST home is personal (23s + margin), not work.
+    const now_ = choice(now);
+    expect(now_.assignment?.profile.name).toBe('opencode');
+    expect(now_.resumeAt).toBe(now + 123_000 + RESET_MARGIN_MS);
+    expect(now_.resumeTo).toEqual({ profile: 'claude:personal', model: 'claude-sonnet-5' });
+
+    // When personal lifts, the lane hops to it even though work is still held — and the clock moves
+    // to work's reset.
+    const then = choice(now + 123_000 + RESET_MARGIN_MS + 1);
+    expect(then.assignment?.profile.name).toBe('claude:personal');
+    expect(then.resumeAt).toBe(now + 1_245_000 + RESET_MARGIN_MS);
+    expect(then.resumeTo).toEqual({ profile: 'claude:work', model: 'claude-opus-5' });
+
+    // At work's reset the binding is fine again, and there is no schedule left to talk about.
+    const home = choice(now + 1_245_000 + RESET_MARGIN_MS + 1);
+    expect(home.assignment?.profile.name).toBe('claude:work');
+    expect(home.why).toBeUndefined();
+    expect(home.resumeAt).toBeUndefined();
+  });
+
+  /** The bound account itself is the smallest wait: work's own 45s beats personal's longer hold, so
+   *  the schedule names work — which is the lane the whole chain is trying to get back to anyway. */
+  it('names the bound account when its own cap lifts first (work 45s, personal 1223s)', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 90_000 },
+      now,
+    });
+    noteSessionLimit({
+      profile: 'claude:personal',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 600_000 },
+      now,
+    });
+    const chain: FallbackRule[] = [
+      { from: 'claude:work', to: 'claude:personal' },
+      { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+    ];
+    const now_ = pick(chain);
+    expect(now_.assignment?.profile.name).toBe('opencode');
+    expect(now_.resumeAt).toBe(now + 90_000 + RESET_MARGIN_MS);
+    expect(now_.resumeTo).toEqual({ profile: 'claude:work', model: 'claude-opus-5' });
+
+    const home = pickFor({
+      assignment: asg(work),
+      profiles,
+      fallbacks: chain,
+      defaultModel: 'claude-opus-5',
+      now: now + 90_000 + RESET_MARGIN_MS + 1,
+    });
+    expect(home.assignment?.profile.name).toBe('claude:work');
+    expect(home.why).toBeUndefined();
+  });
+
+  /** A refusal still carries its own reset as the schedule — the bound hold is a cap, and its until
+   *  is the one place the lane can wait out the chain honestly. */
+  it('carries the bound reset when nothing else is configured', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const choice = pick([]);
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.resumeAt).toBe(now + 600_000 + RESET_MARGIN_MS);
+    expect(choice.resumeTo).toEqual({ profile: 'claude:work', model: 'claude-opus-5' });
+  });
+
+  /** A blind-model (non-cap) move has no clock — nothing on the chain lifts, so nothing may be
+   *  planned. */
+  it('has no schedule when the move was not a cap', () => {
+    const choice = pickFor({
+      assignment: asg(oc),
+      profiles,
+      fallbacks: [],
+      need: 'vision',
+      capable: () => false,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(choice.assignment).toBeUndefined();
+    expect(choice.resumeAt).toBeUndefined();
+  });
+
   /** User ruling, 2026-09-22: "Fable has a limit that Opus doesn't have." A cap on one model must
    *  leave the other models on that account running. */
   it('holds only the model that hit the cap, not the whole account', () => {
@@ -576,6 +686,58 @@ describe('limitViews', () => {
     });
     expect(view.fallbackTo).toBeUndefined();
     expect(view.fallbackBlocked).toContain('no fallback is configured');
+  });
+
+  /** The promotion lands on the capped account's card, pointed at the hop that lifts FIRST — work
+   *  capped for 1245s while personal lifts in 23s, so the work card says "then personal in 23s". */
+  it('paints the first cap to lift when the chain is capped deeper than the bound', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 1_245_000 },
+      now,
+    });
+    noteSessionLimit({
+      profile: 'claude:personal',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 123_000 },
+      now,
+    });
+    const oc = opencode('opencode');
+    const views = limitViews({
+      assignments: { task: asg(work) },
+      profiles: [work, personal, oc],
+      fallbacks: [
+        { from: 'claude:work', to: 'claude:personal' },
+        { from: 'claude:personal', to: 'opencode', toModel: 'gpt-5-codex' },
+      ],
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    // Personal's cap lifts first, so its card (sorted first) is a plain hold; the WORK card carries
+    // the promotion to it.
+    const workView = views.find(v => v.profile === 'claude:work')!;
+    const personalView = views.find(v => v.profile === 'claude:personal')!;
+    expect(workView.fallbackTo).toBe('opencode (gpt-5-codex)');
+    expect(workView.resumeAt).toBe(now + 123_000 + RESET_MARGIN_MS);
+    expect(workView.nextUp).toBe('claude:personal (claude-sonnet-5)');
+    // The personal card is a mere hold with no lane of its own — the promotion is a fact about the
+    // work card, not something two cards both shout.
+    expect(personalView.resumeAt).toBeUndefined();
+    expect(personalView.nextUp).toBeUndefined();
+  });
+
+  /** When the bound account's own reset is the smallest wait, its countdown already says the whole
+   *  story — no "then …" line is invented on top of it. */
+  it('paints no promotion when the bound account lifts before any fallback', () => {
+    noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });
+    const [view] = limitViews({
+      assignments: { task: asg(work) },
+      profiles: [work, personal],
+      fallbacks: [{ from: 'claude:work', to: 'claude:personal' }],
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(view.fallbackTo).toBe('claude:personal (claude-sonnet-5)');
+    expect(view.nextUp).toBeUndefined();
   });
 });
 
