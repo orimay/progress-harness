@@ -442,6 +442,12 @@
           : []),
       ];
       const lanes = parts.length ? parts.join(' · ') : 'no lane is bound to it';
+      // Which models are held, when the cap named any. Empty is the account-wide cap, where naming
+      // models would understate it, and one name is worth saying too: a cap on opus while sonnet
+      // still runs is the difference between a lane that waits and a lane that does not.
+      const models = (limit.models ?? []).length
+        ? `${limit.models.join(', ')} held`
+        : 'every model on it is held';
       const resumeAfter = limit.resumeAt ? limit.resumeAt - now.value : 0;
       const resumeWords =
         limit.resumeAt === undefined
@@ -656,7 +662,9 @@
         <span class="font-mono text-zinc-300">{{ limit.profile }}</span>
         —
         <span :class="ui.limitClock()">{{ limit.clock }}</span>
-        <span class="text-zinc-400"> ({{ limit.resets }}) · {{ limit.lanes }}</span>
+        <span class="text-zinc-400">
+          ({{ limit.resets }}) · {{ limit.models }} · {{ limit.lanes }}</span
+        >
         <div
           v-if="limit.fallbackTo"
           :class="ui.limitFallback()"

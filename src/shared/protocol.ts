@@ -639,6 +639,13 @@ export interface LimitView {
    * made the board announce "no lane is bound to it" about the very lane the cap had just moved.
    */
   lanes: WorkerRole[];
+  /**
+   * The models held on this account. EMPTY MEANS THE WHOLE ACCOUNT — a cap the CLI reported without
+   * naming a model holds every model on it. One card is drawn per account however many holds it
+   * has, and this is what keeps that merge honest: two models capped is two names on one row, not
+   * two rows that read as two accounts (MEASURED 2026-09-25, when it was).
+   */
+  models: string[];
   /** Of those, the ones actually HELD UP — assigned this account and unable to run until the reset.
    *  A lane in `lanes` but not here has a stand-in and is working; the row says which. */
   stopped: WorkerRole[];

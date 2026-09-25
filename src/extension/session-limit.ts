@@ -736,15 +736,36 @@ export function limitViews(opts: {
   now?: number;
 }): LimitView[] {
   const now = opts.now ?? Date.now();
-  return limitHolds(now).map(hold => {
+  // ONE CARD PER ACCOUNT, however many holds it has.
+  //
+  // MEASURED 2026-09-25: `claude:personal` hit one session limit and the board drew it twice — "in
+  // 1h 58m · no lane is bound to it · no fallback configured for it" above "in 1h 59m · triage,
+  // task, validate lanes have it further down their chains · running OC (opencode/big-pickle)
+  // instead". Two rows, one fact, and the reader's fair question was whether the harness had
+  // started running two of something. Holds are keyed by profile AND model on purpose (a cap the
+  // CLI pinned to one model must not stop the others), but the CARD is about an account, so the
+  // holds on one account are answered together and the models they name are said out loud.
+  const byProfile = new Map<string, LimitHold[]>();
+  for (const hold of limitHolds(now)) {
+    const group = byProfile.get(hold.profile);
+    if (group) group.push(hold);
+    else byProfile.set(hold.profile, [hold]);
+  }
+  return [...byProfile.values()].map(group => {
+    // The card counts down to the LAST hold to lift: that is when the account is wholly back, and
+    // a countdown that ran out while one of its models was still capped would send the reader to
+    // look for a lane that cannot start yet. Everything else quoted comes from that same hold.
+    const hold = group.reduce((a, b) => (b.until > a.until ? b : a));
     // A hold on ONE model stops only the lanes running that model; a hold with no model named is
     // account-wide and stops them all.
-    const lanes = (Object.keys(opts.assignments) as WorkerRole[]).filter(
-      role =>
-        opts.assignments[role]?.profile.name === hold.profile &&
-        (!hold.model || opts.assignments[role]?.model === hold.model),
-    );
-    // LANES THAT HAVE THE CAPPED PAIR IN THEIR CHAIN, whatever they are running right now.
+    const stops = (h: LimitHold, model?: string) => !h.model || h.model === model;
+    const lanes = (Object.keys(opts.assignments) as WorkerRole[]).filter(role => {
+      const asg = opts.assignments[role];
+      return (
+        asg?.profile.name === hold.profile && group.some(h => stops(h, asg?.model))
+      );
+    });
+    // LANES THAT HAVE A CAPPED PAIR IN THEIR CHAIN, whatever they are running right now.
     //
     // MEASURED 2026-09-24, 21:43: the cap on `claude:personal` bit, the task lane stepped to its
     // configured next row (`OC (opencode/big-pickle)`) and RAN it — the log says so in those words.
@@ -757,9 +778,7 @@ export function limitViews(opts: {
     // moved on.
     const chainLanes = opts.chains
       .filter(c =>
-        c.steps.some(
-          s => s.profile === hold.profile && (!hold.model || s.model === hold.model),
-        ),
+        c.steps.some(s => s.profile === hold.profile && group.some(h => stops(h, s.model))),
       )
       .map(c => c.role)
       .filter(role => !lanes.includes(role));
@@ -777,6 +796,11 @@ export function limitViews(opts: {
           now,
         })
       : undefined;
+    // The models actually held. EMPTY MEANS THE WHOLE ACCOUNT: one hold with no model of its own
+    // covers every model on it, so naming the others beside it would understate what is stopped.
+    const models = group.some(h => !h.model)
+      ? []
+      : [...new Set(group.map(h => h.model!))].sort();
     return {
       profile: hold.profile,
       kind: hold.limit.kind,
@@ -785,6 +809,7 @@ export function limitViews(opts: {
       ...(hold.limit.resetLabel ? { resetLabel: hold.limit.resetLabel } : {}),
       lanes: [...lanes, ...chainLanes],
       stopped: lanes,
+      models,
       ...(stand?.assignment
         ? { fallbackTo: `${stand.assignment.profile.name} (${stand.assignment.model})` }
         : stand?.reason

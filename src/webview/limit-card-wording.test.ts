@@ -29,6 +29,14 @@ describe('the row for one capped account', () => {
     expect(panel).toContain('is waiting on it');
   });
 
+  /** One account, one row — and the models on it named, so the merge is visible rather than a
+   *  detail the reader has to take on trust. */
+  it('names the models held, or says the whole account is', () => {
+    expect(panel).toContain("`${limit.models.join(', ')} held`");
+    expect(panel).toContain("'every model on it is held'");
+    expect(panel).toContain('{{ limit.models }}');
+  });
+
   it('keeps "no lane is bound to it" for the case where that is true', () => {
     expect(panel).toContain("'no lane is bound to it'");
   });

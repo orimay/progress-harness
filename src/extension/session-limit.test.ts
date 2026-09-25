@@ -790,6 +790,62 @@ describe('limitViews', () => {
     expect(view.lanes).toEqual(['triage', 'task']);
   });
 
+  /**
+   * MEASURED 2026-09-25: one session limit on `claude:personal`, drawn as two cards — "in 1h 58m ·
+   * no lane is bound to it · no fallback configured for it" above "in 1h 59m · triage, task,
+   * validate lanes have it further down their chains · running OC (opencode/big-pickle) instead".
+   * Two holds (the worker's model and the judge's), one account, and a reader left asking whether
+   * the harness had started running two of something.
+   */
+  it('draws one card per account, however many of its models are held', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 600_000 },
+      now,
+    });
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-fable-5',
+      limit: { kind: 'session', raw: MEASURED, resetsAt: now + 660_000 },
+      now,
+    });
+    const views = limitViews({
+      assignments: { task: asg(work) },
+      profiles: [work, personal],
+      chains: taskChain(head, toPersonal),
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(views).toHaveLength(1);
+    expect(views[0]?.models).toEqual(['claude-fable-5', 'claude-opus-5']);
+    // The countdown runs to the LAST one to lift: the account is not wholly back before that.
+    expect(views[0]?.until).toBe(now + 660_000 + RESET_MARGIN_MS);
+    expect(views[0]?.stopped).toEqual(['task']);
+    expect(views[0]?.fallbackTo).toBe('claude:personal (claude-sonnet-5)');
+  });
+
+  /** A cap the CLI pinned to no model holds the account, so naming models beside it would say less
+   *  than the truth. */
+  it('says nothing about models when the whole account is held', () => {
+    noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      limit: { kind: 'usage', raw: 'x' },
+      now,
+    });
+    const views = limitViews({
+      assignments: { task: asg(work) },
+      profiles: [work, personal],
+      chains: taskChain(head, toPersonal),
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+    expect(views).toHaveLength(1);
+    expect(views[0]?.models).toEqual([]);
+  });
+
   /** Two lanes on one capped account may stand in differently, because the order is per lane. */
   it('answers per lane, not per account', () => {
     noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });
