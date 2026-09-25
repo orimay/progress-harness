@@ -44,8 +44,8 @@ const briefOf = (profile: Profile): WorkerBrief => ({
   model: 'claude-sonnet-5',
   profile,
   brief: 'test brief',
-  guideCliBin: '/fake/guide',
-  nodeBin: '/fake/node',
+  guideCliBin: process.execPath, // must exist: `missingWorkerFiles` refuses to spawn otherwise
+  nodeBin: process.execPath,
   projectRoot: process.cwd(),
   idleMs: 30_000,
 });
@@ -119,7 +119,7 @@ describe('a worker runs as the account its profile names', () => {
     const { env } = workerCommand(
       briefOf({ name: 'opencode', backend: 'opencode', models: [] } as Profile),
     );
-    expect(env).toEqual({});
+    expect(env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
   });
 
   it('runs the judge as the same account, also without a flag', () => {

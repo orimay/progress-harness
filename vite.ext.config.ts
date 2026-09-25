@@ -1,5 +1,23 @@
-import { resolve } from 'node:path';
-import { defineConfig } from 'vite';
+import { readdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
+
+/**
+ * `emptyOutDir: false` keeps `dist/web`, but also every hashed `index-<hash>.cjs` chunk an earlier
+ * build emitted. After writing, delete the top-level `.cjs`/`.map` files this build did not produce;
+ * `sync-installed.mjs` mirrors `dist/`, so the installed copy is pruned with it.
+ */
+function pruneStaleChunks(): Plugin {
+  return {
+    name: 'prune-stale-chunks',
+    writeBundle(options, bundle) {
+      const outDir = options.dir ?? 'dist';
+      readdirSync(outDir)
+        .filter(file => /\.(cjs|map)$/.test(file) && !(file in bundle))
+        .forEach(file => rmSync(join(outDir, file)));
+    },
+  };
+}
 
 /**
  * Build the VSCode EXTENSION HOST (Node side) into CJS bundles at `dist/`:
@@ -9,6 +27,7 @@ import { defineConfig } from 'vite';
  * Pure TS + node builtins; no Vue. `dist/` also holds the webview assets and must NOT be wiped.
  */
 export default defineConfig({
+  plugins: [pruneStaleChunks()],
   build: {
     outDir: 'dist',
     emptyOutDir: false,

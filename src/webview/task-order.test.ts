@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BoardTask } from '../shared/protocol.ts';
-import { groupTasksForList, moveIntent, moveNeighbour, sortTasksForList } from './task-order.ts';
+import {
+  groupTasksForList,
+  moveIntent,
+  moveNeighbour,
+  nestTasks,
+  sortTasksForList,
+} from './task-order.ts';
 
 /**
  * THE USER SETS THE ORDER OF THE QUEUE, from the list itself.
@@ -195,5 +201,58 @@ describe('the host turns that anchor into a tracker placement', () => {
 
   it('repaints the board after the move, so the row lands where it was dropped', () => {
     expect(host).toContain('moveTask(msg.taskId, msg.before, msg.after).then(queueSnapshotPush)');
+  });
+});
+
+/**
+ * USER REPORT, 2026-09-26: "it must be visible on Tasks page that children are children of a
+ * parent task … while keeping unrelated tasks more spaced out". The tab draws what these return:
+ * each family as one block, its subtasks indented on a rail under the parent.
+ */
+describe('subtasks are drawn under their parent', () => {
+  const parentRef = (id: string) => ({ id, summary: `task ${id}` });
+  const tasks = [
+    task({ id: 'other', rank: 1 }),
+    task({ id: 'kid-b', rank: 3, parent: parentRef('umbrella') }),
+    task({ id: 'umbrella', rank: 2 }),
+    task({ id: 'grandkid', rank: 0, parent: parentRef('kid-a') }),
+    task({ id: 'kid-a', rank: 2.5, parent: parentRef('umbrella') }),
+    task({ id: 'running-kid', state: 'in_progress', parent: parentRef('umbrella') }),
+  ];
+
+  it('orders every child right after its parent, siblings still by rank', () => {
+    const open = groupTasksForList(tasks).find(g => g.label === 'Open')!;
+    expect(ids(open.tasks)).toEqual(['other', 'umbrella', 'kid-a', 'grandkid', 'kid-b']);
+  });
+
+  it('cuts a group into families, each subtask carrying its depth', () => {
+    const open = groupTasksForList(tasks).find(g => g.label === 'Open')!;
+    expect(
+      nestTasks(open.tasks).map(f => [f.root.id, f.descendants.map(d => `${d.task.id}@${d.depth}`)]),
+    ).toEqual([
+      ['other', []],
+      ['umbrella', ['kid-a@1', 'grandkid@2', 'kid-b@1']],
+    ]);
+  });
+
+  it('leaves a child whose parent is in another group as a top-level row there', () => {
+    const running = groupTasksForList(tasks).find(g => g.label === 'Running')!;
+    expect(nestTasks(running.tasks)).toEqual([{ root: running.tasks[0], descendants: [] }]);
+  });
+
+  it('makes a child a root of its own when a filter hid its parent', () => {
+    const families = nestTasks(tasks.filter(t => t.id === 'kid-a' || t.id === 'grandkid'));
+    expect(families.map(f => f.root.id)).toEqual(['kid-a']);
+  });
+
+  it('moves a subtask only among its siblings, and a family as one block', () => {
+    const sorted = groupTasksForList(tasks).flatMap(g => g.tasks);
+    const byId = (id: string) => sorted.find(t => t.id === id)!;
+    expect(moveNeighbour(sorted, byId('kid-a'), -1)).toBeUndefined();
+    expect(moveNeighbour(sorted, byId('kid-a'), 1)?.id).toBe('kid-b');
+    expect(moveNeighbour(sorted, byId('kid-b'), -1)?.id).toBe('kid-a');
+    expect(moveNeighbour(sorted, byId('kid-b'), 1)).toBeUndefined();
+    expect(moveNeighbour(sorted, byId('other'), 1)?.id).toBe('umbrella');
+    expect(moveNeighbour(sorted, byId('umbrella'), 1)).toBeUndefined();
   });
 });

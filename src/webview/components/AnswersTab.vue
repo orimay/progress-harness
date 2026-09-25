@@ -4,6 +4,7 @@
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { sendTyped } from '../board-store';
   import { boardReady, NOT_READ_TITLE } from '../boot';
+  import { selectionFlag } from '../editor-selection';
   import NoteCard from './NoteCard.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
@@ -67,7 +68,7 @@
     restore: (text: string) => void;
   }) =>
     sendTyped(
-      { type: 'followUpNote', noteId: payload.noteId, ask: payload.ask },
+      { type: 'followUpNote', noteId: payload.noteId, ask: payload.ask, ...selectionFlag() },
       payload.ask,
       payload.restore,
     );
@@ -86,7 +87,7 @@
     restore: (text: string) => void;
   }) =>
     sendTyped(
-      { type: 'createTaskFromNote', noteId: payload.noteId, ask: payload.ask },
+      { type: 'createTaskFromNote', noteId: payload.noteId, ask: payload.ask, ...selectionFlag() },
       payload.ask,
       payload.restore,
     );

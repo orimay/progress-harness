@@ -69,7 +69,7 @@ describe('the host reads them with the rest of the board', () => {
     // that one SELECT costs no second query and no second transaction — every card on the board
     // still sees ONE instant.
     expect(boardRead).toContain(
-      'LET $messages = (SELECT id, attachments, text, context, created_at, processed_at FROM $msgRefs);',
+      'LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);',
     );
   });
 

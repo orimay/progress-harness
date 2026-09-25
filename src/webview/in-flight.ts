@@ -44,13 +44,17 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
     case 'acknowledgeNote':
     case 'createTaskFromNote':
     case 'followUpNote':
+    case 'correctTaskNote':
+    case 'deleteTaskNote':
       return intent.noteId;
     case 'addTaskContext':
     case 'discardTask':
     case 'finishTask':
     case 'moveTask':
+    case 'moveTaskToFolder':
     case 'parkTask':
     case 'reopenTask':
+    case 'takeOverTask':
       return intent.taskId;
     case 'deleteProfile':
     case 'setActiveProfile':
@@ -59,12 +63,29 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
       return intent.role;
     case 'parkAnswer':
       return intent.questionId;
+    // Every finding move keys on the finding: deciding one card leaves the others live.
+    case 'approveFinding':
+    case 'disapproveFinding':
+    case 'dismissFinding':
+    case 'editFinding':
+    case 'holdFinding':
+    case 'unholdFinding':
+      return intent.findingId;
+    // Keyed on the message: saving one card leaves the others live.
+    case 'deleteMessage':
+    case 'editMessage':
+    case 'moveMessageToFolder':
+    case 'releaseMessage':
+    case 'takeOverMessage':
+      return intent.messageId;
     case 'removeClaudeAccount':
     case 'signInAccount':
     case 'useAccount':
       return intent.accountId;
     case 'setProfileEnabled':
       return intent.profile;
+    case 'setNotification':
+      return intent.kind;
     case 'forgetIncapability':
       return `${intent.profile}:${intent.model}`;
     // ONE KEY PER ROW OF ONE LANE. A lane's steps sit under each other and each saves on its own,
@@ -77,6 +98,11 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
       return `${intent.role}:${intent.from}`;
     case 'setTrackerRoot':
       return intent.dir;
+    // Per tab, so closing or renaming one leaves every other tab's controls live.
+    case 'closeFolderTab':
+    case 'pinFolderTab':
+    case 'renameFolderTab':
+      return intent.root;
     case 'stopWorker':
       return intent.agent;
     default:

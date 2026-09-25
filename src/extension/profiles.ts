@@ -24,6 +24,7 @@ import type {
   EffortLevel,
   FallbackRule,
   LaneChain,
+  LaneRole,
   LaneStep,
   ModelChoice,
   ModelInfo,
@@ -41,6 +42,7 @@ import {
   storedProfile,
 } from './accounts.ts';
 import { resolveExecutable } from './exec.ts';
+import { switchedOffAt } from './session-limit.ts';
 import type { ObservedIncapability } from './model-capability.ts';
 import {
   claudeHelpListsModels,
@@ -432,13 +434,10 @@ export async function deleteProfile(name: string): Promise<void> {
       chains.map(c => ({ role: c.role, steps: c.steps.filter(st => st.profile !== name) })),
     );
   }
-  const disabled = loadDisabledProfiles();
+  const disabled = loadDisabledSetting();
   if (disabled.includes(name)) {
-    await cfg.update(
-      'disabledProfiles',
-      disabled.filter(n => n !== name),
-      vscode.ConfigurationTarget.Global,
-    );
+    const rest = disabled.filter(n => n !== name);
+    await saveOffSwitches(rest, offUntilFor(rest));
   }
   if (activeProfile() === name) await setActiveProfile(next[0]?.name ?? '');
 }
@@ -545,7 +544,7 @@ async function saveLaneChains(next: LaneChain[]): Promise<void> {
  * since been reordered, and is dropped rather than silently appended somewhere else.
  */
 export async function setLaneStep(opts: {
-  role: WorkerRole;
+  role: LaneRole;
   index: number;
   profile?: string;
   model?: string;
@@ -570,7 +569,7 @@ export async function setLaneStep(opts: {
 }
 
 /** Drop one row. An index the chain does not have leaves it untouched. */
-export async function removeLaneStep(role: WorkerRole, index: number): Promise<void> {
+export async function removeLaneStep(role: LaneRole, index: number): Promise<void> {
   const chains = loadLaneChains();
   const steps = stepsFor(chains, role);
   if (index < 0 || index >= steps.length) return;
@@ -584,14 +583,13 @@ export async function removeLaneStep(role: WorkerRole, index: number): Promise<v
 }
 
 /** Reorder one lane — which row runs first is the whole point of the chain being a list. */
-export async function moveLaneStep(role: WorkerRole, from: number, to: number): Promise<void> {
+export async function moveLaneStep(role: LaneRole, from: number, to: number): Promise<void> {
   const chains = loadLaneChains();
   await saveLaneChains(withSteps(chains, role, moveStep(stepsFor(chains, role), from, to)));
 }
 
-/** The accounts switched OFF right now. Empty — the default — means every configured account may
- *  run. A listed one is skipped wherever a chain reaches it, and the walk keeps going. */
-export function loadDisabledProfiles(): string[] {
+/** Every name in `disabledProfiles`, whether or not its time box has run out. */
+function loadDisabledSetting(): string[] {
   const raw = vscode.workspace
     .getConfiguration('progressHarness')
     .get<unknown>('disabledProfiles');
@@ -600,15 +598,68 @@ export function loadDisabledProfiles(): string[] {
     : [];
 }
 
+/** `progressHarness.profileOffUntil` as epoch ms — when each time-boxed switch ends. Stored as ISO
+ *  instants so a person reading settings can see the time; an unparseable one is ignored, which
+ *  leaves that account off until switched back, the safe side of a typo. */
+export function loadProfileOffUntil(): Record<string, number> {
+  const raw = vscode.workspace
+    .getConfiguration('progressHarness')
+    .get<unknown>('profileOffUntil');
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, number> = {};
+  for (const [name, at] of Object.entries(raw)) {
+    const ms = typeof at === 'string' ? Date.parse(at) : Number.NaN;
+    if (!Number.isNaN(ms)) out[name] = ms;
+  }
+  return out;
+}
+
+/** The accounts switched OFF right now. Empty — the default — means every configured account may
+ *  run. A listed one is skipped wherever a chain reaches it, and the walk keeps going. One whose
+ *  `profileOffUntil` instant has passed is on again — see `switchedOffAt`. */
+export function loadDisabledProfiles(now = Date.now()): string[] {
+  return switchedOffAt(loadDisabledSetting(), loadProfileOffUntil(), now);
+}
+
 /** Switch an account on or off. Switching OFF leaves every step naming it exactly where it is, on
  *  purpose: the chains are the user's map of what should happen, and a toggle is a thing you flick
- *  back. The panel draws it struck through, and the walk steps over it. */
-export async function setProfileEnabled(profile: string, enabled: boolean): Promise<void> {
+ *  back. The panel draws it struck through, and the walk steps over it. `until` (epoch ms) makes
+ *  the switch time-boxed: the account comes back on by itself at that instant. */
+export async function setProfileEnabled(
+  profile: string,
+  enabled: boolean,
+  until?: number,
+): Promise<void> {
   const next = loadDisabledProfiles().filter(n => n !== profile);
   if (!enabled) next.push(profile);
-  await vscode.workspace
-    .getConfiguration('progressHarness')
-    .update('disabledProfiles', next, vscode.ConfigurationTarget.Global);
+  const offUntil = offUntilFor(next);
+  if (!enabled && until !== undefined) offUntil[profile] = new Date(until).toISOString();
+  await saveOffSwitches(next, offUntil);
+}
+
+/** Drop the switches whose time box has run out, so settings say what the walk already does. */
+export async function pruneExpiredOffSwitches(now = Date.now()): Promise<void> {
+  const live = loadDisabledProfiles(now);
+  if (live.length === loadDisabledSetting().length) return;
+  await saveOffSwitches(live, offUntilFor(live));
+}
+
+/** The stored end instants of the named switches, as written — every other entry is dropped. */
+function offUntilFor(names: string[]): Record<string, string> {
+  const until = loadProfileOffUntil();
+  return Object.fromEntries(
+    names.filter(n => until[n] !== undefined).map(n => [n, new Date(until[n]).toISOString()]),
+  );
+}
+
+async function saveOffSwitches(disabled: string[], offUntil: Record<string, string>): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('progressHarness');
+  await cfg.update('disabledProfiles', disabled, vscode.ConfigurationTarget.Global);
+  await cfg.update(
+    'profileOffUntil',
+    Object.keys(offUntil).length ? offUntil : undefined,
+    vscode.ConfigurationTarget.Global,
+  );
 }
 
 /**

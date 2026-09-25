@@ -21,7 +21,7 @@ import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask } from '../share
  */
 
 /** Which tab a stop hands the reader to when it has no task list of its own to show. */
-export type FlowTone = 'active' | 'done' | 'neutral' | 'open' | 'question';
+export type FlowTone = 'active' | 'blocked' | 'done' | 'neutral' | 'open' | 'question';
 
 export interface FlowStop {
   /** Stable node id AND the `BoardCounts` key it reads — the two are deliberately the same. */
@@ -79,7 +79,7 @@ export const FLOW_STOPS: FlowStop[] = [
     label: 'Being triaged',
     hint: 'a triage worker holds them',
     title:
-      'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1 in normal running.',
+      'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1: a later message can follow up an earlier one, so each is triaged only after the ones before it. A message that adds to an existing task is triaged here too: the worker writes it onto that task instead of filing a new one.',
     tone: 'active',
     step: 1,
     branch: 0,
@@ -103,7 +103,7 @@ export const FLOW_STOPS: FlowStop[] = [
     hint: 'children or blockers first',
     title:
       'Tasks that cannot be picked up yet because something else has to finish first — an unfinished task they are blocked by, or their own children (a parent is blocked by its children, always). Nothing is wrong with them and they are not waiting on you: they become ready on their own as the work under them finishes.',
-    tone: 'neutral',
+    tone: 'blocked',
     step: 2,
     branch: -1,
     holds: 'tasks',
@@ -177,7 +177,8 @@ export const FLOW_LINKS: FlowLink[] = [
     from: 'triaging',
     to: 'open',
     label: 'filed as tasks',
-    title: 'Triage turns what you said into tasks (and the questions it could not answer itself).',
+    title:
+      'Triage turns what you said into tasks (and the questions it could not answer itself), or adds it to a task that already asks for it.',
   },
   {
     from: 'blocked',
@@ -469,6 +470,17 @@ export interface FlowNodeData {
   count: null | number;
   /** How many live workers are standing at this stop right now. */
   workers: number;
+  /**
+   * A worker is running HERE, whatever the count says — the stop is drawn as the active one.
+   *
+   * USER REPORT, 2026-09-25: the count is a CHECKOUT, and a triage worker that is adding your
+   * context to an existing task holds no message for much of its run (see `liveLane` in
+   * `tracker/display.ts`), so "Being triaged" read 0 and was dimmed like an empty stop while its
+   * worker ran. The worker is the observation; the count is not.
+   */
+  live: boolean;
+  /** Drawn stepped back: nothing counted here AND nothing running here. */
+  quiet: boolean;
   /** A second figure this stop cannot be understood without, if it has one. */
   also?: string;
   /** Tasks the board is carrying that are at this stop, for the panel beside the graph. */
@@ -541,25 +553,31 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
 }
 
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
-  return FLOW_STOPS.map(stop => ({
-    id: stop.key,
-    type: 'stop' as const,
-    position: stopPosition(stop, layout),
-    data: {
-      stop,
-      count: countAt(snapshot.counts, stop.key),
-      workers: workersAt(stop, snapshot.agents ?? []),
-      // The questions themselves are the thing you act on, and the number of them is not the
-      // number of tasks they hold still — one task can carry several.
-      also:
-        stop.key === 'parked' && snapshot.counts.questions !== null
-          ? `${snapshot.counts.questions} question${snapshot.counts.questions === 1 ? '' : 's'} to answer`
-          : undefined,
-      tasks: stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [],
-    },
-    draggable: false as const,
-    selectable: true as const,
-  }));
+  return FLOW_STOPS.map(stop => {
+    const count = countAt(snapshot.counts, stop.key);
+    const workers = workersAt(stop, snapshot.agents ?? []);
+    return {
+      id: stop.key,
+      type: 'stop' as const,
+      position: stopPosition(stop, layout),
+      data: {
+        stop,
+        count,
+        workers,
+        live: workers > 0,
+        quiet: !count && workers === 0,
+        // The questions themselves are the thing you act on, and the number of them is not the
+        // number of tasks they hold still — one task can carry several.
+        also:
+          stop.key === 'parked' && snapshot.counts.questions !== null
+            ? `${snapshot.counts.questions} question${snapshot.counts.questions === 1 ? '' : 's'} to answer`
+            : undefined,
+        tasks: stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [],
+      },
+      draggable: false as const,
+      selectable: true as const,
+    };
+  });
 }
 
 function countAt(counts: BoardCounts, key: keyof BoardCounts): null | number {
@@ -568,19 +586,23 @@ function countAt(counts: BoardCounts, key: keyof BoardCounts): null | number {
 }
 
 /**
- * An arrow is ANIMATED when work is actually moving along it right now — which means there is
- * something at its source AND a worker at its destination to take it. A board at rest is still,
- * so the movement on screen means something rather than being decoration.
+ * An arrow is ANIMATED when the stop it LEAVES has a live worker on it: that worker's job ends by
+ * sending the work down one of those arrows, so every one of them — a way back included — is where
+ * it may go next. A board at rest is still, so the movement on screen means something rather than
+ * being decoration.
+ *
+ * USER REPORT, 2026-09-25: "some dashed arrows are animated and some are not, even if prior block
+ * is running a job". The rule used to ask for a worker at the TARGET as well, so an arrow out of a
+ * running stop moved only when the next stop happened to have a lane of its own and a worker on it:
+ * "filed as tasks" and "worker asks" never moved, "worker says done" only with a validate worker
+ * alive too, and "ready to work" moved although nothing runs there.
  */
 export function flowEdges(snapshot: BoardSnapshot, layout: FlowLayout): FlowEdge[] {
   return FLOW_LINKS.map(link => {
     const source = FLOW_STOPS.find(s => s.key === link.from);
     const target = FLOW_STOPS.find(s => s.key === link.to);
     if (!source || !target) throw new Error(`flowEdges: ${link.from} -> ${link.to} names no stop`);
-    const moving =
-      !link.back &&
-      (countAt(snapshot.counts, link.from) ?? 0) > 0 &&
-      workersAt(target, snapshot.agents ?? []) > 0;
+    const moving = workersAt(source, snapshot.agents ?? []) > 0;
     return {
       id: `${link.from}->${link.to}`,
       source: link.from,
@@ -626,4 +648,30 @@ export function flowSummary(counts: BoardCounts): string {
     `${remaining} task${remaining === 1 ? '' : 's'} not finished — ` +
     `${ready} ready to pick up, ${held} in a worker's hands.`
   );
+}
+
+/**
+ * WHAT A STOP'S PANEL SAYS ABOUT ONE TASK beyond its title — the facts that decide whether the
+ * reader needs to open it. USER REQUEST, 2026-09-25: _"flow, when hovering blocks, must show extra
+ * info. e.g. task list, task details"_. Every stop is one state already, so the state itself is
+ * not repeated; what differs between two tasks at the same stop is how far along each one is and
+ * what it is waiting on.
+ */
+export function taskFacts(task: BoardTask, agents: readonly BoardAgent[]): string[] {
+  const facts: string[] = [];
+  for (const a of agents) {
+    if (a.alive && a.taskId === task.id) facts.push(`${a.name} is working on it`);
+  }
+  const total = task.acsTotal ?? task.acs?.length ?? 0;
+  if (total > 0) facts.push(`${task.acChecks?.length ?? 0} of ${total} criteria verified`);
+  const waiting = (task.questions ?? []).filter(q => !q.answer && !q.settled).length;
+  if (waiting > 0) facts.push(`${waiting} question${waiting === 1 ? '' : 's'} waiting on you`);
+  const blockers = task.blockedBy ?? [];
+  if (blockers.length > 0) {
+    const named = blockers.slice(0, 2).map(b => b.summary).join('; ');
+    const more = blockers.length > 2 ? ` and ${blockers.length - 2} more` : '';
+    facts.push(`Waiting on: ${named}${more}`);
+  }
+  if (task.children) facts.push(`${task.children} subtask${task.children === 1 ? '' : 's'}`);
+  return facts;
 }

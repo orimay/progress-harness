@@ -40,10 +40,9 @@ import { createHash } from 'crypto';
  * paint plus the record to write. The file half below is a thin shell around it.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { Ownership } from '../shared/protocol.ts';
-import { aliveClaims, INSTANCE_ID, type ReapDeps } from './worker-registry.ts';
+import { aliveClaims, INSTANCE_ID, type ReapDeps, sharedStateDir } from './worker-registry.ts';
 
 /** One editor window, as ownership identifies it. */
 export interface WindowId {
@@ -221,10 +220,14 @@ export function thisWindow(): WindowId {
 }
 
 /** Where a folder's record lives. Hashed, because a path is not a filename and two folders with
- *  the same basename are two folders. */
+ *  the same basename are two folders.
+ *
+ *  NOT moved by `PROGRESS_HARNESS_STATE_DIR`: a dev script activating on a folder the real window
+ *  owns must read that record, so it paints `blocked` and runs no lanes on the live tracker. With
+ *  a live owner that decision writes nothing, so the record is read and left as it was. */
 export function ownerPath(root: string): string {
   const slug = createHash('sha1').update(root).digest('hex').slice(0, 16);
-  return join(tmpdir(), 'progress-harness', 'folders', `${slug}.json`);
+  return join(sharedStateDir(), 'folders', `${slug}.json`);
 }
 
 /** The record on disk, or null when there is none (or it cannot be read — a hand-edited or

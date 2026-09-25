@@ -79,6 +79,8 @@ BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky
 - Near-neighbour task: `{"page":"enrich","task":"<id>","note":"<what happened>"}`
 - No existing task: `{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true}`
 
+Follow-up work the user's request still needs is not an obstacle: file it with `"followUpOf":"<your task id>"` on the capture, so it stays linked to your task's messages and their fulfillment waits for it.
+
 Naming obstacle in final message does NOT discharge it. File first, THEN mention.
 
 Report concisely: which task, what verified, what filed, what parked/discovered.

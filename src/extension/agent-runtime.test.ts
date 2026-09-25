@@ -1,15 +1,19 @@
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  adoptWorker,
   footprintOf,
   parseStepBlocks,
   planWorker,
+  type StepObservation,
   VALIDATOR_DENIED_TOOLS,
   type WorkerBrief,
   workerCommand,
 } from './agent-runtime.ts';
+import { listClaims, type WorkerClaim } from './worker-registry.ts';
 import { WorkerShapes } from './worker-shapes.ts';
 
 /**
@@ -24,8 +28,8 @@ const briefOf = (over: Partial<WorkerBrief>): WorkerBrief => ({
   model: 'claude-sonnet-5',
   profile: { name: 'default', backend: 'claude', models: [] },
   brief: 'test brief',
-  guideCliBin: '/fake/guide',
-  nodeBin: '/fake/node',
+  guideCliBin: process.execPath, // must exist: `missingWorkerFiles` refuses to spawn otherwise
+  nodeBin: process.execPath,
   projectRoot: process.cwd(),
   idleMs: 30_000,
   ...over,
@@ -45,6 +49,12 @@ describe('the validate lane cannot edit the tree it judges', () => {
 
   it('leaves Bash alone — the check is what the validator is there to run', () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
+  });
+
+  it('skips permission prompts and carries no allow-list, so vpx/npm checks can run', () => {
+    const { args } = workerCommand(briefOf({ role: 'validate' }));
+    expect(args).toContain('--dangerously-skip-permissions');
+    expect(args).not.toContain('--allowedTools');
   });
 });
 
@@ -262,6 +272,182 @@ describe('a run ends on a RULING, never on a clock', () => {
   }, 40_000);
 });
 
+describe('a worker outlives the host that spawned it', () => {
+  /** A stub `claude` that prints one stdout line (and one stderr line) every 250ms for ~10s. */
+  const tickingStub = (dir: string): void => {
+    writeFileSync(
+      join(dir, 'claude'),
+      '#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ $i -lt 40 ]; do\n  echo "tick $i"\n  echo "warn $i" >&2\n  i=$((i+1))\n  sleep 0.25\ndone\n',
+    );
+    chmodSync(join(dir, 'claude'), 0o755);
+  };
+
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it('reads stdout and stderr from the run-dir files while the host is alive', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-read-'));
+    tickingStub(dir);
+    const chunks: string[] = [];
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    try {
+      const out = await planWorker(briefOf({ onChunk: c => chunks.push(c) }))();
+      expect(out.code).toBe(0);
+      expect(chunks.join('')).toContain('tick 39');
+      expect(out.stdoutTail).toContain('tick 0');
+      expect(out.log.some(l => l.startsWith('stderr: ') && l.includes('warn'))).toBe(true);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  }, 20_000);
+
+  /** Start a worker through `planWorker` inside a plain node HOST process, which prints the claim the
+   *  registry holds for it and then waits — to be killed the way a window reload kills it. TMPDIR
+   *  points the registry and the run dir into the test's own dir, away from the real one. */
+  const startInHost = async (dir: string): Promise<{ host: ChildProcess; claim: WorkerClaim }> => {
+    const runtime = join(import.meta.dirname, 'agent-runtime.ts');
+    const host = join(dir, 'host.mjs');
+    writeFileSync(
+      host,
+      `
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+const { planWorker } = await import(${JSON.stringify(runtime)});
+void planWorker({
+  role: 'task', model: 'm', profile: { name: 'default', backend: 'claude', models: [] },
+  brief: 'b', guideCliBin: process.execPath, nodeBin: process.execPath, projectRoot: ${JSON.stringify(dir)},
+  subject: 'task:a', agent: 'worker-task', idleMs: 60_000,
+})();
+const registry = join(tmpdir(), 'progress-harness', 'workers.json');
+const poll = setInterval(() => {
+  try {
+    const claims = JSON.parse(readFileSync(registry, 'utf8'));
+    if (claims.length) { process.stdout.write(JSON.stringify(claims[0]) + '\\n'); clearInterval(poll); }
+  } catch {}
+}, 50);
+setInterval(() => {}, 1000);
+`,
+    );
+    const child = spawn(process.execPath, [host], {
+      env: { ...process.env, TMPDIR: dir, PATH: `${dir}:${process.env.PATH ?? ''}` },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const claim = await new Promise<WorkerClaim>((resolve, reject) => {
+      let buf = '';
+      child.stdout.on('data', (d: Buffer) => {
+        buf += d.toString();
+        const nl = buf.indexOf('\n');
+        if (nl !== -1) resolve(JSON.parse(buf.slice(0, nl)) as WorkerClaim);
+      });
+      child.on('exit', code => reject(new Error(`host exited early (${code})`)));
+    });
+    return { host: child, claim };
+  };
+
+  it('keeps running, and writing to its run dir, after the host process is killed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-kill-'));
+    tickingStub(dir);
+    const { host: child, claim } = await startInHost(dir);
+    try {
+      expect(claim.runDir).toBeDefined();
+      expect(claim.agent).toBe('worker-task');
+      expect(claim.startedAt).toBeDefined();
+      const stdoutFile = join(claim.runDir!, 'stdout.log');
+
+      child.kill('SIGKILL');
+      await new Promise(r => child.once('exit', r));
+      await new Promise(r => setTimeout(r, 1_000));
+
+      expect(alive(child.pid!)).toBe(false);
+      expect(alive(claim.pid)).toBe(true);
+      const before = readFileSync(stdoutFile, 'utf8').length;
+      await new Promise(r => setTimeout(r, 1_000));
+      expect(alive(claim.pid)).toBe(true);
+      const after = readFileSync(stdoutFile, 'utf8');
+      expect(after.length).toBeGreaterThan(before);
+      expect(after).toMatch(/tick \d+\n$/);
+    } finally {
+      try {
+        process.kill(-claim.pid, 'SIGTERM');
+      } catch {
+        /* already gone */
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('is watched by a host that did not start it, once the one that did is gone', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-adopt-'));
+    // A stub that says one thing, then waits for the test to have adopted it before it says the
+    // rest — so what reaches `onChunk` and `onStep` below was written AFTER the adoption.
+    const gate = join(dir, 'go');
+    const block = (req: object, body: string) =>
+      `printf '# req ${Buffer.from(JSON.stringify(req)).toString('base64')}\\n${body}\\n--end--\\n' >> "$GUIDE_STEP_LOG"\n`;
+    writeFileSync(
+      join(dir, 'claude'),
+      '#!/bin/sh\ncat > /dev/null\necho "before the reload"\n' +
+        `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.1; done\n` +
+        'echo "after the adoption"\n' +
+        block({ page: 'start', task: 'task:a' }, 'started') +
+        'sleep 2.5\n' +
+        block({ page: 'complete', task: 'task:a' }, 'done') +
+        'exit 0\n',
+    );
+    chmodSync(join(dir, 'claude'), 0o755);
+    const { host, claim } = await startInHost(dir);
+    // The registry this test reads and `adoptWorker` releases from is the host's, not the real one.
+    const previousTmp = process.env.TMPDIR;
+    process.env.TMPDIR = dir;
+    try {
+      host.kill('SIGKILL');
+      await new Promise(r => host.once('exit', r));
+      expect(claim.runDir).toBeDefined();
+
+      const chunks: string[] = [];
+      const steps: StepObservation[] = [];
+      const run = adoptWorker(
+        { ...claim, runDir: claim.runDir! },
+        {
+          idleMs: 60_000,
+          onChunk: c => chunks.push(c),
+          onStep: s => steps.push(s),
+        },
+      )();
+      writeFileSync(gate, '');
+      const out = await run;
+
+      expect(chunks.join('')).toContain('after the adoption');
+      expect(steps.map(s => [s.page, s.task])).toEqual([
+        ['start', 'task:a'],
+        ['complete', 'task:a'],
+      ]);
+      expect(out.footprint).toBe('ended');
+      expect(out.workedTaskId).toBe('task:a');
+      // Not our child: the exit is seen by the pid going away, and its code is never known.
+      expect(out.code).toBeNull();
+      expect(out.canceled).toBe(false);
+      expect(listClaims().some(c => c.pid === claim.pid)).toBe(false);
+      expect(existsSync(claim.runDir!)).toBe(false);
+    } finally {
+      process.env.TMPDIR = previousTmp;
+      try {
+        process.kill(-claim.pid, 'SIGTERM');
+      } catch {
+        /* already gone */
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 describe('what a worker DID, read from the calls it made', () => {
   /** Classify a whole session the way `readStepLog` does after the subprocess exits. */
   const shape = (log: string) => footprintOf(parseStepBlocks(log));
@@ -286,6 +472,44 @@ describe('what a worker DID, read from the calls it made', () => {
     expect(shape(WorkerShapes.silent)).toBe('silent');
   });
 
+  it('reads a complete killed mid-call as ended — its request is teed before the page runs', () => {
+    // MEASURED 2026-09-26 on task:94qwi772pi7eo743nfxa: the lane stopped the worker while its
+    // `complete` was finishing (exit 137), so the block never got its output or `--end--`.
+    const killed =
+      WorkerShapes.readOnly +
+      `# req ${Buffer.from(JSON.stringify({ page: 'complete', task: 't1' })).toString('base64')}\n`;
+    expect(shape(killed)).toBe('ended');
+  });
+
+  it('pairs each output with its own call when two ran at once', () => {
+    // MEASURED 2026-09-26 on task:ukcow18yttaetr2yh9rr: the final `progress` and `complete` ran
+    // concurrently, and positional pairing gave `complete` the output of `progress` and read the
+    // output of `complete` as a third call with no page — the supervisor's "(unknown page)".
+    const enc = (page: string) => Buffer.from(JSON.stringify({ page, task: 't1' })).toString('base64');
+    const req = (page: string) => `# req ${enc(page)}\n`;
+    const res = (page: string, exit: string, out: string) => `# res ${enc(page)} ${exit}\n${out}\n--end--\n`;
+    const blocks = parseStepBlocks(
+      `${req('progress')}${req('complete')}${res('complete', '0', 'completed')}${res('progress', '0', 'logged')}`,
+    );
+    expect(blocks).toEqual([
+      { page: 'progress', task: 't1', body: 'logged', exit: '0' },
+      { page: 'complete', task: 't1', body: 'completed', exit: '0' },
+    ]);
+    expect(footprintOf(blocks)).toBe('ended');
+  });
+
+  it('records a call that failed as failed', () => {
+    const enc = Buffer.from(JSON.stringify({ page: 'complete', task: 't1' })).toString('base64');
+    const [block] = parseStepBlocks(`# req ${enc}\n# res ${enc} 1\nrefused: AC2 unclaimed\n--end--\n`);
+    expect(block).toMatchObject({ page: 'complete', exit: '1', body: 'refused: AC2 unclaimed' });
+  });
+
+  it('names what a page-less call asked for instead of calling it unknown', () => {
+    const enc = Buffer.from(JSON.stringify({ help: 'criteria' })).toString('base64');
+    const [block] = parseStepBlocks(`# req ${enc}\n# res ${enc} 0\nthe rule\n--end--\n`);
+    expect(block).toMatchObject({ page: undefined, asked: 'help' });
+  });
+
   it('reads a page it has never heard of as a write, not as a spin', () => {
     // The tracker gains pages; this file does not always gain them at the same time. Being wrong
     // this way costs one extra dispatch. Being wrong the other way is the 45-minute loop.
@@ -293,5 +517,65 @@ describe('what a worker DID, read from the calls it made', () => {
       WorkerShapes.readOnly +
       `# req ${Buffer.from(JSON.stringify({ page: 'teleport' })).toString('base64')}\nsomething new\n--end--\n`;
     expect(shape(unknown)).toBe('changed');
+  });
+});
+
+describe('what a worker started does not outlive its run', () => {
+  it('stops a process the worker left running in its own process group', async () => {
+    // A stub `claude` that starts what `playwright-cli open` starts — a daemon leading its OWN
+    // group, so the worker-group SIGTERM cannot reach it — and then exits normally.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
+    const pidFile = join(dir, 'daemon.pid');
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        'cat > /dev/null',
+        `perl -e 'setpgrp(0,0); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "120"' ${JSON.stringify(pidFile)} &`,
+        'sleep 5',
+        'exit 0',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    let daemon = 0;
+    try {
+      const out = await planWorker(briefOf({}))();
+      expect(out.code).toBe(0);
+      daemon = Number(readFileSync(pidFile, 'utf8'));
+      expect(daemon).toBeGreaterThan(0);
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && alive(daemon)) await new Promise(r => setTimeout(r, 100));
+      expect(alive(daemon)).toBe(false);
+    } finally {
+      process.env.PATH = previousPath;
+      if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }, 20_000);
+});
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('a worker reaches the tracker through the guide shell command', () => {
+  it('attaches no MCP server to a claude worker', () => {
+    const { args } = workerCommand(briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }));
+    expect(args).not.toContain('--mcp-config');
+  });
+
+  it('adds no OPENCODE_CONFIG_CONTENT to an opencode worker', () => {
+    const { env } = workerCommand(
+      briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs', profile: { name: 'oc', backend: 'opencode', models: [] } }),
+    );
+    expect(env).not.toHaveProperty('OPENCODE_CONFIG_CONTENT');
   });
 });

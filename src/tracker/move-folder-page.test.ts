@@ -1,0 +1,137 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * THE `move-folder` PAGE, driven through the CLI on the mem engine. The two-store copy itself is
+ * proven in `db/folder-move.test.ts`; this file proves the page: its refusals, its preview that
+ * writes nothing, and that one confirmed call takes the task AND the message it was filed from out
+ * of this folder together. (On the mem engine the target is a throwaway store, so what is read
+ * back here is the source side.)
+ */
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
+const SPAWN_TIMEOUT_MS = 25_000;
+const TEST_TIMEOUT_MS = 30_000;
+
+const HERE = mkdtempSync(join(tmpdir(), 'harness-move-folder-here-'));
+mkdirSync(join(HERE, '.guide'), { recursive: true });
+const OTHER = mkdtempSync(join(tmpdir(), 'harness-move-folder-other-'));
+mkdirSync(join(OTHER, '.guide'), { recursive: true });
+const NO_TRACKER = mkdtempSync(join(tmpdir(), 'harness-move-folder-bare-'));
+
+const { HARNESS_WORKER: _lane, ...PARENT_ENV } = process.env;
+
+const SEED = [
+  {
+    fixedId: 'mvtask000001',
+    title: 'build the thing',
+    summary: 'build the thing',
+    state: 'open',
+    messageTexts: ['please build the thing'],
+  },
+  {
+    fixedId: 'mvlone000001',
+    title: 'carries a loose message',
+    summary: 'carries a loose message',
+    state: 'done',
+    fixedMessages: [{ id: 'mvmsg0000001', text: 'a message no task was filed from', processed: true }],
+  },
+  { fixedId: 'mvstays00001', title: 'stays here', summary: 'stays here', state: 'open' },
+  {
+    fixedId: 'mvheld000001',
+    title: 'being worked',
+    summary: 'being worked',
+    state: 'in_progress',
+  },
+];
+
+function step(requests: object[]) {
+  const seedPath = join(mkdtempSync(join(tmpdir(), 'harness-move-folder-seed-')), 'seed.json');
+  writeFileSync(seedPath, JSON.stringify(SEED));
+  const result = spawnSync('bun', [CLI, 'step', ...requests.map(r => JSON.stringify(r))], {
+    encoding: 'utf8',
+    timeout: SPAWN_TIMEOUT_MS,
+    env: { ...PARENT_ENV, GUIDE_ENGINE: 'mem', GUIDE_PROJECT_ROOT: HERE, GUIDE_SEED: seedPath },
+  });
+  return { status: result.status, stdout: result.stdout ?? '' };
+}
+
+function dumped(stdout: string, tag: 'MESSAGES_JSON' | 'TASKS_JSON'): { id: string }[] {
+  const line = stdout.split('\n').reverse().find(l => l.startsWith(`${tag}:`));
+  return line ? (JSON.parse(line.slice(tag.length + 1)) as { id: string }[]) : [];
+}
+
+describe('the move-folder page', () => {
+  it(
+    'previews what would move, and writes nothing without confirm',
+    () => {
+      const { status, stdout } = step([
+        { page: 'move-folder', task: 'mvtask000001', folder: OTHER },
+      ]);
+      expect(status).toBe(0);
+      expect(stdout).toContain('task mvtask000001');
+      expect(stdout).toContain('please build the thing');
+      expect(stdout).toContain('Nothing is moved yet.');
+      expect(dumped(stdout, 'MESSAGES_JSON')).toHaveLength(2);
+      expect(dumped(stdout, 'TASKS_JSON').map(t => t.id)).toContain('task:mvtask000001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'moves the task and its message out of this folder in one confirmed call',
+    () => {
+      const { status, stdout } = step([
+        { page: 'move-folder', task: 'mvtask000001', folder: OTHER, confirm: true },
+      ]);
+      expect(status).toBe(0);
+      expect(stdout).toContain('✓ moved 1 task(s) and 1 message(s)');
+      const tasks = dumped(stdout, 'TASKS_JSON').map(t => t.id);
+      expect(tasks).not.toContain('task:mvtask000001');
+      expect(tasks).toContain('task:mvstays00001');
+      // Only the loose seeded message is left: the task's own message went with it.
+      expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).toEqual(['message:mvmsg0000001']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // The message→task cascade is proven across two real stores in db/folder-move.test.ts; the seed
+  // cannot pin the id of a LINKED message, so this checks the page's "message" door on its own.
+  it(
+    'moves a message named by id',
+    () => {
+      const { status, stdout } = step([
+        { page: 'move-folder', message: 'mvmsg0000001', folder: OTHER, confirm: true },
+      ]);
+      expect(status).toBe(0);
+      expect(stdout).toContain('✓ moved 0 task(s) and 1 message(s)');
+      expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).not.toContain('message:mvmsg0000001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'refuses a folder with no tracker, this folder, and a task a worker holds',
+    () => {
+      const bare = step([{ page: 'move-folder', task: 'mvtask000001', folder: NO_TRACKER }]);
+      expect(bare.status).toBe(1);
+      expect(bare.stdout).toContain('holds no tracker');
+
+      const same = step([{ page: 'move-folder', task: 'mvtask000001', folder: HERE }]);
+      expect(same.status).toBe(1);
+      expect(same.stdout).toContain('is this folder already');
+
+      const held = step([
+        { page: 'move-folder', task: 'mvheld000001', folder: OTHER, confirm: true },
+      ]);
+      expect(held.status).toBe(1);
+      expect(held.stdout).toContain('being worked right now');
+      expect(dumped(held.stdout, 'TASKS_JSON').map(t => t.id)).toContain('task:mvheld000001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+});

@@ -62,6 +62,7 @@ const exitOf = (over: Partial<ExitFacts> = {}): ExitFacts => ({
   attempt: 1,
   backend: 'claude',
   cwd: '/repo',
+  taskView: 'Work: task:a "the task"',
   ...over,
 });
 
@@ -218,14 +219,15 @@ describe('the lanes and the judge actually walk it', () => {
   it('asks every spawn whether the account is signed out, through the one walk', () => {
     expect(host).toContain('signedOut: await signedOutSet(profiles)');
     for (const lane of ['task', 'triage', 'validate'])
-      expect(host).toContain(`await runnableFor('${lane}'`);
+      expect(host).toContain(`await runnableFor(s, '${lane}'`);
   });
 
   /** The flat refusal used to sit IN FRONT of the walk, so a lane with a configured stand-in
    *  stopped dead a line before it was consulted. Nothing may refuse a lane ahead of `pickFor`. */
   it('no longer refuses a lane before the chain has been walked', () => {
     for (const lane of ['task', 'triage', 'validate']) {
-      const at = host.indexOf(`await runnableFor('${lane}'`);
+      const at = host.indexOf(`await runnableFor(s, '${lane}'`);
+      expect(at).toBeGreaterThan(-1);
       const before = host.slice(Math.max(0, at - 1_200), at);
       expect(before).not.toContain('signedOutReason(');
     }
@@ -233,8 +235,8 @@ describe('the lanes and the judge actually walk it', () => {
 
   it('reads a run that died on an expired token before anything judges the task', () => {
     for (const lane of ['task', 'validate']) {
-      const died = host.indexOf(`reportSignedOut({\n          lane: '${lane}'`);
-      const judged = host.indexOf('ruleOnStalledExit({', died);
+      const died = host.search(new RegExp(`reportSignedOut\\(s, \\{\\s*lane: '${lane}'`));
+      const judged = host.indexOf('ruleOnStalledExit(s, {', died);
       expect(died).toBeGreaterThan(-1);
       expect(judged).toBeGreaterThan(died);
     }
@@ -248,8 +250,10 @@ describe('the lanes and the judge actually walk it', () => {
     // same signed-out chain the lanes do.
     expect(body).toContain('await signedOutSet(profiles)');
     expect(body).toContain('signedOut,');
-    // And still short-circuits a capped account without spending a spawn — that path is untouched.
-    expect(body).toContain('if (hold) return hold.limit.raw;');
+    // A capped account is walked past like any other, never answered with its cap sentence
+    // unwalked — user message, 2026-09-25: the supervisor spawned "on the same model, that froze
+    // too". See `token-exhaustion-failover.test.ts`.
+    expect(body).not.toContain('if (hold) return hold.limit.raw;');
   });
 
   /** MEASURED 2026-09-23: the judge exited 1 with an API error, so the pre-spawn gate (probe,

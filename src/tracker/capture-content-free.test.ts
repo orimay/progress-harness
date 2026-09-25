@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createMemDb } from './db/engine.ts';
+import { listUnprocessedMessages } from './db/messages.ts';
+import { captureSweptPrompts, planSweep } from './db/transcript.ts';
 
 /**
  * Content-free user turns must never become triage work (task jbqnmtjprxld88hzoy0g).
@@ -71,7 +74,7 @@ function interjection(uuid: string, texts: string[]): string {
 describe('capture: content-free turns never reach the triage queue', () => {
   it(
     'one sweep drops the IDE block, the punctuation-only turn and the step payload, and keeps the short real answers',
-    () => {
+    async () => {
       const root = isolatedRoot();
       const transcript = join(root, 'session-jbq.jsonl');
       writeFileSync(
@@ -93,13 +96,11 @@ describe('capture: content-free turns never reach the triage queue', () => {
           interjection('u-control-word', ['models']),
         ].join('\n') + '\n',
       );
-      writeFileSync(join(root, '.guide', 'main-transcript'), transcript);
-
-      // ONE executed run of a fresh triage lane: `step` sweeps the remembered transcript, then
-      // renders the triage page — and the dump below IS the queue listing after that run.
-      const result = run(root, ['step', '{"page":"triage","role":"triage"}']);
-      expect(result.status).toBe(0);
-      const queue = messagesFrom(result.stdout ?? '');
+      // In process: under `GUIDE_ENGINE=mem` every CLI process gets its own db, so a
+      // `sweep-transcript` run could not hand its capture to a later `step`.
+      const { db } = await createMemDb();
+      await captureSweptPrompts(db, transcript, await planSweep(db, transcript));
+      const queue = await listUnprocessedMessages(db);
       const texts = queue.map(m => m.text);
 
       // AC 1 — none of the three shapes is in the queue.

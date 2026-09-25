@@ -130,6 +130,37 @@ describe('the user adds context to a task that is being worked right now', () =>
     expect(out).toContain('prefer the streaming endpoint');
   });
 
+  // No push hook runs under the VS Code harness, so the step pages are the only channel — and
+  // `progress` is the one a worker calls after every chunk. Until it printed the notice, a worker
+  // heard about context added by another lane only when `complete` refused it at the finish line.
+  it('reaches the worker on its next progress call, once, with the reconcile it owes', async () => {
+    const task = await seedTask(db, 'in_progress');
+    const sid = shortId(task.id);
+    await step(db, {
+      page: 'enrich',
+      task: sid,
+      role: 'triage',
+      note: 'the API we are calling was deprecated this morning',
+    });
+    const first = await step(db, { page: 'progress', task: sid, text: 'wired the client' });
+    expect(first.out).toContain('CHANGED WHILE YOU WORKED IT');
+    expect(first.out).toContain('deprecated this morning');
+    expect(first.out).toContain('[decision]');
+    expect(first.out).toContain('"page":"revise"');
+    const second = await step(db, { page: 'progress', task: sid, text: 'swapped the endpoint' });
+    expect(second.out).not.toContain('deprecated this morning');
+    expect(second.out).toContain('PENDING REVIEW');
+  });
+
+  it('leaves the notice for the worker when the triage lane logs progress on the task', async () => {
+    const task = await seedTask(db, 'in_progress');
+    const sid = shortId(task.id);
+    await step(db, { page: 'enrich', task: sid, role: 'triage', note: 'prefer streaming' });
+    const triage = await step(db, { page: 'progress', task: sid, role: 'triage', text: 'noted' });
+    expect(triage.out).not.toContain('prefer streaming');
+    expect((await readTask(db, task)).change_notice).toContain('prefer streaming');
+  });
+
   it('is refused by the schema as a non-boolean, before anything is written', async () => {
     const task = await seedTask(db, 'in_progress');
     const { code } = await step(db, {

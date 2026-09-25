@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DateTime, RecordId, Surreal } from 'surrealdb';
 
 /**
@@ -470,6 +471,12 @@ export interface TaskRecord {
    */
   started_at?: Timestamp;
   /**
+   * When the task last ENTERED `done` — stamped by the `task_completed_at` event, kept through
+   * `archived`, cleared when the task goes back to a live state. NONE on rows finished before the
+   * field existed: readers fall back to `updated_at` for those (see `completionOf`).
+   */
+  completed_at?: Timestamp;
+  /**
    * Last-resort parallel-work notice: set when triage changes a task that is already being
    * executed, cleared by the first step page that shows it, so it fires exactly ONCE. This is the
    * FALLBACK behind a real push to the running agent (the runtime's own event channel) — it only
@@ -559,6 +566,11 @@ export interface MessageContextEntry {
   path?: string;
 }
 
+/** Whose words a message holds: the user's, Claude's own transcript statement (an AX note, never
+ * work), or a finding a worker agent PARKED for triage (a Claude message that becomes work once
+ * approved). */
+export type MessageAuthor = 'agent' | 'claude' | 'user';
+
 export interface MessageRecord {
   id: RecordId<'message'>;
   text: string;
@@ -566,7 +578,23 @@ export interface MessageRecord {
   /** Provenance (spec message table, "Provenance"): whose words these are. Absent (rows created
    * before the field existed) counts as 'user'. Every lifecycle gate filters to user-authored —
    * Claude notes are AX annotations, never asks. */
-  author?: 'claude' | 'user';
+  author?: MessageAuthor;
+  /** `author = 'agent'` only: when the user approved this parked finding for triage (or when it
+   * was parked with autoaccept on). ABSENT = still parked, held out of the triage queue. */
+  approved_at?: Timestamp;
+  /** `author = 'agent'` only: the user put this finding ON HOLD from the Findings tab — neither
+   * waiting for a decision, nor queued for triage (it has no `approved_at`), nor dismissed. Cleared
+   * when the user releases, approves or dismisses it. ABSENT = not held. */
+  finding_held_at?: Timestamp;
+  /** `author = 'agent'` only: what the finding reports — one of `FINDING_KINDS`. */
+  finding_kind?: string;
+  /** `author = 'agent'` only: context the USER added to the finding from the Findings tab, kept
+   * apart from the worker's words in `text` and shown to triage beside them. ABSENT = none. */
+  finding_note?: string;
+  /** The user wrote this on the Harness Guidance tab as standing guidance for agents: triage
+   * splits it into topic-index entries itself (tag, title, rule) rather than into tasks. ABSENT =
+   * an ordinary message. */
+  guidance?: boolean;
   /** The EARLIER message this one repeats verbatim — written by capture-time dedupe
    * (db/messages.ts `captureMessage`) or by the triage page's `covered_by` recording exit. Always
    * accompanied by `processed_at`: the row survives so the re-ask is auditable, but it is not a
@@ -584,6 +612,10 @@ export interface MessageRecord {
    * the same conditional UPDATE as `triage_started_at`, so the two together are an exclusive
    * claim rather than a heartbeat anyone may overwrite. ABSENT = unheld. */
   triage_lane?: string;
+  /** The USER took this message over from triage to edit it (the Tasks view's "Take over"). Set,
+   * it holds the row OUT of the triage queue (db/messages.ts `TRIAGE_QUEUE_WHERE`) and no lane can
+   * claim it; cleared when the user sends it back. ABSENT = triage may have it. */
+  user_hold_at?: Timestamp;
   /** NONE/absent = fulfillment not yet confirmed; set ONLY by the explicit "request fulfilled in
    * full?" check (the `complete` page, or a `state` page toggle to done) or the `fulfillment`
    * page's no-work verdict — see db/messages.ts `markMessageAddressed` and the spec's
@@ -619,6 +651,9 @@ export interface MessageRecord {
    * left the queue WITHOUT a verdict (or predates the field — `DEFINE FIELD` does not backfill).
    */
   verdict_by?: string;
+  /** WHY the tracker sent this message back to triage (db/messages.ts `requeueUntaskedMessages`);
+   * the triage page prints it. ABSENT = never requeued. */
+  requeue_reason?: string;
   /** Shared context captured with the message (IDE selections, images) — see
    * `MessageContextEntry`. */
   context?: MessageContextEntry[];
@@ -689,14 +724,20 @@ export interface TopicRecord {
    * addressed for removal, since positions in a tag's list drift as entries are added. */
   id: RecordId<'topic'>;
   /**
-   * The subject this entry is filed under, e.g. `focus-assistant/ui`. Stored VERBATIM (trimmed
-   * only): it is matched against `TaskRecord.tags`, which `retag`/`capture`/`triage` also write
-   * verbatim, so lower-casing or re-punctuating here would key the index on a string no task
-   * carries and the downstream injection would silently find nothing.
+   * The subjects this entry is filed under, e.g. `['test', 'focus-assistant/ui']` — at least one,
+   * each once. One rule can belong to several subjects at once (user note dx4c83e7), and a task
+   * carrying ANY of them is briefed with it. Stored VERBATIM (trimmed only): each is matched
+   * against `TaskRecord.tags`, which `retag`/`capture`/`triage` also write verbatim, so
+   * lower-casing or re-punctuating here would key the index on a string no task carries and the
+   * downstream injection would silently find nothing.
    */
-  tag: string;
+  tags: string[];
   /** The context itself, exactly as authored — what a reader of this tag is told. */
   text: string;
+  /** The guidance message triage split this entry from (user note dx25c50c). Every entry from one
+   *  message carries the same one, which is what lets the Guidance tab show them together and
+   *  regenerate them all from an adjusted message. Absent on entries filed any other way. */
+  source?: RecordId<'message'>;
   created_at: Timestamp;
   updated_at: Timestamp;
 }
@@ -718,15 +759,13 @@ export async function applySchema(
   root?: string,
   serializeRepairs: <T>(run: () => Promise<T>) => Promise<T> = run => run(),
 ): Promise<void> {
-  // The DDL half runs on EVERY connect, unconditionally, and writes no task ROW: `IF NOT EXISTS`
-  // is a no-op once defined and `OVERWRITE` re-states a definition that is already identical.
-  // Deliberately NOT gated behind a schema-version marker (task 4g2oqoz24wng44nwrlax weighed
-  // that option): re-applying it is what reaches a database defined by an OLDER guide-cli — the
-  // tightened `state` ASSERT and the re-DEFINEd events only land because this runs again on a
-  // tracker that already has looser ones (db/schema.test.ts asserts exactly that upgrade path) —
-  // and it measures 30-50ms against the live tracker's 3181 tasks, i.e. a marker would trade a
-  // measured 30ms for the risk that a drifted definition is never repaired.
-  await db.query(SCHEMA_DDL);
+  // The DDL half runs only when the store's recorded `SCHEMA_DDL_HASH` differs from this build's
+  // (task 86xpjhrbaup2xw4wu2bo, same skip-when-current gate as focus-assistant's
+  // `applySchemaSteps`). The key is a hash of the DDL text, not a hand-bumped number: any edit to
+  // `SCHEMA_DDL` re-applies it on the next connect, so a store defined by an older build still
+  // gets the tightened `state` ASSERT and re-DEFINEd events (task 4g2oqoz24wng44nwrlax rejected a
+  // marker for exactly that risk), while a current store skips all 150-odd statements.
+  if (!(await schemaDdlCurrent(db))) await applySchemaDdl(db);
   // The REPAIR half is a write over the whole `task` table, so it runs ONLY when a read-only
   // probe says some row still needs it. See `schemaRepairsPending`.
   if (!(await schemaRepairsPending(db, root))) return;
@@ -734,6 +773,43 @@ export async function applySchema(
     await db.query(SCHEMA_REPAIRS);
     if (root) await db.query(CREATOR_BACKFILL, { root });
   });
+}
+
+async function applySchemaDdl(db: Surreal): Promise<void> {
+  // ONE TRANSACTION, not 154. Sent bare, every statement is its own transaction with its own
+  // commit, and each costs 5-25ms even as an `IF NOT EXISTS` no-op: measured 683-907ms per
+  // connect on the live daemon (2026-09-26). Wrapped, the same statements measure 54-68ms. The
+  // hash lands in the same transaction, so it is never recorded for a DDL that did not commit.
+  // Connects racing each other (a lane herd) make that one transaction collide, and the engine
+  // then reports only "The query was not executed due to a failed transaction" — not the
+  // retryable conflict `retryOnConflict` knows. So a failed batch falls back to the statements
+  // one at a time, which is exactly the old path and its old cost.
+  try {
+    await db.query(`BEGIN TRANSACTION;\n${SCHEMA_DDL}\n${RECORD_DDL_HASH}\nCOMMIT TRANSACTION;`, {
+      hash: SCHEMA_DDL_HASH,
+    });
+  } catch {
+    await db.query(SCHEMA_DDL);
+    await db.query(RECORD_DDL_HASH, { hash: SCHEMA_DDL_HASH });
+  }
+}
+
+const SCHEMA_DDL_HASH_ID = 'schema_version:current';
+const RECORD_DDL_HASH = `DEFINE TABLE IF NOT EXISTS schema_version SCHEMALESS;
+  UPSERT ${SCHEMA_DDL_HASH_ID} SET hash = $hash;`;
+
+/** READ-ONLY. Was this store last defined by exactly this build's `SCHEMA_DDL`? A store that
+ * predates the marker has no `schema_version` table, and selecting from it throws "does not
+ * exist" on this strict database, so that reads as "not current". */
+async function schemaDdlCurrent(db: Surreal): Promise<boolean> {
+  try {
+    const [stored] = await db.query<[string | undefined]>(
+      `SELECT VALUE hash FROM ONLY ${SCHEMA_DDL_HASH_ID};`,
+    );
+    return stored === SCHEMA_DDL_HASH;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -934,6 +1010,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS updated_at  ON task TYPE datetime VALUE time::now();
   DEFINE FIELD IF NOT EXISTS creator     ON task TYPE option<string>;         -- project root path owning this task (see TaskRecord.creator)
   DEFINE FIELD IF NOT EXISTS started_at  ON task TYPE option<datetime>;       -- start of the current in-progress run (liveness AX)
+  DEFINE FIELD IF NOT EXISTS completed_at ON task TYPE option<datetime>;      -- when it last entered done (see TaskRecord.completed_at)
   DEFINE FIELD IF NOT EXISTS change_notice ON task TYPE option<string>;       -- one-shot "changed while you worked it" notice (see TaskRecord.change_notice)
   DEFINE FIELD IF NOT EXISTS pending_review ON task TYPE option<bool>;        -- sticky reconcile-before-done flag (see TaskRecord.pending_review)
   DEFINE FIELD IF NOT EXISTS work_log      ON task TYPE option<array<string>>; -- handoff/progress log, append-only (see TaskRecord.work_log)
@@ -1015,6 +1092,21 @@ const SCHEMA_DDL = `
     END;
   };
 
+  -- Stamps completed_at on the TRANSITION into done, because the moment it finished is the whole
+  -- value: a level-based stamp would write time::now() onto every row finished before this field
+  -- existed the first time anything touched it. Only when unset, so a row CREATEd already done
+  -- (a folder move copies rows) keeps the stamp it carried. Cleared on any live state, level-based,
+  -- so a reopened task stops claiming a completion. Archived keeps it. Terminating: the nested
+  -- UPDATE does not change state, so the transition branch cannot fire again, and the clear branch
+  -- finds completed_at already NONE.
+  DEFINE EVENT OVERWRITE task_completed_at ON task WHEN $after != NONE THEN {
+    IF $after.state = 'done' AND $before.state != 'done' AND $after.completed_at = NONE THEN
+      UPDATE $after.id SET completed_at = time::now()
+    ELSE IF $after.state != 'done' AND $after.state != 'archived' AND $after.completed_at != NONE THEN
+      UPDATE $after.id SET completed_at = NONE
+    END;
+  };
+
   -- =====================================================================
   -- context table
   -- =====================================================================
@@ -1050,21 +1142,36 @@ const SCHEMA_DDL = `
   -- =====================================================================
   -- topic table (see TopicRecord) — the per-tag INDEX of reusable context
   -- =====================================================================
-  -- One row = one entry filed under one tag. Deliberately NOT the context table: a context row is
+  -- One row = one entry filed under one or more tags. Deliberately NOT the context table: a context row is
   -- owned by the tasks that cite it and is deleted once none do (see the counter field above),
   -- while a topic entry is the standing rule for a SUBJECT (focus-assistant/ui) and outlives every
   -- task that ever read it.
 
   DEFINE TABLE IF NOT EXISTS topic SCHEMAFULL;
 
-  DEFINE FIELD IF NOT EXISTS tag        ON topic TYPE string ASSERT string::len($value) > 0;
+  DEFINE FIELD IF NOT EXISTS tags       ON topic TYPE array<string>
+    ASSERT array::len($value) > 0 AND array::all($value, |$t| string::len($t) > 0);
   DEFINE FIELD IF NOT EXISTS text       ON topic TYPE string ASSERT string::len($value) > 0;
+  DEFINE FIELD IF NOT EXISTS source     ON topic TYPE option<record<message>>;
   DEFINE FIELD IF NOT EXISTS created_at ON topic TYPE datetime VALUE $before OR time::now();
   DEFINE FIELD IF NOT EXISTS updated_at ON topic TYPE datetime VALUE time::now();
 
   -- Not UNIQUE: a tag accumulates entries (one rule per row), which is what makes authoring
   -- append-only — a second entry never silently overwrites the first.
-  DEFINE INDEX IF NOT EXISTS topic_tag ON topic FIELDS tag;
+  DEFINE INDEX IF NOT EXISTS topic_tags ON topic FIELDS tags[*];
+
+  -- Migration of the single-tag shape (one string field 'tag'): each such row becomes the same
+  -- entry under a one-element 'tags' list, then the old field and its index go. Relaxed to an
+  -- option first so the row can drop it. Idempotent: once no row holds 'tag', the UPDATE matches
+  -- nothing, and this block re-runs only when SCHEMA_DDL's hash changes.
+  DEFINE FIELD OVERWRITE tag ON topic TYPE option<string>;
+  UPDATE topic SET tags = [tag], tag = NONE WHERE tag != NONE;
+  REMOVE INDEX IF EXISTS topic_tag ON topic;
+  REMOVE FIELD IF EXISTS tag ON topic;
+  -- Measured: an index defined in the same transaction as rows written before it stays EMPTY for
+  -- them, and 'tags CONTAINS' then finds nothing. Rebuilt from the rows on every DDL apply — the
+  -- table holds a handful of rules, so it costs nothing.
+  REBUILD INDEX IF EXISTS topic_tags ON topic;
 
   -- =====================================================================
   -- claude_note table (see ClaudeNoteRecord) — Mechanism B: something the USER asked CLAUDE,
@@ -1127,19 +1234,44 @@ const SCHEMA_DDL = `
     -- second lane asking inside that window is REFUSED instead of being handed the same row.
     -- NONE on every row written before the field existed, and NONE is "unheld" — the only safe
     -- reading, since no pre-existing row is held by a run that still exists.
+  DEFINE FIELD IF NOT EXISTS user_hold_at ON message TYPE option<datetime>;
+    -- The USER took the message over from triage to edit it (db/messages.ts takeOverMessage).
+    -- Set, the row is out of the triage queue and no lane may claim it; NONE = triage may have it.
   DEFINE FIELD IF NOT EXISTS addressed_at ON message TYPE option<datetime>;
     -- NONE = fulfillment not yet confirmed. Set ONLY by the explicit fulfillment check
     -- ("request fulfilled in full?" at completion) or the no-work verdict (f→t op p) — the
     -- verdict is Claude's judgment, deliberately stored, not derived (spec: message lifecycle);
     -- only the check's TRIGGER (all linked tasks done/archived) is derived.
-  DEFINE FIELD IF NOT EXISTS author ON message TYPE option<string>
-    ASSERT $value = NONE OR $value IN ['user','claude'];
-    -- Provenance (spec: message table, "Provenance"): user words vs Claude AX notes.
+  DEFINE FIELD OVERWRITE author ON message TYPE option<string>
+    ASSERT $value = NONE OR $value IN ['user','claude','agent'];
+    -- Provenance (spec: message table, "Provenance"): user words vs Claude AX notes vs 'agent',
+    -- a finding a worker PARKED for triage (db/messages.ts parkFinding) — a Claude message that is
+    -- real triage work once approved (approved_at below). OVERWRITE, not IF NOT EXISTS: this
+    -- ASSERT GAINED 'agent', and IF NOT EXISTS skips every tracker that already has the field.
     -- option<string> (NOT string DEFAULT): rows created before this field existed carry NONE,
     -- and a required field would make any later UPDATE on them (e.g. processed_at marking)
     -- fail coercion. NONE counts as 'user'; insertMessage always writes the field explicitly.
     -- Every lifecycle gate (unprocessed/no-start/unaddressed/fulfillment) filters to
     -- user-authored.
+
+  DEFINE FIELD IF NOT EXISTS approved_at ON message TYPE option<datetime>;
+    -- Only read on author = 'agent' rows: NONE = parked, waiting for the user to approve it, and
+    -- held OUT of the triage queue (db/messages.ts TRIAGE_QUEUE_WHERE), so an unapproved finding
+    -- neither spawns triage nor gates task work. Set by the user's approval, or at park time when
+    -- the global autoaccept setting is on.
+  DEFINE FIELD IF NOT EXISTS finding_held_at ON message TYPE option<datetime>;
+    -- Only read on author = 'agent' rows: the user put the finding on hold (db/messages.ts
+    -- holdFinding). Out of the waiting list and, having no approved_at, out of the triage queue,
+    -- yet not dismissed. NONE = not held.
+  DEFINE FIELD IF NOT EXISTS finding_kind ON message TYPE option<string>;
+    -- What an 'agent' row reports (db/messages.ts FINDING_KINDS): bug, failing-test, leftover,
+    -- improvement, other — what the user's capture policy is written against.
+  DEFINE FIELD IF NOT EXISTS finding_note ON message TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS guidance ON message TYPE option<bool>;
+    -- Set by db/messages.ts captureGuidance: the user filed these words from the Guidance tab,
+    -- and the triage page prompts the worker to split them into topic-index entries. NONE = not.
+    -- Only read on author = 'agent' rows: context the user added to the finding (db/messages.ts
+    -- editFinding), shown to triage beside the worker's text. NONE = none added.
 
   DEFINE FIELD IF NOT EXISTS acs    ON message TYPE option<array<string>>;
   DEFINE FIELD IF NOT EXISTS acs[*] ON message TYPE string;
@@ -1170,6 +1302,10 @@ const SCHEMA_DDL = `
     -- rationale, and every row written before this field existed, must read back ABSENT rather
     -- than as an empty rationale. No backfill is needed or possible -- DEFINE FIELD does not
     -- backfill, and a verdict already given cannot have its reasoning reconstructed.
+
+  DEFINE FIELD IF NOT EXISTS requeue_reason ON message TYPE option<string>;
+    -- WHY the tracker put a processed message back in the triage queue (db/messages.ts
+    -- requeueUntaskedMessages). Printed on the triage page. NONE = never requeued.
 
   DEFINE FIELD IF NOT EXISTS verdict_by ON message TYPE option<string>;
     -- WHICH lane gave the verdict (db/messages.ts recordMessageVerdictBy): the 'role' of the
@@ -1265,12 +1401,20 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS described_at ON attachment TYPE option<datetime>;
   DEFINE FIELD IF NOT EXISTS created_at  ON attachment TYPE datetime VALUE $before OR time::now();
 
+  -- Tracker-wide settings the USER sets (db/settings.ts), one row per key: setting:<key>. Not
+  -- session_state, which evicts a scope nobody touched for 7 days — a setting must outlive that.
+  DEFINE TABLE IF NOT EXISTS setting SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS value      ON setting TYPE string;
+  DEFINE FIELD IF NOT EXISTS updated_at ON setting TYPE datetime VALUE time::now();
+
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.
   DEFINE TABLE IF NOT EXISTS migration SCHEMAFULL;
   DEFINE FIELD IF NOT EXISTS ran_at ON migration TYPE datetime VALUE $before OR time::now();
     -- $before wins, so the stamp records the FIRST run (same idiom as message.created_at).
 `;
+
+const SCHEMA_DDL_HASH = createHash('sha256').update(SCHEMA_DDL).digest('hex');
 
 /**
  * The WRITE half: two marker-guarded one-time backfills and five table-wide repair passes over

@@ -117,6 +117,35 @@ describe('the stops', () => {
     expect(workers.open).toBe(0);
   });
 
+  it('lights the triage stop while a triage worker runs, even with no message checked out', () => {
+    // USER REPORT, 2026-09-25: adding context to a task runs the triage lane, but the worker holds
+    // no message for it — `triaging` stays 0 and the stop was dimmed like an empty one.
+    const board = boardWith({
+      counts: { ...EMPTY_BOARD.counts, triaging: 0 },
+      agents: [agent('triage', true)],
+    });
+    const triaging = flowNodes(board, WIDE).find(n => n.id === 'triaging');
+    expect(triaging?.data.live).toBe(true);
+    expect(triaging?.data.quiet).toBe(false);
+  });
+
+  it('steps a stop back only when nothing is counted there and nothing runs there', () => {
+    const board = boardWith({
+      counts: { ...EMPTY_BOARD.counts, triaging: 0, open: 3 },
+      agents: [agent('triage', false)],
+    });
+    const byKey = Object.fromEntries(flowNodes(board, WIDE).map(n => [n.id, n.data]));
+    expect(byKey.triaging?.live).toBe(false);
+    expect(byKey.triaging?.quiet).toBe(true);
+    expect(byKey.open?.quiet).toBe(false);
+  });
+
+  it('draws the live stop lit and uses the live/quiet state, not the count, to dim', () => {
+    const tab = readFileSync(new URL('./components/FlowTab.vue', import.meta.url), 'utf8');
+    expect(tab).toContain('live: data.live');
+    expect(tab).toContain('zero: data.quiet');
+  });
+
   it('says how many questions are behind the tasks that wait on you', () => {
     const board = boardWith({ counts: { ...EMPTY_BOARD.counts, parked: 2, questions: 3 } });
     const parked = flowNodes(board, WIDE).find(n => n.id === 'parked');
@@ -193,30 +222,26 @@ describe('the arrows', () => {
     expect(reached.has('doneSession')).toBe(true);
   });
 
-  it('animates an arrow only when work is really moving along it', () => {
-    const still = flowEdges(boardWith({ counts: { ...EMPTY_BOARD.counts, open: 9 } }), WIDE);
-    // Nine tasks ready and no worker to take them is a STOPPED board, and it has to look stopped.
-    expect(still.find(e => e.id === 'open->active')?.animated).toBe(false);
-
-    const running = flowEdges(
-      boardWith({
-        counts: { ...EMPTY_BOARD.counts, open: 9 },
-        agents: [agent('task', true)],
-      }),
-      WIDE,
-    );
-    expect(running.find(e => e.id === 'open->active')?.animated).toBe(true);
-  });
-
-  it('never animates a way back', () => {
+  it('keeps every arrow still while no worker is running', () => {
     const edges = flowEdges(
       boardWith({
-        counts: { ...EMPTY_BOARD.counts, parked: 3, validating: 2, open: 1 },
-        agents: [agent('task', true), agent('validate', true)],
+        counts: { ...EMPTY_BOARD.counts, open: 9, parked: 3, validating: 2 },
+        agents: [agent('task', false), agent('validate', false)],
       }),
       WIDE,
     );
-    for (const edge of edges.filter(e => e.data.back)) expect(edge.animated).toBe(false);
+    // Work waiting everywhere and nobody to move it is a STOPPED board, and it has to look stopped.
+    for (const edge of edges) expect(edge.animated, edge.id).toBe(false);
+  });
+
+  it('animates every arrow out of a running stop, and only those', () => {
+    for (const lane of ['triage', 'task', 'validate'] as const) {
+      const edges = flowEdges(boardWith({ agents: [agent(lane, true)] }), WIDE);
+      const running = FLOW_STOPS.find(s => s.lane === lane)?.key;
+      for (const edge of edges) {
+        expect(edge.animated, `${lane} running: ${edge.id}`).toBe(edge.source === running);
+      }
+    }
   });
 
   it('draws a way back as an exception and a step forward as the rule', () => {

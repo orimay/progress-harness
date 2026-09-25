@@ -3,9 +3,11 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
-import { insertTask } from './db/tasks.ts';
+import { findTaskByShortId, insertTask, listTasksAwaitingValidation } from './db/tasks.ts';
+import { addTopicEntry } from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -36,10 +38,10 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
   return { code, out };
 }
 
-async function seed(db: Surreal): Promise<string> {
+async function seed(db: Surreal, fields: Partial<TaskRecord> = {}): Promise<string> {
   const task = await insertTask(
     db,
-    { title: 'ship the validate lane', summary: 'ship the validate lane', verify: 'it parks' },
+    { title: 'ship the validate lane', summary: 'ship the validate lane', verify: 'it parks', ...fields },
     { embedding: ZERO_EMBEDDING },
   );
   return shortId(task.id);
@@ -53,6 +55,7 @@ const park = (sid: string, role: string): unknown => ({
   summary: 'retry the task, or change it first?',
   verify: 'the user has said what happens to this task',
   role,
+  escalate: true,
 });
 
 describe('a question parked in the validate lane’s name', () => {
@@ -80,6 +83,56 @@ describe('a question parked in the validate lane’s name', () => {
     const parked = await step(db, park(sid, 'validate'));
     expect(parked.code).toBe(0);
     expect(parked.out.some(l => l.includes('parked on'))).toBe(true);
+  });
+
+  // MEASURED 2026-09-26 on task aaajausn95c0kcauaa2e: ~30 judges in a row ruled `stop` ("do not
+  // release this again until the window has been reloaded"), and the validate lane re-served the
+  // task a minute after each one. The task carried `tracker/topic-index`, so without `escalate` the
+  // park took the index's interposed branch: "NOT parked … Nothing was written.", exit 0 — and the
+  // host logged "out of the pool until you answer" over a row still sitting in `validating`.
+  it('takes a topic-tagged task out of the validate backlog until the user answers', async () => {
+    await addTopicEntry(db, { tags: ['tracker/topic-index'], text: 'A standing rule.' });
+    const sid = await seed(db, { tags: ['tracker/topic-index'], state: 'validating' });
+    const backlog = async () => (await listTasksAwaitingValidation(db)).map(t => shortId(t.id));
+    expect(await backlog()).toContain(sid);
+
+    const { escalate: _, ...unescalated } = park(sid, 'validate') as Record<string, unknown>;
+    const dropped = await step(db, unescalated);
+    expect(dropped.out.join('\n')).toContain('NOT parked');
+    expect(await backlog()).toContain(sid);
+
+    const parked = await step(db, park(sid, 'validate'));
+    expect(parked.code).toBe(0);
+    const row = await findTaskByShortId(db, sid);
+    expect(row?.state).toBe('questions');
+    expect(await backlog()).not.toContain(sid);
+
+    const question = row?.questions?.find(q => !q.answer && !q.settled);
+    const answered = await step(db, {
+      page: 'answer',
+      task: sid,
+      question: question?.id,
+      answer: 'the window has been reloaded',
+    });
+    expect(answered.code).toBe(0);
+    expect((await findTaskByShortId(db, sid))?.state).toBe('open');
+  });
+
+  // The host reads this exact receipt (`onSupervisorStop` in `extension/index.ts`) to decide it
+  // froze the task. An answer from the index also starts with `✓ question` and parks nothing.
+  it('prints the park receipt the host checks for only when it actually parks', async () => {
+    const receipt = /✓ question \S+ parked on /;
+    const { entry } = await addTopicEntry(db, { tags: ['tracker/topic-index'], text: 'A standing rule.' });
+    const sid = await seed(db, { tags: ['tracker/topic-index'], state: 'validating' });
+
+    const answered = await step(db, { ...(park(sid, 'validate') as object), escalate: false, topicId: shortId(entry.id) });
+    expect(answered.out.join('\n')).toContain('ANSWERED FROM THE INDEX');
+    expect(answered.out.join('\n')).not.toMatch(receipt);
+    expect((await findTaskByShortId(db, sid))?.state).toBe('validating');
+
+    const parked = await step(db, park(sid, 'validate'));
+    expect(parked.out.join('\n')).toMatch(receipt);
+    expect((await findTaskByShortId(db, sid))?.state).toBe('questions');
   });
 
   it('is still refused on a task another worker is holding', async () => {

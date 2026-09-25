@@ -89,7 +89,72 @@ export function groupTasksForList(tasks: readonly BoardTask[]): TaskGroup[] {
         tasks: [task],
       });
   }
+  for (const g of groups) g.tasks = familyOrder(g.tasks);
   return groups;
+}
+
+/**
+ * THE PARENT A ROW IS DRAWN UNDER: its `parent`, but only when that parent is in the same list.
+ *
+ * The list is always one painted group (or the flat run of them, which a group key disambiguates),
+ * so a child whose parent sits in another state group — the running piece of an open umbrella —
+ * stays a top-level row there. Its `part of …` chip still names the parent; drawing it indented
+ * under a row that is not there would claim a relation the reader cannot see.
+ */
+function displayParentOf(task: BoardTask, groupOf: ReadonlyMap<string, number>): string | undefined {
+  const parent = task.parent?.id;
+  return parent !== undefined && groupOf.get(parent) === taskGroup(task) ? parent : undefined;
+}
+
+const groupsById = (tasks: readonly BoardTask[]): Map<string, number> =>
+  new Map(tasks.map(t => [t.id, taskGroup(t)]));
+
+/**
+ * EVERY CHILD RIGHT AFTER ITS PARENT, depth-first, each level keeping the order it came in.
+ *
+ * Rank-sorted input stays rank-sorted among siblings and among roots, so a family moves as one
+ * block at its root's place — which is what lets the arrows keep acting on ranks (see
+ * `moveNeighbour`).
+ */
+function familyOrder(tasks: readonly BoardTask[]): BoardTask[] {
+  const groupOf = groupsById(tasks);
+  const kids = new Map<string | undefined, BoardTask[]>();
+  for (const t of tasks) {
+    const key = displayParentOf(t, groupOf);
+    kids.set(key, [...(kids.get(key) ?? []), t]);
+  }
+  const out: BoardTask[] = [];
+  const walk = (t: BoardTask) => {
+    out.push(t);
+    for (const c of kids.get(t.id) ?? []) walk(c);
+  };
+  for (const root of kids.get(undefined) ?? []) walk(root);
+  return out;
+}
+
+/** One top-level row and everything drawn nested under it; `depth` 1 is a direct child. */
+export interface TaskFamily {
+  root: BoardTask;
+  descendants: { task: BoardTask; depth: number }[];
+}
+
+/**
+ * THE PAINTED GROUP CUT INTO FAMILIES — what the tab spaces apart. Read off the list it is given
+ * (the filtered one), so a child whose parent a filter hid becomes a root of its own rather than an
+ * indented row under nothing.
+ */
+export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
+  const groupOf = groupsById(tasks);
+  const depthOf = new Map<string, number>();
+  const families: TaskFamily[] = [];
+  for (const task of familyOrder(tasks)) {
+    const parent = displayParentOf(task, groupOf);
+    const depth = parent === undefined ? 0 : (depthOf.get(parent) ?? 0) + 1;
+    depthOf.set(task.id, depth);
+    if (depth === 0) families.push({ root: task, descendants: [] });
+    else families.at(-1)?.descendants.push({ task, depth });
+  }
+  return families;
 }
 
 /**
@@ -111,10 +176,11 @@ export function sortTasksForList(tasks: readonly BoardTask[]): BoardTask[] {
 }
 
 /**
- * The row a move would land next to: the neighbour in the SORTED list, and only within the same
- * state group. A placement across groups is one nothing honours — the groups are states, not
- * ranks — so at a group edge there is no neighbour and the arrow is offered disabled rather than
- * offered and then refused.
+ * The row a move would land next to: the nearest SIBLING in the painted list — same state group,
+ * same displayed parent. A placement across groups is one nothing honours — the groups are states,
+ * not ranks — and a child placed among another family's rows, or a root placed between a parent
+ * and its children, would be put straight back by the nesting. So past the first or last sibling
+ * there is no neighbour and the arrow is offered disabled rather than offered and then undone.
  */
 export function moveNeighbour(
   sorted: readonly BoardTask[],
@@ -123,8 +189,14 @@ export function moveNeighbour(
 ): BoardTask | undefined {
   const i = sorted.findIndex(t => t.id === task.id);
   if (i === -1) return undefined;
-  const next = sorted[i + step];
-  return next && taskGroup(next) === taskGroup(task) ? next : undefined;
+  const groupOf = groupsById(sorted);
+  const parent = displayParentOf(task, groupOf);
+  for (let j = i + step; j >= 0 && j < sorted.length; j += step) {
+    const next = sorted[j];
+    if (taskGroup(next) !== taskGroup(task)) return undefined;
+    if (displayParentOf(next, groupOf) === parent) return next;
+  }
+  return undefined;
 }
 
 /**

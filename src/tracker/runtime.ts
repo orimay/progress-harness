@@ -37,6 +37,15 @@ export interface BoardCounts extends GuideCounts {
   taskCount: number;
 }
 
+/**
+ * Serializes `call`s ACROSS EVERY RUNTIME: the CLI singleton (argv/stdin/env/console) is
+ * process-global, so two interleaved invocations would corrupt each other's state — and with one
+ * runtime per open folder, a queue per instance would let folder A's command run while
+ * `GUIDE_PROJECT_ROOT` still names folder B. Callers (a worker's in-flight step and the host's
+ * count reads) queue instead of failing.
+ */
+let tail: Promise<unknown> = Promise.resolve();
+
 function formatArgs(args: unknown[]): string {
   return args.map(a => (typeof a === 'string' ? a : format(a))).join(' ');
 }
@@ -74,11 +83,6 @@ export class TrackerRuntime {
    * and every LIVE subscription taken on the old one is gone, so whoever held one must re-take it.
    */
   private observers: ((event: LifecycleEvent) => void)[] = [];
-  /** Serializes `call`s: the CLI singleton (argv/stdin/env/console) is process-global, so two
-   *  interleaved invocations would corrupt each other's state. Callers (a worker's in-flight step
-   *  and the host's count reads) queue instead of failing. */
-  private tail: Promise<unknown> = Promise.resolve();
-
   constructor(root: string) {
     this.root = root;
   }
@@ -100,13 +104,12 @@ export class TrackerRuntime {
    * code and the captured stdout/stderr — the modern, promises-based shape of the subprocess call.
    */
   async call(argv: string[], stdin = ''): Promise<TrackerCommandResult> {
-    const run = this.runOne(argv, stdin);
-    const result = this.tail.then(
-      () => run,
-      () => run,
+    const result = tail.then(
+      () => this.runOne(argv, stdin),
+      () => this.runOne(argv, stdin),
     );
     // Swallow the tail's rejection so one failed command does not break the queue itself.
-    this.tail = result.then(
+    tail = result.then(
       () => undefined,
       () => undefined,
     );
@@ -116,12 +119,23 @@ export class TrackerRuntime {
   private async runOne(argv: string[], stdin: string): Promise<TrackerCommandResult> {
     const out: string[] = [];
     const err: string[] = [];
-    const origLog = console.log;
-    const origError = console.error;
-    const origWarn = console.warn;
-    console.log = (...as) => out.push(formatArgs(as));
-    console.error = (...as) => err.push(formatArgs(as));
-    console.warn = (...as) => err.push(formatArgs(as));
+    // The whole console OBJECT is swapped, never its methods: VS Code's extension host redefines
+    // each console method as a non-configurable accessor with a no-op setter, so `console.log = …`
+    // is silently ignored there and every page printed to the host log instead of into `out`.
+    // `globalThis.console` itself stays writable. Own data properties on the capture object, so a
+    // page that tees `console.log` (step.ts `withVerdictTrailer`) does not hit an inherited no-op
+    // setter either.
+    const origConsole = globalThis.console;
+    const capture = (sink: string[]): PropertyDescriptor => ({
+      configurable: true,
+      value: (...as: unknown[]) => sink.push(formatArgs(as)),
+      writable: true,
+    });
+    globalThis.console = Object.create(origConsole, {
+      error: capture(err),
+      log: capture(out),
+      warn: capture(err),
+    }) as Console;
 
     const prevArgv = CLI.argv;
     const prevStdin = CLI.stdin;
@@ -154,9 +168,7 @@ export class TrackerRuntime {
       else process.env.GUIDE_PROJECT_ROOT = prevRoot;
       if (prevDbDir === undefined) delete process.env.GUIDE_DB_DIR;
       else process.env.GUIDE_DB_DIR = prevDbDir;
-      console.log = origLog;
-      console.error = origError;
-      console.warn = origWarn;
+      globalThis.console = origConsole;
     }
   }
 

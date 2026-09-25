@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { STATUS_PILL } from './status-palette.ts';
 
 /**
  * EACH LANE SHOWS ITS OWN CHAIN, IN COLOUR.
@@ -31,9 +32,10 @@ describe('the chain on a lane row', () => {
 
   /** The three the ruling names, each a different hue: running, out of budget, switched off. */
   it('gives active, capped and switched-off three separate colours', () => {
-    expect(panel).toContain("running: { chainStep: 'bg-emerald-500/10");
-    expect(panel).toContain("cap: { chainStep: 'bg-amber-500/10");
-    expect(panel).toContain("switchedOff: { chainStep: 'bg-zinc-800/40");
+    expect(panel).toContain('running: { chainStep: STATUS_PILL.active }');
+    expect(panel).toContain('cap: { chainStep: STATUS_PILL.blocked }');
+    expect(panel).toContain('switchedOff: { chainStep: STATUS_PILL.disabled }');
+    expect(new Set([STATUS_PILL.active, STATUS_PILL.blocked, STATUS_PILL.disabled]).size).toBe(3);
   });
 
   /** "(with time)": a cap is a clock, so the chip says when the lane gets the account back. */

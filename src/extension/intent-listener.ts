@@ -1,3 +1,5 @@
+import { intentFailureMessage } from './intent-failure.ts';
+
 /**
  * THE ONE `onDidReceiveMessage` LISTENER BOTH BOARDS USE.
  *
@@ -17,7 +19,7 @@ export function intentListener<TIntent extends { type: string }>(
 ): (msg: TIntent) => void {
   return msg => {
     void handle(msg).catch((err: unknown) => {
-      report(`intent ${msg.type} failed: ${err instanceof Error ? err.message : String(err)}`);
+      report(`intent ${msg.type} failed: ${intentFailureMessage(err)}`);
     });
   };
 }

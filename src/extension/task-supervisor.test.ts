@@ -1092,6 +1092,27 @@ describe('task supervisor — a fresh claim by another lane is not dispatched on
     await sup.stop();
   });
 
+  it('serves a seconds-old claim the host marked as its own with `claimed`', async () => {
+    // The board's Take over: the host sets the task in_progress from this window. Same row shape
+    // as the refused case above; `claimed` is the only difference.
+    const taken = await foreignClaim('taken over from the board', 4_000);
+    const seen: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        seen.push(String(task.id));
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+    });
+    sup.claimed(String(taken.id));
+    sup.start();
+    await until(() => seen.length === 1);
+
+    expect(seen).toEqual([String(taken.id)]);
+    await sup.stop();
+  });
+
   it('never refuses its OWN claim, so back-to-back sessions on one task still work', async () => {
     // The lane claims an open task itself (`claimForDispatch` stamps `started_at` at that moment),
     // and the first worker returns with the task still in progress. The row is now seconds old AND
@@ -1229,6 +1250,30 @@ describe('task supervisor — a task a live worker already holds is not dispatch
 
     await until(() => rec.seen.length === 1);
     expect(rec.seen).toEqual([String(task.id)]);
+    await sup.stop();
+  });
+});
+
+describe('a task the host holds out is never served', () => {
+  it('passes over a held-out in-progress task and serves the open backlog', async () => {
+    // A supervisor `stop` the tracker would not park leaves the row `in_progress`, and resume-first
+    // would serve it straight back into the same ruling (task:aaajausn95c0kcauaa2e, 2026-09-26).
+    const stopped = await insertTask(
+      db,
+      { title: 'stopped by the judge', summary: 'stopped', state: 'in_progress' },
+      NO_EMBED,
+    );
+    const open = await insertTask(db, { title: 'open work', summary: 'open' }, NO_EMBED);
+    const rec = recorder();
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      heldOut: id => id === String(stopped.id),
+    });
+    sup.start();
+    await until(() => rec.seen.length === 1);
+    await until(() => sup.state() === TaskState.idle);
+    expect(rec.seen).toEqual([String(open.id)]);
     await sup.stop();
   });
 });

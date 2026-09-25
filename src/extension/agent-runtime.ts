@@ -14,19 +14,38 @@
 import { type ChildProcess, spawn } from 'child_process';
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   rmSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { basename, isAbsolute, join } from 'path';
+import { StringDecoder } from 'string_decoder';
 import type { EffortLevel, Profile } from '../shared/protocol.ts';
 import { resolveExecutable } from './exec.ts';
+import {
+  CONTEXT_HARD_CAP,
+  CONTEXT_SOFT_CAP,
+  type ContextReading,
+  contextOfTranscript,
+} from './context-cap.ts';
+import { appendLogLine } from './log-file.ts';
 import { disablePluginsArgs } from './plugins.ts';
-import { claimWorker, releaseWorker } from './worker-registry.ts';
+import {
+  DESCENDANT_POLL_MS,
+  readProcessTable,
+  RunDescendants,
+  stopLeftovers,
+} from './run-descendants.ts';
+import { limitInLog, type SessionLimit } from './session-limit.ts';
+import { claimWorker, releaseWorker, signal, type WorkerClaim } from './worker-registry.ts';
 
 export interface WorkerBrief {
   role: 'task' | 'triage' | 'validate';
@@ -36,12 +55,20 @@ export interface WorkerBrief {
    *  <level>`); unset = the CLI's own default. */
   effort?: EffortLevel;
   brief: string;
+  /** Claude: `--session-id <uuid>` or `--resume <uuid>`; opencode: `--title <t>` or `--session <id>`
+   *  — see `worker-sessions.ts`. */
+  sessionArgs?: string[];
+  /** The Claude transcript this run writes (`worker-sessions.ts`), read for its context size —
+   *  see `context-cap.ts`. Unset (opencode, triage) = the run is not metered. */
+  transcript?: string;
   guideCliBin: string;
   nodeBin: string;
   projectRoot: string;
   /** The task (or message) this worker is being spawned for — recorded in the worker registry so
    *  a later host can tell which task a dead worker was holding. See `worker-registry.ts`. */
   subject?: string;
+  /** The lane agent name the board shows this run under (`worker-task`, …), recorded on the claim. */
+  agent?: string;
   /** How long a worker may stay SILENT — no `guide step` call, no output — before the SUPERVISOR
    *  is asked what to do about it. It is not a deadline and nothing is stopped when it elapses:
    *  it is only how often a quiet worker gets looked at (see `onSilence`). */
@@ -77,6 +104,10 @@ export interface StepObservation {
   page?: string;
   /** The task the call named, when it named one. */
   task?: string;
+  /** What a call that names no page asked for instead (`help`, `probe`, …). */
+  asked?: string;
+  /** The call's exit code once it has finished (`0` = it landed), or `threw`. */
+  exit?: string;
   /** When the host SAW it — the shim appends after the call returns, so this trails by the call. */
   at: string;
 }
@@ -104,6 +135,9 @@ export interface SilenceReport {
   /** The directory the worker is working in: where the judge reads, and half of what locates the
    *  transcript. */
   cwd: string;
+  /** The `CLAUDE_CONFIG_DIR` the worker runs under, when its profile sets one. claude writes its
+   *  transcripts under THAT directory, not `~/.claude` — see `transcriptHints`. */
+  configDir?: string;
 }
 
 /** What the supervisor decides to do with a silent worker. `stop` is the only thing that ends a run. */
@@ -125,6 +159,12 @@ export type SilenceRuling =
 
 /** How often the step log is re-read while a worker runs. Cheap: a small append-only file. */
 const STEP_POLL_MS = 2_000;
+
+/** How often the worker's stdout/stderr files are read for what it wrote since the last tick. */
+const OUTPUT_POLL_MS = 500;
+
+/** How often the run's transcript is read for its context size — one turn takes seconds anyway. */
+const CONTEXT_POLL_MS = 2_000;
 
 /** How often the silence watchdog looks; the window itself is `WorkerBrief.idleMs`. */
 const IDLE_CHECK_MS = 5_000;
@@ -155,15 +195,48 @@ export interface WorkerOutcome {
   /** Set when the SUPERVISOR ended this run: its sentence, and whether the task goes back to the
    *  pool. Absent on every other exit, including a worker that returned on its own. */
   stopped?: { reason: string; release: boolean };
+  /** Set when the run's own stderr said its account is out of budget, and the run was stopped for
+   *  it there and then — see `limitInLog`. The lanes read it before anything else about the run. */
+  limit?: SessionLimit;
+  /** The context size of its last turn, when the run was metered — see `context-cap.ts`. */
+  contextTokens?: number;
+  /** True when the harness stopped the run for passing `CONTEXT_HARD_CAP`. */
+  contextCapped?: boolean;
   durationMs: number;
   log: string[];
 }
 
-/** Spawn one worker subprocess with a fresh shim dir; resolves when it exits or times out. */
+/**
+ * THE FILES A WORKER IS HANDED, CHECKED BEFORE IT IS BORN. Every absolute path on its command line
+ * and behind its `guide` shim must exist, or the worker starts already broken and cannot tell why:
+ * MEASURED on msg:4altf6ckmhenj788ahsq, a pre-reload host spawned a validator with an
+ * `--mcp-config` file a rebuild had deleted, and it ran without the tool its brief named. A stale
+ * host is held off by `stale-host.ts`; this is the backstop that turns what gets past it into a
+ * startup failure the lane reports, instead of a run working with half its equipment.
+ */
+export function missingWorkerFiles(brief: WorkerBrief, command: WorkerCommand): string[] {
+  const named = [brief.guideCliBin, brief.nodeBin, command.cmd, ...command.args];
+  return [...new Set(named.filter(p => isAbsolute(p) && !existsSync(p)))];
+}
+
+/** Spawn one worker subprocess with a fresh shim dir; resolves when it exits or times out. Throws,
+ *  before anything is created, when a file the worker is handed is missing (`missingWorkerFiles`). */
 export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
+  const command = workerCommand(brief);
+  const missing = missingWorkerFiles(brief, command);
+  if (missing.length > 0)
+    throw new Error(
+      `worker cannot start: ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing — if the extension was rebuilt, run Developer: Reload Window`,
+    );
   const dir = mkdtempSync(join(tmpdir(), 'ph-worker-'));
   const binDir = join(dir, 'bin');
   const stepLog = join(dir, 'steps.log');
+  // The worker's stdio lives in the run dir, not in pipes to this host: a pipe dies with the
+  // extension host on a window reload, and the worker then dies on its next write. A file does not.
+  const briefFile = join(dir, 'brief.txt');
+  const stdoutFile = join(dir, 'stdout.log');
+  const stderrFile = join(dir, 'stderr.log');
+  const contextFile = join(dir, 'context.json');
   mkdirSync(binDir, { recursive: true });
 
   // `guide` shim: exec the standalone tracker CLI. It does NOT tee any more — the CLI writes its
@@ -184,6 +257,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     GUIDE_PROJECT_ROOT: brief.projectRoot,
     GUIDE_DB_DIR: brief.projectRoot,
     GUIDE_STEP_LOG: stepLog,
+    GUIDE_CONTEXT_FILE: contextFile,
     HARNESS_WORKER: brief.role,
   };
 
@@ -191,41 +265,17 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   // first so an inherited one cannot decide the account behind the profile's back — a worker bound
   // to the default account must run against the CLI's default config even when VS Code itself was
   // launched pointing somewhere else.
-  const { cmd, args, env: accountEnv } = workerCommand(brief);
+  const { cmd, args, env: accountEnv } = command;
   delete env.CLAUDE_CONFIG_DIR;
   Object.assign(env, accountEnv);
 
   return () =>
     new Promise<WorkerOutcome>(resolve => {
-      const started = Date.now();
-      const log: string[] = [];
-      let stdoutBuf = '';
       let child: ChildProcess | null = null;
-      // Liveness, not a stopwatch, and not a verdict either. A wall-clock limit stops the
-      // productive runs — the ones deep enough in a task to be slow — and everything the worker has
-      // not written down goes with it. Silence alone is no better a signal: a full test suite is
-      // ten quiet minutes by itself. So `idleMs` elapsing STARTS AN INVESTIGATION (`onSilence`) and
-      // the supervisor's ruling is the only thing that ends a run early.
       // A stop SIGTERMs the worker's whole GROUP, so the tools it spawned go with it rather than
       // outliving it. SIGTERM, not SIGKILL — a worker cut off mid-write is how half-applied tracker
       // writes happen (see `dedupeById` in db/tasks.ts); one that ignores it is reaped at the next
       // activation instead.
-      let settled = false;
-      let lastBeat = Date.now();
-      let silenced = false;
-      let stopped: undefined | { reason: string; release: boolean };
-      // How long the worker may stay quiet before the supervisor is asked AGAIN. It starts at
-      // `idleMs` and is pushed out by every `wait` ruling, so a supervisor that says "a test run is
-      // in flight, look again in five minutes" is not re-asked five seconds later; any sign of life
-      // resets it (see `beat`).
-      let quietWindow = brief.idleMs;
-      // A ruling is in flight. Nothing else may be asked, and nothing may act on a stale one.
-      let judging = false;
-      const steps: StepObservation[] = [];
-      const beat = () => {
-        lastBeat = Date.now();
-        quietWindow = brief.idleMs;
-      };
       const kill = () => {
         if (!child?.pid) return;
         try {
@@ -234,159 +284,394 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
           child.kill('SIGTERM');
         }
       };
-      const timer = setInterval(() => {
-        if (judging || settled) return;
-        if (Date.now() - lastBeat < quietWindow) return;
-        if (!child?.pid) return;
-        judging = true;
-        // The state the ruling is ABOUT. If the worker speaks while the supervisor deliberates,
-        // the ruling is about a worker that no longer exists — see the guard below.
-        const beatAt = lastBeat;
-        const quietMs = Math.max(0, Date.now() - lastBeat);
-        const report: SilenceReport = {
-          role: brief.role,
-          subject: brief.subject,
-          pid: child.pid,
-          quietMs,
-          runningMs: Date.now() - started,
+      const finish = watchRun(
+        {
+          ...brief,
+          dir,
           backend: brief.profile.backend,
           cwd: brief.projectRoot,
-          steps: [...steps],
-          stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
-          log: [...log],
-        };
-        // NO HANDLER MEANS KEEP WAITING. Killing by default is what this replaced.
-        const ask = async (): Promise<SilenceRuling> =>
-          brief.onSilence
-            ? await brief.onSilence(report)
-            : {
-                action: 'wait',
-                reason: `quiet for ${Math.round(quietMs / 1000)}s — no supervisor is attached, so it is left to run`,
-              };
-        void ask()
-          .catch((err: unknown) => {
-            // A supervisor that throws must not be able to end a run: the safe reading of "I do not
-            // know" is the one that keeps the work.
-            const message = err instanceof Error ? err.message : String(err);
-            const ruling: SilenceRuling = {
-              action: 'wait',
-              reason: `the supervisor failed to rule (${message}) — leaving the worker running`,
-            };
-            return ruling;
-          })
-          .then(ruling => {
-            // Settled, gone, or ALIVE AGAIN — a worker that logged a step while the judge was
-            // reading has answered the only question being asked, and its ruling is now stale.
-            if (settled || !child?.pid || lastBeat !== beatAt) return;
-            if (ruling.action === 'stop') {
-              silenced = true;
-              stopped = { reason: ruling.reason, release: ruling.release === true };
-              log.push(`supervisor stopped the worker: ${ruling.reason}`);
-              kill();
-              return;
-            }
-            log.push(`supervisor: ${ruling.reason}`);
-            const recheck = Math.min(
-              MAX_RECHECK_MS,
-              Math.max(MIN_RECHECK_MS, ruling.recheckMs ?? brief.idleMs),
-            );
-            // Measured from the ruling, not from the last beat: "look again in five minutes" means
-            // five minutes from now, however long the worker had already been quiet.
-            quietWindow = Math.max(0, Date.now() - lastBeat) + recheck;
-          })
-          .finally(() => {
-            judging = false;
-          });
-      }, IDLE_CHECK_MS);
-      // What the worker says it is doing, while it does it: the shim appends one block per `guide
-      // step` call, and this reads the ones that appeared since the last tick. It runs whether or
-      // not anyone is listening, because a step call is also this run's heartbeat.
-      let consumed = 0;
-      const observe = (step: StepObservation) => {
-        // Kept for the supervisor: the pages a worker asked for ARE the account of its run, and a
-        // silence is only readable next to what came before it.
-        steps.push(step);
-        brief.onStep?.(step);
-      };
-      // Registered for the life of this run only: `finish` drops it, so a write against the same
-      // task after the worker is gone cannot vouch for a run that no longer exists.
-      laneBeats.set(brief.role, beat);
-      const stepTimer = setInterval(() => {
-        const next = drainStepLog(stepLog, consumed, observe);
-        if (next !== consumed) beat();
-        consumed = next;
-      }, STEP_POLL_MS);
-      const finish = (patch: Partial<WorkerOutcome>) => {
-        if (settled) return;
-        settled = true;
-        clearInterval(timer);
-        clearInterval(stepTimer);
-        if (laneBeats.get(brief.role) === beat) laneBeats.delete(brief.role);
-        // The last calls a worker makes are its most telling (`complete`, or a `question` it
-        // parked), and they land between the final tick and the exit — so drain once more before
-        // the shim dir is removed.
-        drainStepLog(stepLog, consumed, observe);
-        if (child?.pid) releaseWorker(child.pid);
-        const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
-        cleanup(dir);
-        resolve({
-          stepOut,
-          workedTaskId,
-          footprint,
-          steps: [...steps],
-          stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
-          code: patch.code ?? null,
-          canceled: patch.canceled ?? false,
-          stopped,
-          durationMs: Date.now() - started,
-          log,
-        });
-      };
+          configDir: accountEnv.CLAUDE_CONFIG_DIR,
+          started: Date.now(),
+          pid: () => child?.pid,
+          kill,
+        },
+        resolve,
+      );
 
+      const fds: number[] = [];
       try {
+        writeFileSync(briefFile, brief.brief + '\n');
+        fds.push(openSync(briefFile, 'r'), openSync(stdoutFile, 'a'), openSync(stderrFile, 'a'));
         // `detached` makes the worker its own process-group leader, which is the only way to
-        // terminate the tools it spawns along with it — see `worker-registry.ts`. It is NOT
-        // unref'd: this parent stays attached to its stdio and awaits its exit exactly as before.
+        // terminate the tools it spawns along with it — see `worker-registry.ts` — and puts it in
+        // its own session, so the host going away sends it nothing. Its stdio is the run-dir files,
+        // so nothing it holds is tied to this host either: it outlives a window reload, and the next
+        // host finds it through the claim's `runDir`. It is NOT unref'd: this host still awaits its
+        // exit while it is alive.
         child = spawn(cmd, args, {
           cwd: brief.projectRoot,
           env,
-          stdio: ['pipe', 'pipe', 'pipe'],
+          stdio: [fds[0], fds[1], fds[2]],
           detached: true,
         });
       } catch (err) {
-        log.push(`spawn failed: ${err instanceof Error ? err.message : String(err)}`);
-        finish({ code: null, canceled: true });
+        finish({ code: null, canceled: true }, `spawn failed: ${errorText(err)}`);
         return;
+      } finally {
+        // The worker holds its own copies; ours are not needed once it has them.
+        for (const fd of fds) closeSync(fd);
       }
 
       // Claimed the moment it exists, released the moment it exits: between those two points this
       // pid is on disk under this host's token, so a host that replaces this one can shut it down.
       if (child.pid)
-        claimWorker({ pid: child.pid, role: brief.role, command: cmd, subject: brief.subject });
+        claimWorker({
+          pid: child.pid,
+          role: brief.role,
+          command: cmd,
+          subject: brief.subject,
+          root: brief.projectRoot,
+          runDir: dir,
+          agent: brief.agent,
+          configDir: accountEnv.CLAUDE_CONFIG_DIR,
+        });
 
-      child.stdin?.end(brief.brief + '\n');
-      child.stdout?.on('data', (d: Buffer) => {
-        const s = d.toString();
-        beat();
-        stdoutBuf += s;
-        if (stdoutBuf.length > 200_000) stdoutBuf = stdoutBuf.slice(-200_000);
-        brief.onChunk?.(s);
-      });
-      child.stderr?.on('data', (d: Buffer) => {
-        const s = d.toString();
-        beat();
-        log.push('stderr: ' + s.split('\n').slice(0, 4).join('\n'));
-      });
       child.on('error', err => {
-        log.push(`worker error: ${err.message}`);
-        finish({ code: null, canceled: true });
+        finish({ code: null, canceled: true }, `worker error: ${err.message}`);
       });
-      child.on('close', code => {
-        // A worker we stopped for silence exits like any other; `silenced` is the only thing that
-        // tells this exit apart from a worker that finished and said so.
-        finish({ code, canceled: silenced });
-      });
+      // A worker we stopped for silence exits like any other; `finish` tells this exit apart from a
+      // worker that finished and said so.
+      child.on('close', code => finish({ code }));
     });
+}
+
+/** What a host that did not start a run can still be told about it — the watching half of a
+ *  `WorkerBrief`, for `adoptWorker`. */
+export type WorkerWatch = Pick<WorkerBrief, 'idleMs' | 'onChunk' | 'onSilence' | 'onStep'>;
+
+/** How often an adopted worker's pid is checked: it is not our child, so no `exit` event comes. */
+const PID_POLL_MS = 1_000;
+
+/**
+ * WATCH A WORKER THIS HOST DID NOT START — one a previous host (a window before a reload) spawned
+ * and left running. Everything `planWorker` knows about a live run it reads from the run dir, so
+ * the same watch runs here on the claim's `runDir`: its output, its steps (the ones written before
+ * this host existed too), the silence judge and the stop. The one thing missing is the exit: the
+ * worker is not a child of this process, so its pid is polled, and its exit code is never known.
+ */
+export function adoptWorker(
+  claim: WorkerClaim & { runDir: string },
+  watch: WorkerWatch,
+): () => Promise<WorkerOutcome> {
+  return () =>
+    new Promise<WorkerOutcome>(resolve => {
+      const finish = watchRun(
+        {
+          ...watch,
+          role: claim.role as WorkerBrief['role'],
+          subject: claim.subject,
+          dir: claim.runDir,
+          backend: basename(claim.command) === 'opencode' ? 'opencode' : 'claude',
+          cwd: claim.root ?? process.cwd(),
+          configDir: claim.configDir,
+          started: Date.parse(claim.startedAt),
+          pid: () => claim.pid,
+          // The same stop the registry's sweeps use: SIGTERM, to the group only if it leads one.
+          kill: () => void signal(claim.pid),
+        },
+        resolve,
+      );
+      const poll = setInterval(() => {
+        if (pidAlive(claim.pid)) return;
+        clearInterval(poll);
+        finish({ code: null }, 'the adopted worker exited (exit code unknown: not our child)');
+      }, PID_POLL_MS);
+    });
+}
+
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** One run as the watch sees it, whoever started it. */
+interface RunWatch extends WorkerWatch {
+  role: WorkerBrief['role'];
+  subject?: string;
+  /** The run dir: `steps.log`, `stdout.log`, `stderr.log`. Removed when the run is finished. */
+  dir: string;
+  backend: Profile['backend'];
+  cwd: string;
+  configDir?: string;
+  /** When the worker started, for `runningMs` and `durationMs`. */
+  started: number;
+  /** The worker's pid; undefined until it is spawned. */
+  pid: () => number | undefined;
+  /** Stop it — SIGTERM only. */
+  kill: () => void;
+  /** See `WorkerBrief.transcript`. */
+  transcript?: string;
+}
+
+/**
+ * The watch both `planWorker` and `adoptWorker` run: the silence judge, the step log, the output
+ * files. Returns `finish`, which the caller invokes once the worker is gone (with a log line when
+ * there is one to add); it resolves the run exactly once.
+ */
+function watchRun(
+  run: RunWatch,
+  resolve: (outcome: WorkerOutcome) => void,
+): (patch: Pick<WorkerOutcome, 'code'> & { canceled?: boolean }, note?: string) => void {
+  const stepLog = join(run.dir, 'steps.log');
+  const log: string[] = [];
+  let stdoutBuf = '';
+  // Liveness, not a stopwatch, and not a verdict either. A wall-clock limit stops the
+  // productive runs — the ones deep enough in a task to be slow — and everything the worker has
+  // not written down goes with it. Silence alone is no better a signal: a full test suite is
+  // ten quiet minutes by itself. So `idleMs` elapsing STARTS AN INVESTIGATION (`onSilence`) and
+  // the supervisor's ruling is the only thing that ends a run early.
+  let settled = false;
+  let lastBeat = Date.now();
+  let silenced = false;
+  let stopped: undefined | { reason: string; release: boolean };
+  // How long the worker may stay quiet before the supervisor is asked AGAIN. It starts at
+  // `idleMs` and is pushed out by every `wait` ruling, so a supervisor that says "a test run is
+  // in flight, look again in five minutes" is not re-asked five seconds later; any sign of life
+  // resets it (see `beat`).
+  let quietWindow = run.idleMs;
+  // A ruling is in flight. Nothing else may be asked, and nothing may act on a stale one.
+  let judging = false;
+  const steps: StepObservation[] = [];
+  const beat = () => {
+    lastBeat = Date.now();
+    quietWindow = run.idleMs;
+  };
+  const timer = setInterval(() => {
+    if (judging || settled) return;
+    if (Date.now() - lastBeat < quietWindow) return;
+    const pid = run.pid();
+    if (!pid) return;
+    judging = true;
+    // The state the ruling is ABOUT. If the worker speaks while the supervisor deliberates,
+    // the ruling is about a worker that no longer exists — see the guard below.
+    const beatAt = lastBeat;
+    const quietMs = Math.max(0, Date.now() - lastBeat);
+    const report: SilenceReport = {
+      role: run.role,
+      subject: run.subject,
+      pid,
+      quietMs,
+      runningMs: Date.now() - run.started,
+      backend: run.backend,
+      cwd: run.cwd,
+      configDir: run.configDir,
+      steps: [...steps],
+      stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
+      log: [...log],
+    };
+    // NO HANDLER MEANS KEEP WAITING. Killing by default is what this replaced.
+    const ask = async (): Promise<SilenceRuling> =>
+      run.onSilence
+        ? await run.onSilence(report)
+        : {
+            action: 'wait',
+            reason: `quiet for ${Math.round(quietMs / 1000)}s — no supervisor is attached, so it is left to run`,
+          };
+    void ask()
+      .catch((err: unknown) => {
+        // A supervisor that throws must not be able to end a run: the safe reading of "I do not
+        // know" is the one that keeps the work.
+        const ruling: SilenceRuling = {
+          action: 'wait',
+          reason: `the supervisor failed to rule (${errorText(err)}) — leaving the worker running`,
+        };
+        return ruling;
+      })
+      .then(ruling => {
+        // Settled, gone, or ALIVE AGAIN — a worker that logged a step while the judge was
+        // reading has answered the only question being asked, and its ruling is now stale.
+        if (settled || !run.pid() || lastBeat !== beatAt) return;
+        if (ruling.action === 'stop') {
+          silenced = true;
+          stopped = { reason: ruling.reason, release: ruling.release === true };
+          log.push(`supervisor stopped the worker: ${ruling.reason}`);
+          run.kill();
+          return;
+        }
+        log.push(`supervisor: ${ruling.reason}`);
+        const recheck = Math.min(
+          MAX_RECHECK_MS,
+          Math.max(MIN_RECHECK_MS, ruling.recheckMs ?? run.idleMs),
+        );
+        // Measured from the ruling, not from the last beat: "look again in five minutes" means
+        // five minutes from now, however long the worker had already been quiet.
+        quietWindow = Math.max(0, Date.now() - lastBeat) + recheck;
+      })
+      .finally(() => {
+        judging = false;
+      });
+  }, IDLE_CHECK_MS);
+  // What the worker says it is doing, while it does it: the shim appends one block per `guide
+  // step` call, and this reads the ones that appeared since the last tick. It runs whether or
+  // not anyone is listening, because a step call is also this run's heartbeat.
+  const observe = (step: StepObservation) => {
+    // Kept for the supervisor: the pages a worker asked for ARE the account of its run, and a
+    // silence is only readable next to what came before it.
+    steps.push(step);
+    run.onStep?.(step);
+  };
+  // Registered for the life of this run only: `finish` drops it, so a write against the same
+  // task after the worker is gone cannot vouch for a run that no longer exists.
+  laneBeats.set(run.role, beat);
+  const stepTimer = setInterval(() => {
+    if (drainStepLog(stepLog, steps, observe)) beat();
+  }, STEP_POLL_MS);
+  // Everything the worker writes lands in its run-dir files; this reads what appeared since the
+  // last tick, and is the only reader of its output there is.
+  const stdout = tailFile(join(run.dir, 'stdout.log'));
+  const stderr = tailFile(join(run.dir, 'stderr.log'));
+  // A CAP ENDS THE RUN WHERE IT IS SAID, not when the CLI gets round to exiting: opencode sleeps on
+  // a 429 for as long as the gateway's retry-after (hours), and nothing it does in that time can
+  // succeed. The partial last line is carried so a sentence split across two reads is still read.
+  let limit: SessionLimit | undefined;
+  let errCarry = '';
+  const readCap = (err: string) => {
+    const text = errCarry + err;
+    errCarry = text.slice(text.lastIndexOf('\n') + 1).slice(-2_000);
+    if (limit) return;
+    limit = limitInLog(text);
+    if (!limit) return;
+    log.push(`the account is out of budget — stopped the run: ${limit.raw}`);
+    run.kill();
+  };
+  const pump = () => {
+    const out = stdout();
+    if (out) {
+      beat();
+      stdoutBuf += out;
+      if (stdoutBuf.length > 200_000) stdoutBuf = stdoutBuf.slice(-200_000);
+      run.onChunk?.(out);
+    }
+    const err = stderr();
+    if (err) {
+      beat();
+      log.push('stderr: ' + err.split('\n').slice(0, 4).join('\n'));
+      readCap(err);
+    }
+  };
+  const outputTimer = setInterval(pump, OUTPUT_POLL_MS);
+  // THE CONTEXT METER — see `context-cap.ts`. The transcript is tailed like the output files; a
+  // resumed session's history is read once, on the first tick, and gives its size at once.
+  const transcript = run.transcript ? tailFile(run.transcript) : undefined;
+  let transcriptCarry = '';
+  let contextTokens: number | undefined;
+  let contextCapped = false;
+  let softLogged = false;
+  const meter = () => {
+    if (!transcript) return;
+    const text = transcriptCarry + transcript();
+    const cut = text.lastIndexOf('\n') + 1;
+    transcriptCarry = text.slice(cut);
+    const tokens = contextOfTranscript(text.slice(0, cut));
+    if (tokens === undefined || tokens === contextTokens) return;
+    contextTokens = tokens;
+    const reading: ContextReading = { tokens, soft: CONTEXT_SOFT_CAP, hard: CONTEXT_HARD_CAP };
+    try {
+      writeFileSync(join(run.dir, 'context.json'), JSON.stringify(reading));
+    } catch {
+      /* the run dir is gone: the run is ending */
+    }
+    const who = `worker ${run.role}${run.subject ? ` on ${run.subject}` : ''}`;
+    if (tokens >= CONTEXT_SOFT_CAP && !softLogged) {
+      softLogged = true;
+      appendLogLine(
+        `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (soft cap ${CONTEXT_SOFT_CAP / 1000}K) — the tracker now tells it to log and hand off`,
+      );
+    }
+    if (tokens >= CONTEXT_HARD_CAP && !contextCapped) {
+      contextCapped = true;
+      const line = `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (hard cap ${CONTEXT_HARD_CAP / 1000}K) — stopped; the next worker starts a fresh session from the work log`;
+      log.push(line);
+      appendLogLine(line);
+      run.kill();
+    }
+  };
+  const meterTimer = setInterval(meter, CONTEXT_POLL_MS);
+  // Everything the worker started, sampled while it runs, so what outlives it can be stopped when
+  // the run ends — see `run-descendants.ts`.
+  const descendants = new RunDescendants();
+  let sampling = false;
+  const descendantTimer = setInterval(() => {
+    const root = run.pid();
+    if (!root || sampling) return;
+    sampling = true;
+    void readProcessTable()
+      .then(rows => {
+        if (rows && !settled) descendants.observe(root, rows);
+      })
+      .finally(() => {
+        sampling = false;
+      });
+  }, DESCENDANT_POLL_MS);
+  return (patch, note) => {
+    if (settled) return;
+    settled = true;
+    if (note) log.push(note);
+    clearInterval(timer);
+    clearInterval(stepTimer);
+    clearInterval(outputTimer);
+    clearInterval(meterTimer);
+    clearInterval(descendantTimer);
+    // What it wrote between the last tick and the exit.
+    pump();
+    meter();
+    if (laneBeats.get(run.role) === beat) laneBeats.delete(run.role);
+    // The last calls a worker makes are its most telling (`complete`, or a `question` it
+    // parked), and they land between the final tick and the exit — so drain once more before
+    // the shim dir is removed.
+    drainStepLog(stepLog, steps, observe);
+    const pid = run.pid();
+    if (pid) releaseWorker(pid);
+    if (pid) void reapLeftovers(pid, descendants);
+    const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
+    cleanup(run.dir);
+    resolve({
+      stepOut,
+      workedTaskId,
+      footprint,
+      steps: [...steps],
+      stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
+      code: patch.code,
+      // A worker we stopped for silence exits like any other; `silenced` is the only thing that
+      // tells this exit apart from a worker that finished and said so.
+      canceled: patch.canceled ?? silenced,
+      stopped,
+      ...(limit ? { limit } : {}),
+      ...(contextTokens === undefined ? {} : { contextTokens }),
+      ...(contextCapped ? { contextCapped } : {}),
+      durationMs: Date.now() - run.started,
+      log,
+    });
+  };
+}
+
+/** Stop what the finished run left behind. Logged to the host log only: the run is already over. */
+async function reapLeftovers(root: number, descendants: RunDescendants): Promise<void> {
+  const rows = await readProcessTable();
+  if (!rows) return;
+  const stopped = stopLeftovers(descendants.leftovers(root, rows));
+  if (stopped.length)
+    appendLogLine(
+      `worker ${root} ended — stopped ${stopped.length} process(es) it left running: ${stopped.join(', ')}`,
+    );
 }
 
 /** The command line AND the account-selecting environment one worker runs as. `env` is an overlay
@@ -404,11 +689,15 @@ export interface WorkerCommand {
  *  to judge. Names as the CLI spells them (`--disallowedTools Edit Write …`). */
 export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 
+/** The opencode binary a worker is spawned as. */
+export function opencodeWorkerBin(): string {
+  return resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
+}
+
 /** The exact command line one worker runs as. Exported so the assembled argv (and the account
  *  environment with it) can be inspected rather than re-derived by a copy of this function. */
 export function workerCommand(brief: WorkerBrief): WorkerCommand {
   if (brief.profile.backend === 'opencode') {
-    const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? null;
     // `--print-logs` IS NOT DEBUG NOISE, IT IS THE ONLY CHANNEL. MEASURED 2026-09-24: `opencode run`
     // against a CAPPED model printed `build · <model>` and NOTHING ELSE, then exited 0 — the cap
     // (`AI_APICallError: Rate limit exceeded`) is written to the log stream, which is off unless
@@ -419,7 +708,13 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     // opencode's name for an effort level is a model `variant` ("provider-specific reasoning
     // effort"), so the same per-stage setting rides that flag there.
     if (brief.effort) args.push('--variant', brief.effort);
-    return { cmd: base ?? 'opencode', args, env: {} };
+    // `--dir` IS WHERE THE SESSION IS FILED. MEASURED 2026-09-25 with opencode 1.18.30: `run` files
+    // its session under the inherited `$PWD`, not the spawn's cwd — the VS Code host's, often `/` —
+    // while `session list` lists the project of the real cwd. Without it the resume lookup in
+    // `worker-sessions.ts` could not find the session it had just recorded.
+    args.push('--dir', brief.projectRoot);
+    if (brief.sessionArgs) args.push(...brief.sessionArgs);
+    return { cmd: opencodeWorkerBin(), args, env: {} };
   }
   const args = ['-p', '--model', brief.model];
   if (brief.effort) args.push('--effort', brief.effort);
@@ -450,6 +745,7 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
   // it is how the check runs — so this is a wall, not a vacuum: `sed -i` is still reachable, and
   // the prompt still carries the rule. What it buys is that the easy, thoughtless edit is gone.
   if (brief.role === 'validate') args.push('--disallowedTools', ...VALIDATOR_DENIED_TOOLS);
+  if (brief.sessionArgs) args.push(...brief.sessionArgs);
 
   // AND NO PLUGINS. A worker runs in the tracker's own root, so it inherits whatever that project
   // enables — and the project settings file WINS over `~/.claude`, so switching a plugin off for
@@ -497,33 +793,59 @@ export function noteWorkerActivity(lane: string): void {
 export interface StepBlock {
   page?: string;
   task?: string;
+  /** The request's first key when it names no page (`help`, `probe`, …), so it is not "unknown". */
+  asked?: string;
   body: string;
+  /** The call's exit code, or `threw`; absent while it is still running (or was killed). */
+  exit?: string;
 }
 
-/** Split the tee'd step log into the calls it recorded, newest last. */
+/**
+ * Split the tee'd step log into the calls it recorded, one per `# req`, in the order they started.
+ * A call's `# req` line is written before it runs and its output after, as one `# res <request>
+ * <exit>` record (`withStepLog`) — so concurrent calls interleave headers and results, and each
+ * result is paired with the oldest still-open call that made the same request. A `# req` with no
+ * result yet is a call still running, or killed mid-call. A result whose `# req` never landed (a
+ * request with no payload) is a block of its own.
+ */
 export function parseStepBlocks(raw: string): StepBlock[] {
-  return raw.split('--end--\n').filter(Boolean).map(parseStepBlock);
+  const blocks: StepBlock[] = [];
+  const open: { request: string; block: StepBlock }[] = [];
+  for (const piece of raw.split('--end--\n').flatMap(chunk => chunk.split(/^(?=# re[qs] )/m))) {
+    const res = /^# res (\S+) (\S+)\n?/.exec(piece);
+    if (res) {
+      const [header, request, exit] = res;
+      const body = piece.slice(header.length).trim();
+      const at = open.findIndex(call => call.request === request);
+      if (at === -1) blocks.push({ ...parseRequest(request), body, exit });
+      else Object.assign(open.splice(at, 1)[0].block, { body, exit });
+      continue;
+    }
+    const req = /^# req\s+([A-Za-z0-9+/=]+)$/m.exec(piece);
+    if (!req) {
+      if (piece.trim()) blocks.push({ body: piece.trim() });
+      continue;
+    }
+    // An output right under its header is the shim's older form, which had no `# res`.
+    const block = { ...parseRequest(req[1]), body: piece.replace(req[0], '').trim() };
+    blocks.push(block);
+    if (!block.body) open.push({ request: req[1], block });
+  }
+  return blocks;
 }
 
-function parseStepBlock(block: string): StepBlock {
-  let body = block;
-  const reqMatch = /^# req\s+([A-Za-z0-9+/=]+)$/m.exec(body);
-  let page: string | undefined;
-  let task: string | undefined;
-  if (reqMatch) {
-    try {
-      const req = JSON.parse(Buffer.from(reqMatch[1], 'base64').toString('utf8')) as {
-        page?: string;
-        task?: string;
-      };
-      page = req.page;
-      task = req.task;
-    } catch {
-      /* not a JSON payload */
-    }
-    body = body.replace(reqMatch[0], '').trimStart();
+function parseRequest(request: string): Omit<StepBlock, 'body'> {
+  try {
+    const req = JSON.parse(Buffer.from(request, 'base64').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+    const page = str(req.page);
+    return { page, task: str(req.task), asked: page ? undefined : Object.keys(req)[0] };
+  } catch {
+    return {};
   }
-  return { page, task, body: body.trim() };
 }
 
 /**
@@ -612,26 +934,63 @@ export function readStepLog(stepLog: string): {
 }
 
 /**
- * Report every NEW step call in the log since the last read. Returns the new count of consumed
- * blocks, so the caller carries the cursor and this stays a pure read of an append-only file.
+ * Report every NEW step call in the log since the last read, and fill in the exit of any call in
+ * `seen` (everything reported so far, in order) that has finished since. Returns whether anything
+ * changed, so the caller can count it as a heartbeat.
  */
 export function drainStepLog(
   stepLog: string,
-  consumed: number,
+  seen: readonly StepObservation[],
   report: (step: StepObservation) => void,
-): number {
+): boolean {
   let blocks: StepBlock[];
   try {
-    if (!existsSync(stepLog)) return consumed;
+    if (!existsSync(stepLog)) return false;
     blocks = parseStepBlocks(readFileSync(stepLog, 'utf8'));
   } catch {
     // The shim appends while we read. A torn read is not worth a thrown error in a poll timer —
     // the next tick sees the same blocks plus whatever landed since.
-    return consumed;
+    return false;
+  }
+  let changed = false;
+  for (const [i, step] of seen.entries()) {
+    const exit = blocks[i]?.exit;
+    if (step.exit === undefined && exit !== undefined) {
+      step.exit = exit;
+      changed = true;
+    }
   }
   const at = new Date().toISOString();
-  for (const block of blocks.slice(consumed)) report({ page: block.page, task: block.task, at });
-  return blocks.length;
+  for (const { page, task, asked, exit } of blocks.slice(seen.length)) {
+    report({ page, task, asked, exit, at });
+    changed = true;
+  }
+  return changed;
+}
+
+/** A reader of what was appended to `file` since the previous call — '' when nothing was, or the
+ *  file does not exist yet. Decodes across reads, so a character split between two ticks is whole. */
+function tailFile(file: string): () => string {
+  const decoder = new StringDecoder('utf8');
+  let offset = 0;
+  return () => {
+    let fd: number;
+    try {
+      fd = openSync(file, 'r');
+    } catch {
+      return '';
+    }
+    try {
+      const size = fstatSync(fd).size;
+      if (size <= offset) return '';
+      const buf = Buffer.alloc(size - offset);
+      const read = readSync(fd, buf, 0, buf.length, offset);
+      offset += read;
+      return decoder.write(buf.subarray(0, read));
+    } finally {
+      closeSync(fd);
+    }
+  };
 }
 
 function cleanup(dir: string): void {

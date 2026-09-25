@@ -12,13 +12,37 @@ import { appendFileSync } from 'node:fs';
  *
  * Format is the shim's, unchanged, because the harness parses it: an optional `# req <base64>`
  * line naming the request, the call's stdout, and `--end--`.
+ *
+ * THE REQUEST IS WRITTEN BEFORE THE PAGE RUNS. MEASURED 2026-09-26 on task:94qwi772pi7eo743nfxa:
+ * the worker's `complete` moved the task to validating, the lane signalled the worker's group while
+ * that call was still finishing (exit 137), and a block appended only in `finally` was never
+ * written — the run read as `logged` and was sent to the judge. A header on disk first means a call
+ * killed mid-flight still names its page; the harness reads an unterminated last block as a block.
+ *
+ * THE RESULT CARRIES ITS OWN REQUEST. MEASURED 2026-09-26 on task:ukcow18yttaetr2yh9rr: a worker's
+ * final `progress` and `complete` ran concurrently, their headers landed side by side, and the two
+ * outputs after them — so the harness gave `complete` the output of `progress` and read the output
+ * of `complete` as a call with no page ("(unknown page)"). The output is therefore appended in ONE
+ * write, headed `# res <request> <exit>`, and the harness pairs it with its `# req` by request, not
+ * by position. The exit is the call's own code, or `threw` — a failed call is on the record as one.
  */
-export async function withStepLog<T>(
+export async function withStepLog(
   payload: string | undefined,
-  run: () => Promise<T>,
-): Promise<T> {
+  run: () => Promise<number>,
+): Promise<number> {
   const log = process.env.GUIDE_STEP_LOG;
   if (!log) return run();
+  // Never let the record-keeping fail the step: a harness that set an unwritable path gets no
+  // log, and the worker's own call still succeeds.
+  const append = (text: string) => {
+    try {
+      appendFileSync(log, text);
+    } catch {
+      /* the tee is advisory */
+    }
+  };
+  const request = payload ? Buffer.from(payload, 'utf8').toString('base64') : '-';
+  if (payload) append(`# req ${request}\n`);
   const captured: string[] = [];
   // The ORIGINAL reference, put back untouched in `finally` — binding a copy here would restore a
   // different function than the one taken away, and a nested tee would never unwind.
@@ -29,17 +53,13 @@ export async function withStepLog<T>(
     captured.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
     return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
   }) as typeof process.stdout.write;
+  let exit = 'threw';
   try {
-    return await run();
+    const code = await run();
+    exit = String(code);
+    return code;
   } finally {
     process.stdout.write = original;
-    const head = payload ? `# req ${Buffer.from(payload, 'utf8').toString('base64')}\n` : '';
-    // Never let the record-keeping fail the step: a harness that set an unwritable path gets no
-    // log, and the worker's own call still succeeds.
-    try {
-      appendFileSync(log, `${head}${captured.join('')}\n--end--\n`);
-    } catch {
-      /* the tee is advisory */
-    }
+    append(`# res ${request} ${exit}\n${captured.join('')}\n--end--\n`);
   }
 }

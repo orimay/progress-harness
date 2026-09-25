@@ -48,14 +48,15 @@ describe('time since a worker finished', () => {
 });
 
 describe('the panel paints it', () => {
-  it('renders the counter on the row, reading the ticking clock', () => {
-    expect(panel).toContain('v-if="endedFor(a, now)"');
-    expect(panel).toContain('done {{ endedFor(a, now) }} ago');
+  // Where it sits (the lane head, since 2026-09-25) is `lane-clock-placement.test.ts`.
+  it('renders the counter, reading the ticking clock', () => {
+    expect(panel).toContain('done {{ l.done.text }} ago');
+    expect(panel).toContain('endedFor(last, now.value)');
     expect(panel).toContain("import { now } from '../clock'");
   });
 
   it('does NOT gate it on `alive` — that gate is the whole bug', () => {
-    expect(panel).not.toMatch(/endedFor\(a, now\)\s*&&\s*a\.alive/);
-    expect(panel).toContain(':title="endedTitle(a)"');
+    expect(panel).toContain('.filter(a => !a.alive && a.endedAt)');
+    expect(panel).toContain('endedTitle(last)');
   });
 });

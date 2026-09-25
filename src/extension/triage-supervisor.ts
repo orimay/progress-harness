@@ -18,6 +18,12 @@
  *     the store: the extension host is one JavaScript thread, so a boolean checked and set without
  *     an intervening `await` cannot race, and a second lock (in the gate or in a row) would only be
  *     a second thing to get out of sync with this one.
+ *     WHY NOT PARALLEL, though triage is read-only (asked on task scuy1v9jb68cjhx84dr4): triage is
+ *     head-only (`runTriage` in tracker/step.ts). A later message can amend or follow up an
+ *     earlier one, and its worker reads everything before the head as already triaged. A second
+ *     worker would have to triage the next message before the one it may depend on, and would
+ *     file a duplicate task or miss the amendment. So there is only ever one processable message,
+ *     and only one worker has anything to do.
  *   - ONE message per worker. `drain()` takes the OLDEST eligible message, hands that single row to
  *     `spawn`, and does not look at the queue again until that worker has returned.
  *
@@ -33,9 +39,15 @@
  */
 import type { Surreal } from 'surrealdb';
 import type { MessageRecord } from '../tracker/db/schema.ts';
-import { listUnprocessedMessages } from '../tracker/db/messages.ts';
+import {
+  listUnprocessedMessages,
+  releaseTriageCheckout,
+  requeueUntaskedMessages,
+} from '../tracker/db/messages.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
+import type { AdoptedRun } from './worker-registry.ts';
+import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TriageSpawn = {
@@ -43,6 +55,13 @@ export const TriageSpawn = {
   worked: 'worked',
   /** No worker could be run right now — e.g. the triage lane has no profile bound. */
   skipped: 'skipped',
+  /**
+   * THE ACCOUNT RAN OUT MID-RUN AND THE LANE'S CHAIN HAS A STEP THAT CAN TAKE OVER NOW. The host
+   * has put the capped pair on hold, so the next spawn walks past it: the lane goes straight round
+   * instead of waiting out `UNATTENDED_HOLD_MS` beside a stand-in that is free. User message,
+   * 2026-09-25: "If a model runs out of tokens, the other model should take over right away."
+   */
+  rerouted: 'rerouted',
 } as const;
 export type TriageSpawn = (typeof TriageSpawn)[keyof typeof TriageSpawn];
 
@@ -60,12 +79,24 @@ export const TriageState = {
 export type TriageState = (typeof TriageState)[keyof typeof TriageState];
 
 export interface TriageSupervisorDeps {
+  /**
+   * The worker a previous window left running in this lane, taken over at activation — asked once
+   * per pass, before anything is picked. Absent, or `undefined`, when there is none left to take.
+   */
+  adopted?: () => AdoptedRun | undefined;
   /** The shared tracker connection. Called on every (re)attach so a swapped runtime is picked up. */
   connect: () => Promise<Surreal>;
   /** Run ONE triage worker on this ONE message, resolving when it has returned. */
   spawn: (message: MessageRecord) => Promise<TriageSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: TriageState, detail: string) => void;
+  /**
+   * Why this extension host must not spawn anyone, or null — see `stale-host.ts`. A host whose
+   * bundle was rebuilt under it assembles worker command lines from code that is no longer on disk,
+   * so the lane holds its NEXT spawn until the window is reloaded; nothing running is interrupted.
+   * Absent means "never stale".
+   */
+  staleHost?: () => null | string;
   /** The wait before re-serving a message that came back unprocessed. Test seam only — the default
    *  is the flat `NO_RULING_WAIT_MS` (see retry-wait.ts). */
   retryWaitMs?: number;
@@ -130,6 +161,11 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
    */
   let attempted: null | string = null;
   const resting = new Map<string, { count: number; until: number }>();
+  // Unprocessed come-backs in a row, across whatever messages were served. Two different messages
+  // failing back to back is the LANE failing (a dead MCP server, a stale host), and resting only the
+  // message let the lane walk the whole backlog: 1099 sessions in two hours on 2026-09-26.
+  let unprocessedInARow = 0;
+  let laneRestUntil = 0;
   /** The pending "the wait is up, look again" timer, or null. */
   let wake: null | ReturnType<typeof setTimeout> = null;
 
@@ -204,9 +240,28 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
 
   const drainOnce = async (): Promise<void> => {
     while (!stopped) {
+      // A WORKER A PREVIOUS WINDOW LEFT RUNNING IS THIS LANE'S ONE WORKER until it ends: starting
+      // another beside it is two workers in a lane that runs one.
+      const adopted = deps.adopted?.();
+      if (adopted) {
+        setState(
+          TriageState.working,
+          `triage worker on ${adopted.subject ?? 'its last subject'} — taken over from a previous window`,
+        );
+        await adopted.done.catch(() => undefined);
+        continue;
+      }
+      const stale = deps.staleHost?.() ?? null;
+      if (stale) {
+        setState(TriageState.held, `holding the next spawn: ${stale}`);
+        scheduleWake(STALE_HOST_RECHECK_MS);
+        return;
+      }
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
 
+      // A message with criteria but no linked task is not triaged — back into the queue it goes.
+      await requeueUntaskedMessages(db);
       queue = await listUnprocessedMessages(db);
 
       // DID THE LAST WORKER PROCESS THE MESSAGE IT WAS GIVEN? Asked HERE, about the id that was
@@ -220,9 +275,12 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
         if (stillWaiting) {
           const count = (resting.get(attempted)?.count ?? 0) + 1;
           resting.set(attempted, { count, until: Date.now() + waitFor });
+          unprocessedInARow += 1;
+          if (unprocessedInARow >= 2) laneRestUntil = Date.now() + waitFor;
         } else {
           // It was processed (or deleted). Whatever it earned before, it is answered now.
           resting.delete(attempted);
+          unprocessedInARow = 0;
         }
         attempted = null;
       }
@@ -235,6 +293,14 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       // A message serving out its wait DOES NOT BLOCK the ones behind it: anything else is
       // served first, and the lane comes back to it when its wait is up.
       const at = Date.now();
+      if (laneRestUntil > at) {
+        setState(
+          TriageState.idle,
+          `${queue.length} unprocessed — the last ${unprocessedInARow} runs came back unprocessed in a row, so the lane, not the message, is failing — next worker in ${waitInWords(laneRestUntil - at)}`,
+        );
+        scheduleWake(laneRestUntil - at);
+        return;
+      }
       const next = queue.find(m => (resting.get(String(m.id))?.until ?? 0) <= at);
       if (next === undefined) {
         const soonest = Math.min(...queue.map(m => resting.get(String(m.id))?.until ?? 0));
@@ -253,6 +319,16 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       attempted = key;
       setState(TriageState.working, `triage worker on ${key}`);
       const outcome = await deps.spawn(next).catch(() => TriageSpawn.skipped);
+      // The worker is gone: a checkout it left on an unprocessed message is held by nobody, and
+      // would otherwise keep the message "Being triaged" and refuse the next worker for the rest of
+      // its lease (task scuy1v9jb68cjhx84dr4).
+      await releaseTriageCheckout(db, next.id).catch(() => undefined);
+      if (stopped) return;
+      if (outcome === TriageSpawn.rerouted) {
+        // Not an unprocessed come-back: nothing ran long enough to process it, so it earns no rest.
+        attempted = null;
+        continue;
+      }
       if (outcome === TriageSpawn.skipped) {
         setState(
           TriageState.held,
@@ -293,6 +369,8 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     retry: () => {
       attempted = null;
       resting.clear();
+      unprocessedInARow = 0;
+      laneRestUntil = 0;
       if (wake !== null) clearTimeout(wake);
       wake = null;
       // Also the recovery path for a lane that never managed to attach: `ensureAttached` runs

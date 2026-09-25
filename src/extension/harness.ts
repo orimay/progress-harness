@@ -1,15 +1,19 @@
 import type { Channel } from '../engine/messages.ts';
-import type { EffortLevel, Profile, WorkerRole } from '../shared/protocol.ts';
+import type { EffortLevel, LaneRole, Profile, WorkerRole } from '../shared/protocol.ts';
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
 import {
+  adoptWorker,
   planWorker,
   type SilenceReport,
   type SilenceRuling,
   type StepObservation,
   type WorkerFootprint,
+  type WorkerOutcome,
 } from './agent-runtime.ts';
+import type { AdoptedClaim } from './worker-registry.ts';
+import type { SessionLimit } from './session-limit.ts';
 /**
  * The harness parent loop. Structure mirrors the two-runtime design: a PARENT that runs the shared
  * Stop gate (`engine.onStop`) and WORKERS that do guide steps, one unit at a time. Workers are now
@@ -34,6 +38,12 @@ import {
  * spawn/hold/release across lanes. Residency caps and budgets all live in the shared gate.
  */
 import { runGuide } from './guide.ts';
+import {
+  markContext,
+  markHandoff,
+  planOpencodeSession,
+  planSession,
+} from './worker-sessions.ts';
 
 /** Live progress callback the extension host uses to push snapshots to the webview. */
 export type WorkerReporter = (update: WorkerUpdate) => void;
@@ -53,11 +63,17 @@ export interface WorkerUpdate {
    * difference between a worker that is busy and one that has stopped being anything.
    */
   step?: { page?: string; task?: string; at: string };
+  /** The tracker root the worker runs in — set by the host, which knows which folder it spawned in. */
+  root?: string;
+  /** When the run really started, if not now — a worker taken over from a previous window was
+   *  spawned before this host existed, and its board clock must not restart at the reload. */
+  startedAt?: string;
 }
 
-/** Which profile + model (and effort) runs a given kind of work (null = lane disabled / unconfigured). */
-export interface WorkerAssignment {
-  role: WorkerRole;
+/** Which profile + model (and effort) runs a given kind of work (null = lane disabled / unconfigured).
+ *  `R` widens to `LaneRole` only for the judge's walk (`judgeFor`); every worker spawn is a `WorkerRole`. */
+export interface WorkerAssignment<R extends LaneRole = WorkerRole> {
+  role: R;
   profile: Profile;
   model: string;
   /** Effort level passed to the agent CLI (`--effort <level>`); unset = CLI default. */
@@ -118,13 +134,17 @@ export interface WorkerResult {
    */
   steps: StepObservation[];
   stdoutTail: string;
+  /** The cap the run's stderr named while it ran, when that is what ended it (`WorkerOutcome`). */
+  limit?: SessionLimit;
   durationMs: number;
 }
 
 /** Read fresh counts; null when the tracker is unreachable or unparseable. */
-async function readCounts(): Promise<{ counts: GuideCounts | null; exit: number; output: string }> {
+async function readCounts(
+  root: string,
+): Promise<{ counts: GuideCounts | null; exit: number; output: string }> {
   try {
-    const out = await runGuide(['counts', '--json']);
+    const out = await runGuide(['counts', '--json'], { root });
     return { counts: normalizeCounts(JSON.parse(out)), exit: 0, output: out };
   } catch (err) {
     const e = err as { code?: number; output?: string; message?: string };
@@ -133,9 +153,10 @@ async function readCounts(): Promise<{ counts: GuideCounts | null; exit: number;
 }
 
 /** Read the tracker's "next" page so the first worker gets a real starting brief. */
-async function readNext(): Promise<string> {
+async function readNext(root: string): Promise<string> {
   try {
     return await runGuide(['step', JSON.stringify({ page: 'next', probe: true })], {
+      root,
       timeoutMs: 30_000,
     });
   } catch {
@@ -149,9 +170,9 @@ async function readNext(): Promise<string> {
  * discovering what pages exist. See the briefing below: this is load-bearing against the "the
  * worker burns a turn on {"help":"all"}" loop every new agent starts with.
  */
-async function readHelpIndex(): Promise<string> {
+async function readHelpIndex(root: string): Promise<string> {
   try {
-    return await runGuide(['step', JSON.stringify({ help: 'all' })], { timeoutMs: 30_000 });
+    return await runGuide(['step', JSON.stringify({ help: 'all' })], { root, timeoutMs: 30_000 });
   } catch {
     return '';
   }
@@ -177,10 +198,11 @@ async function readHelpIndex(): Promise<string> {
  * that one row and renders it; it never routes and never claims. So no id means no read: the
  * fallback text is correct there, and it is the one case where the worker should navigate itself.
  */
-async function readWorkPage(taskId?: string): Promise<string> {
+async function readWorkPage(root: string, taskId?: string): Promise<string> {
   if (taskId === undefined) return '';
   try {
     return await runGuide(['step', JSON.stringify({ page: 'work', task: taskId })], {
+      root,
       timeoutMs: 30_000,
     });
   } catch {
@@ -207,7 +229,7 @@ export async function runHarness(
   let stepOut = '';
 
   for (let gateCount = 0; gateCount < HARD_GATE_BOUND; gateCount++) {
-    const { counts, exit, output } = await readCounts();
+    const { counts, exit, output } = await readCounts(ctx.projectRoot);
     const input: StopInput = {
       counts,
       countsExit: exit,
@@ -353,21 +375,50 @@ export async function runWorker(
     message: `spawning ${role} worker via ${asg.profile.backend} (${asg.model})${taskId ? ` on ${taskId}` : ''}${resume ? ' (resume)' : ''}`,
   });
 
-  const brief = await briefText(ctx, role, taskId, messageId, resume);
+  // A worker on a task runs in a conversation the harness names, so the next one — of either
+  // family — can continue it after an interruption — see `worker-sessions.ts`.
+  const session =
+    !taskId || role === 'triage'
+      ? undefined
+      : asg.profile.backend === 'claude'
+        ? await planSession({
+            root: ctx.projectRoot,
+            role,
+            task: taskId,
+            configDir: asg.profile.claudeConfigDir ?? '',
+            resume: resume === true,
+          })
+        : await planOpencodeSession({
+            root: ctx.projectRoot,
+            role,
+            task: taskId,
+            resume: resume === true,
+            model: asg.model,
+          });
+  const brief = session?.resumed
+    ? await continuationBrief(ctx.projectRoot, taskId)
+    : await briefText(ctx, role, taskId, messageId, resume, session?.handedOff);
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
-  const run = planWorker({
+  let run: () => Promise<WorkerOutcome>;
+  try {
+    run = planWorker({
     role,
     model: asg.model,
     profile: asg.profile,
     effort: asg.effort,
     brief,
+    sessionArgs: session?.args,
+    transcript: session?.transcript,
     guideCliBin: ctx.guideCliBin,
     nodeBin: ctx.nodeBin,
     projectRoot: ctx.projectRoot,
     subject: taskId ?? messageId,
+    agent: `worker-${role}`,
     idleMs,
     onSilence: ctx.onSilence,
-    onStep: step =>
+    onStep: step => {
+      // The worker ended its own session: its successor starts a fresh one, not this conversation.
+      if (step.page === 'handoff' && session && taskId) markHandoff(ctx.projectRoot, role, taskId);
       ctx.onUpdate?.({
         agent: `worker-${role}`,
         lane: role,
@@ -375,8 +426,20 @@ export async function runWorker(
         state: 'working',
         message: stepMessage(step),
         step,
-      }),
-  });
+      });
+    },
+    });
+  } catch (err) {
+    // A startup failure, said on the worker's own row before the lane hears it as a throw.
+    ctx.onUpdate?.({
+      agent: `worker-${role}`,
+      lane: role,
+      taskId,
+      state: 'failed',
+      message: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
 
   ctx.onUpdate?.({
     agent: `worker-${role}`,
@@ -387,6 +450,57 @@ export async function runWorker(
   });
 
   const out = await run();
+  if (session && taskId && out.contextTokens !== undefined)
+    markContext(ctx.projectRoot, role, taskId, out.contextTokens);
+  // Stopped at the hard cap: its successor starts fresh, exactly as after a `handoff`.
+  if (session && taskId && out.contextCapped) markHandoff(ctx.projectRoot, role, taskId);
+  return reportedResult(ctx, role, taskId, out);
+}
+
+/**
+ * RUN A WORKER A PREVIOUS WINDOW LEFT RUNNING through the same reporting `runWorker` gives one it
+ * started: the board shows the lane working on the claim's subject, every step it logs, and how it
+ * ended. `adopt` is `adoptWorker` outside the tests. The exit code of such a run is never known
+ * (`code: null`); nothing below reads it.
+ */
+export async function runAdoptedWorker(
+  ctx: HarnessContext,
+  claim: AdoptedClaim,
+  adopt: typeof adoptWorker = adoptWorker,
+): Promise<WorkerResult> {
+  const role = claim.role as WorkerRole;
+  const taskId = rowTaskId(role, claim.subject, undefined);
+  const run = adopt(claim, {
+    idleMs: ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS,
+    onSilence: ctx.onSilence,
+    onStep: step =>
+      ctx.onUpdate?.({
+        agent: `worker-${role}`,
+        lane: role,
+        taskId: rowTaskId(role, claim.subject, step.task),
+        state: 'working',
+        message: stepMessage(step),
+        step,
+      }),
+  });
+  ctx.onUpdate?.({
+    agent: `worker-${role}`,
+    lane: role,
+    taskId,
+    state: 'working',
+    startedAt: claim.startedAt,
+    message: `${role} worker${claim.subject ? ` on ${claim.subject}` : ''} running — taken over from a previous window (pid ${claim.pid})`,
+  });
+  return reportedResult(ctx, role, taskId, await run());
+}
+
+/** Tell the board how a run ended, and hand the lane what it reads from it. */
+async function reportedResult(
+  ctx: HarnessContext,
+  role: WorkerRole,
+  taskId: string | undefined,
+  out: WorkerOutcome,
+): Promise<WorkerResult> {
   if (out.canceled) {
     ctx.onUpdate?.({
       agent: `worker-${role}`,
@@ -425,21 +539,61 @@ export async function runWorker(
     footprint: out.footprint,
     steps: out.steps,
     stdoutTail: out.stdoutTail,
+    ...(out.limit ? { limit: out.limit } : {}),
     durationMs: out.durationMs,
   };
 }
 
+/**
+ * The brief for a worker that CONTINUES the interrupted worker's own conversation. Everything the
+ * standing brief says — the rules, the page index, the task — is already in that conversation, so
+ * this carries only what changed: that the run was cut off, and the task's work page as the
+ * tracker holds it now.
+ */
+async function continuationBrief(root: string, taskId?: string): Promise<string> {
+  const work = await readWorkPage(root, taskId);
+  return [
+    '[progress-guide harness brief]',
+    `CONTINUE task ${taskId ?? '(the in-progress one)'}: your previous run in this conversation was cut off (window reload, usage limit, or a stop) before it returned. Everything above is still yours — the rules, the task and what you already read and found. The same rules apply.`,
+    `The task as the tracker holds it now (the work log may hold entries written after your last turn):\n${work || '{"page":"work","role":"task"}'}`,
+    'FIRST ACTION: log where this continuation starts — {"page":"progress","task":"<id>","text":"resumed here — next: <the step you were on>"}. Then carry on from where you were. Do NOT restart the task, and never send {"page":"start"} on it.',
+    'Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks.',
+  ].join('\n');
+}
+
+/**
+ * The task's ENTIRE work log, for a successor after a handoff. The work page shows only its tail
+ * (`workLogLines` in `src/tracker/step.ts`); `progress` with no text prints every entry and changes
+ * nothing. Only the log itself is kept — the rest of that page tells the reader how to write one.
+ */
+async function readFullLog(root: string, taskId?: string): Promise<string> {
+  if (taskId === undefined) return '';
+  try {
+    const out = await runGuide(['step', JSON.stringify({ page: 'progress', task: taskId })], {
+      root,
+      timeoutMs: 30_000,
+    });
+    const at = out.indexOf('Work log so far');
+    return at === -1 ? '' : out.slice(at).trim();
+  } catch {
+    return '';
+  }
+}
+
 /** The standing brief any worker starts from. */
 async function briefText(
-  _ctx: HarnessContext,
+  ctx: HarnessContext,
   role: WorkerRole,
   taskId?: string,
   messageId?: string,
   resume?: boolean,
+  handedOff?: boolean,
 ): Promise<string> {
-  const next = role === 'task' || role === 'triage' ? await readNext() : '';
-  const index = role === 'task' || role === 'triage' ? await readHelpIndex() : '';
-  const work = resume ? await readWorkPage(taskId) : '';
+  const root = ctx.projectRoot;
+  const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
+  const index = role === 'task' || role === 'triage' ? await readHelpIndex(root) : '';
+  const work = resume ? await readWorkPage(root, taskId) : '';
+  const fullLog = handedOff ? await readFullLog(root, taskId) : '';
   const roleLine =
     role === 'triage'
       ? `TRIAGE worker: turn ONE unprocessed message into tasks. Never execute tasks.${messageId ? ` You were spawned for ${messageId} — work that message only.` : ''} One message per wake, then return.`
@@ -478,7 +632,13 @@ async function briefText(
     'BEFORE any step that can take minutes (a build, a big read, a long test run), log on the task page what you are about ' +
     'to do, and log again as soon as it returns — that one line is the difference between a supervisor that sees a test ' +
     'run and one that sees nothing at all. This is a hard rule, not a suggestion: the supervisor cannot tell slow from ' +
-    'stuck, and you are the only one who can.' +
+    'stuck, and you are the only one who can. ' +
+    // Supervisor handoff on ye8x7481nq38h42621lt, 2026-09-25: a worker spent its whole turn on a
+    // progress note describing what it was about to do, then returned without touching a file.
+    'WORK BEFORE YOU WRITE ABOUT WORK: skip re-planning — the ask, the criteria and the log are the plan. Open the ' +
+    "task's target files immediately and make the real change in the first few minutes. A progress entry describes " +
+    'work already done; it never stands in for it, and a turn that ends on a note of what you WOULD do counts as no ' +
+    'progress at all. ' +
     'ALSO record WHY in the same log, prefixed inside "text": "[finding] <what you learned that was not obvious>" ' +
     'when you discover something, and "[decision] <what you chose and why>" when you discard an approach or pick one. ' +
     'A later resume and the validator read exactly these words, so write them for an engineer who was not in the room.';
@@ -570,11 +730,44 @@ async function briefText(
     '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
     'That hands your task back to the pool and ENDS YOUR RUN: the children are worked one at a time before it, ' +
     'and the task itself comes back around once they are all done — to gather their results, file another round if it needs one, or finish.';
+  /** The agent-initiated handoff: the one way a worker trades a context grown too large for a fresh one. */
+  // USER, 2026-09-26: restart every time a finding is logged and the agent is done elaborating on
+  // it — the log is the whole context a successor needs. The context caps are the backstop.
+  const handoffRule =
+    'RESTART AFTER EACH FINDING. Once a [finding] or [decision] is logged and you have nothing more to add on it, hand off: ONE call, {"page":"handoff","task":"<id>","text":"<the exact next step>"}, then return. ' +
+    'The task stays in progress and the next worker starts a FRESH session with the task and your entire work log — clean context, nothing lost that you logged. Anything not logged is lost, so log first. ' +
+    'Never hand off mid-thought: if seconds more would finish the point you are on, finish and log it. Never start a new direction before handing off. ' +
+    'Backstop: past the context cap every tracker reply ends in a "⚠ CONTEXT CAP" block — same move. Past the hard cap the harness stops the run itself.';
+  /**
+   * PARK WHAT IS NOT YOURS. User message, 2026-09-25: agents find bugs, failing tests, leftovers
+   * and improvements unrelated to their task, and those must become Claude messages the user
+   * approves (or autoaccepts) into triage — not tasks filed straight onto the board, and not
+   * notes lost with the transcript. `park` is that door (`runPark`, `src/tracker/step.ts`).
+   */
+  const parkRule =
+    'FOUND SOMETHING THAT IS NOT THIS TASK\'S WORK (a bug, a failing test, uncommitted leftovers, an improvement)? ' +
+    'Do not fix it here and do not drop it: park it, then carry on — {"page":"park","task":"<id>","kind":"bug|failing-test|leftover|improvement|other","text":"<what, where, how to see it>"}. ' +
+    'The user approves it into triage; send it without "text" first to read the user\'s policy on what to keep.';
+  /**
+   * READ THE PAGE AS TEXT, NOT AS A PICTURE. Measured on the work account's transcripts, Sep 20-26:
+   * 215 image Reads cost 206.8M context tokens (7.4% of the spend), ~28.3K per PNG and retained
+   * for the rest of the session; 86% of all Read tokens were images, mostly the worker's own board
+   * shots from `bin/playwright-cli screenshot`. Nothing in the brief asked for them — workers
+   * reached for a screenshot by habit. USER NOTE on dwzldgw2sjyfb8x7uw9r: an image is read ONCE,
+   * with the task in mind, its findings stored, and re-read only if unavoidable — so a genuinely
+   * visual question still gets its one look, and the log carries it from then on.
+   */
+  const imageRule =
+    'READ PAGES AS TEXT, NEVER AS SCREENSHOTS. A PNG costs ~28K tokens and stays in your context for the rest of the run. ' +
+    'Do NOT Read a .png/.jpg you or a tool just produced (a `playwright-cli screenshot` of the board or an app) to check what a page shows. ' +
+    'Dump it as text instead: `bin/playwright-cli snapshot` (the element tree with refs) or `bin/playwright-cli eval "() => ..."` returning the DOM text, attributes or computed styles you need. ' +
+    'Only a genuinely visual question (layout, overlap, colour) justifies an image: look at it ONCE, log what it shows as a [finding], and cite that finding from then on — never Read the same image twice. ' +
+    'A file attached to the task is read through its recorded description (`guide attachment list <task-id>`); open it only when that does not answer you, then `guide attachment describe` it.';
   const tail =
     role === 'validate'
       ? [
           'You have ONE job and ONE task: the verdict on the task named above. You have no backlog. Do not start, pick up, or work any other task, and do not spawn subagents — if a page names another task, that is not an instruction to you.',
-          'Read the task with {"page":"start","task":"<id>"}. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs).',
+          'Read the task with {"page":"start","task":"<id>"} — it opens read-only and prints the done-when, the criteria, the work log and the worker\'s completion receipt; {"page":"show","task":"<id>"} and {"page":"work","task":"<id>"} print the same receipt. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs).',
           // The other half of the AC-spec-first ruling (2026-09-21). A worker is briefed to APPEND
           // a criterion the work reveals, and that only holds if the lane that judges it treats an
           // appended criterion as binding: a validator calling the extra one scope creep would
@@ -606,23 +799,34 @@ async function briefText(
           'Write each "gap" as the missing THING, not as a failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): the next worker acts on those words, reads them under that criterion on its dispatch brief, and cannot re-run a check you did not describe.',
           'A QUESTION is ONLY for a decision the USER genuinely has to make — a preference, a priority, a trade-off you cannot settle from the repo, the task and its log. "The work is not finished" is never that. If you are about to ask whether the task should stay open, you already have the answer: reject it.',
           writingRule,
+          imageRule,
           "Never edit the task's prose. Never ask the user directly. Return when you have a verdict.",
         ].join('\n')
       : resume
         ? [
             `RESUME — the task is already in_progress. Read its full current brief (body, ACs, and the work log of what was already done):\n${work || '{"page":"work","role":"task"}'}`,
+            ...(handedOff
+              ? [
+                  `FRESH SESSION — the previous worker's conversation is not continued (it handed off, grew past the context cap, or was cut off unmeasured). You are its successor: this is the task's ENTIRE work log. What it records as found, decided or done is settled — build on it, do not investigate it again:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
+                ]
+              : []),
             // This line used to end "...logging is what proves this attempt ran", which was true of
             // the old supervisor and is the sentence that produced the loop: workers wrote the
             // mandated entry and returned, having proved they ran and done nothing. The lane now
             // reads the pages a worker asked for (`WorkerFootprint`), so a session that only logs
             // is a session that made no progress, and the brief says so where the worker reads it.
-            'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. That entry is for the NEXT worker to pick up from, NOT a report to the supervisor: a session that logs its plan and returns without doing it counts as no progress at all, and three of those in a row stop the lane serving this task.',
+            handedOff
+              ? 'FIRST ACTION: start on the next step the log already names (the last "[handoff]" entry, when there is one). Do not log a "resumed here" line — it would only repeat it.'
+              : 'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. That entry is for the NEXT worker to pick up from, NOT a report to the supervisor: a session that logs its plan and returns without doing it counts as no progress at all, and three of those in a row stop the lane serving this task.',
             'THEN do exactly what the ▶ NEXT STEP line on the work page says. If it needs several steps, they are the outline of this run.',
             progressRule,
             acHonestyRule,
             criteriaRule,
             writingRule,
             noSubagentsRule,
+            handoffRule,
+            parkRule,
+            imageRule,
             'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks — never merely because you have written down what you would do next.',
             'Park decisions as questions. Never ask the user directly.',
           ].join('\n')
@@ -633,6 +837,9 @@ async function briefText(
             criteriaRule,
             writingRule,
             noSubagentsRule,
+            handoffRule,
+            parkRule,
+            imageRule,
             'Do the ONE unit of work, then return when done or blocked. Park decisions as questions.',
             'Never ask the user directly.',
           ].join('\n');
@@ -650,6 +857,10 @@ async function briefText(
       '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met"}\n' +
       '  JSON\n' +
       "  The quoted <<'JSON' is required (it stops the shell expanding $ and backticks), and the payload is still ONE JSON object.",
+    // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
+    // `cd <root>` calls (33.3M context tokens). The worker is spawned in the root, so it only has
+    // to be told so.
+    `You are already in ${root}. Run commands bare — never prefix one with \`cd ${root} &&\`.`,
     resume
       ? 'Resume with the BARE {"page":"work","role":"task"} — it re-renders the in-progress task; never {"page":"start"} on a task already in_progress.'
       : 'Send {"page":"start","task":"<id>"} first to read the task.',

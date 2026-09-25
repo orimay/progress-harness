@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from 'node:path';
 import { DateTime, type RecordId, type Surreal } from 'surrealdb';
 import { type Static, Type } from 'typebox';
 import { Value } from 'typebox/value';
@@ -36,28 +37,59 @@ import {
   unlinkContext,
   unsupersedeContext,
 } from './db/context.ts';
-import { findProjectRoot } from './db/daemon.ts';
-import { ringChangeBell } from './db/guide-dir.ts';
+import { connectDb, findProjectRoot } from './db/daemon.ts';
+import { createMemDb } from './db/engine.ts';
+import {
+  collectMoveBundle,
+  heldTasks,
+  type MoveBundle,
+  triagingMessages,
+  removeBundle,
+  seedFrom,
+  writeBundle,
+} from './db/folder-move.ts';
+import { hasGuideDir, ringChangeBell } from './db/guide-dir.ts';
+import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
 import {
   appendMessageToTask,
   claimMessageForTriage,
   findIdenticalMessages,
+  approveFinding,
+  disapproveFinding,
+  dismissFinding,
+  editFinding,
+  deleteMessage,
+  editMessageText,
+  FINDING_KINDS,
+  type FindingKind,
   findMessageByShortId,
   getMessagesForTask,
   getTasksLinkingMessage,
+  holdFinding,
+  INBOX_QUERY,
+  type InboxMessageRow,
+  inboxState,
   listClaudeMessages,
   listFulfillmentReadyMessages,
+  listHeldFindings,
+  listParkedFindings,
   listUnprocessedMessages,
+  requeueUntaskedMessages,
   markMessageAddressed,
   markMessageDuplicateOf,
   markMessageProcessed,
   markMessageTriageStarted,
   markMessageUnprocessed,
+  parkFinding,
+  parseMessageRef,
   recordMessageAcMet,
   recordMessageVerdictBy,
   recordMessageVerdictReason,
+  releaseMessage,
   saveMessageAcs,
+  takeOverMessage,
   TRIAGE_LEASE_MS,
+  unholdFinding,
 } from './db/messages.ts';
 import {
   acknowledgeNote,
@@ -76,12 +108,21 @@ import {
   addTopicEntry,
   deleteTopicEntry,
   findTopicAnswer,
+  groupTopicEntriesByTag,
   findTopicEntryById,
+  listAllTopicEntries,
   listTopicEntries,
   listTopicEntriesForTags,
   listTopicTags,
   normalizeTopicTag,
+  normalizeTopicTags,
+  pickRuleTag,
+  questionTopicTags,
   rankTopicsFor,
+  ruleTextProblem,
+  topicTitle,
+  topicTitleWithTags,
+  TRIGGER_TAGS,
 } from './db/topics.ts';
 import { embeddingText } from './embed.ts';
 import { readSessionState, takeSessionState, writeSessionState } from './db/session-state.ts';
@@ -109,6 +150,7 @@ import {
   dependencyChain,
   effectiveState,
   effectiveStatesFor,
+  isLiveState,
   type EffectiveTaskState,
   explainPick,
   findMergeCandidates,
@@ -194,6 +236,8 @@ import {
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
 import { changedFiles, skipValidation } from './skip-validation.ts';
+import { parseUserEffect, touchesHarnessTree, userEffectStamp } from './user-effect.ts';
+import { splitDoneWhen } from './done-when.ts';
 
 /**
  * `guide step '<json>'` — the STATELESS agent protocol, guide-cli's ONLY agent interface
@@ -377,6 +421,12 @@ interface StepState {
   template?: PartDraft[];
   targets?: string[];
   no_work?: boolean;
+  /** `triage` only: a STANDING RULE the message states, filed into the topic index under `tags`
+   * (each an existing tag, or a new one that follows `{"help":"topic"}`) with `text` opening on a short
+   * title line. Rides along with any verdict on the pinned head — a rule-only message pairs it
+   * with the zero-work close. An ARRAY files several: one message may state several rules, and
+   * they are filed all-or-nothing. */
+  rule?: TriageRule | TriageRule[];
   /** `triage` only: the RECORDING EXIT for a message that is not the queue head — the short id of
    * the earlier message (or the task) that already covers it. Writes the link and dispositions the
    * message, so a worker that can SEE its item is already covered says so in one call instead of
@@ -432,6 +482,10 @@ interface StepState {
    * verification. The default (absent, or `true`) is the UMBRELLA reading: the parent owns the
    * subtree and cannot finish before it does. */
   subtreeOwned?: boolean;
+  /** `complete` only, required when the task names the harness tree: what the user sees, as
+   * `reload: <what shows after Reload Window>` or `none: <why nothing user-visible changed>`.
+   * See tracker/user-effect.ts. */
+  userEffect?: string;
   /** `complete` only, when `task.pending_review` is set (new AC/context arrived mid-progress —
    * see TaskRecord.pending_review): explicit confirmation the worker re-read the change and
    * reconciled against it. Required before `complete` will clear the flag and move to `done`. */
@@ -474,6 +528,9 @@ interface StepState {
    * every entry. The ONLY selector for removing one — positions in a tag's list drift as entries
    * are appended, the same id-not-position rule `question` and `noteId` follow. */
   topicId?: string;
+  /** `topic` only: the entry handles to load IN FULL after reading a tag's titles — the second
+   * half of the two-step lookup. */
+  topicIds?: string | string[];
   /**
    * `question` only: "the topics this task carries do NOT answer this — park it for the user
    * anyway". The override on the topic-answer path (`resolveQuestionFromTopics`), and the reason
@@ -501,6 +558,8 @@ interface StepState {
   why?: string;
   on?: string | string[];
   position?: number;
+  /** `move-folder` only: the folder (a tracker root) the task or message moves to. */
+  folder?: string;
   /** `null` is a VALUE here, distinct from absent: `move` reads it as "lift to root", while
    * absent means "not told yet" and re-prompts. */
   parent?: null | string;
@@ -513,11 +572,36 @@ interface StepState {
   ignoreDuplicates?: boolean;
   duplicateAction?: 'create' | 'link' | 'merge';
   duplicateTarget?: string;
+  /** `capture` only: the task this filing is follow-up work FOR — the new task takes on every
+   * message that task is linked to, so those messages' fulfillment boards list it and wait. */
+  followUpOf?: string;
   allMessages?: boolean;
   role?: 'task' | 'triage';
   /** `enrich` only — see the schema field: the write is the USER's, so it always reaches the
    *  worker holding the task, which an unlabelled (holder-shaped) caller deliberately does not. */
   fromUser?: boolean;
+  /** `park` only: what the finding reports — one of `FINDING_KINDS`. */
+  kind?: string;
+  /** `findings` only: parked findings the user approves into triage / dismisses, takes an
+   *  approval back from (`disapprove`), or puts on / takes off hold. */
+  approve?: string | string[];
+  dismiss?: string | string[];
+  disapprove?: string | string[];
+  hold?: string | string[];
+  unhold?: string | string[];
+  /** `findings` only: the global autoaccept switch for parked findings. */
+  autoaccept?: boolean;
+  /** `findings` only: the user's standing capture policy ("" clears it). */
+  policy?: string;
+  /** `inbox`: the untriaged message the user rewrites to `text`. `findings`: the undecided finding
+   *  whose `text` and/or context (`note`, "" clears it) the user changes. */
+  edit?: string;
+  /** `inbox` only: the message the user takes over from triage to edit it. */
+  takeover?: string;
+  /** `inbox` only: the taken-over message the user sends back to triage. */
+  release?: string;
+  /** `inbox` only: the untriaged message the user deletes — previewed until `confirm` is true. */
+  delete?: string;
   /**
    * READ-ONLY CALL: render the page, claim nothing. The stop gates run a bare `step` on EVERY stop
    * purely to build their block message (`hooks/nonstop.sh`, `hooks/subagent.sh`) — and both of the
@@ -549,6 +633,15 @@ interface StepState {
 // almost all optional, not a per-page contract, so there is no `<page>` schema to print. The
 // per-page contract an agent needs is the prose in HELP_TOPICS (`{"help":"<page>"}`) plus the
 // STEP line every response echoes back as the template for the next call.
+
+/** One standing rule a triage call files into the topic index — see `StepState.rule`. `tag` is the
+ *  single-tag form it had before `tags`, still read so an older prompt's call is not refused. */
+const $TriageRule = Type.Object({
+  tags: Type.Optional(Type.Array(Type.String())),
+  tag: Type.Optional(Type.String()),
+  text: Type.Optional(Type.String()),
+});
+type TriageRule = { tags?: string[]; tag?: string; text?: string };
 
 const $PartDraft = Type.Object({
   summary: Type.Optional(Type.String()),
@@ -624,6 +717,7 @@ const StepSchema = Type.Object(
     template: Type.Optional(Type.Array($PartDraft)),
     targets: Type.Optional(Type.Array(Type.String())),
     no_work: Type.Optional(Type.Boolean()),
+    rule: Type.Optional(Type.Union([$TriageRule, Type.Array($TriageRule)])),
     covered_by: Type.Optional(Type.String()),
     depth: Type.Optional(Type.Integer({ minimum: 0 })),
     messages: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
@@ -639,6 +733,7 @@ const StepSchema = Type.Object(
     acGaps: Type.Optional(Type.Array($AcGapDraft)),
     acCoverage: Type.Optional(Type.Array($AcCoverage)),
     subtreeOwned: Type.Optional(Type.Boolean()),
+    userEffect: Type.Optional(Type.String()),
     acknowledgeReview: Type.Optional(Type.Boolean()),
     fulfilled: Type.Optional(Type.Boolean()),
     acVerdicts: Type.Optional(Type.Array($AcVerdict)),
@@ -652,6 +747,7 @@ const StepSchema = Type.Object(
     note: Type.Optional(Type.String()),
     noteId: Type.Optional(Type.String()),
     topicId: Type.Optional(Type.String()),
+    topicIds: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     escalate: Type.Optional(Type.Boolean()),
     acknowledge: Type.Optional(Type.Boolean()),
     to: Type.Optional(Type.String()),
@@ -664,6 +760,7 @@ const StepSchema = Type.Object(
     why: Type.Optional(Type.String()),
     on: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     position: Type.Optional(Type.Integer()),
+    folder: Type.Optional(Type.String()),
     parent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     children: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     help: Type.Optional(Type.String()),
@@ -674,6 +771,7 @@ const StepSchema = Type.Object(
     ignoreDuplicates: Type.Optional(Type.Boolean()),
     duplicateAction: Type.Optional(Type.Enum({ create: 'create', merge: 'merge', link: 'link' })),
     duplicateTarget: Type.Optional(Type.String()),
+    followUpOf: Type.Optional(Type.String()),
     allMessages: Type.Optional(Type.Boolean()),
     /**
      * THE LANE THE CALLER IS, and every lane the harness runs has to be namable here. `validate`
@@ -698,6 +796,18 @@ const StepSchema = Type.Object(
      * have to be excluded from every one of them.
      */
     fromUser: Type.Optional(Type.Boolean()),
+    kind: Type.Optional(Type.String()),
+    approve: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    dismiss: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    disapprove: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    hold: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    unhold: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    autoaccept: Type.Optional(Type.Boolean()),
+    policy: Type.Optional(Type.String()),
+    edit: Type.Optional(Type.String()),
+    takeover: Type.Optional(Type.String()),
+    release: Type.Optional(Type.String()),
+    delete: Type.Optional(Type.String()),
     probe: Type.Optional(Type.Boolean()),
     actor: Type.Optional(Type.String()),
     limit: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -1027,6 +1137,7 @@ const PAGE_FIELDS = {
     'confirm',
     'no_work',
     'reason',
+    'rule',
     'covered_by',
     'probe',
     'duplicateAction',
@@ -1048,6 +1159,7 @@ const PAGE_FIELDS = {
     'ignoreDuplicates',
     'duplicateAction',
     'duplicateTarget',
+    'followUpOf',
   ],
   'start': ['task', 'verify', 'qualityReview', 'allMessages'],
   'work': ['task'],
@@ -1061,6 +1173,7 @@ const PAGE_FIELDS = {
     'acCoverage',
     'acDecisions',
     'subtreeOwned',
+    'userEffect',
     'acknowledgeReview',
     'allMessages',
   ],
@@ -1084,11 +1197,15 @@ const PAGE_FIELDS = {
   'reject': ['task', 'acGaps', 'reason'],
   'session-status': [],
   'next': [],
-  'extend': ['task', 'ask', 'summary', 'verify'],
+  'extend': ['task', 'ask', 'summary', 'verify', 'acs'],
   'enrich': ['task', 'note', 'fromUser'],
   'show': ['task'],
   'writes': ['actor'],
   'progress': ['task', 'text'],
+  'handoff': ['task', 'text'],
+  'park': ['task', 'text', 'kind'],
+  'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
+  'inbox': ['edit', 'text', 'takeover', 'release', 'delete', 'confirm', 'fromUser'],
   'ac': ['task', 'acChecks'],
   'revise': ['task', 'body', 'title', 'summary', 'verify', 'tags', 'acs', 'acDrops', 'confirm'],
   'delete': ['task', 'confirm'],
@@ -1097,15 +1214,17 @@ const PAGE_FIELDS = {
   'correct-context': ['context', 'to', 'clear'],
   'correct-note': ['task', 'note', 'text'],
   'supersede-note': ['task', 'note', 'to', 'clear'],
+  'delete-note': ['task', 'note', 'confirm'],
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
-  'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags'],
+  'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags', 'topicIds'],
   'questions': ['question'],
   'expiring': ['limit'],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
+  'move-folder': ['task', 'message', 'folder', 'confirm'],
   'merge': ['task', 'to', 'confirm', 'separate', 'why'],
   'group': ['parent', 'children', 'confirm', 'ask', 'summary'],
   'order': [],
@@ -1500,8 +1619,16 @@ async function notifyRunningAgent(
 async function flushChangeNotice(db: Surreal, id: TaskRecord['id']): Promise<void> {
   const notice = await takeChangeNotice(db, id);
   if (notice === '') return;
+  const sid = shortId(id);
   console.log('⚠ CHANGED WHILE YOU WORKED IT — shown once, act on it before continuing:');
   for (const line of notice.split('\n')) console.log(`  ${line}`);
+  // Receiving it silently is not enough (msg 0b1l5rqlwtixwsvb9yng: the worker "adjusts ACs or
+  // actions it is doing or thoughts"), so the notice names the two writes that make the
+  // adjustment visible to the user and the validator.
+  console.log(
+    `  Reconcile before your next edit: add any criterion it implies ({"page":"revise","task":"${sid}","acs":["..."]}) ` +
+      `and log what it changes in your plan ({"page":"progress","task":"${sid}","text":"[decision] ..."}).`,
+  );
   console.log('');
 }
 
@@ -1920,6 +2047,29 @@ async function renderRepeatPrecedent(db: Surreal, m: MessageRecord, msgSid: stri
   console.log('');
 }
 
+/**
+ * A parked finding is an AGENT's words, not the user's ask: say so, and put the user's capture
+ * policy in front of the triage run, which is the lane that applies it — a finding the policy says
+ * to ignore gets a no-work verdict instead of a task.
+ */
+async function renderFindingProvenance(db: Surreal, m: MessageRecord): Promise<void> {
+  const from = m.task_context ? ` while working on task ${shortId(m.task_context)}` : '';
+  console.log('');
+  console.log(
+    `This is a FINDING an agent parked${from} (kind: ${m.finding_kind ?? 'other'}), not the user's words.`,
+  );
+  if (m.finding_note) {
+    console.log("The user added context to it — weigh it as the user's words:");
+    console.log(`  ${m.finding_note.split('\n').join('\n  ')}`);
+  }
+  const { policy } = await readFindingSettings(db);
+  if (policy === '') return;
+  for (const line of findingPolicyLines(policy)) console.log(line);
+  console.log(
+    'Apply it: a finding the policy says to ignore gets "no_work": true with the policy as "reason".',
+  );
+}
+
 async function renderTriagePage(
   db: Surreal,
   m: MessageRecord,
@@ -1945,6 +2095,7 @@ async function renderTriagePage(
   console.log(stepLine(triageEcho(msgSid, { ...state, resolved })));
   console.log('');
   if (note) console.log(`${note}\n`);
+  if (m.requeue_reason) console.log(`↻ ${m.requeue_reason}\n`);
   console.log(fencedMessage(m));
   // Files that came WITH the ask — a pasted screenshot above all. Printed HERE and not only on
   // `show`/`start` because triage is the FIRST reader: it writes the task and its ACs from this
@@ -1953,6 +2104,11 @@ async function renderTriagePage(
   // LLM asks about them"). Listed, never dumped — same describe-once listing every reader gets.
   const msgAttachments = attachmentListing(await attachmentsForMessage(db, m));
   if (msgAttachments !== '') console.log(msgAttachments);
+  if (m.author === 'agent') await renderFindingProvenance(db, m);
+  if (m.guidance) {
+    console.log('');
+    for (const line of await guidanceLines(db, msgSid)) console.log(line);
+  }
   console.log('');
   console.log(
     linked.length === 0
@@ -1968,6 +2124,22 @@ async function renderTriagePage(
     );
     console.log(
       'If zero work from this message, send: {"page":"triage","message":"<id>","acs":[],"no_work":true,"reason":"<why>"}',
+    );
+    console.log('');
+    console.log(
+      'A request expects WORK DONE, not research. Each AC names the outcome the USER will see',
+    );
+    console.log(
+      '("the Harness shows topic rules and lets me add one"), never a step toward it ("compare X',
+    );
+    console.log(
+      'with Y", "decide whether…", "fix or file"). Research the ask needs is filed AS A TASK',
+    );
+    console.log(
+      "(extract it), never written as the message's criteria. A message with criteria but no",
+    );
+    console.log(
+      'linked task is not triaged — the tracker sends it back here. Only no_work keeps it out.',
     );
     console.log('');
     console.log(
@@ -1990,6 +2162,8 @@ async function renderTriagePage(
       'Earlier msg dup = deliberate re-ask: count in full. Chain context: {"page":"chain","depth":N}',
     );
     console.log('');
+    // A guidance message already carries its own extraction prompt, printed under the message.
+    if (!m.guidance) for (const line of await triageRuleLines(db, msgSid)) console.log(line);
     console.log('{"help":"triage"} explains AC-first. {"help":"contract"} = task rules.');
   } else {
     console.log(renderAcBoard(state.acs, resolved));
@@ -2056,6 +2230,80 @@ async function renderTriagePage(
   }
   console.log('');
   console.log(`${remaining} other message(s) still in queue.`);
+}
+
+/**
+ * The STANDING-RULE exit, printed with the tags the index already carries so the worker reuses one
+ * before coining one. A message like "all testing must be black-box only" is a rule for every later
+ * task, and without this prompt it only ever became a task criterion or a zero-work close.
+ */
+async function triageRuleLines(db: Surreal, msgSid: string): Promise<string[]> {
+  return [
+    'States a STANDING RULE (a convention for all later work, e.g. "all testing must be black-box only")?',
+    'File it into the topic index on any triage call — a rule-only message pairs it with the zero-work close:',
+    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"standing rule, filed to the topic index","rule":{"tags":["<tag>"],"text":"<Short declarative title>\\n<the full rule>"}}`,
+    '  Several rules in one message: send "rule" as an array, one {"tags","text"} each.',
+    ...(await ruleWritingLines(db)),
+    '',
+  ];
+}
+
+/**
+ * GUIDANCE the user wrote on the Harness Guidance tab: standing guidance by construction, with no
+ * tag or title — the worker splits it into topic-index entries itself (user notes dx9419f4,
+ * dx1d4e5b, dx5277e1). Printed right under the message, so it is the first instruction read.
+ */
+async function guidanceLines(db: Surreal, msgSid: string): Promise<string[]> {
+  return [
+    'GUIDANCE FOR AGENTS — the user wrote this on the Harness Guidance tab. It is standing guidance,',
+    'not a request for work. Split it into topic-index entries YOURSELF (the user gave no tag or',
+    'title), file them, and close the message in the same call.',
+    '  ENTRIES — one per independent rule. Two unrelated instructions are two entries; one rule with',
+    '    its reasons and examples is one entry.',
+    ...(await ruleWritingLines(db)),
+    'Send every entry in ONE call:',
+    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"guidance filed to the topic index","rule":[{"tags":["<tag>"],"text":"<Title>\\n<the rule>"}]}`,
+    'Part of it asks for work instead of stating a rule? Triage that part as usual, and send "rule"',
+    'on the same call.',
+  ];
+}
+
+/**
+ * HOW TO WRITE AN ENTRY — tag, title, rule — with the index's own tags beside it, so a tag is
+ * judged against what exists. The tag test is `TAG_PROMPT`'s in
+ * `packages/memory-cli/src/commands/curate-prompts.ts`; its no-meta rule has the one exception
+ * decided on task `keqagyxkc6fw9w5iappx`: the trigger tags, which code names.
+ */
+async function ruleWritingLines(db: Surreal): Promise<string[]> {
+  const byTag = groupTopicEntriesByTag(await listAllTopicEntries(db));
+  const tags = [...byTag.keys()].sort();
+  return [
+    '  TAGS — reuse first. Test each candidate: would an agent about to do this kind of work look',
+    '    under it, and does it keep unrelated rules out?',
+    '    Give a rule SEVERAL tags when it governs several subjects an agent would look under',
+    '    separately ("Touch targets are 44px or larger" is both "focus-assistant/ui" and "a11y");',
+    '    a task carrying any of them is briefed with it. One tag when one subject covers it.',
+    '    A new tag is lowercase-hyphenated, one subject, broad enough to gather more rules: "test",',
+    '    not "blackbox-test-for-login", not "code". Scope it "<area>/<subject>" only when the rule',
+    '    holds for one area alone ("focus-assistant/ui"). Never vague ("misc", "important",',
+    '    "general"), never about the index ("rule", "topic", "guidance"), never a plural or scope',
+    '    twin of a tag below.',
+    '  TITLE — the first line, 100 characters at most: the rule itself as a declarative statement',
+    '    ("Tests are black-box only"), never a heading ("Testing", "About tests").',
+    '  RULE — the lines under the title: what to do and when it applies, with the user\'s reason',
+    '    when they gave one. Imperative and checkable, in the user\'s terms; add nothing they did',
+    '    not say.',
+    tags.length === 0
+      ? '  The index has no tags yet — every tag you send is new.'
+      : '  Tags in the index — entries · first title:',
+    ...tags.map(tag => {
+      const entries = byTag.get(tag) ?? [];
+      return `    "${tag}" (${entries.length}) — ${entries[0] ? topicTitleWithTags(entries[0]) : ''}`;
+    }),
+    `  Trigger tags name a moment, not a subject: ${TRIGGER_TAGS.map(t => `"${t}"`).join(', ')} — read on`,
+    '    every question a worker raises, whatever its task\'s tags. File under it a rule that',
+    '    should settle questions.',
+  ];
 }
 
 /** Does this triage call carry a WRITE, or is it just asking about a message? A payload that has
@@ -2159,6 +2407,86 @@ async function answerOffHeadMessage(
   );
   console.log('');
   console.log(`Read what it follows: {"page":"chain","message":"${named}"}.`);
+  return 0;
+}
+
+/**
+ * `rule` on a triage call — the message states a STANDING RULE ("all testing must be black-box
+ * only"), so it is filed into the topic index, where every task carrying the tag is briefed from
+ * it, instead of dying with the message. The tag must be one the index carries or a new one that
+ * follows `{"help":"topic"}` (`pickRuleTag`), and the text must open on a title line
+ * (`ruleTextProblem`). Returns non-zero after printing the refusal; 0 once the entry is filed.
+ */
+async function fileTriageRule(
+  db: Surreal,
+  state: StepState,
+  message: MessageRecord,
+  pinned: boolean,
+): Promise<number> {
+  const msgSid = shortId(message.id);
+  const echo = { page: 'triage', message: msgSid, rule: state.rule };
+  const help = '{"help":"topic"} = how to pick the tag and write the text.';
+  if (!pinned)
+    return promptError(
+      { page: 'triage', message: msgSid },
+      '"rule" must pin the message that states it — nothing was filed.',
+      `Resend with "message": "${msgSid}".`,
+      help,
+    );
+  const rules = state.rule === undefined ? [] : Array.isArray(state.rule) ? state.rule : [state.rule];
+  if (rules.length === 0)
+    return promptError(echo, '"rule" is an empty list — nothing was filed.', 'Send one {"tags","text"} per rule, or leave "rule" out.', help);
+  const existing = (await listTopicTags(db)).map(t => t.tag);
+  // Every rule is checked before any is filed: a refusal on the third must not leave the first two
+  // in the index while the message stays open, to be filed again on the retry.
+  const known = [...existing];
+  const checked: { tags: string[]; text: string }[] = [];
+  for (const [i, rule] of rules.entries()) {
+    const which = rules.length > 1 ? `rule ${i + 1}: ` : '';
+    const asked = rule.tags ?? (rule.tag === undefined ? [] : [rule.tag]);
+    if (asked.length === 0)
+      return promptError(echo, `${which}no tag given. Nothing was filed.`, 'Send "tags": ["<tag>", ...] — one or more.', help);
+    const tags: string[] = [];
+    for (const tag of asked) {
+      const picked = pickRuleTag(tag, known);
+      if ('refused' in picked)
+        return promptError(
+          echo,
+          `${which}${picked.refused} Nothing was filed.`,
+          existing.length === 0
+            ? 'The index has no tags yet — coin one broad subject, e.g. "test".'
+            : `Tags the index carries: ${existing.map(t => `"${t}"`).join(', ')}.`,
+          help,
+        );
+      if (!tags.includes(picked.tag)) tags.push(picked.tag);
+      if (!known.includes(picked.tag)) known.push(picked.tag);
+    }
+    const text = rule.text ?? '';
+    const problem = ruleTextProblem(text);
+    if (problem)
+      return promptError(echo, `${which}${problem} Nothing was filed.`, 'Send "text" as "<Title line>\n<the full rule>".', help);
+    checked.push({ tags, text });
+  }
+  for (const { tags, text } of checked) {
+    // Guidance keeps its link to the message it was split from, so the Guidance tab can show the
+    // entries together and regenerate them from adjusted words.
+    const source = message.guidance ? message.id : undefined;
+    const { entry, created } = await addTopicEntry(db, { tags, text, source });
+    const where = tags
+      .map(tag =>
+        existing.includes(tag)
+          ? `existing tag "${tag}"`
+          : (TRIGGER_TAGS as readonly string[]).includes(tag)
+            ? `trigger tag "${tag}"`
+            : `NEW tag "${tag}"`,
+      )
+      .join(' + ');
+    console.log(
+      created
+        ? `✓ rule filed under ${where} as [${shortId(entry.id)}] "${topicTitle(entry)}".`
+        : `✓ rule already filed under ${where} as [${shortId(entry.id)}] — identical text, nothing written twice.`,
+    );
+  }
   return 0;
 }
 
@@ -2309,6 +2637,14 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   // loser is REFUSED. A probe never claims, for the same reason it never stamps the heartbeat.
   if (state.probe !== true) {
     const claim = await claimMessageForTriage(db, message.id);
+    if (claim.byUser === true) {
+      return promptError(
+        { page: 'triage', message: msgSid },
+        `msg:${msgSid} was taken over by the user to edit it. Nothing was written.`,
+        'Return: it comes back to the triage queue when the user sends it back, with their new words.',
+        '{"help":"triage"} = AC-first process.',
+      );
+    }
     if (!claim.held) {
       const heldFor = claim.since
         ? ` — checked out ${Math.max(0, Math.round((Date.now() - msOf(claim.since)) / 60000))} min ago`
@@ -2335,6 +2671,12 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         '{"help":"acs"} = AC-first: list all independently verifiable outcomes.',
       );
     }
+  }
+  // A standing rule the message states goes to the topic index — filed before the verdict so a
+  // refused tag or title stops the call with nothing written.
+  if (state.rule !== undefined) {
+    const code = await fileTriageRule(db, state, message, pinned);
+    if (code !== 0) return code;
   }
   // The board is ON RECORD, not in-request. A call that states `acs` writes them to the message;
   // a call that omits them reads the recorded board back, so a triage run states its board once
@@ -2549,6 +2891,16 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         `"done" refused — AC(s) ${claimedOnly.join(', ')} are resolved by your "resolved" claim alone; no task carries them.`,
         `Nothing would track ${claimedOnly.length === 1 ? 'that demand' : 'those demands'} once the message leaves the queue. Give ${claimedOnly.length === 1 ? 'it' : 'each'} a task first ({"page":"triage","message":"${msgSid}","ac":${claimedOnly[0]},"triage":"extract"|"link",...}) — or, if the work is genuinely finished with no task needed, re-send this call with "confirm":true to record that on your word.`,
         '{"help":"triage"} = AC-first. {"help":"acs"} = indexing.',
+      );
+    }
+    // A message with criteria and no linked task is not triaged: `requeueUntaskedMessages` would
+    // send it straight back, so the verdict is refused here instead of looping through the queue.
+    if (linkedTasks.length === 0) {
+      return promptError(
+        { page: 'triage', message: msgSid, triage: 'done' },
+        `"done" refused — msg:${msgSid} has ${acs.length} criteri${acs.length === 1 ? 'on' : 'a'} and no linked task, so none of its work would be filed.`,
+        `Give each criterion a task ({"page":"triage","message":"${msgSid}","ac":1,"triage":"extract"|"link",...}), or, if the message owes no work, close it explicitly: {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"<why>"}.`,
+        '{"help":"triage"} = AC-first.',
       );
     }
     await markMessageProcessed(db, message.id);
@@ -3073,6 +3425,375 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
+// ─── parked findings (Claude messages) ─────────────────────────────────────
+
+/** The user's standing capture policy, as the lines a finding's parker and its triage read. */
+function findingPolicyLines(policy: string): string[] {
+  if (policy === '') return [];
+  return [
+    "The USER'S capture policy for findings — what to keep and what to discard:",
+    ...policy.split('\n').map(line => `  ${line}`),
+  ];
+}
+
+/**
+ * `park` — a worker files something it found that is NOT its task's work (a bug, a failing test,
+ * uncommitted leftovers, an improvement) as a Claude message, instead of fixing it in the wrong
+ * task or losing it. It waits for the user's approval before triage sees it, unless the user
+ * turned autoaccept on (`findings` page).
+ */
+async function runPark(db: Surreal, state: StepState): Promise<number> {
+  const settings = await readFindingSettings(db);
+  const kind = state.kind ?? 'other';
+  if (!(FINDING_KINDS as readonly string[]).includes(kind)) {
+    return promptError(
+      { page: 'park', kind },
+      `unknown "kind": "${kind}".`,
+      `Use one of: ${FINDING_KINDS.join(', ')}.`,
+      '{"help":"park"} = park a finding for triage.',
+    );
+  }
+  if (!state.text || state.text.trim() === '') {
+    console.log(stepLine({ page: 'park' }));
+    console.log('');
+    console.log(
+      'Step: park — file something you found that is NOT your task\'s work, so it becomes a task ' +
+        'of its own instead of scope creep or a lost note. Add "text" (what you found, where, and ' +
+        `how to see it) and "kind" (${FINDING_KINDS.join(' | ')}), plus "task": "<your task id>".`,
+    );
+    for (const line of findingPolicyLines(settings.policy)) console.log(line);
+    console.log(
+      settings.autoaccept
+        ? 'Autoaccept is ON: it goes straight to triage.'
+        : 'Autoaccept is OFF: it waits for the user to approve it before triage sees it.',
+    );
+    return 0;
+  }
+  let taskContext: RecordId<'task'> | undefined;
+  if (state.task !== undefined) {
+    const { task, error } = await resolveTask(db, state.task);
+    if (!task)
+      return promptError(
+        { page: 'park', task: state.task },
+        error ?? 'task not found.',
+        'Name the task you are working on, or omit "task".',
+        '{"help":"park"} = park a finding for triage.',
+      );
+    taskContext = task.id;
+  }
+  const message = await parkFinding(db, state.text.trim(), kind as FindingKind, taskContext);
+  const sid = shortId(message.id);
+  console.log(
+    message.approved_at === undefined
+      ? `✓ parked msg:${sid} (${kind}) — waiting for the user to approve it for triage. Carry on with your own task.`
+      : `✓ parked msg:${sid} (${kind}) — autoaccept is on, so it is queued for triage. Carry on with your own task.`,
+  );
+  for (const line of findingPolicyLines(settings.policy)) console.log(line);
+  return 0;
+}
+
+/**
+ * `findings` — the USER's side of parked findings: list the ones waiting and on hold, approve them
+ * into triage, take an approval back before triage has it, hold or release them, dismiss them, and
+ * set autoaccept and the capture policy. Every write needs `"fromUser": true` — an agent approving
+ * its own finding would defeat the gate.
+ */
+async function runFindings(db: Surreal, state: StepState): Promise<number> {
+  const approve = normalizeList(state.approve);
+  const dismiss = normalizeList(state.dismiss);
+  const disapprove = normalizeList(state.disapprove);
+  const hold = normalizeList(state.hold);
+  const unhold = normalizeList(state.unhold);
+  const writes =
+    approve.length > 0 ||
+    dismiss.length > 0 ||
+    disapprove.length > 0 ||
+    hold.length > 0 ||
+    unhold.length > 0 ||
+    state.edit !== undefined ||
+    state.autoaccept !== undefined ||
+    state.policy !== undefined;
+  if (writes && state.fromUser !== true) {
+    return promptError(
+      { page: 'findings' },
+      'approving, dismissing, holding, editing and the findings settings are the USER\'s decisions.',
+      'An agent files a finding with {"page":"park"} and leaves the rest to the user.',
+      '{"help":"findings"} = the user\'s side of parked findings.',
+    );
+  }
+  const resolve = async (ids: string[]) => {
+    const found: MessageRecord[] = [];
+    for (const id of ids) {
+      const m = await findMessageByShortId(db, parseMessageRef(id) ?? id);
+      if (!m || m.author !== 'agent') return { missing: id, found };
+      found.push(m);
+    }
+    return { missing: undefined, found };
+  };
+  const toApprove = await resolve(approve);
+  const toDismiss = await resolve(dismiss);
+  const toDisapprove = await resolve(disapprove);
+  const toHold = await resolve(hold);
+  const toUnhold = await resolve(unhold);
+  const missing =
+    toApprove.missing ?? toDismiss.missing ?? toDisapprove.missing ?? toHold.missing ?? toUnhold.missing;
+  if (missing !== undefined) {
+    return promptError(
+      { page: 'findings' },
+      `"${missing}" is not a parked finding — nothing written (all-or-nothing).`,
+      'List the waiting ones: {"page":"findings"}.',
+      '{"help":"findings"} = the user\'s side of parked findings.',
+    );
+  }
+  // Edit first: "reword it, then approve it" is one request, and triage must read the new words.
+  if (state.edit !== undefined) {
+    const code = await runFindingEdit(db, state, state.edit);
+    if (code !== 0) return code;
+  }
+  if (state.autoaccept !== undefined)
+    await writeSetting(db, SettingKey.findingAutoaccept, String(state.autoaccept));
+  if (state.policy !== undefined)
+    await writeSetting(db, SettingKey.findingPolicy, state.policy.trim());
+  for (const m of toApprove.found) {
+    const done = await approveFinding(db, m.id);
+    console.log(
+      done
+        ? `✓ approved msg:${shortId(m.id)} — queued for triage.`
+        : `· msg:${shortId(m.id)} was not undecided (already approved or dismissed) — unchanged.`,
+    );
+  }
+  for (const m of toDismiss.found) {
+    const done = await dismissFinding(db, m.id, state.reason?.trim());
+    console.log(
+      done
+        ? `✓ dismissed msg:${shortId(m.id)} — out of the queue, kept for the record.`
+        : `· msg:${shortId(m.id)} was not undecided (already approved or dismissed) — unchanged.`,
+    );
+  }
+  for (const m of toDisapprove.found) {
+    const done = await disapproveFinding(db, m.id);
+    console.log(
+      done
+        ? `✓ disapproved msg:${shortId(m.id)} — out of the triage queue, waiting for your decision again.`
+        : `· msg:${shortId(m.id)} was not approved, or triage already has it — unchanged.`,
+    );
+  }
+  for (const m of toHold.found) {
+    const done = await holdFinding(db, m.id);
+    console.log(
+      done
+        ? `✓ held msg:${shortId(m.id)} — on hold: not queued for triage, not dismissed.`
+        : `· msg:${shortId(m.id)} was not waiting (on hold already, approved or dismissed) — unchanged.`,
+    );
+  }
+  for (const m of toUnhold.found) {
+    const done = await unholdFinding(db, m.id);
+    console.log(
+      done
+        ? `✓ released msg:${shortId(m.id)} from hold — waiting for your decision again.`
+        : `· msg:${shortId(m.id)} was not on hold — unchanged.`,
+    );
+  }
+  const settings = await readFindingSettings(db);
+  const parked = await listParkedFindings(db);
+  const held = await listHeldFindings(db);
+  const line = (m: MessageRecord) => {
+    const from = m.task_context ? ` (found during ${shortId(m.task_context)})` : '';
+    const note = m.finding_note ? `\n    your context: ${m.finding_note}` : '';
+    return `  msg:${shortId(m.id)}  [${m.finding_kind ?? 'other'}]${from}  ${m.text}${note}`;
+  };
+  console.log(stepLine({ page: 'findings' }));
+  console.log('');
+  console.log(
+    `Autoaccept: ${settings.autoaccept ? 'ON — parked findings go straight to triage' : 'OFF — each finding waits for approval'}.`,
+  );
+  console.log(
+    settings.policy === '' ? 'Capture policy: none set.' : `Capture policy:\n  ${settings.policy.split('\n').join('\n  ')}`,
+  );
+  console.log('');
+  if (parked.length === 0) console.log('No findings waiting for approval.');
+  else {
+    console.log(`${parked.length} finding(s) waiting for approval, oldest first:`);
+    for (const m of parked) console.log(line(m));
+  }
+  if (held.length > 0) {
+    console.log(`${held.length} finding(s) on hold, oldest first:`);
+    for (const m of held) console.log(line(m));
+  }
+  if (parked.length + held.length > 0) {
+    console.log('');
+    console.log(
+      'Approve: {"page":"findings","approve":["<id>"],"fromUser":true} · Dismiss: {"page":"findings","dismiss":["<id>"],"reason":"...","fromUser":true} · Hold: {"page":"findings","hold":["<id>"],"fromUser":true} · Release: {"page":"findings","unhold":["<id>"],"fromUser":true} · Edit: {"page":"findings","edit":"<id>","text":"...","note":"...","fromUser":true}',
+    );
+  }
+  return 0;
+}
+
+/** The `findings` page's `edit`: rewrite an undecided finding's `text` and/or set the user's
+ *  context on it (`note`). Returns the page's exit code — non-zero means nothing was written. */
+async function runFindingEdit(db: Surreal, state: StepState, ref: string): Promise<number> {
+  const help = '{"help":"findings"} = the user\'s side of parked findings.';
+  const m = await findMessageByShortId(db, parseMessageRef(ref) ?? ref);
+  if (!m || m.author !== 'agent') {
+    return promptError(
+      { page: 'findings' },
+      `"${ref}" is not a parked finding — nothing written.`,
+      'List the waiting ones: {"page":"findings"}.',
+      help,
+    );
+  }
+  const sid = shortId(m.id);
+  const text = state.text?.trim();
+  if (text === undefined && state.note === undefined) {
+    return promptError(
+      { page: 'findings', edit: sid },
+      'nothing to change — send the new words in "text", your context in "note", or both.',
+      'An empty "note" clears the context.',
+      help,
+    );
+  }
+  if (text === '') {
+    return promptError(
+      { page: 'findings', edit: sid },
+      '"text" is empty — a finding cannot be edited to nothing. Nothing written.',
+      'Send the new words in "text", or leave "text" out to change only the context.',
+      help,
+    );
+  }
+  if (!(await editFinding(db, m.id, { text, note: state.note?.trim() }))) {
+    return promptError(
+      { page: 'findings', edit: sid },
+      `msg:${sid} is already approved or dismissed — nothing written.`,
+      `An approval triage has not picked up can be taken back first: {"page":"findings","disapprove":["${sid}"],"fromUser":true}.`,
+      help,
+    );
+  }
+  console.log(`✓ edited msg:${sid}.`);
+  return 0;
+}
+
+/**
+ * THE USER'S HANDS ON THE UNTRIAGED MESSAGES — the Tasks view's edit / take over / send back /
+ * delete. `fromUser`-gated like `findings`: an agent rewriting, unholding or deleting the user's
+ * words would defeat both the words and the hold. Delete is confirm-gated like `delete-context`.
+ */
+async function runInbox(db: Surreal, state: StepState): Promise<number> {
+  const writes =
+    state.edit !== undefined ||
+    state.takeover !== undefined ||
+    state.release !== undefined ||
+    state.delete !== undefined;
+  if (writes && state.fromUser !== true) {
+    return promptError(
+      { page: 'inbox' },
+      'editing, taking over, releasing and deleting a message are the USER\'s moves.',
+      'An agent reads messages through triage, never rewrites them.',
+      '{"help":"inbox"} = the user\'s side of untriaged messages.',
+    );
+  }
+  const resolve = async (ref: string) => {
+    const m = await findMessageByShortId(db, parseMessageRef(ref) ?? ref);
+    return m && m.author !== 'claude' ? m : null;
+  };
+  const notFound = (ref: string) =>
+    promptError(
+      { page: 'inbox' },
+      `"${ref}" is not an untriaged message — nothing written.`,
+      'List them: {"page":"inbox"}.',
+      '{"help":"inbox"} = the user\'s side of untriaged messages.',
+    );
+  // Edit, then take over, then release: "save and send back" is ONE request, in that order.
+  if (state.edit !== undefined) {
+    const m = await resolve(state.edit);
+    if (!m) return notFound(state.edit);
+    const sid = shortId(m.id);
+    const text = state.text?.trim() ?? '';
+    if (text === '') {
+      return promptError(
+        { page: 'inbox', edit: sid },
+        '"text" is empty — a message cannot be edited to nothing. Nothing written.',
+        'Send the new words in "text".',
+        '{"help":"inbox"} = the user\'s side of untriaged messages.',
+      );
+    }
+    if (!(await editMessageText(db, m.id, text))) {
+      return promptError(
+        { page: 'inbox', edit: sid },
+        `msg:${sid} is being triaged or already triaged — nothing written.`,
+        `Take it over first: {"page":"inbox","takeover":"${sid}","fromUser":true}.`,
+        '{"help":"inbox"} = the user\'s side of untriaged messages.',
+      );
+    }
+    console.log(`✓ edited msg:${sid}.`);
+  }
+  if (state.takeover !== undefined) {
+    const m = await resolve(state.takeover);
+    if (!m) return notFound(state.takeover);
+    const sid = shortId(m.id);
+    console.log(
+      (await takeOverMessage(db, m.id))
+        ? `✓ took msg:${sid} over from triage — held out of the queue until it is released.`
+        : `· msg:${sid} is already triaged — unchanged.`,
+    );
+  }
+  if (state.release !== undefined) {
+    const m = await resolve(state.release);
+    if (!m) return notFound(state.release);
+    const sid = shortId(m.id);
+    console.log(
+      (await releaseMessage(db, m.id))
+        ? `✓ released msg:${sid} — back in the triage queue.`
+        : `· msg:${sid} was not taken over — unchanged.`,
+    );
+  }
+  if (state.delete !== undefined) {
+    const m = await resolve(state.delete);
+    if (!m || m.processed_at !== undefined) return notFound(state.delete);
+    const sid = shortId(m.id);
+    const linking = await getTasksLinkingMessage(db, m.id);
+    if (state.confirm !== true) {
+      console.log(stepLine({ page: 'inbox', delete: sid, fromUser: true }));
+      console.log('');
+      console.log(`Step: delete — msg:${sid} will be removed from the triage queue for good.`);
+      console.log(`  "${clampNotice(m.text)}"`);
+      console.log(
+        linking.length === 0
+          ? '  Linked from no task.'
+          : `  Linked from ${linking.length} task(s) — the link is stripped from each: ${linking
+              .map(t => shortId(t.id))
+              .join(', ')}`,
+      );
+      console.log('Add "confirm":true and re-send to delete. Nothing is removed yet.');
+      console.log(resendLine({ page: 'inbox', delete: sid, confirm: true, fromUser: true }));
+      return 0;
+    }
+    if (!(await deleteMessage(db, m.id))) {
+      return promptError(
+        { page: 'inbox', delete: sid },
+        `msg:${sid} is being triaged or already triaged — nothing removed.`,
+        `Take it over first: {"page":"inbox","takeover":"${sid}","fromUser":true}.`,
+        '{"help":"inbox"} = the user\'s side of untriaged messages.',
+      );
+    }
+    console.log(
+      `✓ deleted msg:${sid}` +
+        (linking.length === 0 ? '.' : ` (unlinked from ${linking.length} task(s)).`),
+    );
+  }
+  const [rows] = await db.query<[InboxMessageRow[]]>(INBOX_QUERY);
+  console.log(stepLine({ page: 'inbox' }));
+  console.log('');
+  if ((rows ?? []).length === 0) console.log('No untriaged messages.');
+  else {
+    console.log(`${rows.length} untriaged message(s), oldest first:`);
+    for (const r of rows) {
+      const who = r.author === 'agent' ? 'claude' : 'user';
+      console.log(`  msg:${shortId(r.id)}  [${who} · ${inboxState(r)}]  ${r.text}`);
+    }
+  }
+  return 0;
+}
+
 // ─── fulfillment flow (task done → message verified) ────────────────────────
 
 /** Unaddressed messages ready for a fulfillment verdict: no pending (open/in-progress/blocked)
@@ -3111,9 +3832,12 @@ function messageCriteria(m: MessageRecord): string[] {
  */
 function taskCriteria(task: TaskRecord): string[] {
   const acs = task.acs ?? [];
-  return acs.length > 0
-    ? acs
-    : [`done-when: ${task.verify ?? '(none recorded — state what proves this task is finished)'}`];
+  if (acs.length > 0) return acs;
+  // One criterion per separately checkable clause of the done-when — see `splitDoneWhen`.
+  const clauses = splitDoneWhen(task.verify ?? '');
+  return clauses.length > 0
+    ? clauses.map(c => `done-when: ${c}`)
+    : ['done-when: (none recorded — state what proves this task is finished)'];
 }
 
 /**
@@ -3195,6 +3919,23 @@ function lastVerificationStamp(t: TaskRecord): string | undefined {
     ?.split('\n')
     .map(l => `  ${l}`)
     .join('\n');
+}
+
+/**
+ * The worker's completion receipt, printed on the read-only pages a validator opens (`start`,
+ * `show`, `work`) for a task in `validating`. The validate brief tells it to re-run each criterion's
+ * `checked` and compare with its `result`, and those lines live only in the dx_notes stamp — which
+ * `noteLines` filters out as a receipt, so every read page used to print "Notes: none yet" here and
+ * a validator went grepping the source for it (msg:wbm0sjina9ohiv7occjd). Validating only: on an
+ * open or in-progress task the last stamp belongs to a completion that was since reopened.
+ */
+function completionReceiptLines(t: TaskRecord): string[] {
+  if (t.state !== 'validating') return [];
+  const stamp = lastVerificationStamp(t);
+  return [
+    "Worker's completion receipt — re-run each `checked`, compare what comes back with its `result`:",
+    stamp ?? '  (no completion stamp recorded — it reached validating without {"page":"complete"})',
+  ];
 }
 
 /**
@@ -3462,11 +4203,20 @@ async function renderFulfillmentPage(db: Surreal, m: MessageRecord, note?: strin
   console.log(stepLine({ page: 'fulfillment', message: shortId(m.id) }));
   console.log('');
   if (note) console.log(`${note}\n`);
-  console.log('Step: fulfillment — all tasks done. Request implemented IN FULL?');
+  // Read straight by id, this board is reachable while linked work is still open — a follow-up
+  // filed with `capture`'s "followUpOf" is exactly that — and must not claim it is all done.
+  const unfinished = linked.filter(t => isLiveState(t.state)).length;
+  console.log(
+    unfinished > 0
+      ? `Step: fulfillment — ${unfinished} linked task${unfinished === 1 ? '' : 's'} unfinished. No verdict until ${unfinished === 1 ? 'it lands' : 'they land'}.`
+      : 'Step: fulfillment — all tasks done. Request implemented IN FULL?',
+  );
   console.log(fencedMessage(m));
   console.log('');
   if (linked.length > 0) {
-    console.log(`Linked (done):\n${linked.map(t => taskRowFrom(t, linkedStates)).join('\n')}`);
+    console.log(
+      `Linked${unfinished > 0 ? '' : ' (done)'}:\n${linked.map(t => taskRowFrom(t, linkedStates)).join('\n')}`,
+    );
   } else {
     console.log('No live linked tasks — confirm handled or spawn work.');
   }
@@ -3832,7 +4582,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       ? []
       : ((
           await db.query<[MessageRecord[]]>(
-            "SELECT * FROM message WHERE (author = NONE OR author != 'claude') " +
+            "SELECT * FROM message WHERE (author = NONE OR author = 'user') " +
               'AND created_at > $at AND id != $self ORDER BY created_at ASC, id ASC',
             { at: message.created_at, self: message.id },
           )
@@ -4041,11 +4791,49 @@ function captureTail(receiptId: string, text: string): number {
   return 0;
 }
 
+/**
+ * `capture`'s `"followUpOf"`: the filed task takes on every message the originating task carries.
+ * Without it a worker's follow-ups linked to nothing, so the message's fulfillment board never
+ * listed them and read `all tasks done` while the user's feature was still being built (message
+ * u0zefopomnuoztg5z8vw: four follow-ups filed through capture, a board showing one task).
+ */
+async function linkFollowUp(
+  db: Surreal,
+  taskId: RecordId<'task'>,
+  origin: TaskRecord | undefined,
+): Promise<string | undefined> {
+  if (!origin) return undefined;
+  const messageIds = origin.messages ?? [];
+  for (const messageId of messageIds) {
+    await appendMessageToTask(db, taskId, messageId, { markProcessed: false });
+  }
+  return messageIds.length > 0
+    ? `  Follow-up of ${shortId(origin.id)} — linked to ${messageIds.map(m => `msg:${shortId(m)}`).join(', ')}; ${messageIds.length === 1 ? 'its' : 'their'} fulfillment waits for this task.`
+    : `  Follow-up of ${shortId(origin.id)}, which carries no message — nothing to link.`;
+}
+
+/** Prints `linkFollowUp`'s receipt line, when there is one. */
+function printFollowUp(line: string | undefined): void {
+  if (line) console.log(line);
+}
+
 /** `capture` — Claude-initiated task (discovery-grade ask with no triggering message). */
 async function runCapture(db: Surreal, state: StepState): Promise<number> {
   const carried: Record<string, unknown> = { page: 'capture' };
-  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'constraints'] as const) {
+  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'constraints', 'followUpOf'] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
+  }
+  let origin: TaskRecord | undefined;
+  if (state.followUpOf !== undefined) {
+    origin = (await findTaskByShortId(db, state.followUpOf.replace(/^task:/, ''))) ?? undefined;
+    if (!origin) {
+      return promptError(
+        carried,
+        `followUpOf "${state.followUpOf}" not found.`,
+        'Name the task you are working on — the one this follow-up comes from.',
+        '{"help":"capture"} = free-form task creation.',
+      );
+    }
   }
   // Unreachable through the CLI: `type` is a Type.Enum(feedback|task) in StepSchema, so
   // validateStepRequest rejects anything else at runStep's entry with the shared enum renderer.
@@ -4225,6 +5013,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       );
       if (fields.state === 'open')
         console.log(`  Reopened ${shortId(target.id)} (was ${target.state}).`);
+      printFollowUp(await linkFollowUp(db, target.id, origin));
       return captureTail(shortId(target.id), orderText(target));
     }
 
@@ -4268,6 +5057,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     console.log(
       '  Already filed — identical ask, verify and summary. Nothing was created this time.',
     );
+    printFollowUp(await linkFollowUp(db, capExisting.id, origin));
     return captureTail(shortId(capExisting.id), orderText(capExisting));
   }
 
@@ -4285,12 +5075,14 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     const target = await findTaskByShortId(db, String(state.duplicateTarget).replace(/^task:/, ''));
     if (target) await addRelated(db, created.id, target.id);
   }
+  const followUpLine = await linkFollowUp(db, created.id, origin);
   const capPropMatches = await offerTagPropagation(db, capTags, capBeforeTags);
   if (capPropMatches.length > 0) {
     console.log(clampVerdict(`✓ ${shortId(created.id)} "${orderText(created)}"`));
     if (state.duplicateAction === 'link' && state.duplicateTarget) {
       console.log(`  Linked as related to ${state.duplicateTarget}.`);
     }
+    printFollowUp(followUpLine);
     console.log('');
     showRetagPage(capPropMatches);
     // Deliberately AFTER `showRetagPage` and immediately before the receipt it explains, which is
@@ -4313,6 +5105,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   if (state.duplicateAction === 'link' && state.duplicateTarget) {
     console.log(`  Linked as related to ${state.duplicateTarget}.`);
   }
+  printFollowUp(followUpLine);
   return captureTail(shortId(created.id), orderText(created));
 }
 
@@ -5156,6 +5949,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     // changes what this validator should do — re-run and rule, or read what moved first — so it
     // belongs on the page that opens the task, not only on the receipt that closes it.
     console.log(freshnessLine(parseFootprint(task.footprint), treeFootprint(stepProjectRoot())));
+    for (const line of completionReceiptLines(task)) console.log(line);
     console.log(
       // USER RULING, 2026-09-17: unfinished work is sent BACK, not asked about. This line is the
       // first thing a validator reads on the task, so it is where the wrong habit was learned.
@@ -5178,13 +5972,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
   const startAttachments = attachmentListing(await attachmentsForTask(db, task));
   if (startAttachments !== '') console.log(startAttachments);
-  // Before starting the work: which standing context this task is about (see
-  // `topicIndexPromptLines`). Last, beside the other "what to send next" lines, never inside the
-  // brief — it is a call to make, not a fact about the task.
-  for (const line of await topicIndexPromptLines(db, task, {
-    contextShown: topicContext.length > 0,
-  }))
-    console.log(line);
+  // Before starting the work: the whole index, so the worker sees every subject it could look up
+  // (see `topicIndexListingLines`). Last, beside the other "what to send next" lines, never inside
+  // the brief — it is a call to make, not a fact about the task.
+  for (const line of await topicIndexListingLines(db, task)) console.log(line);
   console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
   return 0;
@@ -5561,8 +6352,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   //     subtask AC covers: it prints both AC sets side by side, the AGENT makes the coverage call,
   //     and that call is recorded as "acCoverage" — each entry naming a REAL subtask of this task.
   //   NO ACs — no longer a silent bypass (the whole block used to sit inside `if (acs.length > 0)`,
-  //     so an AC-less task skipped verification entirely). Its done-when IS its single criterion
-  //     and is verified exactly like an AC; a task with neither is asked what proves it finished.
+  //     so an AC-less task skipped verification entirely). Each `;` clause of its done-when is a
+  //     criterion verified exactly like an AC; a task with neither is asked what proves it finished.
   // ONE definition, shared with `show`'s board — see `taskCriteria`.
   const criteria = taskCriteria(task);
   const isBranch = children.length > 0 && !disclaimsSubtree;
@@ -5586,6 +6377,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     ...(state.acChecks ? { acChecks: state.acChecks } : {}),
     ...(state.acCoverage ? { acCoverage: state.acCoverage } : {}),
     ...(state.subtreeOwned === undefined ? {} : { subtreeOwned: state.subtreeOwned }),
+    ...(state.userEffect ? { userEffect: state.userEffect } : {}),
   };
   // Pending-review gate: new ACs/context that landed on this task WHILE it was in-progress
   // (see TaskRecord.pending_review) must be explicitly reconciled — not just self-attested via
@@ -5703,6 +6495,32 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '(an apostrophe or a backtick inside the quoted argument, or a `\\` escape JSON does not define) — ' +
         'the object arrived valid, just one field shorter. Do not re-quote it on the command line: write it with ' +
         'python json.dumps into a file and send it on stdin, where no shell quoting applies — `guide step - < payload.json`.',
+      '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+    );
+  }
+  // ─── Harness-tree work must say what the user sees ─────────────────────────────────────────
+  // See tracker/user-effect.ts. The builder's completion only: the validator's verdict re-checks
+  // the same work and the builder's statement is already on the row.
+  const userEffect = parseUserEffect(state.userEffect);
+  const needsUserEffect =
+    task.state !== 'validating' &&
+    touchesHarnessTree([
+      task.title,
+      task.summary,
+      task.verify,
+      state.evidence,
+      state.check,
+      ...(state.acChecks ?? []).map(c => c.checked),
+    ]);
+  if (needsUserEffect && !userEffect) {
+    return promptError(
+      { ...acEcho, evidence: state.evidence, check: state.check },
+      `${sid} is harness-tree work, and nothing in this completion tells the user what changed for them` +
+        (state.userEffect ? ` — "userEffect": "${state.userEffect}" is neither form.` : '.'),
+      'Add "userEffect", one of:\n' +
+        '  "reload: <what the user sees after Developer: Reload Window>" — the bundle is rebuilt (npm run build) and the change shows once they reload;\n' +
+        '  "none: <why nothing user-visible changed>" — an explicit decision, e.g. a test-only change.\n' +
+        'It is stamped into the verification record the fulfillment board quotes, so a fix the user never saw cannot pass as delivered.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
@@ -5873,7 +6691,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
           ? `  ${n}. ${c}\n     checked: ${v.checked}\n     result: ${v.result}`
           : `  ${n}. ${c}\n     covered by subtask ${coveredBy.get(n)}`;
       })
-      .join('\n');
+      .join('\n') +
+    (userEffect ? `\n${userEffectStamp(userEffect)}` : '');
   // Where a SURVEY's evidence lands DURABLY. Without this line a reader of a done parent with open
   // children cannot tell a finished census from an abandoned umbrella; with it the declaration,
   // the count and the subtasks that were still unfinished at stamp time are all in dx_notes, which
@@ -5927,10 +6746,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // above (open questions, unfinished children) deliberately duplicate `completeTask`'s own
   // HasOpenQuestions / HasOpenChildren throws and run FIRST, with far better messages; the throws
   // stay as belt-and-braces for any other caller.
-  const { unblocked, expiring } = await completeTask(db, task.id, {
-    allowOpenChildren: disclaimsSubtree,
-    landDone: skip?.skip === true,
-  });
+  //
+  // STAMP FIRST, STATE SECOND. Writing `dx_notes` re-embeds the task, and the first `embed()` of a
+  // process loads the ONNX model — seconds in which the process can be killed. With the state
+  // written first, a SIGKILL there left the task in `validating` with no stamp, and neither the
+  // worker nor the validator could tell a passed check from a failed one (measured twice on
+  // h1qon93mm4o9zfaah12w, exit 137 right after "Loading embedding model"). In this order a kill
+  // leaves the task in its previous state, and a re-sent complete finishes it.
   await updateTaskFields(db, task.id, {
     dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
     // Only the BUILDER's footprint is kept: it is the thing the validator compares against, and
@@ -5938,7 +6760,19 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     ...(!isValidationVerdict && footprintNow ? { footprint: formatFootprint(footprintNow) } : {}),
     ...(task.pending_review ? { pending_review: undefined } : {}),
   });
-  emitTaskNotification(sid, 'stopped', `Agent completed task "${orderText(task)}" (exit 0)`);
+  const { unblocked, expiring } = await completeTask(db, task.id, {
+    allowOpenChildren: disclaimsSubtree,
+    landDone: skip?.skip === true,
+  });
+  const reloadAsk =
+    userEffect?.kind === 'reload'
+      ? `Reload Window to see it (Developer: Reload Window) — ${userEffect.text}`
+      : undefined;
+  emitTaskNotification(
+    sid,
+    'stopped',
+    `Agent completed task "${orderText(task)}" (exit 0)${reloadAsk ? ` — ${reloadAsk}` : ''}`,
+  );
   // `orderText(task)`, NOT `task.title` — a `title` here is the whole FILING, so both verdict
   // lines named a completed task by a middle-elided clause of its own body: completing
   // ei2db77y2m2yjaapgi7q printed "... is area already (task 2a7dx7zbucgafi3vai27)." and dropped
@@ -5957,6 +6791,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
   // that says DONE without saying which tree it was measured on is the receipt this exists to fix.
   if (freshness) console.log(freshness);
+  if (reloadAsk) console.log(`▶ Tell the user: ${reloadAsk}`);
   console.log('');
   // What this completion GATHERED. A branch task's own evidence is one line about the umbrella;
   // the record of what was actually DONE is the stamp each child wrote when IT completed, so the
@@ -6240,7 +7075,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     // the cheapest one, because nothing has been composed yet. `resolveQuestionFromTopics` catches
     // the same task one call later; this only means the worker reads the rule before it writes a
     // question about it.
-    const carried = await listTopicEntriesForTags(db, task.tags ?? []);
+    const carried = await listTopicEntriesForTags(db, questionTopicTags(task.tags ?? []));
     if (carried.length > 0) {
       console.log('');
       console.log(
@@ -6402,19 +7237,20 @@ async function resolveQuestionFromTopics(
 ): Promise<number | undefined> {
   if (state.escalate === true) return undefined;
   const ask = String(state.ask ?? '');
-  const carried = await listTopicEntriesForTags(db, task.tags ?? []);
+  const tags = questionTopicTags(task.tags ?? []);
+  const carried = await listTopicEntriesForTags(db, tags);
   if (carried.length === 0) return undefined;
 
   if (state.topicId !== undefined && state.topicId.trim() !== '') {
     const entry = await findTopicEntryById(db, state.topicId.trim());
     // Only a tag this task CARRIES may answer it — the same gate the automatic match is held to.
     // An entry from an unvetted subject is a rule nobody judged to govern this work.
-    const owner = entry && carried.find(c => c.tag === entry.tag);
+    const owner = entry && tags.find(tag => entry.tags.includes(tag));
     if (!entry || !owner)
       return promptError(
         { page: 'question', task: sid, topicId: state.topicId },
         entry
-          ? `topic entry ${state.topicId} is filed under "${entry.tag}", which ${sid} does not carry.`
+          ? `topic entry ${state.topicId} is filed under ${quotedTags(entry)}, which ${sid} does not carry.`
           : `no topic entry "${state.topicId}" found.`,
         entry
           ? `Judge that subject onto the task first ({"page":"topic","task":"${sid}"}), or answer from one of the entries ${sid} already carries — re-send the ask with no "topicId" to see them.`
@@ -6424,11 +7260,11 @@ async function resolveQuestionFromTopics(
     return settleQuestionFromTopic(db, state, task, sid, ask, {
       entry,
       relevance: 1,
-      tag: entry.tag,
+      tag: owner,
     });
   }
 
-  const match = await findTopicAnswer(db, task.tags ?? [], ask);
+  const match = await findTopicAnswer(db, tags, ask);
   if (match) return settleQuestionFromTopic(db, state, task, sid, ask, match);
 
   console.log(stepLine({ page: 'question', task: sid }));
@@ -7606,15 +8442,22 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(clampVerdict(`Step: extend — add a subtask under ${sid} "${orderText(task)}".`));
     console.log(
-      'Add "ask": "<the subtask>", "verify": "<done-when>" (optional "summary") and re-send.',
+      'Add "ask": "<the subtask>", "verify": "<done-when>" (optional "summary") and re-send. Separate each independently checkable outcome in "verify" with ";" — each becomes its own criterion — or send them as "acs": ["...", "..."].',
     );
     return 0;
   }
+  // Criteria are recorded at filing, one per outcome: explicit "acs" when sent, else the done-when's
+  // clauses when it names more than one. Stored, not left to the `taskCriteria` fallback, so a
+  // later `revise` "acs" APPENDS to them instead of replacing the whole done-when as the criterion.
+  const sentAcs = (state.acs ?? []).map(a => a.trim()).filter(a => a !== '');
+  const clauses = splitDoneWhen(state.verify);
+  const acs = sentAcs.length > 0 ? sentAcs : clauses.length > 1 ? clauses : undefined;
   const created = await insertTask(db, {
     title: state.ask,
     summary: state.summary ?? state.ask,
     verify: state.verify,
     parent: task.id,
+    ...(acs ? { acs } : {}),
   });
   await notifyRunningAgent(
     db,
@@ -8005,7 +8848,13 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   // New context can change what the task is ABOUT — so the index is worth re-reading against it.
   // `task` is the row as it was read, whose `dx_notes` predate this append; the ranking only gets
   // sharper once the note is in it, and re-fetching for a pointer line is not worth the read.
-  for (const line of await topicIndexPromptLines(db, task)) console.log(line);
+  // The note is already written: a pointer read that throws must not exit 1, or the dashboard
+  // reads the saved note as refused and puts the typed words back in the box (2zt87kpw4ycj6iocdeyl).
+  try {
+    for (const line of await topicIndexPromptLines(db, task)) console.log(line);
+  } catch (err) {
+    console.error(`topic index pointer skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
   return 0;
 }
 
@@ -8128,7 +8977,11 @@ function unknownNoteRefusal(
           'one beside its note.'
         : `${sid} carries no notes — {"page":"enrich"} writes the first one.`),
     `{"help":"${page}"} = ${
-      page === 'correct-note' ? "replace one note's text" : 'retire one note into a later one'
+      page === 'correct-note'
+        ? "replace one note's text"
+        : page === 'delete-note'
+          ? 'remove one note'
+          : 'retire one note into a later one'
     }.`,
   );
 }
@@ -8244,6 +9097,7 @@ const NON_PROSE_FIELDS = new Set([
   'children',
   'context',
   'duplicateTarget',
+  'folder',
   'help',
   'message',
   'messages',
@@ -8527,6 +9381,55 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
 }
 
 /**
+ * `delete-note` — REMOVE one note from a task, addressed by its handle.
+ *
+ * The user's remove control on a board context entry: a note added by mistake has no evidential
+ * value, and retiring it would force a governing note that does not exist. Asked first like
+ * `delete-context` — without `"confirm": true` nothing is removed. A note that another note is
+ * retired INTO is refused, since that marker would then name a handle no block has.
+ */
+async function runDeleteNote(db: Surreal, state: StepState): Promise<number> {
+  const { task, error } = await resolveTask(db, state.task);
+  if (!task)
+    return promptError(
+      { page: 'delete-note' },
+      error ?? 'task not found.',
+      'Send: {"page":"delete-note","task":"<short-id>","note":"<note id>","confirm":true}',
+      '{"help":"delete-note"} = remove one note.',
+    );
+  const sid = shortId(task.id);
+  const blocks = noteBlocks(task.dx_notes);
+  if (!state.note) return unknownNoteRefusal('delete-note', sid, state.note ?? '', blocks);
+  const found = findNoteByHandle(blocks, state.note);
+  if (!found) return unknownNoteRefusal('delete-note', sid, state.note, blocks);
+  const retiredInto = blocks.map(parseNote).filter(n => n.supersededBy === found.note.id);
+  if (retiredInto.length > 0)
+    return promptError(
+      { page: 'delete-note', task: sid, note: state.note },
+      `note ${state.note} governs ${retiredInto.map(n => n.id).join(', ')}, which is retired into it.`,
+      'Deleting it would leave that marker naming nothing. Clear the retirement first: ' +
+        retiredInto
+          .map(n => `{"page":"supersede-note","task":"${sid}","note":"${n.id}","clear":true}`)
+          .join(' '),
+      '{"help":"delete-note"} = remove one note.',
+    );
+  if (state.confirm !== true) {
+    console.log(stepLine({ page: 'delete-note', task: sid, note: state.note }));
+    console.log('');
+    console.log(`Step: delete-note — ${state.note} will be removed from ${sid}:`);
+    console.log(`  ${found.note.text}`);
+    console.log('Add "confirm":true and re-send to delete. Nothing is removed yet.');
+    console.log(resendLine({ page: 'delete-note', task: sid, note: state.note, confirm: true }));
+    return 0;
+  }
+  await updateTaskFields(db, task.id, {
+    dx_notes: blocks.filter((_, i) => i !== found.index).join('\n'),
+  });
+  console.log(`✓ deleted note ${state.note} from ${sid}: ${found.note.text}`);
+  return 0;
+}
+
+/**
  * `show` — READ one task by id: its body, its acceptance criteria, and every `dx_notes` note in
  * append order. Read-only: no state change, no `dx_notes` append, no `change_notice` flush, safe
  * on a done or archived task.
@@ -8632,6 +9535,7 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
     for (const line of notes) console.log(line);
     for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
   }
+  for (const line of completionReceiptLines(task)) console.log(line);
   for (const line of workLogLines(task, sid)) console.log(line);
   const questionLines = questionsBlock(task);
   if (questionLines) console.log(questionLines);
@@ -8797,9 +9701,74 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
     }
     return 0;
   }
+  // `progress` is the page a worker calls after every chunk of work, and under the VS Code harness
+  // no push hook delivers the change notice — so this is where context another lane added mid-run
+  // reaches the holder, instead of at `complete`'s refusal. The triage lane never holds the task,
+  // so its call must not consume a notice meant for the worker.
+  if (state.role !== 'triage') {
+    await flushChangeNotice(db, task.id);
+    pendingReviewLine(task, sid);
+  }
   const entry = `[${new Date().toISOString()}] ${state.text.trim()}`;
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
+  if (harnessRole() === 'task' && /\[(?:finding|decision)\]/.test(state.text)) {
+    console.log(findingRestartLine(sid));
+  }
+  return 0;
+}
+
+/**
+ * RESTART AFTER EVERY FINDING. USER, 2026-09-26: "make agent restart every time it logs a finding
+ * (and is done elaborating on it), this will give agent fresh full context with no extra trash."
+ * A session re-reads its whole history on every turn; once a finding is in the log, everything that
+ * led to it is paid for again on each later turn and adds nothing the log does not already hold.
+ * Only the task lane: a validator's findings are its verdict in progress, not a place to stop.
+ */
+export function findingRestartLine(sid: string): string {
+  return [
+    '▶ FINDING LOGGED — restart now, with clean context.',
+    `  Nothing more to add on it: ONE {"page":"handoff","task":"${sid}","text":"<the exact next step>"}, then return. A fresh worker starts from your log.`,
+    '  Still on this same point (seconds more, not a new direction)? Finish, log it, then hand off.',
+  ].join('\n');
+}
+
+/**
+ * `handoff` — a worker whose own context has grown too large ends its session ON PURPOSE and asks
+ * for a fresh one on the same task. The text is its last set of steps and findings, appended to
+ * the work log as `[handoff] …` BEFORE the session ends, so nothing it knew is lost with it. The
+ * task stays in_progress; the harness sees this page in the worker's step log and starts the
+ * successor as a NEW session (not a `--resume` of this one), briefed with the task and the entire
+ * log (`worker-sessions.ts`, `harness.ts`). Only a worker ever sends it: nothing in the harness
+ * hands off on a worker's behalf, and no size threshold triggers it.
+ */
+async function runHandoff(db: Surreal, state: StepState): Promise<number> {
+  const { task, error } = await resolveTask(db, state.task);
+  if (!task)
+    return promptError(
+      { page: 'handoff' },
+      error ?? 'task not found.',
+      'Send: {"page":"handoff","task":"<short-id>","text":"<last steps, findings, and the next step>"}',
+      '{"help":"handoff"} = end this session and continue the task in a fresh one.',
+    );
+  const sid = shortId(task.id);
+  if (!state.text || state.text.trim() === '') {
+    console.log(stepLine({ page: 'handoff', task: sid }));
+    console.log('');
+    console.log(
+      `Step: handoff — ${sid} continues in a FRESH session that starts from the task and its work log alone. ` +
+        'Add "text": what you did since your last log entry, what you found, and the exact next step. ' +
+        'Anything not in the log is gone once you return.',
+    );
+    return 0;
+  }
+  const entry = `[${new Date().toISOString()}] [handoff] ${state.text.trim()}`;
+  await appendWorkLog(db, task.id, entry);
+  console.log(clampVerdict(`✓ handed off ${sid} "${orderText(task)}": ${entry}`));
+  console.log(
+    'RETURN NOW. Do not start another step: the next worker picks this task up in a new session, ' +
+      'briefed with the task and every work-log entry.',
+  );
   return 0;
 }
 
@@ -9923,6 +10892,121 @@ async function runInterrupt(db: Surreal, state: StepState): Promise<number> {
 }
 
 /** `move` — reparent a task to a new parent. */
+/** One line per bundled row kind, for the preview and the verdict. */
+function bundleLines(bundle: MoveBundle): string[] {
+  const lines = [
+    ...bundle.tasks.map(t => `  task ${shortId(t.id)}  "${orderText(t)}"`),
+    ...bundle.messages.map(m => `  msg:${shortId(m.id)}  "${clampNotice(m.text)}"`),
+  ];
+  const extras = [
+    bundle.notes.length > 0 ? `${bundle.notes.length} note(s)` : '',
+    bundle.attachments.length > 0 ? `${bundle.attachments.length} attachment(s)` : '',
+    bundle.contexts.length > 0 ? `${bundle.contexts.length} context entr(y/ies), copied` : '',
+  ].filter(Boolean);
+  if (extras.length > 0) lines.push(`  plus ${extras.join(', ')}`);
+  return lines;
+}
+
+/**
+ * `move-folder` — move a task or a message into ANOTHER folder's tracker, taking everything linked
+ * to it along in the same call (db/folder-move.ts owns what "linked" means and the write order).
+ * Two-phase like `delete`: without `"confirm":true` it lists what would move and writes nothing.
+ */
+async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
+  const echo = { page: 'move-folder', task: state.task, message: state.message, folder: state.folder };
+  const help = '{"help":"move-folder"} = move work to another folder.';
+  const example =
+    'Example: {"page":"move-folder","task":"<short-id>","folder":"/abs/path/to/other/folder"}';
+  if ((state.task === undefined) === (state.message === undefined))
+    return promptError(
+      echo,
+      'name exactly one of "task" or "message".',
+      'Send "task":"<short-id>" to move a task, or "message":"<id>" to move a message.',
+      help,
+      example,
+    );
+  if (!state.folder?.trim())
+    return promptError(echo, 'no "folder" given.', 'Add "folder": the other tracker folder.', help, example);
+
+  const here = stepProjectRoot();
+  const folder = isAbsolute(state.folder) ? resolve(state.folder) : resolve(here, state.folder);
+  if (folder === resolve(here))
+    return promptError(echo, `"${folder}" is this folder already.`, 'Name a different folder.', help);
+  if (!hasGuideDir(folder))
+    return promptError(
+      echo,
+      `"${folder}" holds no tracker (no .guide/ folder).`,
+      'Pick a folder that already has a tracker — open it as a board tab first to create one.',
+      help,
+    );
+
+  const seed = seedFrom(state);
+  const found = state.task
+    ? await findTaskByShortId(db, state.task.replace(/^task:/, ''))
+    : await findMessageByShortId(db, (state.message ?? '').replace(/^msg:/, ''));
+  if (!seed || !found)
+    return promptError(
+      echo,
+      `${state.task ? `task "${state.task}"` : `message "${state.message}"`} not found in this folder.`,
+      'Check the id. Use {"page":"chain"} to browse.',
+      help,
+    );
+
+  const bundle = await collectMoveBundle(db, seed);
+  const held = heldTasks(bundle);
+  if (held.length > 0) {
+    console.log(stepLine(echo));
+    console.log('');
+    console.log(
+      `⚠ ${held.length} task(s) in this move are being worked right now, and a worker keeps ` +
+        'writing to this folder until its run ends:',
+    );
+    for (const t of held) console.log(`  ${shortId(t.id)} [${t.state}]  "${orderText(t)}"`);
+    console.log('  Fix: stop that worker, or wait for it to finish, then move again. Nothing moved.');
+    return 1;
+  }
+  const triaging = triagingMessages(bundle);
+  if (triaging.length > 0) {
+    console.log(stepLine(echo));
+    console.log('');
+    console.log(`⚠ ${triaging.length} message(s) in this move are being triaged right now:`);
+    for (const m of triaging) console.log(`  msg:${shortId(m.id)}  "${clampNotice(m.text)}"`);
+    console.log('  Fix: take the message over on the board (or wait for triage), then move again. Nothing moved.');
+    return 1;
+  }
+
+  if (state.confirm !== true) {
+    console.log(stepLine(echo));
+    console.log('');
+    console.log(`Step: move-folder — these move to ${folder} together:`);
+    for (const line of bundleLines(bundle)) console.log(line);
+    console.log('Ids stay the same. Each moved row gets the move time as its creation time.');
+    console.log('Add "confirm":true and re-send to move. Nothing is moved yet.');
+    console.log(resendLine({ ...echo, folder, confirm: true }));
+    return 0;
+  }
+
+  const target = process.env.GUIDE_ENGINE === 'mem' ? (await createMemDb()).db : await connectDb(folder);
+  try {
+    await writeBundle(target, bundle, folder);
+  } finally {
+    await target.close().catch(() => undefined);
+  }
+  const report = await removeBundle(db, bundle);
+  console.log(
+    clampVerdict(
+      `✓ moved ${bundle.tasks.length} task(s) and ${bundle.messages.length} message(s) to ${folder}.`,
+    ),
+  );
+  for (const line of bundleLines(bundle)) console.log(line);
+  const unblocked = await getTasksByIds(db, report.unblocked);
+  if (unblocked.length > 0) {
+    console.log(`${unblocked.length} task(s) here no longer wait on anything:`);
+    for (const t of unblocked) console.log(`  ${shortId(t.id)}  "${orderText(t)}"`);
+  }
+  return 0;
+}
+
 async function runMove(db: Surreal, state: StepState): Promise<number> {
   if (!state.task)
     return promptError(
@@ -11088,10 +12172,18 @@ async function runThoughts(db: Surreal, state: StepState): Promise<number> {
  * therefore sits on its own line whenever the text has more than one, so the prefix cannot eat
  * into the first line's indentation either.
  */
+/** `"a"` or `"a", "b"` — every tag an entry is filed under, for a line that names where it lives. */
+function quotedTags(entry: TopicRecord): string {
+  return entry.tags.map(tag => `"${tag}"`).join(', ');
+}
+
+/** The handle carries EVERY tag the entry is filed under, so a reader briefed with it through one
+ *  tag sees the others (user note dx0697db). */
 function topicEntryLines(entry: TopicRecord): string[] {
+  const handle = `  [${shortId(entry.id)}] (tags: ${entry.tags.join(', ')})`;
   const lines = entry.text.split('\n');
-  if (lines.length === 1) return [`  [${shortId(entry.id)}] ${entry.text}`];
-  return [`  [${shortId(entry.id)}]`, ...lines];
+  if (lines.length === 1) return [`${handle} ${entry.text}`];
+  return [handle, ...lines];
 }
 
 /**
@@ -11104,7 +12196,9 @@ function topicEntryLines(entry: TopicRecord): string[] {
  * `TopicRecord`), so a standing rule kept there dies with the last task that happened to need it.
  *
  *   (nothing)                     the index: every tag that has context, and how much
- *   "tag"                         read one tag back — every entry under it, in authoring order
+ *   "tag" / "tags"                read tags back (several = OR) — one title line per entry, with its
+ *                                 id and all its tags
+ *   "topicIds" (+ "tag"/"tags")   load the chosen entries in full, verbatim
  *   "tag" + "text"                file an entry under that tag (APPENDS; never overwrites)
  *   "topicId" + "clear"           remove one entry (preview first, then "confirm": true)
  *   "task"                        rank the index against ONE task — what each subject is about,
@@ -11124,8 +12218,9 @@ const TOPIC_CANDIDATE_LIMIT = 10;
 const TOPIC_PROMPT_NAMES = 3;
 
 /**
- * THE POINTER AT THE INDEX, printed at the four moments the ask names: before starting a task,
- * after reviewing it, when extending its context, and when its tags change.
+ * THE POINTER AT THE INDEX, printed after reviewing a task, when extending its context, and when
+ * its tags change. Before starting one, `start` lists the whole index instead
+ * (`topicIndexListingLines`).
  *
  * It names the closest UNSET topics rather than only counting them, because a bare "the index has
  * 9 tags" tells a worker nothing about whether looking is worth a call. It prints the CONTEXT of
@@ -11139,11 +12234,7 @@ const TOPIC_PROMPT_NAMES = 3;
  * embedder is a lazy ~345MB load (`embed-model.ts`) — paying it to order three names on a read
  * page is the wrong trade. The deliberate search below ranks with both signals.
  */
-async function topicIndexPromptLines(
-  db: Surreal,
-  task: TaskRecord,
-  options: { contextShown?: boolean } = {},
-): Promise<string[]> {
+async function topicIndexPromptLines(db: Surreal, task: TaskRecord): Promise<string[]> {
   const candidates = await rankTopicsFor(db, embeddingText(task), task.tags, { semantic: false });
   if (candidates.length === 0) return [];
   const sid = shortId(task.id);
@@ -11153,17 +12244,43 @@ async function topicIndexPromptLines(
     .slice(0, TOPIC_PROMPT_NAMES)
     .map(c => c.tag);
   const parts = [`Topics — ${candidates.length} tag(s) in the index carry standing context`];
-  // Named here only when the entries themselves were NOT printed above (`topicContextLines`):
-  // on a page that just handed the worker the whole of `focus-assistant/ui`, a second line saying
-  // the task carries `focus-assistant/ui` is the restatement this tracker is supposed to be
-  // deleting. On `show`, `enrich` and `retag` nothing was printed, so the tag names still inform.
-  if (carried.length > 0 && options.contextShown !== true)
+  // On `show`, `enrich` and `retag` no entries were printed, so the carried tag names still inform.
+  if (carried.length > 0)
     parts.push(`this task carries ${carried.join(', ')}`);
   if (closest.length > 0) parts.push(`closest unset: ${closest.join(', ')}`);
   return [
     `${parts.join('; ')}.`,
     '  Judge which apply — they hold rules you would otherwise be told again — and set them: ' +
       `{"page":"topic","task":"${sid}"}`,
+  ];
+}
+
+/**
+ * THE INDEX AT SESSION START — every tag with its one-line description, printed on `start`, the
+ * first page a worker reads (`vh0ot6vdxamb6b0y8gns`).
+ *
+ * `topicIndexPromptLines` names only the three closest unset tags, which suits a pointer on a read
+ * page but hides from a fresh worker whatever the lexical ranking missed. A worker judges a topic
+ * the way it judges a skill, by its description, so it needs every description in front of it
+ * before it builds anything — the same shape as a skill list.
+ *
+ * Carried tags stay in the list, marked, so the listing is the whole index; their entries were
+ * already printed in full by `topicContextLines`. Empty index → no lines at all.
+ */
+async function topicIndexListingLines(db: Surreal, task: TaskRecord): Promise<string[]> {
+  const candidates = await rankTopicsFor(db, embeddingText(task), task.tags, { semantic: false });
+  if (candidates.length === 0) return [];
+  const sid = shortId(task.id);
+  const column = Math.max(...candidates.map(c => c.tag.length)) + 2;
+  const offer = candidates.filter(c => !c.carried).map(c => c.tag);
+  return [
+    `Topics — ${candidates.length} tag(s) in the index. Each holds the rules, tools and knowledge already given for its subject: before you work on a subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.`,
+    ...candidates.map(
+      c => `  ${c.tag.padEnd(column)}${c.carried ? '(on this task)  ' : ''}·  ${c.description}`,
+    ),
+    offer.length === 0
+      ? '  This task already carries every tag listed.'
+      : `  Set the ones this task is about: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
   ];
 }
 
@@ -11215,6 +12332,7 @@ async function runTopicForTask(db: Surreal, state: StepState): Promise<number> {
   if (state.tag !== undefined) conflicts.push('"tag"');
   if (state.text !== undefined) conflicts.push('"text"');
   if (state.topicId !== undefined) conflicts.push('"topicId"');
+  if (state.topicIds !== undefined) conflicts.push('"topicIds"');
   if (state.clear !== undefined) conflicts.push('"clear"');
   if (conflicts.length > 0)
     return promptError(
@@ -11332,7 +12450,7 @@ async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<numbe
   console.log('');
   console.log(
     'The score orders the list, it does not decide it — judge a topic the way you judge a skill ' +
-      'by its description, and read one in full before you set it: {"page":"topic","tag":"<tag>"}.',
+      'by its description, and read its entry titles before you set it: {"page":"topic","tag":"<tag>"}.',
   );
   const offer = shown.filter(c => !c.carried).map(c => c.tag);
   console.log(
@@ -11368,7 +12486,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     if (state.clear !== true) {
       console.log(stepLine({ page: 'topic', topicId: state.topicId }));
       console.log('');
-      console.log(`Step: topic — entry ${shortId(entry.id)} under "${entry.tag}":`);
+      console.log(`Step: topic — entry ${shortId(entry.id)} under ${quotedTags(entry)}:`);
       for (const line of topicEntryLines(entry)) console.log(line);
       console.log('');
       console.log(
@@ -11379,27 +12497,39 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     if (state.confirm !== true) {
       console.log(stepLine({ page: 'topic', topicId: state.topicId, clear: true }));
       console.log('');
-      console.log(`Step: topic — this would remove one entry from "${entry.tag}":`);
+      console.log(`Step: topic — this would remove one entry from ${quotedTags(entry)}:`);
       for (const line of topicEntryLines(entry)) console.log(line);
       console.log('');
       console.log('Nothing was written. Add "confirm": true to remove it. Irreversible.');
       return 0;
     }
     await deleteTopicEntry(db, entry.id);
-    const left = await listTopicEntries(db, entry.tag);
-    console.log(`✓ entry ${shortId(entry.id)} removed from "${entry.tag}".`);
-    console.log(
-      left.length === 0
-        ? `"${entry.tag}" now has no context — it is off the index until something is filed under it again.`
-        : `"${entry.tag}" still carries ${left.length} entr${left.length === 1 ? 'y' : 'ies'}.`,
-    );
+    console.log(`✓ entry ${shortId(entry.id)} removed from ${quotedTags(entry)}.`);
+    for (const tag of entry.tags) {
+      const left = await listTopicEntries(db, tag);
+      console.log(
+        left.length === 0
+          ? `"${tag}" now has no context — it is off the index until something is filed under it again.`
+          : `"${tag}" still carries ${left.length} entr${left.length === 1 ? 'y' : 'ies'}.`,
+      );
+    }
     return 0;
   }
 
-  const tag = typeof state.tag === 'string' ? normalizeTopicTag(state.tag) : '';
+  // "tag" and "tags" name the same thing; several read as OR — any entry filed under one of them.
+  const tags = normalizeTopicTags([
+    ...(typeof state.tag === 'string' ? [state.tag] : []),
+    ...normalizeList(state.tags),
+  ]);
+  const tagArg = tags.length === 1 ? { tag: tags[0] } : { tags };
+  const tagJson = JSON.stringify(tagArg).slice(1, -1);
+  const tagNames = tags.map(t => `"${t}"`).join(' or ');
+
+  // The second step of a lookup — the entries the reader chose from a tag's titles, in full.
+  if (state.topicIds !== undefined) return showChosenTopicEntries(db, tags, normalizeList(state.topicIds));
 
   // The INDEX — what exists, so a reader can choose among topics before reading any of them.
-  if (!tag) {
+  if (tags.length === 0) {
     const tags = await listTopicTags(db);
     console.log(stepLine({ page: 'topic' }));
     console.log('');
@@ -11420,37 +12550,92 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       'Tag it the way tasks are tagged (verbatim match), e.g. "focus-assistant/ui" — that is how',
     );
     console.log('a task carrying the tag finds this context.');
+    console.log(
+      'Reuse a tag listed above before coining one; open the text with a short declarative title line. Rules: {"help":"topic"}.',
+    );
     return 0;
   }
 
-  // Authoring — append one entry under the tag.
+  // Authoring — append one entry under the tag(s).
   if (typeof state.text === 'string' && state.text.trim() !== '') {
-    const { entry, created } = await addTopicEntry(db, { tag, text: state.text });
-    const count = (await listTopicEntries(db, tag)).length;
+    const { entry, created } = await addTopicEntry(db, { tags, text: state.text });
     console.log(
       created
-        ? `✓ filed under "${tag}" as [${shortId(entry.id)}] — the tag now carries ${count} entr${count === 1 ? 'y' : 'ies'}.`
-        : `✓ already filed under "${tag}" as [${shortId(entry.id)}] — identical text, nothing written twice.`,
+        ? `✓ filed under ${quotedTags(entry)} as [${shortId(entry.id)}].`
+        : `✓ already filed as [${shortId(entry.id)}], now under ${quotedTags(entry)} — identical text, nothing written twice.`,
     );
-    console.log(`Read it back: {"page":"topic","tag":"${tag}"}.`);
+    console.log(`Read it back: {"page":"topic",${tagJson}}.`);
     return 0;
   }
 
-  // Reading one tag back.
-  const entries = await listTopicEntries(db, tag);
-  console.log(stepLine({ page: 'topic', tag }));
+  // Reading tags back — titles only, each with every tag its entry carries.
+  const entries = await listTopicEntries(db, tags);
+  console.log(stepLine({ page: 'topic', ...tagArg }));
   console.log('');
   if (entries.length === 0) {
-    console.log(`Step: topic — nothing is filed under "${tag}".`);
+    console.log(`Step: topic — nothing is filed under ${tagNames}.`);
     console.log('');
-    console.log(`File the first entry: {"page":"topic","tag":"${tag}","text":"<the rule>"}.`);
+    console.log(`File the first entry: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
     console.log('See what tags do exist: {"page":"topic"}.');
     return 0;
   }
-  console.log(`Step: topic — "${tag}" (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}):`);
-  for (const entry of entries) for (const line of topicEntryLines(entry)) console.log(line);
+  console.log(`Step: topic — ${tagNames} (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}), titles only:`);
+  for (const entry of entries) console.log(`  [${shortId(entry.id)}] ${topicTitleWithTags(entry)}`);
   console.log('');
-  console.log(`Add another: {"page":"topic","tag":"${tag}","text":"<the rule>"}.`);
+  console.log(
+    'Skip a title whose tags show it is about a subject you are not working on.',
+  );
+  console.log(
+    `Load the ones that apply, in full: {"page":"topic",${tagJson},"topicIds":[${entries
+      .map(e => JSON.stringify(shortId(e.id)))
+      .join(',')}]} — keep only the ids you need.`,
+  );
+  console.log(`Add another: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
+  console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
+  return 0;
+}
+
+/**
+ * `topic` + `topicIds` — the chosen entries, VERBATIM (`topicEntryLines`), in the order named.
+ *
+ * All-or-nothing: an id that names no entry, or one filed under none of the `tags` sent, refuses
+ * the whole call, so a reader never acts on a partial load it took for the full one.
+ */
+async function showChosenTopicEntries(db: Surreal, tags: string[], ids: string[]): Promise<number> {
+  const tagArg = tags.length === 0 ? {} : tags.length === 1 ? { tag: tags[0] } : { tags };
+  const payload = { page: 'topic', ...tagArg, topicIds: ids };
+  if (ids.length === 0)
+    return promptError(
+      payload,
+      'no entry named.',
+      'Add "topicIds": ["<entry handle>", ...] — the [t......] ids a tag read prints beside each title.',
+      '{"help":"topic"} = the per-tag index of reusable context.',
+    );
+  const found = await Promise.all(ids.map(id => findTopicEntryById(db, id)));
+  const missing = ids.filter((_, i) => !found[i]);
+  const elsewhere = ids.filter(
+    (_, i) => tags.length > 0 && found[i] && !found[i].tags.some(t => tags.includes(t)),
+  );
+  if (missing.length > 0 || elsewhere.length > 0)
+    return promptError(
+      payload,
+      [
+        missing.length > 0 ? `no topic entry ${missing.map(id => `"${id}"`).join(', ')} found` : '',
+        elsewhere.length > 0
+          ? `${elsewhere.map(id => `"${id}"`).join(', ')} not filed under ${tags.map(t => `"${t}"`).join(' or ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('; ') + ' — nothing was loaded.',
+      `Read the titles for their ids: {"page":"topic",${tags.length > 0 ? JSON.stringify(tagArg).slice(1, -1) : '"tag":"<tag>"'}}.`,
+      '{"help":"topic"} = the per-tag index of reusable context.',
+    );
+  const entries = found.filter(e => e !== undefined);
+  console.log(stepLine(payload));
+  console.log('');
+  console.log(`Step: topic — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}, in full:`);
+  for (const line of entries.flatMap(topicEntryLines)) console.log(line);
+  console.log('');
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
   return 0;
 }
@@ -11611,6 +12796,7 @@ async function renderWorkPage(
   // door.
   for (const line of acceptanceCriteria(task, '')) console.log(line);
   for (const line of mergeCheckLines(sid, task, '')) console.log(line);
+  for (const line of completionReceiptLines(task)) console.log(line);
   // Handoff log — see the same block on `start`. The WORK page is the resume surface (a worker
   // re-entering with a bare `{"role":"task"}` lands here, not on `start`), and this is the ONLY
   // place an in-progress task's own record of what was already done is available to a resumed
@@ -11723,6 +12909,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
   const role = state.role;
   const lane = role ? { role } : {};
   if (role !== 'task') {
+    await requeueUntaskedMessages(db);
     const unprocessed = await listUnprocessedMessages(db);
     if (unprocessed.length > 0) {
       // Carry the recorded board so a resumed triage sees where it got to instead of the
@@ -11956,6 +13143,18 @@ const HELP_TOPICS: Record<string, string> = {
     '({"page":"link"}). Only when all ACs are resolved does "done" finish the message.\n' +
     'ZERO WORK: {"acs":[],"no_work":true} — only after reading the previous message and its\n' +
     'linked tasks for context.\n' +
+    'STANDING RULE ("all testing must be black-box only"): add "rule": {"tags","text"} to any\n' +
+    'triage call and it is filed into the topic index — reuse tags the index carries, else\n' +
+    'coin one per {"help":"topic"}; several tags when the rule governs several subjects. The\n' +
+    'text opens with a short declarative title line. Several rules: "rule": [{"tags","text"},\n' +
+    '...], filed all-or-nothing. A message the user wrote on the\n' +
+    'Harness Guidance tab IS guidance: split it into entries yourself, as its page says.\n' +
+    'A REQUEST EXPECTS WORK DONE, NOT RESEARCH. Each AC names the outcome the USER will see\n' +
+    '("the Harness shows topic rules and lets me add one"), never a step toward it ("compare\n' +
+    'X with Y", "decide whether…", "fix or file"). Research the ask needs is FILED AS A TASK\n' +
+    '(extract it, a child of the work it serves), never written as the message\'s criteria.\n' +
+    'A message with criteria but no linked task is NOT triaged: the tracker sends it back to\n' +
+    'this queue on its own, with a line saying why. Only a zero-work verdict keeps it out.\n' +
     'acs[] is ONLY for demands the task is VERIFIED against. A dev-server note, background\n' +
     'info or an investigation finding ("turns out X was already fixed") is NOT an AC, even\n' +
     'alongside a real one — it belongs on the task as context ({"page":"enrich"}) or as a\n' +
@@ -12038,6 +13237,10 @@ const HELP_TOPICS: Record<string, string> = {
     '("ask", "verify", "summary", optional "type" ("task"|"feedback" — those two values only,\n' +
     'nothing else is accepted; a bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
     "Use when you spot work that the user didn't directly ask for, or when splitting a large task.\n" +
+    'FOLLOW-UP WORK for the task you are on? Add "followUpOf":"<that task id>": the new task is\n' +
+    'linked to every message that task carries, so each message\'s fulfillment board lists it and\n' +
+    'waits for it. Leave "followUpOf" off only for work unrelated to those messages — or park it\n' +
+    '({"page":"park"}) when it is a finding for the user to approve rather than work to file.\n' +
     'Prose is rendered as markdown for a human reader, same as extract: {"help":"writing"}.\n' +
     '"confirm":true is NOT always the last step: if the duplicate check surfaces a candidate, a\n' +
     'payload carrying only "confirm":true is not honoured — the candidates are reprinted and\n' +
@@ -12064,6 +13267,10 @@ const HELP_TOPICS: Record<string, string> = {
     'Advanced: pre-load context via {"page":"chain"} before starting.',
 
   'complete':
+    'YOU, THE WORKER, CALL IT once every criterion is checked. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"complete","task":"<id>","evidence":"The new test failed before the fix and passes after it.","check":"scripts/vp-test --run src/foo.test.ts","acChecks":[{"ac":1,"checked":"scripts/vp-test --run src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
+    'JSON\n' +
     'Finish a task. Requires BOTH "evidence" (prose: what you verified, against the NAMED\n' +
     'artifact, fresh after the last change) AND "check" (a shell command that exits 0 only\n' +
     'when truly done — guide runs it now). No passing command, no completion.\n' +
@@ -12072,6 +13279,9 @@ const HELP_TOPICS: Record<string, string> = {
     'What evidence is worth anything: {"help":"complete-evidence"}.\n' +
     'What counts as a verified criterion: {"help":"complete-acs"}.\n' +
     'When the task cannot complete yet: {"help":"complete-gate"}.\n' +
+    'HARNESS-TREE work (the task names vscode-ext/progress-harness) also needs "userEffect":\n' +
+    '"reload: <what the user sees after Reload Window>" or "none: <why nothing user-visible\n' +
+    'changed>". It is stamped into the verification record the fulfillment board quotes.\n' +
     '\n' +
     `WHERE it runs: ${CHECK_CWD_TOKEN} — the PROJECT ROOT, not the task's app directory. A path or\n` +
     'a runner that only resolves inside an app fails here for a reason that reads like a bad\n' +
@@ -12089,6 +13299,10 @@ const HELP_TOPICS: Record<string, string> = {
     '"evidence" too.',
 
   'complete-check':
+    'YOU, THE WORKER, CALL IT with a check that inspects the change. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"complete","task":"<id>","evidence":"foo.ts handles empty input; its test passes.","check":"grep -q emptyInput src/foo.ts && scripts/vp-test --run src/foo.test.ts"}\n' +
+    'JSON\n' +
     'WHAT A CHECK MUST DO. It is a shell command that exits 0 only when truly done. A check\n' +
     'that REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass",\n' +
     '": verified", "true; true": every branch trivial means nothing was inspected. One branch\n' +
@@ -12103,6 +13317,10 @@ const HELP_TOPICS: Record<string, string> = {
     'where it runs and the budget).',
 
   'complete-evidence':
+    'YOU, THE WORKER, CALL IT with evidence that names the artifact and the test. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced the crash (1 failed), then passed after the fix (4 passed).","check":"scripts/vp-test --run src/foo.test.ts"}\n' +
+    'JSON\n' +
     'WHAT EVIDENCE IS WORTH ANYTHING. "evidence" is prose: what you verified, against the\n' +
     'NAMED artifact, fresh after the last change. A fix nothing failed for proves nothing:\n' +
     'a BUG is fixed test-first — the test that reproduces it is written FIRST and seen\n' +
@@ -12110,6 +13328,10 @@ const HELP_TOPICS: Record<string, string> = {
     'captured log (see {"help":"complete"}), name that log in your "evidence" too.',
 
   'complete-acs':
+    'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after the last edit.","check":"scripts/vp-test --run src/foo.test.ts","acChecks":[{"ac":1,"checked":"scripts/vp-test --run src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"read README.md lines 10-14","result":"line 12 names --x"}]}\n' +
+    'JSON\n' +
     'WHAT COUNTS AS A VERIFIED CRITERION. ACs are the task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
     'record what you actually ran/read and what it showed —\n' +
@@ -12143,6 +13365,11 @@ const HELP_TOPICS: Record<string, string> = {
     'cleared.',
 
   'fulfillment':
+    'YOU, THE WORKER, CALL IT once every linked task is done. Copy this — first read the board, then the verdict:\n' +
+    'guide step \'{"page":"fulfillment","message":"<msg id>","probe":true}\'\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"fulfillment","message":"<msg id>","fulfilled":true,"acVerdicts":[{"ac":1,"task":"<linked task>"}]}\n' +
+    'JSON\n' +
     'Confirm a message is addressed. When all linked tasks are done, this page surfaces the\n' +
     'original message, its triage AC board, and — per AC — the linked task that covers it with\n' +
     'that task\'s own recorded "Criteria verified" checks. The verdict is PER AC, never one flag\n' +
@@ -12173,6 +13400,8 @@ const HELP_TOPICS: Record<string, string> = {
   'split':
     'Decompose a task into ordered subtasks (parts). Each part needs "title" and "verify"\n' +
     '(its own artifact-named done-when). All-or-nothing: every part must be complete.\n' +
+    'YOU, THE WORKER, CALL IT when your task turns out to be several separate asks. Copy this:\n' +
+    'guide step \'{"page":"split","task":"<id>","parts":[{"title":"Add flag","verify":"--x prints X"},{"title":"Document flag","verify":"README names --x"}]}\'\n' +
     '\n' +
     'NOTES ARE DISTRIBUTED, NOT COPIED. Splitting a task that carries notes into two or more parts\n' +
     'gates once: the page prints the notes with their [dx……] handles and asks you to propose where\n' +
@@ -12186,6 +13415,10 @@ const HELP_TOPICS: Record<string, string> = {
     "task keeps its own notes — nothing is removed from it, so the parent's history stays true.",
 
   'question':
+    'YOU, THE WORKER, CALL IT to park a decision only the user can make. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"question","task":"<id>","role":"task","ask":"Should the export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"The user picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
+    'JSON\n' +
     'Park / move / revise / settle a decision the USER has to make — the page hinges on\n' +
     'whose call it is. The question hangs on the task it is about, so it can never be\n' +
     'lost or detached from the work it belongs to. A parked question makes the task\n' +
@@ -12206,6 +13439,10 @@ const HELP_TOPICS: Record<string, string> = {
     'A question is NEVER deleted; it stays readable on its task.',
 
   'question-writing':
+    'YOU, THE WORKER, CALL IT with an ask that stands alone. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"question","task":"<id>","role":"task","ask":"Should the export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"The user picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
+    'JSON\n' +
     'WRITE THE ASK FOR THE READER WHO WAS NOT THERE. The user who answers may never have\n' +
     'seen this project and is being interrupted mid-work, so the ask must stand alone:\n' +
     '- the DECISION they must make,\n' +
@@ -12246,6 +13483,10 @@ const HELP_TOPICS: Record<string, string> = {
     'or every later task is answered the same way.',
 
   'question-lane':
+    'YOU, THE WORKER, CALL IT on your own in-progress task with "role":"task". Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"question","task":"<id>","role":"task","ask":"Keep old rows on export, or drop them?","verify":"The user picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
+    'JSON\n' +
     'ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: "role": "task". Parking releases the task,\n' +
     'so a park by anyone OTHER than the worker holding it EVICTS that worker mid-run (it\n' +
     'can then neither re-start — "one task at a time" — nor edit a file, since the edit\n' +
@@ -12369,10 +13610,15 @@ const HELP_TOPICS: Record<string, string> = {
 
   'extend':
     'Add one subtask under a task. "task": "<short-id>", "ask": "<title>", "verify":\n' +
-    '"<done-when>", optional "summary".\n' +
+    '"<done-when>", optional "summary", optional "acs": ["<outcome>", ...].\n' +
+    'One criterion per independently checkable outcome: send them as "acs", or separate them\n' +
+    'in "verify" with ";" and each clause is recorded as its own criterion.\n' +
     'It is NOT a standalone filing: the new task is a CHILD, and its parent cannot complete\n' +
-    'while it is unfinished. An out-of-scope finding therefore goes to {"page":"capture"}\n' +
-    '(files at root, one call); use extend only for work the parent genuinely owns.\n' +
+    'while it is unfinished. Use extend only for work the parent genuinely owns. Follow-up work\n' +
+    'the user\'s request still needs, but that must not hold up the parent, goes to\n' +
+    '{"page":"capture"} with "followUpOf":"<this task id>" — a root task linked to this task\'s\n' +
+    'messages, so their fulfillment waits for it. A finding unrelated to those messages goes to\n' +
+    '{"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
     'Before calling this on an "extend X" ask: resolve X to the task(s) it already has, don\'t\n' +
     'guess a new one. If you know (or can find) the message that first raised X, check what it\n' +
     'already spawned: {"page":"chain","message":"<that msg id>","depth":0} lists its linked\n' +
@@ -12414,6 +13660,10 @@ const HELP_TOPICS: Record<string, string> = {
   // every note needs sit inline on triage/extract/enrich; the case law — the named traps, each
   // earned by a wasted cycle — is one hop away so it costs nothing to carry until it is cited.
   'evidence':
+    'YOU, THE WORKER, CALL IT by labelling every claim you write into a task. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran scripts/vp-test --run src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips the guard; re-derive from a fresh run."}\n' +
+    'JSON\n' +
     'EPISTEMIC STATUS of anything triage writes into a task. FOUR kinds of claim; say which.\n' +
     'OBSERVED — say HOW it was observed: the command run, the file+lines read, the URL rendered.\n' +
     'Nothing is OBSERVED unless that exact statement was executed and seen.\n' +
@@ -12523,6 +13773,14 @@ const HELP_TOPICS: Record<string, string> = {
     'retired into thin air — the marker exists to name what to read instead.\n' +
     'Wrong WORDING rather than a wrong ruling? That is {"page":"correct-note"}.',
 
+  'delete-note':
+    'REMOVE one note from a task for good — the board\'s remove control on a context entry.\n' +
+    '  "task": "<short-id>", "note": "<the [dx……] id printed beside the note>", "confirm": true\n' +
+    'Without "confirm" it prints the note and removes nothing. A note that another note is\n' +
+    'retired into is refused: deleting it would leave that marker naming nothing — clear the\n' +
+    'retirement first with {"page":"supersede-note","clear":true}.\n' +
+    'Only the WORDING wrong? {"page":"correct-note"}. A later ruling governs? {"page":"supersede-note"}.',
+
   'retract-answer':
     'MARK a recorded ANSWER retracted — for the answer the USER gave and then corrected. Their\n' +
     'words are never rewritten: they stay readable verbatim, and every surface that prints the\n' +
@@ -12572,6 +13830,51 @@ const HELP_TOPICS: Record<string, string> = {
     'logs — a parent asking on a dead worker\'s behalf must pass that worker\'s "actor". Logs are\n' +
     'capped at the most recent entries and swept after seven days idle.',
 
+  'handoff':
+    'End THIS session and continue the task in a fresh one, when your own context has grown too\n' +
+    'large to work in. "task": "<short-id>", "text": "<what you did since your last log entry, what\n' +
+    'you found, and the exact next step>". The text is appended to the work log as "[handoff] …";\n' +
+    'then return. The task stays in progress, and the next worker starts a NEW session briefed with\n' +
+    'the task and the entire work log, so anything not logged is lost. Yours to call, never automatic.\n' +
+    'YOU, THE WORKER, CALL IT — nobody does it for you. Copy this, then return:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z."}\n' +
+    'JSON',
+
+  'park':
+    'File something you found that is NOT your task\'s work — a bug, a failing test, uncommitted\n' +
+    'leftovers, an improvement — as a Claude message, instead of fixing it inside the wrong task\n' +
+    'or dropping it. "text": "<what you found, where, how to see it>", "kind": "bug" |\n' +
+    '"failing-test" | "leftover" | "improvement" | "other", "task": "<your task id>". It waits for\n' +
+    'the user to approve it before triage turns it into a task, unless the user turned autoaccept\n' +
+    'on. Then carry on with your own task. The user\'s capture policy, when set, is printed with it.\n' +
+    'Send it without "text" to read the policy first.\n' +
+    'YOU, THE WORKER, CALL IT. Copy this — first the policy, then the finding:\n' +
+    'guide step \'{"page":"park","task":"<id>","kind":"bug"}\'\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"park","task":"<id>","kind":"bug","text":"foo.ts:42 crashes on empty input; run X"}\n' +
+    'JSON',
+
+  'findings':
+    'The USER\'s side of parked findings (Claude messages filed with {"page":"park"}). Bare, it\n' +
+    'lists the ones waiting for approval with the autoaccept switch and the capture policy. Writes\n' +
+    'carry "fromUser": true: "approve": ["<msg id>"] queues them for triage, "dismiss": ["<msg id>"]\n' +
+    '(+ "reason") drops them with a recorded verdict, "disapprove": ["<msg id>"] takes an approval\n' +
+    'back while triage has not got it yet, "hold": ["<msg id>"] puts a waiting one on hold (not\n' +
+    'queued, not dismissed) and "unhold": ["<msg id>"] releases it, "edit": "<msg id>" + "text"\n' +
+    'and/or "note" rewrites an undecided one and sets the user\'s context on it ("note": "" clears\n' +
+    'it), "autoaccept": true|false, and\n' +
+    '"policy": "<which findings to keep or discard>" ("" clears it). Not an agent\'s page.',
+
+  'inbox':
+    'The USER\'s side of untriaged messages (theirs and parked findings). Bare, it lists them with\n' +
+    'where each stands: waiting (editable), being triaged, or taken over. Writes carry "fromUser":\n' +
+    'true: "edit": "<msg id>" + "text" rewrites one (refused while a triage run holds it),\n' +
+    '"takeover": "<msg id>" takes it from triage and holds it out of the queue, "release":\n' +
+    '"<msg id>" sends it back, "delete": "<msg id>" removes it for good — the first call is a\n' +
+    'preview that writes nothing, "confirm": true deletes (refused while a triage run holds it).\n' +
+    'Not an agent\'s page.',
+
   'progress':
     'Log real work-done DURING a task, for handoff — never a plan or a claim. "task":\n' +
     '"<short-id>", "text": "<what you just actually accomplished>". Distinct from enrich\n' +
@@ -12581,7 +13884,11 @@ const HELP_TOPICS: Record<string, string> = {
     'prompt. Log it whenever you finish a real chunk of work, not just at the end.\n' +
     'Reasoning is part of the handoff: record a discovery as "[finding] <what you learned>" and a\n' +
     'discarded/picked approach as "[decision] <what you chose and why>" in the same text field — a\n' +
-    'later resume and the validator read exactly those words.',
+    'later resume and the validator read exactly those words.\n' +
+    'YOU, THE WORKER, CALL IT after every real chunk of work. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"progress","task":"<id>","text":"Built X, verified Y. [finding] Z was not obvious."}\n' +
+    'JSON',
 
   // WHY THIS IS ONE TOPIC AND NOT A PARAGRAPH ON EVERY AC-TAKING PAGE. User ruling, 2026-09-21:
   // "coming up with ACs ahead of time is a nice thing, just also allow to add new ones, as they
@@ -12619,6 +13926,11 @@ const HELP_TOPICS: Record<string, string> = {
     '{"help":"ac"} · how a criterion must read: {"help":"writing"}.',
 
   'ac':
+    'YOU, THE WORKER, CALL IT as soon as a criterion is checked. Copy this — record a check, or void one:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"ac","task":"<id>","acChecks":[{"ac":1,"checked":"scripts/vp-test --run src/foo.test.ts","result":"4 passed, 0 failed"}]}\n' +
+    'JSON\n' +
+    'guide step \'{"page":"ac","task":"<id>","acChecks":[{"ac":1,"unverify":true}]}\'\n' +
     'Record or VOID per-criterion verification DURING work, so partial progress survives an\n' +
     'interrupted run. "task": "<short-id>", "acChecks": [{"ac":N,"checked":"<the command you ran /\n' +
     'the file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion\n' +
@@ -12654,8 +13966,12 @@ const HELP_TOPICS: Record<string, string> = {
     'filed under the SUBJECT they are about instead of under a task. Say a thing once here and\n' +
     'every task carrying that tag can be briefed from it, instead of it being restated per task.\n' +
     '  (nothing)                  the index: every tag that has context, and how much\n' +
-    '  "tag": "<tag>"             read one tag back — every entry under it, in authoring order\n' +
-    '  "tag" + "text": "<rule>"   file an entry under that tag\n' +
+    '  "tag": "<tag>"             read one tag back — one title line per entry, with its id\n' +
+    '                             and ALL its tags\n' +
+    '  "tags": ["<a>","<b>"]      read several at once — every entry under ANY of them, once\n' +
+    '  "tag"/"tags" + "topicIds": ["<id>"]   load the entries you chose, in full and verbatim\n' +
+    '  "tag" + "text": "<rule>"   file an entry under that tag — the same text under a second\n' +
+    '                             tag adds that tag to the one entry, it is never copied\n' +
     '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
     '  "task": "<short id>"       rank the index against ONE task: what each subject is about,\n' +
     '                             closest first, so you can judge which ones it is actually about\n' +
@@ -12663,13 +13979,26 @@ const HELP_TOPICS: Record<string, string> = {
     '                             replaces them; only tags the index carries)\n' +
     'SEARCH IT AT FOUR MOMENTS — before starting a task, after reviewing it, when you extend its\n' +
     'context, and when its tags change. The ranking is a HINT for ordering: judge a topic the way\n' +
-    'you judge a skill by its description, and read a tag in full before you set it.\n' +
+    'you judge a skill by its description, and read a tag\'s titles before you set it.\n' +
     'Writing APPENDS — a second entry under a tag never overwrites the first, and re-sending\n' +
     'identical text writes nothing twice. Text comes back exactly as authored, never clamped.\n' +
+    'ONE ENTRY, SEVERAL TAGS: a rule that governs several subjects carries each of them, and a\n' +
+    'task carrying any of them is briefed with it once. Every title and entry is shown with\n' +
+    'ALL its tags: skip one found through a tag whose other tags say it is not your subject.\n' +
     'Tag it the way TASKS are tagged and spell it identically (e.g. "focus-assistant/ui"): the\n' +
-    'tag is stored verbatim so it matches a task\'s own tags. NOT {"page":"discovery"}, which\n' +
+    'tag is stored verbatim so it matches a task\'s own tags.\n' +
+    'PICK THE TAG: REUSE one the index already carries ({"page":"topic"}) before coining one. A\n' +
+    'new tag is lowercase-hyphenated, one subject, broad enough to gather more rules ("test",\n' +
+    'not "blackbox-test-for-login"), optionally scoped as "<area>/<subject>". Never vague\n' +
+    '("misc", "important") or about the index itself ("rule", "topic").\n' +
+    'WRITE THE TEXT: first line a short declarative title ("Tests are black-box only") — it is\n' +
+    'what a reader scanning the index sees — then the full rule below it.\n' +
+    'NOT {"page":"discovery"}, which\n' +
     'writes a task-owned context row that expires once no task cites it — a standing rule filed\n' +
-    'there dies with the last task that needed it.',
+    'there dies with the last task that needed it.\n' +
+    `TRIGGER TAGS (${TRIGGER_TAGS.map(t => `"${t}"`).join(', ')}) name a moment, not a subject:\n` +
+    '"question" entries are read on EVERY question a worker raises, whether or not the task\n' +
+    'carries the tag. The set is fixed in code; nobody coins a new one.',
 
   'delete-context':
     'Remove ONE row from the shared context table (what {"page":"discovery"} writes when it is\n' +
@@ -12768,10 +14097,22 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"move"} (reparent one task, nothing is folded).',
 
   'move':
+    'YOU, THE WORKER, CALL IT to reparent a task, or to lift it to root. Copy this:\n' +
+    'guide step \'{"page":"move","task":"<id>","parent":"<new-parent>"}\'\n' +
+    'guide step \'{"page":"move","task":"<id>","parent":null}\'\n' +
     'Reparent a task to a new parent (or root). "task": "<short-id>", "parent": "<new-parent>"\n' +
     'or "parent": null for root — the literal null, not the word "root". A "parent" that matches\n' +
     'no task is refused by name and the task stays where it is; it is never read as root. Omitting\n' +
     '"parent" is not root either — it re-prompts. Cycle detection prevents descendant-as-parent.',
+
+  'move-folder':
+    'Move a task, or a message, into ANOTHER folder\'s tracker — and everything linked to it with it.\n' +
+    'guide step \'{"page":"move-folder","task":"<id>","folder":"/abs/path/to/other/folder"}\'\n' +
+    'guide step \'{"page":"move-folder","message":"<id>","folder":"/abs/path/to/other/folder"}\'\n' +
+    'A task takes its subtree, the messages it was filed from and its notes; a message takes every\n' +
+    'task filed from it. Repeated until nothing new joins. Attachments go with their message;\n' +
+    'linked context entries are copied. Ids stay the same. Without "confirm":true it lists what\n' +
+    'would move and writes nothing. Refused while a worker holds any task in the move.',
 
   'next':
     'Read-only: the ONE task the router would serve next, or a none-line saying how many rows are\n' +
@@ -12780,6 +14121,8 @@ const HELP_TOPICS: Record<string, string> = {
     'The closing "Work it:" line is the payload that would start it.',
 
   'order':
+    'YOU, THE WORKER, CALL IT to read the priority order. Copy this:\n' +
+    'guide step \'{"page":"order"}\'\n' +
     'Show the standing priority order — read only, writes nothing. No "task" needed: it lists\n' +
     'every marked task strongest-first, names the router\'s next pick, and answers "why this one"\n' +
     'for it. Every other view of the queue is a side effect of mutating it ("prioritize" prints it\n' +
@@ -12790,6 +14133,8 @@ const HELP_TOPICS: Record<string, string> = {
     'Rows print each task\'s one-line "summary", not its title: a title here is the whole filing.',
 
   'prioritize':
+    'YOU, THE WORKER, CALL IT to place a task by naming a neighbour. Copy this:\n' +
+    'guide step \'{"page":"prioritize","task":"<id>","before":"<other-id>"}\'\n' +
     'Rank a task above other open work. "task": "<short-id>" — the router serves it, and every\n' +
     'open task in its subtree, before anything unprioritized. Precedence is DERIVED from ancestry,\n' +
     'so splitting/extending/moving the priority keeps the lane: a subtask added later inherits it,\n' +
@@ -12821,16 +14166,22 @@ const HELP_TOPICS: Record<string, string> = {
     'Change a task\'s position among its siblings. "task": "<short-id>", "position": <new-index>.',
 
   'group':
+    'YOU, THE WORKER, CALL IT to gather siblings under one parent. Copy this:\n' +
+    'guide step \'{"page":"group","parent":"<id>","children":["<id1>","<id2>"]}\'\n' +
     'Gather tasks under a common parent. "parent": "<short-id>", "children": ["id1", "id2", ...].\n' +
     'CREATE the parent instead of naming one: drop "parent" and send "ask": "<new parent title>" +\n' +
     '"summary": "<one line>" — the new umbrella is inserted at the children\'s own level and its id\n' +
     'is reported. Children must already share one parent; move them to the same parent first.',
 
   'search':
+    'YOU, THE WORKER, CALL IT to find a task by meaning. Copy this:\n' +
+    'guide step \'{"page":"search","query":"empty input crash in foo"}\'\n' +
     'Semantic search over all tasks. "query": "<free text>" — returns matches by 384-dim\n' +
     'cosine similarity embedding.',
 
   'retag':
+    'YOU, THE WORKER, CALL IT to tag tasks. Copy this:\n' +
+    'guide step \'{"page":"retag","tag":"tracker-help","tasks":["<id>"]}\'\n' +
     'Apply a tag to one or more tasks. "tag": "<lowercase-hyphenated>", "tasks": ["<short-id>", ...].\n' +
     'Typically surfaced automatically when a new tag is created via extract/capture.',
 
@@ -12871,6 +14222,8 @@ const HELP_TOPICS: Record<string, string> = {
     'Linked tasks are kept. Requires "confirm": true.',
 
   'contract':
+    'YOU, THE WORKER, CALL IT to read the rule group you need. Copy this:\n' +
+    'guide step \'{"help":"contract-worker"}\'\n' +
     'Task management rules — everything a task, ask and criterion is governed by, grouped:\n' +
     '\n' +
     '  EXECUTION: one task, one subagent, one at a time, and what a completion must prove:\n' +
@@ -12887,6 +14240,10 @@ const HELP_TOPICS: Record<string, string> = {
     '    {"help":"contract-schedule"}.',
 
   'contract-worker':
+    'YOU, THE WORKER, CALL IT to complete against the named artifact. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before the fix and passes after it.","check":"scripts/vp-test --run src/foo.test.ts"}\n' +
+    'JSON\n' +
     'ONE TASK, ONE SUBAGENT, ONE AT A TIME. A started task is executed by a FRESH\n' +
     'subagent, never in the main thread — the main thread only drives the step protocol.\n' +
     'VERIFY must NAME the exact target artifact + evidence (story id/URL/file+command) —\n' +
@@ -12896,12 +14253,18 @@ const HELP_TOPICS: Record<string, string> = {
     'fix — the completion evidence names that test.',
 
   'contract-extract':
+    'YOU, THE WORKER, CALL IT once per outcome, one criterion each. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"extend","task":"<id>","ask":"Add --x flag","verify":"guide --x prints X","acs":["guide --x prints X"]}\n' +
+    'JSON\n' +
     'PER MESSAGE, extract to the MAXIMUM: one task per AC, finer ACs become subtasks.\n' +
     'Duplicates are DELIBERATE re-asks, re-extract them in full.\n' +
     'A message stays UNLINKED only if it implies zero work, and only after reading the\n' +
     'previous message + its linked tasks for context.',
 
   'contract-merge':
+    'YOU, THE WORKER, CALL IT to see what an ask already spawned. Copy this:\n' +
+    'guide step \'{"page":"chain","message":"<msg id>","depth":0}\'\n' +
     'OVERLAPPING ASK → merge/extend the existing item (via step protocol), not a new task.\n' +
     'An "extend X" ask: look up what X already spawned before creating anything —\n' +
     '{"page":"chain","message":"<X\'s originating msg id>","depth":0} returns its linked\n' +
@@ -12923,6 +14286,10 @@ const HELP_TOPICS: Record<string, string> = {
     'into a single vague task.',
 
   'contract-context':
+    'YOU, THE WORKER, CALL IT to add context, never a criterion. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"enrich","task":"<id>","note":"Background: foo.ts was split from bar.ts in 2026-08."}\n' +
+    'JSON\n' +
     'ACs vs CONTEXT — two different things, never conflate them:\n' +
     '  · acs[] (triage/capture/extend/link) = what the task is VERIFIED against — a demand\n' +
     "    from the user's message. A cold worker reads acs to know what to build/prove.\n" +
@@ -12930,6 +14297,10 @@ const HELP_TOPICS: Record<string, string> = {
     '    nuance, prior findings. Never checked at completion; never mistaken for an AC.',
 
   'contract-edit':
+    'YOU, THE WORKER, CALL IT when a new criterion changes the gist. Copy this:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"revise","task":"<id>","summary":"Add --x flag and document it","tags":["cli"]}\n' +
+    'JSON\n' +
     'ADDING AN AC NEVER SILENTLY REWRITES title/summary/tags — guide-cli has no model\n' +
     'inside it to judge whether new wording still fits, so it never guesses. Every AC-add\n' +
     'site (triage link/merge) instead PRINTS a "reconsider title/summary/tags" nudge\n' +
@@ -12939,6 +14310,9 @@ const HELP_TOPICS: Record<string, string> = {
     'exists or is needed. See {"help":"revise"}.',
 
   'contract-schedule':
+    'YOU, THE WORKER, CALL IT to place new work — soft order, or a hard wait. Copy this:\n' +
+    'guide step \'{"page":"prioritize","task":"<id>","after":"<other-id>"}\'\n' +
+    'guide step \'{"page":"depends","task":"<id>","on":["<blocker-id>"]}\'\n' +
     'CREATING OR ENRICHING A TASK is also the moment to place it among existing open\n' +
     'work — check {"page":"order"} (or a quick {"page":"search"}) for open tasks it\n' +
     'should run ahead of or behind, and rank it with {"page":"prioritize","task":"<id>",\n' +
@@ -13014,6 +14388,7 @@ const HELP_TOPICS: Record<string, string> = {
     '  correct-context Flag ONE point in a shared-context row as corrected (row stays live)\n' +
     '  correct-note Replace the text of ONE note on a task (addressed by its printed id)\n' +
     '  supersede-note Retire one note into a later one (both stay readable, retired is marked)\n' +
+    '  delete-note Remove ONE note from a task for good (addressed by its printed id)\n' +
     '  questions   Read-only: every open question tracker-wide; resolve a question id to its task\n' +
     '  expiring    Read-only: what a countdown is about to expire (archived + orphaned rows)\n' +
     '  archive-done Bulk archive done tasks\n' +
@@ -13086,6 +14461,7 @@ function runHelp(state: StepState): number {
       ['note', 'Record something the USER asked Claude (the inverse of question)'],
       ['show', 'Read-only: one task by id — body, ACs, and every note in append order'],
       ['progress', 'Log real work-done, for handoff'],
+      ['handoff', 'Context too large: log your last steps, end this session, continue in a fresh one'],
       ['discovery', 'Log a finding'],
       ['delete', 'Remove task + subtree'],
       ['context', 'Read the shared context table (find a finding by its words)'],
@@ -13098,6 +14474,7 @@ function runHelp(state: StepState): number {
       ],
       ['correct-note', "Replace ONE note's text, addressed by the id show prints beside it"],
       ['supersede-note', 'Retire one note into a later one (both readable, retired is marked)'],
+      ['delete-note', 'Remove ONE note from a task for good, addressed by the id show prints'],
       [
         'retract-answer',
         'Mark a WRONG recorded answer retracted, into what replaces it (their words stay readable)',
@@ -13692,7 +15069,13 @@ async function withWriteLog(
 
 const TRIAGE_PAGES = new Set(['extract', 'link', 'no-work', 'triage']);
 /** Pages that really read `message`/`triage` — everywhere else those fields are a typo. */
-const MESSAGE_FIELD_PAGES = new Set([...TRIAGE_PAGES, 'chain', 'fulfillment', 'retriage']);
+const MESSAGE_FIELD_PAGES = new Set([
+  ...TRIAGE_PAGES,
+  'chain',
+  'fulfillment',
+  'retriage',
+  'move-folder',
+]);
 const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<number>> = {
   'chain': runChain,
   'retriage': runRetriage,
@@ -13715,6 +15098,10 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'show': runShow,
   'writes': runWrites,
   'progress': runProgress,
+  'park': runPark,
+  'findings': runFindings,
+  'inbox': runInbox,
+  'handoff': runHandoff,
   'ac': runAc,
   'revise': runRevise,
   'delete': runDelete,
@@ -13723,6 +15110,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'correct-context': runCorrectContext,
   'correct-note': runCorrectNote,
   'supersede-note': runSupersedeNote,
+  'delete-note': runDeleteNote,
   'retract-answer': runRetractAnswer,
   'link-context': runLinkContext,
   'context': runContext,
@@ -13732,6 +15120,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'archive-done': runArchiveDone,
   'interrupt': runInterrupt,
   'move': runMove,
+  'move-folder': runMoveFolder,
   'merge': runMerge,
   'group': runGroup,
   'order': runOrder,

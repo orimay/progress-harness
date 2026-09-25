@@ -1,5 +1,5 @@
 import type { Surreal } from 'surrealdb';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,14 +14,6 @@ import { TrackerRuntime } from './runtime.ts';
 describe('TrackerRuntime (in-process)', () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-tracker-'));
   mkdirSync(join(root, '.guide'), { recursive: true });
-  // A LIVE transcript pointer, so this root represents a normally configured project. Without
-  // one every run warns on stderr that the sweep has nothing to read — true of an empty
-  // fixture, and nothing to do with what is under test here, but it would make `stderr`
-  // non-empty in every case below. The file it points at is empty on purpose: the sweep reads
-  // it and finds nothing. Where that warning belongs is pinned by note-page-and-help.test.ts.
-  const transcript = join(root, 'transcript.jsonl');
-  writeFileSync(transcript, '');
-  writeFileSync(join(root, '.guide', 'main-transcript'), `${transcript}\n`);
   let runtime: TrackerRuntime;
   const prevEngine = process.env.GUIDE_ENGINE;
 
@@ -79,6 +71,32 @@ describe('TrackerRuntime (in-process)', () => {
     expect(code).toBe(0);
   });
 
+  it('captures page output under a console whose methods cannot be assigned (VS Code extension host)', async () => {
+    // 4nj99sk78hukhjx8h1e5: the extension host redefines every console method as a
+    // non-configurable accessor with a no-op setter, so capturing by `console.log = …` came back
+    // empty for every in-process page. Recreate that console for the duration of the calls.
+    const real = globalThis.console;
+    const hostPrinted: unknown[][] = [];
+    const locked = Object.create(real) as Console;
+    for (const method of ['log', 'error', 'warn'] as const) {
+      Object.defineProperty(locked, method, {
+        get: () => (...args: unknown[]) => hostPrinted.push(args),
+        set: () => undefined,
+      });
+    }
+    globalThis.console = locked;
+    try {
+      const routed = await runtime.call(['step', '{}']);
+      const refused = await runtime.call(['step', '-'], '{"page":"totally-bogus-page-xyz"}');
+      expect(routed.code).toBe(0);
+      expect(routed.stdout.trim()).not.toBe('');
+      expect(refused.stdout).toContain('totally-bogus-page-xyz');
+      expect(hostPrinted).toEqual([]);
+    } finally {
+      globalThis.console = real;
+    }
+  });
+
   it('boardCounts reads live lane + tallies off the same connection', async () => {
     const db = await runtime.connect();
     const board = await runtime.boardCounts(db);
@@ -127,7 +145,7 @@ describe('TrackerRuntime (in-process)', () => {
     await runtime.dispose();
     await runtime.connect();
     await runtime.dispose();
-    expect(daemonPidsForStore(root)).toEqual([]);
+    expect(await daemonPidsForStore(root)).toEqual([]);
     // 90s, not the default 30s: reading the process table is allowed to RETRY a `ps` that times
     // out under load (see `processListing`), so the worst case here is 30s of waiting for the one
     // answer that must never be guessed at.

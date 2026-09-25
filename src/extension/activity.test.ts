@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import {
-  activityFeed,
+import { createActivityFeed } from './activity.ts';
+
+const {
+  feed: activityFeed,
   doneThisSession,
   foldWorkLog,
   noteDoneTotal,
-  recordActivity,
-  resetActivity,
-} from './activity.ts';
+  record: recordActivity,
+  reset: resetActivity,
+} = createActivityFeed();
 
 describe('the activity feed', () => {
   /** Every stamp in these tests is "this session" relative to this baseline. */

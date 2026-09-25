@@ -57,16 +57,49 @@
  * decides. That is what makes every rule below testable without a subprocess.
  */
 import { type ChildProcess, execFileSync, spawn } from 'child_process';
-import { existsSync, readdirSync, statSync } from 'fs';
-import { homedir } from 'os';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
+import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { setTimeout as sleep } from 'timers/promises';
 import type { Profile } from '../shared/protocol.ts';
-import type { SilenceReport, StepObservation, WorkerFootprint } from './agent-runtime.ts';
+import type {
+  SilenceReport,
+  StepObservation,
+  WorkerFootprint,
+} from './agent-runtime.ts';
 import { resolveExecutable } from './exec.ts';
 import { disablePluginsArgs } from './plugins.ts';
-import { classifyJudgeRefusal, judgeRunError, type JudgeRefusalKind } from './judge-audit.ts';
-import { detectSessionLimit, type SessionLimit, untilInWords } from './session-limit.ts';
+import type { OpencodeSession, WorkerSession } from './worker-sessions.ts';
+import {
+  claimWorker,
+  judgeRegistryPath,
+  liveGroup,
+  reapForeignWorkers,
+  type ReapDeps,
+  releaseWorker,
+  type WorkerClaim,
+} from './worker-registry.ts';
+import { FINDING_KINDS, type FindingKind } from '../tracker/db/messages.ts';
+import {
+  classifyJudgeRefusal,
+  judgeRunError,
+  type JudgeRefusalKind,
+} from './judge-audit.ts';
+import {
+  detectSessionLimit,
+  limitInLog,
+  type SessionLimit,
+  untilInWords,
+} from './session-limit.ts';
 
 /** One process running under the worker, as `ps` reports it. */
 export interface DescendantProc {
@@ -117,9 +150,14 @@ export interface SilenceFacts extends SilenceReport {
    * Absent when the worker held no task (triage) or when the read failed; the judge is told which.
    */
   taskView?: string;
+  /** Why `taskView` is absent when a task WAS held — the tracker's error, or "empty page". Printed in
+   *  its place so a judge (and whoever reads its ruling) sees the cause, not a bare "unreadable". */
+  taskViewWhy?: string;
   /** Where the worker's own transcript is and how to read it — see `transcriptHints`. Empty when it
    *  could not be located; the judge is told so rather than left to assume there is none. */
   transcripts?: string[];
+  /** Where the transcript was looked for when `transcripts` is empty — see `transcriptStore`. */
+  transcriptStore?: string;
 }
 
 /** One subtask a `split` verdict asks for — the same shape the tracker's `split` page takes. */
@@ -158,6 +196,11 @@ export interface SupervisorVerdict {
    *  it has something specific to ask; otherwise the host writes the plain one. Applied after the
    *  worker is gone, never while it runs: parking evicts the holder (see `runQuestion`). */
   question?: { ask: string; summary?: string; verify?: string };
+  /** A problem with HOW the task was handled — the brief, the tracker, the lane, the task's own
+   *  wording — that is not the task's work. The judge cannot reach the tracker, so the host parks
+   *  it for the user (`{"page":"park"}`), exactly as a worker files what it finds. Rides along with
+   *  any action, `wait` included: parking does not touch the task, so it never evicts a worker. */
+  finding?: { kind: FindingKind; text: string };
   /** The subtasks a `split` creates, in the order they should be worked. Required by that action
    *  and ignored by every other one. */
   parts?: SplitPart[];
@@ -264,8 +307,10 @@ function readGroup(pid: number): Map<number, GroupSample> | null {
  */
 export async function descendantsOf(
   pid: number,
-  opts?: { /** Test seam: how long to wait between the two samples. */
-    sampleGapMs?: number },
+  opts?: {
+    /** Test seam: how long to wait between the two samples. */
+    sampleGapMs?: number;
+  },
 ): Promise<DescendantProc[] | null> {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   const first = readGroup(pid);
@@ -276,7 +321,12 @@ export async function descendantsOf(
     // The second read failed after the first succeeded (the group exited between samples, a race).
     // Report what the first read saw and mark every child BUSY: activity cannot be disproved from
     // here, and the one-way bias of this whole module says the uncertainty keeps the worker.
-    return [...first].map(([childPid, s]) => ({ pid: childPid, command: s.command, cpu: s.cpu, busy: true }));
+    return [...first].map(([childPid, s]) => ({
+      pid: childPid,
+      command: s.command,
+      cpu: s.cpu,
+      busy: true,
+    }));
   }
   const procs: DescendantProc[] = [];
   for (const [childPid, s] of second) {
@@ -332,7 +382,9 @@ function seconds(ms: number): string {
  * like this: `--output-format text` prints nothing until the end), an unreadable process group, a
  * long run with children still up — is the judge's.
  */
-export function heuristicVerdict(facts: SilenceFacts): null | SupervisorVerdict {
+export function heuristicVerdict(
+  facts: SilenceFacts,
+): null | SupervisorVerdict {
   const { descendants, quietMs, steps } = facts;
   if (descendants === null) return null;
   if (descendants.length > 0) {
@@ -382,7 +434,8 @@ export function heuristicVerdict(facts: SilenceFacts): null | SupervisorVerdict 
       question: {
         ask: `A worker on ${headline ? `the task "${headline}"` : 'this task'} was stopped after ${seconds(quietMs)} of silence — no tracker call, no output, no process running under it${wrote ? '; what it did record is in the work log above' : '; it never reached the tracker, so nothing was recorded'}. No judge was available to read the run, which is the only reason this is being asked of you rather than decided.\n\nShould the task be tried again as it stands, or does something about it need to change first?`,
         summary: 'retry the task, or change it first?',
-        verify: 'the user has said whether this task is retried as-is or reworked',
+        verify:
+          'the user has said whether this task is retried as-is or reworked',
       },
     };
   }
@@ -402,34 +455,68 @@ export function heuristicVerdict(facts: SilenceFacts): null | SupervisorVerdict 
  * The user's ruling, 2026-09-17, answering the very question this replaces: "it must have checked
  * transcripts and decide by itself". Both backends, hence the two branches.
  */
+/**
+ * The place `transcriptHints` looks: opencode's sqlite file, or claude's per-project directory.
+ * Named to the judge when nothing is found there, so "could not be located" says WHERE it looked —
+ * the difference between a wrong account directory and a run that never wrote one.
+ */
+export function transcriptStore(
+  opts: Pick<Parameters<typeof transcriptHints>[0], 'backend' | 'configDir' | 'cwd' | 'home'>,
+): string {
+  const home = opts.home ?? homedir();
+  if (opts.backend === 'opencode') return join(home, '.local', 'share', 'opencode', 'opencode.db');
+  // claude writes one JSONL per session under a directory named after the working directory, with
+  // every non-alphanumeric character replaced by a dash.
+  const slug = opts.cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- an EMPTY CLAUDE_CONFIG_DIR means the default, which `??` would keep.
+  return join(opts.configDir || join(home, '.claude'), 'projects', slug);
+}
+
 export function transcriptHints(opts: {
   backend: Profile['backend'];
   cwd: string;
   /** Epoch ms the run started. A file untouched since well before that belongs to another run. */
   startedAt: number;
+  /** The run's `CLAUDE_CONFIG_DIR`. A worker on a non-default account writes its transcripts under
+   *  that directory, and looking in `~/.claude` instead is how every such run reached its judge
+   *  with "(its transcript could not be located)" (2026-09-26). */
+  configDir?: string;
+  /** The session the harness recorded when it spawned this run (`recordedSession`). A Claude
+   *  record names the run's transcript exactly, so nothing is guessed from the directory. */
+  recorded?: OpencodeSession | WorkerSession;
   /** Test seam: the home directory the CLIs store under. */
   home?: string;
   /** Test seam: when a transcript was last written and when it was CREATED. Birth time is what
    *  tells this run's session from a stranger's, and no test can backdate a real file's. */
   statFile?: (path: string) => null | { at: number; born: number };
 }): string[] {
-  const home = opts.home ?? homedir();
   if (opts.backend === 'opencode') {
     // opencode keeps every session in ONE sqlite database (tables: session, session_message,
     // message, part, project, project_directory) rather than a file per run — MEASURED 2026-09-17
     // by reading `.tables` on the file below. So the pointer is a query, not a path.
-    const db = join(home, '.local', 'share', 'opencode', 'opencode.db');
+    const db = transcriptStore(opts);
     if (!existsSync(db)) return [];
+    const title = opts.recorded && 'title' in opts.recorded ? opts.recorded.title : undefined;
     return [
       `opencode stores every session in sqlite at ${db}.`,
-      `Find this run: sqlite3 "${db}" "SELECT id, created_at FROM session ORDER BY created_at DESC LIMIT 5" — the newest session working in ${opts.cwd} is this worker.`,
+      title
+        ? `Find this run: sqlite3 "${db}" "SELECT id FROM session WHERE title = '${title}'" — the harness spawned this worker under that title.`
+        : `Find this run: sqlite3 "${db}" "SELECT id, created_at FROM session ORDER BY created_at DESC LIMIT 5" — the newest session working in ${opts.cwd} is this worker.`,
       `Read it: sqlite3 "${db}" "SELECT m.role, p.type, substr(p.text,1,2000) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id = '<id>' ORDER BY p.id DESC LIMIT 40"`,
     ];
   }
-  // claude writes one JSONL per session under a directory named after the working directory, with
-  // every non-alphanumeric character replaced by a dash.
-  const slug = opts.cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  const dir = join(home, '.claude', 'projects', slug);
+  // THE HARNESS KNOWS THE FILE. It chose the session id at spawn and recorded where the CLI writes
+  // it, so the directory guess below is only for a run with no record (triage, or one from before
+  // the record existed). Other runs write into the same directory at the same time, and the guess
+  // has handed a judge the wrong one before (2026-09-17, below).
+  if (opts.recorded && 'transcript' in opts.recorded && existsSync(opts.recorded.transcript)) {
+    return [
+      `claude writes this run's transcript as JSONL. The harness recorded its exact file when it spawned the worker: ${opts.recorded.transcript}`,
+      'Read that file and no other: every other file in its directory belongs to another session.',
+      'Read the end of it with: tail -c 60000 <path> — each line is one event; the last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
+    ];
+  }
+  const dir = transcriptStore(opts);
   let names: string[];
   try {
     names = readdirSync(dir).filter(n => n.endsWith('.jsonl'));
@@ -452,7 +539,10 @@ export function transcriptHints(opts: {
         return null;
       }
     })
-    .filter((f): f is { name: string; at: number; born: number } => f !== null && f.at >= floor)
+    .filter(
+      (f): f is { name: string; at: number; born: number } =>
+        f !== null && f.at >= floor,
+    )
     .sort((a, b) => b.at - a.at);
   if (files.length === 0) return [];
   // THE RUN'S OWN FILE WAS BORN WHEN THE RUN WAS. A `claude -p` worker opens a new session, so a
@@ -479,6 +569,35 @@ export function transcriptHints(opts: {
   ];
 }
 
+/** The judge's one tracker command, on its PATH when the host hands it the tracker CLI. */
+/** First line of every judge prompt. The harness-brief prefix keeps the tracker's sweep from filing
+ *  it as a user message (`isNonUserPrompt`); `JUDGE lane` names the lane in its transcript, the way
+ *  `TASK worker:` / `VALIDATE worker:` name theirs, so per-lane accounting counts judges apart. */
+export const JUDGE_BRIEF_MARKER = '[progress-guide harness brief] JUDGE lane — supervisor ruling, not user input';
+
+export const JUDGE_TRACKER_COMMAND = 'guide-show';
+
+/**
+ * How to run a command the judge is allowed. The allow-list matches a command by how it STARTS, so
+ * `cd <root> && git status` and `git -C <root> status` are denied where `git status` runs — which is
+ * how a judge reported "every git read was auto-denied" (supervisor finding, 2026-09-26). It
+ * already runs in the workspace; saying so is the fix.
+ */
+const JUDGE_COMMAND_RULES = [
+  `- You are already in the workspace. Run commands bare: \`git status\`, \`jj log\`, \`tail -50 <file>\`. Never \`cd … &&\`, never \`git -C\`: those are denied.`,
+  `- Read any task from the tracker with \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`): its page, criteria and work log. It only reads.`,
+  '- You cannot run builds or tests: `vpx tsc`, `npm test`, `vitest` and the like are denied to you. The task\'s worker has a shell and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you could not run it.',
+];
+
+/**
+ * How the judge files a problem with how the task was HANDLED — told in both case files, in words
+ * short enough to survive being skimmed (user, 2026-09-25: "it should know of this capability and
+ * have a perfect caveman prompt for it").
+ */
+const FINDING_RULES = [
+  '- "finding" = you saw something wrong with HOW this task is being handled, not with the task\'s own work. Bad brief. Wrong lane. Tracker did something odd. Task wording sends workers the wrong way. Same mistake every run. File it: "finding":{"kind":"bug"|"improvement"|"other","text":"<what is wrong, where, how to see it>"}. The harness parks it for the user, who decides if it becomes a task. It rides along with any action and touches nothing else. Nothing wrong with the handling? Leave it out.',
+];
+
 /**
  * The case file, written for the judge to read.
  *
@@ -490,7 +609,7 @@ export function transcriptHints(opts: {
 export function judgePrompt(facts: SilenceFacts): string {
   const steps = facts.steps.length
     ? facts.steps
-        .map(s => `  - ${s.at} ${s.page ?? '(unknown page)'}${s.task ? ` ${s.task}` : ''}`)
+        .map(s => `  - ${s.at} ${stepLine(s)}`)
         .join('\n')
     : '  (none — it never reached the tracker)';
   const running =
@@ -499,7 +618,10 @@ export function judgePrompt(facts: SilenceFacts): string {
       : facts.descendants.length === 0
         ? '  (none)'
         : facts.descendants
-            .map(p => `  - ${p.pid} ${clamp(p.command, 160)} — ${p.busy ? `CONSUMING CPU (${p.cpu})` : `idle (${p.cpu})`}`)
+            .map(
+              p =>
+                `  - ${p.pid} ${clamp(p.command, 160)} — ${p.busy ? `CONSUMING CPU (${p.cpu})` : `idle (${p.cpu})`}`,
+            )
             .join('\n');
   return [
     // The marker the tracker's message queue filters on (`isNonUserPrompt` in `db/messages.ts`).
@@ -507,7 +629,7 @@ export function judgePrompt(facts: SilenceFacts): string {
     // without it the sweep records the case file as a message the user wrote and a triage worker
     // is spawned to answer it — which is what happened to `message:p42ux62h7j762zn1dqqj`
     // (the user, 2026-09-17: "i didn't write any messages").
-    '[progress-guide harness brief] supervisor judge — not user input',
+    JUDGE_BRIEF_MARKER,
     '',
     'You are supervising ONE agent worker that has gone silent. Decide what happens to it.',
     '',
@@ -541,22 +663,33 @@ export function judgePrompt(facts: SilenceFacts): string {
     'reports this run filed itself, and they are the only place it says what it is in the middle of:',
     '---',
     // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
-    facts.taskView?.trim() || '(could not be read — judge on the evidence below alone)',
+    facts.taskView?.trim() ||
+      `(could not be read${facts.taskViewWhy ? `: ${facts.taskViewWhy}` : ''} — judge on the evidence below alone)`,
     '---',
     '',
     'Its own transcript — open it, this is the evidence the harness cannot summarise:',
     facts.transcripts?.length
-      ? facts.transcripts.map(l => (l.startsWith(' ') ? l : `  ${l}`)).join('\n')
-      : '  (its transcript could not be located)',
+      ? facts.transcripts
+          .map(l => (l.startsWith(' ') ? l : `  ${l}`))
+          .join('\n')
+      : `  (its transcript could not be located${facts.transcriptStore ? ` — nothing written since this run started under ${facts.transcriptStore}` : ''})`,
     '',
     'The tail of its output:',
     '---',
-    facts.stdoutTail.slice(-6_000) || '(nothing)',
+    // `claude -p --output-format text` prints NOTHING until the run ends, so a live worker's stdout
+    // is always empty. Saying so keeps the judge from reading the blank as a dead run and sends it
+    // to the transcript, which is the live output.
+    facts.stdoutTail.slice(-6_000) ||
+      '(nothing yet — the CLI prints its output only when the run ends; the transcript above is what it is writing now)',
     '---',
+    '',
+    "The harness's own log for this run (stderr lines, earlier rulings):",
+    facts.log.length ? facts.log.slice(-20).map(l => `  ${clamp(l, 400)}`).join('\n') : '  (empty)',
     '',
     'You have read-only access to the repository this run is working in. USE IT before you rule:',
     'open the files the task names, read the test it is trying to pass, check whether the change it',
     'describes is already on disk. A ruling you can point at a file for is worth four you guessed.',
+    ...JUDGE_COMMAND_RULES,
     '',
     'What you need to know to judge this:',
     '- Silence is NOT evidence of a wedge. A test suite, a build, a long read or a single long model turn are all minutes of it, and the CLI prints nothing until the run ends.',
@@ -567,13 +700,14 @@ export function judgePrompt(facts: SilenceFacts): string {
     '- Your "reason", "note" and "question" are read LATER, raw, by a person who was not there — the reason on the board, the question by the user, the note by the next worker. Write them in the language of the task and its context (English only when nothing there names another), in plain sentences that need none of the evidence above to be understood.',
     '',
     'Reply with ONE JSON object and nothing else:',
-    '{"action":"wait"|"stop"|"release"|"split","reason":"<one sentence a person reads>","note":"<optional: context to push onto the task; a running worker is told about it, so write it as you would to the worker>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<optional: a decision only the user can make>","recheckMs":<optional ms to wait before looking again>}',
+    '{"action":"wait"|"stop"|"release"|"split","reason":"<one sentence a person reads>","note":"<optional: context to push onto the task; a running worker is told about it, so write it as you would to the worker>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<optional: a decision only the user can make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"},"recheckMs":<optional ms to wait before looking again>}',
     '',
     '- "wait" keeps it running.',
     '- "split" ends it and DECOMPOSES the task into "parts", which become subtasks and go back into the pool in the order you give; the parent follows them. Choose it when the task is simply bigger than one run — a worker that went quiet under a task that names three or four separate pieces of work is the ordinary case, and this is the fix for it. Every part needs a "title" and a "verify" that can be checked (a file path, a test command). If the task page above lists notes, give every handle in it to whichever part it belongs on: "notes":["dx1a2b3c"]. A handle left off every part is refused.',
     '- "release" ends it and hands the task straight back to the pool, to be picked up again within seconds. Only choose it if you can name what made this a ONE-OFF (a tool that was killed, a network read that failed, a machine that was asleep) and why the next attempt starts clean.',
     '- "stop" ends it and FREEZES the task: your "question" (or a plain one if you give none) is parked on it and no worker picks it up until the user answers. Keep it for what only the user can settle — whether the feature is still wanted, which of two designs to take, permission for something destructive. Not for "should this be retried".',
     '- Use "note" when you can see what it is stuck on: that is the one way to help a worker that is still alive. It rides along with any action, so a "split" can also tell the parts what the last run learned.',
+    ...FINDING_RULES,
   ].join('\n');
 }
 
@@ -582,26 +716,50 @@ export function parseVerdict(raw: string): null | SupervisorVerdict {
   const obj = lastVerdictObject(raw);
   if (!obj) return null;
   const action = obj.action;
-  if (action !== 'wait' && action !== 'stop' && action !== 'release' && action !== 'split')
+  if (
+    action !== 'wait' &&
+    action !== 'stop' &&
+    action !== 'release' &&
+    action !== 'split'
+  )
     return null;
-  const reason = typeof obj.reason === 'string' && obj.reason.trim() ? obj.reason.trim() : '';
+  const reason =
+    typeof obj.reason === 'string' && obj.reason.trim()
+      ? obj.reason.trim()
+      : '';
   if (!reason) return null;
-  const note = typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim() : undefined;
+  const note =
+    typeof obj.note === 'string' && obj.note.trim()
+      ? obj.note.trim()
+      : undefined;
   const ask =
-    typeof obj.question === 'string' && obj.question.trim() ? obj.question.trim() : undefined;
+    typeof obj.question === 'string' && obj.question.trim()
+      ? obj.question.trim()
+      : undefined;
   const recheckMs =
-    typeof obj.recheckMs === 'number' && Number.isFinite(obj.recheckMs) ? obj.recheckMs : undefined;
+    typeof obj.recheckMs === 'number' && Number.isFinite(obj.recheckMs)
+      ? obj.recheckMs
+      : undefined;
   const parts = readParts(obj.parts);
+  const finding = readFinding(obj.finding);
   if (action === 'split' && !parts) {
     // The judge decided the run has to end and the task has to change, but did not write parts the
     // tracker would accept. Ending it is still the ruling — it just has to be a freeze, because a
     // task the judge has called too big is not one to hand straight back to the pool.
-    return { action: 'stop', reason, note, question: ask ? { ask } : undefined, judged: true };
+    return {
+      action: 'stop',
+      reason,
+      note,
+      question: ask ? { ask } : undefined,
+      finding,
+      judged: true,
+    };
   }
   return {
     action,
     reason,
     note,
+    finding,
     parts: action === 'split' ? parts : undefined,
     question: ask ? { ask } : undefined,
     recheckMs,
@@ -669,20 +827,63 @@ function readParts(value: unknown): SplitPart[] | undefined {
     const verify = typeof part.verify === 'string' ? part.verify.trim() : '';
     if (!title || !verify) return undefined;
     const summary =
-      typeof part.summary === 'string' && part.summary.trim() ? part.summary.trim() : undefined;
+      typeof part.summary === 'string' && part.summary.trim()
+        ? part.summary.trim()
+        : undefined;
     const notes = Array.isArray(part.notes)
       ? part.notes
-          .filter((n): n is string => typeof n === 'string' && NOTE_HANDLE.test(n.trim()))
+          .filter(
+            (n): n is string =>
+              typeof n === 'string' && NOTE_HANDLE.test(n.trim()),
+          )
           .map(n => n.trim())
       : undefined;
-    parts.push({ title, verify, summary, notes: notes?.length ? notes : undefined });
+    parts.push({
+      title,
+      verify,
+      summary,
+      notes: notes?.length ? notes : undefined,
+    });
   }
   return parts;
+}
+
+/** A finding is kept when it says something; an unknown or missing `kind` is filed as `other`
+ *  rather than losing what the judge saw. */
+function readFinding(
+  value: unknown,
+): undefined | { kind: FindingKind; text: string } {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { kind, text } = value as Record<string, unknown>;
+  if (typeof text !== 'string' || !text.trim()) return undefined;
+  const known = (FINDING_KINDS as readonly unknown[]).includes(kind);
+  return { kind: known ? (kind as FindingKind) : 'other', text: text.trim() };
 }
 
 /** The shape the tracker mints note handles in — `dx` + six hex. Anything else in a part's `notes`
  *  is a hallucinated handle and is dropped rather than sent. */
 const NOTE_HANDLE = /^dx[0-9a-f]{6}$/i;
+
+/**
+ * WHY THE JUDGE WOULD BE RULING BLIND, or undefined when it has something to read.
+ *
+ * The task page (title, done-when, work log, notes) and the run's transcript are the only evidence
+ * about the WORK; the step timestamps and the stdout tail are evidence about the process. MEASURED
+ * 2026-09-26 on task:m364zaqmixba19h8eda2: an exit judge was handed "(could not be read)" for the
+ * page and "(could not be located)" for the transcript, ruled from two tracker-call timestamps,
+ * and flagged it itself. A judge with neither is not asked — the harness rules on what it can see
+ * and says which source was missing and why.
+ */
+export function blindReason(
+  facts: Pick<ExitFacts, 'taskView' | 'taskViewWhy' | 'transcripts' | 'transcriptStore'>,
+): string | undefined {
+  if (facts.taskView?.trim() || facts.transcripts?.length) return undefined;
+  const page = facts.taskViewWhy ?? 'no task was recorded for this run';
+  const transcript = facts.transcriptStore
+    ? `nothing written since the run started under ${facts.transcriptStore}`
+    : 'no transcript store is known for this backend';
+  return `the judge would be ruling blind — no task page (${page}) and no transcript (${transcript})`;
+}
 
 /**
  * THE RULING. Heuristics first, the judge when they are inconclusive, and "keep waiting" whenever
@@ -698,6 +899,16 @@ export async function superviseSilence(
     return {
       action: 'wait',
       reason: `quiet ${seconds(facts.quietMs)} and the process probes cannot tell whether it is working — no judge profile is configured, so it is left to run`,
+      recheckMs: RECHECK_MS,
+    };
+  }
+  // A live worker is never stopped on a ruling made from nothing; the hard-wedge heuristic above
+  // still catches the run that truly went dead.
+  const blind = blindReason(facts);
+  if (blind) {
+    return {
+      action: 'wait',
+      reason: `quiet ${seconds(facts.quietMs)}; ${blind} — leaving the worker running`,
       recheckMs: RECHECK_MS,
     };
   }
@@ -750,6 +961,75 @@ export async function superviseSilence(
  *  judging keeps running the whole time. */
 const JUDGE_TIMEOUT_MS = 420_000;
 
+/** Judges still running. A judge is a plain child of the extension host, so a window reload
+ *  mid-ruling left it re-parented to launchd — MEASURED 2026-09-25: five `opencode run` judges, each
+ *  started 1–3 minutes before an `activating` line in `harness.log`, still running 6–11 h later. */
+const liveJudges = new Set<ChildProcess>();
+
+/** How long a judge that was told to stop has before its whole group is SIGKILLed. */
+const JUDGE_KILL_GRACE_MS = 3_000;
+
+/** Kill every judge still running — `deactivate` calls this. A judge only reads, so nothing is
+ *  lost by cutting it off; its ruling had no host left to receive it anyway. SIGKILL straight away:
+ *  a host that is going away cannot wait out a grace period. */
+export function stopJudges(): void {
+  for (const child of liveJudges) {
+    signalJudge(child, 'SIGKILL');
+    // Released here, not left to the `exit` handler: the host is going away and may not live to
+    // see that event, and a record left behind would name a pid the next activation could reuse.
+    if (child.pid) releaseWorker(child.pid, judgeRegistryPath());
+  }
+  liveJudges.clear();
+}
+
+/**
+ * Kill every judge a host that is gone left running — a crash, SIGKILL or force-quit skips
+ * `deactivate`, so `stopJudges` never ran for them. Activation calls this. Same ownership and
+ * pid-reuse rules as `reapForeignWorkers`, but the whole group is SIGKILLed: a judge only reads, so
+ * there is no write to cut in half, and opencode sits on a SIGTERM while it sleeps out a 429. The
+ * group form only when the pid still leads its group — see `signal` in worker-registry.ts.
+ */
+export function reapOrphanedJudges(deps: ReapDeps = {}): WorkerClaim[] {
+  return reapForeignWorkers({
+    terminate: pid => {
+      try {
+        process.kill(liveGroup(pid) === pid ? -pid : pid, 'SIGKILL');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    ...deps,
+    file: deps.file ?? judgeRegistryPath(),
+  });
+}
+
+/**
+ * End a judge the host gave up on, AND EVERYTHING IT STARTED. A lone `child.kill` reached only the
+ * CLI itself: what it had spawned outlived it, and a CLI that sat on the SIGTERM (opencode sleeping
+ * out a 429's retry-after) outlived it too. The judge leads its own process group (`detached` in
+ * `judgeRunner`), so the group is signalled — SIGTERM first, SIGKILL after the grace, unconditionally:
+ * the leader may be gone while a child it started is not. The timer is unref'd so it never holds the
+ * host open.
+ */
+function endJudge(child: ChildProcess): void {
+  signalJudge(child, 'SIGTERM');
+  setTimeout(() => signalJudge(child, 'SIGKILL'), JUDGE_KILL_GRACE_MS).unref();
+}
+
+function signalJudge(child: ChildProcess, sig: NodeJS.Signals): void {
+  if (!child.pid) return;
+  try {
+    process.kill(-child.pid, sig);
+  } catch {
+    try {
+      child.kill(sig);
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
 /**
  * What the judge is allowed to do in the repository: READ, and nothing else.
  *
@@ -786,6 +1066,36 @@ const JUDGE_TOOLS = [
   'Bash(jj evolog:*)',
 ].join(',');
 
+/** Where the tracker CLI lives — the same bundle a worker's `guide` shim execs. */
+export interface JudgeTracker {
+  guideCliBin: string;
+  nodeBin: string;
+}
+
+/**
+ * THE TRACKER, READ-ONLY. A judge ruled blind without it (supervisor finding, 2026-09-26: every
+ * `node guide-cli.cjs show` was auto-denied, so the judge could not look up the task it was
+ * judging, its parent or a sibling). Allowing the CLI itself would hand it `step complete` and
+ * every other write through the same prefix, so the shim takes a task id and nothing else and only
+ * ever builds a `show` page. The id is checked before it is spliced into the JSON: a quote in it
+ * could add a second `"page"` key, and `JSON.parse` keeps the last one.
+ */
+export function writeJudgeShim(dir: string): string {
+  const binDir = join(dir, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const shim = join(binDir, JUDGE_TRACKER_COMMAND);
+  writeFileSync(
+    shim,
+    [
+      '#!/bin/sh',
+      `case "$1" in ''|*[!a-z0-9:]*) echo 'usage: ${JUDGE_TRACKER_COMMAND} <task-id>' >&2; exit 2;; esac`,
+      'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" step "{\\"page\\":\\"show\\",\\"task\\":\\"$1\\"}"',
+    ].join('\n'),
+  );
+  chmodSync(shim, 0o755);
+  return binDir;
+}
+
 /**
  * Run a judge agent on the case file: the same CLI a worker runs, with none of a worker's
  * equipment. No `guide` shim (it must not write to the tracker — the host applies the powers), no
@@ -795,23 +1105,47 @@ const JUDGE_TOOLS = [
 export function judgeRunner(
   profile: Profile,
   model: string,
-  opts?: { cwd?: string; timeoutMs?: number },
+  opts?: { cwd?: string; timeoutMs?: number; tracker?: JudgeTracker },
 ): (prompt: string) => Promise<string> {
   const timeoutMs = opts?.timeoutMs ?? JUDGE_TIMEOUT_MS;
   return prompt =>
     new Promise<string>((resolve, reject) => {
-      const { cmd, args, env: accountEnv } = judgeCommand(profile, model, { cwd: opts?.cwd });
+      const {
+        cmd,
+        args,
+        env: accountEnv,
+      } = judgeCommand(profile, model, { cwd: opts?.cwd, tracker: opts?.tracker });
       // Drop an inherited CLAUDE_CONFIG_DIR first: the profile decides the account, not whatever
       // the extension host happened to be launched with.
       const env = { ...process.env, ...accountEnv };
       if (!accountEnv.CLAUDE_CONFIG_DIR) delete env.CLAUDE_CONFIG_DIR;
+      const shimDir = opts?.tracker ? mkdtempSync(join(tmpdir(), 'ph-judge-')) : undefined;
+      if (shimDir && opts?.tracker) {
+        env.PATH = `${writeJudgeShim(shimDir)}:${env.PATH ?? ''}`;
+        env.GUIDE_CLI_BIN = opts.tracker.guideCliBin;
+        env.GUIDE_NODE_BIN = opts.tracker.nodeBin;
+        if (opts.cwd) {
+          env.GUIDE_PROJECT_ROOT = opts.cwd;
+          env.GUIDE_DB_DIR = opts.cwd;
+        }
+      }
+      const dropShim = () => {
+        if (shimDir) rmSync(shimDir, { recursive: true, force: true });
+      };
       const startedAt = Date.now();
       let child: ChildProcess;
       try {
         // IN THE WORKSPACE: the read-only tools above are worth nothing pointed at the extension
         // host's own directory. This is the same tree the worker it is judging is working in.
-        child = spawn(cmd, args, { cwd: opts?.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+        // `detached` makes it its own process-group leader, so `endJudge` can reach what it spawns.
+        child = spawn(cmd, args, {
+          cwd: opts?.cwd,
+          env,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: true,
+        });
       } catch (err) {
+        dropShim();
         reject(
           judgeRunError({
             err: err instanceof Error ? err.message : String(err),
@@ -820,6 +1154,16 @@ export function judgeRunner(
         );
         return;
       }
+      liveJudges.add(child);
+      // ON DISK TOO: `liveJudges` dies with this host, and a host that crashes skips `stopJudges`.
+      // The record is what lets the next activation find the judge (`reapOrphanedJudges`).
+      const pid = child.pid;
+      if (pid) claimWorker({ pid, role: 'judge', command: cmd, root: opts?.cwd }, judgeRegistryPath());
+      child.on('exit', () => {
+        dropShim();
+        liveJudges.delete(child);
+        if (pid) releaseWorker(pid, judgeRegistryPath());
+      });
       let out = '';
       // STDERR IS READ, not merely piped. An unread pipe fills at 64KB and the child then blocks
       // on its next write — a judge that "timed out" while it was in fact stuck writing a warning.
@@ -829,11 +1173,7 @@ export function judgeRunner(
       const timer = setTimeout(() => {
         if (done) return;
         done = true;
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          /* already gone */
-        }
+        endJudge(child);
         reject(
           judgeRunError({
             err: `the judge did not answer within ${Math.round(timeoutMs / 1000)}s`,
@@ -848,12 +1188,33 @@ export function judgeRunner(
       child.stderr?.on('data', (d: Buffer) => {
         err += d.toString();
         if (err.length > 8_000) err = err.slice(-8_000);
+        // A CAPPED JUDGE IS ENDED THE MOMENT IT SAYS SO — see `limitInLog`. opencode sleeps on a
+        // 429's retry-after instead of exiting, and measured 2026-09-25 two judges in a row sat out
+        // the whole 420s timeout that way while the walk's next step was free.
+        const limit = done ? undefined : limitInLog(err);
+        if (!limit) return;
+        done = true;
+        clearTimeout(timer);
+        endJudge(child);
+        reject(
+          judgeRunError({
+            err: `the judge's account is out of budget: ${limit.raw}`,
+            durationMs: Date.now() - startedAt,
+            limit,
+          }),
+        );
       });
       child.on('error', err => {
+        dropShim();
         if (done) return;
         done = true;
         clearTimeout(timer);
-        reject(judgeRunError({ err: err.message, durationMs: Date.now() - startedAt }));
+        reject(
+          judgeRunError({
+            err: err.message,
+            durationMs: Date.now() - startedAt,
+          }),
+        );
       });
       child.on('close', code => {
         if (done) return;
@@ -867,7 +1228,9 @@ export function judgeRunner(
           reject(
             judgeRunError({
               err: `the judge exited ${code ?? 'with no status'} without answering${err.trim() ? `: ${err.trim().split('\n').slice(-3).join(' ')}` : ''}`,
-              ...(code !== null && code !== undefined ? { exitCode: code } : {}),
+              ...(code !== null && code !== undefined
+                ? { exitCode: code }
+                : {}),
               durationMs: Date.now() - startedAt,
             }),
           );
@@ -884,7 +1247,7 @@ export function judgeRunner(
 export function judgeCommand(
   profile: Profile,
   model: string,
-  opts?: { cwd?: string },
+  opts?: { cwd?: string; tracker?: JudgeTracker },
 ): { args: string[]; cmd: string; env: Record<string, string> } {
   if (profile.backend === 'opencode') {
     // Same lookup the workers get: an extension host often inherits a PATH without `opencode` in
@@ -892,12 +1255,25 @@ export function judgeCommand(
     // per-invocation allow-list flag, so its tool access is whatever that install permits — the
     // prompt asks it to read, and the tracker is not reachable from it either way (no `guide` shim
     // on this child's PATH, unlike a worker's).
-    const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
+    const base =
+      resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
     // `--print-logs` so a cap, or any other provider error, is said out loud rather than
     // leaving an empty answer and a 0 exit — see `workerCommand` for what that cost.
-    return { cmd: base, args: ['run', '--print-logs', '--model', model], env: {} };
+    return {
+      cmd: base,
+      args: ['run', '--print-logs', '--model', model],
+      env: {},
+    };
   }
-  const args = ['-p', '--model', model, '--output-format', 'text', '--allowedTools', JUDGE_TOOLS];
+  const args = [
+    '-p',
+    '--model',
+    model,
+    '--output-format',
+    'text',
+    '--allowedTools',
+    opts?.tracker ? `${JUDGE_TOOLS},Bash(${JUDGE_TRACKER_COMMAND}:*)` : JUDGE_TOOLS,
+  ];
   // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`) sends
   // anything outside the allow-list above to an SDK host that this spawn does not have, and the
   // judge then waits on an answer that can never arrive — until the timeout kills it. `none` denies
@@ -921,7 +1297,11 @@ export function judgeCommand(
   // a sandbox-thinned one (no ~/.local/bin) would fail every claude judge with an async ENOENT —
   // a judge that cannot start is a silence nobody rules on. The bare name stays as the fallback.
   const base = resolveExecutable('claude') ?? 'claude';
-  return { cmd: base, args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+  return {
+    cmd: base,
+    args,
+    env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {},
+  };
 }
 
 /**
@@ -979,8 +1359,12 @@ export interface ExitFacts {
   cwd: string;
   /** The tracker's own page for the task, as text. Absent for triage or when the read failed. */
   taskView?: string;
+  /** Why `taskView` is absent — see `SilenceFacts.taskViewWhy`. */
+  taskViewWhy?: string;
   /** Where the run's transcript is — see `transcriptHints`. */
   transcripts?: string[];
+  /** Where the transcript was looked for when `transcripts` is empty — see `transcriptStore`. */
+  transcriptStore?: string;
   /**
    * PRESENT ONLY WHEN THE RUNS WERE NEVER ADMITTED: the provider's safeguard filter rejected the
    * brief before the worker's first turn, `refused.streak` times in a row on this subject (see
@@ -1014,18 +1398,34 @@ function footprintInWords(footprint: WorkerFootprint): string {
   return `its footprint was "${footprint}"`;
 }
 
+/**
+ * One tracker call as a case file lists it: the page (or what a page-less call asked for), the
+ * task, and how it ended. A call that FAILED says so — a failed `complete` read as a plain
+ * `complete` is exactly the result that vanished without trace.
+ */
+function stepLine(step: StepObservation): string {
+  const what = step.page ?? (step.asked ? `{"${step.asked}"}` : '(a request naming no page)');
+  const outcome =
+    step.exit === undefined
+      ? ' — no result recorded (still running, or killed mid-call)'
+      : step.exit === '0'
+        ? ''
+        : ` — FAILED (exit ${step.exit})`;
+  return `${what}${step.task ? ` ${step.task}` : ''}${outcome}`;
+}
+
 /** The case file for a run that is already over. */
 export function exitPrompt(facts: ExitFacts): string {
   const steps = facts.steps.length
     ? facts.steps
-        .map(s => `  - ${s.at} ${s.page ?? '(unknown page)'}${s.task ? ` ${s.task}` : ''}`)
+        .map(s => `  - ${s.at} ${stepLine(s)}`)
         .join('\n')
     : '  (none — it never reached the tracker)';
   return [
     // Same marker as the silence prompt, and for the same reason: this is delivered on a judge's
     // stdin inside a project the tracker sweeps, and without it the case file is recorded as a
     // message the user wrote.
-    '[progress-guide harness brief] supervisor judge — not user input',
+    JUDGE_BRIEF_MARKER,
     '',
     'An agent worker has just ENDED ITS RUN having accomplished nothing on the tracker. Decide what',
     'happens to the work it was given.',
@@ -1049,7 +1449,9 @@ export function exitPrompt(facts: ExitFacts): string {
     ...(facts.refused
       ? [
           `WHY THERE IS NOTHING TO READ: the worker never got a turn. The provider's own safety filter rejected the harness brief before the model saw it${
-            facts.refused.category ? ` (it labelled it "${facts.refused.category}")` : ''
+            facts.refused.category
+              ? ` (it labelled it "${facts.refused.category}")`
+              : ''
           }, and it has now done so ${facts.refused.streak} times in a row on this subject${
             facts.refused.model ? ` on ${facts.refused.model}` : ''
           }${facts.refused.requestId ? `, most recently request ${facts.refused.requestId}` : ''}.`,
@@ -1069,13 +1471,16 @@ export function exitPrompt(facts: ExitFacts): string {
     'what the last runs left behind, and the note you write joins them:',
     '---',
     // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
-    facts.taskView?.trim() || '(could not be read — judge on the evidence below alone)',
+    facts.taskView?.trim() ||
+      `(could not be read${facts.taskViewWhy ? `: ${facts.taskViewWhy}` : ''} — judge on the evidence below alone)`,
     '---',
     '',
     'Its own transcript — open it. This is where it says what it could not get past:',
     facts.transcripts?.length
-      ? facts.transcripts.map(l => (l.startsWith(' ') ? l : `  ${l}`)).join('\n')
-      : '  (its transcript could not be located)',
+      ? facts.transcripts
+          .map(l => (l.startsWith(' ') ? l : `  ${l}`))
+          .join('\n')
+      : `  (its transcript could not be located${facts.transcriptStore ? ` — nothing written since this run started under ${facts.transcriptStore}` : ''})`,
     '',
     'The tail of its output:',
     '---',
@@ -1083,9 +1488,10 @@ export function exitPrompt(facts: ExitFacts): string {
     '---',
     '',
     'You have read-only access to the repository this run worked in. USE IT: open the files the task',
-    'names, run the check it was supposed to make pass, see whether the change is already on disk.',
+    'names, read the check it was supposed to make pass, see whether the change is already on disk.',
     'A run that "did nothing" quite often did the work and failed to file it, and that is something',
     'you can see and the harness cannot.',
+    ...JUDGE_COMMAND_RULES,
     '',
     'What you need to know to judge this:',
     '- A run ending with nothing is NOT proof the task is impossible. The commonest causes are a task too big to finish in one run, a blocker the run hit and did not write down, and a run that spent its whole turn reading.',
@@ -1094,13 +1500,14 @@ export function exitPrompt(facts: ExitFacts): string {
     '- Your "reason", "note" and "question" are read LATER, raw, by a person who was not there — the reason on the board, the note by the next worker, the question by the user. Write them in the language of the task and its context (English only when nothing there names another), in plain sentences that need none of this case file to be understood.',
     '',
     'Reply with ONE JSON object and nothing else:',
-    '{"action":"release"|"split"|"stop"|"wait","reason":"<one sentence a person reads>","note":"<REQUIRED: the handoff for the next run>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<only with stop: the decision the user has to make>"}',
+    '{"action":"release"|"split"|"stop"|"wait","reason":"<one sentence a person reads>","note":"<REQUIRED: the handoff for the next run>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<only with stop: the decision the user has to make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"}}',
     '',
     '- "note" IS REQUIRED, whatever else you decide. It is pushed onto the task and it is the first thing the next worker reads, so write it TO THAT WORKER: what this run got stuck on, what it already tried, what to do first. Do not repeat what the task page above already says — only what is missing from it.',
     '- "release" hands the task straight back to the pool; a worker picks it up within seconds, now with your note on it. Choose it when you can say what the next run will do differently.',
     '- "split" DECOMPOSES the task into "parts", which become subtasks worked in the order you give, the parent following them. Choose it when the run ran out of turn rather than out of ideas — a task naming three or four separate pieces of work is the ordinary case. Every part needs a "title" and a checkable "verify". If the task page lists note handles, give each one to the part it belongs on ("notes":["dx1a2b3c"]); a handle left off every part is refused.',
     '- "stop" FREEZES the task on your "question" and no worker touches it until the user answers. This is the right ruling for a real blocker only a person can clear — a missing credential, a decision about scope, a destructive change nobody has authorised. It is also the right ruling once retrying has plainly stopped working: a loop nobody is told about is worse than a question.',
     '- "wait" means you could not rule. Prefer any of the three above; there is no run left to wait for.',
+    ...FINDING_RULES,
   ].join('\n');
 }
 
@@ -1121,7 +1528,8 @@ function lockedOut(facts: ExitFacts, refusal: string): SupervisorVerdict {
         'unjudged and the next one will too, on every lane. Nothing about the task itself is known to be wrong.\n\n' +
         'Log the account the judge runs under back in (`/login` in that profile), then answer this question to put the task back into the pool.',
       summary: 'the judge account is logged out — log it in?',
-      verify: 'the judge account is logged in again and the user has released this task',
+      verify:
+        'the judge account is logged in again and the user has released this task',
     },
   };
 }
@@ -1165,7 +1573,9 @@ const LOCKED_OUT = [
 /** The auth refusal the judge CLI gave, or undefined when its silence was not an auth refusal. */
 export function lockedOutReply(raw: string): string | undefined {
   const text = raw.trim().replace(/\s+/g, ' ');
-  return LOCKED_OUT.some(re => re.test(text)) ? replyTail(text, 200) : undefined;
+  return LOCKED_OUT.some(re => re.test(text))
+    ? replyTail(text, 200)
+    : undefined;
 }
 
 /** The tail of the judge's own words, for the log line and for asking it again. */
@@ -1185,10 +1595,14 @@ function harnessNote(facts: ExitFacts): string {
   const last = facts.steps[facts.steps.length - 1];
   return [
     `A previous run on this ended without changing anything (${footprintInWords(facts.footprint)}).`,
-    last ? `The last tracker call it made was "${last.page ?? 'unknown'}".` : undefined,
+    last
+      ? `The last tracker call it made was ${stepLine(last)}.`
+      : undefined,
     `It ran for ${seconds(facts.runningMs)}.`,
-    facts.attempt > 1 ? `That is ${facts.attempt} runs in a row on this.` : undefined,
-    "The supervisor could not be reached for a reading of it, so this note is the harness's own:",
+    facts.attempt > 1
+      ? `That is ${facts.attempt} runs in a row on this.`
+      : undefined,
+    "The supervisor gave no reading of it, so this note is the harness's own:",
     'START BY FINDING OUT WHY THE LAST RUN GOT NOWHERE — read the work log below, and if the task',
     'is too big to finish in one run, split it rather than starting it again.',
   ]
@@ -1249,7 +1663,8 @@ function judgeUnavailable(facts: ExitFacts, why: string): SupervisorVerdict {
  *  sentences that carry it read as sentences whether or not a reset was there to read. */
 function resetWords(limit: SessionLimit): string {
   if (!limit.resetLabel && limit.resetsAt === undefined) return '';
-  const until = limit.resetsAt === undefined ? undefined : untilInWords(limit.resetsAt);
+  const until =
+    limit.resetsAt === undefined ? undefined : untilInWords(limit.resetsAt);
   if (!limit.resetLabel) return `, resets ${until}`;
   return `, resets ${limit.resetLabel}${until ? ` (${until})` : ''}`;
 }
@@ -1291,10 +1706,23 @@ function limited(facts: ExitFacts, limit: SessionLimit): SupervisorVerdict {
  */
 export async function ruleOnExit(
   facts: ExitFacts,
-  deps: { judge?: (prompt: string) => Promise<string>; onRaw?: (note: string) => void },
+  deps: {
+    judge?: (prompt: string) => Promise<string>;
+    onRaw?: (note: string) => void;
+  },
 ): Promise<SupervisorVerdict> {
   if (!deps.judge) {
-    return unjudged(facts, 'no judge profile is configured to rule on this run');
+    return unjudged(
+      facts,
+      'no judge profile is configured to rule on this run',
+    );
+  }
+  // A refused run never had a turn, so it has no transcript by construction and its case file is
+  // the refusal itself — that one is still the judge's.
+  const blind = facts.refused ? undefined : blindReason(facts);
+  if (blind) {
+    deps.onRaw?.(`not asked: ${blind}`);
+    return unjudged(facts, blind);
   }
   let lastJudgeRefusal: string | undefined;
   const ask = async (prompt: string): Promise<null | string> => {
@@ -1303,8 +1731,7 @@ export async function ruleOnExit(
     } catch (err) {
       // Keep the refusal: a judge that could not run is an account fact, and the NEXT decision —
       // `wait` instead of `unjudged` — is made off exactly what the CLI said.
-      lastJudgeRefusal =
-        `the judge could not be run: ${err instanceof Error ? err.message : String(err)}`;
+      lastJudgeRefusal = `the judge could not be run: ${err instanceof Error ? err.message : String(err)}`;
       deps.onRaw?.(lastJudgeRefusal);
       return null;
     }
@@ -1365,11 +1792,18 @@ export async function ruleOnExit(
   deps.onRaw?.(
     `the judge answered without a verdict twice — its second answer: ${replyTail(second)}`,
   );
-  return unjudged(facts, 'the judge answered twice without a verdict that could be read');
+  return unjudged(
+    facts,
+    'the judge answered twice without a verdict that could be read',
+  );
 }
 
 /** The task a worker was on, as the report can tell it: the last task it named, else its subject. */
-export function subjectTask(steps: StepObservation[], subject?: string): string | undefined {
-  for (let i = steps.length - 1; i >= 0; i--) if (steps[i].task) return steps[i].task;
+export function subjectTask(
+  steps: StepObservation[],
+  subject?: string,
+): string | undefined {
+  for (let i = steps.length - 1; i >= 0; i--)
+    if (steps[i].task) return steps[i].task;
   return subject;
 }

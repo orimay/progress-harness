@@ -67,7 +67,6 @@ const SUBCOMMANDS = new Set([
   'counts',
   'next',
   'push-notice',
-  'remember-transcript',
   'report',
   'status',
   'step',

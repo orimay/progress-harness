@@ -1,0 +1,104 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { BoardAgent, BoardTask } from '../shared/protocol.ts';
+import FlowStopPanel from './components/FlowStopPanel.vue';
+import { FLOW_STOPS, type FlowNodeData, taskFacts } from './flow-graph.ts';
+import { activeTab, focusedTaskId } from './nav.ts';
+import { STATUS_BORDER } from './status-palette.ts';
+
+/**
+ * WHAT A STOP'S PANEL SAYS — the list the Flow tab floats beside a hovered stop and pins beside
+ * the graph on a click. Reached by role and text; the panel has no test hooks.
+ */
+const stop = (key: string) => {
+  const found = FLOW_STOPS.find(s => s.key === key);
+  if (!found) throw new Error(key);
+  return found;
+};
+
+const task = (t: Partial<BoardTask> & { id: string }): BoardTask => ({ ask: t.id, state: 'open', ...t });
+
+const data = (key: string, tasks: BoardTask[]): FlowNodeData => ({
+  stop: stop(key),
+  count: tasks.length,
+  workers: 0,
+  live: false,
+  quiet: tasks.length === 0,
+  tasks,
+});
+
+const worker = { name: 'w-1', role: 'task', alive: true, taskId: 'task:a' } as BoardAgent;
+
+afterEach(cleanup);
+
+describe('the task details a stop carries', () => {
+  it('says how far along each task is and what it waits on', () => {
+    const facts = taskFacts(
+      task({
+        id: 'task:a',
+        acsTotal: 4,
+        acChecks: [{ ac: 1, checked: 'x', result: 'y' }],
+        questions: [{ id: 'q1', ask: 'which?' }, { id: 'q2', ask: 'done', answer: 'yes' }],
+        blockedBy: [{ id: 'task:b', summary: 'build the bridge' }],
+        children: 2,
+      }),
+      [worker],
+    );
+    expect(facts).toEqual([
+      'w-1 is working on it',
+      '1 of 4 criteria verified',
+      '1 question waiting on you',
+      'Waiting on: build the bridge',
+      '2 subtasks',
+    ]);
+  });
+
+  it('says nothing about a task that has nothing beyond its title', () => {
+    expect(taskFacts(task({ id: 'task:z' }), [worker])).toEqual([]);
+  });
+});
+
+describe('the stop panel', () => {
+  it('lists every task with its ask, its details and its done-when', () => {
+    render(FlowStopPanel, {
+      props: {
+        data: data('active', [
+          task({ id: 'task:a', summary: 'Hover card', ask: 'Show details on hover', verify: 'hover shows it', acsTotal: 2 }),
+        ]),
+        agents: [worker],
+        floating: true,
+      },
+    });
+    expect(screen.getByRole('button', { name: 'Hover card' })).toBeTruthy();
+    expect(screen.getByText('Show details on hover')).toBeTruthy();
+    expect(screen.getByText('w-1 is working on it')).toBeTruthy();
+    expect(screen.getByText('0 of 2 criteria verified')).toBeTruthy();
+    expect(screen.getByText('hover shows it')).toBeTruthy();
+  });
+
+  it('opens a task on the Tasks tab when its title is clicked', async () => {
+    render(FlowStopPanel, {
+      props: { data: data('open', [task({ id: 'task:a', summary: 'Hover card' })]), agents: [] },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Hover card' }));
+    expect(activeTab.value).toBe('tasks');
+    expect(focusedTaskId.value).toBe('task:a');
+  });
+
+  it('floats edged in its stop hue, from the shared panel token', () => {
+    render(FlowStopPanel, {
+      props: { data: data('blocked', []), agents: [], floating: true },
+    });
+    const panel = screen.getByRole('complementary');
+    for (const cls of STATUS_BORDER.blocked.split(' ')) expect(panel.className).toContain(cls);
+    expect(panel.className).toContain('rounded-xl');
+    expect(panel.className).not.toContain('border-zinc-800/70');
+  });
+
+  it('hands the parked stop to the Questions tab', async () => {
+    render(FlowStopPanel, { props: { data: data('parked', []), agents: [] } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Answer the questions →' }));
+    expect(activeTab.value).toBe('questions');
+  });
+});

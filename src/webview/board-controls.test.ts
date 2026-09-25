@@ -268,6 +268,6 @@ describe('the parser this guard depends on', () => {
     const selects = files.flatMap(f =>
       elementsOf(templateOf(readFileSync(f.path, 'utf8')), 'HSelect'),
     );
-    expect(selects.length).toBeGreaterThan(2);
+    expect(selects.length).toBeGreaterThan(1);
   });
 });

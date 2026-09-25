@@ -32,7 +32,7 @@ describe('the host applies the powers in the only safe order', () => {
 
   it('passes a judge and a stop handler to every worker it spawns', () => {
     expect(host).toContain('onSilence: report =>');
-    expect(host).toContain('onStopped: onSupervisorStop');
+    expect(host).toContain('onStopped: stop => onSupervisorStop(s, stop)');
     expect(harness).toContain('onSilence: ctx.onSilence');
   });
 
@@ -49,6 +49,14 @@ describe('the host applies the powers in the only safe order', () => {
 
   it('freezes a stopped task rather than handing it back to the pool', () => {
     expect(host).toContain('out of the pool until you answer');
+    // A task carrying topic-index context is interposed, not parked, unless the park escalates.
+    const park = host.indexOf("page: 'question'");
+    expect(host.indexOf('escalate: true', park)).toBeGreaterThan(park);
+    expect(host.indexOf('escalate: true', park)).toBeLessThan(host.indexOf('}),', park));
+    // Exit 0 without a park receipt is reported as a failed park, not as a frozen task.
+    const receipt = host.indexOf('if (!/✓ question \\S+ parked on /.test(out))', park);
+    expect(receipt).toBeGreaterThan(park);
+    expect(receipt).toBeLessThan(host.indexOf('out of the pool until you answer', park));
     // A release is reachable only through the judge's own verdict.
     expect(host).toContain('the supervisor judged the silence a one-off');
   });
@@ -80,14 +88,14 @@ describe('the host applies the powers in the only safe order', () => {
     // The board showed "quiet 34m" over a worker 7 minutes old: the previous run's judge timed out
     // long after that run had finished, and wrote its numbers onto the live one (2026-09-17).
     expect(host).toContain('const ticket: LaneSupervision');
-    expect(host).toContain('supervised[lane] = ticket');
-    expect(host).toContain('if (supervised[lane] !== ticket)');
+    expect(host).toContain('s.supervised[lane] = ticket');
+    expect(host).toContain('if (s.supervised[lane] !== ticket)');
     // The check is ahead of every post-judge write: the board line, the note push and the stop.
-    expect(host.indexOf('if (supervised[lane] !== ticket)')).toBeLessThan(
-      host.indexOf('supervised[lane] = { since, quietMs: report.quietMs, note: verdict.reason'),
+    expect(host.indexOf('if (s.supervised[lane] !== ticket)')).toBeLessThan(
+      host.indexOf('s.supervised[lane] = { since, quietMs: report.quietMs, note: verdict.reason'),
     );
-    expect(host.indexOf('if (supervised[lane] !== ticket)')).toBeLessThan(
-      host.indexOf('pendingSplit[lane] ='),
+    expect(host.indexOf('if (s.supervised[lane] !== ticket)')).toBeLessThan(
+      host.indexOf('s.pendingSplit[lane] ='),
     );
   });
 
@@ -106,12 +114,12 @@ describe('the host applies the powers in the only safe order', () => {
     // `held` is the state the lane's ruling was made ABOUT — `in_progress` for the task lane,
     // `validating` for the validate lane — so a row that has since moved anywhere else is left
     // alone whichever lane asked.
-    expect(host).toContain('await stillHeld(stop.taskId, held)');
+    expect(host).toContain('await stillHeld(s, stop.taskId, held)');
     // …and the gate is ahead of every power: split, release and freeze all write to the task.
-    expect(host.indexOf('await stillHeld(stop.taskId, held)')).toBeLessThan(
+    expect(host.indexOf('await stillHeld(s, stop.taskId, held)')).toBeLessThan(
       host.indexOf('await applySplit'),
     );
-    expect(host.indexOf('await stillHeld(stop.taskId, held)')).toBeLessThan(
+    expect(host.indexOf('await stillHeld(s, stop.taskId, held)')).toBeLessThan(
       host.indexOf("page: 'question'"),
     );
   });
@@ -130,13 +138,30 @@ describe('the host applies the powers in the only safe order', () => {
   it('hands the judge the transcript and the workspace to read it in', () => {
     expect(host).toContain('transcriptHints({');
     // ONE judge factory for both events it rules on (`judgeFor`), so there is one place the
-    // workspace is handed over — and the judge always reads the transcript in the project root.
+    // workspace is handed over — and the judge always reads the transcript in its lane's folder.
     // The PAIR is `choice`, not `asg`, since 2026-09-23: an expired or capped judge account is
     // answered by the configured stand-in (`pickFor`), and the workspace is the same either way.
+    // And the tracker CLI, since 2026-09-26, so the judge can read tasks through `guide-show`.
     const fn = host.slice(host.indexOf('function judgeFor('));
     expect(fn.slice(0, fn.indexOf('\n}\n'))).toContain(
-      'judgeRunner(choice.assignment.profile, choice.assignment.model, {\n          cwd: projectRootDir(),\n        })',
+      'judgeRunner(choice.assignment.profile, choice.assignment.model, {\n          cwd: s.root,\n          tracker,\n        })',
     );
+  });
+
+  it('walks the judge’s own lane before borrowing validate’s', () => {
+    // User ask, 2026-09-26: the judge gets its own lane so a cheap agent can be assigned to it.
+    const fn = host.slice(host.indexOf('function judgeFor('));
+    const body = fn.slice(0, fn.indexOf('\n}\n'));
+    expect(body).toContain('const asg = judgeAssignment(assignments);');
+    expect(body).toContain('stepsFor(loadLaneChains(), asg.role)');
+    const pick = host.slice(host.indexOf('function judgeAssignment('));
+    expect(pick.slice(0, pick.indexOf('\n}\n'))).toContain(
+      "allRoles: ['judge'],",
+    );
+    expect(pick.slice(0, pick.indexOf('\n}\n'))).toContain(
+      'return own ?? assignments.validate ?? assignments.task;',
+    );
+    expect(host).not.toContain('judgeAssignment: harness.assignments.validate');
   });
 
   it('tells workers what silence now costs — an investigation, not a stopwatch', () => {

@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import type { BoardSnapshot, TrackerRootOption } from '../shared/protocol.ts';
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { FolderTab, TrackerRootOption, WebviewIntent } from '../shared/protocol.ts';
+import FolderTabStrip from './components/FolderTabStrip.vue';
 import { rootIntent, rootOptions, rootTitle, rootTrackerChip, rootWhere } from './useBoard.ts';
 
 /**
- * What the root picker PUTS ON SCREEN and what it SENDS. The board's rows are derived here rather
- * than in the component so both halves can be asserted without mounting Vue — and so the planned
- * UI redesign can restyle the rows without re-deriving what a row means.
+ * The + menu's suggestions: nearby folders holding a `.guide` (`snapshot.roots`) that are not open
+ * as a tab yet. What a row MEANS is asserted on the pure helpers; what the menu PAINTS and SENDS is
+ * asserted on the mounted strip, reached by role and name.
  */
 
 const root = (over: Partial<TrackerRootOption>): TrackerRootOption => ({
@@ -18,66 +21,54 @@ const root = (over: Partial<TrackerRootOption>): TrackerRootOption => ({
   ...over,
 });
 
-const snap = (roots: TrackerRootOption[], current: string): BoardSnapshot => ({
-  connected: true,
-  projectDir: current,
-  root: current,
-  rootHasTracker: roots.find(r => r.dir === current)?.hasTracker ?? false,
-  roots,
-  counts: {
-    open: 0,
-    active: 0,
-    validating: 0,
-    blocked: 0,
-    remaining: 0,
-    parked: 0,
-    questions: 0,
-    doneSession: 0,
-    triaging: 0,
-    unprocessed: 0,
-  },
-  tasks: [],
-  questions: [],
-  notes: [],
-  agents: [],
-  lane: {
-    paused: true,
-    finishing: false,
-    task: 'paused',
-    triage: 'paused',
-    validate: 'paused',
-    waitingAgent: null,
-  },
+const tab = (over: Partial<FolderTab>): FolderTab => ({
+  root: '/w',
+  name: 'w',
+  renamed: false,
+  preview: false,
+  active: false,
+  working: false,
+  questions: null,
+  ...over,
 });
 
-describe('root picker rows', () => {
-  const roots = [
-    root({ dir: '/w/apps', kind: 'current', label: 'apps', rel: '.', hasTracker: false }),
-    root({ dir: '/w', kind: 'parent', distance: 1, label: 'w', rel: '..' }),
-    root({ dir: '/w/apps/pwa', kind: 'child', distance: 1, label: 'pwa', rel: 'pwa' }),
-  ];
+const ROOTS = [
+  root({ dir: '/w/apps', kind: 'current', label: 'apps', rel: '.', hasTracker: false }),
+  root({ dir: '/w', kind: 'parent', distance: 1, label: 'w', rel: '..' }),
+  root({ dir: '/w/apps/pwa', kind: 'child', distance: 1, label: 'pwa', rel: 'pwa' }),
+  root({ dir: '/w/apps/api', kind: 'child', distance: 1, label: 'api', rel: 'api' }),
+];
 
-  it("keeps the host's order and offers one row per candidate", () => {
-    const rows = rootOptions(snap(roots, '/w/apps'));
-    expect(rows.map(r => r.value)).toEqual(['/w/apps', '/w', '/w/apps/pwa']);
+const TABS = [
+  tab({ root: '/w/apps', name: 'apps', active: true }),
+  tab({ root: '/w/apps/api', name: 'api' }),
+];
+
+afterEach(cleanup);
+
+describe('suggestion rows', () => {
+  it("offers only folders with a tracker that are not a tab yet, in the host's order", () => {
+    expect(rootOptions(ROOTS, TABS).map(r => r.value)).toEqual(['/w', '/w/apps/pwa']);
+  });
+
+  it('offers nothing when every tracker nearby is already open', () => {
+    expect(rootOptions(ROOTS, [...TABS, tab({ root: '/w' }), tab({ root: '/w/apps/pwa' })])).toEqual(
+      [],
+    );
   });
 
   it('says where each folder is, in words', () => {
-    expect(rootWhere(roots[0])).toBe('this folder');
-    expect(rootWhere(roots[1])).toBe('1 level up');
+    expect(rootWhere(ROOTS[0])).toBe('this folder');
+    expect(rootWhere(ROOTS[1])).toBe('1 level up');
     expect(rootWhere(root({ kind: 'parent', distance: 2 }))).toBe('2 levels up');
-    expect(rootWhere(roots[2])).toBe('1 level down');
+    expect(rootWhere(ROOTS[2])).toBe('1 level down');
     expect(rootWhere(root({ kind: 'child', distance: 3 }))).toBe('3 levels down');
   });
 
-  it('gives every chip a tooltip — never a bare word', () => {
-    const rows = rootOptions(snap(roots, '/w/apps'));
-    for (const row of rows) {
-      expect(row.badges.length).toBe(2);
-      for (const b of row.badges) {
-        expect(b.label.length).toBeGreaterThan(0);
-        expect(b.title.length).toBeGreaterThan(20);
-      }
+  it('gives the relation chip a tooltip — never a bare word', () => {
+    for (const row of rootOptions(ROOTS, [])) {
+      expect(row.where.label.length).toBeGreaterThan(0);
+      expect(row.where.title.length).toBeGreaterThan(20);
     }
   });
 
@@ -89,37 +80,90 @@ describe('root picker rows', () => {
   });
 
   it("names the absolute path in a row's hover text, because that is what is being chosen", () => {
-    expect(rootTitle(roots[2])).toContain('/w/apps/pwa');
+    expect(rootTitle(ROOTS[2])).toContain('/w/apps/pwa');
+    expect(rootOptions(ROOTS, [])[1].title).toBe(rootTitle(ROOTS[2]));
   });
 
   it('shows the relative path alongside the folder name so siblings are distinguishable', () => {
     const rows = rootOptions(
-      snap(
-        [
-          root({ dir: '/w', kind: 'current', label: 'w', rel: '.' }),
-          root({ dir: '/w/a/lib', kind: 'child', distance: 2, label: 'lib', rel: 'a/lib' }),
-          root({ dir: '/w/b/lib', kind: 'child', distance: 2, label: 'lib', rel: 'b/lib' }),
-        ],
-        '/w',
-      ),
+      [
+        root({ dir: '/w/a/lib', kind: 'child', distance: 2, label: 'lib', rel: 'a/lib' }),
+        root({ dir: '/w/b/lib', kind: 'child', distance: 2, label: 'lib', rel: 'b/lib' }),
+      ],
+      [],
     );
-    expect(rows[1].detail).toBe('a/lib — /w/a/lib');
-    expect(rows[2].detail).toBe('b/lib — /w/b/lib');
+    expect(rows.map(r => r.detail)).toEqual(['a/lib — /w/a/lib', 'b/lib — /w/b/lib']);
   });
 });
 
 describe('setTrackerRoot intent', () => {
-  const roots = [
-    root({ dir: '/w/apps', kind: 'current', label: 'apps', rel: '.', hasTracker: false }),
-    root({ dir: '/w', kind: 'parent', distance: 1, label: 'w', rel: '..' }),
-  ];
-
   it('carries the folder the user picked', () => {
-    expect(rootIntent(snap(roots, '/w/apps'), '/w')).toEqual({ type: 'setTrackerRoot', dir: '/w' });
+    expect(rootIntent('/w/apps', '/w')).toEqual({ type: 'setTrackerRoot', dir: '/w' });
   });
 
   it('sends nothing when the folder is already the one on screen', () => {
-    expect(rootIntent(snap(roots, '/w/apps'), '/w/apps')).toBeNull();
-    expect(rootIntent(snap(roots, '/w/apps'), '')).toBeNull();
+    expect(rootIntent('/w/apps', '/w/apps')).toBeNull();
+    expect(rootIntent('/w/apps', '')).toBeNull();
+  });
+});
+
+describe('the + menu', () => {
+  const mount = (roots?: TrackerRootOption[]) => {
+    const send = vi.fn<(i: WebviewIntent) => void>();
+    render(FolderTabStrip, { props: { tabs: TABS, roots, send } });
+    return { send, add: screen.getByRole('button', { name: 'Add folder' }) };
+  };
+
+  it('opens the folder dialog straight away when there is nothing to suggest', async () => {
+    const { send, add } = mount(ROOTS.slice(0, 1));
+    expect(add.getAttribute('aria-haspopup')).toBeNull();
+    await fireEvent.click(add);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'addFolderTab' });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('lists the nearby trackers not open yet, then the dialog, focusing the first', async () => {
+    const { send, add } = mount(ROOTS);
+    expect(add.getAttribute('aria-haspopup')).toBe('menu');
+    expect(add.getAttribute('aria-expanded')).toBe('false');
+    await fireEvent.click(add);
+    expect(add.getAttribute('aria-expanded')).toBe('true');
+    const items = screen.getAllByRole('menuitem');
+    expect(items.map(i => i.getAttribute('aria-label') ?? i.textContent?.trim())).toEqual([
+      'w — 1 level up, /w',
+      'pwa — 1 level down, /w/apps/pwa',
+      'Open a folder…',
+    ]);
+    expect(document.activeElement).toBe(items[0]);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('opens a picked suggestion as the active tab', async () => {
+    const { send, add } = mount(ROOTS);
+    await fireEvent.click(add);
+    await fireEvent.click(screen.getByRole('menuitem', { name: /pwa/ }));
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'setTrackerRoot', dir: '/w/apps/pwa' });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('still reaches the folder dialog from the menu', async () => {
+    const { send, add } = mount(ROOTS);
+    await fireEvent.click(add);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Open a folder…' }));
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'addFolderTab' });
+  });
+
+  it('moves with the arrow keys, wrapping, and Escape closes it back onto +', async () => {
+    const { send, add } = mount(ROOTS);
+    await fireEvent.click(add);
+    const items = screen.getAllByRole('menuitem');
+    await fireEvent.keyDown(items[0], { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(items[2]);
+    await fireEvent.keyDown(items[2], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[0]);
+    await fireEvent.keyDown(items[0], { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(add);
+    expect(send).not.toHaveBeenCalled();
   });
 });

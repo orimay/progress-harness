@@ -6,12 +6,19 @@ import { readBoard } from './board-read.ts';
 import { createMemDb } from './engine.ts';
 import {
   countTriagingMessages,
+  appendMessageToTask,
+  approveFinding,
   countUnprocessedMessages,
+  dismissFinding,
+  holdFinding,
   insertMessage,
+  listParkedFindings,
   markMessageTriageStarted,
+  parkFinding,
 } from './messages.ts';
 import { answerNote, insertNote, listAnsweredUnacknowledgedNotes } from './notes.ts';
 import { shortId } from './schema.ts';
+import { readFindingSettings, SettingKey, writeSetting } from './settings.ts';
 import {
   activeTask,
   addBlockers,
@@ -275,5 +282,118 @@ describe('readBoard: the attachments on each task', () => {
       } as unknown as Surreal;
       await expect(readBoard(partial)).rejects.toThrow(missing);
     }
+  });
+});
+
+describe('readBoard: parked findings', () => {
+  it('lists the waiting findings, the same set as the CLI, with the task each was found during', async () => {
+    const during = await mk({ title: 'Rework the lane card', state: 'in_progress' });
+    const waiting = await parkFinding(db, 'foo.test.ts fails on main', 'failing-test', during.id);
+    const loose = await parkFinding(db, 'stray debug.log in the repo root', 'leftover');
+    const approved = await parkFinding(db, 'approved one', 'bug');
+    await approveFinding(db, approved.id);
+    const dismissed = await parkFinding(db, 'dismissed one', 'improvement');
+    await dismissFinding(db, dismissed.id, 'not now');
+    await insertMessage(db, 'a user message is not a finding');
+
+    const { findings } = await readBoard(db);
+    expect(ids(findings)).toEqual(ids(await listParkedFindings(db)));
+    expect(ids(findings)).toEqual(ids([waiting, loose]));
+    expect(findings[0]).toMatchObject({
+      text: 'foo.test.ts fails on main',
+      finding_kind: 'failing-test',
+      task_summary: 'Rework the lane card',
+    });
+    expect(findings[0]?.task_context?.toString()).toBe(during.id.toString());
+    expect(findings[1]?.task_context).toBeUndefined();
+  });
+
+  it('lists the decided findings, newest decision first, with how each was decided', async () => {
+    const during = await mk({ title: 'Rework the lane card', state: 'in_progress' });
+    await parkFinding(db, 'still waiting', 'bug');
+    const approved = await parkFinding(db, 'approved one', 'bug', during.id);
+    await approveFinding(db, approved.id);
+    const dismissed = await parkFinding(db, 'dismissed one', 'improvement');
+    await dismissFinding(db, dismissed.id, 'not now');
+    await insertMessage(db, 'a user message is not a finding');
+
+    const { resolvedFindings } = await readBoard(db);
+    expect(ids(resolvedFindings)).toEqual(ids([dismissed, approved]));
+    expect(resolvedFindings[0]).toMatchObject({ text: 'dismissed one', verdict_reason: 'not now' });
+    expect(resolvedFindings[0]?.approved_at).toBeUndefined();
+    expect(resolvedFindings[0]?.resolved_at).toBeDefined();
+    expect(resolvedFindings[1]).toMatchObject({ task_summary: 'Rework the lane card' });
+    expect(resolvedFindings[1]?.approved_at).toBeDefined();
+  });
+
+  it('lists held findings with the waiting ones, marked held, and says when an approval is still triage-free', async () => {
+    const waiting = await parkFinding(db, 'still waiting', 'bug');
+    const held = await parkFinding(db, 'on hold', 'improvement');
+    await holdFinding(db, held.id);
+    const approved = await parkFinding(db, 'approved, not triaged', 'bug');
+    await approveFinding(db, approved.id);
+
+    const { findings, resolvedFindings } = await readBoard(db);
+    expect(ids(findings)).toEqual(ids([waiting, held]));
+    expect(findings[0]?.finding_held_at).toBeUndefined();
+    expect(findings[1]?.finding_held_at).toBeDefined();
+    expect(ids(resolvedFindings)).toEqual(ids([approved]));
+    expect(resolvedFindings[0]?.processed_at).toBeUndefined();
+    expect(resolvedFindings[0]?.triage_started_at).toBeUndefined();
+  });
+
+  it('reads autoaccept and the capture policy the way the CLI does', async () => {
+    expect((await readBoard(db)).findingSettings).toEqual({ autoaccept: false, policy: '' });
+    await writeSetting(db, SettingKey.findingAutoaccept, 'true');
+    await writeSetting(db, SettingKey.findingPolicy, 'fix bugs, ignore improvements');
+    const { findingSettings } = await readBoard(db);
+    expect(findingSettings).toEqual({ autoaccept: true, policy: 'fix bugs, ignore improvements' });
+    expect(findingSettings).toEqual(await readFindingSettings(db));
+  });
+});
+
+describe('readBoard: where each task came from', () => {
+  const fileFrom = async (
+    task: TaskRecord,
+    message: { id: RecordId<'message'> },
+  ): Promise<void> => {
+    await appendMessageToTask(db, task.id, message.id);
+  };
+
+  it('says user for a task filed from the user’s message and claude for one filed from a finding', async () => {
+    const asked = await mk({ title: 'asked for', state: 'open' });
+    const found = await mk({ title: 'found', state: 'open' });
+    await fileFrom(asked, await insertMessage(db, 'please do this'));
+    await fileFrom(found, await parkFinding(db, 'saw a bug', 'bug'));
+
+    const { origins } = await readBoard(db);
+    expect(origins.get(asked.id.toString())).toBe('user');
+    expect(origins.get(found.id.toString())).toBe('claude');
+  });
+
+  it('gives a child its parent’s origin, even when the parent is no longer live', async () => {
+    const parent = await mk({ title: 'user parent', state: 'done' });
+    await fileFrom(parent, await insertMessage(db, 'split this up'));
+    const child = await mk({
+      title: 'child',
+      state: 'open',
+      parent: parent.id,
+    });
+    const grandchild = await mk({
+      title: 'grandchild',
+      state: 'open',
+      parent: child.id,
+    });
+
+    const { origins } = await readBoard(db);
+    expect(origins.get(child.id.toString())).toBe('user');
+    expect(origins.get(grandchild.id.toString())).toBe('user');
+  });
+
+  it('says claude for a task no message stands behind', async () => {
+    const filed = await mk({ title: 'filed by a worker', state: 'open' });
+    expect((await readBoard(db)).origins.get(filed.id.toString())).toBe(
+      'claude',
+    );
   });
 });

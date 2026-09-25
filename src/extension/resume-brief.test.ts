@@ -95,7 +95,7 @@ describe('what the brief actually sends', () => {
   it('names the task instead of probing, and reads nothing without an id', () => {
     expect(harness).toContain("JSON.stringify({ page: 'work', task: taskId })");
     expect(harness).toContain("if (taskId === undefined) return '';");
-    expect(harness).toContain("const work = resume ? await readWorkPage(taskId) : '';");
+    expect(harness).toContain("const work = resume ? await readWorkPage(root, taskId) : '';");
     // The refused payload is gone from the call, and survives only in the comment that records
     // why: a resume that sends it gets a field error and an empty brief.
     const probing = harness

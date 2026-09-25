@@ -69,7 +69,7 @@ afterEach(async () => {
 
 describe('starting a task that carries a topic', () => {
   it('hands the worker the context filed under that topic, without anyone restating it', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { code, out } = await step({ page: 'start', task: shortId(task.id) });
@@ -79,7 +79,7 @@ describe('starting a task that carries a topic', () => {
 
   it('prints the entry VERBATIM, every line of a multi-line rule', async () => {
     const rule = 'Two rules, not one:\n  - never ship a screen without a dark mode\n  - AA contrast or it does not ship';
-    await addTopicEntry(db, { tag: UI_TAG, text: rule });
+    await addTopicEntry(db, { tags: [UI_TAG], text: rule });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -87,18 +87,20 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('injects only the topics the task carries, not the whole index', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
-    await addTopicEntry(db, { tag: PROSE_TAG, text: PROSE_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
+    await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
-    expect(out).toContain(UI_TEXT);
-    expect(out).not.toContain(PROSE_TEXT);
+    // Scoped to the injected block: the topic listing further down names every tag's description.
+    const block = out.slice(out.indexOf('STANDING CONTEXT'), out.indexOf('One of them wrong'));
+    expect(block).toContain(UI_TEXT);
+    expect(block).not.toContain(PROSE_TEXT);
   });
 
   it('injects every entry under the tag, in authoring order', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
-    await addTopicEntry(db, { tag: UI_TAG, text: 'Touch targets are 44px or larger.' });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: 'Touch targets are 44px or larger.' });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -108,8 +110,8 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('injects each of several carried topics', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
-    await addTopicEntry(db, { tag: PROSE_TAG, text: PROSE_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
+    await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
     const task = await seedTask({ tags: [UI_TAG, PROSE_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -118,7 +120,7 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('puts the context above the dispatch brief, where a truncated page still carries it', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -128,7 +130,7 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('reaches the worker that lands on the quality-review gate instead of the brief', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], dx_notes: 'half of the screen is already done' });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -138,7 +140,7 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('hands the same context to the validator reading the finished task', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'validating' });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -147,7 +149,7 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('names the correction call, so a wrong rule is fixed in the index and not worked around', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -155,31 +157,114 @@ describe('starting a task that carries a topic', () => {
   });
 
   it('stops restating the tag names the block above just printed in full', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     expect(out).not.toContain('this task carries');
-    // The pointer at the index itself stays — there may be topics nobody has judged yet.
-    expect(out).toContain(`{"page":"topic","task":"${shortId(task.id)}"}`);
+    // The listing of the index itself stays — there may be topics nobody has judged yet.
+    expect(out).toContain('{"page":"topic","tag":"<tag>"}');
   });
 });
 
 describe('a task the index has nothing for', () => {
   it('prints no standing-context block when the task carries no indexed tag', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: ['triage/done'] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     expect(out).not.toContain('STANDING CONTEXT');
-    expect(out).not.toContain(UI_TEXT);
+    // Once, as its row in the topic listing — never injected as standing context.
+    expect(out.split(UI_TEXT)).toHaveLength(2);
   });
 
   it('prints nothing at all when the task carries no tags', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask();
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     expect(out).not.toContain('STANDING CONTEXT');
+  });
+});
+
+describe('an entry filed under two tags (user note dx4c83e7)', () => {
+  const A11Y_TAG = 'a11y';
+  const BOTH_TEXT = 'Touch targets are 44px or larger\nEvery tappable control is at least 44 by 44 pixels.';
+
+  beforeEach(async () => {
+    await addTopicEntry(db, { tags: [UI_TAG, A11Y_TAG], text: BOTH_TEXT });
+  });
+
+  it.each([[[UI_TAG]], [[A11Y_TAG]], [[UI_TAG, A11Y_TAG]]])(
+    'briefs a task tagged %j with it exactly once',
+    async tags => {
+      const task = await seedTask({ tags });
+      const { code, out } = await step({ page: 'start', task: shortId(task.id) });
+      expect(code).toBe(0);
+      // The rule's body: only the brief prints it (the Topics index lists titles alone).
+      expect(out.split('Every tappable control is at least 44 by 44 pixels.').length - 1).toBe(1);
+    },
+  );
+
+  it('the index counts it under both tags', async () => {
+    const { out } = await step({ page: 'topic' });
+    expect(out).toMatch(new RegExp(`${A11Y_TAG}\\s+1 entry`));
+    expect(out).toMatch(new RegExp(`${UI_TAG.replace('/', '\\/')}\\s+1 entry`));
+  });
+
+  it('reading one tag lists the title with all its tags', async () => {
+    const { out } = await step({ page: 'topic', tag: A11Y_TAG });
+    expect(out).toContain(`Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`);
+  });
+
+  it('the start brief shows the entry with all its tags, in the injection and the index listing', async () => {
+    const task = await seedTask({ tags: [A11Y_TAG] });
+    const { out } = await step({ page: 'start', task: shortId(task.id) });
+    expect(out).toMatch(new RegExp(`\\[t[a-z0-9]{6}\\] \\(tags: ${UI_TAG}, ${A11Y_TAG}\\)\\nTouch targets are 44px or larger`));
+    expect(out).toMatch(new RegExp(`${A11Y_TAG}\\s+\\(on this task\\)\\s+·  Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`));
+  });
+
+  it('a read by several tags returns every entry under ANY of them, each once, with all its tags', async () => {
+    await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
+    await addTopicEntry(db, { tags: ['test'], text: 'Tests are black-box only\nAssert behaviour, never internals.' });
+    const { code, out } = await step({ page: 'topic', tags: [A11Y_TAG, UI_TAG, PROSE_TAG] });
+    expect(code).toBe(0);
+    const titles = out.split('\n').filter(l => /^\s*\[t[a-z0-9]{6}\] /.test(l)).map(l => l.replace(/^\s*\[t[a-z0-9]{6}\] /, ''));
+    expect(titles).toEqual([
+      `Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`,
+      `${PROSE_TEXT}  · tags: ${PROSE_TAG}`,
+    ]);
+    expect(out).toContain(`"tags":["${A11Y_TAG}","${UI_TAG}","${PROSE_TAG}"],"topicIds":[`);
+  });
+
+  it('loads chosen entries from a several-tag read, refusing one filed under none of them', async () => {
+    const { entry: prose } = await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
+    const { entry: other } = await addTopicEntry(db, { tags: ['test'], text: 'Tests are black-box only\nNo internals.' });
+    const ok = await step({ page: 'topic', tags: [A11Y_TAG, PROSE_TAG], topicIds: [shortId(prose.id)] });
+    expect(ok.code).toBe(0);
+    expect(ok.out).toContain(`[${shortId(prose.id)}] (tags: ${PROSE_TAG}) ${PROSE_TEXT}`);
+    const refused = await step({ page: 'topic', tags: [A11Y_TAG, PROSE_TAG], topicIds: [shortId(other.id)] });
+    expect(refused.out).toContain(`not filed under "${A11Y_TAG}" or "${PROSE_TAG}"`);
+  });
+
+  it('triage files one rule under two tags as one entry', async () => {
+    const [{ insertMessage }, { listAllTopicEntries }] = await Promise.all([
+      import('./db/messages.ts'),
+      import('./db/topics.ts'),
+    ]);
+    const msg = shortId((await insertMessage(db, 'buttons need labels, for UI and accessibility')).id);
+    const text = 'Every control has a visible label\nNo icon-only button ships without a text label.';
+    const res = await step({
+      page: 'triage',
+      message: msg,
+      role: 'triage',
+      acs: [],
+      no_work: true,
+      reason: 'standing rule',
+      rule: { tags: [UI_TAG, A11Y_TAG], text },
+    });
+    expect(res.code).toBe(0);
+    expect(res.out).toContain(`existing tag "${UI_TAG}" + existing tag "${A11Y_TAG}"`);
+    expect((await listAllTopicEntries(db)).filter(e => e.text === text).map(e => e.tags)).toEqual([[UI_TAG, A11Y_TAG]]);
   });
 });

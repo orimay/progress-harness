@@ -129,13 +129,23 @@ describe('the Tasks-tab capture box', () => {
 /**
  * SOURCE-SHAPE GUARD: no text box may go back to submitting on a bare Enter. `@keyup.enter` and
  * `@keydown.enter` are the two Vue shorthands that do exactly that.
+ *
+ * A single-line `<input>` is out of scope: it has no line for Enter to type, so Enter committing
+ * it (the folder tab rename) cuts nothing off. Its tags are dropped before the scan.
  */
+const SINGLE_LINE_INPUT = /<input\b(?:[^>"']|"[^"]*"|'[^']*')*>/g;
+
 describe('no component submits on a bare Enter', () => {
   const dir = resolve(import.meta.dirname, 'components');
   for (const file of readdirSync(dir).filter(f => f.endsWith('.vue'))) {
     it(`${file} binds no bare-Enter submit handler`, () => {
-      const source = readFileSync(resolve(dir, file), 'utf8');
+      const source = readFileSync(resolve(dir, file), 'utf8').replace(SINGLE_LINE_INPUT, '');
       expect(source).not.toMatch(/@key(up|down)\.enter\b/);
     });
   }
+
+  it('still sees an Enter bound on a text area', () => {
+    const source = '<textarea @keydown.enter="send" /><input @keydown.enter="save" />';
+    expect(source.replace(SINGLE_LINE_INPUT, '')).toMatch(/@key(up|down)\.enter\b/);
+  });
 });

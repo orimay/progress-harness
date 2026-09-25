@@ -70,12 +70,20 @@ env -u ELECTRON_RUN_AS_NODE "/Applications/Visual Studio Code.app/Contents/MacOS
 
 Wait ~25s for startup, then open the Board by clicking the Progress activity bar item through CDP (see script below), or manually click it in the UI.
 
-4. **Seed data into the throwaway tracker** (use the vendored CLI binary that the harness uses):
+4. **Seed data into the throwaway tracker** (use the vendored CLI binary that the harness uses). Works before or after step 3:
 
 ```sh
 cd /tmp/ph-ws1
-node <repo-root>/dist/guide-cli.cjs step '{"page":"capture","ask":"test task","verify":"done","summary":"test","confirm":true}'
+GUIDE_PROJECT_ROOT=/tmp/ph-ws1 GUIDE_DB_DIR=/tmp/ph-ws1 \
+  node <repo>/dist/guide-cli.cjs step '{"page":"capture","ask":"test task","verify":"done","summary":"test","confirm":true}'
 ```
+
+Both variables are required, set to the SAME path string the dev host was given:
+
+- **Without them the CLI roots at `process.cwd()`**, which macOS reports as `/private/tmp/ph-ws1`. The extension roots at `/tmp/ph-ws1`. A daemon is found by the literal `surrealkv:<root>/.guide/db` in its command line, so neither side sees the other's daemon. The second one spawned dies with `Database at /tmp/ph-ws1/.guide/db/LOCK is already locked by another process`, and the Board shows that error.
+- **An agent shell already exports both, pointing at the REAL project.** A bare `cd /tmp/ph-ws1 && node .../guide-cli.cjs` from a harness worker writes into the live tracker, not the throwaway one.
+
+Check: `ps -axo pid=,command= | grep '[s]urrealkv:.*ph-ws1'` lists exactly ONE process, on `surrealkv:/tmp/ph-ws1/.guide/db`.
 
 5. **Read what the Board shows:**
 
@@ -162,6 +170,24 @@ It performs all steps: finds a free port (or uses the one you provide), sets up 
 
 The script exits 0 with the Board content on success, or exits 1 on any error (port taken, launch failure, Board not found).
 
+## Scripts that call `activate()` get a registry of their own
+
+`activate()` runs the host's recovery pass: every claim in `workers.json` and `judges.json` not minted by the calling process is treated as a dead window's, so its task is released and its pid signalled. Those files live in `hostStateDir()` (`src/extension/worker-registry.ts`), which is `$TMPDIR/progress-harness` — shared with the real window, whatever tracker root a script uses.
+
+The knob is `PROGRESS_HARNESS_STATE_DIR`. `scripts/isolate-host-state.mjs` points it at a fresh temp dir, and it is the FIRST import of every script that calls the built bundle's `activate()`:
+
+- `scripts/activation-smoke.mjs`
+- `scripts/effort-smoke.mjs`
+- `scripts/side-by-side-smoke.mjs`
+- `scripts/create-task-intent-probe.mjs`
+- `scripts/delete-account-intent-probe.mjs`
+
+A new such script needs the same first line, `import './isolate-host-state.mjs';` — `src/extension/smoke-isolation.test.ts` fails until it has it.
+
+The knob does NOT move the folder ownership records (`$TMPDIR/progress-harness/folders/`, `ownerPath()` in `src/extension/folder-ownership.ts`). A script activating on a folder the real window owns has to read that record: it paints `blocked` and runs no lanes, and a blocked decision writes nothing. Moved with the registries, the record reads as unowned and the script starts real workers on the live tracker (seen 2026-09-26: `effort-smoke.mjs` on the live root started triage workers until it was killed).
+
+The isolation is the first guard, not the only one: activation's recovery pass skips every claim whose `host` pid is still running — `hostedElsewhere()` in `src/extension/worker-registry.ts`, shared by `strandedHolds()`, `reapForeignWorkers()` and `adoptForeignWorkers()`. A script built against an older bundle, or a second VS Code window, still cannot release, reap or adopt a live window's workers.
+
 ## The gate is tsc + vp-test, NOT `vp check`
 
 Two commands, both run from this directory (`/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness`):
@@ -231,8 +257,11 @@ The extension's tracker daemon starts on activation and listens on a port record
 # After watch-board.mjs has launched VS Code and printed the Board content:
 WORKSPACE=/tmp/ph-ws-xxxxx  # The workspace path from watch-board output or --workspace arg
 cd "$WORKSPACE"
-node /Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/dist/guide-cli.cjs step '{"page":"capture","ask":"test task","verify":"it works","summary":"test","confirm":true}'
+GUIDE_PROJECT_ROOT="$WORKSPACE" GUIDE_DB_DIR="$WORKSPACE" \
+  node /Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/dist/guide-cli.cjs step '{"page":"capture","ask":"test task","verify":"it works","summary":"test","confirm":true}'
 ```
+
+The two variables are not optional — see Quick recipe step 4 for the LOCK clash and the live-tracker write they prevent.
 
 The Board counts repaint within a second of the write landing. Using the live CLI (`vpx bun packages/guide-cli/src/index.ts`) writes to a different namespace and the rows never appear in the Board.
 
@@ -242,7 +271,7 @@ To read tracker state directly, use HTTP /sql against the daemon:
 PORT=$(cat "$WORKSPACE/.guide/port")
 NS=$(cat "$WORKSPACE/.guide/namespace")
 curl -u root:root \
-  -H "surreal-ns: agent" \
+  -H "surreal-ns: $NS" \
   -H "surreal-db: guide" \
   -X POST \
   "http://127.0.0.1:$PORT/sql" \

@@ -8,6 +8,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  adoptForeignWorkers,
   aliveClaims,
   claimWorker,
   INSTANCE_ID,
@@ -18,6 +19,7 @@ import {
   signal,
   stopAllWorkers,
   stopWorkersFor,
+  strandedHolds,
   type WorkerClaim,
 } from './worker-registry.ts';
 
@@ -57,6 +59,37 @@ describe('the worker registry', () => {
     writeFileSync(file, '{not json');
     expect(listClaims(file)).toEqual([]);
     expect(() => reapForeignWorkers({ file })).not.toThrow();
+  });
+});
+
+describe('the tasks activation hands back', () => {
+  it("leaves out a live host's workers — another process activating the bundle must not release their tasks", () => {
+    // OBSERVED 2026-09-26 on task:t1n382qw4rmc48q44am7: its work log got `released from its
+    // holder` lines while its worker and the window that spawned it were both running. The reap
+    // already spared a live host's workers; the list of tasks to release did not.
+    seed([foreign({ host: 999, subject: 'task:live' })]);
+    expect(strandedHolds({ file, alive: () => true })).toEqual([]);
+  });
+
+  it('keeps a claim whose host is gone — whether or not its worker still runs', () => {
+    seed([
+      foreign({ host: 999, subject: 'task:dead-host-dead-worker' }),
+      foreign({ host: 999, pid: 4343, subject: 'task:dead-host-live-worker' }),
+    ]);
+    expect(strandedHolds({ file, alive: pid => pid === 4343 })).toEqual([
+      'task:dead-host-dead-worker',
+      'task:dead-host-live-worker',
+    ]);
+  });
+
+  it('keeps a claim this very process made under an earlier instance — a reload in place', () => {
+    seed([foreign({ host: process.pid, subject: 'task:reloaded' })]);
+    expect(strandedHolds({ file, alive: () => true })).toEqual(['task:reloaded']);
+  });
+
+  it("leaves out this host's own claims and claims holding no subject", () => {
+    seed([foreign({ instance: INSTANCE_ID, subject: 'task:mine' }), foreign()]);
+    expect(strandedHolds({ file, alive: () => false })).toEqual([]);
   });
 });
 
@@ -347,5 +380,50 @@ describe('stopping the workers on ONE task', () => {
       }),
     ).toEqual([]);
     expect(listClaims(file)).toMatchObject([{ pid: 41 }]);
+  });
+});
+
+describe('adopting workers a previous window left running', () => {
+  const live = {
+    alive: () => true,
+    commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
+  };
+
+  it('re-claims a live, matching worker with a run dir under this host, and the reap then spares it', () => {
+    seed([foreign({ runDir: '/tmp/run-1', subject: 'abc123' })]);
+    const adopted = adoptForeignWorkers({ file, ...live });
+    expect(adopted).toMatchObject([
+      { pid: 4242, subject: 'abc123', instance: INSTANCE_ID, host: process.pid },
+    ]);
+    expect(listClaims(file)).toMatchObject([{ pid: 4242, instance: INSTANCE_ID, host: process.pid }]);
+
+    const killed: number[] = [];
+    const reaped = reapForeignWorkers({ file, ...live, terminate: pid => (killed.push(pid), true) });
+    expect(reaped).toEqual([]);
+    expect(killed).toEqual([]);
+    expect(listClaims(file)).toHaveLength(1);
+  });
+
+  it('does not adopt a claim with no run dir — an older build left nothing to follow', () => {
+    seed([foreign()]);
+    expect(adoptForeignWorkers({ file, ...live })).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ instance: 'h-some-other-window' }]);
+  });
+
+  it('does not adopt a claim whose worker is gone', () => {
+    seed([foreign({ runDir: '/tmp/run-1' })]);
+    expect(adoptForeignWorkers({ file, ...live, alive: () => false })).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ instance: 'h-some-other-window' }]);
+  });
+
+  it('does not adopt a recycled pid running something else', () => {
+    seed([foreign({ runDir: '/tmp/run-1' })]);
+    expect(adoptForeignWorkers({ file, ...live, commandOf: () => '/usr/bin/vim' })).toEqual([]);
+  });
+
+  it("does not adopt a live host's worker — that window is still watching it", () => {
+    seed([foreign({ runDir: '/tmp/run-1', host: 999 })]);
+    expect(adoptForeignWorkers({ file, ...live })).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ host: 999 }]);
   });
 });

@@ -2,6 +2,7 @@
 // A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
 // `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
 // is an empty noop on purpose. There are no types at this boundary to check against.
+import './isolate-host-state.mjs';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 /**
  * Headless RUNNING harness for the per-stage effort selector: the BUILT extension host (real model
@@ -100,11 +101,16 @@ const vscode = {
     showErrorMessage: () => undefined,
     showOpenDialog: () => Promise.resolve(undefined),
     activeTextEditor: undefined,
+    onDidChangeTextEditorSelection: () => disposable,
+    onDidChangeActiveTextEditor: () => disposable,
   },
   workspace: {
     getConfiguration: () => ({
       get(key, dflt) {
         return key in settings ? settings[key] : dflt;
+      },
+      inspect(key) {
+        return key in settings ? { globalValue: settings[key] } : {};
       },
       update(key, value) {
         settings[key] = value;

@@ -1,7 +1,11 @@
 import type { Surreal, Uuid } from 'surrealdb';
 import type { MessageRecord, TaskRecord } from './db/schema.ts';
 import { isRetryableConflict } from './db/conflict.ts';
-import { listFulfillmentReadyMessages, listUnprocessedMessages } from './db/messages.ts';
+import {
+  listFulfillmentReadyMessages,
+  listUnprocessedMessages,
+  requeueUntaskedMessages,
+} from './db/messages.ts';
 import { nextLeaf } from './db/tasks.ts';
 
 /**
@@ -88,6 +92,7 @@ export async function eligibleRow(
   role: WatchRole,
 ): Promise<MessageRecord | null | TaskRecord> {
   if (role === WatchRole.triage) {
+    await requeueUntaskedMessages(db);
     const unprocessed = await listUnprocessedMessages(db);
     if (unprocessed[0]) return unprocessed[0];
     const fulfillmentReady = await listFulfillmentReadyMessages(db);
@@ -131,10 +136,11 @@ export function watchFailure(error: unknown, role: WatchRole): WatchResult {
  * own. `message` backs the unprocessed/triaging counts. `claude_note` backs the notes list
  * (`listAnsweredUnacknowledgedNotes`) — a worker answering a Mechanism B note (`answerNote`) is a
  * write to `claude_note`, so without it the Notes surface repaints only when some OTHER board
- * table happens to change. `liveLane` comes off the filesystem sentinels, not the store, so it is
+ * table happens to change. `setting` backs the Findings tab's autoaccept switch and capture policy,
+ * which a terminal `findings` call can change too. `liveLane` comes off the filesystem sentinels, not the store, so it is
  * NOT live here — it is refreshed by whatever snapshot a store write triggers.
  */
-export const BOARD_TABLES = ['task', 'message', 'claude_note'] as const;
+export const BOARD_TABLES = ['task', 'message', 'claude_note', 'setting'] as const;
 
 /** A set of live queries, killed together. Never leave these behind on the shared daemon. */
 export interface TableWatch {

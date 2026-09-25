@@ -1,27 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { LEGACY_PAUSED_KEY, PAUSED_AT_ACTIVATION } from './paused-default.ts';
+import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
 
 /**
- * What these cases pin is the user's answer to question qn5ddje on task 49izvw2ae79j5s64wg6t:
- * every window opens STOPPED and the press is not remembered. An earlier revision of this spec
- * asserted the opposite for one input — that a stored `false` is honoured, so a workspace the
- * user had once resumed kept running on the next open. That was the behaviour the user then
- * rejected, so the case is gone rather than adapted: there is no stored preference any more, and
- * a spec that still described one would be describing a feature that was removed on purpose.
+ * What these cases pin is the user's message hpe08doll1rxg8duftau (2026-09-26): every window
+ * opens RUNNING, and — per the still-standing answer to question qn5ddje on task
+ * 49izvw2ae79j5s64wg6t — a press of Pause is not remembered. An earlier revision asserted that a
+ * window with nothing taken over opens stopped; that ruling is retired.
  *
  * These cases cannot prove what ACTIVATION does with them — that takes a probe of the built
- * bundle on a workspace where "Continue work" was pressed in a previous run. They only pin the
+ * bundle on a workspace where "Pause" was pressed in a previous run. They only pin the
  * two things `index.ts` reads from here.
  */
 describe('the start/pause switch at activation', () => {
-  it('is PAUSED, unconditionally — there is no input that can make a window open running', () => {
-    expect(PAUSED_AT_ACTIVATION.paused).toBe(true);
+  it('is RUNNING when no running worker was taken over', () => {
+    expect(pausedAtActivation(0).paused).toBe(false);
   });
 
   it('explains itself in the activation log without promising to remember the press', () => {
-    expect(PAUSED_AT_ACTIVATION.reason).toContain('every window opens stopped');
-    expect(PAUSED_AT_ACTIVATION.reason).toContain('nothing is remembered');
-    expect(PAUSED_AT_ACTIVATION.reason).toContain('Continue work');
+    const { reason } = pausedAtActivation(0);
+    expect(reason).toContain('every window opens running');
+    expect(reason).toContain('nothing is remembered');
+    expect(reason).toContain('Pause');
+  });
+
+  it('is RUNNING when the window took over running workers, and says how many', () => {
+    expect(pausedAtActivation(1)).toEqual({
+      paused: false,
+      reason: expect.stringContaining('took over 1 running worker from'),
+    });
+    expect(pausedAtActivation(3).reason).toContain('took over 3 running workers');
   });
 
   it('still names the key an older build persisted, so activation can delete it', () => {

@@ -75,13 +75,19 @@ describe('the board keeps three distinguishable levels of visual weight', () => 
     // is answered); `NoteCard` is the Answers tab's (Claude's reply to something the user asked —
     // user ruling, 2026-09-22, that this is the direction they were waiting on; the card was carved
     // out of `AnswersTab.vue` when a note gained its own follow-up box, and the lead surface went
-    // with it). Each is one card per row on a tab that holds nothing else, never two kinds of card
+    // with it). `FindingCard` is the Findings tab's (a worker's finding that becomes work only when
+    // the user approves it; the tab's settings strip sits on the `quiet` rung under it). Each is one card per row on a tab that holds nothing else, never two kinds of card
     // competing. Every other component is `panel` or `quiet`. A FOURTH name appearing here is a
     // screen being given a second focal point — check which tab renders it before widening this list.
     const leads = componentSources()
       .filter(({ body }) => body.includes('SURFACE.lead'))
       .map(({ name }) => name)
       .sort();
-    expect(leads).toEqual(['NoteCard.vue', 'QuestionCard.vue', 'RightNowPanel.vue']);
+    expect(leads).toEqual([
+      'FindingCard.vue',
+      'NoteCard.vue',
+      'QuestionCard.vue',
+      'RightNowPanel.vue',
+    ]);
   });
 });

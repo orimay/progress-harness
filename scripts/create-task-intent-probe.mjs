@@ -15,6 +15,7 @@
  * Usage: node scripts/create-task-intent-probe.mjs [rootDir]
  * Exits 0 when the message landed in that root's triage queue.
  */
+import './isolate-host-state.mjs';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';

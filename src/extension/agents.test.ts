@@ -110,9 +110,11 @@ describe('worker registry — a running worker stays on the board for its whole 
   it("is the snapshot builder's only source of worker rows", () => {
     const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
     // Still the ONE source, now read through the join that attaches each worker's task summary —
-    // `agentsWithTaskSummaries` maps over `liveAgents()` and adds nothing of its own.
+    // `agentsWithTaskSummaries` maps over `liveAgents()` — narrowed to this folder's rows by
+    // `agentsHere` — and adds nothing of its own.
     expect(src).toContain('agents: agentsWithTaskSummaries(');
-    expect(src).toContain('return liveAgents().map(');
+    expect(src).toContain('return agentsHere(s).map(');
+    expect(src).toContain('return liveAgents().filter(a => a.root === undefined || a.root === s.root);');
     // The overlay-plus-empty-rebuild shape that produced the flicker must not come back.
     expect(src).not.toContain('agents: [],');
   });
@@ -149,6 +151,20 @@ describe('a new run under a lane name inherits nothing from the run before it', 
     expect(row.taskId).toBeUndefined();
     // The one thing a new run DOES get is its own spawn stamp, stamped as it starts.
     expect(Math.abs(Date.now() - Date.parse(row.startedAt!))).toBeLessThan(5_000);
+  });
+
+  it('a taken-over run keeps its real spawn time instead of restarting the clock', () => {
+    const spawned = '2026-09-25T10:00:00.000Z';
+    applyWorkerUpdate({
+      agent: 'worker-task',
+      lane: 'task',
+      state: 'working',
+      message: 'taken over from a previous window',
+      startedAt: spawned,
+    });
+    applyWorkerUpdate({ agent: 'worker-task', lane: 'task', state: 'working', message: 'step' });
+
+    expect(liveAgents()[0].startedAt).toBe(spawned);
   });
 
   it('a `starting` update that names its task keeps that task, not the previous one', () => {

@@ -1,5 +1,5 @@
 /**
- * A TASK WHOSE WORKER IS GONE HAS TO GO BACK TO THE POOL.
+ * A TASK WHOSE WORKER IS GONE HAS TO BE PICKED UP AGAIN — FIRST, AND STILL IN PROGRESS.
  *
  * `in_progress` means one thing: a worker is holding this task right now. When the holder is a
  * process that no longer exists — the window was reloaded, the host crashed, the orphan reaper just
@@ -15,13 +15,22 @@
  * `in_progress` too, and those are somebody else's live work. A sweep over "every in_progress task"
  * would take them away mid-edit. If we did not spawn it, we do not release it.
  *
+ * WHAT "RELEASED" WRITES: the task STAYS `in_progress`, and only `started_at` is cleared. USER
+ * RULING, 2026-09-25: "if the task was dropped (e.g. due to tokens running out), the task must keep
+ * its place in line (first place, still in progress)". Writing `open` handed it to the backlog
+ * walk, which serves by rank and sort order — so a task started by name, or outranked while it
+ * ran, went behind other work. Kept `in_progress`, the lane's resume half serves it before any open
+ * leaf. Clearing `started_at` is what makes that immediate: it dates the CURRENT run, and without
+ * it the row reads neither as another lane's fresh claim (`foreignFreshClaim`) nor as a live holder
+ * that locks out an explicit `start` elsewhere (`holderIsStale` in `tracker/step.ts`).
+ *
  * The release is recorded on the task's own work log, because the next worker to pick it up reads
  * exactly that log to find out where it stands — and "the previous attempt was cut off" is the most
  * important thing it can know about the state it is inheriting.
  */
 import type { Surreal } from 'surrealdb';
 import { shortId } from '../tracker/db/schema.ts';
-import { appendWorkLog, findTaskByShortId, setTaskState } from '../tracker/db/tasks.ts';
+import { appendWorkLog, findTaskByShortId } from '../tracker/db/tasks.ts';
 
 /** One released task, for the log line and the activity feed. */
 export interface ReleasedTask {
@@ -30,9 +39,10 @@ export interface ReleasedTask {
 }
 
 /**
- * Hand the tasks named by `subjects` back to the pool, when they are still held. Subjects that are
- * not tasks (a triage worker's message id), tasks that have since moved on by themselves, and ids
- * that no longer resolve are skipped in silence — each of them is the normal case, not a fault.
+ * Release the tasks named by `subjects` from their dead holders, when they are still held — each
+ * stays `in_progress`, first in line for the next worker. Subjects that are not tasks (a triage
+ * worker's message id), tasks that have since moved on by themselves, and ids that no longer
+ * resolve are skipped in silence — each of them is the normal case, not a fault.
  */
 export async function releaseStrandedTasks(
   db: Surreal,
@@ -48,9 +58,9 @@ export async function releaseStrandedTasks(
     await appendWorkLog(
       db,
       task.id,
-      `[${new Date().toISOString()}] [decision] released back to the pool: the worker holding this task is gone (window reload, crash, or an orphan shut down). Everything above this line is what that attempt actually finished — continue from there, do not restart.`,
+      `[${new Date().toISOString()}] [decision] released from its holder, still in progress and first in line: the worker holding this task is gone (window reload, crash, or an orphan shut down). Everything above this line is what that attempt actually finished — continue from there, do not restart.`,
     );
-    await setTaskState(db, task.id, 'open');
+    await db.query('UPDATE $id SET started_at = NONE', { id: task.id });
     released.push({ id: shortId(task.id), title: task.summary || task.title });
   }
   return released;

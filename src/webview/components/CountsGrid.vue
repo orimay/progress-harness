@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_TEXT } from '../status-palette';
   import { HEADING, SURFACE } from '../hierarchy';
   import type { BoardCounts } from '../../shared/protocol.ts';
   import { COUNT_GROUPS } from '../useBoard';
@@ -46,11 +47,12 @@
     },
     variants: {
       tone: {
-        open: { value: 'text-amber-300' },
-        active: { value: 'text-sky-300' },
-        done: { value: 'text-emerald-300' },
-        question: { value: 'text-violet-300' },
-        neutral: { value: 'text-zinc-300' },
+        open: { value: STATUS_TEXT.open },
+        active: { value: STATUS_TEXT.active },
+        blocked: { value: STATUS_TEXT.blocked },
+        question: { value: STATUS_TEXT.question },
+        done: { value: STATUS_TEXT.done },
+        neutral: { value: STATUS_TEXT.neutral },
       },
       zero: {
         // A zero is real information ("nothing is waiting"), but it must not shout as loudly as a

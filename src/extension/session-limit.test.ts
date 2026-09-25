@@ -15,11 +15,14 @@ import {
   limitHolds,
   limitViews,
   limitWaitMs,
+  nextSwitchBackOn,
   noteSessionLimit,
+  persistSessionLimits,
   pickFor,
   RESET_MARGIN_MS,
   sessionLimitAdvice,
   sessionLimitLine,
+  switchedOffAt,
   untilInWords,
 } from './session-limit.ts';
 
@@ -185,6 +188,21 @@ describe('the holds', () => {
     expect(limitHolds(now).map(h => h.profile)).toEqual(['soon', 'late']);
     clearSessionLimit('soon');
     expect(limitHolds(now).map(h => h.profile)).toEqual(['late']);
+  });
+
+  it('survives a window reload with the same reset time, and drops what ran out meanwhile', () => {
+    const kept = new Map<string, unknown>();
+    const store = {
+      get: <T>(key: string) => structuredClone(kept.get(key)) as T | undefined,
+      update: async (key: string, value: unknown) => void kept.set(key, value),
+    };
+    persistSessionLimits(store, now);
+    const held = noteSessionLimit({ profile: 'p', model: 'claude-opus-5', limit, now });
+    noteSessionLimit({ profile: 'gone', limit: { ...limit, resetsAt: now + 60_000 }, now });
+    // A reload is a fresh host: the live holds are empty and the stored list is all there is.
+    persistSessionLimits(store, now + 300_000);
+    expect(limitHold('p', 'claude-opus-5', now + 300_000)).toEqual(held);
+    expect(limitHolds(now + 300_000).map(h => h.profile)).toEqual(['p']);
   });
 });
 
@@ -912,7 +930,7 @@ describe('the lanes actually consult the holds', () => {
   it('every lane resolves a runnable assignment before it spawns', () => {
     const src = read('index.ts');
     for (const lane of ['task', 'triage', 'validate'])
-      expect(src).toContain(`runnableFor('${lane}'`);
+      expect(src).toContain(`runnableFor(s, '${lane}'`);
     expect(src).toContain('reportSessionLimit(');
   });
 
@@ -1052,5 +1070,63 @@ describe('chainTrace', () => {
     const steps = trace([head, toPersonal], ['claude:personal']);
     expect(steps).toHaveLength(2);
     expect(steps.some(s => s.state === 'running')).toBe(false);
+  });
+});
+
+/**
+ * A TIME-BOXED OFF SWITCH — user message, 2026-09-25: "we still don't keep track of the models that
+ * are off for a known interval of time. Those must be treated as disabled, and later enabled as
+ * soon as interval is over." `switchedOffAt` is what `loadDisabledProfiles` hands every walk, so
+ * each case runs its answer through `pickFor` — the walk that actually picks the pair.
+ */
+describe('time-boxed off switch', () => {
+  const now = 1_700_000_000_000;
+  const work = claude('claude:work', ['claude-sonnet-5']);
+  const oc = opencode('opencode', ['big-pickle']);
+  const steps: LaneStep[] = [
+    { profile: 'claude:work', model: 'claude-sonnet-5' },
+    { profile: 'opencode', model: 'big-pickle' },
+  ];
+  const pick = (disabledProfiles: string[]) =>
+    pickFor({
+      role: 'triage',
+      steps,
+      profiles: [work, oc],
+      disabledProfiles,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+
+  beforeEach(() => clearAllSessionLimits());
+
+  it('switches the account back on once its end time has passed', () => {
+    const off = switchedOffAt(['claude:work'], { 'claude:work': now - 1 }, now);
+    expect(off).toEqual([]);
+    const choice = pick(off);
+    expect(choice.assignment?.profile.name).toBe('claude:work');
+    expect(choice.why).toBeUndefined();
+    expect(choice.fellBackFrom).toBeUndefined();
+  });
+
+  it('treats an account whose end time is still ahead exactly like a plain switched-off one', () => {
+    const off = switchedOffAt(['claude:work'], { 'claude:work': now + 60_000 }, now);
+    expect(off).toEqual(['claude:work']);
+    const timed = pick(off);
+    expect(timed.assignment?.profile.name).toBe('opencode');
+    expect(timed.why).toBe('switchedOff');
+    expect(timed).toEqual(pick(['claude:work']));
+  });
+
+  it('leaves a switch with no end time off, as before', () => {
+    expect(switchedOffAt(['claude:work'], {}, now)).toEqual(['claude:work']);
+    expect(switchedOffAt(['claude:work'], { opencode: now - 1 }, now)).toEqual(['claude:work']);
+    expect(pick(switchedOffAt(['claude:work'], {}, now)).why).toBe('switchedOff');
+  });
+
+  it('names the soonest end still ahead as the moment to look again', () => {
+    const until = { 'claude:work': now + 90_000, opencode: now + 30_000, gone: now - 1 };
+    expect(nextSwitchBackOn(['claude:work', 'opencode', 'gone'], until, now)).toBe(now + 30_000);
+    expect(nextSwitchBackOn(['claude:work'], {}, now)).toBeUndefined();
+    expect(nextSwitchBackOn(['gone'], until, now)).toBeUndefined();
   });
 });

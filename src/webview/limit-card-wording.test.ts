@@ -21,7 +21,7 @@ const panel = readFileSync(
 describe('the row for one capped account', () => {
   it('separates the lanes held up from the lanes that only list it', () => {
     expect(panel).toContain('const held = limit.stopped ?? [];');
-    expect(panel).toContain('limit.lanes.filter(l => !held.includes(l))');
+    expect(panel).toContain('limit.lanes.filter(l => !held.some(h => h === l))');
   });
 
   it('never calls a lane that stepped past the cap a lane waiting on it', () => {

@@ -36,6 +36,8 @@
  * Usage: node scripts/delete-account-intent-probe.mjs
  * Exits 0 when every step above holds.
  */
+import './isolate-host-state.mjs';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -72,6 +74,18 @@ process.env.GUIDE_DB_DIR = ROOT;
 const ACCOUNTS_ROOT = join(HOME, '.claude-accounts');
 const WORK_DIR = join(ACCOUNTS_ROOT, 'work');
 const SPARE_DIR = join(ACCOUNTS_ROOT, 'spare');
+
+/** A board paint can still start a tracker daemon on ROOT (MEASURED 2026-09-26: seven `surreal
+ *  start` processes serving `ph-delete-root-*` dirs, days old). Its command line carries ROOT, so
+ *  every exit stops it — SIGTERM, which is `pkill`'s default. */
+const stopDaemons = () => {
+  try {
+    execFileSync('pkill', ['-f', ROOT]);
+  } catch {
+    /* nothing left to stop */
+  }
+};
+process.on('exit', stopDaemons);
 
 const fail = (why, extra) => {
   console.error(`FAIL: ${why}`);
@@ -137,7 +151,7 @@ const say = line => {
 };
 
 /** Settings really change here: `useAccount` and `deleteProfile` write through `update`, and
- *  `loadProfiles`/`loadRoles` read back through `get`, so the host's own writes are what the next
+ *  `loadProfiles`/`loadLaneChains` read back through `get`, so the host's own writes are what the next
  *  assertion reads. */
 const settings = new Map(
   Object.entries({
@@ -239,6 +253,7 @@ const vscode = {
   workspace: {
     getConfiguration: () => ({
       get: (key, dflt) => (settings.has(key) ? settings.get(key) : dflt),
+      inspect: key => (settings.has(key) ? { globalValue: settings.get(key) } : {}),
       update: (key, value) => {
         settings.set(key, value);
         return Promise.resolve();
@@ -356,8 +371,9 @@ step(
 
 /* 2 ── bind the signed-in added account, so the delete has something to take with it */
 
-// The built-in account is put in use FIRST, so it is the one the delete has to leave standing and
-// the one the task lane has to fall back onto — which is what the confirmation promises.
+// The built-in account is put in use FIRST, so it is the one the delete has to leave standing. It is
+// also the task lane's second step: an emptied lane is left unrun (`assignments.ts`), so the fallback
+// the confirmation promises is the next step moving up.
 board.listener({ type: 'useAccount', accountId: 'claude:default' });
 await waitFor(
   () => (settings.get('profiles') ?? []).some(p => p.name === 'claude:default'),
@@ -368,10 +384,32 @@ await waitFor(
   () => (settings.get('profiles') ?? []).some(p => p.name === 'claude:work'),
   'the profile the panel stores for the account',
 );
-board.listener({ type: 'setRoleBinding', role: 'task', profile: 'claude:work' });
+/** Every lane step that names `profile`, as the host last wrote `laneChains`. */
+const stepsNaming = profile =>
+  (settings.get('laneChains') ?? []).flatMap(c =>
+    c.steps.filter(st => st.profile === profile).map(st => ({ role: c.role, ...st })),
+  );
+board.listener({
+  type: 'setLaneStep',
+  role: 'task',
+  index: 0,
+  profile: 'claude:work',
+  model: 'claude-sonnet-5',
+});
 await waitFor(
-  () => (settings.get('roles') ?? []).some(r => r.role === 'task' && r.profile === 'claude:work'),
-  'the role binding onto the account',
+  () => stepsNaming('claude:work').some(st => st.role === 'task'),
+  'the task lane step onto the account',
+);
+board.listener({
+  type: 'setLaneStep',
+  role: 'task',
+  index: 1,
+  profile: 'claude:default',
+  model: 'claude-sonnet-5',
+});
+await waitFor(
+  () => stepsNaming('claude:default').some(st => st.role === 'task'),
+  'the task lane fallback step onto the built-in account',
 );
 const boundAssignment = ext.buildAssignments().task;
 if (boundAssignment?.profile?.claudeConfigDir !== WORK_DIR)
@@ -420,9 +458,9 @@ if (accountIds(board.snapshot).includes('claude:work'))
   fail('a rescan still lists the deleted account', board.snapshot.dev.accounts);
 if (profileNames(board.snapshot).includes('claude:work'))
   fail('the profile bound to the deleted account survived', board.snapshot.dev.profiles);
-if ((settings.get('roles') ?? []).some(r => r.profile === 'claude:work'))
-  fail('a role is still bound to the deleted account', settings.get('roles'));
-step('rescan: no row, no profile, no role binding for the deleted account');
+if (stepsNaming('claude:work').length > 0)
+  fail('a lane step still names the deleted account', settings.get('laneChains'));
+step('rescan: no row, no profile, no lane step for the deleted account');
 
 /* 5 ── and it can no longer be spawned */
 
@@ -485,6 +523,6 @@ await ext.deactivate?.();
 console.error('--- the host log ---');
 console.error(hostLog.filter(l => /account/i.test(l)).join('\n'));
 console.error(
-  'PASS: the Profiles panel deleted both added accounts — directory, row, profile, role binding and spawnability — and refused the built-in one',
+  'PASS: the Profiles panel deleted both added accounts — directory, row, profile, lane step and spawnability — and refused the built-in one',
 );
 process.exit(0);

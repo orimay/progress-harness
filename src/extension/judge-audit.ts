@@ -25,6 +25,7 @@
  * sentence is told apart. A refusal that matches none of them is `unknown` — still remembered,
  * still not counted against any task, just unnamed.
  */
+import type { SessionLimit } from './session-limit.ts';
 import type { WorkerRole } from '../shared/protocol.ts';
 
 export type JudgeRefusalKind =
@@ -67,6 +68,9 @@ export interface JudgeRunDetail {
   exitCode?: number;
   /** How long the spawn was allowed to run before it refused (ms). 0 = it never started. */
   durationMs: number;
+  /** Set when the judge's own stderr said its account is out of budget (`limitInLog`) — the
+   *  refusal is then a cap, and the pair is held like any lane's. */
+  limit?: SessionLimit;
 }
 
 /** A judge-run rejection that carries its audit fields with it, so the caller does not re-derive
@@ -78,6 +82,7 @@ export type JudgeRunError = Error & JudgeRunDetail;
 export function judgeRunError(detail: JudgeRunDetail): JudgeRunError {
   const err = Object.assign(new Error(detail.err), { err: detail.err, durationMs: detail.durationMs }) as JudgeRunError;
   if (detail.exitCode !== undefined) err.exitCode = detail.exitCode;
+  if (detail.limit) err.limit = detail.limit;
   return err;
 }
 

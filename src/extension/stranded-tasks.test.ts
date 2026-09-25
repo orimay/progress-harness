@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { shortId } from '../tracker/db/schema.ts';
-import { insertTask, setTaskState } from '../tracker/db/tasks.ts';
+import { getTask, insertTask, setTaskState, updateTaskFields } from '../tracker/db/tasks.ts';
 import { releaseStrandedTasks } from './stranded-tasks.ts';
+import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 
@@ -36,7 +37,7 @@ async function stateOf(task: TaskRecord): Promise<string> {
 }
 
 describe('releasing tasks whose worker is gone', () => {
-  it('hands a held task back to the pool and says so in its work log', async () => {
+  it('keeps a held task in progress, clears its run stamp, and says so in its work log', async () => {
     const task = await seed('the task the dead worker was holding');
     await setTaskState(db, task.id, 'in_progress');
 
@@ -44,13 +45,16 @@ describe('releasing tasks whose worker is gone', () => {
     expect(released).toEqual([
       { id: shortId(task.id), title: 'the task the dead worker was holding' },
     ]);
-    expect(await stateOf(task)).toBe('open');
+    expect(await stateOf(task)).toBe('in_progress');
+    // The stamp dates the dead run; left on, the lane would read the row as another lane's
+    // fresh claim and wait out its grace window instead of resuming.
+    expect((await getTask(db, task.id))?.started_at).toBeUndefined();
 
     const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
     const log = rows?.[0]?.work_log ?? [];
     // The next worker reads the log to find where it stands; "the last attempt was cut off" is the
     // one thing it cannot work out for itself.
-    expect(log.at(-1)).toContain('released back to the pool');
+    expect(log.at(-1)).toContain('still in progress and first in line');
   });
 
   it('leaves a task that is not `in_progress` exactly where it is', async () => {
@@ -73,5 +77,42 @@ describe('releasing tasks whose worker is gone', () => {
     await setTaskState(db, task.id, 'in_progress');
     const sid = shortId(task.id);
     expect(await releaseStrandedTasks(db, [sid, sid])).toHaveLength(1);
+  });
+
+  it('keeps the dropped task first in line ahead of the queued tasks', async () => {
+    // Three queued tasks; the worker was on the LAST one (started by name), so plain queue order
+    // would serve the other two first if the drop wrote `open`.
+    const first = await seed('queued first');
+    const second = await seed('queued second');
+    const dropped = await seed('the task the worker ran out of tokens on');
+    await setTaskState(db, dropped.id, 'in_progress');
+
+    await releaseStrandedTasks(db, [shortId(dropped.id)]);
+
+    const served: { id: string; state: string }[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        served.push({ id: String(task.id), state: String(task.state) });
+        await updateTaskFields(db, task.id, { state: 'done' }, { embedding: ZERO_EMBEDDING });
+        return TaskSpawn.worked;
+      },
+    });
+    try {
+      sup.start();
+      const deadline = Date.now() + 5_000;
+      while (served.length < 3 && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 25));
+    } finally {
+      await sup.stop();
+    }
+
+    expect(served.map(s => s.id)).toEqual([
+      String(dropped.id),
+      String(first.id),
+      String(second.id),
+    ]);
+    // Served as a resume: the row it was handed was still in progress.
+    expect(served[0].state).toBe('in_progress');
   });
 });

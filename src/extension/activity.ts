@@ -26,9 +26,13 @@
  * the activity dialog and scrolled.
  *
  * The entries carry `taskId` so the webview can link each line into the task it is about.
+ *
+ * ONE FEED PER OPEN FOLDER (`createActivityFeed`): a window keeps several tracker folders working at
+ * once, and lines about one folder's tasks read as another's history — their task links would
+ * point at ids that tracker does not hold.
  */
 import type { WorkerRole } from '../shared/protocol.ts';
-import type { ActivityEvent, ActivityKind } from '../shared/protocol.ts';
+import type { ActivityEvent, ActivityKind, BoardTaskLogEntry } from '../shared/protocol.ts';
 
 /**
  * How many entries the feed keeps. Enough to cover a long unattended run (a task worker emits a
@@ -36,163 +40,188 @@ import type { ActivityEvent, ActivityKind } from '../shared/protocol.ts';
  */
 const MAX_EVENTS = 300;
 
-/** Oldest first while stored — `activityFeed()` is what decides paint order. */
-let events: ActivityEvent[] = [];
-
-/** Work-log lines already folded in, so a repaint does not re-add every entry it re-reads. */
-const seenWorkLog = new Set<string>();
-
-/**
- * When this session's feed started. THE line that keeps the feed honest.
- *
- * `foldWorkLog` is handed the work log of every LIVE task — which includes tasks nobody is working:
- * anything open, parked on a question, or half-done from a previous window. Those rows carry the
- * logs their earlier workers wrote, sometimes days old. Folded in blindly they read as activity, and
- * the user sees "progress" on a task no lane has touched — the exact complaint this answers.
- *
- * So a fold only EMITS a line that belongs to this session; anything older is marked seen (it must
- * never reappear later) and never painted. A line with no parseable stamp is judged by whether its
- * task was already known: pre-existing history on the first read of that task, otherwise something
- * that was just written.
- */
-let sessionStart = new Date().toISOString();
-
-/** Tasks whose log this session has already read at least once — see `sessionStart`. */
-const foldedTasks = new Set<string>();
-
-/** Monotonic, so two events stamped in the same millisecond still have distinct keys. */
-let seq = 0;
-
-function push(event: Omit<ActivityEvent, 'id'>): void {
-  events.push({ ...event, id: `e${++seq}` });
-  if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
-}
-
-/** Record one thing the host itself observed. Stamped now — this is the moment it happened. */
-export function recordActivity(event: {
-  kind: ActivityKind;
-  text: string;
-  lane?: WorkerRole;
-  taskId?: string;
-  at?: string;
-}): void {
-  push({
-    at: event.at ?? new Date().toISOString(),
-    kind: event.kind,
-    text: event.text,
-    lane: event.lane,
-    taskId: event.taskId,
-  });
-}
-
 /**
  * A `work_log` entry as the tracker stores it: `[<ISO stamp>] <text>`, where the text may itself be
  * prefixed `[finding]` or `[decision]` (the brief asks for exactly those two markers). Anything that
  * does not match is still shown — with the stamp we do have — rather than dropped.
  */
-export function parseEntry(entry: string): { at?: string; kind: ActivityKind; text: string } {
+export function parseEntry(entry: string): BoardTaskLogEntry {
   const stamped = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(entry.trim());
   const at = stamped && !Number.isNaN(Date.parse(stamped[1])) ? stamped[1] : undefined;
   const rest = (at && stamped ? stamped[2] : entry).trim();
   const marked = /^\[(finding|decision)\]\s*([\s\S]*)$/i.exec(rest);
   if (marked) {
-    return { at, kind: marked[1].toLowerCase() as ActivityKind, text: marked[2].trim() };
+    return { at, kind: marked[1].toLowerCase() as BoardTaskLogEntry['kind'], text: marked[2].trim() };
   }
   return { at, kind: 'progress', text: rest };
 }
 
-/**
- * Fold the workers' own progress lines into the feed. Called with the task rows the snapshot read
- * anyway; every line is added at most once, keyed by task + exact text.
- *
- * `perTask` bounds how far back one task can push the feed: a long-running task with fifty logged
- * steps must not evict every other lane's history on the first repaint that sees it.
- */
-export function foldWorkLog(
-  rows: { taskId: string; entries: string[] }[],
-  perTask = 20,
+export interface ActivityFeed {
+  /** Record one thing the host itself observed. Stamped now — this is the moment it happened. */
+  record: (event: {
+    kind: ActivityKind;
+    text: string;
+    lane?: WorkerRole;
+    taskId?: string;
+    at?: string;
+  }) => void;
+  foldWorkLog: (
+    rows: { taskId: string; entries: string[] }[],
+    perTask?: number,
+    ours?: ReadonlySet<string>,
+  ) => { taskId: string; at: string }[];
+  noteDoneTotal: (total: number) => void;
+  doneThisSession: () => number;
+  feed: (limit?: number) => ActivityEvent[];
+  reset: (at?: string) => void;
+}
+
+/** A fresh, empty feed, started now. */
+export function createActivityFeed(): ActivityFeed {
+  /** Oldest first while stored — `feed()` is what decides paint order. */
+  let events: ActivityEvent[] = [];
+
+  /** Work-log lines already folded in, so a repaint does not re-add every entry it re-reads. */
+  const seenWorkLog = new Set<string>();
+
   /**
-   * Tasks a harness lane has held this session. A line from any OTHER task is marked `external`:
-   * the tracker is shared, so a Claude Code session with the plugin — or a leftover claim from a
-   * previous window — writes work-log lines the harness never asked for. Painting those as ordinary
-   * feed lines is what made a task no lane was on look like the lane's current work. Omit the set
-   * and nothing is marked (the shape the tests use for plain folding).
+   * When this session's feed started. THE line that keeps the feed honest.
+   *
+   * `foldWorkLog` is handed the work log of every LIVE task — which includes tasks nobody is working:
+   * anything open, parked on a question, or half-done from a previous window. Those rows carry the
+   * logs their earlier workers wrote, sometimes days old. Folded in blindly they read as activity, and
+   * the user sees "progress" on a task no lane has touched — the exact complaint this answers.
+   *
+   * So a fold only EMITS a line that belongs to this session; anything older is marked seen (it must
+   * never reappear later) and never painted. A line with no parseable stamp is judged by whether its
+   * task was already known: pre-existing history on the first read of that task, otherwise something
+   * that was just written.
    */
-  ours?: ReadonlySet<string>,
-): { taskId: string; at: string }[] {
-  const emitted: { taskId: string; at: string }[] = [];
-  for (const row of rows) {
-    const known = foldedTasks.has(row.taskId);
-    foldedTasks.add(row.taskId);
-    for (const entry of row.entries.slice(-perTask)) {
-      const key = `${row.taskId}|${entry}`;
-      if (seenWorkLog.has(key)) continue;
-      seenWorkLog.add(key);
-      const parsed = parseEntry(entry);
-      // Older than this window, or unstamped history found on the first read of this task: seen,
-      // so it can never surface later, but never painted — it is not activity, it is backlog.
-      if (parsed.at ? parsed.at < sessionStart : !known) continue;
-      const at = parsed.at ?? new Date().toISOString();
-      emitted.push({ taskId: row.taskId, at });
-      push({
-        at,
-        kind: parsed.kind,
-        text: parsed.text,
-        taskId: row.taskId,
-        external: ours ? !ours.has(row.taskId) : undefined,
-      });
-    }
+  let sessionStart = new Date().toISOString();
+
+  /** Tasks whose log this session has already read at least once — see `sessionStart`. */
+  const foldedTasks = new Set<string>();
+
+  /** Monotonic, so two events stamped in the same millisecond still have distinct keys. */
+  let seq = 0;
+
+  function push(event: Omit<ActivityEvent, 'id'>): void {
+    events.push({ ...event, id: `e${++seq}` });
+    if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
   }
-  // Oldest-first inside the buffer, so a batch of back-dated work-log lines lands in the right
-  // place instead of at the end just because it was read late.
-  events.sort((a, b) => a.at.localeCompare(b.at));
-  // Returned because a work-log line IS the worker talking: it is the other half of the quiet
-  // clock (`agents.ts` / `quietFor`), which otherwise only hears the step-log poll.
-  return emitted;
-}
 
-/**
- * HOW MANY TASKS HAVE BEEN FINISHED SINCE THIS WINDOW OPENED.
- *
- * Same lifetime as the feed above, and for the same reason: this is "what has happened while you
- * were watching", not a durable statistic. A reload starts it at 0, a root switch starts it at 0
- * (`resetActivity` clears both), and nothing is persisted — the tracker's own `done` rows are the
- * durable record, and a per-day tally read off them would be a second source of truth for it.
- *
- * It is fed the tracker's ALL-TIME `done` total on every snapshot, and accumulates the RISES in
- * that total. The first total seen is the baseline and counts nothing: tasks finished before this
- * window opened are not this window's news. Only rises are added, so a task that comes back out of
- * `done` (a validator's `reject`, an un-archive) lowers the total without ever lowering the count
- * of completions this session actually witnessed.
- */
-let lastDoneTotal: null | number = null;
-let doneSession = 0;
+  /** Record one thing the host itself observed. Stamped now — this is the moment it happened. */
+  function record(event: {
+    kind: ActivityKind;
+    text: string;
+    lane?: WorkerRole;
+    taskId?: string;
+    at?: string;
+  }): void {
+    push({
+      at: event.at ?? new Date().toISOString(),
+      kind: event.kind,
+      text: event.text,
+      lane: event.lane,
+      taskId: event.taskId,
+    });
+  }
 
-/** Feed the all-time `done` total from a fresh snapshot. Safe to call on every repaint. */
-export function noteDoneTotal(total: number): void {
-  if (!Number.isFinite(total)) return;
-  if (lastDoneTotal !== null && total > lastDoneTotal) doneSession += total - lastDoneTotal;
-  lastDoneTotal = total;
-}
+  /**
+   * Fold the workers' own progress lines into the feed. Called with the task rows the snapshot read
+   * anyway; every line is added at most once, keyed by task + exact text.
+   *
+   * `perTask` bounds how far back one task can push the feed: a long-running task with fifty logged
+   * steps must not evict every other lane's history on the first repaint that sees it.
+   */
+  function foldWorkLog(
+    rows: { taskId: string; entries: string[] }[],
+    perTask = 20,
+    /**
+     * Tasks a harness lane has held this session. A line from any OTHER task is marked `external`:
+     * the tracker is shared, so a Claude Code session with the plugin — or a leftover claim from a
+     * previous window — writes work-log lines the harness never asked for. Painting those as ordinary
+     * feed lines is what made a task no lane was on look like the lane's current work. Omit the set
+     * and nothing is marked (the shape the tests use for plain folding).
+     */
+    ours?: ReadonlySet<string>,
+  ): { taskId: string; at: string }[] {
+    const emitted: { taskId: string; at: string }[] = [];
+    for (const row of rows) {
+      const known = foldedTasks.has(row.taskId);
+      foldedTasks.add(row.taskId);
+      for (const entry of row.entries.slice(-perTask)) {
+        const key = `${row.taskId}|${entry}`;
+        if (seenWorkLog.has(key)) continue;
+        seenWorkLog.add(key);
+        const parsed = parseEntry(entry);
+        // Older than this window, or unstamped history found on the first read of this task: seen,
+        // so it can never surface later, but never painted — it is not activity, it is backlog.
+        if (parsed.at ? parsed.at < sessionStart : !known) continue;
+        const at = parsed.at ?? new Date().toISOString();
+        emitted.push({ taskId: row.taskId, at });
+        push({
+          at,
+          kind: parsed.kind,
+          text: parsed.text,
+          taskId: row.taskId,
+          external: ours ? !ours.has(row.taskId) : undefined,
+        });
+      }
+    }
+    // Oldest-first inside the buffer, so a batch of back-dated work-log lines lands in the right
+    // place instead of at the end just because it was read late.
+    events.sort((a, b) => a.at.localeCompare(b.at));
+    // Returned because a work-log line IS the worker talking: it is the other half of the quiet
+    // clock (`agents.ts` / `quietFor`), which otherwise only hears the step-log poll.
+    return emitted;
+  }
 
-/** Tasks finished since this window opened — the figure the board paints. */
-export function doneThisSession(): number {
-  return doneSession;
-}
+  /**
+   * HOW MANY TASKS HAVE BEEN FINISHED SINCE THIS WINDOW OPENED.
+   *
+   * Same lifetime as the feed above, and for the same reason: this is "what has happened while you
+   * were watching", not a durable statistic. A reload starts it at 0, a root switch starts it at 0
+   * (`reset` clears both), and nothing is persisted — the tracker's own `done` rows are the
+   * durable record, and a per-day tally read off them would be a second source of truth for it.
+   *
+   * It is fed the tracker's ALL-TIME `done` total on every snapshot, and accumulates the RISES in
+   * that total. The first total seen is the baseline and counts nothing: tasks finished before this
+   * window opened are not this window's news. Only rises are added, so a task that comes back out of
+   * `done` (a validator's `reject`, an un-archive) lowers the total without ever lowering the count
+   * of completions this session actually witnessed.
+   */
+  let lastDoneTotal: null | number = null;
+  let doneSession = 0;
 
-/** The feed as the board paints it: NEWEST FIRST — the answer to "what just happened" is the top line. */
-export function activityFeed(limit = MAX_EVENTS): ActivityEvent[] {
-  return events.slice(-limit).reverse();
-}
+  /** Feed the all-time `done` total from a fresh snapshot. Safe to call on every repaint. */
+  function noteDoneTotal(total: number): void {
+    if (!Number.isFinite(total)) return;
+    if (lastDoneTotal !== null && total > lastDoneTotal) doneSession += total - lastDoneTotal;
+    lastDoneTotal = total;
+  }
 
-/** Drop everything — deactivation, a root switch (another project's history is not this one's),
- *  and a clean slate for tests. */
-export function resetActivity(at?: string): void {
-  events = [];
-  seenWorkLog.clear();
-  foldedTasks.clear();
-  sessionStart = at ?? new Date().toISOString();
-  seq = 0;
-  lastDoneTotal = null;
-  doneSession = 0;
+  /** Tasks finished since this window opened — the figure the board paints. */
+  function doneThisSession(): number {
+    return doneSession;
+  }
+
+  /** The feed as the board paints it: NEWEST FIRST — the answer to "what just happened" is the top line. */
+  function feed(limit = MAX_EVENTS): ActivityEvent[] {
+    return events.slice(-limit).reverse();
+  }
+
+  /** Drop everything — deactivation, a root switch (another project's history is not this one's),
+   *  and a clean slate for tests. */
+  function reset(at?: string): void {
+    events = [];
+    seenWorkLog.clear();
+    foldedTasks.clear();
+    sessionStart = at ?? new Date().toISOString();
+    seq = 0;
+    lastDoneTotal = null;
+    doneSession = 0;
+  }
+
+  return { record, foldWorkLog, noteDoneTotal, doneThisSession, feed, reset };
 }

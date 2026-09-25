@@ -39,6 +39,7 @@ export const OPTIONAL_KEYS = [
   'work_log',
   'change_notice',
   'started_at',
+  'completed_at',
   'priority',
 ] as const satisfies readonly (keyof TaskRecord)[];
 
@@ -87,6 +88,11 @@ function stateList(kind: 'live' | 'terminal'): string {
  * not reading them at all breaks it, and `nextLeaf`/`counts` genuinely need them (see each).
  */
 export const LIVE_STATES = stateList('live');
+
+/** The TS twin of `state IN ${LIVE_STATES}`, for rows already read. */
+export function isLiveState(state: TaskState): boolean {
+  return TASK_STATE_KIND[state] === 'live';
+}
 
 /**
  * Every state except `archived`, as `state IN ${NON_ARCHIVED_STATES}` — the row set the five

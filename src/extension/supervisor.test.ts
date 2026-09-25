@@ -4,11 +4,13 @@
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
 import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ASK_THE_USER_AFTER,
+  blindReason,
   descendantsOf,
   type ExitFacts,
   exitPrompt,
@@ -21,7 +23,11 @@ import {
   subjectTask,
   superviseSilence,
   transcriptHints,
+  transcriptStore,
+  writeJudgeShim,
 } from './supervisor.ts';
+import { VALIDATOR_DENIED_TOOLS } from './agent-runtime.ts';
+import { recordedSession, sessionsPath } from './worker-sessions.ts';
 
 /**
  * THE EDGE CASES, which are the whole design. A supervisor that guesses wrong in the stopping
@@ -40,6 +46,7 @@ const factsOf = (over: Partial<SilenceFacts>): SilenceFacts => ({
   log: [],
   backend: 'claude',
   cwd: '/repo',
+  taskView: 'Work: task:a "the task"',
   descendants: [],
   ...over,
 });
@@ -217,6 +224,50 @@ describe('the case file and the judge’s own command line', () => {
     expect(args[args.indexOf('--model') + 1]).toBe('claude-opus-5');
   });
 
+  it('lets the judge read the tracker through `guide-show`, and through nothing that writes', () => {
+    const tracker = { guideCliBin: '/x/guide-cli.cjs', nodeBin: '/x/node' };
+    const allowed = (t?: typeof tracker) => {
+      const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm', { tracker: t });
+      return args[args.indexOf('--allowedTools') + 1].split(',');
+    };
+    expect(allowed(tracker)).toContain('Bash(guide-show:*)');
+    expect(allowed(tracker)).toContain('Bash(git status:*)');
+    expect(allowed(tracker).some(t => t.includes('guide-cli') || t.startsWith('Bash(node'))).toBe(false);
+    expect(allowed()).not.toContain('Bash(guide-show:*)');
+  });
+
+  it('`guide-show` only ever builds a show page, and refuses an id that could smuggle another', () => {
+    const bin = writeJudgeShim(mkdtempSync(join(tmpdir(), 'ph-judge-shim-')));
+    const env = { ...process.env, GUIDE_NODE_BIN: '/bin/echo', GUIDE_CLI_BIN: 'cli' };
+    expect(execFileSync(join(bin, 'guide-show'), ['task:abc123'], { env }).toString().trim()).toBe(
+      'cli step {"page":"show","task":"task:abc123"}',
+    );
+    for (const id of ['', 'x","page":"complete', 'a b', '$(id)']) {
+      const run = spawnSync(join(bin, 'guide-show'), [id], { env });
+      expect(run.status).toBe(2);
+      expect(run.stdout.toString()).toBe('');
+    }
+  });
+
+  it('routes a build/test check to the worker lane: the judge cannot run it, the validator can', () => {
+    const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm');
+    const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
+    expect(allowed.some(t => t === 'Bash' || /^Bash\((npm|npx|vpx|vitest|node)/.test(t))).toBe(false);
+    expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
+    for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
+      expect(prompt).toContain('You cannot run builds or tests');
+      expect(prompt).toContain('rule "release" with the exact command');
+      expect(prompt).not.toContain('run the check it was supposed to make pass');
+    }
+  });
+
+  it('tells both judges to run commands bare and how to read the tracker', () => {
+    for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
+      expect(prompt).toContain('never `git -C`');
+      expect(prompt).toContain('guide-show <task-id>');
+    }
+  });
+
   it('resolves `claude` to an absolute path when one exists, and falls back to the bare name', () => {
     // The same latent ENOENT the worker half was fixed for: an extension host can inherit a
     // sandbox-thinned PATH, and a judge spawned as a bare name would never start on one. Both
@@ -367,6 +418,18 @@ describe('the judge decides instead of asking', () => {
   });
 });
 
+describe('the judge is told what the output and host log hold', () => {
+  it('explains an empty stdout instead of printing a bare "(nothing)"', () => {
+    const prompt = judgePrompt(factsOf({ stdoutTail: '' }));
+    expect(prompt).toContain('the CLI prints its output only when the run ends');
+  });
+
+  it('includes the harness log for the run', () => {
+    const prompt = judgePrompt(factsOf({ log: ['stderr: EACCES opening /tmp/x'] }));
+    expect(prompt).toContain('stderr: EACCES opening /tmp/x');
+  });
+});
+
 describe('the judge is told the worker is alive', () => {
   it('rules out "it crashed" — the run is live by construction', () => {
     // A ruling is only ever requested from inside a live run. MEASURED 2026-09-17: the judge read
@@ -512,6 +575,76 @@ describe('finding the run’s own transcript', () => {
     expect(hints.join('\n')).toContain('tool_use');
   });
 
+  it('looks under the profile\u2019s CLAUDE_CONFIG_DIR, where a non-default account writes it', () => {
+    // 2026-09-26: every worker on `~/.claude-accounts/work` reached its judge with "(its transcript
+    // could not be located)", because the lookup only ever tried `~/.claude`.
+    const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
+    const configDir = join(home, '.claude-accounts', 'work');
+    mkdirSync(join(configDir, 'projects', '-repo'), { recursive: true });
+    writeFileSync(join(configDir, 'projects', '-repo', 'worker.jsonl'), '{}\n');
+    const hints = transcriptHints({
+      backend: 'claude',
+      cwd: '/repo',
+      startedAt: Date.now(),
+      home,
+      configDir,
+    }).join('\n');
+    expect(hints).toContain(join(configDir, 'projects', '-repo', 'worker.jsonl'));
+  });
+
+  it('hands each of two concurrent runs the transcript the harness recorded for it, and no other', () => {
+    // Both runs write into one project directory at the same time, so the birth-time guess cannot
+    // tell them apart: both files were created after either run started.
+    const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
+    const configDir = join(home, '.claude-accounts', 'work');
+    const dir = join(configDir, 'projects', '-repo');
+    mkdirSync(dir, { recursive: true });
+    const root = mkdtempSync(join(tmpdir(), 'judge-root-'));
+    mkdirSync(join(root, '.guide'));
+    const task = join(dir, 'task-run.jsonl');
+    const validate = join(dir, 'validate-run.jsonl');
+    for (const f of [task, validate]) writeFileSync(f, '{}\n');
+    writeFileSync(
+      sessionsPath(root),
+      JSON.stringify({
+        'task:task:a': { sessionId: 'task-run', transcript: task },
+        'validate:task:b': { sessionId: 'validate-run', transcript: validate },
+      }),
+    );
+    const hintsFor = (lane: string, subject: string) =>
+      transcriptHints({
+        backend: 'claude',
+        cwd: '/repo',
+        startedAt: Date.now(),
+        home,
+        configDir,
+        recorded: recordedSession(root, lane, subject),
+      }).join('\n');
+    expect(hintsFor('task', 'task:a')).toContain(task);
+    expect(hintsFor('task', 'task:a')).not.toContain(validate);
+    expect(hintsFor('validate', 'task:b')).toContain(validate);
+    expect(hintsFor('validate', 'task:b')).not.toContain(task);
+    // No record for this run: the directory guess still names both.
+    expect(hintsFor('task', 'task:c')).toContain(task);
+    expect(hintsFor('task', 'task:c')).toContain(validate);
+  });
+
+  it('names the opencode session by the title the harness spawned it under', () => {
+    const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
+    const dir = join(home, '.local', 'share', 'opencode');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'opencode.db'), '');
+    const hints = transcriptHints({
+      backend: 'opencode',
+      cwd: '/repo',
+      startedAt: Date.now(),
+      home,
+      recorded: { title: 'guide task:task:a 123' },
+    }).join('\n');
+    expect(hints).toContain("WHERE title = 'guide task:task:a 123'");
+    expect(hints).not.toContain('ORDER BY created_at DESC');
+  });
+
   it('says nothing rather than something wrong when there is no such directory', () => {
     const home = mkdtempSync(join(tmpdir(), 'judge-home-'));
     expect(
@@ -540,6 +673,42 @@ describe('finding the run’s own transcript', () => {
   it('puts whatever it found into the case file, and says so when it found nothing', () => {
     expect(judgePrompt(factsOf({ transcripts: ['/tmp/a.jsonl'] }))).toContain('/tmp/a.jsonl');
     expect(judgePrompt(factsOf({ transcripts: [] }))).toContain('could not be located');
+  });
+
+  // A judge handed "could not be read" and "could not be located" with no cause rules blind, and
+  // its ruling tells the user nothing they can fix (msg 0nxx7wfm, 2026-09-26). Both say why.
+  it('names the cause when the task page or the transcript is missing, in both case files', () => {
+    const missing = {
+      taskView: undefined,
+      taskViewWhy: "the tracker's work page for t1 in /repo failed: guide-cli timed out",
+      transcripts: [],
+      transcriptStore: '/home/.claude-accounts/work/projects/-repo',
+    };
+    for (const prompt of [judgePrompt(factsOf(missing)), exitPrompt(exitOf(missing))]) {
+      expect(prompt).toContain(
+        "could not be read: the tracker's work page for t1 in /repo failed: guide-cli timed out",
+      );
+      expect(prompt).toContain(
+        'could not be located — nothing written since this run started under /home/.claude-accounts/work/projects/-repo',
+      );
+    }
+  });
+
+  it("looks for a claude transcript under the run's own account directory", () => {
+    expect(
+      transcriptStore({
+        backend: 'claude',
+        cwd: '/Users/me/Projects/private',
+        configDir: '/cfg',
+        home: '/h',
+      }),
+    ).toBe('/cfg/projects/-Users-me-Projects-private');
+    expect(transcriptStore({ backend: 'claude', cwd: '/repo', home: '/h' })).toBe(
+      '/h/.claude/projects/-repo',
+    );
+    expect(transcriptStore({ backend: 'opencode', cwd: '/repo', home: '/h' })).toBe(
+      '/h/.local/share/opencode/opencode.db',
+    );
   });
 });
 
@@ -579,6 +748,7 @@ const exitOf = (over: Partial<ExitFacts> = {}): ExitFacts => ({
   attempt: 2,
   backend: 'claude',
   cwd: '/repo',
+  taskView: 'Work: task:a "the task"',
   ...over,
 });
 
@@ -725,5 +895,96 @@ describe('ruling on a worker that already exited', () => {
       onRaw: n => notes.push(n),
     });
     expect(notes.join(' ')).toContain('I would rather discuss this first.');
+  });
+});
+
+describe('the supervisor files what it saw wrong with the handling', () => {
+  it('tells both judges it can, and how', () => {
+    for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
+      expect(prompt).toContain(
+        '"finding" = you saw something wrong with HOW this task is being handled',
+      );
+      expect(prompt).toContain('"finding":{"kind":"bug"');
+    }
+  });
+
+  it('reads a finding off any action, and files an unknown kind as other', () => {
+    expect(
+      parseVerdict(
+        '{"action":"wait","reason":"busy","finding":{"kind":"bug","text":" brief names a dead path "}}',
+      )?.finding,
+    ).toEqual({ kind: 'bug', text: 'brief names a dead path' });
+    expect(
+      parseVerdict(
+        '{"action":"release","reason":"r","note":"n","finding":{"kind":"weird","text":"lane loops"}}',
+      )?.finding,
+    ).toEqual({ kind: 'other', text: 'lane loops' });
+  });
+
+  it('drops a finding that says nothing', () => {
+    expect(
+      parseVerdict('{"action":"wait","reason":"r","finding":{"kind":"bug","text":"  "}}')?.finding,
+    ).toBeUndefined();
+    expect(
+      parseVerdict('{"action":"wait","reason":"r","finding":"text only"}')?.finding,
+    ).toBeUndefined();
+  });
+});
+
+describe('a judge with no task page and no transcript is not asked', () => {
+  const blind = {
+    taskView: undefined,
+    taskViewWhy: 'the tracker\'s work page for task:a in /repo came back empty',
+    transcripts: [],
+    transcriptStore: '/home/.claude/projects/-repo',
+  };
+
+  it('names both missing sources and why', () => {
+    expect(blindReason(blind)).toBe(
+      "the judge would be ruling blind — no task page (the tracker's work page for task:a in /repo came back empty) and no transcript (nothing written since the run started under /home/.claude/projects/-repo)",
+    );
+    expect(blindReason({ ...blind, transcripts: ['  /home/x.jsonl'] })).toBeUndefined();
+    expect(blindReason({ ...blind, taskView: 'Work: task:a "t"' })).toBeUndefined();
+  });
+
+  it('an ended run is handed back by the harness, with the reason, and the judge is never called', async () => {
+    let asked = 0;
+    const raw: string[] = [];
+    const verdict = await ruleOnExit(exitOf(blind), {
+      judge: async () => {
+        asked++;
+        return JSON.stringify({ action: 'release', reason: 'r', note: 'n' });
+      },
+      onRaw: note => raw.push(note),
+    });
+    expect(asked).toBe(0);
+    expect(verdict.action).toBe('release');
+    expect(verdict.reason).toContain('came back empty');
+    expect(verdict.note).toBeTruthy();
+    expect(raw.join('\n')).toContain('not asked: the judge would be ruling blind');
+  });
+
+  it('a refused run is still judged — its case file is the refusal', async () => {
+    let asked = 0;
+    await ruleOnExit(exitOf({ ...blind, refused: { streak: 3 } }), {
+      judge: async () => {
+        asked++;
+        return JSON.stringify({ action: 'stop', reason: 'r', note: 'n', question: 'q' });
+      },
+    });
+    expect(asked).toBe(1);
+  });
+
+  it('a live worker is left running, with the reason, and the judge is never called', async () => {
+    let asked = 0;
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000, ...blind }), {
+      judge: async () => {
+        asked++;
+        return JSON.stringify({ action: 'stop', reason: 'r' });
+      },
+    });
+    expect(asked).toBe(0);
+    expect(verdict.action).toBe('wait');
+    expect(verdict.reason).toContain('ruling blind');
   });
 });

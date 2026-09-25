@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { GuideError } from './guide.ts';
 import { intentListener } from './intent-listener.ts';
 
 /**
@@ -27,6 +28,19 @@ describe('intentListener', () => {
     await Promise.resolve();
 
     expect(reported).toEqual(['intent createTask failed: guide-cli exited 2']);
+  });
+
+  it("reports a refused page by the page's reason, not its exit code", async () => {
+    const reported: string[] = [];
+    const listener = intentListener(
+      () => Promise.reject(new GuideError('guide-cli exited 1', 1, 'STEP {}\n\nNothing moved.')),
+      msg => reported.push(msg),
+    );
+
+    listener({ type: 'moveTaskToFolder' });
+    await Promise.resolve();
+
+    expect(reported).toEqual(['intent moveTaskToFolder failed: Nothing moved.']);
   });
 
   it('reports a non-Error throw rather than "[object Object]"', async () => {

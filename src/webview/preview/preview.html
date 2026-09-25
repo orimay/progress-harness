@@ -27,6 +27,9 @@
           // the three feed lines the snapshot carries and its loader spins forever, which is the
           // opposite of what the board does.
           if (m.type === 'loadActivityHistory') answerActivityHistory(m);
+          // `loadFinishedTasks`: the All tasks tab asking for every done task, which the snapshot
+          // does not carry.
+          if (m.type === 'loadFinishedTasks') answerFinishedTasks(m);
         },
       });
 
@@ -61,6 +64,33 @@
             },
             '*',
           );
+          if (m.id) window.postMessage({ type: 'intentSettled', id: m.id }, '*');
+        }, 0);
+      }
+
+      const FINISHED = Array.from({ length: 12 }, (_, i) => ({
+        id: `done${String(i).padStart(2, '0')}xxxxxxxxxxxxx`,
+        ask: `Finished piece of work number ${i + 1}, with the words a search can find.`,
+        summary: i % 3 === 0 ? `Umbrella task ${i + 1}` : `Finished task ${i + 1}`,
+        completedAt: new Date(Date.parse('2026-09-25T18:00:00.000Z') - i * 9 * 3600000).toISOString(),
+        origin: i % 2 === 0 ? 'user' : 'claude',
+        ...(i % 3 === 0 ? {} : { parent: `done${String(i - (i % 3)).padStart(2, '0')}xxxxxxxxxxxxx` }),
+      }));
+
+      /** Only answered when the tab opted in to archived rows, like the host. */
+      const ARCHIVED = Array.from({ length: 3 }, (_, i) => ({
+        id: `arch${String(i).padStart(2, '0')}xxxxxxxxxxxxx`,
+        ask: `Archived piece of work number ${i + 1}.`,
+        summary: `Archived task ${i + 1}`,
+        completedAt: new Date(Date.parse('2026-09-10T18:00:00.000Z') - i * 24 * 3600000).toISOString(),
+        origin: i % 2 === 0 ? 'user' : 'claude',
+        archived: true,
+      }));
+
+      function answerFinishedTasks(m) {
+        const tasks = m.archived ? [...FINISHED, ...ARCHIVED] : FINISHED;
+        setTimeout(() => {
+          window.postMessage({ type: 'finishedTasks', archived: !!m.archived, tasks }, '*');
           if (m.id) window.postMessage({ type: 'intentSettled', id: m.id }, '*');
         }, 0);
       }

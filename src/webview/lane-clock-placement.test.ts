@@ -49,9 +49,23 @@ describe('the worker row no longer carries it', () => {
     expect(panel).not.toContain('runningFor(a.startedAt, now)');
   });
 
-  // The other half of the counter stays exactly where it was: a finished run's "done … ago" is
-  // per worker (a lane can list several returned workers) and is not what the ruling moved.
-  it('keeps the finished-run counter on the row', () => {
-    expect(panel).toContain('done {{ endedFor(a, now) }} ago');
+  // USER RULING, 2026-09-25: "Done {{n}}s ago must be located in the same spot as ticking time on
+  // task lane … upper right corner". The finished-run counter followed the live one up.
+  it('paints no finished-run counter on the worker row', () => {
+    expect(panel).not.toContain('endedFor(a, now)');
+  });
+});
+
+describe('the lane head carries the finished-run counter in the same slot', () => {
+  it('prints "done … ago" from the lane head block, with the running clock’s class', () => {
+    expect(laneHead).toMatch(
+      /v-else-if="l\.done"\s*:class="ui\.laneElapsed\(\)"\s*:title="l\.done\.title"\s*>done \{\{ l\.done\.text \}\} ago</,
+    );
+  });
+
+  it('reads the newest ended worker on the one-second clock, only while nothing runs', () => {
+    expect(panel).toMatch(/const last = live\s*\?\s*undefined/);
+    expect(panel).toContain('endedFor(last, now.value)');
+    expect(panel).toContain('endedTitle(last)');
   });
 });

@@ -1,0 +1,309 @@
+<script setup lang="ts">
+  import { tv } from 'tailwind-variants';
+  import { computed, onMounted, ref, watch } from 'vue';
+  import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import { HEADING, BTN, SURFACE } from '../hierarchy';
+  import { boardReady, NOT_READ_TITLE } from '../boot';
+  import {
+    finishedTasks,
+    finishedTasksFailure,
+    finishedTasksStatus,
+    includeArchived,
+    loadFinishedTasks,
+  } from '../finished-tasks';
+  import { openTask } from '../nav';
+  import { STATUS_PILL } from '../status-palette';
+  import {
+    filterListed,
+    listFilterIsActive,
+    listTasks,
+    type ListedTask,
+    type TaskListFilter,
+  } from '../task-list';
+  import { createdAtLabel, stateLabel, stateTitle, stateTone } from '../useBoard';
+  import SkeletonRows from './SkeletonRows.vue';
+
+  const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
+
+  // Session state, like the Tasks tab's filter: a filter still on after a reload hides work.
+  const searchQuery = ref('');
+  const origin = ref<TaskListFilter['origin']>(null);
+  const parent = ref<TaskListFilter['parent']>(null);
+
+  const filter = computed<TaskListFilter>(() => ({
+    query: searchQuery.value,
+    origin: origin.value,
+    parent: parent.value,
+  }));
+  const filterActive = computed(() => listFilterIsActive(filter.value));
+
+  // Done tasks are asked for when the tab opens, and again whenever the live set changes: a task
+  // leaving it has finished (or been archived), a task joining it may have been reopened.
+  const liveIds = computed(() => props.snapshot.tasks.map(t => t.id).sort().join(' '));
+  onMounted(() => {
+    if (boardReady.value) loadFinishedTasks();
+  });
+  watch([liveIds, boardReady], ([, ready]) => {
+    if (ready) loadFinishedTasks();
+  });
+
+  const all = computed(() => listTasks(props.snapshot.tasks, finishedTasks.value));
+  const shown = computed(() => filterListed(all.value, filter.value));
+
+  const clearFilter = () => {
+    searchQuery.value = '';
+    origin.value = null;
+    parent.value = null;
+  };
+
+  const ORIGIN_CHIPS = [
+    { value: null, label: 'Anyone', title: 'Tasks started by you and tasks Claude filed.' },
+    { value: 'user', label: 'You', title: 'Tasks filed from a message you typed, and their subtasks.' },
+    {
+      value: 'claude',
+      label: 'Claude',
+      title: 'Tasks Claude filed on its own: a finding it parked, or work it split off.',
+    },
+  ] as const;
+
+  const PARENT_CHIPS = [
+    { value: null, label: 'Any', title: 'Tasks with and without subtasks.' },
+    { value: true, label: 'Has subtasks', title: 'Tasks that another task is part of.' },
+    { value: false, label: 'No subtasks', title: 'Tasks nothing else is part of.' },
+  ] as const;
+
+  const ARCHIVED_CHIPS = [
+    { value: false, label: 'Hidden', title: 'Archived tasks are left out of the list.' },
+    {
+      value: true,
+      label: 'Included',
+      title: 'Read the archived tasks too, and list them with the rest. Off again next time the panel opens.',
+    },
+  ] as const;
+
+  const setArchived = (on: boolean) => {
+    if (includeArchived.value === on) return;
+    includeArchived.value = on;
+    loadFinishedTasks();
+  };
+
+  const title = (t: ListedTask) => t.summary?.trim() || t.ask.trim() || t.id;
+
+  const ui = tv({
+    slots: {
+      empty: 'text-xs text-zinc-450 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
+      filterBar: `${SURFACE.quiet} mb-1`,
+      filterRow: 'flex gap-2 items-center min-w-0',
+      search:
+        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-500 text-sm placeholder:text-zinc-450',
+      chips: 'flex flex-wrap gap-1.5 items-center',
+      chipsLabel: `${HEADING.group} mr-0.5`,
+      chip: 'rounded-full border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors',
+      mark: 'text-[11px] text-zinc-300',
+      markCount: 'font-mono tabular-nums text-zinc-100',
+      clear: `${BTN.secondary} rounded-md text-[11px] px-2 py-0.5 shrink-0`,
+      list: 'space-y-1',
+      row: 'rounded-lg border border-zinc-800/70 bg-zinc-900/40 px-3 py-2 space-y-1 min-w-0',
+      rowOpen:
+        'text-left text-sm text-zinc-100 line-clamp-2 break-words hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 rounded',
+      meta: 'flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-400',
+      pill: 'rounded-full border px-2 py-px text-[11px] font-medium',
+      id: 'font-mono text-zinc-450',
+    },
+    variants: {
+      on: {
+        true: { chip: 'bg-zinc-700 border-zinc-600 text-zinc-100' },
+        false: { chip: 'border-zinc-600 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200' },
+      },
+    },
+    defaultVariants: { on: false },
+  })();
+</script>
+
+<template>
+  <template v-if="!boardReady">
+    <div
+      :class="ui.empty()"
+      :title="NOT_READ_TITLE"
+    >
+      Reading this folder’s tracker…
+    </div>
+    <SkeletonRows
+      :count="3"
+      label="Reading the task list"
+    />
+  </template>
+  <div
+    v-else-if="all.length === 0 && finishedTasksStatus === 'loaded'"
+    :class="ui.empty()"
+  >
+    No tasks yet.
+  </div>
+
+  <template v-else>
+    <div :class="ui.filterBar()">
+      <div :class="ui.filterRow()">
+        <input
+          v-model="searchQuery"
+          type="search"
+          :class="ui.search()"
+          placeholder="Find a task…"
+          aria-label="Find a task — filter the list by words in its summary or description"
+        />
+        <button
+          v-if="filterActive"
+          type="button"
+          :class="ui.clear()"
+          title="Drop every filter and list all tasks again."
+          @click="clearFilter"
+        >
+          Clear filter
+        </button>
+      </div>
+
+      <div
+        :class="ui.chips()"
+        role="group"
+        aria-label="Started by"
+      >
+        <span :class="ui.chipsLabel()">Started by</span>
+        <button
+          v-for="c in ORIGIN_CHIPS"
+          :key="String(c.value)"
+          type="button"
+          :class="ui.chip({ on: origin === c.value })"
+          :title="c.title"
+          :aria-pressed="origin === c.value"
+          @click="origin = c.value"
+        >
+          {{ c.label }}
+        </button>
+      </div>
+
+      <div
+        :class="ui.chips()"
+        role="group"
+        aria-label="Subtasks"
+      >
+        <span :class="ui.chipsLabel()">Subtasks</span>
+        <button
+          v-for="c in PARENT_CHIPS"
+          :key="String(c.value)"
+          type="button"
+          :class="ui.chip({ on: parent === c.value })"
+          :title="c.title"
+          :aria-pressed="parent === c.value"
+          @click="parent = c.value"
+        >
+          {{ c.label }}
+        </button>
+      </div>
+
+      <div
+        :class="ui.chips()"
+        role="group"
+        aria-label="Archived"
+      >
+        <span :class="ui.chipsLabel()">Archived</span>
+        <button
+          v-for="c in ARCHIVED_CHIPS"
+          :key="String(c.value)"
+          type="button"
+          :class="ui.chip({ on: includeArchived === c.value })"
+          :title="c.title"
+          :aria-pressed="includeArchived === c.value"
+          :disabled="finishedTasksStatus === 'loading'"
+          :aria-busy="finishedTasksStatus === 'loading' && includeArchived === c.value"
+          @click="setArchived(c.value)"
+        >
+          {{ c.label }}
+        </button>
+      </div>
+
+      <div
+        v-if="finishedTasksStatus === 'failed'"
+        :class="ui.mark()"
+        role="alert"
+      >
+        Finished tasks could not be read: {{ finishedTasksFailure }}
+        <button
+          type="button"
+          :class="ui.clear()"
+          title="Ask the tracker for the finished tasks again."
+          :disabled="finishedTasksStatus === 'loading'"
+          :aria-busy="finishedTasksStatus === 'loading'"
+          @click="loadFinishedTasks()"
+        >
+          Try again
+        </button>
+      </div>
+      <div
+        v-else-if="finishedTasksStatus === 'idle' || finishedTasksStatus === 'loading'"
+        :class="ui.mark()"
+      >
+        Reading {{ includeArchived ? 'finished and archived' : 'finished' }} tasks…
+      </div>
+      <div
+        :class="ui.mark()"
+        aria-live="polite"
+      >
+        Showing <span :class="ui.markCount()">{{ shown.length }}</span> of
+        <span :class="ui.markCount()">{{ all.length }}</span> tasks — unfinished first, then by
+        completion date, newest first.{{ includeArchived ? ' Archived tasks included.' : ' Archived tasks are not listed.' }}
+      </div>
+    </div>
+
+    <div
+      v-if="shown.length === 0 && filterActive"
+      :class="ui.empty()"
+    >
+      No task matches this filter.
+      <button
+        type="button"
+        :class="ui.clear()"
+        title="Drop every filter and list all tasks again."
+        @click="clearFilter"
+      >
+        Clear filter
+      </button>
+    </div>
+
+    <ul
+      v-else-if="shown.length > 0"
+      :class="ui.list()"
+      aria-label="All tasks"
+    >
+      <li
+        v-for="t in shown"
+        :key="t.id"
+        :class="ui.row()"
+        :data-task-id="t.id"
+      >
+        <button
+          type="button"
+          :class="ui.rowOpen()"
+          :title="`Open this task on the Tasks tab.\n\n${t.ask}`"
+          @click="openTask(t.id)"
+        >
+          {{ title(t) }}
+        </button>
+        <div :class="ui.meta()">
+          <span
+            :class="[ui.pill(), STATUS_PILL[stateTone(t.state)]]"
+            :title="stateTitle(t.state)"
+            >{{ stateLabel(t.state) }}</span
+          >
+          <span
+            v-if="t.completedAt"
+            :title="new Date(t.completedAt).toLocaleString()"
+            >Finished {{ createdAtLabel(t.completedAt) }}</span
+          >
+          <span>{{ t.origin === 'user' ? 'Started by you' : 'Filed by Claude' }}</span>
+          <span v-if="t.isParent">Has subtasks</span>
+          <span v-if="t.parent">Part of <span :class="ui.id()">{{ t.parent }}</span></span>
+          <span :class="ui.id()">{{ t.id }}</span>
+        </div>
+      </li>
+    </ul>
+  </template>
+</template>

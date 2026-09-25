@@ -16,14 +16,14 @@ const host = readFileSync(join(__dirname, 'index.ts'), 'utf8');
 
 describe('a run that came back empty after a hand stop', () => {
   it('is caught in both lanes that have a judge', () => {
-    expect(host).toContain("if (stoppedByUser('task', taskId)) return TaskSpawn.skipped;");
-    expect(host).toContain("if (stoppedByUser('validate', taskId)) return ValidateSpawn.skipped;");
+    expect(host).toContain("if (stoppedByUser(s, 'task', taskId)) return TaskSpawn.skipped;");
+    expect(host).toContain("if (stoppedByUser(s, 'validate', taskId)) return ValidateSpawn.skipped;");
   });
 
   it('is caught BEFORE the judge is asked, in both lanes', () => {
     for (const guard of [
-      "if (stoppedByUser('task', taskId))",
-      "if (stoppedByUser('validate', taskId))",
+      "if (stoppedByUser(s, 'task', taskId))",
+      "if (stoppedByUser(s, 'validate', taskId))",
     ]) {
       const at = host.indexOf(guard);
       expect(at).toBeGreaterThan(-1);
@@ -37,13 +37,13 @@ describe('a run that came back empty after a hand stop', () => {
       host.indexOf('function stoppedByUser'),
       host.indexOf('function stoppedByUser') + 600,
     );
-    expect(fn).toContain('if (!paused) return false;');
+    expect(fn).toContain('if (!s.paused) return false;');
     // `stopWorkersNow` pauses FIRST and only then signals, which is what makes one flag enough.
     const stop = host.slice(
       host.indexOf('async function stopWorkersNow'),
-      host.indexOf('stopAllWorkers()'),
+      host.indexOf('stopAllWorkers({}, s.root)'),
     );
-    expect(stop).toContain('await applyPaused(context, true);');
+    expect(stop).toContain('await applyPaused(s, true);');
   });
 
   it('claims nothing about the task: no streak bookkeeping, no tracker write', () => {

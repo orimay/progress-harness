@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from './db/engine.ts';
 import { insertMessage } from './db/messages.ts';
 import { insertNote } from './db/notes.ts';
+import { SettingKey, writeSetting } from './db/settings.ts';
 import { insertTask, updateTaskFields } from './db/tasks.ts';
 import { BOARD_TABLES, watchTables } from './watch.ts';
 
@@ -87,6 +88,19 @@ describe('watchTables — the board is pushed, not polled', () => {
     await insertNote(db, { ask: 'a live note', answer: 'answered by a worker elsewhere' });
     await settle();
     expect(seen).toContain('claude_note:CREATE');
+
+    await watch.kill();
+  });
+
+  it('announces a setting write — the autoaccept switch and policy on the Findings tab', async () => {
+    const seen: string[] = [];
+    const watch = await watchTables(db, BOARD_TABLES, (table, action) => {
+      seen.push(`${table}:${action}`);
+    });
+
+    await writeSetting(db, SettingKey.findingPolicy, 'fix bugs, ignore improvements');
+    await settle();
+    expect(seen).toContain('setting:CREATE');
 
     await watch.kill();
   });

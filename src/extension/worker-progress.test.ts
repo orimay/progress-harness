@@ -43,30 +43,46 @@ describe('reading what the worker is doing, while it does it', () => {
     const seen: StepObservation[] = [];
     appendStep({ page: 'start', task: 'abc123' }, 'the task');
 
-    let consumed = drainStepLog(log, 0, s => seen.push(s));
+    drainStepLog(log, seen, s => seen.push(s));
     expect(seen).toMatchObject([{ page: 'start', task: 'abc123' }]);
 
     // Nothing new: a poll that repeated the last call would make a stalled worker look busy.
-    consumed = drainStepLog(log, consumed, s => seen.push(s));
+    expect(drainStepLog(log, seen, s => seen.push(s))).toBe(false);
     expect(seen).toHaveLength(1);
 
     appendStep({ page: 'progress', task: 'abc123' }, 'logged');
-    drainStepLog(log, consumed, s => seen.push(s));
+    drainStepLog(log, seen, s => seen.push(s));
     expect(seen).toMatchObject([{ page: 'start' }, { page: 'progress' }]);
   });
 
   it('is silent before the worker has called anything at all', () => {
     const seen: StepObservation[] = [];
-    expect(drainStepLog(log, 0, s => seen.push(s))).toBe(0);
+    expect(drainStepLog(log, seen, s => seen.push(s))).toBe(false);
     expect(seen).toEqual([]);
   });
 
   it('still reports a call whose payload it cannot parse — SOMETHING happened', () => {
     writeFileSync(log, 'not a request header at all\nsome output\n--end--\n');
     const seen: StepObservation[] = [];
-    drainStepLog(log, 0, s => seen.push(s));
+    drainStepLog(log, seen, s => seen.push(s));
     expect(seen).toHaveLength(1);
     expect(seen[0].page).toBeUndefined();
+  });
+});
+
+describe('how a call ended, read from the result the tracker tees after it', () => {
+  const req = (payload: object) => Buffer.from(JSON.stringify(payload)).toString('base64');
+
+  it('fills in the exit of a call it already reported once that call finishes', () => {
+    const seen: StepObservation[] = [];
+    const complete = req({ page: 'complete', task: 'abc123' });
+    writeFileSync(log, `# req ${complete}\n`);
+    drainStepLog(log, seen, s => seen.push(s));
+    expect(seen).toMatchObject([{ page: 'complete', exit: undefined }]);
+
+    writeFileSync(log, `# res ${complete} 1\nrefused\n--end--\n`, { flag: 'a' });
+    expect(drainStepLog(log, seen, s => seen.push(s))).toBe(true);
+    expect(seen).toMatchObject([{ page: 'complete', exit: '1' }]);
   });
 });
 

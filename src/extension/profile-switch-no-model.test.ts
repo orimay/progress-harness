@@ -101,6 +101,7 @@ describe('a profile switch leaves the model unset', () => {
       opencodePath: null,
       validateEnabled: false,
       watchEnabled: true,
+      notifications: { allTasksDone: true, responses: true, questions: true },
     });
     expect(isReady(dev([{ profile: 'work' }]))).toBe(false);
     expect(isReady(dev([{ profile: 'work', model: 'claude-opus-5' }]))).toBe(true);

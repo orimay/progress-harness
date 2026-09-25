@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { BTN, PROSE_MEASURE } from '../hierarchy';
   /**
    * ONE ACCOUNT this machine can run workers as, and the one direct action on it: use it.
@@ -120,12 +121,10 @@
         },
       },
       tone: {
-        ok: {
-          pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
-        },
-        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
-        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
+        ok: { pill: STATUS_PILL.active },
+        warn: { pill: STATUS_PILL.fault },
+        neutral: { pill: STATUS_PILL.neutral },
+        active: { pill: STATUS_PILL.active },
       },
       intent: {
         primary: { button: 'bg-sky-800 hover:bg-sky-700 text-white' },

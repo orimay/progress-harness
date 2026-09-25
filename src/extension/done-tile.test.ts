@@ -60,8 +60,8 @@ describe('the host feeds that total to the board', () => {
   });
 
   it('feeds the all-time total in and paints what this session witnessed', () => {
-    expect(host).toContain('noteDoneTotal(counts.done)');
-    expect(host).toContain('doneSession: doneThisSession()');
+    expect(host).toContain('s.activity.noteDoneTotal(counts.done)');
+    expect(host).toContain('doneSession: s.activity.doneThisSession()');
   });
 
   it('carries the total across the tracker runtime that reads it', () => {

@@ -1,6 +1,7 @@
 import { RecordId, type Surreal } from 'surrealdb';
 import { cosineSimilarity, embedBatch } from '../embed.ts';
-import { newTopicId, type TopicRecord } from './schema.ts';
+import { captureGuidance } from './messages.ts';
+import { newTopicId, type MessageRecord, type TopicRecord } from './schema.ts';
 
 /**
  * `topic` table write/read helpers — the per-tag index of reusable context (see `TopicRecord` for
@@ -13,44 +14,149 @@ import { newTopicId, type TopicRecord } from './schema.ts';
  */
 const TOPICS_OLDEST_FIRST = 'created_at ASC, id ASC';
 
-/** The key as it is stored: trimmed, never re-cased — see `TopicRecord.tag`. */
+/**
+ * TRIGGER TAGS — tags that name a MOMENT instead of a subject. An entry filed under one is read
+ * every time that moment comes, whether or not the task carries the tag: `question` entries are
+ * consulted on every question a worker raises (`resolveQuestionFromTopics` in `step.ts`).
+ *
+ * Closed on purpose, and only code adds to it: no agent or curator may coin a trigger tag
+ * (decided on task `keqagyxkc6fw9w5iappx`), because an entry under one reaches every task at once.
+ */
+export const TRIGGER_TAGS = ['question'] as const;
+export type TriggerTag = (typeof TRIGGER_TAGS)[number];
+
+function isTriggerTag(tag: string): tag is TriggerTag {
+  return (TRIGGER_TAGS as readonly string[]).includes(tag);
+}
+
+/** The tags a question is checked against: the task's own, then every trigger tag. */
+export function questionTopicTags(taskTags: readonly string[]): string[] {
+  return [...taskTags, ...TRIGGER_TAGS];
+}
+
+/** The key as it is stored: trimmed, never re-cased — see `TopicRecord.tags`. */
 export function normalizeTopicTag(tag: string): string {
   return tag.trim();
 }
 
+/** `<subject>` or `<area>/<subject>`, each lowercase-hyphenated — the shape `{"help":"topic"}` asks
+ *  a NEW tag to take. */
+const TOPIC_TAG_SHAPE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)?$/;
+
+/** Names that gather nothing (`misc`) or describe the index instead of a subject (`rule`). */
+const VAGUE_TOPIC_TAGS = new Set(['misc', 'other', 'general', 'important', 'note', 'rule', 'topic']);
+
+/** A title line longer than this is a rule, not a title a reader can scan. */
+export const TOPIC_TITLE_MAX_CHARS = 100;
+
+/** A subject's words with a trailing plural `s` dropped, so `tests` and `test` read as one subject. */
+function subjectKey(tag: string): string {
+  const subject = tag.split('/').pop() ?? tag;
+  return subject.replace(/s$/, '');
+}
+
 /**
- * APPEND one entry under `tag`. Never an overwrite: a tag holds as many entries as have been
+ * Which tag a standing rule is filed under: an EXISTING tag when `tag` names one (verbatim) or a
+ * trigger tag (code coined it, so filing under it coins nothing), else a NEW tag only if it
+ * follows the `{"help":"topic"}` rules and is not the plural/scope twin of one already in the
+ * index — `tests` beside `test`, or `topic-index` beside `tracker/topic-index`, is the same
+ * subject split in two, and every task tagged with one would miss the other's rules.
+ */
+export function pickRuleTag(
+  tag: string,
+  existing: readonly string[],
+): { tag: string; reused: boolean } | { refused: string; twin?: string } {
+  const wanted = normalizeTopicTag(tag);
+  if (existing.includes(wanted) || isTriggerTag(wanted)) return { tag: wanted, reused: true };
+  if (!TOPIC_TAG_SHAPE.test(wanted))
+    return {
+      refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, optionally scoped as "<area>/<subject>" (e.g. "test", "focus-assistant/ui").`,
+    };
+  if (VAGUE_TOPIC_TAGS.has(subjectKey(wanted)))
+    return {
+      refused: `"${wanted}" names no subject — a tag says what the rule is ABOUT ("test", "focus-assistant/ui"), never "misc", "important", "rule" or "topic".`,
+    };
+  const twin = existing.find(e => subjectKey(e) === subjectKey(wanted));
+  if (twin)
+    return {
+      refused: `"${wanted}" is the same subject as the existing tag "${twin}" — reuse it.`,
+      twin,
+    };
+  return { tag: wanted, reused: false };
+}
+
+/** Why `text` cannot be filed as a rule entry, or `undefined` when it opens with a short title
+ *  line and carries the rule below it — the shape `{"help":"topic"}` asks for. */
+export function ruleTextProblem(text: string): string | undefined {
+  const lines = text.split('\n').filter(line => line.trim() !== '');
+  const title = lines[0]?.trim() ?? '';
+  if (title === '') return 'the rule text is empty.';
+  if (lines.length < 2)
+    return 'the text needs a short declarative title on its first line and the full rule below it — only one line was sent.';
+  if (title.length > TOPIC_TITLE_MAX_CHARS)
+    return `the title line is ${title.length} characters — keep it to ${TOPIC_TITLE_MAX_CHARS} or fewer, and move the detail to the lines below it.`;
+  return undefined;
+}
+
+/** Trimmed, blanks dropped, each tag once, in the order given. */
+export function normalizeTopicTags(tags: readonly string[]): string[] {
+  return [...new Set(tags.map(normalizeTopicTag))].filter(tag => tag !== '');
+}
+
+/**
+ * APPEND one entry under `tags`. Never an overwrite: a tag holds as many entries as have been
  * authored under it, and the caller that wants one gone names it and removes it.
  *
- * Returns the EXISTING row instead of writing a second one when the same tag already carries
- * byte-identical text — re-running an authoring call (a retry, a resumed worker replaying its own
- * log) must not double the rule in every brief that reads the tag.
+ * Returns the EXISTING row instead of writing a second one when an entry under any of the tags
+ * already carries byte-identical text — re-running an authoring call (a retry, a resumed worker
+ * replaying its own log) must not double the rule in every brief that reads the tag. A tag that
+ * row does not carry yet is added to it: the same rule filed under a second subject is one entry
+ * with two tags, never two copies that drift apart.
  */
 export async function addTopicEntry(
   db: Surreal,
-  fields: { tag: string; text: string },
+  fields: { tags: readonly string[]; text: string; source?: RecordId<'message'> },
 ): Promise<{ entry: TopicRecord; created: boolean }> {
-  const tag = normalizeTopicTag(fields.tag);
-  const existing = await listTopicEntries(db, tag);
-  const duplicate = existing.find(e => e.text === fields.text);
-  if (duplicate) return { entry: duplicate, created: false };
+  const tags = normalizeTopicTags(fields.tags);
+  if (tags.length === 0) throw new Error('addTopicEntry: no tag given');
+  const [same] = await db.query<[TopicRecord[]]>(
+    `SELECT * FROM topic WHERE text = $text AND tags CONTAINSANY $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    { tags, text: fields.text },
+  );
+  const duplicate = same?.[0];
+  if (duplicate) {
+    const missing = tags.filter(tag => !duplicate.tags.includes(tag));
+    if (missing.length === 0) return { entry: duplicate, created: false };
+    const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = array::union(tags, $missing)', {
+      id: duplicate.id,
+      missing,
+    });
+    return { entry: rows?.[0] ?? duplicate, created: false };
+  }
 
   const id = new RecordId('topic', newTopicId());
-  const [rows] = await db.query<[TopicRecord[]]>('CREATE $id SET tag = $tag, text = $text', {
+  const [rows] = await db.query<[TopicRecord[]]>('CREATE $id SET tags = $tags, text = $text, source = $source', {
     id,
-    tag,
+    tags,
     text: fields.text,
+    source: fields.source,
   });
   const created = rows?.[0];
   if (!created) throw new Error('addTopicEntry: CREATE returned no row');
   return { entry: created, created: true };
 }
 
-/** Every entry filed under one tag, in authoring order. Empty for a tag nothing was filed under. */
-export async function listTopicEntries(db: Surreal, tag: string): Promise<TopicRecord[]> {
+/** Every entry filed under ANY of `tags` (OR, among its other tags), each once, in authoring
+ *  order. Empty when nothing was filed under any of them. */
+export async function listTopicEntries(
+  db: Surreal,
+  tags: string | readonly string[],
+): Promise<TopicRecord[]> {
+  const wanted = normalizeTopicTags(typeof tags === 'string' ? [tags] : tags);
+  if (wanted.length === 0) return [];
   const [rows] = await db.query<[TopicRecord[]]>(
-    `SELECT * FROM topic WHERE tag = $tag ORDER BY ${TOPICS_OLDEST_FIRST}`,
-    { tag: normalizeTopicTag(tag) },
+    `SELECT * FROM topic WHERE tags CONTAINSANY $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    { tags: wanted },
   );
   return rows ?? [];
 }
@@ -64,15 +170,26 @@ export async function listAllTopicEntries(db: Surreal): Promise<TopicRecord[]> {
 }
 
 /**
+ * Every entry grouped under EACH of its tags, tags in first-seen order and entries in authoring
+ * order — an entry with two tags is listed under both.
+ */
+export function groupTopicEntriesByTag(entries: readonly TopicRecord[]): Map<string, TopicRecord[]> {
+  const byTag = new Map<string, TopicRecord[]>();
+  for (const entry of entries)
+    for (const tag of entry.tags) byTag.set(tag, [...(byTag.get(tag) ?? []), entry]);
+  return byTag;
+}
+
+/**
  * THE INDEX ITSELF: every tag that has context, with how many entries it carries, tag order.
  * This is the list a reader scans to decide which topics are relevant to what it is doing — the
- * skill-description move the user asked for — so it is sorted by TAG, not by write time.
+ * skill-description move the user asked for — so it is sorted by TAG, not by write time. An entry
+ * with several tags counts under each.
  */
 export async function listTopicTags(db: Surreal): Promise<{ tag: string; entries: number }[]> {
-  const [rows] = await db.query<[{ tag: string; entries: number }[]]>(
-    'SELECT tag, count() AS entries FROM topic GROUP BY tag ORDER BY tag ASC',
-  );
-  return rows ?? [];
+  return [...groupTopicEntriesByTag(await listAllTopicEntries(db))]
+    .map(([tag, entries]) => ({ tag, entries: entries.length }))
+    .sort((a, b) => (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
 }
 
 /** Resolves an entry's short id (`t` + 6 base36 chars, minted by `newTopicId`) to its row. */
@@ -91,6 +208,64 @@ export async function findTopicEntryById(
  * every task carrying its tag. Nothing cascades — other entries under the tag are untouched. */
 export async function deleteTopicEntry(db: Surreal, id: RecordId<'topic'>): Promise<void> {
   await db.query('DELETE $id', { id });
+}
+
+/** Every entry triage split from one guidance message, in authoring order. */
+export async function listTopicEntriesFromSource(
+  db: Surreal,
+  source: RecordId<'message'>,
+): Promise<TopicRecord[]> {
+  const [rows] = await db.query<[TopicRecord[]]>(
+    `SELECT * FROM topic WHERE source = $source ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    { source },
+  );
+  return rows ?? [];
+}
+
+/**
+ * The user's DIRECT EDIT of one entry's tags and text — no triage. Held to the same checks triage
+ * files by (`pickRuleTag`, `ruleTextProblem`), so an edit cannot coin a tag or a title triage
+ * would refuse. Other entries, including those from the same message, are untouched.
+ */
+export async function editTopicEntry(
+  db: Surreal,
+  id: RecordId<'topic'>,
+  fields: { tags: readonly string[]; text: string },
+): Promise<{ entry: TopicRecord } | { refused: string }> {
+  const asked = normalizeTopicTags(fields.tags);
+  if (asked.length === 0) return { refused: 'give at least one tag.' };
+  const known = (await listTopicTags(db)).map(t => t.tag);
+  const tags: string[] = [];
+  for (const tag of asked) {
+    const picked = pickRuleTag(tag, known);
+    if ('refused' in picked) return { refused: picked.refused };
+    tags.push(picked.tag);
+    if (!known.includes(picked.tag)) known.push(picked.tag);
+  }
+  const problem = ruleTextProblem(fields.text);
+  if (problem) return { refused: problem };
+  const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = $tags, text = $text', {
+    id,
+    tags,
+    text: fields.text,
+  });
+  const entry = rows?.[0];
+  if (!entry) return { refused: `no entry ${String(id.id)} in the index.` };
+  return { entry };
+}
+
+/**
+ * REGENERATE from an adjusted message: every entry split from `source` is removed and the new
+ * words go back to triage as guidance, so an agent splits them again. The old message stays
+ * processed; the new one links the entries triage files from it.
+ */
+export async function regenerateGuidance(
+  db: Surreal,
+  source: RecordId<'message'>,
+  text: string,
+): Promise<MessageRecord> {
+  await db.query('DELETE topic WHERE source = $source', { source });
+  return captureGuidance(db, text);
 }
 
 /**
@@ -168,13 +343,7 @@ export async function rankTopicsFor(
   const all = await listAllTopicEntries(db);
   if (all.length === 0) return [];
 
-  const byTag = new Map<string, TopicRecord[]>();
-  for (const entry of all) {
-    const existing = byTag.get(entry.tag);
-    if (existing) existing.push(entry);
-    else byTag.set(entry.tag, [entry]);
-  }
-
+  const byTag = groupTopicEntriesByTag(all);
   const tags = [...byTag.keys()];
   const vectors =
     options.semantic === false
@@ -209,18 +378,39 @@ function topicSubjectText(tag: string, entries: readonly TopicRecord[]): string 
   return `${tag}\n${entries.map(e => e.text).join('\n')}`.slice(0, TOPIC_SUBJECT_CHARS);
 }
 
-/** The first line of the first entry, clamped — a tag with no entries cannot reach here. */
-function describeTopic(entries: readonly TopicRecord[]): string {
-  const first = entries[0]?.text.split('\n')[0] ?? '';
+/**
+ * An entry's TITLE: its first non-blank line, clamped. Authors are told to open every entry with a
+ * short declarative title line (`{"help":"topic"}`), so the title is read from the text rather
+ * than stored beside it — a stored copy could drift from the rule it names.
+ */
+export function topicTitle(entry: TopicRecord): string {
+  const first = entry.text.split('\n').find(line => line.trim() !== '')?.trim() ?? '';
   return first.length > TOPIC_DESCRIPTION_CHARS
     ? `${first.slice(0, TOPIC_DESCRIPTION_CHARS)}…`
     : first;
 }
 
 /**
+ * A title as agents are shown it: followed by EVERY tag its entry carries, so a reader who found it
+ * through one tag sees the others and can skip a rule about a subject it does not care about
+ * (user note dx0697db).
+ */
+export function topicTitleWithTags(entry: TopicRecord): string {
+  return `${topicTitle(entry)}  · tags: ${entry.tags.join(', ')}`;
+}
+
+/** The first entry's title with its tags — a tag with no entries cannot reach here. */
+function describeTopic(entries: readonly TopicRecord[]): string {
+  return entries[0] ? topicTitleWithTags(entries[0]) : '';
+}
+
+/**
  * THE READ THE INJECTION IS BUILT FROM: everything filed under the tags a task carries, grouped,
  * in the ORDER THE TAGS WERE GIVEN — a task's own tag order, which is the order a reader judged
  * the subjects in and therefore the order the rules should be read in.
+ *
+ * Each entry appears ONCE, under the first given tag it carries: an entry filed under two tags
+ * the task both carries is one rule, and printing it twice would read as two.
  *
  * Tags with nothing filed under them are DROPPED rather than returned empty. A task's `tags` hold
  * whatever `retag`/`capture`/`triage` wrote as well as the ones set from the index, so most of
@@ -233,17 +423,16 @@ export async function listTopicEntriesForTags(
   db: Surreal,
   tags: readonly string[],
 ): Promise<{ tag: string; entries: TopicRecord[] }[]> {
-  const wanted = [...new Set(tags.map(normalizeTopicTag))].filter(tag => tag !== '');
+  const wanted = normalizeTopicTags(tags);
   if (wanted.length === 0) return [];
   const [rows] = await db.query<[TopicRecord[]]>(
-    `SELECT * FROM topic WHERE tag IN $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    `SELECT * FROM topic WHERE tags CONTAINSANY $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
     { tags: wanted },
   );
   const byTag = new Map<string, TopicRecord[]>();
   for (const row of rows ?? []) {
-    const existing = byTag.get(row.tag);
-    if (existing) existing.push(row);
-    else byTag.set(row.tag, [row]);
+    const tag = wanted.find(t => row.tags.includes(t));
+    if (tag) byTag.set(tag, [...(byTag.get(tag) ?? []), row]);
   }
   return wanted.flatMap(tag => {
     const entries = byTag.get(tag);
@@ -283,10 +472,10 @@ const TOPIC_ANSWER_BAR = 0.6;
  * DOES THE INDEX ALREADY ANSWER THIS? The closest entry filed under a tag the task CARRIES, if it
  * clears `TOPIC_ANSWER_BAR` against the question's own words.
  *
- * Only carried tags, never the whole index: a tag nobody judged to apply to this task has not been
- * accepted as governing it, and answering a worker out of an unvetted subject is how the index
+ * Only the tags passed in, never the whole index: a tag nobody judged to apply to this task has not
+ * been accepted as governing it, and answering a worker out of an unvetted subject is how the index
  * would start inventing rules. The judging step is `{"page":"topic","task":"<id>"}`, and it stays
- * the gate.
+ * the gate — the one exception is `TRIGGER_TAGS`, which the caller adds for every task.
  *
  * Scored against the ASK, not the task: a task can carry three subjects while the question in
  * front of the worker is about exactly one of them, and settling from whichever entry the TASK
@@ -305,22 +494,27 @@ export async function findTopicAnswer(
   const carried = await listTopicEntriesForTags(db, tags);
   if (carried.length === 0) return undefined;
 
-  const flat = carried.flatMap(({ tag, entries }) => entries.map(entry => ({ entry, tag })));
+  const wanted = new Set(normalizeTopicTags(tags));
+  const flat = carried.flatMap(({ entries }) => entries);
   const vectors =
     options.semantic === false
       ? undefined
-      : await embedBatch([askText, ...flat.map(({ entry, tag }) => topicSubjectText(tag, [entry]))]);
+      : await embedBatch([askText, ...flat.map(entry => topicSubjectText(entry.tags.join(' '), [entry]))]);
   const askWords = new Set(wordsOf(askText));
 
   const best = flat
-    .map(({ entry, tag }, i) => {
+    .map((entry, i) => {
       const cosine = vectors ? cosineSimilarity(vectors[0], vectors[i + 1]) : Number.NaN;
+      // The carried tag the ask names best answers for the entry — only tags the task carries,
+      // for the reason above. A trigger tag names a moment, not a subject: an ask that happens to
+      // say "question" is no closer to a `question` entry than one that does not.
+      const [lexical, tag] = entry.tags
+        .filter(t => wanted.has(t))
+        .map(t => [isTriggerTag(t) ? 0 : tagWordHitRate(t, askWords), t] as const)
+        .reduce((a, b) => (b[0] > a[0] ? b : a));
       return {
         entry,
-        relevance: Math.max(
-          Number.isFinite(cosine) ? cosine : 0,
-          tagWordHitRate(tag, askWords),
-        ),
+        relevance: Math.max(Number.isFinite(cosine) ? cosine : 0, lexical),
         tag,
       };
     })

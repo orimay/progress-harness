@@ -15,6 +15,7 @@ import {
   stepsFor,
   withSteps,
 } from './lane-chains.ts';
+import { resolveAssignments } from './assignments.ts';
 
 /**
  * ONE ORDERED CHAIN PER LANE — user ruling, 2026-09-24: "each lane should have its own set of
@@ -131,7 +132,7 @@ describe('what a stored chain means', () => {
     const chains = readLaneChains([
       'nonsense',
       {
-        role: 'judge',
+        role: 'reviewer',
         steps: [{ profile: 'claude:work', model: 'claude-sonnet-5' }],
       },
       {
@@ -147,6 +148,24 @@ describe('what a stored chain means', () => {
     expect(chains.map(c => c.role)).toEqual(['task', 'validate']);
     expect(stepsFor(chains, 'task')[0].profile).toBe('claude:work');
     expect(stepsFor(chains, 'validate')).toEqual([]);
+  });
+
+  it('reads the judge’s own chain, so it can run a cheaper account than validate', () => {
+    // User ask, 2026-09-26: "Judge should have own lane … so that we could assign cheap agent".
+    const chains = readLaneChains([
+      { role: 'validate', steps: [{ profile: 'claude:work', model: 'claude-opus-5-5' }] },
+      { role: 'judge', steps: [{ profile: 'OC', model: 'opencode/big-pickle' }] },
+    ]);
+    expect(stepsFor(chains, 'judge')).toEqual([{ profile: 'OC', model: 'opencode/big-pickle' }]);
+    expect(stepsFor(chains, 'validate')[0].model).toBe('claude-opus-5-5');
+    expect(
+      resolveAssignments({
+        profiles,
+        chains,
+        allRoles: ['judge'],
+        defaultModel: 'claude-sonnet-5',
+      }).judge,
+    ).toMatchObject({ role: 'judge', model: 'opencode/big-pickle' });
   });
 
   it('reads a value that is not a list at all as no chains', () => {

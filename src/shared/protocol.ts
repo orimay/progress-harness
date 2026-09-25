@@ -12,8 +12,27 @@ import type { BoardDelta } from './board-delta.ts';
  * so the UI can render from a single reactive source.
  */
 
+/** The board events a VS Code notification can be switched on for (`extension/notifications.ts`). */
+export const NotificationKind = {
+  allTasksDone: 'allTasksDone',
+  responses: 'responses',
+  questions: 'questions',
+} as const;
+export type NotificationKind = (typeof NotificationKind)[keyof typeof NotificationKind];
+
+/** One switch per kind; `true` = notify. */
+export type NotificationSettings = Record<NotificationKind, boolean>;
+
 /** Worker roles a profile can be bound to, and the lanes the dashboard can spawn. */
 export type WorkerRole = 'task' | 'triage' | 'validate';
+
+/**
+ * Every lane that owns a chain of accounts: the worker lanes plus the JUDGE — the model call the
+ * supervisor makes to rule on a silent or exited worker (`judgeFor` in `index.ts`). User ask,
+ * 2026-09-26: "Judge should have own lane … so that we could assign cheap agent". It spawns no
+ * worker, so it is not a `WorkerRole` and never appears where worker lanes are iterated.
+ */
+export type LaneRole = WorkerRole | 'judge';
 
 /**
  * How hard a model should think, in the level names the BACKEND itself reports — never a fixed
@@ -145,7 +164,7 @@ export interface LaneStep {
 
 /** One lane's chain, in preference order. */
 export interface LaneChain {
-  role: WorkerRole;
+  role: LaneRole;
   steps: LaneStep[];
 }
 
@@ -277,6 +296,25 @@ export interface TrackerRootOption {
   rel: string;
 }
 
+/** One open folder tab, in tab order. Every tab is a running folder, not just the active one. */
+export interface FolderTab {
+  /** Absolute path of the folder — the tooltip, and the value the tab intents carry. */
+  root: string;
+  /** What the tab reads: the user's name for it, else the folder's own name. */
+  name: string;
+  /** True when `name` is the user's own, so a rename field can offer "reset". */
+  renamed: boolean;
+  /** Opened from a "worker still running in <folder>" offer and not pinned yet — VS Code's preview
+   *  tab: its name is italic until a double-click pins it. */
+  preview: boolean;
+  active: boolean;
+  /** Whether a worker is running in this folder right now. */
+  working: boolean;
+  /** Open questions for the user in this folder. Null until the folder has been read once (or
+   *  when it has no tracker to read). */
+  questions: null | number;
+}
+
 /**
  * One file pasted into the capture box and travelling WITH the new task. The bytes cross this
  * channel base64 (postMessage carries JSON), and the host puts them in the tracker DATABASE —
@@ -292,8 +330,63 @@ export interface CaptureAttachment {
 }
 
 /** Webview -> host intents (user actions from the dashboard), WITHOUT the envelope. */
+/**
+ * "ATTACH MY EDITOR SELECTION TO THIS" — set by the webview only while the window's selection
+ * toggle is on (off by default, never persisted). The host appends the last text-editor selection
+ * (path, line range, text) to the words the intent carries; see `extension/editor-selection.ts`.
+ * Absent means exactly the behaviour from before the toggle existed.
+ */
+export interface SelectionFlag {
+  withSelection?: boolean;
+}
+
+/** What the toggle is shown of the host's current selection: its name and size, never its text. */
+export interface EditorSelectionView {
+  /** `src/a.ts:10-20` */
+  label: string;
+  lines: number;
+}
+
 export type WebviewIntentBody =
   | { type: 'acknowledgeNote'; noteId: string }
+  /**
+   * The USER's side of a parked finding (`BoardFinding`): approve sends it into triage, dismiss
+   * takes it out of the queue for good (kept for the record). Both go through the tracker's
+   * `findings` page with `fromUser`, as do the two settings below it.
+   */
+  | { type: 'approveFinding'; findingId: string }
+  | { type: 'dismissFinding'; findingId: string }
+  /** Takes an approval back while triage has not got the finding yet: it waits again. */
+  | { type: 'disapproveFinding'; findingId: string }
+  /** On hold: not waiting, not queued for triage, not dismissed — until released or decided. */
+  | { type: 'holdFinding'; findingId: string }
+  | { type: 'unholdFinding'; findingId: string }
+  /** Rewrites an undecided finding's text and sets the user's context on it ("" clears it). */
+  | { type: 'editFinding'; findingId: string; text: string; note: string }
+  /** Autoaccept on: a finding a worker parks goes straight to triage, no approval asked. */
+  | { type: 'setFindingAutoaccept'; on: boolean }
+  /** The standing capture policy triage is shown for every finding. Empty clears it. */
+  | { type: 'setFindingPolicy'; policy: string }
+  /**
+   * The USER's hands on an untriaged message from the Tasks view, through the tracker's `inbox`
+   * page: rewrite it (refused while triage holds it), take it over from triage (also stops the
+   * triage worker on it), or send a taken-over one back to triage.
+   */
+  | {
+      type: 'editMessage';
+      messageId: string;
+      text: string;
+      /** Also send a taken-over message back to triage, in the same write. */
+      release?: boolean;
+    }
+  | { type: 'takeOverMessage'; messageId: string }
+  | { type: 'releaseMessage'; messageId: string }
+  /**
+   * The USER throws an untriaged message away — removed from the triage queue for good, and
+   * unlinked from any task that names it. Modal like `discardTask`: the host asks first and sends
+   * the page's `"confirm":true` only once that is confirmed. Refused while triage holds it.
+   */
+  | { type: 'deleteMessage'; messageId: string }
   /**
    * The USER adds context to a task from the dashboard — the mid-flight half of it especially:
    * a task nobody has started reads its notes when it is dispatched, and a task somebody IS
@@ -301,16 +394,23 @@ export type WebviewIntentBody =
    * tracker's `step.ts`, which is what makes the notice fire for a caller that is not a lane).
    */
   | { type: 'addClaudeAccount' }
-  | { type: 'addTaskContext'; taskId: string; note: string }
+  | ({ type: 'addTaskContext'; taskId: string; note: string } & SelectionFlag)
+  /**
+   * The USER rewrites or removes one context note on a task, addressed by the `dx……` handle
+   * (`BoardTask.notes[].id`) — the tracker's `correct-note` and `delete-note` pages. A remove is
+   * modal: the host asks first and sends `"confirm":true` only once that is confirmed.
+   */
+  | { type: 'correctTaskNote'; taskId: string; noteId: string; text: string }
+  | { type: 'deleteTaskNote'; taskId: string; noteId: string }
   | { type: 'boot' }
-  | {
+  | ({
       type: 'createTask';
       ask: string;
       verify?: string;
       summary?: string;
       /** Images pasted into the capture box. Absent/empty on an ordinary typed task. */
       attachments?: CaptureAttachment[];
-    }
+    } & SelectionFlag)
   /**
    * "LOOK AGAIN" for ONE lane — the board's reach to that lane's supervisor `retry()`, which drops
    * the wait a fruitless streak has earned and re-selects.
@@ -341,6 +441,20 @@ export type WebviewIntentBody =
    * log and its messages are kept, and an agent can set it back to `open`.
    */
   | { type: 'discardTask'; taskId: string }
+  /**
+   * THE USER HAS SOMETHING MORE URGENT — this task takes over from whatever is running. The host
+   * asks first, then runs the `interrupt` page (or `start` when nothing is running): the running
+   * task goes back to `open` with its work log kept, the task lane stops its worker, and the next
+   * worker is spawned on this one.
+   */
+  | { type: 'takeOverTask'; taskId: string }
+  /**
+   * THE USER MOVES A TASK, OR A MESSAGE, TO ANOTHER FOLDER — and everything linked to it goes along
+   * (the `move-folder` page). The host asks which folder, shows what would move, and moves only
+   * once that is confirmed.
+   */
+  | { type: 'moveTaskToFolder'; taskId: string }
+  | { type: 'moveMessageToFolder'; messageId: string }
   /**
    * THE USER MARKS A TASK FINISHED — their own ruling, not a worker's claim.
    *
@@ -380,7 +494,7 @@ export type WebviewIntentBody =
    * It does NOT acknowledge the note. Asking something back is not being done with the answer, and
    * the row stays on the board until the reader says so.
    */
-  | { type: 'followUpNote'; noteId: string; ask: string }
+  | ({ type: 'followUpNote'; noteId: string; ask: string } & SelectionFlag)
   /**
    * The USER changes where a task sits in the queue, by naming the task it should land NEXT TO —
    * never an absolute rank. The webview sends the neighbour because the ANCHOR is what the reader
@@ -414,9 +528,30 @@ export type WebviewIntentBody =
    */
   | { type: 'loadActivityHistory'; before?: string; limit?: number }
   | { type: 'loadAttachment'; attachmentId: string }
+  /** The All tasks tab opened, or the live set changed under it: every done task — and every
+   *  archived one when `archived` is set, which only the user's opt-in does — answered by the
+   *  `finishedTasks` frame below. */
+  | { type: 'loadFinishedTasks'; archived?: boolean }
+  /** A link landed on a task the snapshot does not carry (done or archived): that ONE task, in
+   *  full, answered by the `task` frame below. */
+  | { type: 'loadTask'; taskId: string }
+  /** The Guidance tab opened: every entry of the tracker's topic index, answered by the `guidance`
+   *  frame below. */
+  | { type: 'loadGuidance' }
+  /** The user's own words, filed as a guidance message: triage splits them into index entries
+   *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. */
+  | { type: 'addGuidance'; text: string }
+  /** Remove one index entry by its short id. Answered by a fresh `guidance` frame. */
+  | { type: 'removeGuidance'; entryId: string }
+  /** Replace every entry split from guidance message `messageId` by triaging the adjusted `text`
+   *  as new guidance. Answered by a fresh `guidance` frame; the new message shows in `inbox`. */
+  | { type: 'regenerateGuidance'; messageId: string; text: string }
+  /** The user's direct edit of ONE entry's tags and text, no triage. A refused tag or title fails
+   *  the intent with the tracker's reason. Answered by a fresh `guidance` frame. */
+  | { type: 'editGuidance'; entryId: string; tags: string[]; text: string }
   | { type: 'lookAgain'; role: WorkerRole }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
-  | { type: 'parkAnswer'; taskId: string; questionId: string; answer: string }
+  | ({ type: 'parkAnswer'; taskId: string; questionId: string; answer: string } & SelectionFlag)
   /**
    * THE USER SETS A TASK ASIDE — the proto's "postpone", the mirror of `finishTask`.
    *
@@ -478,7 +613,7 @@ export type WebviewIntentBody =
    */
   | {
       type: 'setLaneStep';
-      role: WorkerRole;
+      role: LaneRole;
       index: number;
       /** A step given a NEW account keeps no model: the rosters are disjoint per backend, and even
        *  within one the old id may be something this account cannot run. The card asks again. */
@@ -489,18 +624,34 @@ export type WebviewIntentBody =
       effort?: EffortLevel;
       off?: boolean;
     }
-  | { type: 'removeLaneStep'; role: WorkerRole; index: number }
+  | { type: 'removeLaneStep'; role: LaneRole; index: number }
   /** Reorder within one lane. `from`/`to` are positions in the chain AFTER the step is lifted out,
    *  which is what the up/down buttons compute. */
-  | { type: 'moveLaneStep'; role: WorkerRole; from: number; to: number }
+  | { type: 'moveLaneStep'; role: LaneRole; from: number; to: number }
   /** Switch a whole account on or off — user ruling, 2026-09-22: "we need to be able to switch off
    *  the whole profile […] then it is just skipped to a further fallback". Switching off leaves
-   *  every step naming it exactly where it was; the chain steps over it and keeps walking. */
-  | { type: 'setProfileEnabled'; profile: string; enabled: boolean }
+   *  every step naming it exactly where it was; the chain steps over it and keeps walking. `until`
+   *  (epoch ms, off only) time-boxes it: the account comes back on by itself at that instant. */
+  | { type: 'setProfileEnabled'; profile: string; enabled: boolean; until?: number }
+  /** Switch one notification on or off — `progressHarness.notifications.<kind>`. */
+  | { type: 'setNotification'; kind: NotificationKind; enabled: boolean }
   /** Forget a capability this model once denied having — the one way out for a model that gains
    *  sight in a later release. The roster re-claiming it does NOT clear it by itself. */
   | { type: 'forgetIncapability'; profile: string; model: string; capability: 'vision' }
-  | { type: 'setTrackerRoot'; dir: string }
+  /** Make a folder ACTIVE. An open tab is switched to without restarting anything; a folder not
+   *  open yet becomes a tab — unpinned when `preview` (see `FolderTab.preview`). `dir` is a
+   *  `TrackerRootOption.dir` or a `FolderTab.root`. */
+  | { type: 'setTrackerRoot'; dir: string; preview?: boolean }
+  /** Pick a folder with the OS dialog and open it as the active tab — its `.guide/` imported when
+   *  it has one, created when it does not. A folder already open is just switched to. */
+  | { type: 'addFolderTab' }
+  /** Close one tab and stop that folder's lanes. Closing the active tab activates a neighbour;
+   *  the last tab cannot be closed. */
+  | { type: 'closeFolderTab'; root: string }
+  /** Set a tab's display name. An empty (or blank) name resets it to the folder's own name. */
+  | { type: 'renameFolderTab'; root: string; name: string }
+  /** Pin a preview tab — its name stops being italic. */
+  | { type: 'pinFolderTab'; root: string }
   /** "Sign in again": run the browser sign-in for an account that ALREADY exists, in its own
    *  config directory. The same flow as adding one, minus making the directory — this is what a
    *  logged-out account needs, and without it the only way back in was to add a second account
@@ -540,7 +691,7 @@ export type WebviewIntentBody =
    * It does NOT acknowledge the note, for the same reason a follow-up does not: making work out of
    * an answer is not being done with it.
    */
-  | { type: 'createTaskFromNote'; noteId: string; ask: string }
+  | ({ type: 'createTaskFromNote'; noteId: string; ask: string } & SelectionFlag)
   /** "Delete account": forget an ADDED Claude account entirely — its stored profile, and the
    *  config directory holding its sign-in. The account id is all that travels: the host derives
    *  the directory from it and refuses anything that is not one of its own, so no path the webview
@@ -559,6 +710,12 @@ export type WebviewIntentBody =
  * intent sent by anything that does not care (a test, a future surface) still works.
  */
 export type WebviewIntent = WebviewIntentBody & { id?: string };
+
+/** The user's moves on ONE parked finding — what a Findings-tab card can send. */
+export type FindingMove = Extract<
+  WebviewIntentBody['type'],
+  'approveFinding' | 'disapproveFinding' | 'dismissFinding' | 'holdFinding' | 'unholdFinding'
+>;
 
 /** Host -> webview state pushes. */
 export type HostMessage =
@@ -581,6 +738,16 @@ export type HostMessage =
   | { type: 'activityHistory'; before?: string; events: ActivityEvent[]; more: boolean }
   | { type: 'attachment'; id: string; mime: string; data: string }
   | { type: 'error'; message: string }
+  | { type: 'finishedTasks'; archived: boolean; tasks: BoardFinishedTask[] }
+  /** One task, answering one `loadTask`. A missing task fails the intent instead. */
+  | { type: 'task'; task: BoardTask }
+  /** Every entry of the topic index, oldest first, answering `loadGuidance` or `removeGuidance`. */
+  | { type: 'guidance'; entries: BoardGuidanceEntry[] }
+  /**
+   * THE SELECTION THE TOGGLE WOULD ATTACH — pushed whenever it changes, and on `boot`. `null` when
+   * no text editor holds a non-empty selection.
+   */
+  | { type: 'editorSelection'; selection: EditorSelectionView | null }
   /**
    * ONE INTENT, FINISHED. `ok` carries no payload on purpose: what changed arrives as a snapshot
    * like any other change, and duplicating it here would be a second, drifting source of truth.
@@ -664,7 +831,7 @@ export interface LimitView {
    * stepped to its stand-in is no longer assigned the capped account, and reading only assignments
    * made the board announce "no lane is bound to it" about the very lane the cap had just moved.
    */
-  lanes: WorkerRole[];
+  lanes: LaneRole[];
   /**
    * The models held on this account. EMPTY MEANS THE WHOLE ACCOUNT — a cap the CLI reported without
    * naming a model holds every model on it. One card is drawn per account however many holds it
@@ -694,6 +861,12 @@ export interface LimitView {
 
 export interface BoardSnapshot {
   connected: boolean;
+  /**
+   * THE TRACKER HALF IS STILL BEING READ. Set only on the first frame a reader gets, sent before
+   * the connect and the board read have returned: settings, accounts, folder tabs and workers need
+   * no tracker, so they paint at once while every tracker-backed list keeps its loading state.
+   */
+  trackerPending?: boolean;
   projectDir: null | string;
   /**
    * WHETHER THIS WINDOW MAY WORK THIS FOLDER AT ALL. Anything but `owner` blocks the whole board —
@@ -711,6 +884,8 @@ export interface BoardSnapshot {
   /** Every folder the board can be switched to, already in picker order (current, then parents
    *  with a tracker nearest-first, then children with one nearest-first). */
   roots?: TrackerRootOption[];
+  /** Every open folder tab, in tab order, the active one flagged. */
+  tabs?: FolderTab[];
   /** Sticky host-side health message (e.g. missing SurrealDB binary, daemon timeout). Null when healthy. */
   error?: null | string;
   counts: BoardCounts;
@@ -720,6 +895,18 @@ export interface BoardSnapshot {
    *  acknowledged yet — the INVERSE direction from `questions`. Acknowledging one takes it off
    *  this list without deleting the row. */
   notes: BoardNote[];
+  /** Findings a worker PARKED (a Claude message) that wait for the user to approve them into
+   *  triage or dismiss them — and the ones the user put on hold (`held`) — oldest first. */
+  findings: BoardFinding[];
+  /** Findings already approved or dismissed, newest decision first. The Findings tab keeps the
+   *  ones decided since the webview last reloaded. Absent = not read. */
+  resolvedFindings?: BoardResolvedFinding[];
+  /** Autoaccept and the capture policy. Absent = not read, which the Findings tab paints as
+   *  unknown rather than as "off". */
+  findingSettings?: BoardFindingSettings;
+  /** Every message not yet triaged — the user's and Claude's parked findings — oldest first, for
+   *  the Tasks view. Absent = not read. */
+  inbox?: BoardInboxMessage[];
   agents: BoardAgent[];
   /**
    * What has happened so far this session, newest first — worker starts and returns, lane holds,
@@ -762,6 +949,8 @@ export interface BoardSnapshot {
     validateEnabled: boolean;
     /** Automatic gate watcher on (work spawns without pressing buttons). */
     watchEnabled: boolean;
+    /** Which events raise a VS Code notification (`progressHarness.notifications.*`). */
+    notifications: NotificationSettings;
   };
 }
 
@@ -834,6 +1023,17 @@ export interface BoardTaskNote {
    *  it: true WHEN WRITTEN, with nothing claiming it still is. Derived from the note's text by the
    *  tracker, so it applies to the whole existing corpus. */
   measuredThen: boolean;
+}
+
+/**
+ * ONE `work_log` ENTRY, split by the same `parseEntry` the activity feed uses: the stamp and the
+ * `[finding]` / `[decision]` marker become fields, the rest is the worker's text untouched.
+ */
+export interface BoardTaskLogEntry {
+  /** When it was logged; absent for an entry written without a stamp. */
+  at?: string;
+  kind: Extract<ActivityKind, 'decision' | 'finding' | 'progress'>;
+  text: string;
 }
 
 /**
@@ -1050,12 +1250,21 @@ export interface BoardTask {
    * whether the restatement is faithful needs both side by side.
    */
   messages?: BoardTaskMessage[];
+  /** Whether the task came from a message the user typed or from Claude (a finding it parked, or
+   *  work it filed itself). A child task carries its parent's origin. */
+  origin?: 'claude' | 'user';
   /**
    * The decisions this task turned on — every embedded question it carries, open and resolved,
    * in the order the tracker stores (and prints) them. Absent when the task carries none, for the
    * same reason `notes` is: no card paints an empty "Questions (0)" heading.
    */
   questions?: BoardTaskQuestion[];
+  /**
+   * WHAT THE WORKERS WROTE WHILE ON THIS TASK — every `work_log` entry (progress, `[finding]`,
+   * `[decision]`), oldest first, text in full. The same log a resuming worker and the validator
+   * are briefed with; absent when nobody has logged anything, so no card paints an empty heading.
+   */
+  workLog?: BoardTaskLogEntry[];
   /**
    * WHAT THIS TASK IS PART OF — the task its `parent` edge points at, or absent when it is a root.
    *
@@ -1086,6 +1295,38 @@ export interface BoardTask {
   blockedBy?: BoardTaskRef[];
 }
 
+/**
+ * ONE DONE TASK, lean: only what the All tasks tab sorts and filters on. Sent in the
+ * `finishedTasks` frame the tab asks for, never on the snapshot: the done history grows without
+ * bound and the snapshot is re-read on every tracker write.
+ */
+/** One entry of the topic index — a standing rule for agents, filed under one or more tags. */
+export interface BoardGuidanceEntry {
+  /** Short id, `t` + 6 chars — what `removeGuidance` names. */
+  id: string;
+  /** Every tag it is filed under, at least one. */
+  tags: string[];
+  /** The whole rule: its first non-blank line is the title. */
+  text: string;
+  /** The guidance message triage split it from — its short id and the user's original words.
+   *  Absent on entries filed any other way. */
+  source?: { id: string; text: string };
+}
+
+export interface BoardFinishedTask {
+  id: string;
+  ask: string;
+  summary?: string;
+  /** ISO stamp of when it entered `done`. For a task finished before the tracker recorded that, its
+   *  last write — normally the completion itself. */
+  completedAt?: string;
+  origin: 'claude' | 'user';
+  /** Short id of the task it is part of. */
+  parent?: string;
+  /** Archived, not just done. Only sent when the tab asked for archived rows. */
+  archived?: true;
+}
+
 /** An open embedded question the dashboard can answer while workers keep running. */
 export interface BoardQuestion {
   /** The `TaskQuestion.id` — `q` + 6 chars, the ONLY selector the answer page accepts. */
@@ -1106,6 +1347,64 @@ export interface BoardNote {
   answer: string;
   /** ISO timestamp string of when Claude answered it (for ordering oldest-first). */
   answeredAt?: string;
+}
+
+/** Something a worker found outside its own task and parked for the user (`{"page":"park"}`). */
+export interface BoardFinding {
+  /** The message short id — the selector the `findings` page accepts. */
+  id: string;
+  text: string;
+  /** What it reports: `bug`, `failing-test`, `leftover`, `improvement` or `other`. */
+  kind?: string;
+  /** Short id of the task the worker was on when it found this. Absent when it named none. */
+  taskId?: string;
+  /** That task's one-liner, so the card names it instead of printing a bare id. */
+  taskSummary?: string;
+  /** ISO timestamp string of when it was parked. */
+  foundAt?: string;
+  /** The user put it on hold: undecided, but not waiting on them either. */
+  held?: boolean;
+  /** Context the user added to it, kept apart from the worker's `text`. */
+  note?: string;
+}
+
+/** A finding already decided — kept on the Findings tab for audit until the webview reloads. */
+export interface BoardResolvedFinding extends BoardFinding {
+  /** `approved` = sent to triage (by the user or by autoaccept); `dismissed` = dropped. */
+  state: 'approved' | 'dismissed';
+  /** ISO timestamp string of the decision. */
+  resolvedAt: string;
+  /** Dismissed only: the reason given, when one was. */
+  reason?: string;
+  /** Approved only: triage has not processed it and no triage run holds it, so the approval can
+   *  still be taken back (`disapproveFinding`). */
+  reversible?: boolean;
+}
+
+/** One untriaged message on the Tasks view, and whether the user may edit it right now. */
+export interface BoardInboxMessage {
+  /** The message short id — the selector the `inbox` page accepts. */
+  id: string;
+  text: string;
+  /** `user` = the user's words; `claude` = a finding a worker parked. */
+  author: 'claude' | 'user';
+  /** `claude` only: still waiting for the user's approval on the Findings tab. */
+  awaitingApproval?: boolean;
+  /** `claude` only: what the finding reports. */
+  kind?: string;
+  /** Written on the Guidance tab: triage files it into the topic index, not into tasks. */
+  guidance?: true;
+  /** `waiting`: editable. `triaging`: a triage run holds it, read-only until taken over.
+   *  `held`: the user took it over — editable, and out of triage until sent back. */
+  state: 'held' | 'triaging' | 'waiting';
+  /** ISO timestamp string of when it was said. */
+  createdAt?: string;
+}
+
+export interface BoardFindingSettings {
+  autoaccept: boolean;
+  /** Empty when the user has stated none. */
+  policy: string;
 }
 
 export interface BoardAgent {
@@ -1146,6 +1445,9 @@ export interface BoardAgent {
    * enough to be reported as lanes "working with nothing happening".
    */
   lastStepAt?: string;
+  /** The tracker root this worker runs in. A row from another folder is not painted on this
+   *  folder's lanes: the board offers to open that folder instead (`LaneState.elsewhere`). */
+  root?: string;
 }
 
 /**
@@ -1288,6 +1590,13 @@ export interface LaneState {
    * this one signals processes no lane on this board can account for.
    */
   foreignWorkers?: number;
+  /**
+   * Workers still running in OTHER folders, one entry per folder — left running when the board was
+   * switched away from them. They are not counted above and no stop control here reaches them: the
+   * board offers to open their folder, where they can be watched and stopped. A folder already
+   * open as a tab is left out: its tab is the way there.
+   */
+  elsewhere?: { dir: string; workers: number }[];
   task: LanePhase;
   triage: LanePhase;
   /**

@@ -69,7 +69,7 @@
  */
 import type { Surreal } from 'surrealdb';
 import type { WorkerFootprint } from './agent-runtime.ts';
-import type { WorkerClaim } from './worker-registry.ts';
+import type { AdoptedRun, WorkerClaim } from './worker-registry.ts';
 import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
 import {
   activeTask,
@@ -82,6 +82,7 @@ import {
 } from '../tracker/db/tasks.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
+import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -108,6 +109,13 @@ export const TaskSpawn = {
   deferred: 'deferred',
   /** No worker could be run right now — e.g. the task lane has no profile bound. */
   skipped: 'skipped',
+  /**
+   * THE ACCOUNT RAN OUT MID-RUN AND THE LANE'S CHAIN HAS A STEP THAT CAN TAKE OVER NOW. The host
+   * has put the capped pair on hold, so the next spawn walks past it: the lane goes straight round — to the same task, still in progress,
+   * instead of waiting out `UNATTENDED_HOLD_MS` beside a stand-in that is free. User message,
+   * 2026-09-25: "If a model runs out of tokens, the other model should take over right away."
+   */
+  rerouted: 'rerouted',
 } as const;
 export type TaskSpawn = (typeof TaskSpawn)[keyof typeof TaskSpawn];
 
@@ -143,6 +151,11 @@ export const TaskState = {
 export type TaskState = (typeof TaskState)[keyof typeof TaskState];
 
 export interface TaskSupervisorDeps {
+  /**
+   * The worker a previous window left running in this lane, taken over at activation — asked once
+   * per pass, before anything is picked. Absent, or `undefined`, when there is none left to take.
+   */
+  adopted?: () => AdoptedRun | undefined;
   /** The shared tracker connection. Called on every (re)attach so a swapped runtime is picked up. */
   connect: () => Promise<Surreal>;
   /** Run ONE task worker on this ONE task, resolving when it (and any validate pass) has returned. */
@@ -178,6 +191,13 @@ export interface TaskSupervisorDeps {
    *  this is the only thing that ends the hold. */
   exclusiveRecheckMs?: number;
   /**
+   * Why this extension host must not spawn anyone, or null — see `stale-host.ts`. A host whose
+   * bundle was rebuilt under it assembles worker command lines from code that is no longer on disk,
+   * so the lane holds its NEXT spawn until the window is reloaded; nothing running is interrupted.
+   * Absent means "never stale".
+   */
+  staleHost?: () => null | string;
+  /**
    * EVERY WORKER PROCESS RUNNING ON THIS MACHINE RIGHT NOW, whichever window started it — the
    * worker registry's live view (`aliveClaims`), which is the only store that can tell a task
    * somebody is working from a task somebody left behind.
@@ -192,6 +212,12 @@ export interface TaskSupervisorDeps {
    * the lane behaves exactly as it did before this dep existed.
    */
   liveWorkers?: () => WorkerClaim[];
+  /**
+   * A task the host has taken out of this lane for the session — a supervisor `stop` that the
+   * tracker would not park. The row stays `in_progress`, so resume-first would serve it straight
+   * back into the same ruling (task:aaajausn95c0kcauaa2e, 2026-09-26: ~100 times).
+   */
+  heldOut?: (taskId: string) => boolean;
 }
 
 export interface TaskSupervisor {
@@ -208,6 +234,12 @@ export interface TaskSupervisor {
   stop: () => Promise<void>;
   /** Current state — the same value the last `onState` reported. */
   state: () => TaskState;
+  /**
+   * Count `id` as this lane's own claim. The board's Take over sets a task `in_progress` from this
+   * window; without this the lane would read that seconds-old claim as another lane's worker coming
+   * up (`foreignFreshClaim`) and hold it for the grace window. Call before the page runs.
+   */
+  claimed: (id: string) => void;
 }
 
 /**
@@ -601,7 +633,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const pickServable = async (db: Surreal): Promise<null | TaskRecord> => {
     passedOver = null;
     const active = await activeTask(db);
-    if (active && !hasOpenQuestion(active)) {
+    if (active && !hasOpenQuestion(active) && !deps.heldOut?.(String(active.id))) {
       const claim = liveWorkerOn(active);
       // PASS OVER IT, do not hold on it. The resume half is the ONE place a task another window is
       // working gets served, and the open backlog behind it is still entirely ours — holding the
@@ -611,7 +643,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       passedOver = { id: String(active.id), claim };
     }
     const leaf = await nextLeaf(db);
-    if (!leaf) return null;
+    if (!leaf || deps.heldOut?.(String(leaf.id))) return null;
     // An OPEN task can carry a live worker too: the reap hands a stranded task back to the pool
     // without waiting for the process to go, and a hand-started `claude` is in no lane at all.
     const claim = liveWorkerOn(leaf);
@@ -622,6 +654,17 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
 
   const drainOnce = async (): Promise<void> => {
     while (!stopped) {
+      // A WORKER A PREVIOUS WINDOW LEFT RUNNING IS THIS LANE'S ONE WORKER until it ends: starting
+      // another beside it is two workers in a lane that runs one.
+      const adopted = deps.adopted?.();
+      if (adopted) {
+        setState(
+          TaskState.working,
+          `task worker on ${adopted.subject ?? 'its last subject'} — taken over from a previous window`,
+        );
+        await adopted.done.catch(() => undefined);
+        continue;
+      }
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;
 
@@ -634,6 +677,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
           `holding the next spawn while an exclusive check runs in the project root (${held.cmd}) — a worker started now would edit the tree under it`,
         );
         lookAgainIn(recheckMs);
+        return;
+      }
+      const stale = deps.staleHost?.() ?? null;
+      if (stale) {
+        setState(TaskState.held, `holding the next spawn: ${stale}`);
+        lookAgainIn(STALE_HOST_RECHECK_MS);
         return;
       }
 
@@ -699,6 +748,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         return;
       }
       inFlight = null;
+      if (stopped) return;
+      // Kept claimed: the stand-in picks the same task up as the in-progress one, first.
+      if (outcome === TaskSpawn.rerouted) continue;
       if (outcome === TaskSpawn.skipped) {
         await unclaim(db, claimed, next);
         setState(
@@ -776,5 +828,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       await stale?.watch.kill().catch(() => undefined);
     },
     state: () => state,
+    claimed: id => {
+      dispatched.add(id);
+    },
   };
 }

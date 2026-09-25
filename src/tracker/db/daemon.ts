@@ -1,9 +1,10 @@
-import { type ChildProcess, execFileSync, execSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, execFileSync, execSync, spawn } from 'node:child_process';
 import {
   closeSync,
   existsSync,
   openSync,
   readFileSync,
+  realpathSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -11,6 +12,7 @@ import {
 import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { Surreal } from 'surrealdb';
 import { retryOnConflict } from './conflict.ts';
 import { ensureGuideDir } from './guide-dir.ts';
@@ -99,9 +101,9 @@ export function findProjectRoot(
   );
 }
 
-function isServerRunning(port: number): boolean {
+async function isServerRunning(port: number): Promise<boolean> {
   try {
-    execSync(`curl -sf http://${HOST}:${port}/health`, { stdio: 'ignore', timeout: 2000 });
+    await execFileAsync('curl', ['-sf', `http://${HOST}:${port}/health`], { timeout: 2000 });
     return true;
   } catch {
     return false;
@@ -146,12 +148,14 @@ async function isDaemonAnswering(port: number, namespace: string): Promise<boole
  * noticeably longer to surface (confirmed empirically: ~900ms) than the WINNING daemon takes to
  * start answering queries, so "our own child hasn't exited YET" is not proof we won.
  */
-function listeningPid(port: number): null | number {
+async function listeningPid(port: number): Promise<null | number> {
   try {
-    const out = execSync(`lsof -ti tcp:${port} -sTCP:LISTEN`, {
-      encoding: 'utf8',
-      timeout: 2000,
-    }).trim();
+    const out = (
+      await execFileAsync('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], {
+        encoding: 'utf8',
+        timeout: 2000,
+      })
+    ).stdout.trim();
     const pid = Number(out.split('\n')[0]);
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
@@ -555,8 +559,8 @@ export async function startDaemon(root: string, port: number, namespace: string)
     // Poll until the daemon actually answers a query. A big store can take minutes to open, and it
     // binds the port well before then, so neither the health check nor a WebSocket upgrade alone
     // means ready.
-    if (isServerRunning(port) && (await isDaemonAnswering(port, namespace))) {
-      const holder = listeningPid(port);
+    if ((await isServerRunning(port)) && (await isDaemonAnswering(port, namespace))) {
+      const holder = await listeningPid(port);
       if (holder !== null && holder !== child.pid) {
         return abandon(
           `Lost a startup race for port ${port}: pid ${holder} is listening there, not the ` +
@@ -662,7 +666,11 @@ async function adoptRunningDaemon(
   const candidatePort = recordedPort ?? defaultPort();
   if (!(await isPortOpen(candidatePort))) return undefined;
   if (!(await portServesNamespace(candidatePort, namespace))) return undefined;
-  if (!servesThisStore(root, candidatePort)) return undefined;
+  if (!(await rememberedHolderServes(root, candidatePort))) {
+    const holder = await storeHolderOnPort(root, candidatePort);
+    if (holder === null) return undefined;
+    if (holder !== undefined) rememberHolder(root, holder, candidatePort);
+  }
   if (recordedPort === null) writeRecordedPort(root, candidatePort);
   return { namespace, port: candidatePort };
 }
@@ -686,23 +694,121 @@ async function adoptRunningDaemon(
  * accepts, which is the behaviour that existed before. What it refuses is the case it was written
  * for — a store with NO daemon of its own, next to a port that something else is answering on.
  */
-export function servesThisStore(
+export async function servesThisStore(
   root: string,
   port: number,
-  pidsForStore: (root: string) => number[] = daemonPidsForStore,
-  portsForPid: (pid: number) => number[] | undefined = pid => listeningPortsForPid(pid),
-): boolean {
+  pidsForStore: (root: string) => Promise<number[]> = daemonPidsForStore,
+  portsForPid: (pid: number) => Promise<number[] | undefined> = pid => listeningPortsForPid(pid),
+): Promise<boolean> {
+  return (await storeHolderOnPort(root, port, pidsForStore, portsForPid)) !== null;
+}
+
+/**
+ * `servesThisStore`, naming the holder: its pid when one is seen listening on `port`, `undefined`
+ * when the answer is an inconclusive accept (the listing failed, or `lsof` could not say), and
+ * `null` when refused.
+ */
+async function storeHolderOnPort(
+  root: string,
+  port: number,
+  pidsForStore: (root: string) => Promise<number[]> = daemonPidsForStore,
+  portsForPid: (pid: number) => Promise<number[] | undefined> = pid => listeningPortsForPid(pid),
+): Promise<null | number | undefined> {
   let pids: number[];
   try {
-    pids = pidsForStore(root);
+    pids = await pidsForStore(root);
   } catch {
-    return true;
+    return undefined;
   }
-  if (pids.length === 0) return false;
-  return pids.some(pid => {
-    const ports = portsForPid(pid);
-    return ports === undefined || ports.includes(port);
-  });
+  if (pids.length === 0) return null;
+  const holderPorts = await Promise.all(pids.map(pid => portsForPid(pid)));
+  const listening = pids.find((_, i) => holderPorts[i]?.includes(port));
+  if (listening !== undefined) return listening;
+  return holderPorts.includes(undefined) ? undefined : null;
+}
+
+/**
+ * THE HOLDER, REMEMBERED. `servesThisStore` reads the WHOLE process table and then runs `lsof` on
+ * every holder, and it did so on every connect — every `guide` call and every board (re)connect —
+ * to re-establish a fact that almost never changes. MEASURED 2026-09-26 on an idle machine: 64ms
+ * for `ps -axo` plus 42ms for `lsof`, against 7ms for `ps -o command= -p <pid>`; under load the
+ * full listing has been measured at 375ms and past 5s (see `PS_TIMEOUT_MS`).
+ *
+ * So the holder last confirmed is kept in `.guide/daemon-holder` as `<pid> <port>` — a file, not
+ * module state, because each `guide` call is its own process — and re-checked with that one
+ * single-pid `ps`: the live command line must still name THIS store and bind THIS port, which is
+ * the same evidence the full sweep trusts. A holder that exited, or a pid recycled by something
+ * else, fails the check, is forgotten, and the full discovery runs as before.
+ */
+const HOLDER_FILENAME = 'daemon-holder';
+
+/** How a lookup reads one live pid's command line (`undefined` when that pid is gone). A
+ * parameter only so the cache can be asserted without a real daemon. */
+export type CommandReader = (pid: number) => Promise<string | undefined>;
+
+const runPsForPid: CommandReader = async pid => {
+  try {
+    const out = await execFileAsync('ps', ['-o', 'command=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    return out.stdout.trim() || undefined;
+  } catch {
+    return undefined; // `ps` exits non-zero when the pid is gone
+  }
+};
+
+/** Is `commandLine` a surreal serving `root`'s store bound to `port`? */
+export function servesStoreOnPort(commandLine: string, root: string, port: number): boolean {
+  const store = /surrealkv:(.+)\/\.guide\/db(?:\s|$)/.exec(commandLine);
+  const bind = /--bind\s+\S*:(\d+)(?:\s|$)/.exec(commandLine);
+  return (
+    store !== null &&
+    bind !== null &&
+    Number(bind[1]) === port &&
+    canonicalPath(store[1]) === canonicalPath(root)
+  );
+}
+
+function holderPath(root: string): string {
+  return join(ensureGuideDir(root), HOLDER_FILENAME);
+}
+
+export function rememberHolder(root: string, pid: number, port: number): void {
+  try {
+    writeFileSync(holderPath(root), `${pid} ${port}\n`);
+  } catch {
+    /* best-effort: without it the next lookup simply runs the full discovery */
+  }
+}
+
+function forgetHolder(root: string): void {
+  try {
+    unlinkSync(holderPath(root));
+  } catch {
+    /* already gone */
+  }
+}
+
+/** Does the remembered holder still serve `root`'s store on `port`? Forgets it when not. */
+export async function rememberedHolderServes(
+  root: string,
+  port: number,
+  commandOf: CommandReader = runPsForPid,
+): Promise<boolean> {
+  let pid: number;
+  let heldPort: number;
+  try {
+    [pid, heldPort] = readFileSync(holderPath(root), 'utf8').trim().split(/\s+/).map(Number);
+  } catch {
+    return false;
+  }
+  if (heldPort === port && Number.isInteger(pid) && pid > 0) {
+    const commandLine = await commandOf(pid);
+    if (commandLine !== undefined && servesStoreOnPort(commandLine, root, port)) return true;
+  }
+  forgetHolder(root);
+  return false;
 }
 
 /**
@@ -778,10 +884,21 @@ const PS_ATTEMPTS = 3;
 
 /** How this module asks the OS for the process table. A parameter only so that the retry and the
  * give-up arm below can be asserted without wedging a real `ps`. */
-export type ProcessLister = () => string;
+export type ProcessLister = () => Promise<string>;
 
-const runPs: ProcessLister = () =>
-  execSync('ps -axo pid=,command=', { encoding: 'utf8', timeout: PS_TIMEOUT_MS });
+const execFileAsync = promisify(execFile);
+
+// Async, not `execSync`: this runs on every connect, and in the extension host a synchronous `ps`
+// froze the whole host for its duration — measured 375–389 ms on a 926-process machine.
+// `maxBuffer` well above the 1 MiB default, which a long process table can pass.
+const runPs: ProcessLister = async () =>
+  (
+    await execFileAsync('ps', ['-axo', 'pid=,command='], {
+      encoding: 'utf8',
+      timeout: PS_TIMEOUT_MS,
+      maxBuffer: 64 * 1024 * 1024,
+    })
+  ).stdout;
 
 /**
  * The process table, or an exception — never a plausible-looking empty answer.
@@ -797,11 +914,11 @@ const runPs: ProcessLister = () =>
  * caller is safe under a throw: `adoptStoreDaemon` fails the start loudly instead of duplicating
  * the writer, and `servesThisStore` already treats "cannot tell" as "ours".
  */
-function processListing(lister: ProcessLister): string {
+async function processListing(lister: ProcessLister): Promise<string> {
   let last: unknown;
   for (let attempt = 1; attempt <= PS_ATTEMPTS; attempt++) {
     try {
-      return lister();
+      return await lister();
     } catch (error) {
       last = error;
     }
@@ -819,7 +936,10 @@ function processListing(lister: ProcessLister): string {
  * port sweep cannot find these — a daemon that lost a port race is moved to an OS-chosen ephemeral
  * port — and the store, not the port, is what may only ever have ONE writer.
  */
-export function daemonPidsForStore(root: string, lister: ProcessLister = runPs): number[] {
+export async function daemonPidsForStore(
+  root: string,
+  lister: ProcessLister = runPs,
+): Promise<number[]> {
   // A relative or empty root would make the needle match unrelated processes; refuse rather than
   // hand a caller a pid list it may be about to signal.
   if (!isAbsolute(root) || root === '/') {
@@ -827,21 +947,42 @@ export function daemonPidsForStore(root: string, lister: ProcessLister = runPs):
       `daemonPidsForStore needs an absolute project root, got ${JSON.stringify(root)}`,
     );
   }
-  const needle = `surrealkv:${root}/.guide/db`;
-  const listing = processListing(lister);
+  // Compared by realpath, not by spelling: the CLI roots at `process.cwd()`, which macOS hands
+  // back realpath'd (`/private/tmp/X`), while the extension roots at the workspace path (`/tmp/X`).
+  // A literal match missed the other side's daemon, spawned a second writer, and that one died
+  // with `Database at /tmp/X/.guide/db/LOCK is already locked by another process`.
+  const store = canonicalPath(root);
+  const listing = await processListing(lister);
   return listing
     .split('\n')
-    .filter(line => line.includes(needle))
+    .filter(line => {
+      const held = line.match(/surrealkv:(.+)\/\.guide\/db(?:\s|$)/);
+      return held !== null && canonicalPath(held[1]) === store;
+    })
     .map(line => Number(line.trim().split(/\s+/)[0]))
     .filter(pid => Number.isInteger(pid) && pid > 0);
 }
 
+/** `path` with every symlink resolved, or `path` itself when it does not exist (yet). */
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
 /** How this module asks the OS which ports a pid listens on. A parameter only so that both
  * failure arms below can be asserted without a real wedged daemon. */
-export type LsofRunner = (pid: number) => string;
+export type LsofRunner = (pid: number) => Promise<string>;
 
-const runLsof: LsofRunner = pid =>
-  execSync(`lsof -Pan -p ${pid} -iTCP -sTCP:LISTEN`, { encoding: 'utf8', timeout: 2000 });
+const runLsof: LsofRunner = async pid =>
+  (
+    await execFileAsync('lsof', ['-Pan', '-p', String(pid), '-iTCP', '-sTCP:LISTEN'], {
+      encoding: 'utf8',
+      timeout: 2000,
+    })
+  ).stdout;
 
 /**
  * Every TCP port `pid` is LISTENing on — an EMPTY list when it definitively listens on nothing,
@@ -851,17 +992,18 @@ const runLsof: LsofRunner = pid =>
  * shape (see `terminatePid`) and gets its own diagnosis, so collapsing it with "we could not look"
  * — which the old single `catch { return [] }` did — would make that diagnosis lie on any machine
  * without `lsof`. Measured on this machine: `lsof` exits 1 with no output when it ran and found
- * nothing to report, and 127 when the binary is not there, so the exit status separates them.
+ * nothing to report, and `execFile` rejects with `code: 'ENOENT'` when the binary is not there,
+ * so the exit code separates them.
  */
-export function listeningPortsForPid(
+export async function listeningPortsForPid(
   pid: number,
   lsof: LsofRunner = runLsof,
-): number[] | undefined {
+): Promise<number[] | undefined> {
   let out: string;
   try {
-    out = lsof(pid);
+    out = await lsof(pid);
   } catch (error) {
-    return (error as { status?: unknown }).status === 1 ? [] : undefined;
+    return (error as { code?: unknown }).code === 1 ? [] : undefined;
   }
   const ports = out.matchAll(/:(\d+)\s+\(LISTEN\)/g);
   return [...ports].map(match => Number(match[1])).filter(port => Number.isInteger(port));
@@ -941,9 +1083,11 @@ async function adoptStoreDaemon(
 ): Promise<ProjectDaemon | undefined> {
   const deadline = Date.now() + startTimeoutMs();
   for (;;) {
-    const pids = daemonPidsForStore(root);
+    const pids = await daemonPidsForStore(root);
     if (pids.length === 0) return undefined;
-    const holders: StoreHolder[] = pids.map(pid => ({ pid, ports: listeningPortsForPid(pid) }));
+    const holders: StoreHolder[] = await Promise.all(
+      pids.map(async pid => ({ pid, ports: await listeningPortsForPid(pid) })),
+    );
     for (const holder of holders) {
       for (const port of holder.ports ?? []) {
         // `isDaemonAnswering`, not `portServesNamespace`: identity is already settled by the store
@@ -952,6 +1096,7 @@ async function adoptStoreDaemon(
         // comes into existence on first `USE`). What is left to establish is only readiness.
         if (await isDaemonAnswering(port, namespace)) {
           writeRecordedPort(root, port);
+          rememberHolder(root, holder.pid, port);
           return { namespace, port };
         }
       }
@@ -1316,7 +1461,8 @@ export async function connectDb(root: string): Promise<Surreal> {
   keepRootAuth(db);
   await db.use({ namespace, database: DB_NAME });
   opened = { root, port, namespace };
-  // Retried because it is still a write (definitions), and its REPAIR half — the only part that
+  // Retried because it can still write (definitions, when the store's recorded DDL hash is not
+  // this build's — see `applySchema`), and its REPAIR half — the only part that
   // touches task ROWS — is additionally serialised, but ONLY when a read-only probe finds a row
   // that still needs it (`schemaRepairsPending`). On a converged tracker this connect opens no
   // write transaction over `task` at all, so there is nothing to conflict and nothing to queue:

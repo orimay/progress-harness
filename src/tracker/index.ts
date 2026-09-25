@@ -31,6 +31,7 @@ import { clearChangeBell, clearStopRequest, requestStop, stopRequested } from '.
 import {
   appendMessageToTask,
   captureMessage,
+  claimMessageForTriage,
   countTriagingMessages,
   countUnprocessedMessages,
   insertMessage,
@@ -56,15 +57,13 @@ import {
 } from './db/tasks.ts';
 import {
   captureSweptPrompts,
-  deadTranscriptWarning,
-  inspectRememberedTranscript,
   planSweep,
-  rememberTranscript,
   type SweepPlan,
   transcriptPrompts,
 } from './db/transcript.ts';
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
+import { contextCapBanner } from './context-cap.ts';
 import { withStepLog } from './step-log.ts';
 import { printObstaclePrompt, routedAllClear, runStep } from './step.ts';
 import { watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
@@ -76,8 +75,18 @@ interface SeedTask {
   fixedId?: string;
   /** Messages with PINNED ids, so a spec can name one in a request it fixes before the run.
    *  `processed: true` additionally stamps the lifecycle pair, which is the one message state no
-   *  other directive can pin: a message ALREADY out of the queue while its id stays quotable. */
-  fixedMessages?: { id: string; text: string; processed?: boolean }[];
+   *  other directive can pin: a message ALREADY out of the queue while its id stays quotable.
+   *  `finding: true` writes it as a PARKED finding (`author = 'agent'`, not yet approved). */
+  fixedMessages?: {
+    id: string;
+    text: string;
+    processed?: boolean;
+    finding?: boolean;
+    /** Checked out to a live triage lane (`seed-lane`), the state the Tasks view shows disabled. */
+    triaging?: boolean;
+    /** Linked to this task, as `messageTexts` are — a linked message whose id a request can name. */
+    linked?: boolean;
+  }[];
   answer?: string;
   tags?: string[];
   files?: string[];
@@ -367,11 +376,17 @@ async function seedFromFile(db: Surreal, path: string): Promise<void> {
     for (const fm of fixedMessages ?? []) {
       const prev = await latestMessage(db);
       await db.query(
-        `CREATE type::record($mid) SET text = $text, author = 'user'${prev ? ', prev = $prev' : ''}`,
+        `CREATE type::record($mid) SET text = $text, ${fm.finding === true ? "author = 'agent', finding_kind = 'bug'" : "author = 'user'"}${prev ? ', prev = $prev' : ''}`,
         { mid: `message:${fm.id}`, text: fm.text, ...(prev ? { prev: prev.id } : {}) },
       );
       if (fm.processed === true) {
         await markMessageAddressed(db, new RecordId('message', fm.id));
+      }
+      if (fm.triaging === true) {
+        await claimMessageForTriage(db, new RecordId('message', fm.id), 'seed-lane');
+      }
+      if (fm.linked === true) {
+        await appendMessageToTask(db, created.id, new RecordId('message', fm.id));
       }
     }
     for (const text of claudeNoteTexts ?? []) {
@@ -520,7 +535,11 @@ async function dumpMessages(db: Surreal): Promise<void> {
     duplicate_of: m.duplicate_of?.toString(),
     processed_at: m.processed_at ? dateOf(m.processed_at).toISOString() : undefined,
     triage_started_at: m.triage_started_at ? dateOf(m.triage_started_at).toISOString() : undefined,
+    triage_lane: m.triage_lane,
+    user_hold_at: m.user_hold_at ? dateOf(m.user_hold_at).toISOString() : undefined,
     addressed_at: m.addressed_at ? dateOf(m.addressed_at).toISOString() : undefined,
+    approved_at: m.approved_at ? dateOf(m.approved_at).toISOString() : undefined,
+    finding_held_at: m.finding_held_at ? dateOf(m.finding_held_at).toISOString() : undefined,
     acs: m.acs,
     // `?? undefined` keeps a pre-field row (NONE — `DEFINE FIELD` does not backfill) dumping as
     // absent rather than as an empty list, which is the distinction the board reads.
@@ -552,8 +571,7 @@ async function dumpNotes(db: Surreal): Promise<void> {
  * The throwaway project root a `GUIDE_ENGINE=mem` run resolves to when the caller named none.
  *
  * `mem` swaps the DATABASE, but root resolution is a second, independent lookup: every
- * `process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot()` below (and the sweep at the top of every
- * `step`) re-resolved the LIVE repo on its own, so a one-line mem probe run from this package read
+ * `process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot()` below re-resolved the LIVE repo on its own, so a one-line mem probe run from this package read
  * the developer's real `.guide`, swept their remembered transcript into the throwaway db and
  * printed the unprocessed-message banner plus a `MESSAGES_JSON` of real user messages — thousands
  * of tokens of unrelated content, injected into a worker that is forbidden to triage them.
@@ -595,43 +613,6 @@ async function sweptUserIds(
 ): Promise<string[]> {
   const captured = await captureSweptPrompts(db, transcriptPath, plan);
   return captured.map(message => shortId(message.id));
-}
-
-/**
- * Sweep the remembered transcript at the top of every `step`.
- *
- * The hook channels (PreToolUse / Stop / SubagentStop) all live in the PARENT process, and none of
- * them fire while a subagent is working — a worker ran 125 tool calls across 47 minutes and not one
- * sweep happened, so a message the user typed sat uncaptured for the whole run and the worker kept
- * executing a plan the user had already redirected. `step` is the one thing a worker calls
- * constantly, which makes it the only channel that reaches inside a subagent at all.
- *
- * Idempotent by transcript entry uuid and shared with the hook channels through the same swept
- * SET (a `session_state` row now, not a file), so whichever gets there first wins and the other
- * sees nothing. Advisory in every failure mode: a sweep must never be the reason a step fails.
- *
- * `warning` is the one thing that is NOT silent: a pointer whose transcript is missing, deleted or
- * long dead used to return the same empty list as a session where the user simply typed nothing,
- * so the channel could be broken for days without a single line saying so (it was — see
- * `deadTranscriptWarning`). Each caller prints it on the stream that suits it.
- */
-interface SweepReport {
-  ids: string[];
-  warning: string;
-}
-
-async function sweepBeforeStep(db: Surreal): Promise<SweepReport> {
-  try {
-    const root = process.env.GUIDE_PROJECT_ROOT ?? findProjectRoot();
-    const remembered = inspectRememberedTranscript(root);
-    const warning = deadTranscriptWarning(remembered);
-    if (warning !== '') return { ids: [], warning };
-    const plan = await planSweep(db, remembered.path);
-    if (plan.prompts.length === 0) return { ids: [], warning: '' };
-    return { ids: await sweptUserIds(db, remembered.path, plan), warning: '' };
-  } catch {
-    return { ids: [], warning: '' };
-  }
 }
 
 /** The value following a `--flag` on the command line, or undefined when it is absent. */
@@ -724,14 +705,6 @@ async function main(): Promise<void> {
     throw new ExitSignal(0);
   }
 
-  // Write down where the main transcript lives, for the channels the harness never hands a path
-  // to — chiefly `step`, which is the only sweep that reaches inside a running subagent.
-  if (cmd === 'remember-transcript') {
-    const transcriptPath = CLI.argv[3];
-    if (transcriptPath) rememberTranscript(findProjectRoot(), transcriptPath);
-    throw new ExitSignal(0);
-  }
-
   // Structural capture, second channel (see db/transcript.ts): sweep the session transcript for
   // user messages `UserPromptSubmit` never saw — the ones typed while an agent or subagent was
   // already running. Idempotent by transcript entry uuid, so the gates may call it every time.
@@ -760,9 +733,6 @@ async function main(): Promise<void> {
       } else console.log(JSON.stringify({ captured: 0, ids: [] }));
       throw new ExitSignal(0);
     }
-    const root = findProjectRoot();
-    // Record the path for the channels that are never handed one — see rememberTranscript.
-    rememberTranscript(root, transcriptPath);
     // The dedupe set is a row now, so telling "already swept" from "new" needs a connection. A
     // transcript with NO interjections at all still needs none — which is the case the Stop gate
     // hits on every turn of an uninterrupted session, and the reason this check is split out.
@@ -1069,17 +1039,6 @@ async function main(): Promise<void> {
       try {
         const conn = await connectForCli();
         db = conn;
-        // CAPTURE IS PART OF THE CHECK — otherwise the triage lane reports an empty queue for a
-        // message the user has already typed. A message typed while a foreground task worker runs
-        // never reaches UserPromptSubmit (Claude Code records it as a `queued_command` transcript
-        // entry and submits it only when the turn ends) and never reaches a hook either (none fire
-        // inside a subagent, and the blocked parent makes no tool calls), so during that window the
-        // ONLY code still running is a worker's guide-cli calls. Sweeping here is what turns the
-        // user's words into the `message` row this check is about to look for.
-        // stdout here is a JSON payload a subagent parses, so the warning goes to stderr — where
-        // the lane log and a human reading it still see it.
-        const { warning } = await sweepBeforeStep(conn);
-        if (warning !== '') console.error(warning);
         return await watchLane(conn, roleArg);
       } catch (error) {
         const failure = watchFailure(error, roleArg);
@@ -1219,25 +1178,6 @@ async function main(): Promise<void> {
     throw new ExitSignal(1);
   }
   const db = await connectForCli();
-  // Announced BEFORE the page, because the page may be the very thing the message overrules.
-  // The channel WARNING is not that, and it does not belong on stdout at all: a page's FIRST line
-  // is its answer and its LAST is the receipt for what it wrote, and callers (and specs) read both
-  // positions as such — there is no third place in a page's own output for a line about the
-  // transcript pointer. It goes to stderr, where `watch` already sends the same warning: a human
-  // reading the log sees it, and nothing parsing the page has to step over it.
-  const swept = await sweepBeforeStep(db);
-  if (swept.warning !== '') console.error(swept.warning);
-  if (swept.ids.length > 0) {
-    console.log(
-      `⚠ THE USER SENT ${swept.ids.length > 1 ? `${swept.ids.length} MESSAGES` : 'A MESSAGE'} WHILE YOU WERE WORKING — ` +
-        `captured just now as ${swept.ids.map(id => `msg:${id}`).join(', ')}.`,
-    );
-    console.log(
-      'If you are a WORKER: do not triage it and do not widen your task — judge only whether it ' +
-        'changes the task you are executing, and if it does, stop and return saying so.',
-    );
-    console.log('');
-  }
   let code = 0;
   const chained = process.env.GUIDE_ENGINE === 'mem';
   let lastCreated: string | undefined;
@@ -1280,6 +1220,8 @@ async function main(): Promise<void> {
   if (requests.length > 1 && notRun > 0) {
     console.log(`⚠ chain stopped here — ${notRun} request${notRun === 1 ? '' : 's'} not run.`);
   }
+  const cap = contextCapBanner();
+  if (cap) console.log(`\n${cap}`);
 
   // Work completion enforcement: check for incomplete tasks before exit
   const { getSessionExitStatus } = await import('./db/tasks.ts');

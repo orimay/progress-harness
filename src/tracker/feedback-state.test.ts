@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,21 +29,6 @@ const TEST_TIMEOUT_MS = 30_000;
 const root = mkdtempSync(join(tmpdir(), 'harness-feedback-root-'));
 mkdirSync(join(root, '.guide'), { recursive: true });
 
-// A LIVE transcript pointer, so this root represents a normally configured project. Without
-
-// one every run warns on stderr that the sweep has nothing to read — true of an empty
-
-// fixture, and nothing to do with what is under test here, but it would make `stderr`
-
-// non-empty in every case below. The file it points at is empty on purpose: the sweep reads
-
-// it and finds nothing. Where that warning belongs is pinned by note-page-and-help.test.ts.
-
-const transcript = join(root, 'transcript.jsonl');
-
-writeFileSync(transcript, '');
-
-writeFileSync(join(root, '.guide', 'main-transcript'), `${transcript}\n`);
 afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });

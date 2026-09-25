@@ -1,3 +1,4 @@
+import vue from '@vitejs/plugin-vue';
 import { defineConfig } from 'vitest/config';
 
 /** The vendored engine + tracker suites run under vitest; the webview/extension build uses the
@@ -5,11 +6,14 @@ import { defineConfig } from 'vitest/config';
  *  `scripts/activation-smoke.mjs` (a real Node::Module._load patch, since a CJS bundle cannot be
  *  driven through vite-node's module runner). */
 export default defineConfig({
+  // Compiles the `.vue` files the component tests mount. Those tests opt into a DOM per file with
+  // `// @vitest-environment happy-dom`; everything else stays on `node`.
+  plugins: [vue()],
   test: {
     // `src/extension` carries the host-side units that do NOT import `vscode` (the triage
     // supervisor and the worker registry); the modules that do import it are not testable here.
-    // `src/webview` carries only PURE board vocabulary tests (no component rendering — the Vue
-    // components are built by the vite webview config and proven in a real browser).
+    // `src/webview` carries the board vocabulary tests and the component tests (`*.dom.test.ts`,
+    // mounted in happy-dom with @testing-library/vue).
     include: [
       'src/engine/**/*.test.ts',
       'src/extension/**/*.test.ts',

@@ -46,3 +46,27 @@ export function workersRunningText(tally: WorkerTally): string {
     return `${plural(tally.foreign, 'worker')} running in another session — none here`;
   return `${plural(tally.total, 'worker')} running — ${tally.here} here, ${tally.foreign} in another session`;
 }
+
+/** The folder's own name — a path's last segment, whichever separator it uses. */
+function folderName(dir: string): string {
+  return dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+}
+
+/**
+ * WORKERS LEFT RUNNING IN ANOTHER FOLDER — the board was switched away from them and they kept
+ * going. This folder's controls cannot stop them, so what is offered is the folder: opening it is
+ * where they can be watched, and stopped if that is still wanted.
+ */
+export function elsewhereCopy(group: { dir: string; workers: number }): {
+  text: string;
+  label: string;
+  title: string;
+} {
+  const name = folderName(group.dir);
+  const them = group.workers === 1 ? 'it' : 'them';
+  return {
+    text: `${plural(group.workers, 'worker')} still running in ${name}`,
+    label: `Open ${name}`,
+    title: `Switch this board to ${group.dir}, where ${group.workers === 1 ? 'that worker is' : 'those workers are'} running, to watch ${them} or stop ${them} from there. Nothing here stops ${them}.`,
+  };
+}

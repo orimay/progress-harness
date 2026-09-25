@@ -7,9 +7,11 @@
  * Run with the repo root as PROGRESS_HARNESS_ROOT (or the first workspace folder on this machine).
  *     node scripts/activation-smoke.mjs /Users/dmitriibaranov/Projects/private
  *
- * Exits 0 with a readable board snapshot when the real daemon is up; exits 1 on any error.
+ * Exits 0 with a readable board snapshot when the real daemon is up; exits 1 on any error,
+ * including an `ERROR` line in the extension's output channel.
  * No window, no subprocess bridge — this is the in-process host path verified end-to-end.
  */
+import './isolate-host-state.mjs';
 import { createRequire } from 'node:module';
 import Module from 'node:module';
 import { resolve } from 'node:path';
@@ -20,7 +22,11 @@ const ROOT = process.argv[2] || process.env.PROGRESS_HARNESS_ROOT || process.cwd
 const bundle = resolve(fileURLToPath(new URL('..', import.meta.url)), 'dist', 'extension.cjs');
 
 const captured = [];
+// Every line the extension writes to its output channel; activation errors land here, not in a throw.
+const logLines = [];
 const registry = new Map();
+// Settings written through `update`, visible to later `get`/`inspect` calls.
+const written = new Map();
 
 const vscode = {
   commands: {
@@ -37,7 +43,9 @@ const vscode = {
   window: {
     createOutputChannel: () => ({
       name: 'Progress Harness',
-      appendLine() {},
+      appendLine(line) {
+        logLines.push(line);
+      },
       clear() {},
       show() {},
       dispose() {},
@@ -59,6 +67,8 @@ const vscode = {
       return { dispose() {}, id };
     },
     activeTextEditor: undefined,
+    onDidChangeTextEditorSelection: () => ({ dispose() {} }),
+    onDidChangeActiveTextEditor: () => ({ dispose() {} }),
     showInformationMessage: () => undefined,
     showWarningMessage: () => undefined,
     showErrorMessage: () => undefined,
@@ -66,6 +76,7 @@ const vscode = {
   workspace: {
     getConfiguration: () => ({
       get(key, dflt) {
+        if (written.has(key)) return written.get(key);
         if (key === 'mcp.enabled') return false;
         if (key === 'profiles')
           return [{ name: 'default', backend: 'claude', models: ['claude-sonnet-4-5'] }];
@@ -79,6 +90,11 @@ const vscode = {
         if (key === 'workerTimeoutMs') return 180000;
         return dflt;
       },
+      inspect: key => ({ key, globalValue: written.get(key) }),
+      update(key, value) {
+        written.set(key, value);
+        return Promise.resolve();
+      },
     }),
     get workspaceFolders() {
       return [{ uri: { fsPath: ROOT } }];
@@ -91,6 +107,7 @@ const vscode = {
     }),
   },
   ViewColumn: { One: 1 },
+  ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
 };
 
 // Patch require('vscode') inside the CJS bundle.
@@ -157,14 +174,21 @@ const payload = frame?.payload;
 const dev = payload?.dev;
 const requiredDev = [
   'profiles',
-  'roles',
+  'laneChains',
   'activeProfile',
   'accounts',
   'opencodeAvailable',
   'validateEnabled',
   'watchEnabled',
 ];
-if (!payload) {
+// `reportBoardIssue` logs every board error as `ERROR …` and activate() swallows its own throws,
+// so a snapshot frame can still arrive after activation broke: the log is the only witness.
+const errorLines = logLines.filter(line => line.startsWith('ERROR '));
+if (errorLines.length) {
+  console.error(`FAIL: the output channel logged ${errorLines.length} error(s):`);
+  for (const line of errorLines) console.error(`  ${line}`);
+  process.exitCode = 1;
+} else if (!payload) {
   console.error('FAIL: no snapshot frame within timeout');
   process.exitCode = 1;
 } else {
@@ -174,8 +198,8 @@ if (!payload) {
       `FAIL: dev block missing fields: ${missing.join(', ')} (got ${JSON.stringify(dev)})`,
     );
     process.exitCode = 1;
-  } else if (!dev.profiles.length || !dev.roles.length) {
-    console.error(`FAIL: profiles/roles not populated: ${JSON.stringify(dev)}`);
+  } else if (!dev.profiles.length || !dev.laneChains.length) {
+    console.error(`FAIL: profiles/laneChains not populated: ${JSON.stringify(dev)}`);
     process.exitCode = 1;
   } else {
     // Drain-aware stdout write: the JSON is large and a piped consumer may be slow; forcing
@@ -188,3 +212,5 @@ if (!payload) {
     process.exit(0);
   }
 }
+// The live daemon connection keeps the event loop alive: exit explicitly on every failure path.
+process.exit();

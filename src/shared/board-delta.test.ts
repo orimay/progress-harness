@@ -67,13 +67,19 @@ describe('folding a delta back', () => {
         lane: { ...EMPTY_BOARD.lane, paused: false },
       }),
     ],
+    // The boot sequence: a settings-only frame, then the tracker's board, which has no such key.
+    ['the tracker answering the first read', board([], { trackerPending: true }), board([])],
+    ['an error clearing', board([], { error: 'tracker did not answer' }), board([])],
   ];
 
   // The property that makes patching safe at all: the reader ends up holding EXACTLY what the host
-  // holds, never "close enough".
+  // holds, never "close enough". Through JSON, as `postMessage` carries it: a key the host dropped
+  // must not survive on the reader because the transport dropped an `undefined`.
+  const overTheWire = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   for (const [name, before, after] of cases) {
     it(`reproduces the host's snapshot exactly — ${name}`, () => {
-      expect(applyDelta(before, diffSnapshots(before, after)!)).toEqual(after);
+      const folded = applyDelta(before, overTheWire(diffSnapshots(before, after)!));
+      expect(JSON.stringify(folded)).toBe(JSON.stringify(after));
     });
   }
 

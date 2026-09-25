@@ -1,9 +1,10 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { computed } from 'vue';
-  import type { BoardSnapshot, WebviewIntent, WorkerRole } from '../../shared/protocol.ts';
-  import { boardReady, NOT_READ_TITLE } from '../boot';
+  import type { BoardSnapshot, LaneRole, WebviewIntent } from '../../shared/protocol.ts';
+  import { NOT_READ_TITLE, settingsReady } from '../boot';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { backendLabel, modelsLoading } from '../useBoard';
   import LaneChainCard from './LaneChainCard.vue';
@@ -13,7 +14,7 @@
     send: (i: WebviewIntent) => void;
   }>();
 
-  const ROLE_META: { role: WorkerRole; label: string; hint: string }[] = [
+  const ROLE_META: { role: LaneRole; label: string; hint: string }[] = [
     {
       role: 'triage',
       label: 'Triage',
@@ -24,6 +25,11 @@
       role: 'validate',
       label: 'Validate',
       hint: 'independent pass against each task’s acceptance criteria',
+    },
+    {
+      role: 'judge',
+      label: 'Judge',
+      hint: 'rules on a silent or ended worker — empty borrows the validate chain',
     },
   ];
 
@@ -74,8 +80,8 @@
     },
     variants: {
       tone: {
-        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        warn: { pill: STATUS_PILL.fault },
+        ok: { pill: STATUS_PILL.active },
       },
     },
   });
@@ -130,7 +136,7 @@
 
     <div :class="ui.body()">
       <div
-        v-if="!boardReady"
+        v-if="!settingsReady"
         :class="ui.none()"
         :title="NOT_READ_TITLE"
       >

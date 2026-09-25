@@ -6,6 +6,7 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
+  import SelectionToggle from './SelectionToggle.vue';
 
   /**
    * ONE ANSWER CLAUDE GAVE THE USER, and the three things they can do with it: ask something back,
@@ -197,6 +198,7 @@
         :title="`${chord} sends the follow-up; Enter adds a line, so a longer one can be written out first. Filing a task is the button, so it is never one keystroke away.`"
       >
         <b>{{ chord }}</b> asks · <b>Enter</b> starts a new line
+        <SelectionToggle class="ml-1" />
       </span>
       <button
         type="button"

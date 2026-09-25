@@ -68,8 +68,8 @@ describe('nothing that writes is reachable before the first snapshot', () => {
     expect(tasks).toContain('boardReady.value && !!moveNeighbour(');
   });
 
-  it('leaves the tracker-root picker alone — it is the fix for a board that cannot read', () => {
-    expect(read('components/TrackerRootPicker.vue')).not.toContain('boardReady');
+  it('leaves the folder tabs alone — switching folder is the fix for a board that cannot read', () => {
+    expect(read('components/FolderTabStrip.vue')).not.toContain('boardReady');
   });
 
   it('says "not read yet" rather than "none" on the two lists that were empty either way', () => {
@@ -77,6 +77,40 @@ describe('nothing that writes is reachable before the first snapshot', () => {
       const src = read(tab);
       expect(src).toContain('v-if="!boardReady"');
       expect(src).toContain('v-else-if=');
+    }
+  });
+});
+
+describe('the first paint does not wait on the tracker', () => {
+  const host = read('../extension/index.ts');
+
+  it('sends a settings-only frame before the tracker read is awaited', () => {
+    const pending = host.indexOf('if (!s.lastSnapshot) postBoard(sender, trackerPendingSnapshot());');
+    const full = host.indexOf('postBoard(sender, s.lastSnapshot ?? (await boundedSnapshot()));');
+    expect(pending).toBeGreaterThan(-1);
+    expect(full).toBeGreaterThan(pending);
+  });
+
+  it('builds that frame with no tracker read at all', () => {
+    const start = host.indexOf('function trackerPendingSnapshot(): BoardSnapshot {');
+    const body = host.slice(start, host.indexOf('\n}\n', start));
+    expect(body).toContain('trackerPending: true');
+    expect(body).toContain('dev: config.dev');
+    expect(body).not.toMatch(/await|getBoardData|connect\(|connectToRoot/);
+  });
+
+  it('paints settings on that frame and keeps every tracker part loading', () => {
+    const app = read('App.vue');
+    const settings = app.indexOf('settingsReady.value = true;');
+    const gate = app.indexOf('if (snapshot.value.trackerPending) return;');
+    const board = app.indexOf('boardReady.value = true;');
+    expect(settings).toBeGreaterThan(-1);
+    expect(gate).toBeGreaterThan(settings);
+    expect(board).toBeGreaterThan(gate);
+    for (const part of ['components/AccountGroups.vue', 'components/RoleBindings.vue']) {
+      const src = read(part);
+      expect(src).toContain('v-if="!settingsReady"');
+      expect(src).not.toContain('boardReady');
     }
   });
 });

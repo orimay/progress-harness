@@ -239,7 +239,7 @@ describe('the reset is what wakes the lanes', () => {
     // noticed on a spawn path that happens to remember.
     expect(src).toMatch(/function holdAccount\([\s\S]*?scheduleLimitWake\(\);/);
     // And the wake serves the work again rather than only repainting the board.
-    expect(src).toMatch(/function scheduleLimitWake\(\)[\s\S]*?taskSupervisor\?\.retry\(\);/);
+    expect(src).toMatch(/function scheduleLimitWake\(\)[\s\S]*?retryLanes\(s\);/);
     // Re-armed from inside itself, so the second capped account's reset is waited for too.
     expect(src).toMatch(/function scheduleLimitWake\(\)[\s\S]*?scheduleLimitWake\(\);\s*\}/);
   });

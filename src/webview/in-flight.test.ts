@@ -160,6 +160,19 @@ describe('the key a component builds and the key the store builds', () => {
     { built: controlKey('refreshAccounts'), intent: { type: 'refreshAccounts' } },
     { built: controlKey('pickOpencode'), intent: { type: 'pickOpencode' } },
     { built: controlKey('resubscribe'), intent: { type: 'resubscribe' } },
+    { built: controlKey('addFolderTab'), intent: { type: 'addFolderTab' } },
+    {
+      built: controlKey('setTrackerRoot', '/w'),
+      intent: { type: 'setTrackerRoot', dir: '/w' },
+    },
+    {
+      built: controlKey('closeFolderTab', '/w'),
+      intent: { type: 'closeFolderTab', root: '/w' },
+    },
+    {
+      built: controlKey('renameFolderTab', '/w'),
+      intent: { type: 'renameFolderTab', root: '/w', name: 'n' },
+    },
     {
       built: controlKey('moveTask', 't1'),
       intent: { type: 'moveTask', taskId: 't1', after: 't2' },
@@ -184,6 +197,37 @@ describe('the key a component builds and the key the store builds', () => {
     {
       built: controlKey('createTaskFromNote', 'n1'),
       intent: { type: 'createTaskFromNote', noteId: 'n1', ask: '' },
+    },
+    // Keyed on the finding, so deciding one card leaves every other card live.
+    {
+      built: controlKey('approveFinding', 'f1'),
+      intent: { type: 'approveFinding', findingId: 'f1' },
+    },
+    {
+      built: controlKey('dismissFinding', 'f1'),
+      intent: { type: 'dismissFinding', findingId: 'f1' },
+    },
+    // Keyed on the message, so saving one card leaves every other card live.
+    {
+      built: controlKey('editMessage', 'm1'),
+      intent: { type: 'editMessage', messageId: 'm1', text: 'new words' },
+    },
+    {
+      built: controlKey('takeOverMessage', 'm1'),
+      intent: { type: 'takeOverMessage', messageId: 'm1' },
+    },
+    {
+      built: controlKey('releaseMessage', 'm1'),
+      intent: { type: 'releaseMessage', messageId: 'm1' },
+    },
+    // One switch and one box: keyed on the control, never on the value being sent.
+    {
+      built: controlKey('setFindingAutoaccept'),
+      intent: { type: 'setFindingAutoaccept', on: true },
+    },
+    {
+      built: controlKey('setFindingPolicy'),
+      intent: { type: 'setFindingPolicy', policy: 'fix bugs' },
     },
     {
       built: controlKey('parkAnswer', 'q1'),
@@ -305,6 +349,9 @@ const handlerOf = (tag: string): string | undefined => {
  */
 const LOCAL_HANDLERS: Record<string, string[]> = {
   'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)'],
+  // The All tasks list writes NOTHING: its filters are a `computed` over the snapshot on screen,
+  // and a row only moves the view to that task on the Tasks tab.
+  'AllTasksTab.vue': ['clearFilter', 'origin = c.value', 'parent = c.value', 'openTask(t.id)'],
   // Opening and closing the activity log, and asking the failed read to start over. None of them
   // WRITES anything: the dialog's own footer is where the reader watches the read it started, and
   // a busy spinner on the button that opened a modal would be reporting a wait that is already on
@@ -326,15 +373,31 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // always pick manually, then it is saved").
   'LaneChainCard.vue': ['adding = true'],
   // The flow board writes NOTHING: a stop is selected, a task is opened on the Tasks tab, and the
-  // parked stop hands the reader to the Questions tab. All three only move the view.
-  'FlowTab.vue': ['openTask(t.id)', "openTab('questions')"],
+  // parked stop hands the reader to the Questions tab. All three only move the view. The last two
+  // live in the stop's panel, which both the hover card and the pinned panel render.
+  'FlowStopPanel.vue': ['openTask(t.id)', "openTab('questions')"],
+  // The source-task link only moves the view to that task on the Tasks tab. Edit text, Add context
+  // and Cancel only open or close the card's edit form; its Save is the write, and reports it.
+  'FindingCard.vue': ['openTask(finding.taskId)', "openEditor('text')", "openEditor('note')", 'editing = false'],
   // The disclosure, and the link to the task the question is parked on: the second only moves the
   // view to that task on the Tasks tab (`nav.ts`), exactly like the chip on a worker row.
   'QuestionCard.vue': ['expanded = true', 'openTask(question.taskId)'],
   'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)'],
+  // The window's editor-selection switch: a ref in `editor-selection.ts`, never persisted. It only
+  // decides whether the NEXT send carries `withSelection`; that send is the write, and reports it.
+  'SelectionToggle.vue': ['includeSelection = !includeSelection'],
   // The disclosure, and opening an attachment at full size — the second paints the bytes the card
   // has already fetched into the one dialog `App.vue` mounts, and reaches nothing.
-  'TaskRow.vue': ['toggle', 'showFile(file)'],
+  // Closing a context note's edit box writes nothing; Edit, Save and Remove report their writes.
+  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit'],
+  // Asking once more before a guidance entry is removed, and backing out of it; opening and closing
+  // an entry's edit mode. `remove(e.id)`, Save and Regenerate are the writes, and report them.
+  'GuidanceTab.vue': [
+    'confirming = `${g.tag} ${e.id}`',
+    'confirming = null',
+    'startEdit(`${g.tag} ${e.id}`, e)',
+    'stopEdit',
+  ],
   // Taking a pasted image back off a capture that has not been filed, and the four controls of the
   // refine strip at the head of the list. The refine reaches nothing: it is a `computed` over the
   // snapshot already on screen, so there is no write to report and no window in which a second
@@ -355,10 +418,23 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   ],
 };
 
+/**
+ * Handlers that DO reach the host, and report it with `aria-busy`, but stay pressable while they
+ * wait because a second press asks for exactly what the first one did. Exempt from the `:disabled`
+ * check only.
+ */
+const IDEMPOTENT_HANDLERS: Record<string, string[]> = {
+  // Switching to a folder tab. The host's activate is a no-op for the folder already switched to,
+  // and a disabled tab would swallow the double-click that opens its rename box — the first click
+  // of that double-click is what put the switch in flight.
+  'FolderTabStrip.vue': ['activate(tab)'],
+};
+
 describe('every control that writes something reports it on the click', () => {
   for (const file of files) {
     const tags = openingTags(templateOf(readFileSync(file.path, 'utf8')));
     const local = LOCAL_HANDLERS[file.name] ?? [];
+    const idempotent = IDEMPOTENT_HANDLERS[file.name] ?? [];
 
     it(`${file.name}: every click that reaches the host is disabled and aria-busy while it does`, () => {
       const unreported = tags
@@ -378,7 +454,7 @@ describe('every control that writes something reports it on the click', () => {
       const pressable = tags
         .filter(tag => {
           const handler = handlerOf(tag);
-          return handler !== undefined && !local.includes(handler);
+          return handler !== undefined && !local.includes(handler) && !idempotent.includes(handler);
         })
         .filter(tag => !/(^|\s):disabled=/.test(tag))
         .map(tag => handlerOf(tag));
@@ -392,7 +468,8 @@ describe('every control that writes something reports it on the click', () => {
       // A stale exemption is how this guard would quietly stop covering a control: the handler is
       // renamed, the entry keeps matching nothing, and the renamed control is never checked.
       const handlers = tags.map(handlerOf).filter((h): h is string => h !== undefined);
-      for (const entry of local) expect(handlers, `${file.name}: "${entry}"`).toContain(entry);
+      for (const entry of [...local, ...idempotent])
+        expect(handlers, `${file.name}: "${entry}"`).toContain(entry);
     });
   }
 

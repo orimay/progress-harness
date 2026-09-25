@@ -31,7 +31,7 @@ describe('an unread count is never printed as zero', () => {
     ])
       expect(host).toContain(`${key}: counts?.${key} ?? null`);
     // The one count the HOST owns: it is known whether or not the tracker answered.
-    expect(host).toContain('doneSession: doneThisSession()');
+    expect(host).toContain('doneSession: s.activity.doneThisSession()');
   });
 
   it('types those counts as nullable, so a zero cannot be reintroduced silently', () => {

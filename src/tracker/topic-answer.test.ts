@@ -8,7 +8,7 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { isUnresolved } from './db/schema.ts';
 import { findTaskByShortId, insertTask } from './db/tasks.ts';
-import { addTopicEntry, findTopicAnswer } from './db/topics.ts';
+import { addTopicEntry, findTopicAnswer, TRIGGER_TAGS } from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -86,7 +86,7 @@ afterEach(async () => {
 
 describe('a question the carried topic already answers', () => {
   it('answers it from the entry instead of parking it, and hands the worker the words verbatim', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
     const sid = shortId(task.id);
 
@@ -106,7 +106,7 @@ describe('a question the carried topic already answers', () => {
   });
 
   it('leaves the task in_progress — the worker is not interrupted and keeps its lane', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     await step({ ask: COVERED_ASK, page: 'question', role: 'task', task: shortId(task.id) });
@@ -117,7 +117,7 @@ describe('a question the carried topic already answers', () => {
   });
 
   it('never surfaces it to the user — the tracker-wide question queue stays empty', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     await step({ ask: COVERED_ASK, page: 'question', role: 'task', task: shortId(task.id) });
@@ -128,7 +128,7 @@ describe('a question the carried topic already answers', () => {
   });
 
   it('records the answer on the task as a settlement, naming the entry that determined it', async () => {
-    const { entry } = await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    const { entry } = await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     await step({ ask: COVERED_ASK, page: 'question', role: 'task', task: shortId(task.id) });
@@ -144,8 +144,8 @@ describe('a question the carried topic already answers', () => {
   });
 
   it('answers out of the closest carried topic, not whichever one comes first', async () => {
-    await addTopicEntry(db, { tag: PROSE_TAG, text: PROSE_TEXT });
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [PROSE_TAG, UI_TAG], state: 'in_progress' });
 
     await step({ ask: COVERED_ASK, page: 'question', role: 'task', task: shortId(task.id) });
@@ -157,7 +157,7 @@ describe('a question the carried topic already answers', () => {
 
 describe('before the question is asked at all', () => {
   it('shows the carried context while the worker is still composing the ask', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     // The form a worker lands on when it sends `question` before it has written the ask.
@@ -167,7 +167,7 @@ describe('before the question is asked at all', () => {
   });
 
   it('says nothing extra on a task the index carries nothing for', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ state: 'in_progress', tags: ['triage/done'] });
 
     const { out } = await step({ page: 'question', task: shortId(task.id) });
@@ -178,7 +178,7 @@ describe('before the question is asked at all', () => {
 
 describe('a question the index does not cover', () => {
   it('refuses the park and puts the carried context in front of the worker first', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     const { code, out } = await step({
@@ -199,7 +199,7 @@ describe('a question the index does not cover', () => {
   });
 
   it('lets the worker answer from an entry it names itself, still without the user', async () => {
-    const { entry } = await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    const { entry } = await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     const { out } = await step({
@@ -217,8 +217,8 @@ describe('a question the index does not cover', () => {
   });
 
   it('refuses an entry filed under a subject the task does not carry', async () => {
-    const { entry } = await addTopicEntry(db, { tag: PROSE_TAG, text: PROSE_TEXT });
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    const { entry } = await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
 
     const { code, out } = await step({
@@ -235,7 +235,7 @@ describe('a question the index does not cover', () => {
   });
 
   it('parks it for the user once the worker says the context does not answer it', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ tags: [UI_TAG], state: 'in_progress' });
     const sid = shortId(task.id);
 
@@ -258,7 +258,7 @@ describe('a question the index does not cover', () => {
 
 describe('the tasks the index has nothing for', () => {
   it('parks exactly as before when the task carries no indexed tag', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
     const task = await seedTask({ state: 'in_progress', tags: ['triage/done'] });
 
     const { out } = await step({
@@ -274,22 +274,78 @@ describe('the tasks the index has nothing for', () => {
   });
 });
 
+describe('an entry under the `question` trigger tag', () => {
+  const QUESTION_TEXT = 'We strive for the best UI/UX/DX/AX possible';
+
+  it('is offered on a question from a task that does not carry the tag', async () => {
+    await addTopicEntry(db, { tags: ['question'], text: QUESTION_TEXT });
+    const task = await seedTask({ state: 'in_progress', tags: ['triage/done'] });
+
+    const { out } = await step({
+      ask: UNCOVERED_ASK,
+      page: 'question',
+      role: 'task',
+      task: shortId(task.id),
+    });
+
+    expect(out).toContain('NOT parked');
+    expect(out).toContain(QUESTION_TEXT);
+    expect((await reread(task)).state).toBe('in_progress');
+  });
+
+  it('settles the question when the worker answers from it, and the task keeps its lane', async () => {
+    const { entry } = await addTopicEntry(db, { tags: ['question'], text: QUESTION_TEXT });
+    const task = await seedTask({ state: 'in_progress' });
+
+    const { code, out } = await step({
+      ask: UNCOVERED_ASK,
+      page: 'question',
+      role: 'task',
+      task: shortId(task.id),
+      topicId: shortId(entry.id),
+    });
+
+    expect(code).toBe(0);
+    expect(out).toContain('ANSWERED FROM THE INDEX');
+    const after = await reread(task);
+    expect(after.state).toBe('in_progress');
+    const [question] = after.questions ?? [];
+    expect(question.settled).toBe(QUESTION_TEXT);
+    expect(question.settled_by).toContain('question');
+  });
+
+  it('is not auto-settled just because the ask says "question"', async () => {
+    await addTopicEntry(db, { tags: ['question'], text: QUESTION_TEXT });
+    expect(
+      await findTopicAnswer(db, ['question'], 'One question: which migration tool?', {
+        semantic: false,
+      }),
+    ).toBeUndefined();
+  });
+
+  it('is named in the topic help', async () => {
+    const { out } = await step({ help: 'topic' });
+    for (const tag of TRIGGER_TAGS) expect(out).toContain(`"${tag}"`);
+    expect(out).toContain('TRIGGER TAGS');
+  });
+});
+
 describe('findTopicAnswer', () => {
   it('reads only the tags the task carries, never the rest of the index', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
 
     expect(await findTopicAnswer(db, [PROSE_TAG], COVERED_ASK)).toBeUndefined();
     expect((await findTopicAnswer(db, [UI_TAG], COVERED_ASK))?.entry.text).toBe(UI_TEXT);
   });
 
   it('returns nothing rather than a weak match when no entry clears the bar', async () => {
-    await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
 
     expect(await findTopicAnswer(db, [UI_TAG], UNCOVERED_ASK)).toBeUndefined();
   });
 
   it('scores against the ASK, not the task — a task can carry a subject its question is not about', async () => {
-    await addTopicEntry(db, { tag: PROSE_TAG, text: PROSE_TEXT });
+    await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
 
     // The task is about the focus assistant UI; this question is about prose, and the prose topic
     // is the one that answers it.

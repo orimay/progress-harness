@@ -465,3 +465,100 @@ describe('a validator only runs while its task is `validating`', () => {
     await blind.stop();
   });
 });
+
+// USER REPORT, 2026-09-25: switching the board's folder must not stop or hold up work running in
+// the folder being left. The switch stops this lane and re-points `taskState` at the new tracker.
+describe('a folder switch leaves the running validator alone', () => {
+  it('returns from `stop` without waiting for the running validator to exit', async () => {
+    const running = deferred();
+    let exited = false;
+    const sup = createValidateSupervisor({
+      spawn: async () => {
+        await running.promise;
+        exited = true;
+        return ValidateSpawn.worked;
+      },
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await settle();
+    await sup.stop();
+    expect(exited).toBe(false);
+    expect(sup.state()).toBe(ValidateState.stopped);
+    running.resolve();
+    await settle();
+  });
+
+  it('does not signal the old folder validator once the new tracker says its task is gone', async () => {
+    const running = deferred();
+    const stopped: string[] = [];
+    let tracker = 'folder-a';
+    const sup = createValidateSupervisor({
+      spawn: async () => {
+        await running.promise;
+        return ValidateSpawn.worked;
+      },
+      taskState: async () => (tracker === 'folder-a' ? 'validating' : 'gone'),
+      stopWorker: id => stopped.push(id),
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await settle();
+    await sup.stop();
+    tracker = 'folder-b';
+    sup.start();
+    await settle();
+    await sup.enforceClaim();
+    expect(stopped).toEqual([]);
+    running.resolve();
+    await settle();
+    await sup.stop();
+  });
+});
+
+describe('a task the host holds out is never served', () => {
+  it('drops a held-out id without spawning and moves on to the next', async () => {
+    // MEASURED 2026-09-26 on task:aaajausn95c0kcauaa2e: the judge ruled `stop` ~100 times, the park
+    // wrote nothing each time, and this lane re-served the task seconds later. A stop the host
+    // could not park is held out here instead, so the ruling still ends the loop.
+    const seen: string[] = [];
+    const states: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.worked;
+      },
+      heldOut: id => id === 'task:stopped',
+      onState: (_state, detail) => states.push(detail),
+    });
+    sup.start();
+    sup.enqueue('task:stopped');
+    sup.enqueue('task:real');
+    await settle();
+    expect(seen).toEqual(['task:real']);
+    expect(states.some(d => d.includes('task:stopped') && d.includes('held out'))).toBe(true);
+    await sup.stop();
+  });
+
+  it('does not take a held-out id back from the backlog — the lane goes idle instead of spinning', async () => {
+    let reads = 0;
+    const seen: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.worked;
+      },
+      backlog: async () => {
+        reads++;
+        return ['task:stopped'];
+      },
+      heldOut: id => id === 'task:stopped',
+    });
+    sup.start();
+    await settle();
+    expect(seen).toEqual([]);
+    expect(sup.state()).toBe(ValidateState.idle);
+    expect(reads).toBeLessThan(5);
+    await sup.stop();
+  });
+});

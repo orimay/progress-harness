@@ -48,6 +48,7 @@ const dev = (): NonNullable<BoardSnapshot['dev']> => ({
   opencodePath: null,
   validateEnabled: false,
   watchEnabled: true,
+  notifications: { allTasksDone: true, responses: true, questions: true },
 });
 
 const model = (d: BoardSnapshot['dev'], index: number, id: string) =>

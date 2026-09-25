@@ -53,4 +53,16 @@ describe('the Tasks-tab capture box', () => {
     expect(z).toBeGreaterThan(0);
     expect(z).toBeLessThan(10);
   });
+
+  /** User report, 2026-09-26: _"task creation form should always be on the bottom, not glued to the
+   *  last task when few tasks don't fill the scroll area."_ Sticky has nothing to stick against on a
+   *  list too short to scroll; the auto margin in a panel-filling flex column is what does it. */
+  it('rests on the panel floor when the list is too short to scroll', () => {
+    expect(barClasses).toMatch(/\bmt-auto\b/);
+    const app = readFileSync(resolve(import.meta.dirname, 'App.vue'), 'utf8');
+    expect(app).toMatch(/page: 'min-h-screen flex flex-col /);
+    expect(app).toMatch(/main: 'flex-1 /);
+    expect(app).toMatch(/floor: \{\s*true: \{ main: 'flex flex-col' \}/);
+    expect(app).toContain(`ui.main({ floor: activeTab === 'tasks' })`);
+  });
 });

@@ -13,6 +13,21 @@
  * feeding the reactive variable" half: `buildSnapshot` is the SELECT, `snapshot.value` in the
  * webview is the variable, and the pump makes LIVE events and direct calls indistinguishable
  * downstream (both just "repaint now").
+ *
+ * WHY EVERY RUN IS A FULL READ, NOT A PATCH (decided 2026-09-26, kept on purpose):
+ * - The board is mostly DERIVED from the whole set: `readBoard` folds the counts, the next pick,
+ *   each task's children and blockers, and its origins across all rows. A LIVE event carries one
+ *   row. Patching a host-side cache means re-deriving those folds outside the tracker, a second
+ *   definition that drifts from the tracker's own (the same reason `getBoardData` reads the
+ *   lane's pick instead of guessing it).
+ * - One read is one transaction, so every number and list on the board describes the same instant.
+ *   A cache fed by LIVE events has no such guarantee, and a missed event (reconnect, a revived
+ *   session) leaves it quietly wrong until something forces a full read anyway.
+ * - What it costs is already capped: live pushes are debounced (`LIVE_PUSH_DEBOUNCE_MS`) and this
+ *   pump runs at most one read plus one follow-up. The WIRE is already incremental: the frame
+ *   sender diffs snapshots into patches and the webview folds them in (`applyFrame`).
+ * Revisit only if a measured steady-state read is slow enough to lag the board. The only timings
+ * logged so far are cold-start reads (`STARTUP ... readBoard returned`).
  */
 export type SnapshotRun = () => Promise<void>;
 

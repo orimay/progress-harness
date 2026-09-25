@@ -1,10 +1,29 @@
-import type { Surreal } from 'surrealdb';
+import type { RecordId, Surreal } from 'surrealdb';
 import type { AttachmentMeta } from './attachments.ts';
-import type { MessageProvenance } from './messages.ts';
+import type {
+  InboxMessageRow,
+  MessageProvenance,
+  ParkedFindingRow,
+  ResolvedFindingRow,
+  TaskOrigin,
+} from './messages.ts';
 import type { ClaudeNoteRecord, TaskRecord } from './schema.ts';
 import { foldTaskAttachments } from './attachments.ts';
-import { foldTaskMessages, TRIAGING_COUNT_QUERY, UNPROCESSED_COUNT_QUERY } from './messages.ts';
+import {
+  foldTaskMessages,
+  foldTaskOrigins,
+  INBOX_QUERY,
+  PARKED_FINDINGS_QUERY,
+  RESOLVED_FINDINGS_QUERY,
+  TRIAGING_COUNT_QUERY,
+  UNPROCESSED_COUNT_QUERY,
+} from './messages.ts';
 import { ANSWERED_UNACKNOWLEDGED_NOTES_QUERY } from './notes.ts';
+import {
+  FINDING_SETTINGS_QUERY,
+  type FindingSettings,
+  foldFindingSettings,
+} from './settings.ts';
 import {
   type AnsweredQuestion,
   assembleSelectionForest,
@@ -63,9 +82,21 @@ export interface BoardRead {
    * task filed from no message is absent from the map.
    */
   messages: Map<string, MessageProvenance[]>;
+  /** Whether each live task came from the user or from Claude (`foldTaskOrigins`), by
+   *  `task.id.toString()`. Every live task is present. */
+  origins: Map<string, TaskOrigin>;
   questions: OpenQuestion[];
   answered: { page: AnsweredQuestion[]; total: number };
   notes: ClaudeNoteRecord[];
+  /** Findings a worker parked that wait for the user's approval (`listParkedFindings`' set), oldest
+   *  first, each with the one-liner of the task it was found during. */
+  findings: ParkedFindingRow[];
+  /** Findings already approved or dismissed, newest decision first — the Findings tab's audit list. */
+  resolvedFindings: ResolvedFindingRow[];
+  /** Autoaccept and the capture policy (`readFindingSettings`), from the same instant. */
+  findingSettings: FindingSettings;
+  /** Every untriaged message the user can still change (`INBOX_QUERY`), oldest first. */
+  inbox: InboxMessageRow[];
   /**
    * EVERY TASK ROW THIS READ TOUCHED, by `id.toString()` — the live set, the priority-marked set,
    * the whole ancestor closure above them and every blocker they point at.
@@ -94,7 +125,9 @@ interface BoardRows extends SelectionRows {
   questioned: TaskRecord[];
   /**
    * Every message the live tasks were filed from: the attachment refs the file walk needs, AND the
-   * text itself, which the task card shows as the task's provenance (`foldTaskMessages`).
+   * text itself, which the task card shows as the task's provenance (`foldTaskMessages`). Their
+   * ANCESTORS' messages too, with `author`: a child filed from none takes its parent's origin
+   * (`foldTaskOrigins`).
    *
    * The text used to be omitted here on purpose — this walk only wanted the refs. It is read now
    * because the board has a second reader for it, and reading it costs nothing extra: these rows
@@ -105,6 +138,10 @@ interface BoardRows extends SelectionRows {
   /** The attachment rows those refs point at, bytes excluded (`OMIT data`). */
   attachments: AttachmentMeta[];
   notes: ClaudeNoteRecord[];
+  findings: ParkedFindingRow[];
+  resolvedFindings: ResolvedFindingRow[];
+  findingSettings: { id: RecordId; value: string }[];
+  inbox: InboxMessageRow[];
   unprocessed: { count: number }[];
   triaging: { count: number }[];
 }
@@ -123,17 +160,23 @@ LET $blockRefs = array::distinct(array::flatten(array::concat($live, $marked, $a
 LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);
 LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
-LET $msgRefs = array::distinct(array::flatten($live.map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
-LET $messages = (SELECT id, attachments, text, context, created_at, processed_at FROM $msgRefs);
+LET $msgRefs = array::distinct(array::flatten(array::concat($live, $ancestors).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
+LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);
 LET $attRefs = array::distinct(array::flatten($messages.map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
 LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
+LET $findings = (${PARKED_FINDINGS_QUERY});
+LET $resolvedFindings = (${RESOLVED_FINDINGS_QUERY});
+LET $findingSettings = (${FINDING_SETTINGS_QUERY});
+LET $inbox = (${INBOX_QUERY});
 LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
 RETURN {
   live: $live, marked: $marked, ancestors: $ancestors, tally: $tally, inProgress: $inProgress,
   blockers: $blockers, openQuestions: $openQuestions, questioned: $questioned, notes: $notes,
   messages: $messages, attachments: $attachments,
+  findings: $findings, resolvedFindings: $resolvedFindings, findingSettings: $findingSettings,
+  inbox: $inbox,
   unprocessed: $unprocessed, triaging: $triaging
 };
 COMMIT;`;
@@ -168,6 +211,10 @@ const ROW_SETS = [
   'messages',
   'attachments',
   'notes',
+  'findings',
+  'resolvedFindings',
+  'findingSettings',
+  'inbox',
   'unprocessed',
   'triaging',
 ] as const;
@@ -218,9 +265,14 @@ export async function readBoard(
     tasks: dedupeById(rows.live),
     attachments: foldTaskAttachments(rows.live, rows.messages, rows.attachments),
     messages: foldTaskMessages(rows.live, rows.messages),
+    origins: foldTaskOrigins([...rows.live, ...rows.ancestors], rows.messages),
     questions: foldOpenQuestions(rows.openQuestions),
     answered: foldAnsweredUnacknowledged(rows.questioned, answeredPage),
     notes: rows.notes,
+    findings: rows.findings,
+    resolvedFindings: rows.resolvedFindings,
+    findingSettings: foldFindingSettings(rows.findingSettings),
+    inbox: rows.inbox,
     related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers]),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),

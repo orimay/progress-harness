@@ -3,12 +3,15 @@ import { join } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import type {
   MessageAcMet,
+  MessageAuthor,
   MessageContextEntry,
   MessageRecord,
   TaskRecord,
   Timestamp,
 } from './schema.ts';
+import { msOf } from './schema.ts';
 import { guideDirPath, hasGuideDir } from './guide-dir.ts';
+import { readFindingSettings } from './settings.ts';
 import { LIVE_STATES, stripTablePrefix } from './tasks.ts';
 
 /**
@@ -55,12 +58,18 @@ export async function insertMessage(
   db: Surreal,
   text: string,
   context?: MessageContextEntry[],
-  author: 'claude' | 'user' = 'user',
+  author: MessageAuthor = 'user',
   taskContext?: RecordId<'task'>,
+  finding?: { kind: FindingKind; approved: boolean },
 ): Promise<MessageRecord> {
   const prev = await latestMessage(db);
   const setClauses = ['text = $text', 'author = $author'];
   const params: Record<string, unknown> = { text, author };
+  if (finding) {
+    setClauses.push('finding_kind = $finding_kind');
+    params.finding_kind = finding.kind;
+    if (finding.approved) setClauses.push('approved_at = time::now()');
+  }
   if (prev) {
     setClauses.push('prev = $prev');
     params.prev = prev.id;
@@ -194,6 +203,202 @@ export async function captureMessage(
 }
 
 /**
+ * The GUIDANCE door: words the user wrote on the Harness Guidance tab as standing guidance for
+ * agents. Captured like any user message, so triage is woken for it, and flagged so the triage page
+ * asks the worker to split it into topic-index entries — tag, title and rule — itself.
+ */
+export async function captureGuidance(db: Surreal, text: string): Promise<MessageRecord> {
+  const message = await insertMessage(db, text);
+  const [rows] = await db.query<[MessageRecord[]]>('UPDATE $id SET guidance = true RETURN AFTER', {
+    id: message.id,
+  });
+  return rows?.[0] ?? message;
+}
+
+/** What a parked finding reports — the vocabulary the user's capture policy is written against. */
+export const FINDING_KINDS = ['bug', 'failing-test', 'leftover', 'improvement', 'other'] as const;
+export type FindingKind = (typeof FINDING_KINDS)[number];
+
+/**
+ * The PARK door: a worker files something it found that is NOT its task's work — a bug, a failing
+ * test, uncommitted leftovers, an improvement — as a Claude message (`author = 'agent'`). It is
+ * held out of the triage queue until the user approves it, unless the user turned autoaccept on,
+ * in which case it is approved on arrival and triaged like any user message.
+ */
+export async function parkFinding(
+  db: Surreal,
+  text: string,
+  kind: FindingKind,
+  taskContext?: RecordId<'task'>,
+): Promise<MessageRecord> {
+  const { autoaccept } = await readFindingSettings(db);
+  return insertMessage(db, text, undefined, 'agent', taskContext, { kind, approved: autoaccept });
+}
+
+/** A parked finding the user has not decided yet — waiting, or on hold. */
+const UNDECIDED_FINDING_WHERE = "author = 'agent' AND approved_at = NONE AND processed_at = NONE";
+
+/** A parked finding still waiting for the user's approval: undecided and not on hold. */
+const PARKED_FINDING_WHERE = `${UNDECIDED_FINDING_WHERE} AND finding_held_at = NONE`;
+
+/** Every parked finding still waiting for the user's approval, oldest first. */
+export async function listParkedFindings(db: Surreal): Promise<MessageRecord[]> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `SELECT * FROM message WHERE ${PARKED_FINDING_WHERE} ORDER BY created_at ASC, id ASC`,
+  );
+  return rows ?? [];
+}
+
+/** Every finding the user put on hold, oldest first. */
+export async function listHeldFindings(db: Surreal): Promise<MessageRecord[]> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `SELECT * FROM message WHERE ${UNDECIDED_FINDING_WHERE} AND finding_held_at != NONE ORDER BY created_at ASC, id ASC`,
+  );
+  return rows ?? [];
+}
+
+/** A waiting finding as the board paints it: the row plus the one-liner of the task it was found
+ *  during, resolved in the same read. */
+export interface ParkedFindingRow {
+  id: RecordId<'message'>;
+  text: string;
+  finding_kind?: string;
+  /** Set = the user put it on hold (`holdFinding`). */
+  finding_held_at?: Timestamp;
+  /** The user's own context on it (`editFinding`). */
+  finding_note?: string;
+  task_context?: RecordId<'task'>;
+  task_summary?: string;
+  task_title?: string;
+  created_at?: Timestamp;
+}
+
+/** The board's read of the undecided findings (`readBoard`) — waiting and on hold — oldest first. */
+export const PARKED_FINDINGS_QUERY =
+  'SELECT id, text, finding_kind, finding_held_at, finding_note, task_context, task_context.summary AS task_summary, ' +
+  `task_context.title AS task_title, created_at FROM message WHERE ${UNDECIDED_FINDING_WHERE} ` +
+  'ORDER BY created_at ASC, id ASC';
+
+/** A finding that has left the waiting list — approved into triage, or dismissed — as the board's
+ *  audit list paints it. `resolved_at` is when that happened: `approved_at`, else `processed_at`. */
+export interface ResolvedFindingRow extends ParkedFindingRow {
+  approved_at?: Timestamp;
+  /** Set once triage consumed it (or it was dismissed) — an approval can no longer be reversed. */
+  processed_at?: Timestamp;
+  triage_started_at?: Timestamp;
+  verdict_reason?: string;
+  resolved_at: Timestamp;
+}
+
+/** How many decided findings the board reads back. The webview keeps only the ones decided since
+ *  it last reloaded, so this bounds a long-lived tracker's history, not one session's decisions. */
+export const RESOLVED_FINDINGS_LIMIT = 100;
+
+/** The board's read of the decided findings (`readBoard`), newest decision first. */
+export const RESOLVED_FINDINGS_QUERY =
+  'SELECT id, text, finding_kind, finding_note, task_context, task_context.summary AS task_summary, ' +
+  'task_context.title AS task_title, created_at, approved_at, processed_at, triage_started_at, ' +
+  'verdict_reason, ' +
+  '(approved_at ?? processed_at) AS resolved_at FROM message ' +
+  "WHERE author = 'agent' AND (approved_at != NONE OR processed_at != NONE) " +
+  `ORDER BY resolved_at DESC LIMIT ${RESOLVED_FINDINGS_LIMIT}`;
+
+/**
+ * The user approves a parked finding: it enters the triage queue, and the write itself wakes the
+ * triage supervisor's LIVE SELECT on `message`. A held finding may be approved too; the hold goes.
+ * Returns false when the row is not an undecided finding (already approved, dismissed, or not a
+ * finding at all) — nothing is written.
+ */
+export async function approveFinding(db: Surreal, id: RecordId<'message'>): Promise<boolean> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET approved_at = time::now(), finding_held_at = NONE WHERE ${UNDECIDED_FINDING_WHERE} RETURN AFTER`,
+    { id },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
+ * The user dismisses a parked finding: it leaves the queue for good with a user verdict, so the
+ * row stays auditable and is never mistaken for one consumed without a verdict. Same return
+ * contract as `approveFinding`.
+ */
+export async function dismissFinding(
+  db: Surreal,
+  id: RecordId<'message'>,
+  reason?: string,
+): Promise<boolean> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET processed_at = time::now(), addressed_at = time::now(), verdict_by = 'user', verdict_reason = $reason, finding_held_at = NONE WHERE ${UNDECIDED_FINDING_WHERE} RETURN AFTER`,
+    { id, reason: reason || undefined },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
+ * The user reverses an approval: the finding leaves the triage queue and waits for a decision
+ * again. Only while triage has not processed it and no live triage checkout holds it — a finding
+ * triage already turned into a task, or is reading right now, is not taken back. Drops any stale
+ * checkout with it. Returns false (nothing written) when refused.
+ */
+export async function disapproveFinding(
+  db: Surreal,
+  id: RecordId<'message'>,
+  leaseMs: number = TRIAGE_LEASE_MS,
+): Promise<boolean> {
+  const stale = new Date(Date.now() - leaseMs);
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET approved_at = NONE, triage_lane = NONE, triage_started_at = NONE
+     WHERE author = 'agent' AND approved_at != NONE AND processed_at = NONE
+       AND (triage_started_at = NONE OR triage_started_at < $stale)
+     RETURN AFTER`,
+    { id, stale },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
+ * The user puts a waiting finding ON HOLD: out of the waiting list, still out of the triage queue
+ * (it has no `approved_at`), and not dismissed. False when it was not waiting.
+ */
+export async function holdFinding(db: Surreal, id: RecordId<'message'>): Promise<boolean> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET finding_held_at = time::now() WHERE ${PARKED_FINDING_WHERE} RETURN AFTER`,
+    { id },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/** The user takes a finding off hold: it waits for a decision again. False when it was not held. */
+export async function unholdFinding(db: Surreal, id: RecordId<'message'>): Promise<boolean> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET finding_held_at = NONE WHERE ${UNDECIDED_FINDING_WHERE} AND finding_held_at != NONE RETURN AFTER`,
+    { id },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
+ * The user rewrites an undecided finding's text and/or sets the context they add to it (an empty
+ * `note` clears it). Only while it is undecided — waiting or on hold — so triage never reads words
+ * that changed under it; an approval is taken back first. False (nothing written) otherwise.
+ */
+export async function editFinding(
+  db: Surreal,
+  id: RecordId<'message'>,
+  change: { text?: string; note?: string },
+): Promise<boolean> {
+  const sets: string[] = [];
+  if (change.text !== undefined) sets.push('text = $text');
+  if (change.note !== undefined) sets.push('finding_note = $note');
+  if (sets.length === 0) return false;
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET ${sets.join(', ')} WHERE ${UNDECIDED_FINDING_WHERE} RETURN AFTER`,
+    { id, text: change.text, note: change.note || undefined },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
  * Records the triage AC board on the message, so the board is stated ONCE per message instead of
  * being retyped on every triage call. LAST WRITE WINS (unlike the first-touch lifecycle stamps):
  * a triage run legitimately revises its own board — splitting an AC in two, rewording one — and
@@ -322,12 +527,21 @@ export async function markMessageUnprocessed(
  * random, so it does NOT recover which of two same-millisecond rows was captured first (nothing
  * stored can — that is what `prev` is for).
  */
+/**
+ * THE TRIAGE QUEUE, stated once for every reader of it (the list, both counts). A message is
+ * queued while it is untriaged, is not one of Claude's own transcript statements, and — when a
+ * worker PARKED it (`author = 'agent'`) — once the user has approved it (`approved_at`). A parked
+ * finding waiting for approval is therefore neither triage work nor a gate on task work.
+ */
+export const TRIAGE_QUEUE_WHERE =
+  "processed_at = NONE AND (author = NONE OR author != 'claude') AND (author != 'agent' OR approved_at != NONE) AND user_hold_at = NONE";
+
 export async function listUnprocessedMessages(db: Surreal): Promise<MessageRecord[]> {
   // USER messages only (spec Provenance): Claude notes are AX annotations, never asks — they
   // must not clutter the list or trip the no-start gate. `author = NONE` (pre-field rows) counts
   // as user.
   const [rows] = await db.query<[MessageRecord[]]>(
-    "SELECT * FROM message WHERE processed_at = NONE AND (author = NONE OR author != 'claude') ORDER BY created_at ASC, id ASC",
+    `SELECT * FROM message WHERE ${TRIAGE_QUEUE_WHERE} ORDER BY created_at ASC, id ASC`,
   );
   return rows ?? [];
 }
@@ -335,11 +549,47 @@ export async function listUnprocessedMessages(db: Surreal): Promise<MessageRecor
 export const UNPROCESSED_COUNT_QUERY =
   // GROUP ALL is required: without it SurrealDB returns one row per match (each count = 1),
   // so reading row 0 silently caps the tally at 1.
-  "SELECT count() as count FROM message WHERE processed_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+  `SELECT count() as count FROM message WHERE ${TRIAGE_QUEUE_WHERE} GROUP ALL`;
 
 export async function countUnprocessedMessages(db: Surreal): Promise<number> {
   const [result] = await db.query<[{ count: number }[]]>(UNPROCESSED_COUNT_QUERY);
   return result?.[0]?.count ?? 0;
+}
+
+/** The line a requeued message carries back into triage (`MessageRecord.requeue_reason`). */
+export const UNTASKED_REQUEUE_REASON =
+  'Back in triage: this message has acceptance criteria but no task is linked to it, so none of its work was ever filed. Give each criterion a task (extract or link), or close it with an explicit zero-work verdict.';
+
+/**
+ * A MESSAGE WITH CRITERIA BUT NO LINKED TASK IS NOT TRIAGED (user ruling on pux2jx0frv4sundf1k9s).
+ * Finds every processed user message that carries an AC board, links no task in any state, and was
+ * not dispositioned on purpose — a zero-work verdict (`verdict_by`, written by that verdict alone)
+ * or a duplicate (`duplicate_of`) — and puts it back in the triage queue with
+ * `UNTASKED_REQUEUE_REASON`. Archived tasks count as linked: `archive-done` archives every done
+ * task, so reading only live/done links would requeue every finished message.
+ *
+ * Two queries, not a per-message reference lookup, for the reason `listUnaddressedMessages` gives.
+ * Returns the requeued rows.
+ */
+export async function requeueUntaskedMessages(db: Surreal): Promise<MessageRecord[]> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    "SELECT * FROM message WHERE processed_at != NONE AND (author = NONE OR author != 'claude') " +
+      'AND array::len(acs ?? []) > 0 AND duplicate_of = NONE AND verdict_by = NONE',
+  );
+  const candidates = rows ?? [];
+  if (candidates.length === 0) return [];
+  const [linkedRows] = await db.query<[RecordId<'message'>[][]]>(
+    'SELECT VALUE messages FROM task WHERE messages CONTAINSANY $ids',
+    { ids: candidates.map(m => m.id) },
+  );
+  const linked = new Set((linkedRows ?? []).flat().map(id => id.toString()));
+  const untasked = candidates.filter(m => !linked.has(m.id.toString()));
+  if (untasked.length === 0) return [];
+  await db.query(
+    'UPDATE $ids SET processed_at = NONE, addressed_at = NONE, requeue_reason = $reason',
+    { ids: untasked.map(m => m.id), reason: UNTASKED_REQUEUE_REASON },
+  );
+  return untasked;
 }
 
 /**
@@ -467,6 +717,8 @@ export const TRIAGE_LEASE_MS = 15 * 60 * 1000;
  * it and since when, so the refusal can say something the caller can act on. */
 export interface TriageClaim {
   held: boolean;
+  /** The user took the message over to edit it (`takeOverMessage`) — no lane may have it. */
+  byUser?: boolean;
   holder?: string;
   since?: Timestamp;
 }
@@ -495,25 +747,151 @@ export async function claimMessageForTriage(
   const stale = new Date(Date.now() - leaseMs);
   const [won] = await db.query<[MessageRecord[]]>(
     `UPDATE $id SET triage_lane = $lane, triage_started_at = time::now()
-     WHERE triage_lane = NONE OR triage_lane = $lane OR triage_started_at = NONE
-        OR triage_started_at < $stale
+     WHERE user_hold_at = NONE AND (triage_lane = NONE OR triage_lane = $lane
+        OR triage_started_at = NONE OR triage_started_at < $stale)
      RETURN AFTER`,
     { id: messageId, lane, stale },
   );
   if ((won?.length ?? 0) > 0) return { held: true };
   const [rows] = await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id: messageId });
   const holder = rows?.[0];
+  if (holder?.user_hold_at !== undefined) return { held: false, byUser: true };
   return { held: false, holder: holder?.triage_lane, since: holder?.triage_started_at };
+}
+
+/**
+ * THE MESSAGES THE USER CAN STILL CHANGE — every untriaged one that is theirs or a worker's parked
+ * finding (Claude's transcript notes are not asks and stay out), oldest first. The Tasks view
+ * lists these, editable while no triage run holds them (`inboxState`).
+ */
+const INBOX_WHERE = "processed_at = NONE AND (author = NONE OR author != 'claude')";
+
+export interface InboxMessageRow {
+  id: RecordId<'message'>;
+  text: string;
+  author?: MessageAuthor;
+  approved_at?: Timestamp;
+  finding_kind?: string;
+  guidance?: boolean;
+  triage_started_at?: Timestamp;
+  user_hold_at?: Timestamp;
+  created_at?: Timestamp;
+}
+
+export const INBOX_QUERY =
+  'SELECT id, text, author, approved_at, finding_kind, guidance, triage_started_at, user_hold_at, created_at ' +
+  `FROM message WHERE ${INBOX_WHERE} ORDER BY created_at ASC, id ASC`;
+
+/** Where an untriaged message stands for the user: taken over by them, held by a live triage
+ *  checkout (stamped within `TRIAGE_LEASE_MS`), or waiting and free to edit. */
+export type InboxState = 'held' | 'triaging' | 'waiting';
+
+export function inboxState(
+  row: Pick<InboxMessageRow, 'triage_started_at' | 'user_hold_at'>,
+  now: number = Date.now(),
+  leaseMs: number = TRIAGE_LEASE_MS,
+): InboxState {
+  if (row.user_hold_at !== undefined) return 'held';
+  if (row.triage_started_at !== undefined && now - msOf(row.triage_started_at) < leaseMs)
+    return 'triaging';
+  return 'waiting';
+}
+
+/**
+ * The user rewrites an untriaged message. ONE conditional UPDATE, so it can never land under a
+ * triage run that is reading the old words: it is refused while a live checkout holds the row,
+ * unless the user took it over. Returns false (nothing written) when refused or already triaged.
+ */
+export async function editMessageText(
+  db: Surreal,
+  id: RecordId<'message'>,
+  text: string,
+  leaseMs: number = TRIAGE_LEASE_MS,
+): Promise<boolean> {
+  const stale = new Date(Date.now() - leaseMs);
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET text = $text WHERE ${INBOX_WHERE}
+       AND (user_hold_at != NONE OR triage_started_at = NONE OR triage_started_at < $stale)
+     RETURN AFTER`,
+    { id, text, stale },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
+ * The user TAKES A MESSAGE OVER from triage: the checkout is dropped and the row is held out of the
+ * queue until `releaseMessage`, so no lane can claim it back while it is being edited. Stopping
+ * the triage worker already on it is the host's half. False when it is already triaged.
+ */
+export async function takeOverMessage(db: Surreal, id: RecordId<'message'>): Promise<boolean> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET user_hold_at = time::now(), triage_lane = NONE, triage_started_at = NONE
+     WHERE ${INBOX_WHERE} RETURN AFTER`,
+    { id },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/** Hands a taken-over message back to triage. False when it was not held. */
+export async function releaseMessage(db: Surreal, id: RecordId<'message'>): Promise<boolean> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `UPDATE $id SET user_hold_at = NONE WHERE ${INBOX_WHERE} AND user_hold_at != NONE RETURN AFTER`,
+    { id },
+  );
+  return (rows ?? []).length > 0;
+}
+
+/**
+ * The user DELETES an untriaged message. ONE conditional DELETE with `editMessageText`'s guard, so
+ * a triage run reading the row never loses it mid-read: refused while a live checkout holds it,
+ * unless the user took it over. Tasks linking it lose the link through `task.messages`'
+ * `REFERENCE ON DELETE`. Returns false (nothing removed) when refused or already triaged.
+ */
+export async function deleteMessage(
+  db: Surreal,
+  id: RecordId<'message'>,
+  leaseMs: number = TRIAGE_LEASE_MS,
+): Promise<boolean> {
+  const stale = new Date(Date.now() - leaseMs);
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `DELETE $id WHERE ${INBOX_WHERE}
+       AND (user_hold_at != NONE OR triage_started_at = NONE OR triage_started_at < $stale)
+     RETURN BEFORE`,
+    { id, stale },
+  );
+  return (rows ?? []).length > 0;
 }
 
 /**
  * How many messages a triage run currently holds — the triage lane's `active`. Counts only
  * UNPROCESSED messages, so it can never exceed `countUnprocessedMessages`, and a finished triage
  * drops out of it without any clearing write.
+ *
+ * Only a LIVE checkout counts — stamped within `TRIAGE_LEASE_MS`, the same window `inboxState` and
+ * `claimMessageForTriage` read. It used to count every stamp ever written, and a worker that ends
+ * without processing its message leaves its stamp behind, so the board read "Being triaged 4"
+ * beside one triage worker (task scuy1v9jb68cjhx84dr4). The lane clears its own worker's stamp on
+ * the way out (`releaseTriageCheckout`); the window covers a holder that died without that.
  */
 export const TRIAGING_COUNT_QUERY =
   // GROUP ALL for the same reason as `countUnprocessedMessages` — without it every count is 1.
-  "SELECT count() as count FROM message WHERE processed_at = NONE AND triage_started_at != NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+  `SELECT count() as count FROM message WHERE ${TRIAGE_QUEUE_WHERE} AND triage_started_at != NONE AND triage_started_at > time::now() - ${TRIAGE_LEASE_MS / 60000}m GROUP ALL`;
+
+/**
+ * Drops the checkout on a message the triage worker holding it has ENDED on without processing it.
+ * The lane runs one triage worker at a time, so once that worker has returned nobody is reading
+ * the message — without this the dead stamp holds the message for the rest of `TRIAGE_LEASE_MS`.
+ */
+export async function releaseTriageCheckout(
+  db: Surreal,
+  messageId: RecordId<'message'>,
+): Promise<void> {
+  await db.query(
+    `UPDATE $id SET triage_lane = NONE, triage_started_at = NONE
+     WHERE processed_at = NONE AND triage_started_at != NONE`,
+    { id: messageId },
+  );
+}
 
 export async function countTriagingMessages(db: Surreal): Promise<number> {
   const [result] = await db.query<[{ count: number }[]]>(TRIAGING_COUNT_QUERY);
@@ -754,7 +1132,13 @@ export async function getMessagesForTask(
  */
 export type MessageProvenance = Pick<
   MessageRecord,
-  'attachments' | 'context' | 'created_at' | 'id' | 'processed_at' | 'text'
+  | 'attachments'
+  | 'author'
+  | 'context'
+  | 'created_at'
+  | 'id'
+  | 'processed_at'
+  | 'text'
 >;
 
 /**
@@ -796,6 +1180,58 @@ export function foldTaskMessages(
     if (rows.length > 0) found.set(task.id.toString(), rows);
   }
   return found;
+}
+
+/** Who a task came from: a message the user typed, or Claude (a finding it parked, or a task it
+ *  filed on its own). */
+export type TaskOrigin = 'claude' | 'user';
+
+/**
+ * Each task's ORIGIN, by `task.id.toString()`, over rows already read. A task filed from messages
+ * is `user` when any of them is the user's (`author` NONE on pre-field rows counts as the user, as
+ * in every queue reader here), `claude` when all of them are Claude's. A task filed from none — a
+ * child a worker split off — takes the origin of its nearest ancestor that has messages, since a
+ * child is the same kind of work as its parent. No message anywhere up the chain: Claude filed it.
+ *
+ * `tasks` must hold the ancestors too, and `messages` theirs: the board reads both in one instant.
+ */
+export function foldTaskOrigins(
+  tasks: Pick<TaskRecord, 'id' | 'messages' | 'parent'>[],
+  messages: Pick<MessageProvenance, 'author' | 'id'>[],
+): Map<string, TaskOrigin> {
+  const authorById = new Map<string, MessageProvenance['author']>();
+  for (const message of messages)
+    authorById.set(message.id.toString(), message.author);
+  const taskById = new Map<string, (typeof tasks)[number]>();
+  for (const task of tasks) taskById.set(task.id.toString(), task);
+
+  const origins = new Map<string, TaskOrigin>();
+  const originOf = (task: (typeof tasks)[number], seen: Set<string>): TaskOrigin => {
+    const key = task.id.toString();
+    const known = origins.get(key);
+    if (known) return known;
+    // A parent cycle is corrupt data, not a shape to recurse forever on.
+    if (seen.has(key)) return 'claude';
+    seen.add(key);
+    // A ref with no row read is a deleted message, skipped as `foldTaskMessages` skips it.
+    const authors = (task.messages ?? [])
+      .map(ref => ref.toString())
+      .filter(id => authorById.has(id))
+      .map(id => authorById.get(id));
+    const parent = task.parent && taskById.get(task.parent.toString());
+    const origin: TaskOrigin =
+      authors.length > 0
+        ? authors.some(author => author === undefined || author === 'user')
+          ? 'user'
+          : 'claude'
+        : parent
+          ? originOf(parent, seen)
+          : 'claude';
+    origins.set(key, origin);
+    return origin;
+  };
+  for (const task of tasks) originOf(task, new Set());
+  return origins;
 }
 
 // ---------------------------------------------------------------------------

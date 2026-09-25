@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { workersRunningText, workerTally } from './worker-count.ts';
+import { elsewhereCopy, workersRunningText, workerTally } from './worker-count.ts';
 
 const text = (input: Parameters<typeof workerTally>[0]) => workersRunningText(workerTally(input));
 
@@ -57,5 +57,32 @@ describe('the panel counts from that one place', () => {
     expect(src).toContain('workersRunningText(tally.value)');
     // The old status-line count, which is what disagreed with the buttons.
     expect(src).not.toContain('const live = props.agents.filter(a => a.alive).length');
+  });
+});
+
+describe('workers still running in another folder', () => {
+  it('offers to open that folder, and says nothing here stops them', () => {
+    const copy = elsewhereCopy({ dir: '/work/folder-a', workers: 2 });
+    expect(copy.text).toBe('2 workers still running in folder-a');
+    expect(copy.label).toBe('Open folder-a');
+    expect(copy.title).toContain('/work/folder-a');
+    expect(copy.title).toContain('Nothing here stops them');
+    expect(copy.label).not.toMatch(/stop/i);
+  });
+});
+
+describe('the Right Now panel', () => {
+  const panel = readFileSync(new URL('./components/RightNowPanel.vue', import.meta.url), 'utf8');
+  const board = readFileSync(new URL('./components/BoardTab.vue', import.meta.url), 'utf8');
+
+  it('renders an Open button per other folder that emits the folder', () => {
+    expect(panel).toMatch(/v-for="group in elsewhere"/);
+    expect(panel).toMatch(/@click="\$emit\('openRoot', group\.dir\)"/);
+  });
+
+  it('turns that press into a switch of the board’s folder, opened as a preview tab', () => {
+    expect(board).toMatch(
+      /@open-root="send\(\{ type: 'setTrackerRoot', dir: \$event, preview: true \}\)"/,
+    );
   });
 });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable no-empty-function, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return -- see below
+// oxlint-disable no-empty-function, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-call, typescript/no-unsafe-member-access, typescript/no-unsafe-return, typescript/restrict-plus-operands -- see below
 // A dev-only .mjs script: it imports the BUILT bundle and drives it through a hand-made
 // `vscode` stub, so every value here is `any` to the type-aware rules and every stub method
 // is an empty noop on purpose. There are no types at this boundary to check against.
@@ -16,7 +16,7 @@
  * This script encapsulates the working recipe discovered through thirteen documented traps:
  * see vscode-ext/progress-harness/AGENTS.md § "Watching the Board live" for the full story.
  */
-import { execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -28,6 +28,8 @@ const arg = (name, dflt) => {
   return i > 0 ? process.argv[i + 1] : dflt;
 };
 
+/** A workspace this script made itself is torn down on exit; one passed in is left alone. */
+const OWN_WORKSPACE = arg('workspace') === undefined;
 const WORKSPACE = arg('workspace', mkdtempSync(resolve(tmpdir(), 'ph-ws-')));
 const DEBUG_PORT = Number(arg('port', '9345'));
 const USER_DATA = mkdtempSync(resolve(tmpdir(), 'ph-ud-')); // SHORT path required (<103 chars)
@@ -73,13 +75,69 @@ const vscode = spawn(CODE_BIN, args, {
   detached: false,
 });
 
-let cleanup = () => {};
-const onexit = () => {
+// Cleanup: SIGTERM VS Code, then SIGTERM the leftover surreal daemon
+const cleanup = () => {
+  console.error('[watch-board] cleaning up...');
+  try {
+    if (vscode.pid) {
+      process.kill(vscode.pid, 'SIGTERM');
+    }
+  } catch {
+    /* best effort — the cleanup path never fails the run */
+  }
+
+  // Find and kill the surreal daemon for this workspace
+  try {
+    const portFile = resolve(WORKSPACE, '.guide', 'port');
+    const surrealProcs = execSync(`lsof -ti :$(cat "${portFile}" 2>/dev/null || echo 0)`, {
+      encoding: 'utf8',
+    }).trim();
+    if (surrealProcs) {
+      for (const pid of surrealProcs.split('\n')) {
+        try {
+          process.kill(Number(pid), 'SIGTERM');
+        } catch {
+          /* best effort — the cleanup path never fails the run */
+        }
+      }
+    }
+  } catch {
+    // No daemon or port file doesn't exist
+  }
+
+  // The port-file lookup above misses a daemon that had not written `.guide/port` yet (MEASURED
+  // 2026-09-26: `surreal start` processes serving `ph-ws-*` dirs, days old). The daemon's command
+  // line carries its store path, so an own workspace's daemon is stopped by that too.
+  if (OWN_WORKSPACE) {
+    try {
+      execFileSync('pkill', ['-f', `surrealkv:${WORKSPACE}`]);
+    } catch {
+      /* nothing left to stop */
+    }
+  }
+
+  // Clean up temp directories
+  for (const dir of OWN_WORKSPACE ? [USER_DATA, WORKSPACE] : [USER_DATA]) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best effort — the cleanup path never fails the run */
+    }
+  }
+};
+
+// Every failure after launch goes through here, so a failed run never leaves VS Code running
+const fail = (...msg) => {
+  console.error('FAIL:', ...msg);
   cleanup();
   process.exit(1);
 };
-process.on('SIGINT', onexit);
-process.on('SIGTERM', onexit);
+process.on('SIGINT', () => {
+  fail('interrupted');
+});
+process.on('SIGTERM', () => {
+  fail('terminated');
+});
 
 // Wait for VS Code to be ready (~25s in practice, allow 40s)
 const LAUNCH_TIMEOUT = 40_000;
@@ -103,8 +161,7 @@ async function waitForReady() {
     }
     await new Promise(r => setTimeout(r, 1000));
   }
-  console.error('FAIL: VS Code did not become ready within timeout');
-  process.exit(1);
+  fail('VS Code did not become ready within timeout');
 }
 
 const targetList = await waitForReady();
@@ -115,8 +172,7 @@ const workbench = targetList.find(
   t => t.type === 'page' && t.title?.includes('[Extension Development Host]'),
 );
 if (!workbench) {
-  console.error('FAIL: no workbench target found');
-  process.exit(1);
+  fail('no workbench target found');
 }
 
 console.error('[watch-board] opening Board via CDP...');
@@ -154,8 +210,10 @@ async function cdpEval(wsUrl, expression) {
         });
       };
 
-      // Trap 6: Page.bringToFront required before clicks work
+      // Trap 6: Page.bringToFront required before clicks work. Webview (iframe) targets reject
+      // it as not top-level; they need no focus, so that error is ignored.
       send('Page.bringToFront')
+        .catch(() => {})
         .then(() => send('Runtime.enable'))
         // Trap 13: Use `var` or IIFE to avoid global scope pollution across calls
         .then(() =>
@@ -164,41 +222,46 @@ async function cdpEval(wsUrl, expression) {
             returnByValue: true,
           }),
         )
-        .then(result => {
+        // Runtime.evaluate answers `{ result: RemoteObject, exceptionDetails? }`: unwrap to the value
+        .then(({ result, exceptionDetails }) => {
           ws.close();
-          resolve(result);
+          if (exceptionDetails) {
+            reject(new Error(exceptionDetails.exception?.description ?? exceptionDetails.text));
+          } else {
+            resolve(result.value);
+          }
         })
         .catch(reject);
     };
   });
 }
 
-// Click the Progress activity bar item to open the Board view
-// Wait a bit for the extension to register the activity bar item
-await new Promise(r => setTimeout(r, 3000));
-
+// Click the Progress activity bar item to open the Board view. The item appears only once the
+// extension registers its view container, so poll for it instead of guessing a delay.
 const clickScript = `
-  const items = [...document.querySelectorAll('.activitybar .action-item a, .activitybar .action-item .action-label')];
-  const progressItem = items.find(e => {
-    const label = e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent;
-    return label && label.includes('Progress');
-  });
+  const items = [...document.querySelectorAll('.activitybar [aria-label]')];
+  const progressItem = items.find(e => /progress/i.test(e.getAttribute('aria-label')));
   if (progressItem) {
     progressItem.click();
     return 'clicked';
   }
-  return 'not found: ' + items.map(e => e.getAttribute('aria-label') || e.textContent).join(', ');
+  return 'not found among: ' + items.map(e => e.getAttribute('aria-label')).join(', ');
 `;
 
-try {
-  const clickResult = await cdpEval(workbench.webSocketDebuggerUrl, clickScript);
-  if (clickResult.value !== 'clicked') {
-    console.error('FAIL: Progress activity bar item not found:', clickResult.value);
-    process.exit(1);
+const CLICK_TIMEOUT = 20_000;
+const clickDeadline = Date.now() + CLICK_TIMEOUT;
+let clickResult;
+while (Date.now() < clickDeadline) {
+  try {
+    clickResult = await cdpEval(workbench.webSocketDebuggerUrl, clickScript);
+  } catch (err) {
+    fail('could not click Progress item:', err.message);
   }
-} catch (err) {
-  console.error('FAIL: could not click Progress item:', err.message);
-  process.exit(1);
+  if (clickResult === 'clicked') break;
+  await new Promise(r => setTimeout(r, 500));
+}
+if (clickResult !== 'clicked') {
+  fail('Progress activity bar item', clickResult);
 }
 
 // Trap 7: The Board webview shows up as its own target AFTER the view is opened
@@ -220,8 +283,7 @@ while (Date.now() < boardDeadline) {
 }
 
 if (!boardTarget) {
-  console.error('FAIL: Board webview did not appear within timeout');
-  process.exit(1);
+  fail('Board webview did not appear within timeout');
 }
 
 // Note 1: The Board may show "offline / no profiles" for the first few seconds while the daemon starts.
@@ -242,55 +304,15 @@ const readBoardScript = `
 console.error('[watch-board] reading Board content...');
 let boardText;
 try {
-  const result = await cdpEval(boardTarget.webSocketDebuggerUrl, readBoardScript);
-  boardText = result.value;
+  boardText = await cdpEval(boardTarget.webSocketDebuggerUrl, readBoardScript);
 } catch (err) {
-  console.error('FAIL: could not read Board content:', err.message);
-  process.exit(1);
+  fail('could not read Board content:', err.message);
 }
 
 // Print the Board content
 console.log('\n=== BOARD CONTENT ===');
 console.log(boardText);
 console.log('=== END BOARD CONTENT ===\n');
-
-// Cleanup: SIGTERM VS Code, then SIGTERM the leftover surreal daemon
-cleanup = () => {
-  console.error('[watch-board] cleaning up...');
-  try {
-    if (vscode.pid) {
-      process.kill(vscode.pid, 'SIGTERM');
-    }
-  } catch {
-    /* best effort — the cleanup path never fails the run */
-  }
-
-  // Find and kill the surreal daemon for this workspace
-  try {
-    const portFile = resolve(WORKSPACE, '.guide', 'port');
-    const surrealProcs = execSync(`lsof -ti :$(cat "${portFile}" 2>/dev/null || echo 0)`, {
-      encoding: 'utf8',
-    }).trim();
-    if (surrealProcs) {
-      for (const pid of surrealProcs.split('\n')) {
-        try {
-          process.kill(Number(pid), 'SIGTERM');
-        } catch {
-          /* best effort — the cleanup path never fails the run */
-        }
-      }
-    }
-  } catch {
-    // No daemon or port file doesn't exist
-  }
-
-  // Clean up temp directories
-  try {
-    rmSync(USER_DATA, { recursive: true, force: true });
-  } catch {
-    /* best effort — the cleanup path never fails the run */
-  }
-};
 
 cleanup();
 process.exit(0);

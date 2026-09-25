@@ -62,6 +62,7 @@ const dev = (
   opencodePath: '/opt/homebrew/bin/opencode',
   validateEnabled: false,
   watchEnabled: false,
+  notifications: { allTasksDone: true, responses: true, questions: true },
 });
 
 describe('accountGroups', () => {

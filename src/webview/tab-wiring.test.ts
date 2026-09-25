@@ -24,8 +24,11 @@ describe('every tab is wired end to end', () => {
       'board',
       'flow',
       'tasks',
+      'all',
       'questions',
       'answers',
+      'findings',
+      'guidance',
       'profiles',
     ]);
   });

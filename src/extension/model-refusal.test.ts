@@ -144,9 +144,9 @@ describe('the lanes are wired to it', () => {
     // The order is the whole fix: `ruleOnStalledExit` increments the exit streak and writes a note
     // or a question onto the task, which is a statement about the task. A single refusal is not.
     for (const lane of ['task', 'triage', 'validate']) {
-      expect(host).toMatch(new RegExp(`reportModelRefusal\\(\\{\\s*lane: '${lane}'`));
+      expect(host).toMatch(new RegExp(`reportModelRefusal\\(s, \\{\\s*lane: '${lane}'`));
     }
-    const refusalAt = host.search(/reportModelRefusal\(\{\s*lane: 'task'/);
+    const refusalAt = host.search(/reportModelRefusal\(s, \{\s*lane: 'task'/);
     const judgeAt = host.indexOf('const ruled = await ruleOnStalledExit');
     expect(refusalAt).toBeGreaterThan(-1);
     expect(refusalAt).toBeLessThan(judgeAt);
@@ -155,7 +155,7 @@ describe('the lanes are wired to it', () => {
   it('reports a refused TRIAGE run too, the lane with no judge to protect', () => {
     // `runnable`, not the lane's binding: a refusal is recorded against the account that ACTUALLY
     // ran, which differs from the binding whenever a stand-in is covering a capped one.
-    expect(host).toMatch(/reportModelRefusal\(\{\s*lane: 'triage',\s*assignment: runnable,/);
+    expect(host).toMatch(/reportModelRefusal\(s, \{\s*lane: 'triage',\s*assignment: runnable,/);
   });
 
   it('retries a lone refusal and only hands a STREAK to the judge, with the refusals named', () => {

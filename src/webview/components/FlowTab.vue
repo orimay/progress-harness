@@ -3,8 +3,9 @@
   import { Handle, type NodeMouseEvent, Position, useVueFlow, VueFlow } from '@vue-flow/core';
   import '@vue-flow/core/dist/style.css';
   import { tv } from 'tailwind-variants';
-  import { PROSE_MEASURE, SURFACE } from '../hierarchy';
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+  import { STATUS_BORDER, STATUS_TEXT } from '../status-palette';
+  import { PROSE_MEASURE } from '../hierarchy';
+  import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import {
@@ -15,7 +16,8 @@
     flowSummary,
     layoutFor,
   } from '../flow-graph';
-  import { openTab, openTask } from '../nav';
+  import { type Box, hoverIntent, hoverPlacement, type HoverPlacement } from '../flow-hover';
+  import FlowStopPanel from './FlowStopPanel.vue';
 
   /**
    * THE SAME BOARD, READ AS A PATH INSTEAD OF A PILE.
@@ -55,6 +57,48 @@
   const onNodeClick = ({ node }: NodeMouseEvent) => {
     selected.value = selected.value === node.id ? null : node.id;
   };
+
+  /**
+   * THE STOP UNDER THE POINTER, and where its card floats. The card is the pinned panel's list
+   * brought to the stop, so a reader sees what is standing there without clicking — and it waits
+   * out the trip from the stop to itself (`hoverIntent`), so its task links can be clicked.
+   *
+   * Teleported to `body` and placed in window coordinates: the canvas clips its overflow, and a
+   * card inside it was cut off at the edge exactly where the pipeline ends.
+   */
+  const HOVER_CARD = { width: 288, maxHeight: 420 };
+  const hovered = ref<null | { id: string; at: HoverPlacement }>(null);
+  const hover = hoverIntent<{ id: string; at: HoverPlacement }>(v => (hovered.value = v));
+  // The pinned panel already shows the pinned stop; a second copy floating beside it says nothing.
+  const hoverStop = computed(() => {
+    const h = hovered.value;
+    if (!h || h.id === selected.value) return null;
+    const data = nodes.value.find(n => n.id === h.id)?.data;
+    return data ? { data, at: h.at } : null;
+  });
+  const onCardEnter = (id: string, e: MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const anchor: Box = { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    hover.enter({ id, at: hoverPlacement(anchor, viewport, HOVER_CARD) });
+  };
+  const hoverStyle = (at: HoverPlacement) => ({
+    left: `${at.left}px`,
+    top: at.top === undefined ? undefined : `${at.top}px`,
+    bottom: at.bottom === undefined ? undefined : `${at.bottom}px`,
+    maxHeight: `${at.maxHeight}px`,
+  });
+  // Placed in window coordinates, so anything that moves the stop out from under it closes it.
+  const onKey = (e: KeyboardEvent) => e.key === 'Escape' && hover.close();
+  onMounted(() => {
+    window.addEventListener('scroll', hover.close, true);
+    window.addEventListener('keydown', onKey);
+  });
+  onBeforeUnmount(() => {
+    hover.dispose();
+    window.removeEventListener('scroll', hover.close, true);
+    window.removeEventListener('keydown', onKey);
+  });
 
   // THE WHOLE PIPELINE STAYS IN VIEW, AT A SIZE THE READER CAN READ. Opening the panel beside the
   // graph takes a quarter of the room away, and a graph that was exactly fitted is then cut off
@@ -126,6 +170,8 @@
     void nextTick(measureBody);
     window.addEventListener('resize', measureBody);
   });
+  // The shell keeps this tab alive while another is open, and a resize then measured it detached.
+  onActivated(() => void nextTick(measureBody));
   onBeforeUnmount(() => window.removeEventListener('resize', measureBody));
 
   const countText = (data: FlowNodeData) => (data.count === null ? '—' : String(data.count));
@@ -162,25 +208,18 @@
       value: 'text-xl font-semibold tabular-nums leading-none',
       label: 'text-[12px] font-medium text-zinc-200 mt-1 leading-tight',
       hint: 'text-[11px] text-zinc-400 leading-tight',
-      also: 'text-[11px] text-violet-300 mt-1',
-      workers: 'text-[10px] text-sky-300 mt-1',
-      // `space-y-0`: this list sets its own gaps per child, and the panel token's rhythm would
-      // double them. The token is still what draws it, so the middle rung lives in ONE place.
-      side: `${SURFACE.panel} space-y-0 w-full lg:w-64 shrink-0 overflow-y-auto max-h-48 lg:max-h-none`,
-      sideTitle: 'text-xs font-semibold text-zinc-300',
-      sideHint: 'text-[11px] text-zinc-400 mt-1',
-      taskBtn:
-        'w-full text-left text-[12px] text-zinc-300 hover:text-white hover:bg-zinc-800 rounded px-2 py-1 line-clamp-2',
+      also: `text-[11px] ${STATUS_TEXT.question} mt-1`,
+      workers: `text-[10px] ${STATUS_TEXT.active} mt-1`,
       legend: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
-      fit: 'rounded-lg border border-zinc-800/70 bg-zinc-950/80 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800',
     },
     variants: {
       tone: {
-        open: { card: 'border-amber-500/40', value: 'text-amber-300' },
-        active: { card: 'border-sky-500/40', value: 'text-sky-300' },
-        done: { card: 'border-emerald-500/40', value: 'text-emerald-300' },
-        question: { card: 'border-violet-500/40', value: 'text-violet-300' },
-        neutral: { card: 'border-zinc-700/60', value: 'text-zinc-300' },
+        open: { card: STATUS_BORDER.open, value: STATUS_TEXT.open },
+        active: { card: STATUS_BORDER.active, value: STATUS_TEXT.active },
+        blocked: { card: STATUS_BORDER.blocked, value: STATUS_TEXT.blocked },
+        question: { card: STATUS_BORDER.question, value: STATUS_TEXT.question },
+        done: { card: STATUS_BORDER.done, value: STATUS_TEXT.done },
+        neutral: { card: STATUS_BORDER.neutral, value: STATUS_TEXT.neutral },
       },
       /**
        * A zero is real information, but it must not shout as loudly as a number that needs acting
@@ -196,9 +235,22 @@
         true: { value: 'text-zinc-450', card: 'border-zinc-800/60 bg-zinc-900/40', label: 'text-zinc-400' },
         false: {},
       },
+      /**
+       * A worker is running at this stop — the one place on the graph where something is happening
+       * now. Lit whatever the count says: a triage worker adding your context to a task holds no
+       * message, and the stop read 0 and stepped back while it ran (`FlowNodeData.live`).
+       */
+      live: {
+        true: {
+          // Green, the `active` hue: a worker at a stop is the same fact as an active task.
+          card: 'border-emerald-400 bg-emerald-950/50 shadow-[0_0_0_1px_rgb(52_211_153/0.5),0_0_16px_rgb(52_211_153/0.35)]',
+          label: 'text-emerald-100',
+        },
+        false: {},
+      },
       picked: { true: { card: 'ring-1 ring-sky-400/70' }, false: {} },
     },
-    defaultVariants: { tone: 'neutral', zero: false, picked: false },
+    defaultVariants: { tone: 'neutral', zero: false, live: false, picked: false },
   });
   const ui = uiFn();
 </script>
@@ -219,7 +271,8 @@
         {{ summary }}
       </p>
       <p :class="ui.legend()">
-        Click a stop to see what is standing there · dashed arrows are the ways back
+        Hover a stop to see what is standing there, click to keep it open · dashed arrows are the
+        ways back
       </p>
     </div>
 
@@ -243,11 +296,16 @@
             :nodes-draggable="false"
             :nodes-connectable="false"
             :edges-updatable="false"
+            :zoom-on-scroll="false"
+            :zoom-on-pinch="false"
+            :zoom-on-double-click="false"
+            :pan-on-drag="false"
             :min-zoom="0.2"
             :max-zoom="1.6"
             fit-view-on-init
             class="h-full w-full"
             @node-click="onNodeClick"
+            @move-start="hover.close"
           >
             <template #node-stop="{ id, data }">
               <!-- Invisible, one pair per side: an arrow takes the short way round (see
@@ -273,13 +331,16 @@
                 :class="
                   ui.card({
                     tone: data.stop.tone,
-                    zero: data.count === null || data.count === 0,
+                    zero: data.quiet,
+                    live: data.live,
                     picked: selected === id,
                   })
                 "
                 :style="{ width: `${layout.width}px` }"
+                @mouseenter="onCardEnter(id, $event)"
+                @mouseleave="hover.leave"
                 :title="nodeTitle(data)"
-                :aria-label="`${data.stop.label}: ${data.count ?? 'not read'} — ${nodeTitle(data)}`"
+                :aria-label="`${data.stop.label}: ${data.count ?? 'not read'}${data.live ? ', a worker is running here' : ''} — ${nodeTitle(data)}`"
               >
                 <div
                   :class="
@@ -291,7 +352,7 @@
                 >
                   {{ countText(data) }}
                 </div>
-                <div :class="ui.label({ zero: data.count === null || data.count === 0 })">
+                <div :class="ui.label({ zero: data.quiet, live: data.live })">
                   {{ data.stop.label }}
                 </div>
                 <div :class="ui.hint()">{{ data.stop.hint }}</div>
@@ -319,59 +380,24 @@
         </div>
       </div>
 
-      <aside
+      <FlowStopPanel
         v-if="openStop"
-        :class="ui.side()"
-      >
-        <h2 :class="ui.sideTitle()">{{ openStop.stop.label }}</h2>
-        <p :class="ui.sideHint()">{{ openStop.stop.title }}</p>
-
-        <!-- Messages never reach this side of the bridge, so a stop that holds them says so
-             rather than showing an empty list, which would read as "there are none". -->
-        <p
-          v-if="openStop.stop.holds === 'messages'"
-          :class="ui.sideHint()"
-        >
-          These are messages, not tasks — there is nothing to open until triage has filed them.
-        </p>
-        <template v-else>
-          <p
-            v-if="openStop.tasks.length === 0"
-            :class="ui.sideHint()"
-          >
-            {{
-              openStop.count === null
-                ? 'Not read — the tracker did not answer for this snapshot.'
-                : 'No tasks from this board are standing here.'
-            }}
-          </p>
-          <div
-            v-else
-            class="mt-2 space-y-0.5"
-          >
-            <button
-              v-for="t in openStop.tasks"
-              :key="t.id"
-              type="button"
-              :class="ui.taskBtn()"
-              :title="`Open ${t.id} on the Tasks tab`"
-              @click="openTask(t.id)"
-            >
-              {{ t.summary || t.ask }}
-            </button>
-          </div>
-        </template>
-
-        <button
-          v-if="openStop.stop.key === 'parked'"
-          type="button"
-          :class="[ui.fit(), 'mt-3']"
-          title="Answer the questions holding these tasks still."
-          @click="openTab('questions')"
-        >
-          Answer the questions →
-        </button>
-      </aside>
+        :data="openStop"
+        :agents="snapshot.agents ?? []"
+      />
     </div>
+
+    <Teleport to="body">
+      <FlowStopPanel
+        v-if="hoverStop"
+        :data="hoverStop.data"
+        :agents="snapshot.agents ?? []"
+        floating
+        class="fixed z-50"
+        :style="hoverStyle(hoverStop.at)"
+        @mouseenter="hover.keep"
+        @mouseleave="hover.leave"
+      />
+    </Teleport>
   </div>
 </template>

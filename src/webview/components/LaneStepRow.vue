@@ -1,7 +1,8 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { computed } from 'vue';
-  import type { LaneStep, ModelInfo, Profile, WorkerRole } from '../../shared/protocol.ts';
+  import type { LaneRole, LaneStep, ModelInfo, Profile } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import {
     backendLabel,
@@ -14,7 +15,7 @@
   import ModelEffortPicker from './ModelEffortPicker.vue';
 
   const props = defineProps<{
-    role: WorkerRole;
+    role: LaneRole;
     /** Which lane this row belongs to, in the words the screen uses ("task worker"). */
     lane: string;
     index: number;
@@ -108,10 +109,10 @@
     },
     variants: {
       tone: {
-        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        warn: { pill: STATUS_PILL.fault },
         saving: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
-        off: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
-        runs: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        off: { pill: STATUS_PILL.disabled },
+        runs: { pill: STATUS_PILL.active },
         standby: { pill: 'bg-zinc-500/10 text-zinc-300 border-zinc-600' },
       },
     },

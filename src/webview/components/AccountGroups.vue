@@ -16,7 +16,7 @@
    */
   import { computed } from 'vue';
   import type { BoardSnapshot } from '../../shared/protocol.ts';
-  import { boardReady, NOT_READ_TITLE } from '../boot';
+  import { NOT_READ_TITLE, settingsReady } from '../boot';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { accountGroups } from '../useBoard';
   import AccountRow from './AccountRow.vue';
@@ -64,7 +64,7 @@
     <!-- "None found" is a conclusion, and it needs a read behind it: before the first snapshot
          this panel has no `dev` block at all, and saying no CLI is installed would be a guess. -->
     <div
-      v-if="!boardReady"
+      v-if="!settingsReady"
       :class="ui.empty()"
       :title="NOT_READ_TITLE"
     >

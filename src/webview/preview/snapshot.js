@@ -3,6 +3,7 @@
 //   ?running=1 -> a task worker is alive in the task lane (exercises the runtime-switch wording)
 //   ?noroot=1  -> the board is pointed at a nested folder that has NO tracker (empty counts, and
 //                 the root picker offering the ancestors/descendants that do have one)
+//   ?elsewhere=1 -> a worker is still running in another folder (the board offers to open it)
 //   ?long=1    -> the next task has a very long summary (the Continue work button's worst case at
 //                 sidebar width — it must stay inside the panel)
 (function () {
@@ -10,6 +11,7 @@
   const paused = q.get('paused') !== '0';
   const running = q.get('running') === '1';
   const longSummary = q.get('long') === '1';
+  const elsewhere = q.get('elsewhere') === '1';
   // The root picker's list, in the order the host enumerates it: the current folder, then parents
   // that hold a .guide (nearest first), then children that hold one (nearest first).
   const noroot = q.get('noroot') === '1';
@@ -117,6 +119,20 @@
     root: here,
     rootHasTracker: !noroot,
     roots,
+    // The open folder tabs: the active one, one renamed with an agent working, one with questions.
+    tabs: [
+      { root: here, name: here.split('/').pop(), renamed: false, preview: false, active: true, working: running, questions: 2 },
+      {
+        root: `${repo}/apps/focus-assistant`,
+        name: 'Focus PWA',
+        renamed: true,
+        preview: false,
+        active: false,
+        working: true,
+        questions: null,
+      },
+      { root: `${repo}/packages/guide-cli`, name: 'guide-cli', renamed: false, preview: true, active: false, working: false, questions: 1 },
+    ],
     error: null,
     counts: noroot
       ? {
@@ -219,6 +235,27 @@
                 supersededBy: 'dx45af07',
                 measuredThen: false,
               },
+            ],
+            // WHAT THE WORKERS LOGGED on it — one of each kind, and one line with no stamp.
+            workLog: [
+              {
+                at: '2026-09-24T09:12:40.000Z',
+                kind: 'finding',
+                text:
+                  'The effort control already lives in `LaneHeader.vue`; the model list comes from ' +
+                  'the account roster, not from settings.',
+              },
+              {
+                at: '2026-09-24T09:20:05.000Z',
+                kind: 'decision',
+                text: 'Greyed while a worker runs instead of hidden, so the choice stays readable.',
+              },
+              {
+                at: '2026-09-24T09:41:57.000Z',
+                kind: 'progress',
+                text: 'Built the picker, wired it to `setModel`, ran the suite: 3 failed, 212 passed.',
+              },
+              { kind: 'progress', text: 'Handed back for validation.' },
             ],
             // WHAT WAS ACTUALLY SAID to cause this task. Both lifecycle states, because the card
             // paints them differently and neither may be assumed of the other: linking IS triage in
@@ -550,6 +587,7 @@
       validate: paused ? 'paused' : 'idle',
       validatePending: 0,
       waitingAgent: running ? 'guide-worker' : null,
+      elsewhere: elsewhere ? [{ dir: `${repo}/apps/pwa`, workers: 1 }] : [],
       // A root with no tracker has nothing to continue: the board must not offer a task it
       // cannot have read.
       nextUp: noroot
@@ -621,6 +659,7 @@
       opencodePath: '/opt/homebrew/bin/opencode',
       validateEnabled: false,
       watchEnabled: true,
+      notifications: { allTasksDone: true, responses: true, questions: false },
     },
   };
   window.postMessage({ type: 'snapshot', payload }, '*');

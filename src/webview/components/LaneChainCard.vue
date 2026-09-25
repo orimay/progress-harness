@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed, ref } from 'vue';
   import { PROSE_MEASURE } from '../hierarchy';
-  import type { BoardSnapshot, WebviewIntent, WorkerRole } from '../../shared/protocol.ts';
+  import type { BoardSnapshot, LaneRole, WebviewIntent } from '../../shared/protocol.ts';
   import {
     effortIntent,
     fallbackChoice,
@@ -30,7 +30,7 @@
    */
   const props = defineProps<{
     dev: BoardSnapshot['dev'] | undefined;
-    role: WorkerRole;
+    role: LaneRole;
     label: string;
     hint: string;
     send: (i: WebviewIntent) => void;

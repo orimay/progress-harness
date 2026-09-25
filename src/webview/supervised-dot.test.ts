@@ -11,15 +11,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { STATUS_DOT } from './status-palette.ts';
 import { workerAliveTitle } from './useBoard.ts';
 
 const panel = readFileSync(join(__dirname, 'components/RightNowPanel.vue'), 'utf8');
 
 describe('the worker dot on a supervised lane', () => {
   it('has a violet variant, declared after `alive` so its colour wins the merge', () => {
-    expect(panel).toMatch(/supervised: \{\s*true: \{ dot: 'bg-violet-400' \}/);
-    expect(panel.indexOf("dot: 'bg-emerald-400'")).toBeLessThan(
-      panel.indexOf("dot: 'bg-violet-400'"),
+    expect(STATUS_DOT.supervised).toBe('bg-violet-400');
+    expect(panel).toMatch(/supervised: \{\s*true: \{ dot: STATUS_DOT\.supervised \}/);
+    expect(panel.indexOf('dot: STATUS_DOT.active')).toBeLessThan(
+      panel.indexOf('dot: STATUS_DOT.supervised'),
     );
   });
 

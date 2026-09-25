@@ -9,7 +9,8 @@ import { GuideError } from './guide.ts';
  * number, so the output wins whenever there is one.
  *
  * The page prints its refusal first and its usage hints after, and a banner is not a terminal: only
- * the leading lines are kept, which is the sentence that says what went wrong.
+ * the leading lines are kept, which is the sentence that says what went wrong. The `STEP {…}` echo
+ * a page opens with is the request, not the reason, so it does not take one of those lines.
  */
 const KEPT_LINES = 3;
 
@@ -19,7 +20,7 @@ export function intentFailureMessage(err: unknown): string {
       .trim()
       .split('\n')
       .map(l => l.trim())
-      .filter(l => l !== '');
+      .filter(l => l !== '' && !l.startsWith('STEP {'));
     return lines.slice(0, KEPT_LINES).join(' ');
   }
   return err instanceof Error ? err.message : String(err);

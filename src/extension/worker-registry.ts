@@ -61,6 +61,26 @@ export interface WorkerClaim {
    * forever behind a process that no longer exists.
    */
   subject?: string;
+  /**
+   * The tracker root the worker was spawned against (its cwd). One window switches between
+   * folders, and a worker keeps running in the folder it was started in, so a board has to know
+   * which of the machine's workers are ITS folder's: those it may offer to stop, the rest it offers
+   * to open. Absent on entries from older builds, which count as the current folder's — the
+   * behaviour before this field existed.
+   */
+  root?: string;
+  /**
+   * The worker's per-run dir: its step log (`steps.log`) and the files its stdout and stderr are
+   * written to (`stdout.log`, `stderr.log`). The worker holds those files, not a pipe to its host,
+   * so it survives a window reload — and this is how the next host finds what it is still saying.
+   * Absent on entries from older builds.
+   */
+  runDir?: string;
+  /** The lane agent name the board shows the run under (`worker-task`, …). */
+  agent?: string;
+  /** The `CLAUDE_CONFIG_DIR` the worker runs under, so a host that adopts it can still find its
+   *  transcript. Absent for the default account and on entries from older builds. */
+  configDir?: string;
   /** Executable name the spawn used (`claude`, `opencode`, an absolute path). Checked against the
    *  live process before anything is signalled — pids are reused, and a recycled pid belonging to
    *  something else must never be killed on the strength of a stale entry. */
@@ -76,10 +96,31 @@ export const INSTANCE_ID = `h${Date.now().toString(36)}${Math.floor(Math.random(
   .toString(36)
   .padStart(6, '0')}`;
 
-/** Where the registry lives. Under the temp dir on purpose: a reboot clears it, and a reboot also
- *  clears every process it could possibly describe. */
+/** The directory every host-shared file lives in: this registry, `judges.json`, and the folder
+ *  ownership records. Under the temp dir on purpose: a reboot clears it, and a reboot also clears
+ *  every process it could possibly describe. */
+export function sharedStateDir(): string {
+  return join(tmpdir(), 'progress-harness');
+}
+
+/** Where the worker and judge registries live: `sharedStateDir()`, unless
+ *  `PROGRESS_HARNESS_STATE_DIR` moves it. The dev scripts that call the built bundle's `activate()`
+ *  set it (via `scripts/isolate-host-state.mjs`) so their activation pass cannot release, reap or
+ *  adopt what the real window's live workers hold. Read at call time, not at load. */
+export function hostStateDir(): string {
+  return process.env.PROGRESS_HARNESS_STATE_DIR || sharedStateDir();
+}
+
+/** Where the registry lives — see `hostStateDir()`. */
 export function registryPath(): string {
-  return join(tmpdir(), 'progress-harness', 'workers.json');
+  return join(hostStateDir(), 'workers.json');
+}
+
+/** Where judges are recorded (`judgeRunner` in supervisor.ts). A file of its own, not rows in
+ *  `workers.json`: a judge is no lane, so it must never be adopted, stranded or shown as a worker —
+ *  it only needs reaping when the host that spawned it died without `deactivate`. */
+export function judgeRegistryPath(): string {
+  return join(hostStateDir(), 'judges.json');
 }
 
 /** Injection seam — the tests drive real files but never real processes. */
@@ -137,6 +178,34 @@ export function claimWorker(
   write(path, claims);
 }
 
+/** Does this claim belong to the folder `root`? A claim that names no root does — see `root`. */
+export function inRoot(claim: WorkerClaim, root: string): boolean {
+  return claim.root === undefined || claim.root === root;
+}
+
+/** Workers running in a folder other than the one the board is on. */
+export interface ElsewhereWorkers {
+  dir: string;
+  workers: number;
+}
+
+/**
+ * Group the claims that are NOT `root`'s by the folder they run in, in first-seen order. A folder
+ * `isOpen` says is already a tab is left out — its tab is the way there, not an offer.
+ */
+export function workersElsewhere(
+  claims: WorkerClaim[],
+  root: string,
+  isOpen: (dir: string) => boolean = () => false,
+): ElsewhereWorkers[] {
+  const byDir = new Map<string, number>();
+  for (const claim of claims) {
+    if (inRoot(claim, root) || isOpen(claim.root!)) continue;
+    byDir.set(claim.root!, (byDir.get(claim.root!) ?? 0) + 1);
+  }
+  return [...byDir].map(([dir, workers]) => ({ dir, workers }));
+}
+
 /** Drop a worker that has exited. */
 export function releaseWorker(pid: number, file?: string): void {
   const path = file ?? registryPath();
@@ -163,7 +232,7 @@ function liveCommand(pid: number): string | undefined {
 }
 
 /** The process group a live pid belongs to, or undefined when the pid is gone. */
-function liveGroup(pid: number): number | undefined {
+export function liveGroup(pid: number): number | undefined {
   try {
     const out = execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], {
       encoding: 'utf8',
@@ -203,6 +272,26 @@ export function signal(
   }
 }
 
+/** Another LIVE extension host spawned this worker, so it has a parent watching it and is not this
+ *  process's to reap, adopt or release. The same pid under a different instance is NOT elsewhere:
+ *  this process reloaded in place, so the host that spawned it is gone even though its pid is not. */
+function hostedElsewhere(claim: WorkerClaim, alive: (pid: number) => boolean): boolean {
+  return claim.host !== undefined && claim.host !== process.pid && alive(claim.host);
+}
+
+/**
+ * The tasks a previous window's workers were holding, read before the reap drops their entries so
+ * activation can hand them back. A claim whose host is still running is left out — that host is
+ * alive and its worker is still on the task. Without this guard any other process running
+ * `activate()` (a second window, a smoke script) released every live worker's task on the machine.
+ */
+export function strandedHolds(deps: ReapDeps = {}): string[] {
+  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  return read(deps.file ?? registryPath())
+    .filter(claim => claim.instance !== INSTANCE_ID && !hostedElsewhere(claim, alive))
+    .flatMap(claim => (claim.subject === undefined ? [] : [claim.subject]));
+}
+
 /**
  * Shut down every worker some OTHER extension host left running, and forget them.
  *
@@ -211,7 +300,7 @@ export function signal(
  * silently. Entries whose process is already gone are dropped without a word: that is the normal
  * case, a clean exit the owner never got to record.
  */
-export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
+export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[] {
   const path = deps.file ?? registryPath();
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
@@ -220,7 +309,9 @@ export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
   const kept: WorkerClaim[] = [];
   const reaped: WorkerClaim[] = [];
   for (const claim of read(path)) {
-    if (claim.instance === INSTANCE_ID) {
+    // `root` narrows it to one folder: a worker running in another folder is that folder's to
+    // stop, and the board offers to open it instead.
+    if (claim.instance === INSTANCE_ID || (root !== undefined && !inRoot(claim, root))) {
       kept.push(claim);
       continue;
     }
@@ -229,7 +320,7 @@ export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
     // watching it, and reaping it here is killing somebody else's live work — see `WorkerClaim.host`.
     // The same pid under a different instance IS an orphan: this process reloaded in place, so the
     // host that spawned it is gone even though its pid is not.
-    if (claim.host !== undefined && claim.host !== process.pid && alive(claim.host)) {
+    if (hostedElsewhere(claim, alive)) {
       kept.push(claim);
       continue;
     }
@@ -247,6 +338,53 @@ export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
   return reaped;
 }
 
+/** A claim `adoptForeignWorkers` took over: it always has a run dir to follow. */
+export type AdoptedClaim = WorkerClaim & { runDir: string };
+
+/**
+ * A worker `adoptForeignWorkers` took over, as the lane that owns its role runs it: the lane counts
+ * it as its one running worker and starts nothing else until `done` settles.
+ */
+export interface AdoptedRun {
+  subject?: string;
+  done: Promise<unknown>;
+}
+
+/**
+ * TAKE OVER THE WORKERS A PREVIOUS HOST LEFT RUNNING, instead of reaping them.
+ *
+ * A reload replaces the host, not the worker: the worker writes to files in its `runDir`, not to a
+ * pipe, so it is still doing its task and the next host can still read what it says. Killing it
+ * throws away work the user never asked to stop. A claim is adopted when the reap would otherwise
+ * signal it (foreign instance, its host gone, pid alive, command still matching) AND it has a
+ * `runDir` to follow. It is rewritten under this host's `INSTANCE_ID` and `process.pid`, so every
+ * later `reapForeignWorkers` sweep in this host reads it as its own.
+ *
+ * Everything else is left exactly as it was, for the reap that follows: a claim with no `runDir`
+ * (older builds) has nothing to follow, and a dead pid has nothing to adopt.
+ */
+export function adoptForeignWorkers(deps: ReapDeps = {}): AdoptedClaim[] {
+  const path = deps.file ?? registryPath();
+  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const commandOf = deps.commandOf ?? liveCommand;
+
+  const adopted: AdoptedClaim[] = [];
+  const claims = read(path).map(claim => {
+    const { runDir } = claim;
+    if (claim.instance === INSTANCE_ID || runDir === undefined) return claim;
+    // Another live host's worker has a parent watching it — see `reapForeignWorkers`.
+    if (hostedElsewhere(claim, alive)) return claim;
+    if (!alive(claim.pid)) return claim;
+    const cmd = commandOf(claim.pid);
+    if (!cmd || !cmd.includes(baseName(claim.command))) return claim;
+    const taken = { ...claim, runDir, instance: INSTANCE_ID, host: process.pid };
+    adopted.push(taken);
+    return taken;
+  });
+  if (adopted.length > 0) write(path, claims);
+  return adopted;
+}
+
 /**
  * STOP EVERY WORKER, including this host's own — the user asking for the machine to go quiet NOW,
  * which pause deliberately does not do (pause stops the NEXT worker and lets the running one
@@ -259,7 +397,7 @@ export function reapForeignWorkers(deps: ReapDeps = {}): WorkerClaim[] {
  * its entry — `aliveClaims` is what the caller watches to know whether the machine is actually
  * quiet, and it is allowed to still say "not yet".
  */
-export function stopAllWorkers(deps: ReapDeps = {}): WorkerClaim[] {
+export function stopAllWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[] {
   const path = deps.file ?? registryPath();
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
@@ -268,6 +406,11 @@ export function stopAllWorkers(deps: ReapDeps = {}): WorkerClaim[] {
   const kept: WorkerClaim[] = [];
   const stopped: WorkerClaim[] = [];
   for (const claim of read(path)) {
+    // Another folder's worker is left alone — see `reapForeignWorkers`.
+    if (root !== undefined && !inRoot(claim, root)) {
+      kept.push(claim);
+      continue;
+    }
     if (!alive(claim.pid)) continue;
     const cmd = commandOf(claim.pid);
     if (!cmd || !cmd.includes(baseName(claim.command))) continue;

@@ -12,6 +12,11 @@
 import type { RecordId, Surreal } from 'surrealdb';
 import type { GuideCounts } from '../engine/core.ts';
 import type {
+  BoardFinding,
+  BoardFindingSettings,
+  BoardFinishedTask,
+  BoardResolvedFinding,
+  BoardInboxMessage,
   BoardNote,
   BoardQuestion,
   BoardTask,
@@ -19,11 +24,16 @@ import type {
 } from '../shared/protocol.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { type BoardRead, readBoard } from '../tracker/db/board-read.ts';
+import { inboxState, type ParkedFindingRow } from '../tracker/db/messages.ts';
 import { shortId } from '../tracker/db/schema.ts';
+import { type FinishedTaskRow, readFinishedTasks } from '../tracker/db/finished-tasks.ts';
+import { readTask } from '../tracker/db/task-read.ts';
 import { hasOpenQuestion, openBlockers } from '../tracker/db/tasks.ts';
 import { taskNotes } from '../tracker/dx-notes.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
+import { parseEntry } from './activity.ts';
+import { startupMark } from './startup-timing.ts';
 
 export class GuideError extends Error {
   constructor(
@@ -35,54 +45,67 @@ export class GuideError extends Error {
   }
 }
 
-let runtime: null | TrackerRuntime = null;
-/** Connection watchers that outlive a runtime swap — see `observeGuideConnection`. */
-let connectionObservers: ((event: LifecycleEvent) => void)[] = [];
-let unbindRuntimeObserver: (() => void) | null = null;
-/** Watchers that have to re-attach when `setGuideRuntime` swaps the runtime — see `watchBoard`. */
-let runtimeObservers: (() => void)[] = [];
+/**
+ * ONE RUNTIME PER OPEN FOLDER, keyed by its absolute root. A window can keep several tracker
+ * folders working side by side, so opening one must never dispose another's connection: each
+ * folder's lanes and board watch hold LIVE subscriptions on their own runtime.
+ */
+const runtimes = new Map<string, TrackerRuntime>();
+/** The folder the board is looking at — the default for a caller that names no root. */
+let activeRoot: null | string = null;
+/** Connection watchers across every runtime — see `observeGuideConnection`. */
+let connectionObservers: ((event: LifecycleEvent, root: string) => void)[] = [];
+const unbindRuntimeObservers = new Map<string, () => void>();
 
-function bindConnectionObservers(): void {
-  unbindRuntimeObserver?.();
-  unbindRuntimeObserver =
-    runtime?.observe(event => {
-      for (const observer of connectionObservers) observer(event);
-    }) ?? null;
+/** The runtime for `root`, created (and its connection events fanned out) on first use. */
+function runtimeFor(root: string): TrackerRuntime {
+  const held = runtimes.get(root);
+  if (held) return held;
+  const made = new TrackerRuntime(root);
+  runtimes.set(root, made);
+  unbindRuntimeObservers.set(
+    root,
+    made.observe(event => {
+      for (const observer of connectionObservers) observer(event, root);
+    }),
+  );
+  return made;
+}
+
+/** The runtime a call without a root means: the active folder's, or none before one is set. */
+function runtimeOf(root: string | undefined): null | TrackerRuntime {
+  const target = root ?? activeRoot;
+  return target === null ? null : runtimeFor(target);
 }
 
 /**
- * Watch the shared connection's transitions across runtime swaps. The event a caller acts on is
- * `reopened`: the client was replaced, so any LIVE subscription it holds is dead and it has to
- * re-take it. Returns the unsubscribe.
+ * Watch every folder's connection transitions, told WHICH folder moved. The event a caller acts on
+ * is `reopened`: that folder's client was replaced, so any LIVE subscription it holds is dead and
+ * it has to re-take it. Returns the unsubscribe.
  */
-export function observeGuideConnection(listener: (event: LifecycleEvent) => void): () => void {
+export function observeGuideConnection(
+  listener: (event: LifecycleEvent, root: string) => void,
+): () => void {
   connectionObservers.push(listener);
   return () => {
     connectionObservers = connectionObservers.filter(o => o !== listener);
   };
 }
 
-/**
- * Watch the bridge being pointed at a DIFFERENT runtime. No connection lifecycle event covers a
- * swap: the old runtime is disposed (so every LIVE subscription taken on it is dead) and the new
- * one has not connected yet, so `reopened` never fires for it. A holder of a live query therefore
- * has no other way to learn its subscription now belongs to a tracker nobody reads from. Returns
- * the unsubscribe.
- */
-export function observeGuideRuntime(listener: () => void): () => void {
-  runtimeObservers.push(listener);
-  return () => {
-    runtimeObservers = runtimeObservers.filter(o => o !== listener);
-  };
+/** Make `root` the folder a root-less call reaches, opening its runtime. Never closes another. */
+export function setGuideRuntime(root: string): void {
+  activeRoot = root;
+  runtimeFor(root);
 }
 
-/** Point the bridge at the vendored tracker for `root`. Disposes any previous runtime. */
-export function setGuideRuntime(root: string): void {
-  if (runtime?.root === root) return;
-  void runtime?.dispose().catch(() => undefined);
-  runtime = new TrackerRuntime(root);
-  bindConnectionObservers();
-  for (const observer of runtimeObservers) observer();
+/** Close ONE folder's tracker connection — the folder was closed, not merely switched away from. */
+function disposeGuideRuntime(root: string): void {
+  const held = runtimes.get(root);
+  if (!held) return;
+  unbindRuntimeObservers.get(root)?.();
+  unbindRuntimeObservers.delete(root);
+  runtimes.delete(root);
+  void held.dispose().catch(() => undefined);
 }
 
 /** Convenience alias for the extension host's activation; `setGuideRuntime` is the real entry. */
@@ -92,24 +115,23 @@ export function setEmbeddedCli(_extensionRoot: string | undefined): void {
 
 /** Legacy alias kept for compat: the tracker has no external command now. */
 export function resolveGuideCmd(cwd?: string): { cmd: string; root: string } {
-  return { cmd: 'in-process tracker', root: cwd ?? runtime?.root ?? process.cwd() };
+  return { cmd: 'in-process tracker', root: cwd ?? activeRoot ?? process.cwd() };
 }
 
-/** Tear down the shared tracker connection; safe to call more than once. */
+/** Tear down every folder's tracker connection; safe to call more than once. */
 export function disposeGuide(): void {
-  unbindRuntimeObserver?.();
-  unbindRuntimeObserver = null;
-  void runtime?.dispose().catch(() => undefined);
-  runtime = null;
+  for (const root of [...runtimes.keys()]) disposeGuideRuntime(root);
+  activeRoot = null;
 }
 
 /**
- * The shared tracker connection itself, for the few callers that need to run their own query (the
- * triage supervisor's LIVE SELECT). Throws when no runtime has been configured yet — a caller that
- * gets an error here should retry rather than open a connection of its own: a second connection
- * would mean a second daemon client on the same store.
+ * A folder's tracker connection itself, for the few callers that need to run their own query (the
+ * triage supervisor's LIVE SELECT). `root` defaults to the active folder; throws when there is
+ * none yet — a caller that gets an error here should retry rather than open a connection of its
+ * own: a second connection would mean a second daemon client on the same store.
  */
-export function connectGuide(): Promise<Surreal> {
+export function connectGuide(root?: string): Promise<Surreal> {
+  const runtime = runtimeOf(root);
   if (!runtime) return Promise.reject(new GuideError('guide runtime not configured', 2, ''));
   return runtime.connect();
 }
@@ -120,6 +142,14 @@ export interface BoardData {
   questions: BoardQuestion[];
   /** Answered-but-unacknowledged Mechanism B notes — what the user still has to clear. */
   notes: BoardNote[];
+  /** Parked findings waiting for the user's approval. */
+  findings: BoardFinding[];
+  /** Decided findings, newest first. Absent when the tracker was not read. */
+  resolvedFindings?: BoardResolvedFinding[];
+  /** Absent when the tracker was not read. */
+  findingSettings?: BoardFindingSettings;
+  /** Untriaged messages for the Tasks view. Absent when the tracker was not read. */
+  inbox?: BoardInboxMessage[];
   liveLane: null | string;
   /**
    * The ONE task the task lane would serve next — `pickServable`'s answer, not `nextLeaf`'s.
@@ -175,6 +205,16 @@ function boardState(state: TaskRecord['state']): BoardTask['state'] {
 function notesOf(task: TaskRecord): BoardTask['notes'] {
   const notes = taskNotes(task.dx_notes);
   return notes.length > 0 ? notes : undefined;
+}
+
+/**
+ * A task's work log for the board — every entry, whole, oldest first; absent when there is none,
+ * for the same reason `notesOf` is. Split by the activity feed's own `parseEntry`, so a line reads
+ * as the same kind here and in the feed.
+ */
+function workLogOf(task: TaskRecord): BoardTask['workLog'] {
+  const log = task.work_log ?? [];
+  return log.length > 0 ? log.map(parseEntry) : undefined;
 }
 
 /**
@@ -296,6 +336,34 @@ export function relationsOf(
   return out;
 }
 
+/**
+ * WHEN A DONE TASK FINISHED: its `completed_at`, or — for a row finished before the tracker stamped
+ * that — its last write, which on a done row is normally the completion itself.
+ */
+export function completionOf(task: Pick<FinishedTaskRow, 'completed_at' | 'updated_at'>): string | undefined {
+  return (task.completed_at ?? task.updated_at)?.toString();
+}
+
+/** Every done task in the folder's tracker, as the All tasks tab paints them. */
+export async function getFinishedTasks(archived: boolean, root?: string): Promise<BoardFinishedTask[]> {
+  const { tasks, origins } = await readFinishedTasks(await connectGuide(root), { archived });
+  return tasks.map(t => finishedTaskOf(t, origins));
+}
+
+function finishedTaskOf(task: FinishedTaskRow, origins: Map<string, 'claude' | 'user'>): BoardFinishedTask {
+  const row: BoardFinishedTask = {
+    id: shortId(task.id),
+    ask: task.title,
+    origin: origins.get(task.id.toString()) ?? 'claude',
+  };
+  if (task.summary) row.summary = task.summary;
+  const completedAt = completionOf(task);
+  if (completedAt) row.completedAt = completedAt;
+  if (task.parent) row.parent = shortId(task.parent);
+  if (task.state === 'archived') row.archived = true;
+  return row;
+}
+
 /** One end of a relation, named. Falls back through `summary` → `title` → the id itself, so the
  *  chip that paints it always has a word in it. */
 function ref(id: RecordId<'task'>, related: Map<string, TaskRecord>): BoardTaskRef {
@@ -349,28 +417,129 @@ function isBlankBoard(board: BoardRead): boolean {
   );
 }
 
+/** A finding row as the board paints it — shared by the waiting list and the decided one. */
+function findingOf(f: ParkedFindingRow): BoardFinding {
+  return {
+    id: shortId(f.id),
+    text: f.text,
+    kind: f.finding_kind,
+    taskId: f.task_context ? shortId(f.task_context) : undefined,
+    taskSummary: f.task_summary || f.task_title || undefined,
+    foundAt: f.created_at?.toString(),
+    ...(f.finding_held_at ? { held: true } : {}),
+    ...(f.finding_note ? { note: f.finding_note } : {}),
+  };
+}
+
+/**
+ * One task as the board paints it. Shared by the live list (`getBoardData`) and the single task a
+ * link opens (`getBoardTask`), so both render the same row.
+ */
+function boardTaskOf(
+  t: TaskRecord,
+  board: Pick<BoardRead, 'attachments' | 'messages' | 'origins'>,
+  relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent'>>,
+): BoardTask {
+  return {
+    id: shortId(t.id),
+    ask: t.title,
+    state: boardState(t.state),
+    stateRaw: t.state as BoardTask['stateRaw'],
+    summary: t.summary || undefined,
+    verify: t.verify,
+    why: t.why,
+    acs: t.acs,
+    tags: t.tags?.length ? t.tags : undefined,
+    acsTotal: t.acs?.length ?? 0,
+    // WHICH of them are closed, not just how many there are. The tracker has kept this per
+    // criterion since the `ac` page existed and the terminal prints it ("Per-AC progress:
+    // n/N verified"); the board was the one surface that read the count and dropped the
+    // state, so its criteria list could only ever be numbered. Costs no extra read — it
+    // comes back on the row.
+    acChecks: t.ac_checks?.length
+      ? t.ac_checks.map(c => ({ ac: c.ac, checked: c.checked, result: c.result }))
+      : undefined,
+    priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
+    rank: t.priority !== undefined ? Number(t.priority) : undefined,
+    linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
+    files: t.files?.length ?? 0,
+    createdAt: t.created_at?.toString(),
+    // The context added since the task was filed. It costs no extra read — `dx_notes` comes
+    // back with the row (`SELECT * OMIT embedding`) — and it is parsed by the TRACKER's fold,
+    // so the board shows the same notes, in the same order, with the same retired and
+    // measured-then verdicts as `{"page":"show"}` prints in a terminal.
+    notes: notesOf(t),
+    // The files the task was filed WITH. Read in the same transaction as everything else on
+    // this snapshot, and listed here without their bytes — the card shows what an earlier
+    // reader recorded about each one, which is what the describe-once ruling says every
+    // later reader should be handed before it re-opens anything.
+    attachments: attachmentsOf(t, board.attachments),
+    // WHAT THE USER ACTUALLY SAID. The `ask` above is an agent's restatement of this, and
+    // until now the board showed only the restatement — the words behind it were readable
+    // nowhere but a terminal. Read off the same `$messages` rows the attachment walk above
+    // already needed, so it costs no second query.
+    messages: messagesOf(t, board.messages),
+    origin: board.origins.get(t.id.toString()) ?? 'claude',
+    // The decisions this task turned on, whatever state they are in. Read off the same row
+    // as everything else here, and rendered by the card in the SAME four states the terminal
+    // prints (`questionsBlock` in tracker/display.ts) — so a question means one thing on
+    // this board and in a terminal, not two.
+    questions: questionsOf(t),
+    // What the workers logged on it — the same entries a resume and the validator read. Off
+    // the same row, no extra query.
+    workLog: workLogOf(t),
+    // WHAT THIS TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON. The board
+    // list is flat, so without these a subtask reads as free-standing work, a parent shows no
+    // sign that four children stand between it and done, and a task held by `depends` looks
+    // identical to one nobody has picked up. Read off rows this same snapshot already
+    // carries (`BoardRead.related`) — no extra query, same instant.
+    ...(relations.get(t.id.toString()) ?? {}),
+  };
+}
+
+/**
+ * ONE TASK BY ID, in any state — what a link to a done or archived task opens, since the snapshot
+ * carries live tasks only. `null` when the tracker holds no such task.
+ */
+export async function getBoardTask(taskId: string, root?: string): Promise<BoardTask | null> {
+  return readBoardTask(await connectGuide(root), taskId);
+}
+
+/** `getBoardTask` on a given connection — the half a test can run against `createMemDb`. */
+export async function readBoardTask(db: Surreal, taskId: string): Promise<BoardTask | null> {
+  const read = await readTask(db, taskId);
+  if (!read) return null;
+  return boardTaskOf(read.task, read, relationsOf(read.live, read.related));
+}
+
 /**
  * The dashboard's read side, straight off the shared runtime connection — one connection, no
  * second daemon and no serialization hop. Question answers written while this is read never block
  * a worker: `runGuide` and `getBoardData` are separate paths on the same tracker connection.
  */
-export async function getBoardData(): Promise<BoardData> {
+export async function getBoardData(root?: string): Promise<BoardData> {
+  const runtime = runtimeOf(root);
   if (!runtime)
     return {
       counts: null,
       tasks: [],
       questions: [],
       notes: [],
+      findings: [],
       workLogs: [],
       liveLane: null,
       nextTask: null,
     };
   try {
+    const connecting = performance.now();
     const db = await runtime.connect();
+    startupMark('board read: tracker connection ready', connecting);
+    const reading = performance.now();
     // ONE transaction for the whole board: the tallies, the list, the questions, the notes and the
     // next pick all describe the SAME instant. Read one at a time, a worker finishing mid-read put
     // a count and the list it summarises out of step — see `readBoard`.
     let board = await readBoard(db);
+    startupMark(`board read: readBoard returned ${board.tasks.length} tasks`, reading);
     // NOTHING AT ALL IS A QUESTION, NOT AN ANSWER. A session that is no longer root reads exactly
     // like a tracker with no work in it — empty sets, status OK, no error (`sessionIsRoot`). So a
     // board that comes back blank is checked rather than painted, and a connection that turns out
@@ -406,57 +575,7 @@ export async function getBoardData(): Promise<BoardData> {
           }
         : null,
       tasks: active
-        .map(t => ({
-          id: shortId(t.id),
-          ask: t.title,
-          state: boardState(t.state),
-          stateRaw: t.state as BoardTask['stateRaw'],
-          summary: t.summary || undefined,
-          verify: t.verify,
-          why: t.why,
-          acs: t.acs,
-          tags: t.tags?.length ? t.tags : undefined,
-          acsTotal: t.acs?.length ?? 0,
-          // WHICH of them are closed, not just how many there are. The tracker has kept this per
-          // criterion since the `ac` page existed and the terminal prints it ("Per-AC progress:
-          // n/N verified"); the board was the one surface that read the count and dropped the
-          // state, so its criteria list could only ever be numbered. Costs no extra read — it
-          // comes back on the row.
-          acChecks: t.ac_checks?.length
-            ? t.ac_checks.map(c => ({ ac: c.ac, checked: c.checked, result: c.result }))
-            : undefined,
-          priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
-          rank: t.priority !== undefined ? Number(t.priority) : undefined,
-          linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
-          files: t.files?.length ?? 0,
-          createdAt: t.created_at?.toString(),
-          // The context added since the task was filed. It costs no extra read — `dx_notes` comes
-          // back with the row (`SELECT * OMIT embedding`) — and it is parsed by the TRACKER's fold,
-          // so the board shows the same notes, in the same order, with the same retired and
-          // measured-then verdicts as `{"page":"show"}` prints in a terminal.
-          notes: notesOf(t),
-          // The files the task was filed WITH. Read in the same transaction as everything else on
-          // this snapshot, and listed here without their bytes — the card shows what an earlier
-          // reader recorded about each one, which is what the describe-once ruling says every
-          // later reader should be handed before it re-opens anything.
-          attachments: attachmentsOf(t, board.attachments),
-          // WHAT THE USER ACTUALLY SAID. The `ask` above is an agent's restatement of this, and
-          // until now the board showed only the restatement — the words behind it were readable
-          // nowhere but a terminal. Read off the same `$messages` rows the attachment walk above
-          // already needed, so it costs no second query.
-          messages: messagesOf(t, board.messages),
-          // The decisions this task turned on, whatever state they are in. Read off the same row
-          // as everything else here, and rendered by the card in the SAME four states the terminal
-          // prints (`questionsBlock` in tracker/display.ts) — so a question means one thing on
-          // this board and in a terminal, not two.
-          questions: questionsOf(t),
-          // WHAT THIS TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON. The board
-          // list is flat, so without these a subtask reads as free-standing work, a parent shows no
-          // sign that four children stand between it and done, and a task held by `depends` looks
-          // identical to one nobody has picked up. Read off rows this same snapshot already
-          // carries (`BoardRead.related`) — no extra query, same instant.
-          ...(relations.get(t.id.toString()) ?? {}),
-        }))
+        .map(t => boardTaskOf(t, board, relations))
         .sort(sortTasks),
       workLogs: active
         .filter(t => (t.work_log?.length ?? 0) > 0)
@@ -475,6 +594,27 @@ export async function getBoardData(): Promise<BoardData> {
         answer: n.answer ?? '',
         answeredAt: n.answered_at?.toString(),
       })),
+      findings: board.findings.map(findingOf),
+      resolvedFindings: board.resolvedFindings.map(f => ({
+        ...findingOf(f),
+        state: f.approved_at ? 'approved' : 'dismissed',
+        resolvedAt: f.resolved_at.toString(),
+        reason: f.verdict_reason,
+        ...(f.approved_at && !f.processed_at && inboxState(f) !== 'triaging'
+          ? { reversible: true }
+          : {}),
+      })),
+      findingSettings: board.findingSettings,
+      inbox: board.inbox.map(m => ({
+        id: shortId(m.id),
+        text: m.text,
+        author: m.author === 'agent' ? 'claude' : 'user',
+        ...(m.author === 'agent' && m.approved_at === undefined ? { awaitingApproval: true } : {}),
+        kind: m.finding_kind,
+        ...(m.guidance ? { guidance: true as const } : {}),
+        state: inboxState(m),
+        createdAt: m.created_at?.toString(),
+      })),
     };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
@@ -483,6 +623,7 @@ export async function getBoardData(): Promise<BoardData> {
       tasks: [],
       questions: [],
       notes: [],
+      findings: [],
       workLogs: [],
       liveLane: null,
       nextTask: null,
@@ -497,9 +638,10 @@ export async function getBoardData(): Promise<BoardData> {
  */
 export function runGuide(
   args: string[],
-  opts?: { cwd?: string; timeoutMs?: number },
+  opts?: { cwd?: string; root?: string; timeoutMs?: number },
 ): Promise<string> {
   const { timeoutMs = 120_000 } = opts ?? {};
+  const runtime = runtimeOf(opts?.root);
   if (!runtime) throw new GuideError('guide runtime not configured', 2, '');
   const timedOut = new Promise<never>((_, reject) => {
     setTimeout(() => {
@@ -527,35 +669,33 @@ export interface BoardWatch {
 }
 
 /**
- * Push side of the board: call `onChange` whenever the tracker writes something the board paints.
+ * Push side of the board: call `onChange` whenever `root`'s tracker writes something the board
+ * paints. `root` defaults to the active folder at the moment the watch is made, and the watch stays
+ * on that folder: switching the board to another folder leaves it running.
  *
- * Opens a SurrealDB LIVE SELECT per board table over the SAME shared runtime connection the reads
- * use (no second daemon, no second connection).
+ * Opens a SurrealDB LIVE SELECT per board table over the SAME runtime connection the reads use (no
+ * second daemon, no second connection).
  *
  * NO TIMER. This used to re-check every 5s whether the subscription was still attached — the last
  * tick left in the extension after the lane supervisors lost theirs (see task-supervisor.ts's
- * header for the same removal). It is now driven by the two events that actually invalidate a
- * subscription, and nothing else:
- *
- *   - `observeGuideRuntime` — `setGuideRuntime` pointed the bridge at another tracker, so the
- *     connection this watch subscribed on has been disposed and its live queries are dead;
- *   - `observeGuideConnection` / `reopened` — the driver dropped the socket and the runtime handed
- *     out a NEW client, which a live query does not survive.
+ * header for the same removal). It is now driven by the one event that actually invalidates a
+ * subscription: `observeGuideConnection` / `reopened` — the driver dropped the socket and the
+ * runtime handed out a NEW client, which a live query does not survive.
  *
  * Keying on the connection rather than on the runtime object is what makes a dropped socket
  * recoverable without a window reload: the runtime hands out a new client after a reconnect (see
  * `TrackerRuntime.connect`), so the identity check below fails and the subscriptions are rebuilt.
  * An attach that FAILED outright raises no event at all — `retry()` is that case's way back.
  */
-export function watchBoard(onChange: () => void): BoardWatch {
+export function watchBoard(onChange: () => void, root = activeRoot ?? undefined): BoardWatch {
   let disposed = false;
-  let attached: null | { db: Surreal; runtime: TrackerRuntime; watch: TableWatch } = null;
+  let attached: null | { db: Surreal; watch: TableWatch } = null;
   let attaching = false;
-  /** A swap that arrived while we were connecting — the attach in flight is already stale. */
+  /** A reconnect that arrived while we were connecting — the attach in flight is already stale. */
   let again = false;
 
   const ensureAttached = async (): Promise<void> => {
-    if (disposed) return;
+    if (disposed || root === undefined) return;
     if (attaching) {
       again = true;
       return;
@@ -563,28 +703,26 @@ export function watchBoard(onChange: () => void): BoardWatch {
     attaching = true;
     again = false;
     try {
-      const target = runtime;
-      if (!target) return;
-      const db = await target.connect();
-      if (attached?.runtime === target && attached.db === db) return;
+      const db = await runtimeFor(root).connect();
+      if (attached?.db === db) return;
       if (attached) {
         const stale = attached;
         attached = null;
         await stale.watch.kill().catch(() => undefined);
       }
       const watch = await watchTables(db, BOARD_TABLES, onChange);
-      // The runtime can be replaced (or the watch disposed) while we were connecting; a live query
-      // on a runtime nobody reads from would repaint the board off the wrong project's store.
-      if (disposed || runtime !== target) await watch.kill();
+      // The watch can be disposed while we were connecting; a live query nobody reads from would
+      // repaint a board that has gone.
+      if (disposed) await watch.kill();
       else {
-        attached = { db, runtime: target, watch };
+        attached = { db, watch };
         // The rebuild missed every write that landed while the connection was down, so the first
         // thing a fresh subscription owes the board is one repaint.
         onChange();
       }
     } finally {
       attaching = false;
-      // A swap landed mid-attach: what we just built (or skipped) is for the wrong runtime, and
+      // A reconnect landed mid-attach: what we just built (or skipped) is on the old client, and
       // the event that said so has already been consumed, so nothing else would come back for it.
       if (again && !disposed) void ensureAttached().catch(() => undefined);
     }
@@ -592,20 +730,18 @@ export function watchBoard(onChange: () => void): BoardWatch {
 
   const reattach = (): void => {
     void ensureAttached().catch(() => {
-      // Tracker not up (or the daemon went away): a swap, a reopened connection or `retry()` is
-      // what brings this watch back — see the header.
+      // Tracker not up (or the daemon went away): a reopened connection or `retry()` is what
+      // brings this watch back — see the header.
     });
   };
 
   reattach();
-  const offRuntime = observeGuideRuntime(reattach);
-  const offConnection = observeGuideConnection(event => {
-    if (event === 'reopened') reattach();
+  const offConnection = observeGuideConnection((event, moved) => {
+    if (event === 'reopened' && moved === root) reattach();
   });
   return {
     dispose: () => {
       disposed = true;
-      offRuntime();
       offConnection();
       const stale = attached;
       attached = null;

@@ -50,6 +50,8 @@
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
+import type { AdoptedRun } from './worker-registry.ts';
+import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
 
 export const ValidateSpawn = {
   /** A validate worker ran and FILED something — a verdict, a rejection, a revision. Whatever it
@@ -71,6 +73,13 @@ export const ValidateSpawn = {
   deferred: 'deferred',
   /** No worker could be run right now — e.g. the validate lane has no profile bound. */
   skipped: 'skipped',
+  /**
+   * THE ACCOUNT RAN OUT MID-RUN AND THE LANE'S CHAIN HAS A STEP THAT CAN TAKE OVER NOW. The host
+   * has put the capped pair on hold, so the next spawn walks past it: the lane goes straight round, the id still first in its queue,
+   * instead of waiting out `UNATTENDED_HOLD_MS` beside a stand-in that is free. User message,
+   * 2026-09-25: "If a model runs out of tokens, the other model should take over right away."
+   */
+  rerouted: 'rerouted',
   /**
    * NOTHING TO RE-CHECK, AND THAT IS THE ANSWER. The host read the task before spawning anything
    * and found it carries no work done and no claimed checks, so there is nothing a validator could
@@ -102,6 +111,11 @@ export type ValidateState = (typeof ValidateState)[keyof typeof ValidateState];
 
 export interface ValidateSupervisorDeps {
   /**
+   * The worker a previous window left running in this lane, taken over at activation — asked once
+   * per pass, before anything is picked. Absent, or `undefined`, when there is none left to take.
+   */
+  adopted?: () => AdoptedRun | undefined;
+  /**
    * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
    * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
    * answer to exactly one of its causes. A lane skipped because its ACCOUNT is out of budget until
@@ -130,11 +144,24 @@ export interface ValidateSupervisorDeps {
   /** How often a lane held by such a window looks again — the window closes with no event. */
   exclusiveRecheckMs?: number;
   /**
+   * Why this extension host must not spawn anyone, or null — see `stale-host.ts`. A host whose
+   * bundle was rebuilt under it assembles worker command lines from code that is no longer on disk,
+   * so the lane holds its NEXT spawn until the window is reloaded; nothing running is interrupted.
+   * Absent means "never stale".
+   */
+  staleHost?: () => null | string;
+  /**
    * What the tracker says about this task RIGHT NOW — `validating` while the validator still holds
    * it, the word the row moved to otherwise, and `gone` for a row that no longer exists. Used by
    * the pre-spawn gate in `drainOnce` and by `enforceClaim`; a lane with no reader does neither.
    */
   taskState?: (taskId: string) => Promise<string>;
+  /**
+   * A task the host has taken out of this lane for the session — a supervisor `stop` that the
+   * tracker would not park. Without it the row stays `validating` and the lane re-serves it
+   * seconds later, into the same ruling (task:aaajausn95c0kcauaa2e, 2026-09-26: ~100 times).
+   */
+  heldOut?: (taskId: string) => boolean;
   /** Stop the validator running on this task — it no longer has one. See `enforceClaim`. */
   stopWorker?: (taskId: string, state: string) => void;
 }
@@ -161,7 +188,7 @@ export interface ValidateSupervisor {
   wake: () => void;
   /** Drop any wait and look again — the fix-the-config path, as in the other lanes. */
   retry: () => void;
-  /** Stop spawning. Any worker already running is left to finish. */
+  /** Detach and stop spawning. Any worker already running is left to finish, and is not waited for. */
   stop: () => Promise<void>;
   /** Current state — the same value the last `onState` reported. */
   state: () => ValidateState;
@@ -249,7 +276,8 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
     } catch {
       return;
     }
-    for (const id of rows) if (!queue.includes(id)) queue.push(id);
+    // A held-out id is left where it is: taking it back only to drop it again spins this loop.
+    for (const id of rows) if (!queue.includes(id) && !deps.heldOut?.(id)) queue.push(id);
   };
 
   // Only (state, detail) transitions reach `onState` — the same de-duplication the other two lanes
@@ -305,6 +333,17 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
 
   const drainOnce = async (): Promise<void> => {
     while (!stopped && started) {
+      // A WORKER A PREVIOUS WINDOW LEFT RUNNING IS THIS LANE'S ONE WORKER until it ends: starting
+      // another beside it is two workers in a lane that runs one.
+      const adopted = deps.adopted?.();
+      if (adopted) {
+        setState(
+          ValidateState.working,
+          `validate worker on ${adopted.subject ?? 'its last subject'} — taken over from a previous window`,
+        );
+        await adopted.done.catch(() => undefined);
+        continue;
+      }
       // HOLD THE NEXT SPAWN, never the running validator — the task lane's gate, same reason.
       const held = deps.exclusiveHold?.() ?? null;
       if (held) {
@@ -313,6 +352,12 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
           `holding the next validator while an exclusive check runs in the project root (${held.cmd}) — one started now would judge a tree being edited under it`,
         );
         lookAgainIn(recheckMs);
+        return;
+      }
+      const stale = deps.staleHost?.() ?? null;
+      if (stale) {
+        setState(ValidateState.held, `holding the next validator: ${stale}`);
+        lookAgainIn(STALE_HOST_RECHECK_MS);
         return;
       }
       if (queue[0] === undefined) {
@@ -355,6 +400,14 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
       //
       // A lane with no `taskState` reader cannot ask, and keeps the old behaviour — the dep is
       // optional and its absence must not silence the lane.
+      if (deps.heldOut?.(next)) {
+        drop();
+        setState(
+          ValidateState.working,
+          `dropped ${next} — held out: a supervisor stopped it and the question could not be parked`,
+        );
+        continue;
+      }
       if (deps.taskState) {
         const now = await deps.taskState(next).catch(() => undefined);
         if (now !== undefined && now !== 'validating') {
@@ -418,7 +471,7 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         waiting.set(next, Date.now() + NO_RULING_WAIT_MS);
         continue;
       }
-      if (outcome === ValidateSpawn.stalled) continue;
+      if (outcome === ValidateSpawn.stalled || outcome === ValidateSpawn.rerouted) continue;
       // Done with this one whatever the verdict was: the validate worker's job is to report, and a
       // report it stands behind is not a reason to re-run it.
       drop();
@@ -451,15 +504,22 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
       recheck = null;
       if (started && !stopped) void drain();
     },
-    stop: async () => {
+    stop: () => {
       stopped = true;
       started = false;
       if (recheck !== null) clearTimeout(recheck);
       recheck = null;
+      // DETACH, DO NOT WAIT — the task lane's `stop`, for the same reason. This used to await the
+      // running pass, i.e. the validator's EXIT, so switching the board to another folder hung
+      // until a validator in the folder being left had finished. And the claim goes with the lane:
+      // after a switch `taskState` reads the NEW folder's tracker, where this task id is `gone`, so
+      // a claim kept past `stop` would SIGTERM a validator that is still working its own folder.
+      inFlight = null;
+      signalled = null;
       setState(ValidateState.stopped, 'stopped');
       // The queue itself is NOT cleared: a pause is not a decision to skip the validations that
       // were already earned, and the tracker still holds every one of them in `validating` anyway.
-      await draining?.catch(() => undefined);
+      return Promise.resolve();
     },
     state: () => state,
     pending: () => queue.length,

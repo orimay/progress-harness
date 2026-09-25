@@ -29,7 +29,20 @@ function endRun(code: number): void {
   setTimeout(() => process.exit(code), 5_000).unref();
 }
 
+/**
+ * A reader that closes the pipe early (`guide step ... | head -80`) makes every later stdout write
+ * fail with EPIPE. Unhandled, that surfaces as a stack trace and exit 1 for a step whose work
+ * already landed. Nobody is left to read the rest, so the output is dropped and the run ends with
+ * its own code. Any other stdout error still throws.
+ */
+function ignoreClosedReader(): void {
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error;
+  });
+}
+
 async function main(): Promise<void> {
+  ignoreClosedReader();
   const argv = process.argv.slice(2);
   CLI.argv = ['<host>', '<tracker>', ...argv];
   CLI.isTTY = false;

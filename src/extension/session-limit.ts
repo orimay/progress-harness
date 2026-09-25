@@ -48,6 +48,7 @@
 import type {
   ChainStepView,
   LaneChain,
+  LaneRole,
   LaneStep,
   LimitView,
   Profile,
@@ -147,6 +148,28 @@ export function detectSessionLimit(text: string, now = Date.now()): SessionLimit
   if (!hit) return undefined;
   const { resetsAt, resetLabel } = readReset(flat, now);
   return { kind: hit.kind, raw: quoteAround(flat, hit.re), resetsAt, resetLabel };
+}
+
+/**
+ * A CAP READ OFF A RUN'S STDERR WHILE IT IS STILL RUNNING — the read that stops a lane freezing.
+ *
+ * MEASURED 2026-09-25 (`.guide/harness.log`, 11:25-12:23; opencode 1.18.30). `opencode run
+ * --print-logs` writes every log line, its provider errors included, to STDERR — stdout carried
+ * nothing — and on a 429 it does not exit: it sleeps on the gateway's retry-after ("retrying in
+ * 7206s"). Only stdout was ever read for a cap, and only once the run had ended, so a capped
+ * opencode worker sat for 141 minutes, a second one for 155, and two judges each ran into the
+ * 420s timeout, while the lane's next step was free the whole time.
+ *
+ * Only lines a CLI prints as problems are read: opencode's `level=INFO` / `level=DEBUG` lines
+ * carry session titles and paths, which can quote a task's words, and a task about rate limits
+ * must not read as one. `undefined` = nothing in this chunk says the account is out.
+ */
+export function limitInLog(chunk: string, now = Date.now()): SessionLimit | undefined {
+  const problems = chunk
+    .split('\n')
+    .filter(line => !/\blevel=(?:INFO|DEBUG)\b/.test(line))
+    .join('\n');
+  return detectSessionLimit(problems, now);
 }
 
 /** The cap in the CLI's own words: the sentence around the match, not the whole 6KB tail. */
@@ -280,6 +303,36 @@ const holds = new Map<string, LimitHold>();
 const holdKey = (profile: string, model?: string) => `${profile}\u0000${model ?? ''}`;
 
 /**
+ * WHERE THE HOLDS OUTLIVE THE EXTENSION HOST — user message, 2026-09-26: "perserve models timeout
+ * between window reloads". A reload restarts the host and empties `holds`, so a capped model came
+ * back as free and the next spawn walked into the same wall. `workspaceState` in the host (one
+ * window's own copy: two windows writing one `globalState` list would each overwrite the other's
+ * holds), absent in tests.
+ */
+export interface HoldStore {
+  get<T>(key: string): T | undefined;
+  update(key: string, value: unknown): PromiseLike<void>;
+}
+
+const HOLDS_KEY = 'progress-harness.sessionLimitHolds';
+let store: HoldStore | undefined;
+
+/** Bind the store and load what it kept, dropping holds that ran out while the window was down.
+ *  Replaces the live holds: on activation there are none, and the stored list is the answer. */
+export function persistSessionLimits(into: HoldStore, now = Date.now()): void {
+  store = into;
+  holds.clear();
+  for (const hold of into.get<LimitHold[]>(HOLDS_KEY) ?? []) {
+    if (hold.until > now) holds.set(holdKey(hold.profile, hold.model), hold);
+  }
+  save();
+}
+
+function save(): void {
+  void store?.update(HOLDS_KEY, [...holds.values()]);
+}
+
+/**
  * Record a cap against a profile and return the hold. Re-reading the same cap RE-DATES the hold
  * from the newest message rather than stacking: the CLI's second sentence is the better information
  * (its `resets` moves as the window rolls), and two holds on one account would be two answers.
@@ -299,6 +352,7 @@ export function noteSessionLimit(opts: {
     since: holds.get(holdKey(opts.profile, opts.model))?.since ?? now,
   };
   holds.set(holdKey(opts.profile, opts.model), hold);
+  save();
   return hold;
 }
 
@@ -323,12 +377,15 @@ function live(key: string, now: number): LimitHold | undefined {
   if (!hold) return undefined;
   if (hold.until > now) return hold;
   holds.delete(key);
+  save();
   return undefined;
 }
 
 /** Every live hold, soonest reset first — for the wake scheduler and the board. */
 export function limitHolds(now = Date.now()): LimitHold[] {
+  const before = holds.size;
   for (const [key, hold] of holds) if (hold.until <= now) holds.delete(key);
+  if (holds.size !== before) save();
   return [...holds.values()].sort((a, b) => a.until - b.until);
 }
 
@@ -337,14 +394,17 @@ export function limitHolds(now = Date.now()): LimitHold[] {
 export function clearSessionLimit(profile: string, model?: string): void {
   if (model !== undefined) {
     holds.delete(holdKey(profile, model));
+    save();
     return;
   }
   for (const [key, hold] of holds) if (hold.profile === profile) holds.delete(key);
+  save();
 }
 
 /** Drop every hold — the test seam, and what a profile/root switch does. */
 export function clearAllSessionLimits(): void {
   holds.clear();
+  save();
 }
 
 /** "in 42m" / "in 3h 5m" / "now" — the one phrase the board and the log share. */
@@ -373,12 +433,12 @@ export function untilInWords(until: number, now = Date.now()): string {
 export type FallbackWhy = 'cap' | 'capability' | 'runFailed' | 'signedOut' | 'switchedOff';
 
 /** What to run for a lane right now, and what happened to the binding it asked for. */
-export interface RunnableChoice {
+export interface RunnableChoice<R extends LaneRole = WorkerRole> {
   /** Set whenever the bound pair could not serve — the caller's "something happened" flag, which
    *  `hold` used to be before a blind model became a second reason to move. */
   why?: FallbackWhy;
   /** The assignment to actually spawn with. Absent = nothing may run; `reason` says why. */
-  assignment?: WorkerAssignment;
+  assignment?: WorkerAssignment<R>;
   /** The hold that forced the decision. Absent = the bound profile is fine and nothing moved. */
   hold?: LimitHold;
   /** The profile the lane is bound to, when a stand-in is running in its place. */
@@ -401,6 +461,35 @@ export interface RunnableChoice {
   resumeTo?: { profile: string; model: string };
 }
 
+
+/**
+ * AN OFF SWITCH WITH A CLOCK ON IT — user message, 2026-09-25: "we still don't keep track of the
+ * models that are off for a known interval of time. Those must be treated as disabled, and later
+ * enabled as soon as interval is over." `offUntil` holds the instant (epoch ms) each time-boxed
+ * switch ends. A listed name with no instant is off until the user flicks it back, exactly as
+ * before; one whose instant has passed is ON again, with nothing pressed. Everything that reads
+ * `disabledProfiles` reads it through this, so the walk and the Profiles tab cannot disagree.
+ */
+export function switchedOffAt(
+  disabled: string[],
+  offUntil: Record<string, number>,
+  now: number,
+): string[] {
+  return disabled.filter(name => !(offUntil[name] !== undefined && offUntil[name] <= now));
+}
+
+/** The soonest instant a time-boxed switch still in force runs out — when the lanes must look
+ *  again. `undefined` = no switch has a clock left to run. */
+export function nextSwitchBackOn(
+  disabled: string[],
+  offUntil: Record<string, number>,
+  now: number,
+): number | undefined {
+  const ends = switchedOffAt(disabled, offUntil, now)
+    .map(name => offUntil[name])
+    .filter((t): t is number => t !== undefined);
+  return ends.length ? Math.min(...ends) : undefined;
+}
 
 /**
  * WHAT IS IN A STEP'S WAY, or `undefined` when nothing is. Asked identically of step 0 and of every
@@ -465,9 +554,9 @@ function obstacleIn(opts: {
  * It is a predicate rather than a list because the answer is a probe with a cache behind it
  * (`auth-status.ts`) — this module stays free of the CLI, exactly as it is free of `vscode`.
  */
-export function pickFor(opts: {
+export function pickFor<R extends LaneRole = WorkerRole>(opts: {
   /** The lane whose chain this is — carried straight onto the assignment that comes back. */
-  role: WorkerRole;
+  role: R;
   /** The lane's chain in the user's order. Step 0 is what it wants to run; the rest stand in. */
   steps: LaneStep[];
   profiles: Profile[];
@@ -493,7 +582,7 @@ export function pickFor(opts: {
   broken?: (profile: Profile, model: string) => boolean;
   defaultModel: string;
   now?: number;
-}): RunnableChoice {
+}): RunnableChoice<R> {
   const now = opts.now ?? Date.now();
   const byName = new Map(opts.profiles.map(p => [p.name, p]));
 
@@ -503,7 +592,7 @@ export function pickFor(opts: {
   const noteHeld = (until: number, profile: string, model: string) => {
     if (!resume || until < resume.until) resume = { until, profile, model };
   };
-  const withResume = (o: Omit<RunnableChoice, 'resumeAt' | 'resumeTo'>): RunnableChoice =>
+  const withResume = (o: Omit<RunnableChoice<R>, 'resumeAt' | 'resumeTo'>): RunnableChoice<R> =>
     resume
       ? { ...o, resumeAt: resume.until, resumeTo: { profile: resume.profile, model: resume.model } }
       : o;
@@ -607,9 +696,36 @@ export function pickFor(opts: {
   });
 }
 
+/**
+ * A STEP AHEAD OF THE RUNNING ONE IS BACK — user message, 2026-09-25: "if we have a task running on
+ * a fallback model, and a model that has a higher priority wakes up (tokens are available again),
+ * the current model must stop and the prioritized model must continue the same session right away."
+ *
+ * The pair the lane would pick now (`pickFor`, same arguments), when it sits EARLIER in the chain
+ * than `running`; `undefined` when the running pair is still the best that can serve. A running
+ * pair no longer in the chain is outranked by any pick: the user took it out.
+ */
+export function outrankingPick(
+  opts: Parameters<typeof pickFor<WorkerRole>>[0] & { running: { profile: string; model: string } },
+): WorkerAssignment | undefined {
+  const pick = pickFor(opts).assignment;
+  if (!pick) return undefined;
+  const byName = new Map(opts.profiles.map(p => [p.name, p]));
+  const rank = (profile: string, model: string) => {
+    const at = opts.steps.findIndex(s => {
+      const p = byName.get(s.profile);
+      return s.profile === profile && p && modelFor(p, s.model, opts.defaultModel) === model;
+    });
+    return at < 0 ? Infinity : at;
+  };
+  return rank(pick.profile.name, pick.model) < rank(opts.running.profile, opts.running.model)
+    ? pick
+    : undefined;
+}
+
 function noRuleReason(opts: {
   why: FallbackWhy;
-  role: WorkerRole;
+  role: LaneRole;
   profile: string;
   model: string;
   need?: ModelCapability;
@@ -856,7 +972,7 @@ export function limitViews(opts: {
         c.steps.some(s => s.profile === hold.profile && group.some(h => stops(h, s.model))),
       )
       .map(c => c.role)
-      .filter(role => !lanes.includes(role));
+      .filter(role => !lanes.some(lane => lane === role));
     // EACH LANE ANSWERS THE FALLBACK QUESTION ITS OWN WAY NOW — two lanes on one capped account may
     // step to two different stand-ins, because the order is per lane. The card names the first
     // lane's, which is the one whose row sits at the top of the group it describes.

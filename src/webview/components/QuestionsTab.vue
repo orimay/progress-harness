@@ -4,6 +4,7 @@
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { sendTyped } from '../board-store';
   import { boardReady, NOT_READ_TITLE } from '../boot';
+  import { selectionFlag } from '../editor-selection';
   import QuestionCard from './QuestionCard.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
@@ -58,6 +59,7 @@
         taskId: payload.taskId,
         questionId: payload.questionId,
         answer: payload.answer,
+        ...selectionFlag(),
       },
       payload.answer,
       payload.restore,

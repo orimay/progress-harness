@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { computed, nextTick, ref } from 'vue';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import type { BoardQuestion, BoardTask } from '../../shared/protocol.ts';
@@ -8,6 +9,7 @@
   import { openTask } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import { offBoardRefTitle, taskLinkTitle, taskTitleOf } from '../useBoard';
+  import SelectionToggle from './SelectionToggle.vue';
 
   /**
    * `task` IS THE WORK THIS DECISION IS ABOUT, and the card cannot be read without it. Resolved by
@@ -124,7 +126,7 @@
     },
     variants: {
       tone: {
-        question: { pill: 'bg-violet-500/10 text-violet-300 border-violet-500/30' },
+        question: { pill: STATUS_PILL.question },
       },
     },
     defaultVariants: { tone: 'question' },
@@ -242,6 +244,7 @@
       :title="`${chord} records the answer; Enter adds a line, so a longer answer can be written out first.`"
     >
       <b>{{ chord }}</b> records it · <b>Enter</b> starts a new line
+      <SelectionToggle class="ml-1" />
     </div>
   </article>
 </template>

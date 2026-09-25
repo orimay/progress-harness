@@ -70,7 +70,7 @@ describe('AC1 — context is authored and read back under a tag, independent of 
     expect(read.out).toContain(UI_TEXT);
     // Not merely "contains": the whole text sits on one line, unclamped and unwrapped.
     const entryLine = read.out.split('\n').find(l => l.includes('[t'));
-    expect(entryLine?.replace(/^\s*\[t[a-z0-9]{6}\]\s/, '')).toBe(UI_TEXT);
+    expect(entryLine?.replace(/^\s*\[t[a-z0-9]{6}\]\s/, '')).toBe(`${UI_TEXT}  · tags: ${UI_TAG}`);
 
     const [after] = await db.query<[unknown[]]>('SELECT * FROM task');
     expect(after).toEqual([]);
@@ -79,7 +79,9 @@ describe('AC1 — context is authored and read back under a tag, independent of 
   it('keeps a multi-line entry verbatim — every line, in order, untouched', async () => {
     const rule = "Two rules:\n  · never guess the user's intent\n  · say `why`, not just what";
     await step({ page: 'topic', tag: 'tracker/prose', text: rule });
-    const { out } = await step({ page: 'topic', tag: 'tracker/prose' });
+    const titles = await step({ page: 'topic', tag: 'tracker/prose' });
+    const handle = handleOf(titles.out, 'Two rules:');
+    const { out } = await step({ page: 'topic', tag: 'tracker/prose', topicIds: [handle] });
     for (const line of rule.split('\n')) expect(out).toContain(line);
     expect(out).toContain(rule);
   });
@@ -102,7 +104,7 @@ describe('AC1 — context is authored and read back under a tag, independent of 
     const entries = await listAllTopicEntries(db);
     // Trimmed (the shell and the author both add whitespace), never otherwise rewritten: the key
     // has to match `TaskRecord.tags`, which retag/capture/triage store verbatim.
-    expect(entries.map(e => e.tag)).toEqual(['Focus-Assistant/UI']);
+    expect(entries.map(e => e.tags)).toEqual([["Focus-Assistant/UI"]]);
   });
 });
 
@@ -216,3 +218,58 @@ describe('the page is reachable the way every other page is', () => {
 async function readTag(tag: string): Promise<string> {
   return (await step({ page: 'topic', tag })).out;
 }
+
+describe('two-step lookup — a tag read lists titles, a follow-up loads the chosen entries', () => {
+  const TAG = 'tracker/prose';
+  const FIRST = 'Plain words only\nNo jargon a newcomer would have to look up.';
+  const SECOND = 'Evidence names the command\nSay what was run, not that it passed.';
+  const THIRD = 'One idea per sentence';
+
+  async function fileThree(): Promise<Record<string, string>> {
+    for (const text of [FIRST, SECOND, THIRD]) await step({ page: 'topic', tag: TAG, text });
+    const { out } = await step({ page: 'topic', tag: TAG });
+    return {
+      first: handleOf(out, 'Plain words only'),
+      second: handleOf(out, 'Evidence names the command'),
+      third: handleOf(out, 'One idea per sentence'),
+    };
+  }
+
+  it('prints one title line per entry with its id, not the body', async () => {
+    await fileThree();
+    const { code, out } = await step({ page: 'topic', tag: TAG });
+    expect(code).toBe(0);
+    const entryLines = out.split('\n').filter(l => /^\s*\[t[a-z0-9]{6}\] /.test(l));
+    expect(entryLines.map(l => l.replace(/^\s*\[t[a-z0-9]{6}\] /, ''))).toEqual([
+      `Plain words only  · tags: ${TAG}`,
+      `Evidence names the command  · tags: ${TAG}`,
+      `One idea per sentence  · tags: ${TAG}`,
+    ]);
+    expect(out).not.toContain('No jargon a newcomer');
+    expect(out).not.toContain('Say what was run');
+  });
+
+  it('loads only the chosen entries, in full and verbatim', async () => {
+    const ids = await fileThree();
+    const { code, out } = await step({ page: 'topic', tag: TAG, topicIds: [ids.second] });
+    expect(code).toBe(0);
+    expect(out).toContain(`[${ids.second}] (tags: ${TAG})\n${SECOND}`);
+    expect(out).not.toContain('Plain words only');
+    expect(out).not.toContain('One idea per sentence');
+  });
+
+  it('refuses an id that is unknown or filed under another tag, loading nothing', async () => {
+    const ids = await fileThree();
+    await step({ page: 'topic', tag: 'other/subject', text: 'Elsewhere' });
+    const other = handleOf((await step({ page: 'topic', tag: 'other/subject' })).out, 'Elsewhere');
+
+    const unknown = await step({ page: 'topic', tag: TAG, topicIds: [ids.first, 'tzzzzzz'] });
+    expect(unknown.code).toBe(1);
+    expect(unknown.out).toContain('"tzzzzzz"');
+    expect(unknown.out).not.toContain('No jargon a newcomer');
+
+    const foreign = await step({ page: 'topic', tag: TAG, topicIds: [other] });
+    expect(foreign.code).toBe(1);
+    expect(foreign.out).toContain(`not filed under "${TAG}"`);
+  });
+});

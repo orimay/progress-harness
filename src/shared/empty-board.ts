@@ -36,6 +36,7 @@ export const EMPTY_BOARD: BoardSnapshot = {
   tasks: [],
   questions: [],
   notes: [],
+  findings: [],
   agents: [],
   activity: [],
   lane: {

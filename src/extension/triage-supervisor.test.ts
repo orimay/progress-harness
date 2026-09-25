@@ -2,9 +2,12 @@ import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
+  claimMessageForTriage,
+  countTriagingMessages,
   insertMessage,
   listUnprocessedMessages,
   markMessageProcessed,
+  TRIAGE_LEASE_MS,
 } from '../tracker/db/messages.ts';
 import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-supervisor.ts';
 
@@ -192,7 +195,32 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     // Each was tried once and then left alone — not one extra worker between them.
     expect(rec.seen.length).toBe(2);
     expect(new Set(rec.seen).size).toBe(2);
-    expect(said.at(-1)).toContain('has come back unprocessed');
+    expect(said.at(-1)).toMatch(/c[oa]me back unprocessed/);
+
+    await sup.stop();
+  });
+
+  it('rests the LANE when runs on different messages all come back unprocessed', async () => {
+    // Measured on 2026-09-26, 13:00-15:00 UTC: a stale host gave every triage worker a dead guide
+    // MCP server, so each died in its first turn. The rest was per MESSAGE only, so the lane walked
+    // 37 stuck messages round and round — 1099 sessions in two hours, all billed to the work
+    // account. Two different messages failing in a row say the failure is the lane's, not theirs:
+    // the lane waits the same flat interval before its next spawn.
+    for (let i = 0; i < 5; i += 1) await insertMessage(db, `stuck message ${i}`);
+    const rec = recorder({ work: false, delayMs: 10 });
+    const said: string[] = [];
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      retryWaitMs: 60_000,
+      onState: (_state, detail) => said.push(detail),
+    });
+    sup.start();
+
+    await until(() => sup.state() === TriageState.idle, 5_000);
+    await settle(500);
+    expect(rec.seen.length).toBe(2);
+    expect(said.at(-1)).toContain('in a row');
 
     await sup.stop();
   });
@@ -283,5 +311,41 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     await settle(500);
     expect(rec.seen).toEqual([]);
     expect(sup.state()).toBe(TriageState.stopped);
+  });
+});
+
+describe('triage supervisor — "Being triaged" counts only a checkout a worker still holds', () => {
+  it('drops the checkout a worker left on a message it ended without processing', async () => {
+    const left = await insertMessage(db, 'a message its worker gave up on');
+    let countDuringRun = -1;
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async message => {
+        await claimMessageForTriage(db, message.id, 'lane-under-test');
+        countDuringRun = await countTriagingMessages(db);
+        return TriageSpawn.worked; // returned WITHOUT marking it processed
+      },
+    });
+    sup.start();
+
+    await until(() => sup.state() === TriageState.idle && countDuringRun !== -1);
+    expect(countDuringRun).toBe(1);
+    expect(await countTriagingMessages(db)).toBe(0);
+    const [row] = (await listUnprocessedMessages(db)).filter(m => String(m.id) === String(left.id));
+    expect(row?.triage_started_at).toBeUndefined();
+
+    await sup.stop();
+  });
+
+  it('does not count a checkout older than the lease', async () => {
+    const stale = await insertMessage(db, 'checked out by a lane that died');
+    const live = await insertMessage(db, 'checked out a moment ago');
+    await db.query('UPDATE $id SET triage_lane = "dead", triage_started_at = $at', {
+      id: stale.id,
+      at: new Date(Date.now() - TRIAGE_LEASE_MS - 60_000),
+    });
+    await claimMessageForTriage(db, live.id, 'live-lane');
+
+    expect(await countTriagingMessages(db)).toBe(1);
   });
 });

@@ -14,25 +14,25 @@
  * and it is asked by `pickFor` in `session-limit.ts` over the whole chain at the moment of the
  * spawn. Resolving a later step here would answer it hours early and silently.
  */
-import type { LaneChain, Profile, WorkerRole } from '../shared/protocol.ts';
+import type { LaneChain, LaneRole, Profile, WorkerRole } from '../shared/protocol.ts';
 import type { WorkerAssignment } from './harness.ts';
 import { stepsFor } from './lane-chains.ts';
 
-export interface AssignmentInputs {
+export interface AssignmentInputs<R extends LaneRole = WorkerRole> {
   profiles: Profile[];
   /** `progressHarness.laneChains`, already read (`readLaneChains`). */
   chains: LaneChain[];
   /** Roles to resolve, in the host's order. */
-  allRoles: WorkerRole[];
+  allRoles: R[];
   /** Model used when the step's own model is not one this profile offers. */
   defaultModel: string;
 }
 
-export function resolveAssignments(
-  input: AssignmentInputs,
-): Partial<Record<WorkerRole, WorkerAssignment>> {
+export function resolveAssignments<R extends LaneRole = WorkerRole>(
+  input: AssignmentInputs<R>,
+): Partial<Record<R, WorkerAssignment<R>>> {
   const byName = new Map(input.profiles.map(p => [p.name, p]));
-  const resolved: Partial<Record<WorkerRole, WorkerAssignment>> = {};
+  const resolved: Partial<Record<R, WorkerAssignment<R>>> = {};
   for (const role of input.allRoles) {
     // AN EMPTY CHAIN IS A LANE LEFT UNRUN, and so is one whose first step names an account that is
     // no longer configured. Both used to be spelled `profile: 'off'`; neither is filled in from

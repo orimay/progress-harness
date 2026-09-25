@@ -3,7 +3,7 @@
   "displayName": "Progress Harness",
   "version": "0.1.0",
   "private": true,
-  "description": "A VSCode harness over the progress tracker \u2014 spawn workers, drive the gate, and see the whole board (Vue + Tailwind + Tailwind Variants webview, SurrealDB-backed).",
+  "description": "A VSCode harness over the progress tracker — spawn workers, drive the gate, and see the whole board (Vue + Tailwind + Tailwind Variants webview, SurrealDB-backed).",
   "license": "UNLICENSED",
   "publisher": "local",
   "type": "module",
@@ -11,7 +11,7 @@
   "scripts": {
     "build:ext": "vite build --config vite.ext.config.ts",
     "build:web": "vite build --config vite.webview.config.ts",
-    "build": "npm run build:web && npm run build:ext && node scripts/sync-installed.mjs",
+    "build": "PATH=\"$HOME/.vite-plus/bin:$PATH\" npm run build:web && PATH=\"$HOME/.vite-plus/bin:$PATH\" npm run build:ext && node scripts/sync-installed.mjs",
     "dev": "vite build --watch --config vite.webview.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node scripts/run-tests.mjs",
@@ -34,10 +34,12 @@
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@testing-library/vue": "^8.1.0",
     "@types/node": "^24.10.1",
     "@types/vscode": "^1.90.0",
     "@vitejs/plugin-vue": "^5.2.1",
     "@vscode/vsce": "^3.9.2",
+    "happy-dom": "^20.14.5",
     "typescript": "^6.0.3",
     "vite": "^6.0.0",
     "vite-plus": "0.2.1",
@@ -168,7 +170,7 @@
               }
             }
           },
-          "markdownDescription": "Each lane's ordered list of account/model steps. The lane runs the FIRST step it can: a step is skipped when its own `off` is set, when its account is listed in `progressHarness.disabledProfiles`, when that account+model pair is capped, signed out, broken, or cannot do what the work needs \u2014 and every stand-in that actually runs is announced in the log and the activity feed. `effort` is one of the levels that model's CLI reports for it, passed through as Claude Code's `--effort <level>` or opencode's `--variant <level>`; empty = the CLI's default. An empty list is a lane left unrun. Edit this on the Board's Profiles tab rather than by hand."
+          "markdownDescription": "Each lane's ordered list of account/model steps. The lane runs the FIRST step it can: a step is skipped when its own `off` is set, when its account is listed in `progressHarness.disabledProfiles`, when that account+model pair is capped, signed out, broken, or cannot do what the work needs — and every stand-in that actually runs is announced in the log and the activity feed. `effort` is one of the levels that model's CLI reports for it, passed through as Claude Code's `--effort <level>` or opencode's `--variant <level>`; empty = the CLI's default. An empty list is a lane left unrun. Edit this on the Board's Profiles tab rather than by hand."
         },
         "progressHarness.activeProfile": {
           "type": "string",
@@ -180,9 +182,24 @@
           "markdownDescription": "Automatically run the gate + workers when the tracker has work, without pressing buttons.",
           "default": true
         },
+        "progressHarness.notifications.allTasksDone": {
+          "type": "boolean",
+          "markdownDescription": "Notify when the last open task is done — nothing left to work, check or validate. Blocked, question-parked and parked tasks do not hold this back. Also on the Board's Profiles tab.",
+          "default": true
+        },
+        "progressHarness.notifications.responses": {
+          "type": "boolean",
+          "markdownDescription": "Notify when a new answer for you arrives on the Answers tab. Also on the Board's Profiles tab.",
+          "default": true
+        },
+        "progressHarness.notifications.questions": {
+          "type": "boolean",
+          "markdownDescription": "Notify when a new question waits for you on the Questions tab. Also on the Board's Profiles tab.",
+          "default": true
+        },
         "progressHarness.workerIdleMs": {
           "type": "number",
-          "markdownDescription": "How long a worker may stay SILENT \u2014 no `guide step` call, no output \u2014 before it is stopped, in milliseconds. This is not a run limit: a worker that keeps working keeps running, because a run cut off mid-task loses everything it has not logged. Replaces the old `workerTimeoutMs` ceiling, which killed workers for being slow.",
+          "markdownDescription": "How long a worker may stay SILENT — no `guide step` call, no output — before it is stopped, in milliseconds. This is not a run limit: a worker that keeps working keeps running, because a run cut off mid-task loses everything it has not logged. Replaces the old `workerTimeoutMs` ceiling, which killed workers for being slow.",
           "default": 600000
         },
         "progressHarness.model": {
@@ -202,7 +219,7 @@
         },
         "progressHarness.opencodeBin": {
           "type": "string",
-          "markdownDescription": "Explicit path to the opencode CLI binary. Leave empty for automatic lookup (PATH plus conventional install dirs). Set from the dashboard's Profiles tab via **Locate opencode\u2026**.",
+          "markdownDescription": "Explicit path to the opencode CLI binary. Leave empty for automatic lookup (PATH plus conventional install dirs). Set from the dashboard's Profiles tab via **Locate opencode…**.",
           "default": ""
         },
         "progressHarness.fallbacks": {
@@ -217,7 +234,7 @@
             "properties": {
               "from": {
                 "type": "string",
-                "markdownDescription": "The profile that gets capped \u2014 a `progressHarness.profiles` name."
+                "markdownDescription": "The profile that gets capped — a `progressHarness.profiles` name."
               },
               "fromModel": {
                 "type": "string",
@@ -225,7 +242,7 @@
               },
               "to": {
                 "type": "string",
-                "markdownDescription": "The profile to run instead. It may be the SAME profile as `from` \u2014 a different model on one account is the ordinary case when the bound model cannot read images. Writing the rule is the whole permission; switch an account out of every chain with `#progressHarness.disabledProfiles#`."
+                "markdownDescription": "The profile to run instead. It may be the SAME profile as `from` — a different model on one account is the ordinary case when the bound model cannot read images. Writing the rule is the whole permission; switch an account out of every chain with `#progressHarness.disabledProfiles#`."
               },
               "toModel": {
                 "type": "string",
@@ -233,7 +250,7 @@
               },
               "effort": {
                 "type": "string",
-                "markdownDescription": "Effort/variant for the stand-in run. Empty = keep the capped binding\u2019s own, or the CLI\u2019s default."
+                "markdownDescription": "Effort/variant for the stand-in run. Empty = keep the capped binding’s own, or the CLI’s default."
               }
             }
           },
@@ -245,7 +262,16 @@
           "items": {
             "type": "string"
           },
-          "markdownDescription": "Accounts switched OFF. A listed profile runs nothing and is stepped over wherever a `#progressHarness.fallbacks#` chain reaches it \u2014 the chain keeps walking rather than stopping. The rules pointing at it stay exactly where they are, so switching it back on restores them. Toggle from the dashboard\u2019s Profiles tab."
+          "markdownDescription": "Accounts switched OFF. A listed profile runs nothing and is stepped over wherever a `#progressHarness.fallbacks#` chain reaches it — the chain keeps walking rather than stopping. The rules pointing at it stay exactly where they are, so switching it back on restores them. Toggle from the dashboard’s Profiles tab."
+        },
+        "progressHarness.profileOffUntil": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "markdownDescription": "When each time-boxed switch in `#progressHarness.disabledProfiles#` ends, as an ISO instant keyed by profile name. Until then the account is off exactly like any listed one; at that instant it comes back on by itself and both entries are removed. A listed account with no entry here stays off until switched back."
         },
         "progressHarness.observedIncapable": {
           "type": "array",
@@ -279,7 +305,7 @@
               }
             }
           },
-          "markdownDescription": "Capabilities a model DENIED having while running, written by the harness rather than by hand. A model that answers a screenshot with \"I'm not able to view images\" is remembered here, and from then on it outranks whatever the CLI's own roster claims \u2014 so the next task with an image goes down the fallback chain instead of buying another dead run. Cleared with **Forget** on the Profiles tab; a roster that starts claiming the capability again does not clear it by itself."
+          "markdownDescription": "Capabilities a model DENIED having while running, written by the harness rather than by hand. A model that answers a screenshot with \"I'm not able to view images\" is remembered here, and from then on it outranks whatever the CLI's own roster claims — so the next task with an image goes down the fallback chain instead of buying another dead run. Cleared with **Forget** on the Profiles tab; a roster that starts claiming the capability again does not clear it by itself."
         }
       }
     }

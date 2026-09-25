@@ -29,6 +29,7 @@ describe('teeing a step call to the harness step log', () => {
     const payload = '{"page":"progress","task":"abc123"}';
     await withStepLog(payload, async () => {
       process.stdout.write('logged progress\n');
+      return 0;
     });
     const raw = readFileSync(log, 'utf8');
     expect(raw).toContain(`# req ${Buffer.from(payload, 'utf8').toString('base64')}`);
@@ -36,16 +37,52 @@ describe('teeing a step call to the harness step log', () => {
     expect(raw.trimEnd().endsWith('--end--')).toBe(true);
   });
 
+  it('has the request on disk before the page runs, so a call killed mid-flight still names its page', async () => {
+    // MEASURED 2026-09-26 on task:94qwi772pi7eo743nfxa: the lane signalled the worker while its
+    // `complete` was still finishing (exit 137) and a block written only in `finally` never landed.
+    const log = logPath();
+    process.env.GUIDE_STEP_LOG = log;
+    const payload = '{"page":"complete","task":"abc123"}';
+    let during = '';
+    await withStepLog(payload, async () => {
+      during = readFileSync(log, 'utf8');
+      return 0;
+    });
+    expect(during).toBe(`# req ${Buffer.from(payload, 'utf8').toString('base64')}\n`);
+  });
+
   it('appends one block per call, so a run reads as a sequence of steps', async () => {
     const log = logPath();
     process.env.GUIDE_STEP_LOG = log;
-    await withStepLog('{"page":"start"}', async () => process.stdout.write('one\n'));
-    await withStepLog('{"page":"complete"}', async () => process.stdout.write('two\n'));
+    await withStepLog('{"page":"start"}', async () => (process.stdout.write('one\n'), 0));
+    await withStepLog('{"page":"complete"}', async () => (process.stdout.write('two\n'), 0));
     expect(
       readFileSync(log, 'utf8')
         .split('--end--')
         .filter(b => b.trim()).length,
     ).toBe(2);
+  });
+
+  it('writes the output in one record naming its request and exit, so concurrent calls stay paired', async () => {
+    const log = logPath();
+    process.env.GUIDE_STEP_LOG = log;
+    const payload = '{"page":"complete","task":"abc123"}';
+    const request = Buffer.from(payload, 'utf8').toString('base64');
+    await withStepLog(payload, async () => (process.stdout.write('refused\n'), 1));
+    expect(readFileSync(log, 'utf8')).toBe(
+      `# req ${request}\n# res ${request} 1\nrefused\n\n--end--\n`,
+    );
+  });
+
+  it('records a step that threw as having thrown', async () => {
+    const log = logPath();
+    process.env.GUIDE_STEP_LOG = log;
+    await expect(
+      withStepLog('{"page":"complete"}', async () => {
+        throw new Error('page blew up');
+      }),
+    ).rejects.toThrow('page blew up');
+    expect(readFileSync(log, 'utf8')).toMatch(/^# res \S+ threw$/m);
   });
 
   it('does nothing at all when no harness set a log', async () => {
@@ -55,7 +92,7 @@ describe('teeing a step call to the harness step log', () => {
 
   it('never fails the step over the record of it', async () => {
     process.env.GUIDE_STEP_LOG = join(tmpdir(), 'no-such-dir-step-log', 'steps.log');
-    await expect(withStepLog('{"page":"work"}', async () => 'ok')).resolves.toBe('ok');
+    await expect(withStepLog('{"page":"work"}', async () => 0)).resolves.toBe(0);
   });
 
   it('restores stdout even when the step throws', async () => {

@@ -1,9 +1,11 @@
 import {
+  type BoardResolvedFinding,
   type BoardSnapshot,
   type BoardTask,
   type EffortLevel,
   LanePhase,
   type LaneChain,
+  type LaneRole,
   type LaneStep,
   type WebviewIntentBody,
   type WorkerRole,
@@ -112,6 +114,82 @@ function acknowledgeNoteOp(noteId: string): Optimistic {
 }
 
 /**
+ * Approving or dismissing moves the finding — waiting or held — from the undecided list to the
+ * decided one — the host does the same to the same row, and the badge moves with it.
+ */
+function decideFindingOp(findingId: string, state: BoardResolvedFinding['state']): Optimistic {
+  return snapshot => {
+    const decided = (snapshot.findings ?? []).find(f => f.id === findingId);
+    if (!decided) return snapshot;
+    const { held: _held, ...finding } = decided;
+    return {
+      ...snapshot,
+      findings: snapshot.findings.filter(f => f.id !== findingId),
+      resolvedFindings: [
+        {
+          ...finding,
+          state,
+          resolvedAt: new Date().toISOString(),
+          ...(state === 'approved' ? { reversible: true } : {}),
+        },
+        ...(snapshot.resolvedFindings ?? []),
+      ],
+    };
+  };
+}
+
+/** Taking an approval back moves the finding from the decided list to the waiting one, in the
+ *  order the host reads it (oldest first). */
+function disapproveFindingOp(findingId: string): Optimistic {
+  return snapshot => {
+    const approved = (snapshot.resolvedFindings ?? []).find(f => f.id === findingId);
+    if (!approved?.reversible) return snapshot;
+    const { state: _s, resolvedAt: _r, reason: _why, reversible: _rev, ...finding } = approved;
+    return {
+      ...snapshot,
+      findings: [...snapshot.findings, finding].sort((a, b) =>
+        (a.foundAt ?? '').localeCompare(b.foundAt ?? ''),
+      ),
+      resolvedFindings: snapshot.resolvedFindings?.filter(f => f.id !== findingId),
+    };
+  };
+}
+
+/** Hold and release flip the card in place. */
+function holdFindingOp(findingId: string, held: boolean): Optimistic {
+  return snapshot => ({
+    ...snapshot,
+    findings: snapshot.findings.map(f => {
+      if (f.id !== findingId) return f;
+      const { held: _held, ...rest } = f;
+      return held ? { ...rest, held: true } : rest;
+    }),
+  });
+}
+
+/** An edit repaints the card's words and context in place. */
+function editFindingOp(findingId: string, text: string, note: string): Optimistic {
+  return snapshot => ({
+    ...snapshot,
+    findings: snapshot.findings.map(f => {
+      if (f.id !== findingId) return f;
+      const { note: _note, ...rest } = f;
+      return { ...rest, text: text.trim(), ...(note.trim() ? { note: note.trim() } : {}) };
+    }),
+  });
+}
+
+/** The switch and the policy paint as set. Nothing to paint over a board that has not read them. */
+function findingSettingsOp(
+  change: Partial<NonNullable<BoardSnapshot['findingSettings']>>,
+): Optimistic {
+  return snapshot =>
+    snapshot.findingSettings
+      ? { ...snapshot, findingSettings: { ...snapshot.findingSettings, ...change } }
+      : snapshot;
+}
+
+/**
  * Answering closes the question's time in the OPEN queue — the card's whole point, and the only
  * thing the intent is guaranteed to do: the words are recorded, the question is not open any more.
  * It is removed ONLY from `snapshot.questions` (what the Questions tab draws); the task's own list
@@ -156,7 +234,7 @@ function setLaneStepOp(
   };
 }
 
-function removeLaneStepOp(role: WorkerRole, index: number): Optimistic {
+function removeLaneStepOp(role: LaneRole, index: number): Optimistic {
   return snapshot => {
     if (!snapshot.dev) return snapshot;
     const steps = snapshot.dev.laneChains.find(c => c.role === role)?.steps ?? [];
@@ -175,7 +253,7 @@ function removeLaneStepOp(role: WorkerRole, index: number): Optimistic {
   };
 }
 
-function moveLaneStepOp(role: WorkerRole, from: number, to: number): Optimistic {
+function moveLaneStepOp(role: LaneRole, from: number, to: number): Optimistic {
   return snapshot => {
     if (!snapshot.dev) return snapshot;
     const steps = [...(snapshot.dev.laneChains.find(c => c.role === role)?.steps ?? [])];
@@ -191,7 +269,7 @@ function moveLaneStepOp(role: WorkerRole, from: number, to: number): Optimistic 
 }
 
 /** The chains with one lane's steps replaced, the lane's own entry created if it had none. */
-function withLaneSteps(chains: LaneChain[], role: WorkerRole, steps: LaneStep[]): LaneChain[] {
+function withLaneSteps(chains: LaneChain[], role: LaneRole, steps: LaneStep[]): LaneChain[] {
   const next = chains.map(c => (c.role === role ? { role, steps } : c));
   return next.some(c => c.role === role) ? next : [...next, { role, steps }];
 }
@@ -293,6 +371,22 @@ export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined
   switch (intent.type) {
     case 'acknowledgeNote':
       return acknowledgeNoteOp(intent.noteId);
+    case 'approveFinding':
+      return decideFindingOp(intent.findingId, 'approved');
+    case 'dismissFinding':
+      return decideFindingOp(intent.findingId, 'dismissed');
+    case 'disapproveFinding':
+      return disapproveFindingOp(intent.findingId);
+    case 'holdFinding':
+      return holdFindingOp(intent.findingId, true);
+    case 'unholdFinding':
+      return holdFindingOp(intent.findingId, false);
+    case 'editFinding':
+      return editFindingOp(intent.findingId, intent.text, intent.note);
+    case 'setFindingAutoaccept':
+      return findingSettingsOp({ autoaccept: intent.on });
+    case 'setFindingPolicy':
+      return findingSettingsOp({ policy: intent.policy.trim() });
     case 'createTask':
     case 'createTaskFromNote':
     case 'followUpNote':

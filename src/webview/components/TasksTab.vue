@@ -12,8 +12,10 @@
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { reportIntentFailure } from '../bridge';
   import { createCaptureQueue } from '../capture-queue';
+  import { selectionFlag } from '../editor-selection';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { focusedTaskId } from '../nav';
+  import { linkedTaskState, requestLinkedTask } from '../linked-task';
   import { openImagePreview } from '../image-preview';
   import {
     attachableFilesFrom,
@@ -31,13 +33,24 @@
     tagsInTasks,
     type TaskFilter,
   } from '../task-filter';
-  import { groupTasksForList, moveIntent, moveNeighbour } from '../task-order';
+  import { groupTasksForList, moveIntent, moveNeighbour, nestTasks } from '../task-order';
   import { anyLaneCanSee } from '../useBoard';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
+  import InboxMessageCard from './InboxMessageCard.vue';
+  import SelectionToggle from './SelectionToggle.vue';
   import SkeletonRows from './SkeletonRows.vue';
   import TaskRow from './TaskRow.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
+
+  // Untriaged messages — the user's and Claude's parked findings — editable until triage has them.
+  const inbox = computed(() => props.snapshot.inbox ?? []);
+  const onEditMessage = (messageId: string, text: string, release: boolean) =>
+    props.send({ type: 'editMessage', messageId, text, ...(release ? { release } : {}) });
+  const onTakeOverMessage = (messageId: string) => props.send({ type: 'takeOverMessage', messageId });
+  const onReleaseMessage = (messageId: string) => props.send({ type: 'releaseMessage', messageId });
+  const onMoveMessage = (messageId: string) => props.send({ type: 'moveMessageToFolder', messageId });
+  const onDeleteMessage = (messageId: string) => props.send({ type: 'deleteMessage', messageId });
 
   const newAsk = ref('');
   const textareaRef = ref<HTMLTextAreaElement | null>(null);
@@ -136,6 +149,15 @@
     if (props.snapshot.tasks.some(t => t.id === id)) clearFilter();
   });
 
+  /** A link to a task the snapshot does not carry — done or archived — fetches that one task and
+   *  paints it above the list, so the navigation never lands on nothing. */
+  const offListId = computed(() => {
+    const id = focusedTaskId.value;
+    return id && !props.snapshot.tasks.some(t => t.id === id) ? id : null;
+  });
+  watch(offListId, id => id && requestLinkedTask(id), { immediate: true });
+  const offList = computed(() => (offListId.value ? linkedTaskState(offListId.value) : undefined));
+
   // Reordering is a write like any other, and one made against a list that has not been read is
   // made against `EMPTY_BOARD` — there is nothing to reorder and nowhere to file it.
   const canMove = (task: BoardTask, step: -1 | 1) =>
@@ -163,6 +185,7 @@
         type: 'createTask',
         ask: ask || (pasted.every(isImage) ? 'See the attached image.' : 'See the attached file.'),
         ...(pasted.length > 0 ? { attachments: pasted } : {}),
+        ...selectionFlag(),
       },
       // Refused: put back what the READER typed (not the stand-in sentence a wordless capture is
       // filed under) and the files with it, so nothing they wrote is lost to a failed write.
@@ -319,24 +342,38 @@
        * `z-[5]`: over the rows (unpositioned, so z-auto) and UNDER the header/nav bar, which is
        * `z-10`. On a panel too short to hold both, the tabs win — they are the only way off this
        * tab.
+       *
+       * `mt-auto`: on a list too short to scroll, sticky has nothing to stick against and the box
+       * would sit right under the last row. `main` is a flex column filling the panel on this tab
+       * (`floor` in `App.vue`), so the auto margin takes the leftover height and the box rests on
+       * the panel floor there too.
        */
       captureBar:
-        'sticky bottom-0 z-[5] -mx-4 -mb-4 px-4 pt-3 pb-4 space-y-4 bg-zinc-950/95 backdrop-blur border-t border-zinc-800/70',
-      capture: 'flex gap-2 min-w-0 items-start',
+        'sticky bottom-0 z-[5] mt-auto -mx-4 -mb-4 px-4 pt-3 pb-4 space-y-4 bg-zinc-950/95 backdrop-blur border-t border-zinc-800/70',
+      // `items-end`: the box grows with its text, and the bar is stuck to the panel FLOOR. Top-aligned,
+      // the buttons rode the box's first line and scrolled off above the fold on a long ask.
+      capture: 'flex gap-2 min-w-0 items-end',
+      // ATTACH, CAPTURE AND SELECTION AS ONE COLUMN beside the box. Every button in it is `h-8`
+      // (primary and secondary differ by a 2px border, so their own padding would not line up), and
+      // the column is 3 × 32px + 2 × 6px gap = 108px — the box's `min-h-[108px]`. Change one, change
+      // the other. `sticky bottom-4`: a box taller than the panel would otherwise carry the column
+      // below the fold with its last line; this holds it on the panel floor while the box scrolls.
+      actions: 'sticky bottom-4 flex flex-col gap-1.5 shrink-0 w-32',
       // `overflow-hidden`, not just "no `overflow-y-auto`": a textarea's UA default overflow is
       // ALREADY `auto`, so dropping the class would have left the scrollbar exactly where it was.
       // The box never scrolls itself — `autoGrow` keeps it as tall as its text, and the panel
       // scrolls instead. (`scrollHeight` still reports the full content height under
       // `overflow: hidden`, so the measurement autoGrow relies on is unaffected.)
       textarea:
-        'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-500 text-sm resize-none overflow-hidden disabled:opacity-50 disabled:cursor-not-allowed',
+        'flex-1 min-w-0 min-h-[108px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-500 text-sm resize-none overflow-hidden disabled:opacity-50 disabled:cursor-not-allowed',
       // THE ONE PRIMARY ACTION ON THIS TAB, and now the only solid button on it. It was a grey
       // `bg-zinc-700` chip — quieter than every coloured state pill in the list under it — so the
       // thing the tab is for looked like the least important control on screen.
-      button: `shrink-0 ${BTN.primary}`,
+      button: `${BTN.primary} h-8 w-full py-0`,
       // The picker beside it, kept SECONDARY: attaching a file is a step on the way to filing the
       // task, never the thing the tab is for.
-      attach: `shrink-0 ${BTN.secondary}`,
+      attach: `${BTN.secondary} h-8 w-full py-0`,
+      selection: 'h-8 w-full',
       captureHint: '-mt-2 text-[11px] text-zinc-400',
       refused: '-mt-2 text-[11px] text-amber-300',
       thumbs: 'flex flex-wrap gap-2 mt-2',
@@ -368,8 +405,24 @@
       // Pushed to the far edge, as the proto's bucket count is: a column of right-aligned numbers
       // can be read down in one pass, which is the whole point of printing them.
       groupCount: 'ml-auto font-mono text-zinc-450 tabular-nums',
+      // THREE GAPS, EACH WIDER THAN THE ONE INSIDE IT: 4px between a task and its subtasks, 12px
+      // between unrelated families, 16px between state groups — so the heading (8px) still sits
+      // nearer its rows than anything else, and a family reads as one block without a border.
+      families: 'space-y-3',
+      family: 'space-y-1',
+      // The rail is the relation drawn: indented under the parent and joined by one continuous
+      // line, so the eye follows it down from the parent to its last subtask.
+      subtasks: 'ml-3 pl-2.5 border-l-2 border-zinc-700 space-y-1',
+      subtask: '',
     },
     variants: {
+      // Grandchildren step further in on the same rail; capped so a deep tree cannot squeeze a
+      // row out of a 360px sidebar.
+      depth: {
+        1: {},
+        2: { subtask: 'ml-4' },
+        3: { subtask: 'ml-8' },
+      },
       /**
        * A CHOSEN CHIP IS FILLED, not merely tinted: fill is the one difference that survives the
        * grayscale test, and which chips are on IS the reader's answer to "what is this list showing
@@ -385,6 +438,11 @@
   });
 
   const ui = uiFn();
+
+  /** The rail's indent step for a subtask, clamped to the deepest step the variant draws. */
+  function subtaskClass(depth: number): string {
+    return uiFn({ depth: depth >= 3 ? 3 : depth === 2 ? 2 : 1 }).subtask();
+  }
 </script>
 
 <template>
@@ -510,6 +568,39 @@
       </div>
     </div>
 
+    <!-- A TASK A LINK OPENED THAT IS NOT IN THE LIVE LIST (done or archived), fetched on its own
+         and painted above the list, expanded. -->
+    <section
+      v-if="offList"
+      :class="ui.group()"
+      aria-label="Opened from a link"
+    >
+      <h2
+        :class="ui.groupHead()"
+        title="This task is finished or archived, so it is not in the live list below. It is shown here because a link opened it."
+      >
+        Opened from a link — not in the live list
+      </h2>
+      <TaskRow
+        v-if="offList.status === 'ready'"
+        :task="offList.task"
+        focused
+        :send="props.send"
+      />
+      <p
+        v-else-if="offList.status === 'loading'"
+        :class="ui.empty()"
+      >
+        Loading task {{ offListId }}…
+      </p>
+      <p
+        v-else
+        :class="ui.empty()"
+      >
+        Could not open task {{ offListId }}: {{ offList.message }}
+      </p>
+    </section>
+
     <!-- NARROWED TO NOTHING IS NOT AN EMPTY TRACKER. The copy names the filter that hid everything
          and offers the press that brings the list back, rather than telling a reader with a full
          tracker that they have no tasks. -->
@@ -554,19 +645,78 @@
           >{{ g.tasks.length }}</span
         >
       </h2>
-      <TaskRow
-        v-for="t in g.tasks"
-        :key="t.id"
-        :task="t"
-        :focused="t.id === focusedTaskId"
-        :send="props.send"
-        :can-move-up="canMove(t, -1)"
-        :can-move-down="canMove(t, 1)"
-        @move-up="move(t, -1)"
-        @move-down="move(t, 1)"
-      />
+      <!-- ONE BLOCK PER FAMILY: a task and every subtask of it that sits in this group, the
+           subtasks indented on a rail under it. Families stand further apart than the rows inside
+           one, so what belongs together reads as one thing before any chip is read. -->
+      <div :class="ui.families()">
+        <div
+          v-for="f in nestTasks(g.tasks)"
+          :key="f.root.id"
+          :class="ui.family()"
+        >
+          <TaskRow
+            :task="f.root"
+            :focused="f.root.id === focusedTaskId"
+            :send="props.send"
+            :can-move-up="canMove(f.root, -1)"
+            :can-move-down="canMove(f.root, 1)"
+            @move-up="move(f.root, -1)"
+            @move-down="move(f.root, 1)"
+          />
+          <div
+            v-if="f.descendants.length > 0"
+            role="group"
+            :aria-label="`Subtasks of ${f.root.summary ?? f.root.ask}`"
+            :class="ui.subtasks()"
+          >
+            <TaskRow
+              v-for="d in f.descendants"
+              :key="d.task.id"
+              :class="subtaskClass(d.depth)"
+              :task="d.task"
+              :focused="d.task.id === focusedTaskId"
+              :send="props.send"
+              :can-move-up="canMove(d.task, -1)"
+              :can-move-down="canMove(d.task, 1)"
+              @move-up="move(d.task, -1)"
+              @move-down="move(d.task, 1)"
+            />
+          </div>
+        </div>
+      </div>
     </section>
   </template>
+
+  <!-- NOT YET TASKS: every message triage has not turned into work yet, the user's own and the
+       findings Claude parked. Editable while they wait; read-only while a triage run holds one,
+       with Take over to stop that run and get the words back. -->
+  <section
+    v-if="boardReady && inbox.length > 0"
+    :class="ui.group()"
+    :aria-label="`Messages waiting for triage — ${inbox.length}`"
+  >
+    <h2
+      :class="ui.groupHead()"
+      title="Messages not yet turned into tasks — yours and the findings Claude parked. Edit one before triage reads it; take one over to stop a triage run that already has it."
+    >
+      Messages waiting for triage
+      <span
+        :class="ui.groupCount()"
+        aria-hidden="true"
+        >{{ inbox.length }}</span
+      >
+    </h2>
+    <InboxMessageCard
+      v-for="m in inbox"
+      :key="m.id"
+      :message="m"
+      @edit="onEditMessage"
+      @take-over="onTakeOverMessage"
+      @release="onReleaseMessage"
+      @move="onMoveMessage"
+      @delete="onDeleteMessage"
+    />
+  </section>
 
   <!-- Just captured: the words are queued for triage, which is what turns them into a task with
        an id and acceptance criteria. Said in those words rather than painted as a task row, because
@@ -596,8 +746,8 @@
   <!-- THE FLOOR OF THE PANEL, and the last thing in the tab rather than the first. See
        `ui.captureBar` for why it is pinned there instead of simply moved under the list. -->
   <div :class="ui.captureBar()">
-    <!-- The box starts one line tall and grows as it is typed into, so a placeholder carrying the
-         keys would be CLIPPED mid-sentence. The keys are a caption under the box instead, where
+    <!-- The box starts as tall as the button column beside it and grows as it is typed into, so a
+         placeholder carrying the keys would be CLIPPED mid-sentence. The keys are a caption under the box instead, where
          they stay readable while typing too. -->
     <div :class="ui.capture()">
       <textarea
@@ -607,7 +757,6 @@
         :disabled="!boardReady"
         :placeholder="boardReady ? 'Describe a new task…' : 'Reading this folder\u2019s tracker…'"
         rows="1"
-        style="min-height: 38px"
         aria-label="New task — describe the work in your own words"
         :title="
           boardReady
@@ -630,34 +779,40 @@
         aria-label="Files to attach to this task"
         @change="handlePicked"
       />
-      <button
-        type="button"
-        :disabled="!boardReady"
-        :class="ui.attach()"
-        title="Attach files to this task — a log, a spec, a screenshot, anything a worker should read. They are stored with the task and opened from it, not copied into the text."
-        aria-label="Attach files to this task"
-        @click="pickFiles"
-      >
-        Attach
-      </button>
-      <!-- Disabled until the first snapshot: filing a task is the one intent that MAY CREATE a
-           `.guide/` tracker (`createTrackerForWrite`), and before the board knows its root that
-           folder would be whatever activation happened to resolve. -->
-      <button
-        type="button"
-        :disabled="!boardReady || captureBusy"
-        :aria-busy="captureBusy"
-        :class="ui.button()"
-        :title="captureBusy ? BUSY_TITLE : captureTitle"
-        :aria-label="
-          captureBusy
-            ? 'Filing the task — waiting for the board'
-            : 'Capture — file this text as a new task'
-        "
-        @click="createTask"
-      >
-        {{ captureBusy ? 'Filing…' : 'Capture' }}
-      </button>
+      <div :class="ui.actions()">
+        <button
+          type="button"
+          :disabled="!boardReady"
+          :class="ui.attach()"
+          title="Attach files to this task — a log, a spec, a screenshot, anything a worker should read. They are stored with the task and opened from it, not copied into the text."
+          aria-label="Attach files to this task"
+          @click="pickFiles"
+        >
+          Attach
+        </button>
+        <!-- Disabled until the first snapshot: filing a task is the one intent that MAY CREATE a
+             `.guide/` tracker (`createTrackerForWrite`), and before the board knows its root that
+             folder would be whatever activation happened to resolve. -->
+        <button
+          type="button"
+          :disabled="!boardReady || captureBusy"
+          :aria-busy="captureBusy"
+          :class="ui.button()"
+          :title="captureBusy ? BUSY_TITLE : captureTitle"
+          :aria-label="
+            captureBusy
+              ? 'Filing the task — waiting for the board'
+              : 'Capture — file this text as a new task'
+          "
+          @click="createTask"
+        >
+          {{ captureBusy ? 'Filing…' : 'Capture' }}
+        </button>
+        <SelectionToggle
+          stacked
+          :class="ui.selection()"
+        />
+      </div>
     </div>
 
     <!-- The files on this capture, before it is filed: visible proof they landed, and a way to take

@@ -1,0 +1,205 @@
+import type { Surreal } from 'surrealdb';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { TaskRecord } from './schema.ts';
+import { insertAttachment, attachToMessage } from './attachments.ts';
+import { createMemDb } from './engine.ts';
+import {
+  collectMoveBundle,
+  heldTasks,
+  removeBundle,
+  triagingMessages,
+  writeBundle,
+} from './folder-move.ts';
+import {
+  appendMessageToTask,
+  claimMessageForTriage,
+  insertMessage,
+  latestMessage,
+} from './messages.ts';
+import { insertNote } from './notes.ts';
+import { shortId } from './schema.ts';
+import { appendWorkLog, insertTask } from './tasks.ts';
+
+/**
+ * MOVING A TASK OR A MESSAGE TO ANOTHER FOLDER, between two real stores. Each folder is its own
+ * database, so both sides are asserted by reading them back: the bundle is in the target, and it
+ * is gone from the source.
+ */
+const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
+const TARGET_ROOT = '/tmp/target-folder';
+
+let source: Surreal;
+let target: Surreal;
+beforeEach(async () => {
+  const tag = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  ({ db: source } = await createMemDb(`fm_src_${tag}`));
+  ({ db: target } = await createMemDb(`fm_dst_${tag}`));
+});
+afterEach(async () => {
+  await source.close();
+  await target.close();
+});
+
+const mk = (db: Surreal, fields: Partial<TaskRecord> & { title: string }): Promise<TaskRecord> =>
+  insertTask(db, { summary: fields.title, state: 'open', ...fields } as never, NO_EMBED);
+
+async function ids(db: Surreal, table: string): Promise<string[]> {
+  const [rows] = await db.query<[{ id: { id: string } }[]]>(`SELECT id FROM ${table}`);
+  return (rows ?? []).map(r => String(r.id.id)).sort();
+}
+
+async function move(seed: Parameters<typeof collectMoveBundle>[1]) {
+  const bundle = await collectMoveBundle(source, seed);
+  await writeBundle(target, bundle, TARGET_ROOT);
+  return { bundle, report: await removeBundle(source, bundle) };
+}
+
+describe('moving a task to another folder', () => {
+  it('moves the task and the message it was filed from, and keeps their ids and link', async () => {
+    const message = await insertMessage(source, 'please build the thing');
+    const task = await mk(source, { title: 'build the thing' });
+    await appendMessageToTask(source, task.id, message.id);
+    await appendWorkLog(source, task.id, '[2026-09-26T00:00:00.000Z] started');
+    const stays = await mk(source, { title: 'unrelated' });
+
+    await move({ task: task.id });
+
+    expect(await ids(target, 'task')).toEqual([shortId(task.id)]);
+    expect(await ids(target, 'message')).toEqual([shortId(message.id)]);
+    const [[moved]] = await target.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+    expect(moved.messages?.map(String)).toEqual([String(message.id)]);
+    expect(moved.work_log).toEqual(['[2026-09-26T00:00:00.000Z] started']);
+    expect(moved.creator).toBe(TARGET_ROOT);
+
+    expect(await ids(source, 'task')).toEqual([shortId(stays.id)]);
+    expect(await ids(source, 'message')).toEqual([]);
+  });
+
+  it('brings the subtree, the notes on it and the message attachments', async () => {
+    const message = await insertMessage(source, 'with a screenshot');
+    const [attachment] = [
+      await insertAttachment(source, { name: 'a.png', mime: 'image/png', data: 'aGVsbG8=' }),
+    ];
+    await attachToMessage(source, message.id, [attachment.id]);
+    const parent = await mk(source, { title: 'parent' });
+    const child = await mk(source, { title: 'child', parent: parent.id });
+    await appendMessageToTask(source, parent.id, message.id);
+    const note = await insertNote(source, { ask: 'why?', task: child.id });
+
+    await move({ task: parent.id });
+
+    expect(await ids(target, 'task')).toEqual([shortId(child.id), shortId(parent.id)].sort());
+    expect(await ids(target, 'attachment')).toEqual([shortId(attachment.id)]);
+    expect(await ids(target, 'claude_note')).toEqual([shortId(note.id)]);
+    const [[movedChild]] = await target.query<[TaskRecord[]]>('SELECT * FROM $id', { id: child.id });
+    expect(String(movedChild.parent)).toBe(String(parent.id));
+    for (const table of ['task', 'message', 'attachment', 'claude_note'])
+      expect(await ids(source, table)).toEqual([]);
+  });
+
+  it('moving a child drops its parent link and leaves the parent behind', async () => {
+    const parent = await mk(source, { title: 'parent' });
+    const child = await mk(source, { title: 'child', parent: parent.id });
+
+    await move({ task: child.id });
+
+    const [[moved]] = await target.query<[TaskRecord[]]>('SELECT * FROM $id', { id: child.id });
+    expect(moved.parent).toBeUndefined();
+    expect(await ids(source, 'task')).toEqual([shortId(parent.id)]);
+  });
+
+  it('frees a task in the source that waited only on the moved one', async () => {
+    const blocker = await mk(source, { title: 'blocker' });
+    const waiting = await mk(source, { title: 'waiting', blocked_by: [blocker.id] });
+
+    const { report } = await move({ task: blocker.id });
+
+    expect(report.unblocked).toEqual([String(waiting.id)]);
+    const [[left]] = await source.query<[TaskRecord[]]>('SELECT * FROM $id', { id: waiting.id });
+    expect(left.blocked_by ?? []).toEqual([]);
+  });
+});
+
+describe('moving a message to another folder', () => {
+  it('moves every task filed from it, including one that shares it with another message', async () => {
+    const first = await insertMessage(source, 'first ask');
+    const second = await insertMessage(source, 'second ask');
+    const a = await mk(source, { title: 'from the first' });
+    const b = await mk(source, { title: 'from both' });
+    await appendMessageToTask(source, a.id, first.id);
+    await appendMessageToTask(source, b.id, first.id);
+    await appendMessageToTask(source, b.id, second.id);
+
+    await move({ message: first.id });
+
+    expect(await ids(target, 'task')).toEqual([shortId(a.id), shortId(b.id)].sort());
+    expect(await ids(target, 'message')).toEqual([shortId(first.id), shortId(second.id)].sort());
+    expect(await ids(source, 'task')).toEqual([]);
+    expect(await ids(source, 'message')).toEqual([]);
+  });
+
+  it('keeps the source message chain whole around a moved message', async () => {
+    const before = await insertMessage(source, 'before');
+    const moving = await insertMessage(source, 'moving');
+    const after = await insertMessage(source, 'after');
+
+    await move({ message: moving.id });
+
+    const [[left]] = await source.query<[{ prev?: unknown }[]]>('SELECT prev FROM $id', {
+      id: after.id,
+    });
+    expect(String(left.prev)).toBe(String(before.id));
+    expect(String((await latestMessage(source))?.id)).toBe(String(after.id));
+  });
+
+  it('chains the moved message onto the target’s own latest message', async () => {
+    const existing = await insertMessage(target, 'already there');
+    const moving = await insertMessage(source, 'moving');
+
+    await move({ message: moving.id });
+
+    const head = await latestMessage(target);
+    expect(String(head?.id)).toBe(String(moving.id));
+    expect(String(head?.prev)).toBe(String(existing.id));
+  });
+
+  it('leaves behind the task that was in progress when the message was captured', async () => {
+    const busy = await mk(source, { title: 'worked on at capture time', state: 'in_progress' });
+    const message = await insertMessage(source, 'unrelated ask', undefined, 'user', busy.id);
+    const task = await mk(source, { title: 'filed from it' });
+    await appendMessageToTask(source, task.id, message.id);
+
+    const bundle = await collectMoveBundle(source, { task: task.id });
+
+    expect(bundle.tasks.map(t => String(t.id))).toEqual([String(task.id)]);
+    expect(heldTasks(bundle)).toEqual([]);
+  });
+});
+
+describe('what a move refuses', () => {
+  it('names a task a live lane is holding', async () => {
+    const message = await insertMessage(source, 'ask');
+    const held = await mk(source, { title: 'being worked', state: 'in_progress' });
+    await appendMessageToTask(source, held.id, message.id);
+
+    const bundle = await collectMoveBundle(source, { message: message.id });
+    expect(heldTasks(bundle).map(t => String(t.id))).toEqual([String(held.id)]);
+  });
+
+  it('names a message a triage run is reading', async () => {
+    const message = await insertMessage(source, 'being triaged');
+    await claimMessageForTriage(source, message.id, 'test-lane');
+
+    const bundle = await collectMoveBundle(source, { message: message.id });
+    expect(triagingMessages(bundle).map(m => String(m.id))).toEqual([String(message.id)]);
+  });
+
+  it('fails without touching the target when a moved id already exists there', async () => {
+    const task = await mk(source, { title: 'moved twice' });
+    const bundle = await collectMoveBundle(source, { task: task.id });
+    await writeBundle(target, bundle, TARGET_ROOT);
+
+    await expect(writeBundle(target, bundle, TARGET_ROOT)).rejects.toThrow();
+    expect(await ids(target, 'task')).toEqual([shortId(task.id)]);
+  });
+});

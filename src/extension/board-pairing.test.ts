@@ -59,10 +59,18 @@ function reactiveBoard(): {
   onChange: () => void;
   state: () => BoardData | undefined;
 } {
+  return reactiveBoardOf(undefined);
+}
+
+/** The same recorder, reading one named folder rather than the active one. */
+function reactiveBoardOf(folder: string | undefined): {
+  onChange: () => void;
+  state: () => BoardData | undefined;
+} {
   let state: BoardData | undefined;
   return {
     onChange: (): void => {
-      void getBoardData().then(board => {
+      void getBoardData(folder).then(board => {
         state = board;
       });
     },
@@ -179,40 +187,38 @@ describe('watchBoard pairs its live subscription with a read', () => {
     }
   });
 
-  it('repaints after the bridge is pointed at another tracker, with no tick to notice it', async () => {
-    // THE SWAP CASE. `setGuideRuntime` disposes the runtime this watch subscribed on, so its live
-    // queries are dead from that instant and no connection event is emitted for it — the 5s tick
-    // used to be the only thing in the extension that noticed. Reads already follow the swap
-    // (`getBoardData` goes through the module's current runtime), so what is asserted here is that
-    // something still CALLS `onChange`: without the re-attach the board keeps painting the first
-    // root's tasks until the user presses something.
-    await insertTask(db, { summary: 'first', title: 'a task in the first root' }, NO_EMBED);
-    const board = reactiveBoard();
-    const watch = watchBoard(board.onChange);
+  it('keeps a folder live after the board makes another folder active', async () => {
+    // SIDE BY SIDE. Pointing the bridge at a second folder used to dispose the first one's runtime,
+    // killing every live query on it. Now each folder keeps its own runtime: the first folder's
+    // watch still hears its writes while the second folder is active, and the second folder's own
+    // watch hears the second folder's — neither repaints off the other's store.
+    const first = reactiveBoardOf(root);
+    const firstWatch = watchBoard(first.onChange, root);
+    const other = mkdtempSync(join(tmpdir(), 'harness-board-side-'));
+    swappedRoots.push(other);
+    setGuideRuntime(other);
+    const second = reactiveBoardOf(other);
+    const secondWatch = watchBoard(second.onChange);
     try {
-      expect(
-        await until(() =>
-          (board.state()?.tasks ?? []).some(t => t.ask === 'a task in the first root'),
-        ),
-      ).toBe(true);
-
-      const other = mkdtempSync(join(tmpdir(), 'harness-board-swap-'));
-      swappedRoots.push(other);
-      setGuideRuntime(other);
       const otherDb = await connectGuide();
-      await insertTask(
-        otherDb,
-        { summary: 'second', title: 'a task in the swapped root' },
-        NO_EMBED,
-      );
+      await insertTask(db, { summary: 'first', title: 'a task in the first root' }, NO_EMBED);
+      await insertTask(otherDb, { summary: 'second', title: 'a task in the other root' }, NO_EMBED);
 
       expect(
         await until(() =>
-          (board.state()?.tasks ?? []).some(t => t.ask === 'a task in the swapped root'),
+          (first.state()?.tasks ?? []).some(t => t.ask === 'a task in the first root'),
         ),
       ).toBe(true);
+      expect(
+        await until(() =>
+          (second.state()?.tasks ?? []).some(t => t.ask === 'a task in the other root'),
+        ),
+      ).toBe(true);
+      expect((first.state()?.tasks ?? []).map(t => t.ask)).toEqual(['a task in the first root']);
+      expect((second.state()?.tasks ?? []).map(t => t.ask)).toEqual(['a task in the other root']);
     } finally {
-      watch.dispose();
+      firstWatch.dispose();
+      secondWatch.dispose();
     }
   });
 });

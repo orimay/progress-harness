@@ -6,10 +6,13 @@ import {
   type ActivityKind,
   type BoardAgent,
   type BoardCounts,
+  type BoardResolvedFinding,
   type BoardSnapshot,
   type BoardTask,
   type DiscoveredAccount,
   type EffortLevel,
+  type FolderTab,
+  type LaneRole,
   type LaneStep,
   type ModelInfo,
   type Profile,
@@ -19,17 +22,10 @@ import {
   type WebviewIntent,
   type WorkerRole,
 } from '../shared/protocol.ts';
+import type { Status } from './status-palette.ts';
 
 /** The tones components paint with; each component maps these into its own tv variants. */
-export type Tone =
-  | 'active'
-  | 'blocked'
-  | 'done'
-  | 'neutral'
-  | 'ok'
-  | 'open'
-  | 'question'
-  | 'warn';
+export type Tone = Status | 'ok' | 'warn';
 
 const NEEDED: WorkerRole[] = ['triage', 'task'];
 
@@ -150,6 +146,13 @@ export const NAV_TABS: NavTab[] = [
       'How much work is still to do: tasks ready to pick up plus tasks being worked on right now. Parked, checking, blocked, done and archived rows are not counted.',
   },
   {
+    name: 'all',
+    label: 'All tasks',
+    title:
+      'Every task that is not archived, finished ones included: unfinished first, then by completion date, newest first. Filter by words, by who started it, and by whether it has subtasks.',
+    badgeTitle: '',
+  },
+  {
     name: 'questions',
     label: 'Questions',
     title:
@@ -163,6 +166,20 @@ export const NAV_TABS: NavTab[] = [
       'Claude’s replies to things YOU asked it. Nothing here is something you wrote — read one and acknowledge it to take it off the board.',
     badgeTitle:
       'How many answers to your own questions are waiting for you to read',
+  },
+  {
+    name: 'findings',
+    label: 'Findings',
+    title:
+      'Problems workers noticed outside the task they were on — a bug, a failing test, a leftover file. Approve one to have triage turn it into a task, or dismiss it. Autoaccept and your capture policy are set here too.',
+    badgeTitle: 'How many findings are waiting for you to approve or dismiss',
+  },
+  {
+    name: 'guidance',
+    label: 'Guidance',
+    title:
+      'What agents are told: standing rules, each filed under a tag. Tell agents something in your own words and an agent files it as rules; a worker whose task carries a tag follows its rules.',
+    badgeTitle: '',
   },
   {
     name: 'profiles',
@@ -184,7 +201,7 @@ export interface CountItem {
   label: string;
   hint: string;
   title: string;
-  tone: 'active' | 'done' | 'neutral' | 'open' | 'question';
+  tone: 'active' | 'blocked' | 'done' | 'neutral' | 'open' | 'question';
 }
 
 export interface CountGroup {
@@ -232,7 +249,7 @@ export const COUNT_GROUPS: CountGroup[] = [
         hint: 'children or blockers first',
         title:
           'Tasks that cannot be picked up yet because something else has to finish first — an unfinished task they are blocked by, or their own children (a parent is blocked by its children, always). They are not stuck on you and nothing is wrong with them; they become ready to work on their own as the work under them finishes.',
-        tone: 'neutral',
+        tone: 'blocked',
       },
       {
         key: 'parked',
@@ -287,7 +304,7 @@ export const COUNT_GROUPS: CountGroup[] = [
         label: 'Being triaged',
         hint: 'a triage worker holds them',
         title:
-          'Messages a triage worker is reading right now — counted here and not under “Messages to triage”. One message at a time, so this is 0 or 1 in normal running. A triage worker can be running with this at 0: it is spawned first and checks the message out a moment later.',
+          'Messages a triage worker is reading right now — counted here and not under “Messages to triage”. One message at a time, so this is 0 or 1: a later message can follow up an earlier one, so each is triaged only after the ones before it. A triage worker can be running with this at 0: it is spawned first and checks the message out a moment later.',
         tone: 'active',
       },
     ],
@@ -331,6 +348,32 @@ export const LANE_COPY: LaneCopy[] = [
       'The lane that checks the work: when the task lane finishes a task it hands the id here, and a second worker — its own profile and model — verifies the claim. It runs BESIDE the task lane, so the next task starts without waiting for the check. One task at a time.',
   },
 ];
+
+const NOT_READ_QUEUE =
+  'The board has not read this folder’s tracker yet, so it cannot say how much is waiting for this lane.';
+
+/**
+ * HOW MUCH IS QUEUED FOR EACH LANE, painted on the lane's own head line — user ask, 2026-09-25:
+ * "lanes may show how many are in waiting in queue on Boards view". Each lane counts what IT would
+ * pick up next: triage the messages nobody has filed yet, task the tasks ready to work (the same
+ * number as the "Ready to work" tile), validate the finished tasks handed over and not checked yet.
+ *
+ * `count` is null when the tracker was not read — printed as "not read", never as 0, for the same
+ * reason `BoardCounts` is nullable.
+ */
+export function laneQueue(
+  role: WorkerRole,
+  counts: BoardCounts,
+  validatePending: number | undefined,
+): { count: null | number; text: string; title: string } {
+  const queue = {
+    triage: { count: counts.unprocessed, title: 'Messages you sent that the triage lane has not filed as tasks or questions yet.' },
+    task: { count: counts.open, title: 'Tasks ready to work — the same number as the Ready to work tile. Tasks waiting on other tasks or on you are not counted: this lane cannot pick them up.' },
+    validate: { count: validatePending ?? 0, title: 'Finished tasks handed over by the task lane and not checked yet, the one being checked included. Checked oldest first, one at a time; the queue survives a window reload.' },
+  }[role];
+  if (queue.count === null) return { count: null, text: 'queue not read', title: NOT_READ_QUEUE };
+  return { count: queue.count, text: `${queue.count} waiting`, title: queue.title };
+}
 
 /**
  * WHICH ROW EACH RUNNING WORKER IS PAINTED ON — the one split, made once, for the whole panel.
@@ -398,6 +441,13 @@ export function workerAliveTitle(alive: boolean, supervised = false): string {
 export const TASK_ID_TITLE =
   'The first characters of this task’s tracker id. The full id is at the bottom of the expanded task, and is what a worker is briefed with.';
 
+/** Hover sentence for the small origin mark on a task row, and the words a screen reader hears. */
+export function originTitle(origin: 'claude' | 'user'): string {
+  return origin === 'user'
+    ? 'From your message — you asked for this (a child task carries its parent’s origin).'
+    : 'From Claude — a finding a worker parked, or work Claude filed itself (a child task carries its parent’s origin).';
+}
+
 /** Hover sentence for each meta pill on an expanded task. They were bare words before. */
 export function tagTitle(tag: string): string {
   return `Tag “${tag}” — a label filed on this task by whoever captured it, used to group related work.`;
@@ -432,6 +482,10 @@ export function acProgressTitle(verified: number, total: number): string {
 
 export function notesCountTitle(notes: number): string {
   return `${notes} context note${notes === 1 ? '' : 's'} added since this task was filed — background, corrections and findings. Expand the task to read them.`;
+}
+
+export function workLogCountTitle(entries: number): string {
+  return `${entries} work-log entr${entries === 1 ? 'y' : 'ies'} — what workers recorded doing, finding and deciding on this task. Expand the task to read them.`;
 }
 
 export function taskMessagesCountTitle(messages: number): string {
@@ -494,11 +548,11 @@ export function stateTitle(raw?: string): string {
   return STATE_TITLE[raw ?? ''] ?? '';
 }
 
-export function stateTone(raw?: string): Tone {
+export function stateTone(raw?: string): 'active' | 'blocked' | 'done' | 'open' | 'question' {
   if (raw === 'in_progress' || raw === 'validating') return 'active';
   if (raw === 'done' || raw === 'archived') return 'done';
-  if (raw === 'questions' || raw === 'feedback' || raw === 'blocked')
-    return 'blocked';
+  if (raw === 'questions' || raw === 'feedback') return 'question';
+  if (raw === 'blocked') return 'blocked';
   return 'open';
 }
 
@@ -517,6 +571,26 @@ export function actionableTaskCount(tasks: readonly BoardTask[]): number {
     const state = t.stateRaw ?? t.state;
     return state === 'open' || state === 'in_progress';
   }).length;
+}
+
+/** What a parked finding reports (the tracker's `FINDING_KINDS`), as its card names it. */
+export const FINDING_KIND_LABEL: Record<string, string> = {
+  bug: 'Bug',
+  'failing-test': 'Failing test',
+  leftover: 'Leftover',
+  improvement: 'Improvement',
+  other: 'Other',
+};
+
+/** When this webview booted, in ms. The Findings tab's audit list starts here: a reload clears it. */
+export const BOOTED_AT = Date.now();
+
+/** The decided findings the Findings tab keeps: every one decided at or after `since`. */
+export function decidedSince(
+  snapshot: BoardSnapshot,
+  since: number = BOOTED_AT,
+): BoardResolvedFinding[] {
+  return (snapshot.resolvedFindings ?? []).filter(f => Date.parse(f.resolvedAt) >= since);
 }
 
 /** Task / open-question / profile counts shown next to the tab labels. */
@@ -540,6 +614,12 @@ export function tabBadge(
     const count = snapshot.notes?.length ?? 0;
     return { show: count > 0, count, tone: 'prompt' };
   }
+  // `prompt` too: nothing becomes work until the reader decides on it. A held finding is the
+  // reader's own "not now", so it does not ask again.
+  if (activeTab === 'findings') {
+    const count = (snapshot.findings ?? []).filter(f => !f.held).length;
+    return { show: count > 0, count, tone: 'prompt' };
+  }
   if (activeTab === 'profiles')
     return {
       show: (snapshot.dev?.profiles.length ?? 0) > 0,
@@ -555,14 +635,14 @@ export function tabBadge(
  *  left unrun, and the only way to leave one unrun now. */
 export function laneSteps(
   dev: BoardSnapshot['dev'] | undefined,
-  role: WorkerRole,
+  role: LaneRole,
 ): readonly LaneStep[] {
   return dev?.laneChains?.find(c => c.role === role)?.steps ?? [];
 }
 
 export function stepAt(
   dev: BoardSnapshot['dev'] | undefined,
-  role: WorkerRole,
+  role: LaneRole,
   index: number,
 ): LaneStep | undefined {
   return laneSteps(dev, role)[index];
@@ -575,11 +655,15 @@ export function stepAt(
  *
  * The HOST decides this for real — caps, expired tokens and refused spawns are things only it
  * knows (`pickFor`) — so this is what the card SAYS, not what runs. It answers the one question
- * the card must answer without a round trip: which row is `runs now` and which are stand-ins.
+ * the card must answer without a round trip: which row is `next run` and which are stand-ins.
+ *
+ * It is a walk of the SWITCHES, so it names where the NEXT worker starts — never what the live one
+ * runs. Switch an account off mid-run and the worker already spawned keeps it; the Board's lane row
+ * reads that from the host's `LaneState.chains`.
  */
 export function runningStep(
   dev: BoardSnapshot['dev'] | undefined,
-  role: WorkerRole,
+  role: LaneRole,
 ): number | undefined {
   const off = new Set(dev?.disabledProfiles ?? []);
   const at = laneSteps(dev, role).findIndex(
@@ -815,7 +899,7 @@ export function fallbackChoice(
  */
 export function modelIntent(opts: {
   dev: BoardSnapshot['dev'] | undefined;
-  role: WorkerRole;
+  role: LaneRole;
   index: number;
   profile: string;
   model: string;
@@ -847,7 +931,7 @@ export function modelIntent(opts: {
  * decides — and the host, which merges onto the stored step, is told so by the empty string.
  */
 export function effortIntent(opts: {
-  role: WorkerRole;
+  role: LaneRole;
   index: number;
   profile: string;
   pick: { model: string; effort: string };
@@ -865,19 +949,19 @@ export function effortIntent(opts: {
 /** Switch ONE ROW off, leaving it in the chain — the per-step half of the two off switches. The
  *  account-wide one (`setProfileEnabled`) is unchanged and still lives on the Profiles tab. */
 export function stepOffIntent(
-  role: WorkerRole,
+  role: LaneRole,
   index: number,
   off: boolean,
 ): WebviewIntent {
   return { type: 'setLaneStep', role, index, off };
 }
 
-/* ------------------------------------------------------------------ tracker root picker ------ */
+/* ------------------------------------------------------------------ tracker root suggestions -- */
 
 /**
- * The root picker's vocabulary, kept here (and not in the component) for two reasons: it is what a
- * test can assert without mounting anything, and a wholesale UI redesign of the board can restyle
- * the rows without re-deriving what a row MEANS.
+ * The vocabulary of the + menu's suggestions — nearby folders holding a `.guide` (`snapshot.roots`)
+ * that are not open as a tab yet. Kept here (and not in the component) so a test can assert what a
+ * row MEANS without mounting anything.
  */
 
 /** Where a candidate sits, in words: the label a row's relation chip carries. */
@@ -917,39 +1001,28 @@ export function rootTitle(o: TrackerRootOption): string {
   return `${o.dir}\n${rootWhereTitle(o)}\n${rootTrackerChip(o).title}`;
 }
 
-/** The dropdown's options, in the order the host enumerated them (current, parents up, children
- *  down). Each row names the folder, where it is, and whether it has a tracker. */
-export function rootOptions(snapshot: BoardSnapshot): {
+/** The + menu's suggestions, in the order the host enumerated them (parents up, then children
+ *  down): every folder that holds a tracker and is not open as a tab already. */
+export function rootOptions(
+  roots: readonly TrackerRootOption[],
+  tabs: readonly FolderTab[],
+): {
   value: string;
   label: string;
   detail: string;
-  badges: { label: string; title: string; chipClass: string }[];
+  title: string;
+  where: { label: string; title: string };
 }[] {
-  return (snapshot.roots ?? []).map(o => {
-    const chip = rootTrackerChip(o);
-    return {
+  const open = new Set(tabs.map(t => t.root));
+  return roots
+    .filter(o => o.hasTracker && !open.has(o.dir))
+    .map(o => ({
       value: o.dir,
       label: o.label,
       detail: o.rel === '.' ? o.dir : `${o.rel} — ${o.dir}`,
-      badges: [
-        {
-          label: rootWhere(o),
-          title: rootWhereTitle(o),
-          chipClass:
-            o.kind === TrackerRootKind.current
-              ? 'text-sky-300 border-sky-500/40'
-              : 'text-zinc-300 border-zinc-700',
-        },
-        {
-          label: chip.label,
-          title: chip.title,
-          chipClass: o.hasTracker
-            ? 'text-emerald-300 border-emerald-500/40'
-            : 'text-amber-300 border-amber-500/40',
-        },
-      ],
-    };
-  });
+      title: rootTitle(o),
+      where: { label: rootWhere(o), title: rootWhereTitle(o) },
+    }));
 }
 
 /**
@@ -957,11 +1030,8 @@ export function rootOptions(snapshot: BoardSnapshot): {
  * is already on is null on purpose: the host would tear the live subscription down and rebuild it
  * against the same folder, which reads as the board blinking for no reason.
  */
-export function rootIntent(
-  snapshot: BoardSnapshot,
-  dir: string,
-): null | WebviewIntent {
-  if (!dir || dir === snapshot.root) return null;
+export function rootIntent(current: null | string | undefined, dir: string): null | WebviewIntent {
+  if (!dir || dir === current) return null;
   return { type: 'setTrackerRoot', dir };
 }
 
@@ -1060,7 +1130,7 @@ export function stepStanding(opts: {
     };
   if (opts.running === opts.index)
     return {
-      label: 'runs now',
+      label: 'next run',
       title:
         'The row this lane starts its next worker from. A cap, an expired sign-in or a refused spawn moves the work down the chain at the moment of the spawn, and the log and the activity feed say so when it does.',
       tone: 'runs',
@@ -1070,7 +1140,7 @@ export function stepStanding(opts: {
     title:
       opts.running === undefined
         ? 'Every row of this lane is switched off, so the lane runs nothing. Switch one back on.'
-        : `A stand-in: this lane runs row #${opts.running + 1} unless it cannot serve — capped, signed out, or unable to do what the work needs — and then it walks down to this one.`,
+        : `A stand-in: the next worker of this lane starts from row #${opts.running + 1} unless it cannot serve — capped, signed out, or unable to do what the work needs — and then it walks down to this one.`,
     tone: 'standby',
   };
 }
@@ -1138,6 +1208,19 @@ export function acStateLabel(verified: boolean): string {
  */
 export const NOTES_TITLE =
   'Everything added to this task after it was filed: background, corrections, findings, and your own notes. Same notes and same order the tracker prints in a terminal — adding context never changes the acceptance criteria.';
+
+export const WORK_LOG_TITLE =
+  'Everything workers logged on this task — progress, findings and decisions — oldest first and in full. The same log a worker resuming this task and the validator are briefed with. Folded because it grows with every run.';
+
+/** The heading of the folded work log: how many entries, and how many of them are findings and
+ *  decisions — the lines a reader opens it for. */
+export function workLogLabel(entries: readonly { kind: ActivityKind }[]): string {
+  const marked = (['finding', 'decision'] as const).flatMap(kind => {
+    const n = entries.filter(e => e.kind === kind).length;
+    return n > 0 ? [`${n} ${kind}${n === 1 ? '' : 's'}`] : [];
+  });
+  return `Work log (${entries.length})${marked.length ? ` — ${marked.join(', ')}` : ''}`;
+}
 
 export function noteIndexTitle(index: number, total: number): string {
   return `Note ${index + 1} of ${total}, oldest first — the order it was added, and the same number the tracker prints beside it.`;
@@ -1420,7 +1503,7 @@ export function endedFor(
 export function endedTitle(agent: { endedAt?: string }): string {
   return (
     `This run finished at ${agent.endedAt ?? 'an unrecorded time'}, and this counter ticks every second from then. ` +
-    'It is time since the worker stopped, not how long it ran — the run’s own duration is in the line to the left and does not change. ' +
+    'It is time since the worker stopped, not how long it ran — the run’s own duration is on the worker row and does not change. ' +
     'The row stays until the next worker takes this lane, so a long number here means nothing has been started since.'
   );
 }

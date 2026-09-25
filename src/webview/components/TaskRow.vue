@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { computed, nextTick, ref, watch } from 'vue';
   import { HEADING, PROSE_MEASURE } from '../hierarchy';
   import {
@@ -11,12 +12,15 @@
   } from '../../shared/protocol.ts';
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
   import { openImagePreview } from '../image-preview';
-  import { sendTyped } from '../board-store';
+  import { send, sendTyped } from '../board-store';
+  import { selectionFlag } from '../editor-selection';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
   import { humanSize } from '../paste-images';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import {
+    ACTIVITY_KIND_COPY,
+    activityTimeTitle,
     acLabel,
     acOpenTitle,
     acProgressTitle,
@@ -53,6 +57,7 @@
     noteRetiredTitle,
     NOTES_TITLE,
     notesCountTitle,
+    originTitle,
     parentTitle,
     QUESTION_PREVIEW_TITLE,
     priorityTitle,
@@ -68,11 +73,15 @@
     stateTone,
     tagTitle,
     TASK_ID_TITLE,
+    WORK_LOG_TITLE,
+    workLogCountTitle,
+    workLogLabel,
     taskMessagesCountTitle,
     TASK_MESSAGES_TITLE,
     TASK_QUESTIONS_TITLE,
     taskTitleOf,
   } from '../useBoard';
+  import SelectionToggle from './SelectionToggle.vue';
 
   /**
    * ONE TASK, COLLAPSED AND EXPANDED.
@@ -199,6 +208,20 @@
     return length > LONG_PROSE ? `${what} (${Math.round(length / 100) * 100}+ characters)` : what;
   };
 
+  /** Date and clock time: a task's log spans days, so the time alone would not place a line. */
+  const logTimeLabel = (at: string): string => {
+    const d = new Date(at);
+    return Number.isNaN(d.getTime())
+      ? at
+      : d.toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+  };
+
   const bodyLabel = computed(() => proseLabel('Full task text', props.task.ask));
 
   /** An originating message long enough to bury the card is folded on the SAME threshold the body
@@ -242,15 +265,15 @@
   /** Label and tone per state — said in WORDS on a pill, never carried by colour alone. */
   const QUESTION_COPY: Record<
     QuestionState,
-    { label: string; title: string; tone: 'active' | 'blocked' | 'done' | 'open' }
+    { label: string; title: string; tone: 'active' | 'done' | 'fault' | 'question' }
   > = {
-    open: { label: 'waiting on you', title: QUESTION_OPEN_TITLE, tone: 'open' },
+    open: { label: 'waiting on you', title: QUESTION_OPEN_TITLE, tone: 'question' },
     answered: { label: 'answered', title: QUESTION_ANSWERED_TITLE, tone: 'done' },
     retracted: {
       label: 'answer retracted',
       title:
         'The recorded answer was found to be wrong and must not be acted on — what stands instead is named below it.',
-      tone: 'blocked',
+      tone: 'fault',
     },
     settled: { label: 'settled on evidence', title: QUESTION_SETTLED_TITLE, tone: 'active' },
   };
@@ -282,7 +305,7 @@
     // `restore` puts the words back in THIS box if the host refuses them — the same contract the
     // question card on the queue has, so a refusal never costs the user what they typed.
     sendTyped(
-      { type: 'parkAnswer', taskId: props.task.id, questionId, answer: text },
+      { type: 'parkAnswer', taskId: props.task.id, questionId, answer: text, ...selectionFlag() },
       text,
       restored => {
         answerDrafts.value[questionId] = restored;
@@ -317,10 +340,14 @@
   const sendNote = () => {
     const text = note.value.trim();
     if (!text) return;
-    sendTyped({ type: 'addTaskContext', taskId: props.task.id, note: text }, text, restored => {
-      note.value = restored;
-      void nextTick(() => autoGrow(noteBox.value));
-    });
+    sendTyped(
+      { type: 'addTaskContext', taskId: props.task.id, note: text, ...selectionFlag() },
+      text,
+      restored => {
+        note.value = restored;
+        void nextTick(() => autoGrow(noteBox.value));
+      },
+    );
     note.value = '';
     void nextTick(() => autoGrow(noteBox.value));
   };
@@ -330,6 +357,45 @@
     sendNote();
   };
   const chord = submitChordLabel();
+
+  /**
+   * EDIT / REMOVE ONE CONTEXT NOTE, addressed by its `dx……` handle — the tracker's `correct-note`
+   * and `delete-note` pages. One note is open for editing at a time; a refused save reopens it
+   * with the typed words, and a remove is confirmed by the host before anything is deleted.
+   */
+  const editingNote = ref<string | null>(null);
+  const editText = ref('');
+  const editBox = ref<HTMLTextAreaElement[]>([]);
+  const growEditBox = () => void nextTick(() => autoGrow(editBox.value[0] ?? null));
+  const startEdit = (id: string, text: string) => {
+    editingNote.value = id;
+    editText.value = text;
+    void nextTick(() => {
+      growEditBox();
+      editBox.value[0]?.focus();
+    });
+  };
+  const cancelEdit = () => {
+    editingNote.value = null;
+  };
+  const saveEdit = (id: string, original: string) => {
+    const text = editText.value.trim();
+    if (!text || text === original) return cancelEdit();
+    sendTyped({ type: 'correctTaskNote', taskId: props.task.id, noteId: id, text }, text, restored =>
+      startEdit(id, restored),
+    );
+    cancelEdit();
+  };
+  const onEditKeydown = (e: KeyboardEvent, id: string, original: string) => {
+    if (e.key === 'Escape') return cancelEdit();
+    if (!isSubmitChord(e)) return;
+    e.preventDefault();
+    saveEdit(id, original);
+  };
+  const removeNote = (id: string) =>
+    send({ type: 'deleteTaskNote', taskId: props.task.id, noteId: id });
+  const noteEditBusy = (id: string) => isBusy(controlKey('correctTaskNote', id));
+  const noteRemoveBusy = (id: string) => isBusy(controlKey('deleteTaskNote', id));
   /** Said on the box, because WHERE the note goes depends on whether the task is being worked. */
   const noteTitle = computed(() =>
     (props.task.stateRaw ?? props.task.state) === 'in_progress'
@@ -373,6 +439,25 @@
         'Throw this task away: it is archived, so no worker is ever given it. Nothing is deleted — its history is kept and an agent can reopen it. You are asked to confirm first.',
   );
   const discard = () => props.send({ type: 'discardTask', taskId: props.task.id });
+
+  /**
+   * MOVE TO ANOTHER FOLDER — beside discard, and refused on the same rows plus `validating`: a
+   * worker holding the task keeps writing to this folder. The messages it was filed from, its
+   * subtree and its notes go with it; the host asks which folder and shows the list before moving.
+   */
+  const folderMoveBusy = computed(() => isBusy(controlKey('moveTaskToFolder', props.task.id)));
+  const folderMoveBlocked = computed(() =>
+    rawState.value === 'in_progress' || rawState.value === 'validating'
+      ? 'It is being worked right now. Stop its worker first, then move it.'
+      : '',
+  );
+  const folderMoveTitle = computed(() =>
+    folderMoveBusy.value
+      ? BUSY_TITLE
+      : folderMoveBlocked.value ||
+        'Move this task to another folder, with the messages it was filed from, its subtasks and notes. You pick the folder and confirm first.',
+  );
+  const moveToFolderPress = () => props.send({ type: 'moveTaskToFolder', taskId: props.task.id });
 
   /**
    * FINISH, PARK, REOPEN — the three state moves, beside the queue arrows on the collapsed row.
@@ -459,6 +544,19 @@
   const park = () => props.send({ type: 'parkTask', taskId: props.task.id });
 
   /**
+   * WORK NOW — the user has something more urgent than what is running. Only on an `open` row:
+   * a running task is already being worked, and a parked or question-held one has to come back
+   * first. The host asks first and names the task it will pause.
+   */
+  const takeOverBusy = computed(() => isBusy(controlKey('takeOverTask', props.task.id)));
+  const takeOverTitle = computed(() =>
+    takeOverBusy.value
+      ? BUSY_TITLE
+      : 'Work this task now: whatever is running is stopped and goes back to the open queue with its work log kept, and this task is worked next. You are asked to confirm first.',
+  );
+  const takeOver = () => props.send({ type: 'takeOverTask', taskId: props.task.id });
+
+  /**
    * THE PER-CRITERION STATE, BY CRITERION NUMBER — what turns the AC list from a numbered list into
    * a checklist. Keyed by the 1-based `AC N` the list already paints, which is the number the
    * tracker records a check against, so no index arithmetic happens twice.
@@ -503,6 +601,12 @@
         label: 'notes',
         n: props.task.notes?.length ?? 0,
         title: notesCountTitle,
+      },
+      {
+        key: 'log',
+        label: 'log entries',
+        n: props.task.workLog?.length ?? 0,
+        title: workLogCountTitle,
       },
       {
         key: 'messages',
@@ -606,6 +710,10 @@
    */
   const headerLabel = computed(() => {
     const said = [`${open.value ? 'Collapse' : 'Expand'} task: ${titleText}`];
+    if (props.task.origin)
+      said.push(
+        props.task.origin === 'user' ? 'From your message' : 'From Claude',
+      );
     for (const relation of relations.value) said.push(relation.spoken);
     if (!open.value && facetsSpoken.value) said.push(facetsSpoken.value);
     return said.join('. ');
@@ -669,6 +777,7 @@
       // list of tasks scanned as a column of coloured chips with grey text after them.
       title: 'flex-1 min-w-0 line-clamp-2 text-sm font-semibold text-zinc-100',
       id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
+      origin: 'shrink-0 text-[9px] leading-none',
       // 16px BETWEEN SECTIONS against 6px from a label to the text it names. The two used to be
       // 12px and 4px — close enough that seven labelled blocks read as one undifferentiated wall,
       // which is the ambiguous-spacing failure: a label has to belong visibly to its own body
@@ -688,6 +797,11 @@
       noteIndex:
         'shrink-0 rounded px-1.5 py-px text-[10px] font-semibold text-zinc-400 bg-zinc-800 border border-zinc-700',
       noteId: 'shrink-0 text-[10px] text-zinc-400 font-mono',
+      noteActions: 'ml-auto flex gap-1',
+      noteAction:
+        'shrink-0 px-1.5 py-0.5 rounded border border-zinc-800 text-[10px] font-medium text-zinc-400 hover:text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800/60 disabled:opacity-40 disabled:cursor-progress',
+      noteRemove:
+        'shrink-0 px-1.5 py-0.5 rounded border border-zinc-800 text-[10px] font-medium text-zinc-400 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-progress',
       questionList: 'space-y-2.5',
       questionItem: 'min-w-0',
       questionHead: 'flex items-center gap-1.5 flex-wrap mb-0.5',
@@ -709,6 +823,9 @@
       messageHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
       messageId: 'shrink-0 text-[10px] text-zinc-400 font-mono',
       messageMeta: 'shrink-0 text-[10px] text-zinc-400',
+      logList: 'mt-2 space-y-2',
+      logItem: 'min-w-0 border-l-2 border-zinc-700 pl-2',
+      logHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
       fileList: 'space-y-2',
       fileItem: 'min-w-0',
       fileHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
@@ -736,12 +853,18 @@
       tag: 'px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300',
       footer: 'flex items-center gap-2',
       stamp: 'text-[10px] text-zinc-450',
+      folderBtn:
+        'ml-auto shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800/60 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-400 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
       discardBtn:
-        'ml-auto shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-400 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
+        'shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-400 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
       disclosure: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5',
       summary: `${HEADING.group} cursor-pointer select-none`,
     },
     variants: {
+      origin: {
+        user: { origin: 'text-sky-400/70' },
+        claude: { origin: 'text-amber-400/70' },
+      },
       /** See `settled` above. Declared FIRST so `focused` still wins the border it sets. */
       settled: {
         true: { card: 'border-zinc-800/40 bg-zinc-900/15', title: 'font-medium text-zinc-400' },
@@ -809,20 +932,18 @@
         false: { acMark: 'text-zinc-450' },
       },
       tone: {
-        open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
-        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
-        done: {
-          pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
-        },
+        open: { pill: STATUS_PILL.open },
+        active: { pill: STATUS_PILL.active },
+        done: { pill: STATUS_PILL.done },
+        question: { pill: STATUS_PILL.question },
         // The blocked tone is shared with the state pill on purpose: "waiting on X" and the
         // `blocked` pill in front of it are the same fact said at two lengths, and a reader who
-        // has learned one rose chip has learned the other.
-        blocked: {
-          pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
-          relation: 'bg-rose-500/10 text-rose-300 border-rose-500/30',
-        },
+        // has learned one yellow chip has learned the other.
+        blocked: { pill: STATUS_PILL.blocked, relation: STATUS_PILL.blocked },
+        /** Something that failed — a preview that cannot load, a retracted answer, a retired note. */
+        fault: { pill: STATUS_PILL.fault },
         neutral: {
-          pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
+          pill: STATUS_PILL.neutral,
           relation: 'bg-zinc-500/10 text-zinc-300 border-zinc-500/30',
         },
       },
@@ -922,6 +1043,15 @@
               :title="titleText"
               >{{ titleText }}</span
             >
+            <!-- WHO THIS CAME FROM: a quiet glyph, not a pill — it must never compete with the state
+                 pill or the title. Its words are in the header's aria-label. -->
+            <span
+              v-if="props.task.origin"
+              :class="ui.origin({ origin: props.task.origin })"
+              :title="originTitle(props.task.origin)"
+              aria-hidden="true"
+              >{{ props.task.origin === 'user' ? '●' : '✦' }}</span
+            >
             <span
               :class="ui.id()"
               :title="TASK_ID_TITLE"
@@ -996,6 +1126,18 @@
           </button>
         </template>
         <template v-else>
+          <button
+            v-if="rawState === 'open'"
+            type="button"
+            :class="ui.stateBtn({ settling: takeOverBusy })"
+            :disabled="takeOverBusy"
+            :aria-busy="takeOverBusy"
+            :title="takeOverTitle"
+            :aria-label="`Work this task now: ${titleText}`"
+            @click="takeOver"
+          >
+            ▶
+          </button>
           <button
             type="button"
             :class="ui.stateBtn({ settling: finishBusy })"
@@ -1168,7 +1310,7 @@
                 </button>
                 <span
                   v-else-if="mediaFailed(file.id)"
-                  :class="ui.pill({ tone: 'blocked' })"
+                  :class="ui.pill({ tone: 'fault' })"
                   :title="attachmentPreviewFailedTitle(mediaMessage(file.id))"
                   >{{ file.name }} cannot be shown — {{ mediaMessage(file.id) }}</span
                 >
@@ -1241,6 +1383,7 @@
                   :title="`${chord} records the answer; Enter adds a line, so a longer answer can be written out first.`"
                 >
                   <b>{{ chord }}</b> records it · <b>Enter</b> starts a new line
+                  <SelectionToggle class="ml-1" />
                 </div>
               </div>
 
@@ -1345,7 +1488,7 @@
                 >
                 <span
                   v-if="entry.supersededBy"
-                  :class="ui.pill({ tone: 'blocked' })"
+                  :class="ui.pill({ tone: 'fault' })"
                   :title="noteRetiredTitle(entry.supersededBy)"
                   >retired — superseded by {{ entry.supersededBy }}</span
                 >
@@ -1355,8 +1498,76 @@
                   :title="NOTE_MEASURED_THEN_TITLE"
                   >measured then</span
                 >
+                <span
+                  v-if="editingNote !== entry.id"
+                  :class="ui.noteActions()"
+                >
+                  <button
+                    type="button"
+                    :class="ui.noteAction()"
+                    :disabled="noteEditBusy(entry.id)"
+                    :aria-busy="noteEditBusy(entry.id)"
+                    :title="noteEditBusy(entry.id) ? BUSY_TITLE : 'Rewrite this note'"
+                    :aria-label="`Edit context note ${i + 1}`"
+                    @click="startEdit(entry.id, entry.text)"
+                  >
+                    {{ noteEditBusy(entry.id) ? 'Saving…' : 'Edit' }}
+                  </button>
+                  <button
+                    type="button"
+                    :class="ui.noteRemove()"
+                    :disabled="noteRemoveBusy(entry.id)"
+                    :aria-busy="noteRemoveBusy(entry.id)"
+                    :title="
+                      noteRemoveBusy(entry.id)
+                        ? BUSY_TITLE
+                        : 'Remove this note from the task — you are asked to confirm first'
+                    "
+                    :aria-label="`Remove context note ${i + 1}`"
+                    @click="removeNote(entry.id)"
+                  >
+                    {{ noteRemoveBusy(entry.id) ? 'Removing…' : 'Remove' }}
+                  </button>
+                </span>
               </div>
               <div
+                v-if="editingNote === entry.id"
+                :class="ui.noteRow()"
+              >
+                <textarea
+                  ref="editBox"
+                  v-model="editText"
+                  :class="ui.noteBox()"
+                  rows="1"
+                  style="min-height: 34px; max-height: 160px"
+                  :aria-label="`Edit context note ${i + 1}`"
+                  :title="`${chord} saves, Escape cancels.`"
+                  @input="growEditBox"
+                  @keydown="onEditKeydown($event, entry.id, entry.text)"
+                />
+                <button
+                  type="button"
+                  :class="ui.noteSend()"
+                  :disabled="noteEditBusy(entry.id)"
+                  :aria-busy="noteEditBusy(entry.id)"
+                  :title="noteEditBusy(entry.id) ? BUSY_TITLE : `Save the rewritten note. ${chord} saves too.`"
+                  :aria-label="`Save context note ${i + 1}`"
+                  @click="saveEdit(entry.id, entry.text)"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  :class="ui.noteAction()"
+                  title="Keep the note as it was. Escape cancels too."
+                  :aria-label="`Cancel editing context note ${i + 1}`"
+                  @click="cancelEdit"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div
+                v-else
                 :class="ui.prose({ retired: !!entry.supersededBy })"
                 v-html="renderMarkdown(entry.text)"
               />
@@ -1457,6 +1668,46 @@
           </ol>
         </div>
       </template>
+
+      <!-- WHAT THE WORKERS LOGGED — every progress, finding and decision line, whole, oldest
+           first: the log a resuming worker and the validator read. Folded because it grows with
+           every run (user report, 2026-09-25: none of it was visible on the card). -->
+      <details
+        v-if="props.task.workLog?.length"
+        :class="ui.disclosure()"
+      >
+        <summary
+          :class="ui.summary()"
+          :title="WORK_LOG_TITLE"
+        >
+          {{ workLogLabel(props.task.workLog) }}
+        </summary>
+        <ol :class="ui.logList()">
+          <li
+            v-for="(entry, i) in props.task.workLog"
+            :key="i"
+            :class="ui.logItem()"
+          >
+            <div :class="ui.logHead()">
+              <span
+                :class="ui.pill({ tone: ACTIVITY_KIND_COPY[entry.kind].tone })"
+                :title="ACTIVITY_KIND_COPY[entry.kind].title"
+                >{{ ACTIVITY_KIND_COPY[entry.kind].label }}</span
+              >
+              <span
+                v-if="entry.at"
+                :class="ui.messageMeta()"
+                :title="activityTimeTitle(entry.at)"
+                >{{ logTimeLabel(entry.at) }}</span
+              >
+            </div>
+            <div
+              :class="ui.prose()"
+              v-html="renderMarkdown(entry.text)"
+            />
+          </li>
+        </ol>
+      </details>
 
       <!-- LAST, and folded: the full body. It is the longest thing here and the least scannable,
            so it is available without being in the way of everything above it. -->
@@ -1603,7 +1854,7 @@
                 ></video>
                 <span
                   v-else-if="mediaFailed(file.id)"
-                  :class="ui.pill({ tone: 'blocked' })"
+                  :class="ui.pill({ tone: 'fault' })"
                   :title="attachmentPreviewFailedTitle(mediaMessage(file.id))"
                   >cannot be shown — {{ mediaMessage(file.id) }}</span
                 >
@@ -1660,6 +1911,7 @@
             {{ noteBusy ? 'Sending…' : 'Add' }}
           </button>
         </div>
+        <SelectionToggle class="mt-1" />
       </div>
 
       <div :class="ui.footer()">
@@ -1670,6 +1922,17 @@
         >
         <!-- THE WAY OUT. A board that can only file work accumulates it: everything else on this
              card changes a task, this is the one control that gets rid of one. -->
+        <button
+          type="button"
+          :class="ui.folderBtn()"
+          :disabled="folderMoveBusy || !!folderMoveBlocked"
+          :aria-busy="folderMoveBusy"
+          :title="folderMoveTitle"
+          :aria-label="`Move task to another folder: ${titleText}`"
+          @click="moveToFolderPress"
+        >
+          {{ folderMoveBusy ? 'Moving…' : 'Move to folder…' }}
+        </button>
         <button
           type="button"
           :class="ui.discardBtn()"

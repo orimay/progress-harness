@@ -1,20 +1,29 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL, STATUS_TEXT } from './status-palette';
   import { computed, onMounted, ref } from 'vue';
   import type { HostMessage } from '../shared/protocol.ts';
   import { acceptActivityHistory } from './activity-history';
   import { acceptMedia } from './attachment-media';
+  import { acceptLinkedTask } from './linked-task';
+  import { acceptEditorSelection } from './editor-selection';
+  import { acceptFinishedTasks } from './finished-tasks';
   import { applyFrame, board, send } from './board-store';
-  import { boardReady } from './boot';
+  import { boardReady, NOT_READ_TITLE, settingsReady } from './boot';
   import { acceptHostMessage, onIntentFailure } from './bridge';
+  import AllTasksTab from './components/AllTasksTab.vue';
   import AnswersTab from './components/AnswersTab.vue';
   import BoardTab from './components/BoardTab.vue';
   import ErrorBanner from './components/ErrorBanner.vue';
+  import FindingsTab from './components/FindingsTab.vue';
+  import FolderTabStrip from './components/FolderTabStrip.vue';
   import FlowTab from './components/FlowTab.vue';
   import ImagePreviewDialog from './components/ImagePreviewDialog.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import TasksTab from './components/TasksTab.vue';
+  import GuidanceTab from './components/GuidanceTab.vue';
+  import { acceptGuidance } from './guidance';
   import { activeTab, openTab, type TabName } from './nav';
   import { handleTaskRefClick } from './task-refs';
   import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
@@ -27,8 +36,11 @@
     board: BoardTab,
     flow: FlowTab,
     tasks: TasksTab,
+    all: AllTasksTab,
     questions: QuestionsTab,
     answers: AnswersTab,
+    findings: FindingsTab,
+    guidance: GuidanceTab,
     profiles: ProfilesTab,
   };
 
@@ -42,13 +54,23 @@
   const receivedSnapshot = ref(false);
   const bootStalled = ref(false);
   const liveError = ref<null | string>(null);
-  const displayError = computed(() => snapshot.value.error ?? liveError.value);
+  // Why something the user pressed did not happen. Kept apart from `liveError` because a frame
+  // does not answer it: a board with workers running patches every few seconds, and clearing it
+  // there wiped the refusal before it could be read (msg:calmjzn912vgocu7q5aw — a refused
+  // "Move to folder" looked like a press that did nothing). Only dismissing it, or a newer
+  // refusal, takes it down.
+  const refusal = ref<null | string>(null);
+  const displayError = computed(() => snapshot.value.error ?? liveError.value ?? refusal.value);
+  const dismissError = () => {
+    liveError.value = null;
+    refusal.value = null;
+  };
 
   onMounted(() => {
     // A refusal that no caller is awaiting still has to be seen: the host answers a tracked intent
     // with `intentFailed` instead of the old `error` frame, so the banner is fed from here.
     onIntentFailure(message => {
-      liveError.value = message;
+      refusal.value = message;
     });
     window.addEventListener('message', (ev: MessageEvent<HostMessage>) => {
       acceptHostMessage(ev.data);
@@ -58,11 +80,22 @@
       // One page of activity from BEFORE this window opened, answering a dialog that scrolled for
       // it. Its own door for the same reason: nothing about the board changed, a page arrived.
       acceptActivityHistory(ev.data);
+      // What the editor has selected, for the selection toggle beside every box that sends words.
+      acceptEditorSelection(ev.data);
+      // Every done task, answering the All tasks tab's request.
+      acceptFinishedTasks(ev.data);
+      // The guidance index, answering the Guidance tab's request or a removal.
+      acceptGuidance(ev.data);
+      // One task a link opened that the snapshot does not carry (done or archived).
+      acceptLinkedTask(ev.data);
       // Both board frames go through one door: a whole snapshot, or a patch on top of the last one
       // (see `applyFrame` — a patch that cannot be trusted asks for a whole board instead of being
       // folded, and the board stays as it was until that arrives).
       if (ev.data.type === 'snapshot' || ev.data.type === 'patch') {
         if (!applyFrame(ev.data)) return;
+        settingsReady.value = true;
+        // The settings-only first frame paints what needs no tracker; everything else waits.
+        if (snapshot.value.trackerPending) return;
         receivedSnapshot.value = true;
         boardReady.value = true;
         bootStalled.value = false;
@@ -92,7 +125,9 @@
 
   const headerPills = computed(() => {
     const out: { key: string; text: string; tone: Tone; title: string }[] = [];
-    if (snapshot.value.connected)
+    if (snapshot.value.trackerPending)
+      out.push({ key: 'reading', text: 'reading', tone: 'disabled', title: NOT_READ_TITLE });
+    else if (snapshot.value.connected)
       out.push({ key: 'tracker', text: 'tracker', tone: 'ok', title: HEADER_PILL_TITLE.tracker });
     else
       out.push({ key: 'offline', text: 'offline', tone: 'warn', title: HEADER_PILL_TITLE.offline });
@@ -118,10 +153,10 @@
       out.push({
         key: 'paused',
         text: snapshot.value.lane.finishing ? 'paused · finishing' : 'paused',
-        tone: 'open',
+        tone: 'disabled',
         title: snapshot.value.lane.finishing
           ? 'No new worker will start; the one already running is finishing first.'
-          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab, and every window opens stopped — the press is never remembered.',
+          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab. The pause lasts until this window closes — every window opens running.',
       });
     if (dev.value?.validateEnabled)
       out.push({
@@ -142,7 +177,8 @@
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       tab: 'px-3 py-1.5 rounded-lg text-[13px] font-medium capitalize transition-colors shrink-0',
       tabBadgeClass: 'ml-1 text-[10px]',
-      page: 'min-h-screen bg-zinc-950 text-zinc-100 font-sans',
+      // A flex column so `main` can take whatever height the bar leaves — see `floor` below.
+      page: 'min-h-screen flex flex-col bg-zinc-950 text-zinc-100 font-sans',
       /**
        * THE TABS ARE ALWAYS REACHABLE. Header and nav are pinned TOGETHER — the header alone used
        * to be `sticky` and the nav scrolled away under it, so on any tab long enough to scroll
@@ -160,29 +196,42 @@
       // `overflow-x-auto`: this same shell also renders in the activity-bar view, which is narrow
       // enough that the four tabs do not fit — there they scroll sideways instead of disappearing.
       nav: 'flex gap-1 px-4 py-3 overflow-x-auto border-b border-zinc-800/70',
-      main: 'px-4 py-4 space-y-4',
+      main: 'flex-1 px-4 py-4 space-y-4',
     },
     variants: {
       tone: {
-        open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
-        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
-        done: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
-        blocked: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        question: { pill: 'bg-violet-500/10 text-violet-300 border-violet-500/30' },
-        ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
-        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
+        open: { pill: STATUS_PILL.open },
+        active: { pill: STATUS_PILL.active },
+        supervised: { pill: STATUS_PILL.supervised },
+        blocked: { pill: STATUS_PILL.blocked },
+        question: { pill: STATUS_PILL.question },
+        done: { pill: STATUS_PILL.done },
+        fault: { pill: STATUS_PILL.fault },
+        disabled: { pill: STATUS_PILL.disabled },
+        ok: { pill: STATUS_PILL.active },
+        warn: { pill: STATUS_PILL.fault },
+        neutral: { pill: STATUS_PILL.neutral },
       },
       active: {
         true: { tab: 'bg-zinc-700 text-white' },
         false: { tab: 'text-zinc-400 hover:bg-zinc-800' },
       },
       kind: {
-        prompt: { tabBadgeClass: 'text-violet-300' },
+        prompt: { tabBadgeClass: STATUS_TEXT.question },
         count: { tabBadgeClass: 'text-zinc-300' },
       },
+      /**
+       * THE TAB HAS SOMETHING AT ITS FLOOR — the Tasks tab's capture box. `sticky bottom-0` only
+       * pins it once the list overflows; on a short list it sat straight under the last row. A
+       * flex column filling the panel lets the box take `mt-auto` and rest on the panel's bottom
+       * edge either way. Tasks only: every other tab keeps plain block flow.
+       */
+      floor: {
+        true: { main: 'flex flex-col' },
+        false: {},
+      },
     },
-    defaultVariants: { tone: 'neutral', active: false, kind: 'count' },
+    defaultVariants: { tone: 'neutral', active: false, kind: 'count', floor: false },
   });
 
   const ui = uiFn();
@@ -196,6 +245,14 @@
     @click="handleTaskRefClick"
   >
     <div :class="ui.bar()">
+      <!-- FIRST, above the header: the open folder frames every section below it. Absent until the
+           host has restored the tabs. -->
+      <FolderTabStrip
+        v-if="snapshot.tabs?.length"
+        :tabs="snapshot.tabs"
+        :roots="snapshot.roots"
+        :send="send"
+      />
       <header :class="ui.header()">
         <div :class="ui.headerRow()">
           <div :class="ui.brand()">
@@ -250,13 +307,13 @@
       </nav>
     </div>
 
-    <main :class="ui.main()">
+    <main :class="ui.main({ floor: activeTab === 'tasks' })">
       <ErrorBanner
         v-if="displayError"
         :message="displayError"
         :sticky="!!snapshot.error"
         @retry="retryBoot"
-        @dismiss="liveError = null"
+        @dismiss="dismissError"
       />
       <ErrorBanner
         v-else-if="bootStalled"
@@ -264,11 +321,16 @@
         @retry="retryBoot"
       />
 
-      <component
-        :is="TAB_COMPONENTS[activeTab]"
-        :snapshot="snapshot"
-        :send="send"
-      />
+      <!-- KEPT ALIVE so a tab you leave keeps what you typed into it: the user asked that switching
+           tabs never lose their inputs, and every box on every tab holds its words in its own
+           component state, which an unmount throws away. -->
+      <KeepAlive>
+        <component
+          :is="TAB_COMPONENTS[activeTab]"
+          :snapshot="snapshot"
+          :send="send"
+        />
+      </KeepAlive>
     </main>
 
     <!-- ONE full-size image view for the whole panel, opened by whichever surface was clicked (a

@@ -19,8 +19,9 @@
  * `zinc-200`/`zinc-300` are the secondary tier under another name, not a fourth level.
  *
  * COLOUR IS NOT A LEVEL HERE. The palette is pinned to WCAG AA by `contrast-palette.test.ts` and
- * the tone colours (amber = waiting, sky = running, emerald = done, violet = question, rose =
- * fault) carry MEANING, never rank. Rank is carried by fill, spacing, size and weight, so the
+ * the status colours (`status-palette.ts`: blue = open, green = active, purple = supervised,
+ * yellow = blocked, orange = question, pink = done, red = fault, gray = disabled) carry MEANING,
+ * never rank. Rank is carried by fill, spacing, size and weight, so the
  * hierarchy survives the grayscale test that colour-coding alone fails.
  */
 

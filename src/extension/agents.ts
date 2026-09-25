@@ -23,8 +23,14 @@
 import type { BoardAgent, WorkerRole } from '../shared/protocol.ts';
 import type { WorkerUpdate } from './harness.ts';
 
-/** Ordered by first appearance, so the list does not reshuffle under the reader. */
+/** Ordered by first appearance, so the list does not reshuffle under the reader. Keyed by folder
+ *  AND name: every folder's task lane runs a `worker-task`, and two open folders must not share one
+ *  row. */
 const agents = new Map<string, BoardAgent>();
+
+function rowKey(update: WorkerUpdate): string {
+  return `${update.root ?? ''}\u0000${update.agent}`;
+}
 
 /** Infer the lane from the agent name when an update did not carry one. */
 function laneOf(update: WorkerUpdate): WorkerRole {
@@ -98,7 +104,7 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
   // 2026-09-17: the Board showed "quiet 17m" on a task worker that had been running 13m 45s,
   // because the fresh run inherited the PREVIOUS run's `lastStepAt`. Nothing this worker did (or
   // failed to do) can be older than its own spawn, so a new run carries nothing across.
-  const previous = update.state === 'starting' ? undefined : agents.get(update.agent);
+  const previous = update.state === 'starting' ? undefined : agents.get(rowKey(update));
   const taskId = shortTaskId(update.taskId);
   const ended = update.state === 'returned' || update.state === 'failed';
   const row: BoardAgent = {
@@ -113,19 +119,22 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
     lastStep: update.step?.page ?? previous?.lastStep,
     lastStepAt: update.step?.at ?? previous?.lastStepAt,
     // Stamped once, on the update that starts the run: `starting` is the first update a worker
-    // emits, and the ones after it must not restart the clock the board prints.
+    // emits, and the ones after it must not restart the clock the board prints. A taken-over run
+    // carries its real spawn time, so a reload does not reset its clock to 0.
     startedAt:
-      update.state === 'starting' || !previous?.startedAt
+      update.startedAt ??
+      (update.state === 'starting' || !previous?.startedAt
         ? new Date().toISOString()
-        : previous.startedAt,
+        : previous.startedAt),
     // Stamped once, on the update that ENDS the run, and kept by every later update about the same
     // finished worker — a second `returned` (the host says it more than once: the process exit and
     // the outcome line) must not reset the "ended Xs ago" counter the board ticks against it. A new
     // run clears it by construction: `previous` is dropped on `starting`.
     endedAt: ended ? (previous?.endedAt ?? new Date().toISOString()) : undefined,
+    root: update.root ?? previous?.root,
   };
   if (taskId) heldTasks.add(taskId);
-  agents.set(update.agent, row);
+  agents.set(rowKey(update), row);
   announce();
   return row;
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   /**
    * The Profiles tab: who the workers run AS.
@@ -15,6 +16,7 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { profileLabel } from '../useBoard';
   import AccountGroups from './AccountGroups.vue';
+  import NotificationSettings from './NotificationSettings.vue';
   import RoleBindings from './RoleBindings.vue';
 
   const props = defineProps<{
@@ -44,7 +46,7 @@
     },
     variants: {
       tone: {
-        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
+        active: { pill: STATUS_PILL.active },
       },
     },
   });
@@ -127,4 +129,10 @@
       </button>
     </div>
   </section>
+
+  <NotificationSettings
+    v-if="dev"
+    :settings="dev.notifications"
+    :send="send"
+  />
 </template>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_DOT, STATUS_PILL, STATUS_TEXT } from '../status-palette';
   import { computed } from 'vue';
   import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import {
     type BoardAgent,
+    type BoardCounts,
     type BoardTask,
     LanePhase,
     type LaneState,
@@ -11,7 +13,7 @@
   } from '../../shared/protocol.ts';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { now } from '../clock';
-  import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
+  import { BUSY_TITLE, controlKey, isAnyBusy, isBusy } from '../in-flight';
   import { openTask } from '../nav';
   import {
     endedFor,
@@ -19,6 +21,7 @@
     heldTitle,
     LANE_COPY,
     laneAgents,
+    laneQueue,
     LOOK_AGAIN_TITLE,
     offBoardTaskTitle,
     quietFor,
@@ -28,7 +31,7 @@
     taskLinkTitle,
     workerAliveTitle,
   } from '../useBoard';
-  import { workersRunningText, workerTally } from '../worker-count';
+  import { elsewhereCopy, workersRunningText, workerTally } from '../worker-count';
 
   /**
    * "IS ANYTHING HAPPENING RIGHT NOW?" — the first question anyone opening this panel has, and
@@ -43,12 +46,19 @@
    *
    * Behaviour is unchanged: the same two emits the old `LanePanel` had, with the same meanings.
    */
-  const props = defineProps<{ lane: LaneState; agents: BoardAgent[]; tasks: BoardTask[] }>();
+  const props = defineProps<{
+    lane: LaneState;
+    agents: BoardAgent[];
+    tasks: BoardTask[];
+    counts: BoardCounts;
+  }>();
 
   defineEmits<{
     setPaused: [boolean];
     stopWorkers: [];
     stopOtherSessions: [];
+    /** Switch the board to the folder a worker is still running in — see `elsewhere`. */
+    openRoot: [string];
     /** One held lane is told to forget its attempt counts and re-select — see `LOOK_AGAIN_TITLE`. */
     lookAgain: [WorkerRole];
   }>();
@@ -120,6 +130,12 @@
   const pausedBusy = computed(() => isBusy(controlKey('setPaused')));
   const stopBusy = computed(() => isBusy(controlKey('stopWorkers')));
   const othersBusy = computed(() => isBusy(controlKey('stopOtherSessions')));
+  const switching = computed(() => isAnyBusy('setTrackerRoot'));
+
+  /** Workers in other folders, one row per folder — offered as that folder, never as a stop. */
+  const elsewhere = computed(() =>
+    (props.lane.elsewhere ?? []).map(group => ({ dir: group.dir, ...elsewhereCopy(group) })),
+  );
 
   const uiFn = tv({
     slots: {
@@ -144,10 +160,12 @@
       // of it: the paused hint measured 203 characters on ONE line at the smallest size on the
       // screen, and the eye had nothing to come back to. Reported 2026-09-23.
       hint: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
-      finishing: `text-[11px] text-amber-300 ${PROSE_MEASURE}`,
-      reason: `text-[11px] text-rose-300 ${PROSE_MEASURE}`,
+      // Gray, the `disabled` hue: this is a paused lane, and paused is the user's own switch.
+      finishing: `text-[11px] text-zinc-300 ${PROSE_MEASURE}`,
+      /** A `held` lane's sentence — yellow, the `blocked` hue its pill wears. */
+      reason: `text-[11px] ${STATUS_TEXT.blocked} ${PROSE_MEASURE}`,
       /** The same line for a lane that is not FAULTED — under supervision, or idle with a backlog
-       *  it cannot serve. Red there would read as a crash on a lane that is working correctly. */
+       *  it cannot serve. Yellow there would read as blocked on a lane that is working correctly. */
       calmReason: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       lanes: 'space-y-2',
       lane: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-3 py-2 space-y-1 min-w-0',
@@ -156,6 +174,7 @@
       /** THE RUNNING CLOCK'S FIXED PLACE: the right end of the lane's own head line, beside
        *  "Task lane" / "Triage lane". Pushed there with `ml-auto` so it lands in the same spot on
        *  every lane whatever the row below it says. */
+      laneQueue: 'text-[11px] tabular-nums',
       laneElapsed: 'ml-auto shrink-0 text-[11px] text-zinc-400 tabular-nums',
       does: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
@@ -175,18 +194,17 @@
       taskLink: `ml-auto min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700 ${PROSE_MEASURE}`,
       /** The same chip when the Tasks tab cannot show that task: printed, and not clickable. */
       offBoardTask: `ml-auto min-w-0 truncate font-mono text-zinc-400 ${PROSE_MEASURE}`,
-      elapsed: 'shrink-0 text-zinc-450 tabular-nums',
       doing: `min-w-0 truncate text-zinc-300 ${PROSE_MEASURE}`,
       quiet: 'shrink-0 text-amber-300',
-      supervision: `text-[11px] text-violet-300 ${PROSE_MEASURE}`,
-      /** THE CAPPED-ACCOUNT BLOCK. Amber, deliberately, and not rose: an account out of budget is
-       *  a clock, not a fault — it comes back at a stated time with nothing wrong with the work,
-       *  and red here would read as "something broke" on the one situation that fixes itself. */
-      limits: 'space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2',
-      limitHead: `text-[11px] font-medium text-amber-300 ${PROSE_MEASURE}`,
+      supervision: `text-[11px] ${STATUS_TEXT.supervised} ${PROSE_MEASURE}`,
+      /** THE CAPPED-ACCOUNT BLOCK. Yellow, the `blocked` hue, and not rose: an account out of
+       *  budget is a clock, not a fault — it comes back at a stated time with nothing wrong with the
+       *  work, and red here would read as "something broke" on the one situation that fixes itself. */
+      limits: 'space-y-1 rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2',
+      limitHead: `text-[11px] font-medium ${STATUS_TEXT.blocked} ${PROSE_MEASURE}`,
       limitRow: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
-      limitClock: 'font-medium tabular-nums text-amber-200',
-      limitFallback: 'text-emerald-300',
+      limitClock: 'font-medium tabular-nums text-yellow-200',
+      limitFallback: STATUS_TEXT.active,
       limitBlocked: 'text-zinc-400',
       /** THE LANE'S CHAIN, one chip per step, wrapping on a narrow panel rather than truncating —
        *  a chain the reader can only half see answers none of the questions it exists for. */
@@ -200,36 +218,29 @@
     variants: {
       /**
        * THE THREE COLOURS THE CHAIN IS READ BY — user ruling, 2026-09-25: "showing in colors
-       * disabled, timeout (with time) and active". Emerald is the step that RUNS, amber is a clock
-       * (a cap comes back by itself, so it is never red), zinc is the user's own switch — off is a
+       * disabled, timeout (with time) and active". Green is the step that RUNS, yellow is a clock
+       * (a cap comes back by itself, so it is never red), gray is the user's own switch — off is a
        * choice, not a fault. The states that DO need a person (signed out, a dead run, a model that
-       * cannot do the work, a step naming nobody) are rose, because each one stays put until
-       * somebody acts.
+       * cannot do the work, a step naming nobody) are red, because each one stays put until
+       * somebody acts. All from `status-palette.ts`, so a chain chip matches every other status.
        */
       step: {
-        running: { chainStep: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
-        cap: { chainStep: 'bg-amber-500/10 text-amber-200 border-amber-500/30' },
-        switchedOff: { chainStep: 'bg-zinc-800/40 text-zinc-450 border-zinc-700/60' },
-        signedOut: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        runFailed: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        capability: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        missing: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        running: { chainStep: STATUS_PILL.active },
+        cap: { chainStep: STATUS_PILL.blocked },
+        switchedOff: { chainStep: STATUS_PILL.disabled },
+        signedOut: { chainStep: STATUS_PILL.fault },
+        runFailed: { chainStep: STATUS_PILL.fault },
+        capability: { chainStep: STATUS_PILL.fault },
+        missing: { chainStep: STATUS_PILL.fault },
       },
       tone: {
-        working: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30', status: 'text-sky-300' },
-        held: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30', status: 'text-rose-300' },
-        paused: {
-          pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
-          status: 'text-amber-300',
-        },
-        idle: {
-          pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30',
-          status: 'text-zinc-300',
-        },
-        supervised: {
-          pill: 'bg-violet-500/10 text-violet-300 border-violet-500/30',
-          status: 'text-violet-300',
-        },
+        working: { pill: STATUS_PILL.active, status: STATUS_TEXT.active },
+        // `held` = the lane cannot start a worker: blocked, not broken — no hold is permanent.
+        held: { pill: STATUS_PILL.blocked, status: STATUS_TEXT.blocked },
+        // `paused` = the user switched spawning off: disabled.
+        paused: { pill: STATUS_PILL.disabled, status: STATUS_TEXT.disabled },
+        idle: { pill: STATUS_PILL.neutral, status: STATUS_TEXT.neutral },
+        supervised: { pill: STATUS_PILL.supervised, status: STATUS_TEXT.supervised },
       },
       intent: {
         resume: { button: 'bg-emerald-800 hover:bg-emerald-700 text-zinc-100' },
@@ -241,16 +252,20 @@
         },
       },
       alive: {
-        true: { dot: 'bg-emerald-400' },
-        false: { dot: 'bg-zinc-500' },
+        true: { dot: STATUS_DOT.active },
+        false: { dot: STATUS_DOT.disabled },
       },
       // THE DOT SAYS WHAT THE PILL SAYS. A lane under supervision is painted violet on its pill
       // and its status line; the worker's own dot stayed alive-green (or grey), so the one place
       // the eye lands first — the row of the worker being judged — was the one place that did not
       // show it. Declared after `alive` so its colour wins the merge. Reported 2026-09-21.
       supervised: {
-        true: { dot: 'bg-violet-400' },
+        true: { dot: STATUS_DOT.supervised },
         false: {},
+      },      // An empty queue is quiet, a backlog is read at a glance.
+      empty: {
+        true: { laneQueue: 'text-zinc-450' },
+        false: { laneQueue: 'font-medium text-zinc-200' },
       },
     },
     defaultVariants: { tone: 'idle', intent: 'secondary', alive: true, supervised: false },
@@ -430,10 +445,6 @@
       // shows the head of it; `phaseTitle` below carries the whole thing on hover, and the task's
       // own page has the rest.
       const shortReason = reason === undefined ? undefined : clamp(reason, 150);
-      // The validate lane is the one lane that can be IDLE with work behind it: its queue is the
-      // task ids the task lane handed over. Said on the row, because an idle pill over a backlog
-      // reads as "everything is checked" when the opposite is true.
-      const queued = copy.role === 'validate' ? (props.lane.validatePending ?? 0) : 0;
       // A quiet worker being judged. NOT a phase of its own: the lane is still working, and what
       // has changed is that somebody is now looking at HOW. See `LaneSupervision`.
       const supervision = props.lane.supervised?.[role];
@@ -446,6 +457,16 @@
       // the lane's clock and belongs on the lane's own line.
       const live = painted.value.byRole[copy.role].find(a => a.alive && a.startedAt);
       const elapsed = live ? runningFor(live.startedAt, now.value) : '';
+      // AND WHEN NOTHING RUNS, THE SAME SLOT SAYS HOW LONG AGO THE LAST RUN ENDED. User ruling,
+      // 2026-09-25: "Done {{n}}s ago must be located in the same spot as ticking time on task
+      // lane … upper right corner". On the worker row it sat after the row's truncating strings
+      // and moved with them; a lane with several returned workers reads its newest one here.
+      const last = live
+        ? undefined
+        : painted.value.byRole[copy.role]
+            .filter(a => !a.alive && a.endedAt)
+            .sort((x, y) => Date.parse(y.endedAt ?? '') - Date.parse(x.endedAt ?? ''))[0];
+      const ago = last ? endedFor(last, now.value) : '';
       // THE LANE'S CHAIN, WALKED — user ruling, 2026-09-25: "each lane should show personal
       // fallback chain (up to active model), showing in colors disabled, timeout (with time) and
       // active." The host walks it (`chainTrace`); this only dresses each step, and the countdown
@@ -466,17 +487,15 @@
                 title: `This worker started at ${live.startedAt} and has been running that long. The counter ticks every second. Workers are given a long ceiling — a real task takes tens of minutes.`,
               }
             : undefined,
+        done: last && ago ? { text: ago, title: endedTitle(last) } : undefined,
         reason: shortReason,
         supervision,
-        queued:
-          queued > 0
-            ? queued === 1
-              ? '1 finished task waiting to be checked'
-              : `${queued} finished tasks waiting to be checked`
-            : '',
+        // What this lane would pick up next, counted on its head line — an idle pill over a
+        // backlog otherwise reads as "nothing to do" when the opposite is true.
+        queue: laneQueue(role, props.counts, props.lane.validatePending),
         chain,
         phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
-        // `held` is the only red one: a lane under supervision or waiting on work is not a fault.
+        // `held` is the only yellow one: a lane under supervision or waiting on work is not blocked.
         reasonTone: phase === LanePhase.held ? 'fault' : 'plain',
         agents: painted.value.byRole[copy.role],
       };
@@ -510,7 +529,7 @@
       // and is working. Saying "waiting on it" about the second kind, right above a line that names
       // what is running instead, is the board contradicting itself in two consecutive lines.
       const held = limit.stopped ?? [];
-      const past = limit.lanes.filter(l => !held.includes(l));
+      const past = limit.lanes.filter(l => !held.some(h => h === l));
       const phrase = (roles: string[], one: string, many: string) =>
         `${roles.join(', ')} ${roles.length === 1 ? `lane ${one}` : `lanes ${many}`}`;
       const parts = [
@@ -694,6 +713,27 @@
       </button>
     </div>
 
+    <!-- ANOTHER FOLDER'S WORKERS. Offered as the folder they run in: this folder's Stop does not
+         reach them, and opening theirs is where they can be watched or stopped. -->
+    <div
+      v-for="group in elsewhere"
+      :key="group.dir"
+      :class="ui.actions()"
+    >
+      <span :class="ui.hint()">{{ group.text }}</span>
+      <button
+        type="button"
+        :disabled="switching"
+        :aria-busy="switching"
+        :class="ui.button({ intent: 'secondary' })"
+        :title="switching ? BUSY_TITLE : group.title"
+        :aria-label="switching ? 'Switching folder — waiting for the host' : group.label"
+        @click="$emit('openRoot', group.dir)"
+      >
+        {{ group.label }}
+      </button>
+    </div>
+
     <div
       v-if="props.lane.finishing"
       :class="ui.finishing()"
@@ -704,9 +744,8 @@
       v-else-if="props.lane.paused"
       :class="ui.hint()"
     >
-      Nothing is running. Opening this board never starts a worker — work begins when you press the
-      button above, and only until this window closes. Every window opens stopped, so you press it
-      again next time.
+      Nothing is running. Work resumes when you press the button above. The pause lasts only until
+      this window closes — every window opens running.
     </div>
     <div
       v-else
@@ -788,6 +827,11 @@
             :title="l.phaseTitle"
             >{{ PHASE_LABEL[l.phase] }}</span
           >
+          <span
+            :class="ui.laneQueue({ empty: !l.queue.count })"
+            :title="l.queue.title"
+            >{{ l.queue.text }}</span
+          >
           <!-- THE TIME THAT RUNS, at the end of the lane's own line — the same place on every
                lane. It used to ride the worker row, where it moved with the length of the
                worker's last log line. -->
@@ -796,6 +840,12 @@
             :class="ui.laneElapsed()"
             :title="l.running.title"
             >{{ l.running.text }}</span
+          >
+          <span
+            v-else-if="l.done"
+            :class="ui.laneElapsed()"
+            :title="l.done.title"
+            >done {{ l.done.text }} ago</span
           >
         </div>
         <div :class="ui.does()">{{ l.does }}</div>
@@ -824,13 +874,6 @@
               <span>· {{ step.note }}</span>
             </span>
           </template>
-        </div>
-        <div
-          v-if="l.queued"
-          :class="ui.hint()"
-          title="Handed over by the task lane and not checked yet. They are validated oldest first, one at a time, and the queue survives a window reload."
-        >
-          {{ l.queued }}
         </div>
         <div
           v-if="l.supervision"
@@ -911,18 +954,8 @@
             :title="`What this worker last did through the tracker${a.lastStep ? ` (the ${a.lastStep} page` + (a.lastStepAt ? `, at ${a.lastStepAt}` : '') + ')' : ''}. It comes from the worker's own guide calls, not from watching the process.`"
             >{{ a.briefed }}</span
           >
-          <!-- The live counter is NOT here any more — it is on the lane head above, at the one
-               place it can be read without hunting for it. -->
-          <!-- AND THE ROW KEEPS A CLOCK AFTER THE RUN. Everything above stops the instant a worker
-               returns, leaving the host's one-shot "done (261s)" as the whole row — reported as
-               "is not ticking the time". This is the other half of the same counter: time since it
-               finished, from the same one-second clock. -->
-          <span
-            v-if="endedFor(a, now)"
-            :class="ui.elapsed()"
-            :title="endedTitle(a)"
-            >done {{ endedFor(a, now) }} ago</span
-          >
+          <!-- Neither counter is here any more — the live one and "done … ago" both sit on the
+               lane head above, at the one place they can be read without hunting for them. -->
           <!-- Busy and stopped-being-anything look identical from the process table; they do not
                look identical here. -->
           <span

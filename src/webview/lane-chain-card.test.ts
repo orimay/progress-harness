@@ -68,8 +68,11 @@ describe('what a row says about itself', () => {
       ...over,
     });
 
-  it('names the row the lane starts from', () => {
-    expect(standing({}).label).toBe('runs now');
+  /** `next run`, never `runs now`: the walk is of the switches, so a worker spawned before an
+   *  account was switched off is still running it while this row already names the next start. */
+  it('names the row the next worker starts from', () => {
+    expect(standing({}).label).toBe('next run');
+    expect(standing({}).title).toContain('starts its next worker from');
     expect(standing({}).tone).toBe('runs');
   });
 

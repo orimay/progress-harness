@@ -24,6 +24,7 @@
 import type {
   FallbackRule,
   LaneChain,
+  LaneRole,
   LaneStep,
   Profile,
   RoleBinding,
@@ -53,10 +54,10 @@ function isStep(v: unknown): v is LaneStep {
   );
 }
 
-const ROLES: WorkerRole[] = ['triage', 'task', 'validate'];
+const ROLES: LaneRole[] = ['triage', 'task', 'validate', 'judge'];
 
-function isRole(v: unknown): v is WorkerRole {
-  return ROLES.includes(v as WorkerRole);
+function isRole(v: unknown): v is LaneRole {
+  return ROLES.includes(v as LaneRole);
 }
 
 /**
@@ -68,7 +69,7 @@ function isRole(v: unknown): v is WorkerRole {
  */
 export function readLaneChains(raw: unknown): LaneChain[] {
   if (!Array.isArray(raw)) return [];
-  const byRole = new Map<WorkerRole, LaneStep[]>();
+  const byRole = new Map<LaneRole, LaneStep[]>();
   for (const entry of raw) {
     const chain = entry as LaneChain;
     if (!chain || !isRole(chain.role) || byRole.has(chain.role)) continue;
@@ -89,7 +90,7 @@ export function readLaneChains(raw: unknown): LaneChain[] {
 /** One lane's steps — empty for a lane with no chain, which is a lane left unrun. */
 export function stepsFor(
   chains: readonly LaneChain[],
-  role: WorkerRole,
+  role: LaneRole,
 ): LaneStep[] {
   return chains.find(c => c.role === role)?.steps ?? [];
 }
@@ -98,7 +99,7 @@ export function stepsFor(
  *  gains one, so every writer here goes through the same shape. */
 export function withSteps(
   chains: readonly LaneChain[],
-  role: WorkerRole,
+  role: LaneRole,
   steps: LaneStep[],
 ): LaneChain[] {
   const next = chains.map(c => (c.role === role ? { role, steps } : c));

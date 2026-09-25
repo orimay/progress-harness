@@ -69,8 +69,8 @@ async function seedTask(fields: Partial<TaskRecord> = {}): Promise<TaskRecord> {
 }
 
 async function seedIndex(): Promise<void> {
-  await addTopicEntry(db, { tag: UI_TAG, text: UI_TEXT });
-  await addTopicEntry(db, { tag: PROSE_TAG, text: PROSE_TEXT });
+  await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
+  await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
 }
 
 async function readTask(task: TaskRecord): Promise<TaskRecord> {
@@ -220,12 +220,40 @@ describe('setting the topics that apply', () => {
 });
 
 describe('the four moments the worker is told to look', () => {
-  it('before starting a task', async () => {
-    const task = await seedTask();
+  it('before starting a task — every tag in the index, each with its description', async () => {
+    // More tags than the three-name pointer shows, one already carried, one with no word in
+    // common with the task: the listing is the whole index, not the closest few.
+    const extra = [
+      { tag: 'tracker/topic-index', text: 'A question the index answers is never parked.' },
+      { tag: 'infra/build', text: 'Rebuild the bundle after every change.' },
+      { tag: 'kitchen/recipes', text: 'Salt the water before the pasta goes in.' },
+    ];
+    const task = await seedTask({ tags: [UI_TAG] });
     await seedIndex();
-    const { out } = await step({ page: 'start', task: shortId(task.id) });
-    expect(out).toContain(`{"page":"topic","task":"${shortId(task.id)}"}`);
-    expect(out).toContain(UI_TAG);
+    for (const { tag, text } of extra) await addTopicEntry(db, { tags: [tag], text });
+    const sid = shortId(task.id);
+
+    const { out } = await step({ page: 'start', task: sid });
+    const listing = out.slice(out.indexOf('Topics — '));
+    expect(listing).toContain('Topics — 5 tag(s) in the index.');
+    for (const { tag, text } of [
+      { tag: UI_TAG, text: UI_TEXT },
+      { tag: PROSE_TAG, text: PROSE_TEXT },
+      ...extra,
+    ]) {
+      const row = listing.split('\n').find(l => l.trimStart().startsWith(`${tag} `));
+      expect(row, tag).toContain(text);
+    }
+    expect(listing.split('\n').find(l => l.includes(UI_TAG))).toContain('(on this task)');
+    // One sentence: look a tag up before working on its subject, and the call that reads one.
+    expect(listing).toContain(
+      'before you work on a subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.',
+    );
+    // The set call offers every tag the task does not carry yet.
+    const assign = listing.split('\n').find(l => l.includes('"tags":['));
+    expect(assign).toContain(`{"page":"topic","task":"${sid}","tags":[`);
+    expect(assign).not.toContain(UI_TAG);
+    for (const { tag } of extra) expect(assign).toContain(JSON.stringify(tag));
   });
 
   it('after reviewing it', async () => {
@@ -268,6 +296,7 @@ describe('the four moments the worker is told to look', () => {
     ]) {
       const { out } = await step(payload);
       expect(out).not.toContain(`{"page":"topic","task":"${sid}"}`);
+      expect(out).not.toContain('{"page":"topic","tag":"<tag>"}');
     }
   });
 });

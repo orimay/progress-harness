@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { STATUS_PILL } from '../status-palette';
   import { computed, ref } from 'vue';
   import type { ActivityEvent, ActivityKind } from '../../shared/protocol.ts';
   import { boardReady } from '../boot';
@@ -75,14 +76,17 @@
     },
     variants: {
       tone: {
-        open: { pill: 'bg-amber-500/10 text-amber-300 border-amber-500/30' },
-        active: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30' },
-        done: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
-        blocked: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        question: { pill: 'bg-violet-500/10 text-violet-300 border-violet-500/30' },
-        ok: { pill: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
-        warn: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
-        neutral: { pill: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' },
+        open: { pill: STATUS_PILL.open },
+        active: { pill: STATUS_PILL.active },
+        supervised: { pill: STATUS_PILL.supervised },
+        blocked: { pill: STATUS_PILL.blocked },
+        question: { pill: STATUS_PILL.question },
+        done: { pill: STATUS_PILL.done },
+        fault: { pill: STATUS_PILL.fault },
+        disabled: { pill: STATUS_PILL.disabled },
+        ok: { pill: STATUS_PILL.active },
+        warn: { pill: STATUS_PILL.fault },
+        neutral: { pill: STATUS_PILL.neutral },
       },
       on: {
         true: { chip: 'bg-zinc-700 text-zinc-100 border-zinc-600' },
