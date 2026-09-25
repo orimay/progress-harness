@@ -45,7 +45,14 @@
  * the lane's row, in the log and in the activity feed. Configured and announced is the opposite of
  * silent.
  */
-import type { LaneChain, LaneStep, LimitView, Profile, WorkerRole } from '../shared/protocol.ts';
+import type {
+  ChainStepView,
+  LaneChain,
+  LaneStep,
+  LimitView,
+  Profile,
+  WorkerRole,
+} from '../shared/protocol.ts';
 import type { ModelCapability } from './model-capability.ts';
 import type { WorkerAssignment } from './harness.ts';
 import { modelFor } from './assignments.ts';
@@ -396,6 +403,36 @@ export interface RunnableChoice {
 
 
 /**
+ * WHAT IS IN A STEP'S WAY, or `undefined` when nothing is. Asked identically of step 0 and of every
+ * step below it — they are the same question, and one answer keeps them from drifting — and shared
+ * with `chainTrace`, so what the board PAINTS about a step and what the next spawn DOES with it are
+ * decided by one function rather than two that agree until they do not.
+ */
+function obstacleIn(opts: {
+  profiles: Profile[];
+  disabledProfiles?: string[];
+  need?: ModelCapability;
+  capable?: (profile: Profile, model: string) => boolean;
+  signedOut?: (profile: Profile) => boolean;
+  broken?: (profile: Profile, model: string) => boolean;
+  now: number;
+}): (profile: Profile, model: string, step: LaneStep) => FallbackWhy | undefined {
+  const disabled = new Set(opts.disabledProfiles ?? []);
+  return (profile, model, step) => {
+    const hold = limitHold(profile.name, model, opts.now);
+    // A cap first: an account that is ALSO signed out is still one whose budget returns at a stated
+    // time, and that clock is the more useful of the two facts to carry. A cap outranks the switch;
+    // the switch outranks everything a probe derived, because it is the one reason the USER chose.
+    if (hold) return 'cap';
+    if (step.off || disabled.has(profile.name)) return 'switchedOff';
+    if (opts.signedOut?.(profile) ?? false) return 'signedOut';
+    if (opts.broken?.(profile, model) ?? false) return 'runFailed';
+    if (opts.need && !(opts.capable?.(profile, model) ?? true)) return 'capability';
+    return undefined;
+  };
+}
+
+/**
  * WHICH ASSIGNMENT ACTUALLY RUNS, given the caps AND the capabilities in force — the one decision
  * point every lane's spawn goes through.
  *
@@ -458,10 +495,6 @@ export function pickFor(opts: {
   now?: number;
 }): RunnableChoice {
   const now = opts.now ?? Date.now();
-  const disabled = new Set(opts.disabledProfiles ?? []);
-  const can = (p: Profile, m: string) => !opts.need || (opts.capable?.(p, m) ?? true);
-  const out = (p: Profile) => opts.signedOut?.(p) ?? false;
-  const broken = (p: Profile, m: string) => opts.broken?.(p, m) ?? false;
   const byName = new Map(opts.profiles.map(p => [p.name, p]));
 
   // The earliest live hold the walk meets — the step the lanes move to when it lifts (see
@@ -475,24 +508,7 @@ export function pickFor(opts: {
       ? { ...o, resumeAt: resume.until, resumeTo: { profile: resume.profile, model: resume.model } }
       : o;
 
-  /** What is in this step's way, or `undefined` when nothing is. Asked identically of step 0 and of
-   *  every step below it: they are the same question, and one answer keeps them from drifting. */
-  const obstacle = (
-    profile: Profile,
-    model: string,
-    step: LaneStep,
-  ): FallbackWhy | undefined => {
-    const hold = limitHold(profile.name, model, now);
-    // A cap first: an account that is ALSO signed out is still one whose budget returns at a stated
-    // time, and that clock is the more useful of the two facts to carry. A cap outranks the switch;
-    // the switch outranks everything a probe derived, because it is the one reason the USER chose.
-    if (hold) return 'cap';
-    if (step.off || disabled.has(profile.name)) return 'switchedOff';
-    if (out(profile)) return 'signedOut';
-    if (broken(profile, model)) return 'runFailed';
-    if (!can(profile, model)) return 'capability';
-    return undefined;
-  };
+  const obstacle = obstacleIn({ ...opts, now });
 
   const head = opts.steps[0];
   // A LANE WITH NO CHAIN IS A LANE LEFT UNRUN, and it is not an obstacle — there is nothing to
@@ -716,6 +732,65 @@ export function sessionLimitLine(opts: {
     `the ${opts.lane} lane's account ${opts.profile}${model} is out of budget${on} — ` +
     `it answered "${opts.hold.limit.raw}", so the harness holds until ${resetWords(opts.hold)}; ${what}`
   );
+}
+
+/**
+ * THE LANE'S CHAIN AS THE BOARD PAINTS IT — the same walk `pickFor` performs, stopped where it
+ * stops, with a state per step instead of one assignment at the end.
+ *
+ * USER RULING, 2026-09-25: "each lane should show personal fallback chain (up to active model),
+ * showing in colors disabled, timeout (with time) and active." So the lane row carries the steps
+ * the walk actually CONSIDERED and no further: everything above the running step is a row that was
+ * tried and stepped over, with the reason it was stepped over and, for a cap, the instant it comes
+ * back. The steps BELOW the running one are not painted — they were not consulted, and a list of
+ * rows that had no part in this decision reads as a queue of things about to happen.
+ *
+ * It shares `obstacleIn` with `pickFor` rather than re-deriving the states: a board that disagreed
+ * with the spawn about which step is running would be worse than no board at all.
+ */
+export function chainTrace(opts: {
+  role: WorkerRole;
+  steps: LaneStep[];
+  profiles: Profile[];
+  disabledProfiles?: string[];
+  need?: ModelCapability;
+  capable?: (profile: Profile, model: string) => boolean;
+  signedOut?: (profile: Profile) => boolean;
+  broken?: (profile: Profile, model: string) => boolean;
+  defaultModel: string;
+  now?: number;
+}): ChainStepView[] {
+  const now = opts.now ?? Date.now();
+  const obstacle = obstacleIn({ ...opts, now });
+  const byName = new Map(opts.profiles.map(p => [p.name, p]));
+  const out: ChainStepView[] = [];
+  for (const step of opts.steps) {
+    const profile = byName.get(step.profile);
+    // A step naming an account that is no longer in use is painted, not skipped: it is a row the
+    // user wrote, and a chain that silently omitted it would hide why the lane moved past it.
+    if (!profile) {
+      out.push({ profile: step.profile, model: step.model, state: 'missing' });
+      continue;
+    }
+    const model = modelFor(profile, step.model, opts.defaultModel);
+    const why = obstacle(profile, model, step);
+    if (!why) {
+      out.push({ profile: profile.name, model, state: 'running' });
+      // THE WALK ENDS HERE, exactly as the spawn's does.
+      return out;
+    }
+    const hold = why === 'cap' ? limitHold(profile.name, model, now) : undefined;
+    out.push({
+      profile: profile.name,
+      model,
+      state: why,
+      ...(hold ? { until: hold.until } : {}),
+      ...(hold?.limit.resetLabel ? { resetLabel: hold.limit.resetLabel } : {}),
+    });
+  }
+  // Fell off the end: every step is in the way, and the lane runs nothing. Nothing is appended —
+  // the rows already say, one by one, why.
+  return out;
 }
 
 /**

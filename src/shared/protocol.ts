@@ -616,6 +616,32 @@ export type HostMessage =
  * changes.
  */
 /**
+ * ONE STEP OF A LANE'S CHAIN, as the lane's row paints it — user ruling, 2026-09-25: "each lane
+ * should show personal fallback chain (up to active model), showing in colors disabled, timeout
+ * (with time) and active."
+ *
+ * The list a lane carries ends at the step that is RUNNING: everything above it was tried and
+ * stepped over, and what is below was never consulted. `state` is the same verdict the spawn
+ * reached (`chainTrace` and `pickFor` share it), so the colours cannot drift from the decision.
+ */
+export interface ChainStepView {
+  profile: string;
+  model: string;
+  /**
+   * `running` — this is the step the lane runs (the last row, and the only one of its kind).
+   * `cap` — out of budget until `until`. `switchedOff` — the user's own switch, on the account or
+   * on the row. `signedOut` — credentials expired. `runFailed` — the CLI was asked and died without
+   * answering. `capability` — the model cannot do the piece of work in hand. `missing` — the step
+   * names an account that is not in use any more.
+   */
+  state: 'running' | 'cap' | 'switchedOff' | 'signedOut' | 'runFailed' | 'capability' | 'missing';
+  /** For `cap`: the epoch ms the hold runs to, so the row counts down locally. */
+  until?: number;
+  /** For `cap`: the CLI's own phrase for the reset, when it gave one. */
+  resetLabel?: string;
+}
+
+/**
  * ONE CAPPED ACCOUNT, as the board paints it. Everything here is a fact, not a diagnosis: the
  * harness never tells the reader what to do about a cap beyond what they already configured.
  */
@@ -1296,6 +1322,11 @@ export interface LaneState {
    * ever run because the user configured it, so the board names it rather than hiding it.
    */
   limits?: LimitView[];
+  /**
+   * EACH LANE'S CHAIN, walked — the steps this lane tried, ending at the one it runs. See
+   * `ChainStepView`. Absent for a lane with no chain, which is a lane that runs nothing.
+   */
+  chains?: { task?: ChainStepView[]; triage?: ChainStepView[]; validate?: ChainStepView[] };
   /**
    * Per-lane "under supervision" — present only while that lane's worker is silent and the
    * supervisor is judging it. Absent the moment the worker speaks again or returns. See

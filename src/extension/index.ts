@@ -10,6 +10,7 @@ import {
   type BoardOwnership,
   type BoardSnapshot,
   type BoardTask,
+  type ChainStepView,
   type DiscoveredAccount,
   type HostMessage,
   LanePhase,
@@ -168,6 +169,7 @@ import {
 } from './profiles.ts';
 import { stepsFor } from './lane-chains.ts';
 import {
+  chainTrace,
   detectSessionLimit,
   limitHold,
   limitHolds,
@@ -3896,6 +3898,10 @@ function laneState(waitingAgent: null | string, nextUp?: LaneState['nextUp']): L
       disabledProfiles: loadDisabledProfiles(),
       defaultModel: DEFAULT_MODELS[0],
     }),
+    // EACH LANE'S CHAIN AS WALKED, so the lane's row can show what it tried before what it runs.
+    // Resolved every frame from the same `obstacleIn` the spawn uses, so the colours on the row and
+    // the account the worker actually starts on cannot disagree.
+    chains: laneChainTraces(),
     // Only for a lane that HAS a worker being judged. See `LaneSupervision`.
     supervised: {
       ...(supervised.task ? { task: supervised.task } : {}),
@@ -3905,6 +3911,27 @@ function laneState(waitingAgent: null | string, nextUp?: LaneState['nextUp']): L
     waitingAgent,
     nextUp,
   };
+}
+
+/** Every lane's chain, walked for the board — see `chainTrace`. One read of the settings and the
+ *  profiles for all three lanes, because this runs on every frame. */
+function laneChainTraces(): { task?: ChainStepView[]; triage?: ChainStepView[]; validate?: ChainStepView[] } {
+  const chains = loadLaneChains();
+  const profiles = loadProfiles();
+  const disabledProfiles = loadDisabledProfiles();
+  const out: { task?: ChainStepView[]; triage?: ChainStepView[]; validate?: ChainStepView[] } = {};
+  for (const role of ALL_ROLES) {
+    const steps = stepsFor(chains, role);
+    if (!steps.length) continue;
+    out[role] = chainTrace({
+      role,
+      steps,
+      profiles,
+      disabledProfiles,
+      defaultModel: DEFAULT_MODELS[0],
+    });
+  }
+  return out;
 }
 
 /**

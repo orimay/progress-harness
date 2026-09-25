@@ -188,9 +188,33 @@
       limitClock: 'font-medium tabular-nums text-amber-200',
       limitFallback: 'text-emerald-300',
       limitBlocked: 'text-zinc-400',
+      /** THE LANE'S CHAIN, one chip per step, wrapping on a narrow panel rather than truncating —
+       *  a chain the reader can only half see answers none of the questions it exists for. */
+      chain: 'flex flex-wrap items-center gap-x-1 gap-y-1 text-[11px] min-w-0',
+      chainStep:
+        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 whitespace-nowrap max-w-full',
+      chainPair: 'font-mono truncate',
+      chainArrow: 'text-zinc-450 shrink-0',
       unattended: 'space-y-1 border-t border-zinc-800/70 pt-2',
     },
     variants: {
+      /**
+       * THE THREE COLOURS THE CHAIN IS READ BY — user ruling, 2026-09-25: "showing in colors
+       * disabled, timeout (with time) and active". Emerald is the step that RUNS, amber is a clock
+       * (a cap comes back by itself, so it is never red), zinc is the user's own switch — off is a
+       * choice, not a fault. The states that DO need a person (signed out, a dead run, a model that
+       * cannot do the work, a step naming nobody) are rose, because each one stays put until
+       * somebody acts.
+       */
+      step: {
+        running: { chainStep: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+        cap: { chainStep: 'bg-amber-500/10 text-amber-200 border-amber-500/30' },
+        switchedOff: { chainStep: 'bg-zinc-800/40 text-zinc-450 border-zinc-700/60' },
+        signedOut: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        runFailed: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        capability: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+        missing: { chainStep: 'bg-rose-500/10 text-rose-300 border-rose-500/30' },
+      },
       tone: {
         working: { pill: 'bg-sky-500/10 text-sky-300 border-sky-500/30', status: 'text-sky-300' },
         held: { pill: 'bg-rose-500/10 text-rose-300 border-rose-500/30', status: 'text-rose-300' },
@@ -257,6 +281,49 @@
     paused: 'starting nothing new',
     supervised: 'under supervision',
   };
+
+  /**
+   * ONE WORD PER CHAIN STEP, in the reader's language rather than the walk's. `cap` is missing on
+   * purpose: it is the one state with a clock, so it is written per row by `capNote`.
+   */
+  const STEP_NOTE: Record<string, string> = {
+    running: 'runs this',
+    switchedOff: 'switched off',
+    signedOut: 'signed out',
+    runFailed: 'did not answer',
+    capability: 'cannot do this work',
+    missing: 'account not in use',
+  };
+
+  const STEP_TITLE: Record<string, string> = {
+    running: 'This is the step the lane runs. Everything above it was tried first and stepped over.',
+    cap: 'Out of budget until the time shown. The lane stepped over it and comes back to it by itself when the cap lifts — nothing is lost and nothing needs pressing.',
+    switchedOff:
+      'You switched this off — either the whole account on the Profiles tab, or this row on the lane. It keeps its place in the chain; the lane just steps over it.',
+    signedOut:
+      'This account\u2019s credentials have expired. Sign it back in from the Profiles tab and the lane picks it up again.',
+    runFailed:
+      'The CLI was asked and exited without answering. The lane stepped over it rather than spending the work on a run that cannot come back.',
+    capability: 'This model cannot do the piece of work in hand (reading an image, for one).',
+    missing:
+      'This step names an account that is no longer in use. Pick one for it on the lane, or remove the row.',
+  };
+
+  /** A capped step\u2019s own line: what it is, and when it comes back. The clock ticks off the same
+   *  `now` as every other countdown on this panel, so two rows never disagree by a second. */
+  function capNote(step: { until?: number; resetLabel?: string }, at: number): string {
+    if (step.until === undefined) return 'out of budget';
+    const minutes = Math.max(0, Math.round((step.until - at) / 60_000));
+    const left =
+      step.until - at <= 0
+        ? 'any moment now'
+        : minutes < 1
+          ? 'in under a minute'
+          : minutes < 60
+            ? `in ${minutes}m`
+            : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+    return `out of budget \u2014 back ${left}`;
+  }
 
   /** Keep a task summary readable inside a button without hiding which task it names. */
   function clamp(text: string, max = 80): string {
@@ -379,6 +446,16 @@
       // the lane's clock and belongs on the lane's own line.
       const live = painted.value.byRole[copy.role].find(a => a.alive && a.startedAt);
       const elapsed = live ? runningFor(live.startedAt, now.value) : '';
+      // THE LANE'S CHAIN, WALKED — user ruling, 2026-09-25: "each lane should show personal
+      // fallback chain (up to active model), showing in colors disabled, timeout (with time) and
+      // active." The host walks it (`chainTrace`); this only dresses each step, and the countdown
+      // on a capped step ticks here off the same `now` as every other clock on the panel.
+      const chain = (props.lane.chains?.[role] ?? []).map(step => ({
+        ...step,
+        pair: `${step.profile} (${step.model})`,
+        note: step.state === 'cap' ? capNote(step, now.value) : STEP_NOTE[step.state],
+        title: STEP_TITLE[step.state],
+      }));
       return {
         ...copy,
         phase,
@@ -397,6 +474,7 @@
               ? '1 finished task waiting to be checked'
               : `${queued} finished tasks waiting to be checked`
             : '',
+        chain,
         phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
         // `held` is the only red one: a lane under supervision or waiting on work is not a fault.
         reasonTone: phase === LanePhase.held ? 'fault' : 'plain',
@@ -721,6 +799,32 @@
           >
         </div>
         <div :class="ui.does()">{{ l.does }}</div>
+        <!-- WHO THIS LANE ASKED, IN ORDER, ending at the step it runs. The rows above the last one
+             are steps that were tried and stepped over; what sits below the running step was never
+             consulted and is not painted. -->
+        <div
+          v-if="l.chain.length"
+          :class="ui.chain()"
+        >
+          <template
+            v-for="(step, i) in l.chain"
+            :key="`${step.profile}:${step.model}:${i}`"
+          >
+            <span
+              v-if="i"
+              :class="ui.chainArrow()"
+              aria-hidden="true"
+              >→</span
+            >
+            <span
+              :class="ui.chainStep({ step: step.state })"
+              :title="step.title"
+            >
+              <span :class="ui.chainPair()">{{ step.pair }}</span>
+              <span>· {{ step.note }}</span>
+            </span>
+          </template>
+        </div>
         <div
           v-if="l.queued"
           :class="ui.hint()"

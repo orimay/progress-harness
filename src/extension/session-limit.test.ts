@@ -5,6 +5,7 @@ import type { LaneChain, LaneStep, Profile } from '../shared/protocol.ts';
 import type { WorkerAssignment } from './harness.ts';
 import {
   clearAllSessionLimits,
+  chainTrace,
   clearSessionLimit,
   detectSessionLimit,
   LIMIT_WAIT_CAP_MS,
@@ -973,5 +974,83 @@ describe('an opencode account that is out of budget', () => {
 
   it('says nothing about a worker that merely mentions the words', () => {
     expect(detectSessionLimit('the free tier usage of this endpoint is documented above')).toBeUndefined();
+  });
+});
+
+/**
+ * WHAT THE BOARD PAINTS ON A LANE — user ruling, 2026-09-25: "each lane should show personal
+ * fallback chain (up to active model), showing in colors disabled, timeout (with time) and active".
+ *
+ * `chainTrace` is the same walk `pickFor` makes, stopping where it stops, so the colours on the
+ * board and the account the next spawn actually uses cannot disagree — both read the obstacle
+ * through `obstacleIn`. What is pinned here is the stopping: the steps BELOW the running one were
+ * never consulted, so they are not in the trace at all.
+ */
+describe('chainTrace', () => {
+  const now = 1_700_000_000_000;
+  const work = claude('claude:work');
+  const personal = claude('claude:personal', ['claude-sonnet-5']);
+  const oc = opencode('opencode');
+  const profiles = [work, personal, oc];
+  const limit = { kind: 'session' as const, raw: MEASURED, resetsAt: now + 600_000 };
+  const head: LaneStep = { profile: 'claude:work', model: 'claude-opus-5' };
+  const toPersonal: LaneStep = { profile: 'claude:personal', model: 'claude-sonnet-5' };
+  const toOc: LaneStep = { profile: 'opencode', model: 'gpt-5-codex' };
+  const trace = (steps: LaneStep[], disabledProfiles: string[] = []) =>
+    chainTrace({
+      role: 'task',
+      steps,
+      profiles,
+      disabledProfiles,
+      defaultModel: 'claude-opus-5',
+      now,
+    });
+
+  it('stops at the step that runs, leaving what was never consulted unpainted', () => {
+    expect(trace([head, toPersonal, toOc])).toEqual([
+      { profile: 'claude:work', model: 'claude-opus-5', state: 'running' },
+    ]);
+  });
+
+  it('paints the steps it stepped over, in order, before the one that runs', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const steps = trace([head, toPersonal, toOc], ['claude:personal']);
+    expect(steps.map(s => [s.profile, s.state])).toEqual([
+      ['claude:work', 'cap'],
+      ['claude:personal', 'switchedOff'],
+      ['opencode', 'running'],
+    ]);
+  });
+
+  /** The clock is the point of the amber step: a cap comes back by itself, and the board says when. */
+  it('carries the reset time and the label the CLI printed on a capped step', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      limit: { ...limit, resetLabel: '1:20am (Europe/Amsterdam)' },
+      now,
+    });
+    const [first] = trace([head, toOc]);
+    expect(first?.until).toBe(now + 600_000 + RESET_MARGIN_MS);
+    expect(first?.resetLabel).toBe('1:20am (Europe/Amsterdam)');
+  });
+
+  it('names a step whose account is no longer in use rather than dropping it', () => {
+    const steps = trace([{ profile: 'claude:gone', model: 'claude-opus-5' }, toOc]);
+    expect(steps.map(s => [s.profile, s.state])).toEqual([
+      ['claude:gone', 'missing'],
+      ['opencode', 'running'],
+    ]);
+  });
+
+  it('paints nothing for a lane with no chain', () => {
+    expect(trace([])).toEqual([]);
+  });
+
+  /** Every step blocked: the trace is the whole chain, and no step is painted as running. */
+  it('paints the whole chain when nothing in it can run', () => {
+    noteSessionLimit({ profile: 'claude:work', limit, now });
+    const steps = trace([head, toPersonal], ['claude:personal']);
+    expect(steps).toHaveLength(2);
+    expect(steps.some(s => s.state === 'running')).toBe(false);
   });
 });
