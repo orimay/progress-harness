@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acsRestate } from './db/tasks.ts';
+import { acsRestate, findRestatedAcDeep } from './db/tasks.ts';
 
 /**
  * WHAT `acsRestate` MUST NOT DO: read two different demands as one because they share a sentence
@@ -74,5 +74,42 @@ describe('acsRestate', () => {
     expect(
       acsRestate('The Empty State Is Now Handled Correctly', '  the empty state is now  handled '),
     ).toBe(true);
+  });
+});
+
+/**
+ * The embedding pass has the same failure one level down: the live model scores the six template
+ * ACs 0.692-0.810 pairwise, above its floor, while genuine restatements score as low as 0.713, so
+ * no floor separates them (task ejtcztmpvt7ubqiv2t9t). The embedder here scores EVERY pair 1.0, so
+ * what keeps two ACs apart below is the one-slot-swap veto, never a score.
+ */
+describe('findRestatedAcDeep', () => {
+  const embedFn = async (): Promise<number[]> => [1, 0, 0];
+
+  it('keeps an AC apart from one that only swaps its slot', async () => {
+    for (let i = 0; i < FEATURES.length; i++) {
+      for (let j = i + 1; j < FEATURES.length; j++) {
+        await expect(
+          findRestatedAcDeep([template(FEATURES[i])], template(FEATURES[j]), { embedFn }),
+        ).resolves.toBeUndefined();
+      }
+    }
+    await expect(
+      findRestatedAcDeep(['retry after 3 failures'], 'retry after 5 failures', { embedFn }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('still asks the embedding about a reworded restatement', async () => {
+    const restatements = [
+      'the embedding model can be chosen',
+      'user can choose the embedding model',
+      'choosing the embedding model is supported',
+    ];
+    for (const existing of restatements) {
+      for (const ac of restatements) {
+        if (ac === existing) continue;
+        await expect(findRestatedAcDeep([existing], ac, { embedFn })).resolves.toBe(existing);
+      }
+    }
   });
 });

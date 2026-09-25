@@ -683,14 +683,17 @@ function stem(word: string): string {
  * 3 failures" / "retry after 5 failures", "1 of 3 resolved" / "2 of 3 resolved"), and dropping it
  * left those pairs with identical token sets. */
 function acTokens(ac: string): Set<string> {
-  return new Set(
-    ac
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter(w => (w.length > 2 || /^[0-9]+$/.test(w)) && !AC_STOPWORDS.has(w))
-      .map(stem),
-  );
+  return new Set(acTokenSequence(ac));
+}
+
+/** `acTokens` in reading order, duplicates kept — what `swapsOneSlot` aligns two ACs over. */
+function acTokenSequence(ac: string): string[] {
+  return ac
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(w => (w.length > 2 || /^[0-9]+$/.test(w)) && !AC_STOPWORDS.has(w))
+    .map(stem);
 }
 
 /** True when every token of the smaller set also appears in the larger one — the test `acsRestate`
@@ -751,6 +754,46 @@ export function findRestatedAc(acs: string[], ac: string): string | undefined {
 const AC_RESTATE_SIMILARITY = 0.65;
 
 /**
+ * True when `a` and `b` are one sentence frame with ONE slot filled differently: their content
+ * words (`acTokenSequence`) match in order except a single contiguous span on each side, and
+ * neither span is longer than the frame they share. "Comments's Plus-gated parts are fully hidden
+ * when the flag is in its default (hidden) state" against the same sentence about Sharing,
+ * "retry after 3 failures" against "... 5 failures", "the sidebar can be collapsed" against "the
+ * toolbar ...": the swapped slot IS the demand, and the shared frame is what makes the embedding
+ * call them the same.
+ *
+ * MEASURED 2026-09-25 (task ejtcztmpvt7ubqiv2t9t, live `Xenova/all-MiniLM-L6-v2`, 21 hand-typed
+ * restatements vs 29 different demands, 15 of them the six live template ACs pairwise): whole-
+ * sentence cosine cannot separate the two — restatements 0.484-0.988, different demands
+ * 0.174-0.925, and every template pair 0.692-0.810, above `AC_RESTATE_SIMILARITY`. Embedding only
+ * the swapped words cannot either: synonym swaps (`shown`/`displayed` 0.737, `passes`/`succeeds`
+ * 0.275) overlap sibling swaps (`3`/`5` 0.757, `sidebar`/`toolbar` 0.628). Shape does: every
+ * different demand the floor let through is a one-slot swap, while restatements reorder or rewrite
+ * ("the embedding model can be chosen" / "user can choose the embedding model" share no aligned
+ * frame at all). Vetoing one-slot swaps took wrongly-merged different demands from 25/29 to 1/29
+ * and caught restatements from 18/21 to 14/21 — the four lost are synonym swaps ("errors are shown"
+ * / "errors are displayed"), which now append a visible duplicate that `revise`'s `acDrops`
+ * removes, where a merge silently lost a demand nothing surfaced.
+ */
+function swapsOneSlot(a: string, b: string): boolean {
+  const x = acTokenSequence(a);
+  const y = acTokenSequence(b);
+  let prefix = 0;
+  while (prefix < x.length && prefix < y.length && x[prefix] === y[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < x.length - prefix &&
+    suffix < y.length - prefix &&
+    x[x.length - 1 - suffix] === y[y.length - 1 - suffix]
+  )
+    suffix++;
+  const shared = prefix + suffix;
+  const slotA = x.length - shared;
+  const slotB = y.length - shared;
+  return slotA > 0 && slotB > 0 && slotA <= shared && slotB <= shared;
+}
+
+/**
  * The covering AC for `ac`, lexically (`acsRestate`) or SEMANTICALLY — what the `"triage":"link"`
  * path asks before widening a task's contract.
  *
@@ -759,6 +802,10 @@ const AC_RESTATE_SIMILARITY = 0.65;
  * lexical threshold) and `choosing the embedding model is supported` shares 2 of 4 (0.50) — three
  * retyped versions of ONE demand, all three of which used to land as separate criteria. The
  * embedding scores them 0.85-0.88.
+ *
+ * An AC that only swaps one slot of an existing one (`swapsOneSlot`) is never asked of the
+ * embedding: the shared frame scores it as a restatement when the swapped slot makes it a
+ * different demand.
  *
  * The lexical pass still runs FIRST because it is free: the model is only loaded when a link
  * would otherwise append, which is the same call that `appendAcToTask` would load it in anyway.
@@ -771,7 +818,8 @@ export async function findRestatedAcDeep(
 ): Promise<string | undefined> {
   const lexical = findRestatedAc(acs, ac);
   if (lexical !== undefined) return lexical;
-  if (acs.length === 0) return undefined;
+  const candidates = acs.filter(existing => !swapsOneSlot(existing, ac));
+  if (candidates.length === 0) return undefined;
   const embedFn = options.embedFn ?? embed;
   let target: number[];
   try {
@@ -782,7 +830,7 @@ export async function findRestatedAcDeep(
     // duplicate — visible and fixable via `revise`'s `acDrops` — where throwing would lose the link.
     return undefined;
   }
-  for (const existing of acs) {
+  for (const existing of candidates) {
     let score: number;
     try {
       score = cosineSimilarity(await embedFn(existing), target);
