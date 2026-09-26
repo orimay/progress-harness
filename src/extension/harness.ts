@@ -765,7 +765,8 @@ async function briefText(
     'READ PAGES AS TEXT, NEVER AS SCREENSHOTS. A PNG costs ~28K tokens and stays in your context for the rest of the run. ' +
     'Do NOT Read a .png/.jpg you or a tool just produced (a `playwright-cli screenshot` of the board or an app) to check what a page shows. ' +
     'Dump it as text instead: `bin/playwright-cli snapshot` (the element tree with refs) or `bin/playwright-cli eval "() => ..."` returning the DOM text, attributes or computed styles you need. ' +
-    'Only a genuinely visual question (layout, overlap, colour) justifies an image: look at it ONCE, log what it shows as a [finding], and cite that finding from then on — never Read the same image twice. ' +
+    'Only a genuinely visual question (layout, overlap, colour) justifies an image: look at it ONCE, and in that same turn log EVERY detail the task needs from it (text, values, layout, colours, what is wrong) as a [finding] that starts with the image path — that text stands in for the image from then on. ' +
+    'BEFORE you Read any image, search the work log for its path: if a [finding] describes it, work from that text. Re-read it only for a question that text cannot answer, and append what the second look added to the log. ' +
     'A file attached to the task is read through its recorded description (`guide attachment list <task-id>`); open it only when that does not answer you, then `guide attachment describe` it.';
   const tail =
     role === 'validate'

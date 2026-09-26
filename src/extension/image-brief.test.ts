@@ -18,9 +18,18 @@ describe('the task worker brief bans screenshot reads', () => {
     expect(rule).toContain('`bin/playwright-cli eval');
   });
 
-  it('allows one look at a genuinely visual question, logged and never re-read', () => {
-    expect(rule).toContain('look at it ONCE, log what it shows as a [finding]');
-    expect(rule).toContain('never Read the same image twice');
+  // USER NOTE, 2026-09-26: an image is read once, with the task in mind, and everything the work
+  // needs from it is stored as text; later looks go to that text. Prompt only, no hook: a worker
+  // that really needs the pixels again must still be able to read them.
+  it('allows one look, extracting everything as a [finding] keyed by the path', () => {
+    expect(rule).toContain('look at it ONCE');
+    expect(rule).toContain('EVERY detail the task needs');
+    expect(rule).toContain('[finding] that starts with the image path');
+  });
+
+  it('sends a later look to the logged text first, and allows a re-read only for a gap', () => {
+    expect(rule).toContain('BEFORE you Read any image, search the work log for its path');
+    expect(rule).toContain('Re-read it only for a question that text cannot answer');
   });
 
   it('is in the fresh, resume and validator briefs', () => {
