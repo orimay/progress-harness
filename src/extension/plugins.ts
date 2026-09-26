@@ -3,7 +3,8 @@
  *
  * Read from the same two files the CLI reads (`<cwd>/.claude/settings.json` and `~/.claude/…`),
  * because a plugin has to be named to be disabled. Nothing found means nothing to disable, and the
- * flag is omitted rather than passed empty.
+ * flag is omitted rather than passed empty. `extra` is merged in, since the CLI takes one
+ * `--settings`.
  *
  * Both a judge and a worker need this, for the same reason: they run inside the tracker's own root,
  * so they inherit whatever that project enables — and the project file WINS over `~/.claude`, so a
@@ -13,7 +14,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 
-export function disablePluginsArgs(cwd?: string): string[] {
+export function disablePluginsArgs(cwd?: string, extra?: Record<string, unknown>): string[] {
   const names = new Set<string>();
   for (const file of [
     cwd ? join(cwd, '.claude', 'settings.json') : undefined,
@@ -30,7 +31,7 @@ export function disablePluginsArgs(cwd?: string): string[] {
       // A settings file we cannot read is one we cannot name plugins from — the run still happens.
     }
   }
-  if (names.size === 0) return [];
   const off = Object.fromEntries([...names].map(name => [name, false]));
-  return ['--settings', JSON.stringify({ enabledPlugins: off })];
+  const settings = { ...extra, ...(names.size > 0 ? { enabledPlugins: off } : {}) };
+  return Object.keys(settings).length === 0 ? [] : ['--settings', JSON.stringify(settings)];
 }

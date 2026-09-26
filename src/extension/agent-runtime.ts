@@ -33,7 +33,9 @@ import { resolveExecutable } from './exec.ts';
 import {
   CONTEXT_HARD_CAP,
   CONTEXT_SOFT_CAP,
+  CONTEXT_HOOK_FILE,
   type ContextReading,
+  contextHookReply,
   contextOfTranscript,
 } from './context-cap.ts';
 import { appendLogLine } from './log-file.ts';
@@ -258,6 +260,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     GUIDE_DB_DIR: brief.projectRoot,
     GUIDE_STEP_LOG: stepLog,
     GUIDE_CONTEXT_FILE: contextFile,
+    GUIDE_CONTEXT_HOOK: join(dir, CONTEXT_HOOK_FILE),
     HARNESS_WORKER: brief.role,
   };
 
@@ -586,6 +589,7 @@ function watchRun(
     const reading: ContextReading = { tokens, soft: CONTEXT_SOFT_CAP, hard: CONTEXT_HARD_CAP };
     try {
       writeFileSync(join(run.dir, 'context.json'), JSON.stringify(reading));
+      writeFileSync(join(run.dir, CONTEXT_HOOK_FILE), contextHookReply(reading) ?? '');
     } catch {
       /* the run dir is gone: the run is ending */
     }
@@ -593,7 +597,7 @@ function watchRun(
     if (tokens >= CONTEXT_SOFT_CAP && !softLogged) {
       softLogged = true;
       appendLogLine(
-        `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (soft cap ${CONTEXT_SOFT_CAP / 1000}K) — the tracker now tells it to log and hand off`,
+        `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (soft cap ${CONTEXT_SOFT_CAP / 1000}K) — every tool result now tells it to log and hand off`,
       );
     }
     if (tokens >= CONTEXT_HARD_CAP && !contextCapped) {
@@ -689,6 +693,23 @@ export interface WorkerCommand {
  *  to judge. Names as the CLI spells them (`--disallowedTools Edit Write …`). */
 export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 
+/**
+ * THE ONLY TOOLS A CLAUDE WORKER IS GIVEN. Every tool's schema is re-read on every turn. MEASURED
+ * 2026-09-26, `claude -p` on sonnet, first-turn context: 28.7K by default, 17.1K with this list and
+ * `--disable-slash-commands` — a floor under each of ~12K worker turns a week. Chosen from what
+ * workers called since 09-24: Bash 9998, Read 268, Grep 259, Edit 89, Glob 74, Write 73; the rest
+ * were ToolSearch lookups for tools a worker has no use for. WebFetch+WebSearch would add 1.4K, and
+ * no worker called them.
+ */
+export const WORKER_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob'];
+
+/** Prints what the context meter wrote for the hook (`contextHookReply`), after every tool call. */
+const CONTEXT_CAP_HOOKS = {
+  PostToolUse: [
+    { hooks: [{ type: 'command', command: 'cat "$GUIDE_CONTEXT_HOOK" 2>/dev/null || true' }] },
+  ],
+};
+
 /** The opencode binary a worker is spawned as. */
 export function opencodeWorkerBin(): string {
   return resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
@@ -736,6 +757,9 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     '--max-turns',
     '200',
     '--exclude-dynamic-system-prompt-sections',
+    '--disable-slash-commands',
+    '--tools',
+    WORKER_TOOLS.join(','),
   );
   // THE VALIDATOR DOES NOT EDIT. It reads the work, runs the check and files a verdict — and the
   // only thing that made it a VERIFIER rather than a second worker was the wording of its prompt,
@@ -754,7 +778,8 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
   // (43 open …)"), the same wedge that was timing judges out at 420s. The tracker always has open
   // work, so that hook can only push a finished worker to keep burning turns against the 200-turn
   // ceiling. The LANE decides what a worker runs next, not a hook inside it.
-  for (const flag of disablePluginsArgs(brief.projectRoot)) args.push(flag);
+  for (const flag of disablePluginsArgs(brief.projectRoot, { hooks: CONTEXT_CAP_HOOKS }))
+    args.push(flag);
   // WHICH CLAUDE ACCOUNT this worker runs as. There is no flag for it: claude 2.1.275 has no
   // `--profile` (it answers `error: unknown option '--profile'`), and the account is selected
   // entirely by CLAUDE_CONFIG_DIR — the config directory carrying that account's own sign-in.

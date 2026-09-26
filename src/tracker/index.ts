@@ -63,7 +63,6 @@ import {
 } from './db/transcript.ts';
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
-import { contextCapBanner } from './context-cap.ts';
 import { withStepLog } from './step-log.ts';
 import { printObstaclePrompt, routedAllClear, runStep } from './step.ts';
 import { watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
@@ -1220,8 +1219,6 @@ async function main(): Promise<void> {
   if (requests.length > 1 && notRun > 0) {
     console.log(`⚠ chain stopped here — ${notRun} request${notRun === 1 ? '' : 's'} not run.`);
   }
-  const cap = contextCapBanner();
-  if (cap) console.log(`\n${cap}`);
 
   // Work completion enforcement: check for incomplete tasks before exit
   const { getSessionExitStatus } = await import('./db/tasks.ts');

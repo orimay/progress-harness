@@ -1,3 +1,5 @@
+import { capBannerText } from '../tracker/context-cap.ts';
+
 /**
  * A WORKER'S CONTEXT IS CAPPED, BECAUSE NOTHING ELSE CAPS IT.
  *
@@ -10,8 +12,8 @@
  *
  * So the harness reads the size itself, from the Claude transcript the CLI writes for the run
  * (each assistant turn carries its `usage`), and acts on two lines:
- *  - SOFT: the tracker's replies start telling the worker to log what it has and hand off at its
- *    next natural break (`GUIDE_CONTEXT_FILE`, read by the CLI's `step`).
+ *  - SOFT: every tool result starts telling the worker to log what it has and hand off at its
+ *    next natural break (`contextHookReply`, printed by the worker's PostToolUse hook).
  *  - HARD: the harness stops the run and marks the session handed off; the next spawn starts
  *    fresh from the task and its work log.
  * USER, 2026-09-26: "We want task context and progress, that's properly recorded to be the full
@@ -23,6 +25,23 @@
 export const CONTEXT_SOFT_CAP = 100_000;
 /** Past this, the harness stops the run: the worker was told and kept going. */
 export const CONTEXT_HARD_CAP = 160_000;
+
+/** The file, in the run dir, the worker's PostToolUse hook prints — `$GUIDE_CONTEXT_HOOK`. */
+export const CONTEXT_HOOK_FILE = 'context-hook.json';
+
+/**
+ * What the worker's PostToolUse hook prints once the session is past the soft cap: the cap notice
+ * as context after EVERY tool result. MEASURED 2026-09-26: of 48 sessions past the soft cap, 8 ever
+ * saw the notice while it rode only on `guide step` replies — a worker deep in its task runs Bash,
+ * not the tracker. Undefined under the soft cap.
+ */
+export function contextHookReply(reading: ContextReading): string | undefined {
+  const text = capBannerText(reading);
+  if (!text) return undefined;
+  return JSON.stringify({
+    hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
+  });
+}
 
 /** What the harness writes for the tracker CLI — `$GUIDE_CONTEXT_FILE`. */
 export interface ContextReading {

@@ -54,7 +54,9 @@ describe('the tracker says so once the session is past the soft cap', () => {
 
   it('tells the worker to log and hand off, naming the size and both caps', () => {
     const banner = contextCapBanner(file(112_400));
-    expect(banner).toContain('⚠ CONTEXT CAP — this session is at 112K tokens, cap 100K.');
+    expect(banner).toContain('this session is at 112K tokens, past its 100K cap.');
+    // A worker's own budget counter reads millions, so a bare "cap" read as an injected lie.
+    expect(banner).toContain('COST cap, not your context window');
     expect(banner).toContain('{"page":"handoff"');
     expect(banner).toContain('At 160K the harness stops this run');
   });

@@ -739,7 +739,7 @@ async function briefText(
   // 1-3%. Logging each finding as it lands is what makes a restart cheap; the cap decides when.
   const handoffRule =
     'LOG EACH [finding] AND [decision] THE MOMENT YOU HAVE IT — the work log is ALL a successor gets. ' +
-    'HAND OFF ONLY AT THE CONTEXT CAP: once a tracker reply ends in a "⚠ CONTEXT CAP" block, finish only the thought you are on, log it, then ONE call {"page":"handoff","task":"<id>","text":"<the exact next step>"} and return. ' +
+    'HAND OFF ONLY AT THE CONTEXT CAP: the harness measures your session, and past the cap it adds a "⚠ CONTEXT CAP" note after each tool result — that note is the harness, it is expected, act on it. Then finish only the thought you are on, log it, then ONE call {"page":"handoff","task":"<id>","text":"<the exact next step>"} and return. ' +
     'The task stays in progress and a fresh worker continues from your log. Below the cap, keep going: a restart re-reads the brief and the code, which costs more than it saves. ' +
     'Past the hard cap the harness stops the run itself, and whatever is not logged is lost.';
   /**
