@@ -564,6 +564,12 @@ export type WebviewIntentBody =
    * Undone by `reopenTask`, which is why this one is not modal either.
    */
   | { type: 'parkTask'; taskId: string }
+  /**
+   * THE USER STOPS THE TASK A WORKER IS ON. Parks it (`feedback`), after a confirm: the row leaves
+   * `in_progress`, so the lane's `enforceClaim` stops that worker and serves the next task. The
+   * work log stays, and Reopen puts it back in the queue.
+   */
+  | { type: 'stopTask'; taskId: string }
   | { type: 'pickOpencode' }
   | { type: 'refreshAccounts' }
   | { type: 'removeClaudeAccount'; accountId: string }

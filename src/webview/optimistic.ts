@@ -347,6 +347,7 @@ const CONFIRMED_MOVES = new Set<WebviewIntentBody['type']>([
   'finishTask',
   'parkTask',
   'reopenTask',
+  'stopTask',
 ]);
 
 export function confirmedMove(intent: WebviewIntentBody): boolean {
@@ -400,6 +401,7 @@ export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined
     case 'parkAnswer':
       return answerQuestionOp(intent.questionId);
     case 'parkTask':
+    case 'stopTask':
       return taskStateOp(intent.taskId, 'blocked', 'feedback');
     case 'reopenTask':
       return taskStateOp(intent.taskId, 'open', 'open');

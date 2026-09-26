@@ -62,7 +62,7 @@ describe('the three controls on a task row', () => {
   it('refuses a row a worker is holding, and says why instead of hiding the control', () => {
     expect(row).toContain(':disabled="finishBusy || !!liveBlocked"');
     expect(row).toContain(':disabled="parkBusy || !!liveBlocked"');
-    expect(row).toContain('It is being worked right now. Stop its worker first.');
+    expect(row).toContain('It is being worked right now. Stop it first (■).');
   });
 
   it('refuses to reopen a question-held row, because the tracker would revert that write', () => {
@@ -115,6 +115,30 @@ describe('the host turns each press into one `state` page call', () => {
     // between the modal and the write, which needs both of them.
     for (const fn of ['finishTask', 'parkTask', 'reopenTask'])
       expect(host).toContain(`${fn}(msg.taskId, msg.id, sender).then(queueSnapshotPush)`);
+  });
+});
+
+describe('a running task can be stopped from its own row', () => {
+  it('offers Stop on the row a worker holds, and only there', () => {
+    expect(row).toContain("v-if=\"rawState === 'in_progress'\"");
+    expect(row).toContain("props.send({ type: 'stopTask', taskId: props.task.id })");
+    expect(row).toContain(':aria-label="`Stop working this task: ${titleText}`"');
+    expect(row).toContain(':disabled="stopBusy"');
+  });
+
+  it('parks it, so the claim drops and the lane stops that worker and moves on', () => {
+    expect(host).toContain("case 'stopTask':");
+    expect(host).toContain('stopTask(msg.taskId, msg.id, sender).then(queueSnapshotPush)');
+    const fn = host.slice(host.indexOf('async function stopTask'));
+    expect(fn).toContain("JSON.stringify({ page: 'state', task: taskId, to: 'feedback' })");
+  });
+
+  it('paints under Parked only once the user confirmed', () => {
+    const stop = { type: 'stopTask', taskId: 't1' } as const;
+    expect(confirmedMove(stop)).toBe(true);
+    const op = optimisticFor(stop);
+    const next = op?.(boardOf(task({ state: 'in_progress', stateRaw: 'in_progress' })));
+    expect(next?.tasks[0]?.stateRaw).toBe('feedback');
   });
 });
 

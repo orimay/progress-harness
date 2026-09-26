@@ -523,7 +523,7 @@
    *  says is over. Said on the control, never hidden. */
   const liveBlocked = computed(() =>
     rawState.value === 'in_progress'
-      ? 'It is being worked right now. Stop its worker first.'
+      ? 'It is being worked right now. Stop it first (■).'
       : rawState.value === 'validating'
         ? 'Its own worker called it finished and the validate lane is checking it — let that finish.'
         : '',
@@ -542,6 +542,13 @@
   );
   const finish = () => props.send({ type: 'finishTask', taskId: props.task.id });
   const park = () => props.send({ type: 'parkTask', taskId: props.task.id });
+  const stopBusy = computed(() => isBusy(controlKey('stopTask', props.task.id)));
+  const stopTitle = computed(() =>
+    stopBusy.value
+      ? BUSY_TITLE
+      : 'Stop working this task: its worker is stopped, the task is parked with its history, and the lane moves on. You are asked to confirm first.',
+  );
+  const stop = () => props.send({ type: 'stopTask', taskId: props.task.id });
 
   /**
    * WORK NOW — the user has something more urgent than what is running. Only on an `open` row:
@@ -1137,6 +1144,18 @@
             @click="takeOver"
           >
             ▶
+          </button>
+          <button
+            v-if="rawState === 'in_progress'"
+            type="button"
+            :class="ui.stateBtn({ settling: stopBusy })"
+            :disabled="stopBusy"
+            :aria-busy="stopBusy"
+            :title="stopTitle"
+            :aria-label="`Stop working this task: ${titleText}`"
+            @click="stop"
+          >
+            ■
           </button>
           <button
             type="button"

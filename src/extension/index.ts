@@ -1358,6 +1358,8 @@ async function runIntent(
       return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
     case 'parkTask':
       return parkTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
+    case 'stopTask':
+      return stopTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
     case 'pickOpencode': {
       // Let the user hand us the opencode binary when automatic lookup can't find it.
       const picked = await vscode.window.showOpenDialog({
@@ -4314,6 +4316,27 @@ async function parkTask(taskId: string, intentId?: string, sender?: vscode.Webvi
   activeSession().activity.record({
     kind: 'system',
     text: `you parked ${shortTaskId(taskId) ?? taskId}`,
+    taskId: shortTaskId(taskId),
+  });
+}
+
+async function stopTask(taskId: string, intentId?: string, sender?: vscode.Webview): Promise<void> {
+  // Parking the running row is the stop: once it leaves `in_progress`, `enforceClaim` kills its
+  // worker and the lane serves the next task.
+  const confirmed = await confirmTaskAction(
+    'Stop',
+    taskId,
+    'Its worker is stopped and the task moves to Parked with its history. Reopen puts it back ' +
+      'in the queue.',
+    'Stop',
+  );
+  if (!confirmed) return;
+  if (intentId && sender) post(sender, { type: 'confirmed', id: intentId });
+  const payload = JSON.stringify({ page: 'state', task: taskId, to: 'feedback' });
+  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  activeSession().activity.record({
+    kind: 'system',
+    text: `you stopped ${shortTaskId(taskId) ?? taskId}`,
     taskId: shortTaskId(taskId),
   });
 }

@@ -54,6 +54,7 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
     case 'moveTaskToFolder':
     case 'parkTask':
     case 'reopenTask':
+    case 'stopTask':
     case 'takeOverTask':
       return intent.taskId;
     case 'deleteProfile':
