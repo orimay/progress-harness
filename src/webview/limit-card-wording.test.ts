@@ -31,8 +31,10 @@ describe('the row for one capped account', () => {
 
   /** One account, one row — and the models on it named, so the merge is visible rather than a
    *  detail the reader has to take on trust. */
-  it('names the models held, or says the whole account is', () => {
-    expect(panel).toContain("`${limit.models.join(', ')} held`");
+  it('names each model held with its own reset, or says the whole account is', () => {
+    expect(panel).toContain('limit.models.map(m => `${m.model} back ${countdown(m.until)}`)');
+    // One clock: the card reads `until`, never the CLI's own reset phrase.
+    expect(panel).not.toContain('resetLabel');
     expect(panel).toContain("'every model on it is held'");
     expect(panel).toContain('{{ limit.models }}');
   });

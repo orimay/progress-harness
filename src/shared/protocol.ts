@@ -804,8 +804,6 @@ export interface ChainStepView {
   state: 'running' | 'cap' | 'switchedOff' | 'signedOut' | 'runFailed' | 'capability' | 'missing';
   /** For `cap`: the epoch ms the hold runs to, so the row counts down locally. */
   until?: number;
-  /** For `cap`: the CLI's own phrase for the reset, when it gave one. */
-  resetLabel?: string;
 }
 
 /**
@@ -823,8 +821,6 @@ export interface LimitView {
   /** Epoch ms the hold runs to — the board counts down to it locally, so the number moves without
    *  a repaint from the host. */
   until: number;
-  /** The CLI's own phrase for the reset ("5pm (America/New_York)"), when it gave one. */
-  resetLabel?: string;
   /**
    * Every lane this cap touches: the ones running as this account AND the ones that merely have it
    * somewhere in their chain. The second kind is why the list exists at all — a lane that already
@@ -838,7 +834,7 @@ export interface LimitView {
    * has, and this is what keeps that merge honest: two models capped is two names on one row, not
    * two rows that read as two accounts (MEASURED 2026-09-25, when it was).
    */
-  models: string[];
+  models: { model: string; until: number }[];
   /** Of those, the ones actually HELD UP — assigned this account and unable to run until the reset.
    *  A lane in `lanes` but not here has a stand-in and is working; the row says which. */
   stopped: WorkerRole[];

@@ -121,13 +121,6 @@ export const RESET_MARGIN_MS = 30_000;
 /** Never hold for less than this, even if the stated reset is already behind us. */
 export const LIMIT_WAIT_FLOOR_MS = 60_000;
 /**
- * Never hold for longer than this on ONE reading, however far off the stated reset is. A monthly
- * cap is real and a board that says "back in 19 days" is useless: the hold is re-taken from the
- * next reply, so the lane re-checks every couple of hours and the person sees the CLI's own words
- * ("resets next month") rather than a lane that has silently left.
- */
-export const LIMIT_WAIT_CAP_MS = 2 * 60 * 60_000;
-/**
  * How long to hold when the cap named NO time. Not a backoff — it is the interval at which the lane
  * re-asks a question only the provider can answer, exactly like `NO_RULING_WAIT_MS`, and every
  * reply re-dates the hold from whatever the CLI says then.
@@ -262,11 +255,15 @@ function wallMinutes(now: number, zone?: string): number {
   return local.getHours() * 60 + local.getMinutes();
 }
 
-/** How long a lane holds for this cap, from `now`. Clamped by the floor and the per-reading cap. */
+/**
+ * How long a lane holds for this cap, from `now`: to the stated reset, however far off. User ruling,
+ * 2026-09-26: a capped model is not attempted until it is back — the 2h clamp that stood here
+ * re-spawned into the same wall every two hours (OC's gateway said 2h+ on every probe that day).
+ */
 export function limitWaitMs(limit: SessionLimit, now = Date.now()): number {
   const raw =
     limit.resetsAt === undefined ? LIMIT_WAIT_UNKNOWN_MS : limit.resetsAt + RESET_MARGIN_MS - now;
-  return Math.min(LIMIT_WAIT_CAP_MS, Math.max(LIMIT_WAIT_FLOOR_MS, raw));
+  return Math.max(LIMIT_WAIT_FLOOR_MS, raw);
 }
 
 /** A cap being served right now: the profile and model it is on, and until when. */
@@ -344,12 +341,18 @@ export function noteSessionLimit(opts: {
   now?: number;
 }): LimitHold {
   const now = opts.now ?? Date.now();
+  const prior = holds.get(holdKey(opts.profile, opts.model));
+  // A reading that names no reset knows less than a live hold that was timed: keep the timed one.
+  // MEASURED 2026-09-26: a gateway-timed 2h hold on big-pickle dropped to 15 minutes this way.
+  if (prior && prior.until > now && opts.limit.resetsAt === undefined && prior.limit.resetsAt !== undefined) {
+    return prior;
+  }
   const hold: LimitHold = {
     profile: opts.profile,
     model: opts.model,
     limit: opts.limit,
     until: now + limitWaitMs(opts.limit, now),
-    since: holds.get(holdKey(opts.profile, opts.model))?.since ?? now,
+    since: prior?.since ?? now,
   };
   holds.set(holdKey(opts.profile, opts.model), hold);
   save();
@@ -817,11 +820,18 @@ function needWords(need?: ModelCapability): string {
   return need === 'vision' ? 'read images' : 'do this';
 }
 
-/** The reset as a person reads it: the CLI's own phrase when it gave one, else the clock we hold to. */
+/** The reset as a person reads it — from `until` alone, the one clock the spawns obey too. */
 function resetWords(hold: LimitHold): string {
-  return hold.limit.resetLabel
-    ? `${hold.limit.resetLabel} (${untilInWords(hold.until)})`
-    : untilInWords(hold.until);
+  return `${clockAt(hold.until)} (${untilInWords(hold.until)})`;
+}
+
+/** "19:05" today, "Mon 19:05" within a week, "3 Oct 19:05" beyond — local time. */
+export function clockAt(at: number, now = Date.now()): string {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === new Date(now).toDateString()) return time;
+  if (at - now < 6 * 864e5) return `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${time}`;
+  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time}`;
 }
 
 /**
@@ -901,7 +911,6 @@ export function chainTrace(opts: {
       model,
       state: why,
       ...(hold ? { until: hold.until } : {}),
-      ...(hold?.limit.resetLabel ? { resetLabel: hold.limit.resetLabel } : {}),
     });
   }
   // Fell off the end: every step is in the way, and the lane runs nothing. Nothing is appended —
@@ -991,13 +1000,14 @@ export function limitViews(opts: {
     // covers every model on it, so naming the others beside it would understate what is stopped.
     const models = group.some(h => !h.model)
       ? []
-      : [...new Set(group.map(h => h.model!))].sort();
+      : group
+          .map(h => ({ model: h.model!, until: h.until }))
+          .sort((a, b) => a.model.localeCompare(b.model));
     return {
       profile: hold.profile,
       kind: hold.limit.kind,
       raw: hold.limit.raw,
       until: hold.until,
-      ...(hold.limit.resetLabel ? { resetLabel: hold.limit.resetLabel } : {}),
       lanes: [...lanes, ...chainLanes],
       stopped: lanes,
       models,

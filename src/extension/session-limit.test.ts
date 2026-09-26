@@ -8,7 +8,6 @@ import {
   chainTrace,
   clearSessionLimit,
   detectSessionLimit,
-  LIMIT_WAIT_CAP_MS,
   LIMIT_WAIT_FLOOR_MS,
   LIMIT_WAIT_UNKNOWN_MS,
   limitHold,
@@ -140,9 +139,11 @@ describe('limitWaitMs', () => {
     );
   });
 
-  it('caps one reading, so a monthly limit is re-asked rather than slept through', () => {
+  // User ruling, 2026-09-26: a capped model is not attempted until it is back. The 2h clamp re-asked
+  // a stated reset every two hours, and every re-ask was a worker spawned into the same wall.
+  it('waits to a far reset as stated, rather than re-asking before it', () => {
     expect(limitWaitMs({ kind: 'monthly', raw: '', resetsAt: now + 19 * 864e5 }, now)).toBe(
-      LIMIT_WAIT_CAP_MS,
+      19 * 864e5 + RESET_MARGIN_MS,
     );
   });
 
@@ -153,6 +154,42 @@ describe('limitWaitMs', () => {
 
 describe('the holds', () => {
   const now = 1_700_000_000_000;
+
+  // MEASURED 2026-09-26: the gateway timed OC (opencode/big-pickle) to 14:51; a later run read the
+  // same cap with no time in it and the hold dropped to 15 minutes.
+  it('is not shortened by a reading that names no reset', () => {
+    clearAllSessionLimits();
+    noteSessionLimit({
+      profile: 'OC',
+      model: 'opencode/big-pickle',
+      limit: { kind: 'rate', raw: 'Rate limit exceeded', resetsAt: now + 2 * 3_600_000 },
+      now,
+    });
+    const hold = noteSessionLimit({
+      profile: 'OC',
+      model: 'opencode/big-pickle',
+      limit: { kind: 'rate', raw: 'Rate limit exceeded' },
+      now: now + 60_000,
+    });
+    expect(hold.until).toBe(now + 2 * 3_600_000 + RESET_MARGIN_MS);
+  });
+
+  it('takes a newer stated reset, earlier or later', () => {
+    clearAllSessionLimits();
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      limit: { kind: 'session', raw: 'x', resetsAt: now + 3_600_000 },
+      now,
+    });
+    const hold = noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      limit: { kind: 'session', raw: 'x', resetsAt: now + 1_800_000 },
+      now,
+    });
+    expect(hold.until).toBe(now + 1_800_000 + RESET_MARGIN_MS);
+  });
   const limit = { kind: 'session' as const, raw: MEASURED, resetsAt: now + 600_000 };
 
   it('holds the ACCOUNT, so any lane asking gets the same answer', () => {
@@ -700,7 +737,9 @@ describe('limitViews', () => {
     });
     expect(view.lanes.sort()).toEqual(['task', 'triage']);
     expect(view.kind).toBe('session');
-    expect(view.resetLabel).toBe('1:20am');
+    // One clock, the hold's: the CLI's phrase is not a second answer to "when is it back".
+    expect(view).not.toHaveProperty('resetLabel');
+    expect(view.until).toBe(now + 600_000 + RESET_MARGIN_MS);
     expect(view.fallbackTo).toBe('claude:personal (claude-sonnet-5)');
     expect(view.fallbackBlocked).toBeUndefined();
   });
@@ -837,7 +876,11 @@ describe('limitViews', () => {
       now,
     });
     expect(views).toHaveLength(1);
-    expect(views[0]?.models).toEqual(['claude-fable-5', 'claude-opus-5']);
+    // Each model with its OWN reset: the card is per account, the clock is per model.
+    expect(views[0]?.models).toEqual([
+      { model: 'claude-fable-5', until: now + 660_000 + RESET_MARGIN_MS },
+      { model: 'claude-opus-5', until: now + 600_000 + RESET_MARGIN_MS },
+    ]);
     // The countdown runs to the LAST one to lift: the account is not wholly back before that.
     expect(views[0]?.until).toBe(now + 660_000 + RESET_MARGIN_MS);
     expect(views[0]?.stopped).toEqual(['task']);
@@ -1041,7 +1084,7 @@ describe('chainTrace', () => {
   });
 
   /** The clock is the point of the amber step: a cap comes back by itself, and the board says when. */
-  it('carries the reset time and the label the CLI printed on a capped step', () => {
+  it('carries the reset time, and only that, on a capped step', () => {
     noteSessionLimit({
       profile: 'claude:work',
       limit: { ...limit, resetLabel: '1:20am (Europe/Amsterdam)' },
@@ -1049,7 +1092,7 @@ describe('chainTrace', () => {
     });
     const [first] = trace([head, toOc]);
     expect(first?.until).toBe(now + 600_000 + RESET_MARGIN_MS);
-    expect(first?.resetLabel).toBe('1:20am (Europe/Amsterdam)');
+    expect(first).not.toHaveProperty('resetLabel');
   });
 
   it('names a step whose account is no longer in use rather than dropping it', () => {

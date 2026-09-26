@@ -326,7 +326,7 @@
 
   /** A capped step\u2019s own line: what it is, and when it comes back. The clock ticks off the same
    *  `now` as every other countdown on this panel, so two rows never disagree by a second. */
-  function capNote(step: { until?: number; resetLabel?: string }, at: number): string {
+  function capNote(step: { until?: number }, at: number): string {
     if (step.until === undefined) return 'out of budget';
     const minutes = Math.max(0, Math.round((step.until - at) / 60_000));
     const left =
@@ -512,18 +512,30 @@
    * it gets the thing none of the others can have: a countdown that moves, and a sentence saying
    * the lanes come back by themselves.
    */
+  /** A hold's `until` as a countdown — the only clock a cap has, per model. */
+  function countdown(until: number): string {
+    const left = until - now.value;
+    const minutes = Math.max(0, Math.round(left / 60_000));
+    if (left <= 0) return 'any moment now';
+    if (minutes < 1) return 'in under a minute';
+    if (minutes < 60) return `in ${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 48) return `in ${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+    return `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+  }
+
+  /** The same instant as a local time of day, with the day when it is not today. */
+  function clockAt(until: number): string {
+    const d = new Date(until);
+    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date(now.value).toDateString()
+      ? time
+      : `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+  }
+
   const limits = computed(() =>
     (props.lane.limits ?? []).map(limit => {
-      const left = limit.until - now.value;
-      const minutes = Math.max(0, Math.round(left / 60_000));
-      const clock =
-        left <= 0
-          ? 'any moment now'
-          : minutes < 1
-            ? 'in under a minute'
-            : minutes < 60
-              ? `in ${minutes}m`
-              : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
+      const clock = countdown(limit.until);
       // WAITING AND STEPPED PAST ARE NOT THE SAME SENTENCE. A lane assigned this account is held
       // until the reset; a lane that only has it in its chain has already moved to the row below
       // and is working. Saying "waiting on it" about the second kind, right above a line that names
@@ -542,8 +554,9 @@
       // Which models are held, when the cap named any. Empty is the account-wide cap, where naming
       // models would understate it, and one name is worth saying too: a cap on opus while sonnet
       // still runs is the difference between a lane that waits and a lane that does not.
+      // Each model with its own reset: one account can have opus back tomorrow and fable in an hour.
       const models = (limit.models ?? []).length
-        ? `${limit.models.join(', ')} held`
+        ? limit.models.map(m => `${m.model} back ${countdown(m.until)}`).join(', ')
         : 'every model on it is held';
       const resumeAfter = limit.resumeAt ? limit.resumeAt - now.value : 0;
       const resumeWords =
@@ -567,7 +580,7 @@
         // The CLI's own sentence, quoted and clamped: a paraphrase of somebody else's billing
         // message would be a guess, and the whole string is on hover either way.
         quote: clamp(limit.raw, 90),
-        resets: limit.resetLabel ? `resets ${limit.resetLabel}` : 'no reset time was given',
+        resets: `back at ${clockAt(limit.until)}`,
         title:
           `${limit.profile} answered “${limit.raw}”. The harness stops spawning on that account ` +
           `and picks it back up by itself at the reset — nothing is counted against any task and ` +
