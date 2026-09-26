@@ -733,11 +733,15 @@ async function briefText(
   /** The agent-initiated handoff: the one way a worker trades a context grown too large for a fresh one. */
   // USER, 2026-09-26: restart every time a finding is logged and the agent is done elaborating on
   // it — the log is the whole context a successor needs. The context caps are the backstop.
+  // HAND OFF AT THE CAP, NOT AFTER EVERY FINDING. MEASURED 2026-09-26 on the work account: a
+  // successor spends ~5 turns reading the brief, the log and the code again before it adds
+  // anything, so a forced restart at 60K cost twice the tokens it saved, and one at 100-120K saved
+  // 1-3%. Logging each finding as it lands is what makes a restart cheap; the cap decides when.
   const handoffRule =
-    'RESTART AFTER EACH FINDING. Once a [finding] or [decision] is logged and you have nothing more to add on it, hand off: ONE call, {"page":"handoff","task":"<id>","text":"<the exact next step>"}, then return. ' +
-    'The task stays in progress and the next worker starts a FRESH session with the task and your entire work log — clean context, nothing lost that you logged. Anything not logged is lost, so log first. ' +
-    'Never hand off mid-thought: if seconds more would finish the point you are on, finish and log it. Never start a new direction before handing off. ' +
-    'Backstop: past the context cap every tracker reply ends in a "⚠ CONTEXT CAP" block — same move. Past the hard cap the harness stops the run itself.';
+    'LOG EACH [finding] AND [decision] THE MOMENT YOU HAVE IT — the work log is ALL a successor gets. ' +
+    'HAND OFF ONLY AT THE CONTEXT CAP: once a tracker reply ends in a "⚠ CONTEXT CAP" block, finish only the thought you are on, log it, then ONE call {"page":"handoff","task":"<id>","text":"<the exact next step>"} and return. ' +
+    'The task stays in progress and a fresh worker continues from your log. Below the cap, keep going: a restart re-reads the brief and the code, which costs more than it saves. ' +
+    'Past the hard cap the harness stops the run itself, and whatever is not logged is lost.';
   /**
    * PARK WHAT IS NOT YOURS. User message, 2026-09-25: agents find bugs, failing tests, leftovers
    * and improvements unrelated to their task, and those must become Claude messages the user
@@ -807,7 +811,7 @@ async function briefText(
             `RESUME — the task is already in_progress. Read its full current brief (body, ACs, and the work log of what was already done):\n${work || '{"page":"work","role":"task"}'}`,
             ...(handedOff
               ? [
-                  `FRESH SESSION — the previous worker's conversation is not continued (it handed off, grew past the context cap, or was cut off unmeasured). You are its successor: this is the task's ENTIRE work log. What it records as found, decided or done is settled — build on it, do not investigate it again:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
+                  `FRESH SESSION — you take over from the previous worker; its conversation is gone, and this is the task's ENTIRE work log. What it records as found, decided or done is settled — build on it, do not investigate it again:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
                 ]
               : []),
             // This line used to end "...logging is what proves this attempt ran", which was true of

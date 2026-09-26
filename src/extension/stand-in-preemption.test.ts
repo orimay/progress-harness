@@ -132,6 +132,7 @@ describe('one task across a cap and a reset keeps one session', () => {
         task: taskId,
         configDir: configDir(asg),
         resume: t.state === 'in_progress',
+        continueSessions: true,
         home,
       });
       served.push({ model: asg.model, task: taskId, resumed: plan.resumed, sessionId: plan.sessionId });

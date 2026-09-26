@@ -189,9 +189,23 @@ export function markContext(root: string, role: string, task: string, tokens: nu
   if (prior) record(file, key, { ...prior, context: tokens });
 }
 
-/** A recorded conversation the next worker may continue: not handed off, and measured short. */
-function continuable(prior: OpencodeSession | WorkerSession): boolean {
-  return prior.handoff !== true && prior.context !== undefined && prior.context < CONTEXT_SOFT_CAP;
+/**
+ * A recorded conversation the next worker may continue: continuation is switched on, the session
+ * was not handed off, and it was measured short.
+ *
+ * OFF BY DEFAULT. USER, 2026-09-26: "restarting session with list of logged progress feels like a
+ * much better approach" — a successor briefed from the work log starts at the ~20K floor, while a
+ * resumed conversation re-reads every turn the last worker took, on every turn it takes. So a task
+ * left mid-run is always taken over by a FRESH session briefed with the whole log (`handedOff`).
+ * The resume and cross-family transfer paths below are kept, and tested, behind `continueSessions`.
+ */
+function continuable(prior: OpencodeSession | WorkerSession, continueSessions = false): boolean {
+  return (
+    continueSessions &&
+    prior.handoff !== true &&
+    prior.context !== undefined &&
+    prior.context < CONTEXT_SOFT_CAP
+  );
 }
 
 /** The conversation the latest `role` worker on `task` was spawned into — the exact place the
@@ -261,6 +275,8 @@ export async function planSession(opts: {
   /** The new worker's account config dir; empty = the CLI default. */
   configDir: string;
   resume: boolean;
+  /** Continue the recorded conversation instead of starting fresh — see `continuable`. */
+  continueSessions?: boolean;
   /** Test seams. */
   home?: string;
   opencode?: OpencodeCli;
@@ -268,7 +284,7 @@ export async function planSession(opts: {
   const file = sessionsPath(opts.root);
   const key = `${opts.role}:${opts.task}`;
   const prior = read(file)[key];
-  const handedOff = opts.resume && prior !== undefined && !continuable(prior);
+  const handedOff = opts.resume && !(prior && continuable(prior, opts.continueSessions));
   const resume = opts.resume && !handedOff;
   const here = (id: string) => claudeTranscriptPath(opts.configDir, opts.root, id, opts.home);
   const resumed = (session: WorkerSession): SessionPlan => {
@@ -343,6 +359,8 @@ export async function planOpencodeSession(opts: {
   role: string;
   task: string;
   resume: boolean;
+  /** See `planSession`. */
+  continueSessions?: boolean;
   /** The worker's `provider/model`, stamped on carried-over messages. */
   model?: string;
   /** Test seam. */
@@ -352,7 +370,7 @@ export async function planOpencodeSession(opts: {
   const key = `${opts.role}:${opts.task}`;
   const cli = opts.opencode ?? opencodeCli;
   const prior = read(file)[key];
-  const handedOff = opts.resume && prior !== undefined && !continuable(prior);
+  const handedOff = opts.resume && !(prior && continuable(prior, opts.continueSessions));
   const resume = opts.resume && !handedOff;
   if (resume && prior && 'title' in prior) {
     try {

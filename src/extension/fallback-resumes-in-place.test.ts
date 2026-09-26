@@ -130,6 +130,7 @@ function lane(profiles: Profile[], steps: LaneStep[]) {
             task: taskId,
             configDir: assignment.profile.claudeConfigDir ?? '',
             resume,
+            continueSessions: true,
             home,
           })
         : await planOpencodeSession({
@@ -137,6 +138,7 @@ function lane(profiles: Profile[], steps: LaneStep[]) {
             role: 'task',
             task: taskId,
             resume,
+            continueSessions: true,
             model: assignment.model,
             opencode: fakeOpencode,
           });

@@ -91,6 +91,7 @@ describe('worker sessions', () => {
       task: over.task ?? 'task:abc',
       configDir: over.configDir ?? accountA(),
       resume: over.resume,
+      continueSessions: true,
       home,
       opencode: fakeOpencode,
     });
@@ -106,6 +107,44 @@ describe('worker sessions', () => {
       WorkerSession
     >;
     expect(stored['task:task:abc'].sessionId).toBe(first.sessionId);
+  });
+
+  // USER, 2026-09-26: a successor briefed from the work log, not the last worker's conversation.
+  it('by default, takes a resumed task over in a FRESH session briefed with the whole log', async () => {
+    const first = await plan({ resume: false });
+    measuredShort();
+    for (const next of [
+      await planSession({
+        root,
+        role: 'task',
+        task: 'task:abc',
+        configDir: accountA(),
+        resume: true,
+        home,
+      }),
+      await planOpencodeSession({
+        root,
+        role: 'task',
+        task: 'task:abc',
+        resume: true,
+        opencode: fakeOpencode,
+      }),
+    ]) {
+      expect(next).toMatchObject({ resumed: false, handedOff: true });
+      expect(next.args).not.toContain(first.sessionId);
+    }
+  });
+
+  it('briefs a resumed task with the whole log even when no session was recorded', async () => {
+    const next = await planSession({
+      root,
+      role: 'task',
+      task: 'task:new',
+      configDir: accountA(),
+      resume: true,
+      home,
+    });
+    expect(next).toMatchObject({ resumed: false, handedOff: true });
   });
 
   it('resumes the interrupted worker session when the task is resumed', async () => {
@@ -226,6 +265,7 @@ describe('worker sessions', () => {
         role: 'task',
         task: over.task ?? 'task:abc',
         resume: over.resume,
+        continueSessions: true,
         model: 'opencode/some-model',
         opencode: fakeOpencode,
       });
@@ -295,6 +335,7 @@ describe('worker sessions', () => {
         role: 'task',
         task: 'task:abc',
         resume: true,
+        continueSessions: true,
         opencode: { ...fakeOpencode, list: () => Promise.reject(new Error('opencode missing')) },
       });
       expect(next.resumed).toBe(false);
@@ -378,6 +419,7 @@ describe('worker sessions', () => {
         task: 'task:abc',
         configDir,
         resume,
+        continueSessions: true,
         home,
         opencode: fakeOpencode,
       });
@@ -389,6 +431,7 @@ describe('worker sessions', () => {
         role: 'task',
         task: 'task:abc',
         resume,
+        continueSessions: true,
         model: 'opencode/some-model',
         opencode: fakeOpencode,
       });
@@ -485,6 +528,7 @@ describe('worker sessions', () => {
         role: 'task',
         task: 'task:abc',
         resume: true,
+        continueSessions: true,
         opencode: { ...fakeOpencode, import: () => Promise.reject(new Error('bad session')) },
       });
       expect(next.args[0]).toBe('--title');
