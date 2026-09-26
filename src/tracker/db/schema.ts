@@ -1006,7 +1006,11 @@ const SCHEMA_DDL = `
     -- accumulate N messages over time (later corrections/refinements) — see the message table below.
 
   DEFINE FIELD IF NOT EXISTS embedding   ON task TYPE array<float>;           -- title+summary+tags vector
-  DEFINE FIELD IF NOT EXISTS created_at  ON task TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD OVERWRITE     created_at  ON task TYPE datetime VALUE $before OR $value OR time::now();
+    -- On every table: $before keeps the stamp on update, $value lets a create carry one. A row
+    -- moved to another folder is created there with its original stamp (db/folder-move.ts);
+    -- without $value, a move re-stamped every row with the moment of the move.
+    -- OVERWRITE, not IF NOT EXISTS: every tracker on disk already has the $value-less clause.
   DEFINE FIELD IF NOT EXISTS updated_at  ON task TYPE datetime VALUE time::now();
   DEFINE FIELD IF NOT EXISTS creator     ON task TYPE option<string>;         -- project root path owning this task (see TaskRecord.creator)
   DEFINE FIELD IF NOT EXISTS started_at  ON task TYPE option<datetime>;       -- start of the current in-progress run (liveness AX)
@@ -1130,7 +1134,7 @@ const SCHEMA_DDL = `
     -- 0     = marked expiring for last-chance review → delete there
 
   DEFINE FIELD IF NOT EXISTS embedding   ON context TYPE array<float>;        -- text+tags vector
-  DEFINE FIELD IF NOT EXISTS created_at  ON context TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD OVERWRITE     created_at  ON context TYPE datetime VALUE $before OR $value OR time::now();
   DEFINE FIELD IF NOT EXISTS updated_at  ON context TYPE datetime VALUE time::now();
 
   DEFINE INDEX IF NOT EXISTS context_tags      ON context FIELDS tags[*];
@@ -1153,7 +1157,7 @@ const SCHEMA_DDL = `
     ASSERT array::len($value) > 0 AND array::all($value, |$t| string::len($t) > 0);
   DEFINE FIELD IF NOT EXISTS text       ON topic TYPE string ASSERT string::len($value) > 0;
   DEFINE FIELD IF NOT EXISTS source     ON topic TYPE option<record<message>>;
-  DEFINE FIELD IF NOT EXISTS created_at ON topic TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD OVERWRITE     created_at ON topic TYPE datetime VALUE $before OR $value OR time::now();
   DEFINE FIELD IF NOT EXISTS updated_at ON topic TYPE datetime VALUE time::now();
 
   -- Not UNIQUE: a tag accumulates entries (one rule per row), which is what makes authoring
@@ -1190,7 +1194,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS acknowledged_at ON claude_note TYPE option<datetime>;  -- USER read it; absent = still on the board (see ClaudeNoteRecord.acknowledged_at)
   DEFINE FIELD IF NOT EXISTS task        ON claude_note TYPE option<record<task>>
     REFERENCE ON DELETE UNSET;
-  DEFINE FIELD IF NOT EXISTS created_at  ON claude_note TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD OVERWRITE     created_at  ON claude_note TYPE datetime VALUE $before OR $value OR time::now();
 
   DEFINE INDEX IF NOT EXISTS claude_note_reported ON claude_note FIELDS reported_at;
 
@@ -1334,7 +1338,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS task_context ON message TYPE option<record<task>>;
     -- Task active when message was captured — agent travels messages back for context.
 
-  DEFINE FIELD IF NOT EXISTS created_at   ON message TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD OVERWRITE     created_at   ON message TYPE datetime VALUE $before OR $value OR time::now();
 
   -- The message table had NO index at all, so every lifecycle read — the unprocessed queue, the
   -- triage-in-progress tally, the unaddressed pool, the chain successor — was a full scan of all
@@ -1399,7 +1403,7 @@ const SCHEMA_DDL = `
     -- to the bytes so the next reader spends no tokens re-opening it. option<...> with no DEFAULT:
     -- ABSENCE IS THE SIGNAL that nobody has looked yet, and that is what the listing prompts on.
   DEFINE FIELD IF NOT EXISTS described_at ON attachment TYPE option<datetime>;
-  DEFINE FIELD IF NOT EXISTS created_at  ON attachment TYPE datetime VALUE $before OR time::now();
+  DEFINE FIELD OVERWRITE     created_at  ON attachment TYPE datetime VALUE $before OR $value OR time::now();
 
   -- Tracker-wide settings the USER sets (db/settings.ts), one row per key: setting:<key>. Not
   -- session_state, which evicts a scope nobody touched for 7 days — a setting must outlive that.

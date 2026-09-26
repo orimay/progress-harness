@@ -97,6 +97,30 @@ describe('moving a task to another folder', () => {
       expect(await ids(source, table)).toEqual([]);
   });
 
+  it('keeps every moved row’s created_at', async () => {
+    const message = await insertMessage(source, 'said long ago');
+    const [attachment] = [
+      await insertAttachment(source, { name: 'a.png', mime: 'image/png', data: 'aGVsbG8=' }),
+    ];
+    await attachToMessage(source, message.id, [attachment.id]);
+    const task = await mk(source, { title: 'filed long ago' });
+    await appendMessageToTask(source, task.id, message.id);
+    const note = await insertNote(source, { ask: 'why?', task: task.id });
+    const stamps = async (db: Surreal) => {
+      const [rows] = await db.query<[[unknown, unknown][]]>(
+        'SELECT VALUE [id, created_at] FROM $ids',
+        { ids: [message.id, attachment.id, task.id, note.id] },
+      );
+      return (rows ?? []).map(([id, at]) => `${String(id)} ${String(at)}`).sort();
+    };
+    const before = await stamps(source);
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    await move({ task: task.id });
+
+    expect(await stamps(target)).toEqual(before);
+  });
+
   it('moving a child drops its parent link and leaves the parent behind', async () => {
     const parent = await mk(source, { title: 'parent' });
     const child = await mk(source, { title: 'child', parent: parent.id });
@@ -161,6 +185,22 @@ describe('moving a message to another folder', () => {
     const head = await latestMessage(target);
     expect(String(head?.id)).toBe(String(moving.id));
     expect(String(head?.prev)).toBe(String(existing.id));
+  });
+
+  it('threads a message older than the target’s newest into the target chain by time', async () => {
+    const older = await insertMessage(source, 'said first, in the source folder');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const newer = await insertMessage(target, 'said later, in the target folder');
+
+    await move({ message: older.id });
+
+    const head = await latestMessage(target);
+    expect(String(head?.id)).toBe(String(newer.id));
+    expect(String(head?.prev)).toBe(String(older.id));
+    const [[moved]] = await target.query<[{ prev?: unknown }[]]>('SELECT prev FROM $id', {
+      id: older.id,
+    });
+    expect(moved.prev).toBeUndefined();
   });
 
   it('leaves behind the task that was in progress when the message was captured', async () => {

@@ -26,8 +26,8 @@
  * duplicate-of) are dropped on the copy; the source's REFERENCE clauses strip the reverse links
  * on delete, exactly as `deleteTaskDeep` does for a delete.
  *
- * `created_at` is `VALUE $before OR time::now()` on every table (schema.ts), so a copied row is
- * stamped with the moment of the move. There is no way around that without changing the schema.
+ * `created_at` travels with the row (schema.ts lets a create carry it), and moved messages are
+ * threaded into the target's chain by that time, so the chain stays in time order in both stores.
  */
 import type { Surreal } from 'surrealdb';
 import { RecordId } from 'surrealdb';
@@ -150,21 +150,14 @@ export function triagingMessages(bundle: MoveBundle, now: number = Date.now()): 
   return bundle.messages.filter(m => !m.processed_at && inboxState(m, now) === 'triaging');
 }
 
-/** Drop the server-computed stamps: the target computes its own (see the module comment). */
-function withoutStamps<T extends object>(row: T): Omit<T, 'created_at' | 'updated_at'> {
-  const { created_at: _c, updated_at: _u, ...rest } = row as T & {
-    created_at?: unknown;
-    updated_at?: unknown;
-  };
+/** Drop `updated_at`: the target stamps its own. `created_at` is kept (see the module comment). */
+function withoutStamps<T extends object>(row: T): Omit<T, 'updated_at'> {
+  const { updated_at: _u, ...rest } = row as T & { updated_at?: unknown };
   return rest;
 }
 
 /** The bundle's rows as the target should store them: links to rows left behind are dropped. */
-function rowsForTarget(
-  bundle: MoveBundle,
-  targetRoot: string,
-  targetHead: null | RecordId<'message'>,
-): Record<string, object[]> {
+function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, object[]> {
   const inTasks = new Set(bundle.tasks.map(t => key(t.id)));
   const inMessages = new Set(bundle.messages.map(m => key(m.id)));
   const inContexts = new Set(bundle.contexts.map(c => key(c.id)));
@@ -180,20 +173,14 @@ function rowsForTarget(
     creator: targetRoot,
   }));
 
-  // The chain is re-threaded onto the target's own: the moved messages are the newest rows there
-  // (their stamps are the move's), so they follow the target's head in their original order.
-  let prev = targetHead;
-  const messages = bundle.messages.map(m => {
-    const row = {
-      ...withoutStamps(m),
-      prev: prev ?? undefined,
-      duplicate_of: m.duplicate_of && inMessages.has(key(m.duplicate_of)) ? m.duplicate_of : undefined,
-      task_context: m.task_context && inTasks.has(key(m.task_context)) ? m.task_context : undefined,
-      ac_met: m.ac_met?.filter(entry => inTasks.has(key(entry.task))),
-    };
-    prev = m.id;
-    return row;
-  });
+  // `prev` is set by THREAD_BY_TIME once the rows are in.
+  const messages = bundle.messages.map(m => ({
+    ...withoutStamps(m),
+    prev: undefined,
+    duplicate_of: m.duplicate_of && inMessages.has(key(m.duplicate_of)) ? m.duplicate_of : undefined,
+    task_context: m.task_context && inTasks.has(key(m.task_context)) ? m.task_context : undefined,
+    ac_met: m.ac_met?.filter(entry => inTasks.has(key(entry.task))),
+  }));
 
   const contexts = bundle.contexts.map(c => ({
     ...withoutStamps(c),
@@ -210,14 +197,14 @@ function rowsForTarget(
   };
 }
 
-/** The target's current chain head, read the way `latestMessage` reads it. */
-async function chainHead(db: Surreal): Promise<null | RecordId<'message'>> {
-  const [rows] = await db.query<[{ id: RecordId<'message'> }[]]>(
-    'SELECT id, created_at FROM message WHERE array::len(<~(message FIELD prev)) = 0 ' +
-      'ORDER BY created_at DESC, id DESC LIMIT 1',
-  );
-  return rows?.[0]?.id ?? null;
-}
+/** Re-point every message whose `prev` is not the message just before it by time. The moved rows
+ *  carry their own stamps, so they can belong anywhere in the target's chain, not only at its end. */
+const THREAD_BY_TIME = `
+  LET $order = (SELECT id, created_at FROM message ORDER BY created_at, id).map(|$m| $m.id);
+  FOR $i IN 0..array::len($order) {
+    LET $prev = IF $i = 0 { NONE } ELSE { $order[$i - 1] };
+    UPDATE $order[$i] SET prev = $prev WHERE prev != $prev;
+  };`;
 
 /** Write the bundle into the target store — one transaction, all or nothing. */
 export async function writeBundle(
@@ -225,7 +212,7 @@ export async function writeBundle(
   bundle: MoveBundle,
   targetRoot: string,
 ): Promise<void> {
-  const rows = rowsForTarget(bundle, targetRoot, await chainHead(target));
+  const rows = rowsForTarget(bundle, targetRoot);
   // Context rows may already be there (copied by an earlier move): IGNORE keeps the target's.
   // Every other table must not collide — an id already present means this bundle already moved,
   // and the transaction fails rather than overwrite a row that has lived on in the target.
@@ -237,6 +224,7 @@ export async function writeBundle(
       'INSERT INTO task $task;',
       'INSERT INTO claude_note $claude_note;',
       'INSERT IGNORE INTO context $context;',
+      THREAD_BY_TIME,
       'COMMIT TRANSACTION;',
     ].join('\n'),
     rows,
