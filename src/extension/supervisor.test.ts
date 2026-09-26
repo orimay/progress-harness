@@ -988,3 +988,17 @@ describe('a judge with no task page and no transcript is not asked', () => {
     expect(verdict.reason).toContain('ruling blind');
   });
 });
+
+// MEASURED 2026-09-26 on the work account: 1,796 judge turns since the Friday reset, each carrying
+// every tool's schema although the allow-list lets it use four. `--tools` loads only those.
+describe('the judge is handed only the tools its allow-list lets it use', () => {
+  it('loads Read, Grep, Glob and Bash, and no slash commands', () => {
+    for (const tracker of [undefined, { guideCliBin: '/x/guide-cli.cjs', nodeBin: '/x/node' }]) {
+      const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm', {
+        tracker,
+      });
+      expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob,Bash');
+      expect(args).toContain('--disable-slash-commands');
+    }
+  });
+});

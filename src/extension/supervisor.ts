@@ -1067,6 +1067,11 @@ const JUDGE_TOOLS = [
 ].join(',');
 
 /** Where the tracker CLI lives — the same bundle a worker's `guide` shim execs. */
+/** The tools behind `JUDGE_TOOLS`, by name — what the judge's `--tools` loads. */
+const JUDGE_TOOL_NAMES = [...new Set(JUDGE_TOOLS.split(',').map(t => t.replace(/\(.*$/, '')))].join(
+  ',',
+);
+
 export interface JudgeTracker {
   guideCliBin: string;
   nodeBin: string;
@@ -1273,6 +1278,13 @@ export function judgeCommand(
     'text',
     '--allowedTools',
     opts?.tracker ? `${JUDGE_TOOLS},Bash(${JUDGE_TRACKER_COMMAND}:*)` : JUDGE_TOOLS,
+    // `--allowedTools` only gates permission; every tool's schema is still loaded on every turn.
+    // MEASURED 2026-09-26: `claude -p` first-turn context 28.7K by default, 17.1K with the tool set
+    // narrowed and slash commands off — and 1,796 judge turns ran on the work account since the
+    // Friday reset. So the judge is handed only the tools its allow-list names.
+    '--tools',
+    JUDGE_TOOL_NAMES,
+    '--disable-slash-commands',
   ];
   // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`) sends
   // anything outside the allow-list above to an SDK host that this spawn does not have, and the
