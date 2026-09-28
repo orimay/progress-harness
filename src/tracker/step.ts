@@ -13192,91 +13192,79 @@ const HELP_TOPICS: Record<string, string> = {
     'behaves as {"page":"entry"} — see {"help":"entry"}.',
 
   'triage':
-    'Process one unprocessed message at a time, oldest first. Extract Acceptance\n' +
-    'Criteria (ACs) message implies — every independently verifiable outcome — then\n' +
-    'resolve EVERY AC: new task ({"page":"extract"}) or link to existing one\n' +
-    '({"page":"link"}). Only when all ACs are resolved does "done" finish message.\n' +
-    'ZERO WORK: {"acs":[],"no_work":true} — only after reading previous message and its\n' +
-    'linked tasks for context.\n' +
+    'Process unprocessed messages one at a time, oldest first. Extract every Acceptance\n' +
+    'Criterion (AC) message implies — each independently verifiable outcome — then resolve\n' +
+    'EVERY AC: new task ({"page":"extract"}) or link to existing one ({"page":"link"}). "done"\n' +
+    'finishes message only once all ACs are resolved.\n' +
+    'ZERO WORK: {"acs":[],"no_work":true} — only after reading previous message and its linked\n' +
+    'tasks.\n' +
     'STANDING RULE ("all testing must be black-box only"): add "rule": {"tags","text"} to any\n' +
-    'triage call and it is filed into topic index — reuse tags index carries, else\n' +
-    'coin one per {"help":"topic"}; several tags when rule governs several subjects.\n' +
-    'Text opens with short declarative title line. Several rules: "rule": [{"tags","text"},\n' +
-    '...], filed all-or-nothing. Message user wrote on\n' +
-    'Harness Guidance tab IS guidance: split it into entries yourself, as its page says.\n' +
-    'REQUEST EXPECTS WORK DONE, NOT RESEARCH. Each AC names outcome USER will see\n' +
-    '("Harness shows topic rules and lets me add one"), never step toward it ("compare\n' +
-    'X with Y", "decide whether…", "fix or file"). Research ask needs is FILED AS TASK\n' +
-    '(extract it, child of work it serves), never written as message\'s criteria.\n' +
-    'Message with criteria but no linked task is NOT triaged: tracker sends it back to\n' +
-    'this queue on its own, with line saying why. Only zero-work verdict keeps it out.\n' +
-    'acs[] is ONLY for demands task is VERIFIED against. Dev-server note, background\n' +
-    'info or investigation finding ("turns out X was already fixed") is NOT AC, even\n' +
-    'alongside real one — it belongs on task as context ({"page":"enrich"}) or as\n' +
-    'finding ({"page":"discovery"}). See {"help":"contract"} for split.\n' +
-    'Before finishing create/enrich, place it among open work: {"page":"prioritize"}\n' +
-    'ranks it ahead of or behind specific tasks; {"page":"depends"} declares hard wait\n' +
-    'when it must never run before another lands. See {"help":"contract"}.\n' +
-    'MESSAGE PIN that is NOT head is ANSWERED, not refused: you get that message\n' +
-    'body, head\'s id, and ONE recording exit — {"page":"triage","message":"<id>",\n' +
-    '"covered_by":"<msg-or-task-id>"} — for when it repeats earlier message or ask\n' +
-    'existing task carries. That links and disposes named message; it never opens it\n' +
-    'and never touches head. Anything else on non-head message: report and end your\n' +
-    'turn — never re-send payload against head; that message went to another\n' +
-    'worker. Refusal saying ALREADY PROCESSED means your work LANDED, not that it\n' +
-    'failed: read what it landed on with {"page":"chain","message":"<id>"}.\n' +
-    'READ-ONLY CHECK: {"role":"triage","page":"triage","probe":true} lists queue\n' +
-    'without waiting and without checking head out — "probe":true suppresses only\n' +
-    'write on path. Use it when brief forbids opening bounded wait.\n' +
-    'EPISTEMIC STATUS — every measurement you write into task says what KIND of claim it is,\n' +
-    'because restatement strips provenance and next reader cannot tell inherited claim\n' +
-    'from tested one. OBSERVED: say HOW — command run, file+lines read, URL\n' +
-    'rendered; nothing is OBSERVED unless that exact statement was executed and seen. HYPOTHESIS:\n' +
-    'causal story is labelled as one, and executor is told to RE-DERIVE it from fresh\n' +
-    'run. LOWER BOUND: date every count and every list, say which KINDS of thing were searched\n' +
-    'for, and tell executor to re-run it — grep result is floor, never inventory.\n' +
-    'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
+    'triage call; it is filed into topic index. Reuse index tags, else coin one per\n' +
+    '{"help":"topic"}; several tags when rule governs several subjects. Text opens with short\n' +
+    'declarative title line. Several rules: "rule": [{"tags","text"}, ...], all-or-nothing.\n' +
+    'Message from Harness Guidance tab IS guidance: split it into entries yourself, as its page says.\n' +
+    'REQUEST EXPECTS WORK DONE, NOT RESEARCH. Each AC names outcome USER will see ("Harness\n' +
+    'shows topic rules and lets me add one"), never step toward it ("compare X with Y", "decide\n' +
+    'whether…", "fix or file"). Needed research is FILED AS TASK (extract it, child of work it\n' +
+    "serves), never written as message's criteria.\n" +
+    'Message with criteria but no linked task is NOT triaged: tracker returns it to this queue,\n' +
+    'with reason. Only zero-work verdict keeps it out.\n' +
+    'acs[] is ONLY for demands task is VERIFIED against. Dev-server note, background info,\n' +
+    'investigation finding ("turns out X was already fixed") is NOT AC, even beside real one —\n' +
+    'it goes on task as context ({"page":"enrich"}) or finding ({"page":"discovery"}). Split:\n' +
+    '{"help":"contract"}.\n' +
+    'Before finishing create/enrich, place it among open work: {"page":"prioritize"} ranks it\n' +
+    'ahead of or behind specific tasks; {"page":"depends"} declares hard wait when it must never\n' +
+    'run before another lands.\n' +
+    "MESSAGE PIN that is NOT head is ANSWERED, not refused: you get its body, head's id and ONE\n" +
+    'recording exit — {"page":"triage","message":"<id>","covered_by":"<msg-or-task-id>"} — for\n' +
+    'when it repeats earlier message or ask existing task carries. That links and disposes named\n' +
+    'message; never opens it, never touches head. Anything else on non-head message: report, end\n' +
+    'turn — never re-send payload against head; that message went to another worker. Refusal\n' +
+    'saying ALREADY PROCESSED means your work LANDED, not that it failed: read what it landed on\n' +
+    'with {"page":"chain","message":"<id>"}.\n' +
+    'READ-ONLY CHECK: {"role":"triage","page":"triage","probe":true} lists queue without waiting\n' +
+    'or checking head out — "probe":true suppresses only write on path. Use it when brief forbids\n' +
+    'bounded wait.\n' +
+    'EPISTEMIC STATUS: label KIND of every claim written into task — restatement strips\n' +
+    'provenance. OBSERVED: say HOW (command run, file+lines, URL); only what was executed and\n' +
+    'seen. HYPOTHESIS: causal story; executor RE-DERIVES it from fresh run. LOWER BOUND: date\n' +
+    'every count and list, name KINDS searched, executor re-runs it — grep = floor, not inventory.\n' +
+    'RECEIVED CLAIM, NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   'extract':
-    'Create new task for ONE AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
+    "Create new task for ONE AC. Fields: \"ask\" (one sentence, user's words), \"verify\"\n" +
     '(done-when: NAME exact target artifact + evidence — story id/URL/file+command),\n' +
-    '"summary" (~10 words). Optional: "type" ("task"|"feedback"),\n' +
-    '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip\n' +
-    'task and claim zero-work at triage ({"acs":[],"no_work":true}) instead.\n' +
-    'Every prose field here renders as MARKDOWN for human reader — format, plain\n' +
-    'language, one checkable statement per AC: {"help":"writing"}.\n' +
-    '"confirm":true is NOT always last step: if LIVE task already contracts to this\n' +
-    'exact AC, it is reprinted and NOTHING is written — merge is judgement about task\n' +
-    'identity, never taken for you. Answer with "duplicateAction":"merge" +\n' +
-    '"duplicateTarget":"<short-id>" to fold into it, or "duplicateAction":"create" to\n' +
-    'extract task as asked anyway. Merging resolves ONLY that one AC; message\n' +
-    'stays in queue.\n' +
-    'AC being extracted must be verifiable demand, not context or finding — those\n' +
-    'go onto task via {"page":"enrich"} / {"page":"discovery"} once it exists, never\n' +
-    'into acs[] (split: {"help":"contract"}).\n' +
-    '"type":"feedback" is still WORK USER needs from Claude — real decision or\n' +
-    'investigation, not merely question. It still needs real "verify" and only closes\n' +
-    'via {"page":"complete"} with passing check, same as "task". Reverse case —\n' +
-    'USER asked Claude something (context/explanation) that Claude simply answers and\n' +
-    'reports once at end, gating no task — is {"page":"note"}, never\n' +
-    '"type":"feedback" for that.\n' +
-    'UNCLEAR? Create task ANYWAY, then attach question(s) to it — never stall\n' +
-    'for lack of task to hang question on:\n' +
+    '"summary" (~10 words). Optional: "type" ("task"|"feedback"), "tags" (["tag-a"]),\n' +
+    '"constraints". Then "confirm": true. No work implied? Skip task, claim zero-work at triage\n' +
+    '({"acs":[],"no_work":true}).\n' +
+    'Every prose field renders as MARKDOWN for human reader — format, plain language, one\n' +
+    'checkable statement per AC: {"help":"writing"}.\n' +
+    '"confirm":true is NOT always last step: if LIVE task already contracts to this exact AC, it\n' +
+    'is reprinted and NOTHING is written — merge is judgement about task identity, never taken\n' +
+    'for you. Answer "duplicateAction":"merge" + "duplicateTarget":"<short-id>" to fold into\n' +
+    'it, or "duplicateAction":"create" to extract anyway. Merging resolves ONLY that one AC;\n' +
+    'message stays in queue.\n' +
+    'AC must be verifiable demand, not context or finding — those go onto task via\n' +
+    '{"page":"enrich"} / {"page":"discovery"} once it exists, never into acs[] (split:\n' +
+    '{"help":"contract"}).\n' +
+    '"type":"feedback" is still WORK USER needs from Claude — real decision or investigation,\n' +
+    'not merely question. Needs real "verify", closes only via {"page":"complete"} with passing\n' +
+    'check, same as "task". Reverse case — USER asked Claude something Claude simply answers and\n' +
+    'reports once at end, gating no task — is {"page":"note"}, never "type":"feedback".\n' +
+    'UNCLEAR? Create task ANYWAY, then attach question(s) — never stall for lack of task to hang\n' +
+    'question on:\n' +
     '{"page":"question","task":"<the id extract just printed>","ask":"<one sentence>",\n' +
-    '"verify":"<done-when>","summary":"<~10 words>"}. One task may carry several\n' +
-    'questions; each unresolved one keeps it non-actionable, and answers become part\n' +
-    "of task's context. Attach only what is genuinely USER's — preference, or\n" +
-    'call about their own machine, product or priorities. Anything recorded evidence\n' +
-    'or code already determines is settled by worker instead\n' +
+    '"verify":"<done-when>","summary":"<~10 words>"}. Task may carry several questions; each\n' +
+    "unresolved one keeps it non-actionable; answers join task's context. Attach only what is\n" +
+    "genuinely USER's \u2014 preference, or call about their own machine, product or priorities.\n" +
+    'Anything recorded evidence or code already determines is settled by worker\n' +
     '({"help":"question"}), never parked.\n' +
-    'EPISTEMIC STATUS — every measurement you write into task says what KIND of claim it is,\n' +
-    'because restatement strips provenance and next reader cannot tell inherited claim\n' +
-    'from tested one. OBSERVED: say HOW — command run, file+lines read, URL\n' +
-    'rendered; nothing is OBSERVED unless that exact statement was executed and seen. HYPOTHESIS:\n' +
-    'causal story is labelled as one, and executor is told to RE-DERIVE it from fresh\n' +
-    'run. LOWER BOUND: date every count and every list, say which KINDS of thing were searched\n' +
-    'for, and tell executor to re-run it — grep result is floor, never inventory.\n' +
-    'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
+    'EPISTEMIC STATUS: label KIND of every claim written into task — restatement strips\n' +
+    'provenance. OBSERVED: say HOW (command run, file+lines, URL); only what was executed and\n' +
+    'seen. HYPOTHESIS: causal story; executor RE-DERIVES it from fresh run. LOWER BOUND: date\n' +
+    'every count and list, name KINDS searched, executor re-runs it — grep = floor, not inventory.\n' +
+    'RECEIVED CLAIM, NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   'link': 'Link existing task(s) to cover one AC. "tasks": ["<short-id>", ...]. All-or-nothing.',
 
@@ -13701,14 +13689,11 @@ const HELP_TOPICS: Record<string, string> = {
     'overturns earlier one is written knowing what it overturns. Wrote one wrong?\n' +
     '{"page":"correct-note"} replaces its text; {"page":"supersede-note"} retires it into\n' +
     'note that governs instead.\n' +
-    'EPISTEMIC STATUS — every measurement you write into task says what KIND of claim it is,\n' +
-    'because restatement strips provenance and next reader cannot tell inherited claim\n' +
-    'from tested one. OBSERVED: say HOW — command run, file+lines read, URL\n' +
-    'rendered; nothing is OBSERVED unless that exact statement was executed and seen. HYPOTHESIS:\n' +
-    'causal story is labelled as one, and executor is told to RE-DERIVE it from fresh\n' +
-    'run. LOWER BOUND: date every count and every list, say which KINDS of thing were searched\n' +
-    'for, and tell executor to re-run it — grep result is floor, never inventory.\n' +
-    'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
+    'EPISTEMIC STATUS: label KIND of every claim written into task — restatement strips\n' +
+    'provenance. OBSERVED: say HOW (command run, file+lines, URL); only what was executed and\n' +
+    'seen. HYPOTHESIS: causal story; executor RE-DERIVES it from fresh run. LOWER BOUND: date\n' +
+    'every count and list, name KINDS searched, executor re-runs it — grep = floor, not inventory.\n' +
+    'RECEIVED CLAIM, NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   // Why two topics and not one long block on `triage`: this prose is read at the moment a note is
   // WRITTEN, and guidance nobody finishes reading is guidance that does not work. The three labels
