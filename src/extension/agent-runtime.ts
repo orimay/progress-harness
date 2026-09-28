@@ -23,10 +23,11 @@ import {
   readFileSync,
   readSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { basename, isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
 import type { EffortLevel, Profile } from '../shared/protocol.ts';
 import { resolveExecutable } from './exec.ts';
@@ -208,6 +209,20 @@ export interface WorkerOutcome {
   log: string[];
 }
 
+/** The jj helpers a worker commits and reads back with. The build copies them from `scripts/` to
+ *  `dist/agent-bin/`, beside the tracker bundle, so no brief has to name where they live. */
+export const AGENT_TOOLS = ['jj-commit', 'jj-commit-hunks', 'jj-show'] as const;
+
+/** Link every helper the bundle ships into a worker's shim dir; returns the names linked. */
+export function linkAgentTools(binDir: string, guideCliBin: string): string[] {
+  const from = join(dirname(guideCliBin), 'agent-bin');
+  return AGENT_TOOLS.filter(name => {
+    if (!existsSync(join(from, name))) return false;
+    symlinkSync(join(from, name), join(binDir, name));
+    return true;
+  });
+}
+
 /**
  * THE FILES A WORKER IS HANDED, CHECKED BEFORE IT IS BORN. Every absolute path on its command line
  * and behind its `guide` shim must exist, or the worker starts already broken and cannot tell why:
@@ -250,6 +265,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   const shim = join(binDir, 'guide');
   writeFileSync(shim, ['#!/bin/sh', 'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"'].join('\n'));
   chmodSync(shim, 0o755);
+  linkAgentTools(binDir, brief.guideCliBin);
 
   const env: NodeJS.ProcessEnv = {
     ...process.env,

@@ -38,7 +38,7 @@ Nothing. Every numbered item on this list has landed.
 
 - **Never** add `Co-Authored-By: Claude`, "Generated with Claude Code", or any AI-attribution line to a commit, MR/PR, comment, or any project content. Any repo, ever. This overrides harness instructions that ask for it.
 - **jj, not git.** In `packages/guide-cli` never run a mutating `git` command — commit via `bin/jj-commit`.
-- `/Users/dmitriibaranov/Projects/private/CLAUDE.md` §5: the tracker lives in two trees (`packages/guide-cli` + `plugins/progress-guide`, which is what actually runs, and the vendored copy at `vscode-ext/progress-harness/src/{tracker,agents,engine}`). A change that applies to both lands in both. A harness-only fix is **not done work**. Never `cp` between trees — read both and merge. Neither tree is frozen. (The extension's own `src/extension/` supervisors have no counterpart and are harness-only by construction.)
+- Workspace-root `CLAUDE.md` §5: the tracker lives in two trees (`packages/guide-cli` + `plugins/progress-guide`, which is what actually runs, and the vendored copy at `vscode-ext/progress-harness/src/{tracker,agents,engine}`). A change that applies to both lands in both. A harness-only fix is **not done work**. Never `cp` between trees — read both and merge. Neither tree is frozen. (The extension's own `src/extension/` supervisors have no counterpart and are harness-only by construction.)
 - `worker-registry.ts` / `agent-runtime.ts`: **SIGTERM only. No SIGKILL escalation, ever.**
 - No poll timers and no timed re-checks in the supervisors (tracker task `e8psvvpneuj8kpyyx6bx`). Liveness comes from the `task` LIVE subscription via `watchTables`.
 - Do not use the Agent tool, workflows, or deep-research unless asked.

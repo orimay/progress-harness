@@ -22,9 +22,8 @@
 # trap restores the mixed snapshot on every path out of this script — error, signal or success —
 # so the worst case is "nothing was committed", never "the peer's work is gone".
 #
-# USAGE — by ABSOLUTE PATH. The plugin's bin/ is NOT on an agent's PATH, so a bare `jj-commit-hunks`
-# dies with "command not found":
-#   /Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit-hunks \
+# USAGE — a harness worker has it on PATH, like `jj-commit`:
+#   jj-commit-hunks \
 #       -m <message> --patch <file> <path>...
 #     <file>   a unified diff holding ONLY your hunks, at -p1 (`a/<path>` / `b/<path>` headers),
 #              for exactly the paths named. Produce the full diff with
@@ -43,9 +42,8 @@
 # script buys you nothing there. Spec: bin/jj-commit-hunks.test.sh.
 set -u
 
-# `jj-commit` is this script's sibling, resolved BY PATH-INDEPENDENT location on purpose: the
-# plugin's bin/ directory is NOT on an agent's PATH (`progress-guide@focus-tools` is false in
-# ~/.claude/settings.json, so nothing injects it), and a bare `jj-commit` here would die with
+# `jj-commit` is this script's sibling, resolved by location rather than PATH on purpose: a human
+# running this from `scripts/` has no `jj-commit` on PATH, and a bare name would die with
 # "command not found" in exactly the situation this script exists for.
 JJ_COMMIT="$(cd "$(dirname "$0")" && pwd)/jj-commit"
 [ -x "$JJ_COMMIT" ] || { echo "jj-commit-hunks: cannot find jj-commit beside me at $JJ_COMMIT" >&2; exit 64; }

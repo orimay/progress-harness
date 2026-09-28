@@ -18,7 +18,7 @@
 #
 # Use it where you would have typed `jj file show`:   jj-show -r @- apps/pwa/app/pages/task/[taskId]/relations.tpl.vue
 # No quoting ritual — pass the plain path (shell-quote it only if YOUR shell would glob it).
-# It is on PATH as `jj-show` (this plugin's bin/ directory). Paths are relative to your CWD, and
+# A harness worker has it on PATH as `jj-show`, beside `jj-commit`. Paths are relative to your CWD, and
 # your CWD must be inside the jj repo that owns them — the repos here are per-package.
 #
 # `-r` is REQUIRED on purpose: bare `jj file show` defaults to `@`, the working copy INCLUDING the

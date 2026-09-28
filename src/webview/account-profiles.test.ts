@@ -17,7 +17,7 @@ import { accountGroups, profileLabel, useAccountIntent } from './useBoard.ts';
  */
 
 const PERSONAL = 'personal@example.com';
-const WORK = 'dmitrii@example-work.com';
+const WORK = 'alex@example-work.com';
 
 const ACCOUNTS: DiscoveredAccount[] = [
   {

@@ -2,7 +2,7 @@
  * THE PROVIDER SAID NO BEFORE THE WORK STARTED — and the harness used to read that as a lazy agent.
  *
  * MEASURED 2026-09-21 over the 554 worker briefs in
- * `~/.claude/projects/-Users-dmitriibaranov-Projects-private`: 12 runs died on their FIRST API call
+ * the workspace's `~/.claude/projects/<slug>` folder: 12 runs died on their FIRST API call
  * with Claude Code's `model_refusal_no_fallback`, category `reasoning_extraction` — "blocked as it
  * seems to violate Anthropic's Terms of Service restrictions on reverse engineering or duplicating
  * model outputs". Every one of them was a `claude-opus-5` run of the fresh-start TASK brief; of 91

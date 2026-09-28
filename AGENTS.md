@@ -10,7 +10,7 @@
 
 ## Committing here: use jj, and NEVER reach for gpg
 
-This repo is a **colocated jj repo** (`.jj/repo/store/git_target` -> `../../../.git`), so commit with **jj**, not plain git — user directive, 2026-09-15 (question `qxqstq2` on task `l4v3ngx5jx13ugcqc163`): _"we must use jj, not git"_. The helper `/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/scripts/jj-commit` is the one to use; it verifies which files actually landed (exit 65 = partial).
+This repo is a **colocated jj repo** (`.jj/repo/store/git_target` -> `../../../.git`), so commit with **jj**, not plain git — user directive, 2026-09-15 (question `qxqstq2` on task `l4v3ngx5jx13ugcqc163`): _"we must use jj, not git"_. The helper `scripts/jj-commit` is the one to use; it verifies which files actually landed (exit 65 = partial).
 
 **Why that helper exists: every path argument to every `jj` subcommand is a FILESET PATTERN, matched as a glob.** A path containing `[...]` — every Nuxt dynamic route in this monorepo, `app/pages/task/[taskId]/` — is read as a character class and matches nothing, and quoting in the shell does not help because the glob is jj's. Measured 2026-09-05 on jj 0.44.0: `jj file show -r @- 'apps/pwa/app/pages/task/[taskId]/relations.tpl.vue'` exited **0** printing **0 bytes**, while the same read as `'file:"…"'` printed 17172; that empty output was read as "the file did not exist in the parent" and a pre-existing typecheck error got reported as newly introduced. On the commit side it is worse, because a mismatch is not an error but a DROP: measured 2026-09-06, `jj commit -m partial 'pages/task/[taskId]/relations.test.ts' pages/plain/index.vue sub/deep/thing.ts` exited 0, created the commit, and left the bracketed path still `M` in `jj status`; bare `jj squash` prints `Nothing changed.` and exits 0. So wrap every path yourself as `'file:"<path>"'`, or use the wrappers, which do it and then verify the landed set.
 
@@ -189,11 +189,11 @@ The isolation is the first guard, not the only one: activation's recovery pass s
 
 ## The gate is tsc + vp-test, NOT `vp check`
 
-Two commands, both run from this directory (`/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness`):
+Two commands, both run from this directory:
 
 ```sh
 vpx tsc --noEmit -p tsconfig.json
-script -q /tmp/harness-test.log /Users/dmitriibaranov/Projects/private/scripts/vp-test --run
+npm test
 ```
 
 Types: `vpx tsc --noEmit -p tsconfig.json` — exits 0 on a clean tree, prints nothing. Tests: `scripts/vp-test --run`, the repo-root vitest runner wrapper (it is NOT on PATH under a bare name; spec: `src/tracker/vp-test.test.ts`). `vp test` needs a pty: `script` must be the FIRST word, the log path must be absolute and outside the repo, and a pipe to `grep` empties the log — read the capture back with `grep -a` instead. Judge the run by its `Test Files` / `Tests` summary lines, never by exit code alone, and never quote the counts anywhere: name the command, not the number.
@@ -225,7 +225,7 @@ TEST_STRICT_LOG=/tmp/harness-suite.log ./scripts/test-strict.sh     # run the su
 
 1. **Format stage.** It reports formatting issues in dozens of files, all pre-existing drift unrelated to any current change, and it stops there. Several of the flagged files are markdown, and oxfmt must NOT be run on `src/agents/*.md`: those two are agent BRIEFS a worker is handed RAW, and `src/engine/delegate.test.ts` asserts on exact phrases inside them. Formatting a copy of `src/agents/guide-triage-worker.md` rewrote the literal env-var family `RESIDENT_WAIT_MAX_*` into escaped garbage and collapsed deliberately separate rule lines in `guide-worker.md` into single paragraphs — a content change, not a style change. The monorepo root config excludes `vscode-ext/progress-harness/src/agents/*.md` for exactly this reason.
 2. **Lint stage.** Run past the format stage with `vpx vp check --no-fmt`, it reports a few hundred pre-existing lint errors and warnings across more files than the format stage touches — typed-lint rules (`no-unsafe-member-access`, `no-confusing-void-expression`, and friends) over sources and over `scripts/*.mjs`. None of that is a worker's edit either.
-3. **No package-local config.** vp 0.2.1 resolves fmt/lint config from the WORKSPACE ROOT config only. A `vite.config.ts` placed in this directory is never loaded — verified by a config that throws on import: `vp check` ran to completion without the throw surfacing, while adding an ignore pattern to `/Users/dmitriibaranov/Projects/private/vite.config.ts` did take effect here. So the exclusions this package needs cannot be declared in this package, and the root config that would carry them is itself in no version control.
+3. **No package-local config.** vp 0.2.1 resolves fmt/lint config from the WORKSPACE ROOT config only. A `vite.config.ts` placed in this directory is never loaded — verified by a config that throws on import: `vp check` ran to completion without the throw surfacing, while adding an ignore pattern to the workspace root `vite.config.ts` did take effect here. So the exclusions this package needs cannot be declared in this package, and the root config that would carry them is itself in no version control.
 
 Consequence: do not use `vp check` as a completion check in this package and do not run `vp check --fix` here — the fix would reformat vendored, test-asserted markdown. Redirect its output to a file if you do run it for information (it panics with `os error 35` when piped), and note that its GREEN summary line also contains the word "errors", so grepping for that word decides nothing.
 
@@ -257,7 +257,7 @@ The extension's tracker daemon starts on activation and listens on a port record
 WORKSPACE=/tmp/ph-ws-xxxxx  # The workspace path from watch-board output or --workspace arg
 cd "$WORKSPACE"
 GUIDE_PROJECT_ROOT="$WORKSPACE" GUIDE_DB_DIR="$WORKSPACE" \
-  node /Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/dist/guide-cli.cjs step '{"page":"capture","ask":"test task","verify":"it works","summary":"test","confirm":true}'
+  node <repo>/dist/guide-cli.cjs step '{"page":"capture","ask":"test task","verify":"it works","summary":"test","confirm":true}'
 ```
 
 The two variables are not optional — see Quick recipe step 4 for the LOCK clash and the live-tracker write they prevent.

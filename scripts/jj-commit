@@ -27,11 +27,9 @@
 #   jj-commit -m 'msg' apps/pwa/app/pages/task/[taskId]/relations.test.ts apps/pwa/app/x.ts
 #   jj-commit --into @- apps/pwa/app/pages/task/[taskId]/relations.test.ts
 # No quoting ritual — pass plain paths (shell-quote them only if YOUR shell would glob them).
-# CALL IT BY ABSOLUTE PATH: `/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit`.
-# The old line here said it was on PATH as `jj-commit`; measured 2026-09-20 under nbytaoxto6j6cvkhndwv,
-# it is NOT — `command -v jj-commit` finds nothing in an agent's Bash tool, because the plugin that
-# would inject this bin/ is switched off (`"progress-guide@focus-tools": false` in
-# ~/.claude/settings.json). Paths are relative to your CWD, and
+# A harness worker has it on PATH as `jj-commit`: the build ships it to `dist/agent-bin/` and the
+# worker's shim dir links it (`linkAgentTools`, src/extension/agent-runtime.ts). Paths are relative
+# to your CWD, and
 # your CWD must be inside the jj repo that owns them — the repos here are per-package.
 #
 # How the verification works, and why it is not a string comparison: `jj diff --name-only` prints

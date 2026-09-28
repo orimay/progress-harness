@@ -858,11 +858,11 @@ describe('onEditGuard', () => {
       counts: { ...done, open: 3 },
       tool: 'Edit',
       channel,
-      trackerRoot: '/Users/dmitriibaranov/Projects/private',
+      trackerRoot: '/work/project',
     });
     expect(r.action).toBe('block');
     expect(r.action === 'block' && r.message).toContain(
-      'These counts are from the tracker at: /Users/dmitriibaranov/Projects/private',
+      'These counts are from the tracker at: /work/project',
     );
   });
 

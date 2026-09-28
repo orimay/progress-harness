@@ -2,7 +2,7 @@
  * THE ACCOUNT IS OUT OF BUDGET UNTIL A STATED TIME — and that is not a worker that did nothing,
  * not a judge answering badly, and above all not a fact about the task.
  *
- * MEASURED 2026-09-21, 22:24-22:28 (`.guide/harness.log` in `~/Projects/private`). The Claude
+ * MEASURED 2026-09-21, 22:24-22:28 (the workspace's `.guide/harness.log`). The Claude
  * subscription hit its cap. Every judge call came back with the literal sentence
  * `You've hit your session limit · resets 1:20am (Europe/Amsterdam)`; every worker spawned in that
  * window died in 2-5 seconds without one `guide step` call, for the same reason. Nothing recognised

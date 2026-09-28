@@ -698,11 +698,11 @@ describe('finding the run’s own transcript', () => {
     expect(
       transcriptStore({
         backend: 'claude',
-        cwd: '/Users/me/Projects/private',
+        cwd: '/work/project',
         configDir: '/cfg',
         home: '/h',
       }),
-    ).toBe('/cfg/projects/-Users-me-Projects-private');
+    ).toBe('/cfg/projects/-work-project');
     expect(transcriptStore({ backend: 'claude', cwd: '/repo', home: '/h' })).toBe(
       '/h/.claude/projects/-repo',
     );

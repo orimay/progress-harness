@@ -680,7 +680,7 @@ async function adoptRunningDaemon(
  *
  * `portServesNamespace` was the whole of step 4, and a namespace is not unique to a project: every
  * tracker created before per-project namespaces got the legacy name `agent`, so three roots on
- * this machine (`Projects/private`, `Projects/vibe`, `Projects/core`) all carry it AND all recorded
+ * one machine all carry it AND all recorded
  * the shared default port 27184. Whichever of them spawns first owns that port; the other two then
  * saw "something is listening and it serves `agent`" and adopted a daemon holding SOMEBODY ELSE'S
  * store. Every query then succeeded — the schema applies, `USE agent` works — and answered with

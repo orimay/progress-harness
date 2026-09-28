@@ -25,7 +25,7 @@ import {
  */
 
 const PERSONAL = 'personal@example.com';
-const WORK = 'dmitrii@example-work.com';
+const WORK = 'alex@example-work.com';
 
 const WORK_DIR = '/Users/x/.claude-accounts/work';
 

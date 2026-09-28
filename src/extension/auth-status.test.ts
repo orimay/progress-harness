@@ -37,7 +37,7 @@ function execFileStub(
 const SIGNED_IN = JSON.stringify({
   loggedIn: true,
   authMethod: 'claude.ai',
-  email: 'dmitrii@provablemarkets.com',
+  email: 'alex@example-work.com',
   orgName: 'Provable Markets',
   subscriptionType: 'team',
 });
@@ -58,7 +58,7 @@ describe('reading what the CLI answered', () => {
   it('reads a signed-in account, with the identity it reports', () => {
     expect(readAuthStatus(SIGNED_IN)).toEqual({
       state: 'in',
-      email: 'dmitrii@provablemarkets.com',
+      email: 'alex@example-work.com',
       org: 'Provable Markets',
     });
   });

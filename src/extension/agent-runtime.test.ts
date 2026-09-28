@@ -1,11 +1,22 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   adoptWorker,
+  AGENT_TOOLS,
   footprintOf,
+  linkAgentTools,
   parseStepBlocks,
   planWorker,
   type StepObservation,
@@ -577,5 +588,38 @@ describe('a worker reaches the tracker through the guide shell command', () => {
       briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs', profile: { name: 'oc', backend: 'opencode', models: [] } }),
     );
     expect(env).not.toHaveProperty('OPENCODE_CONFIG_CONTENT');
+  });
+});
+
+// PORTABILITY, USER RULING 2026-09-28: a brief may not name the machine, so the commit helpers
+// cannot be reached by an absolute path. The build ships them beside the tracker bundle and every
+// worker gets them on PATH, next to `guide`.
+describe('a worker gets the jj helpers on PATH, from beside the bundle', () => {
+  it('links every helper the bundle ships into the shim dir', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-tools-'));
+    const dist = join(root, 'dist');
+    mkdirSync(join(dist, 'agent-bin'), { recursive: true });
+    for (const name of AGENT_TOOLS) writeFileSync(join(dist, 'agent-bin', name), `#!/bin/sh\necho ${name}\n`);
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    expect(linkAgentTools(bin, join(dist, 'guide-cli.cjs'))).toEqual([...AGENT_TOOLS]);
+    for (const name of AGENT_TOOLS)
+      expect(realpathSync(join(bin, name))).toBe(realpathSync(join(dist, 'agent-bin', name)));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('skips a helper the bundle does not carry, rather than linking a dead path', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-tools-'));
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    expect(linkAgentTools(bin, join(root, 'dist', 'guide-cli.cjs'))).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('names only helpers this repo has, and the build copies them', () => {
+    const repo = new URL('../../', import.meta.url).pathname;
+    for (const name of AGENT_TOOLS) expect(existsSync(join(repo, 'scripts', name))).toBe(true);
+    const build = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).scripts.build as string;
+    expect(build).toContain('dist/agent-bin');
   });
 });

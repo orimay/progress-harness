@@ -1036,18 +1036,16 @@ describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
 describe('the commit protocol lives in the doc the task worker reads, not in spawn prose', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('names scripts/jj-commit and its absolute-path invocation', () => {
+  it('names jj-commit as a command on PATH, never by a machine path', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('scripts/jj-commit');
-    expect(text).toContain(
-      '/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/scripts/jj-commit',
-    );
+    expect(text).toContain('on your PATH beside `guide`');
+    expect(text).not.toMatch(/\/Users\/|\/home\//);
   });
 
-  it('names the per-package-repo rule and that the monorepo root is in no repo', () => {
+  it('names the per-package-repo rule and that a workspace root may be in no repo', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('REPOS ARE PER-PACKAGE');
-    expect(text).toContain('is in NO repo');
+    expect(text).toContain('REPOS MAY BE PER-PACKAGE');
+    expect(text).toContain('in no repo at all');
     expect(text).toContain('jj root');
   });
 

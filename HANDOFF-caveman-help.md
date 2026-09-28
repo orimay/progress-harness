@@ -4,7 +4,7 @@
 Свежему агенту (новый чат). Моя сессия упёрлась в предел контекста на середине большой механической правки. Всё ниже проверено фактом, не по памяти.
 
 ## Репозиторий и VCS
-- Путь: `/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness`
+- Путь: `vscode-ext/progress-harness`
 - VCS = **jj** (не git). Все команды: префикс `JJ_EDITOR=true`, никогда интерактивных форм. `jj st` / `jj log -n 15` / `jj diff`. Коммит только конкретного файла: `jj commit --tool true -i <file> -m "..."` (или `jj file untrack` — не угадывать, смотри `jj st`).
 - **Рабочая копия ТОЛЬКО юзера — 6 файлов + 1 удаление:** `package.json`, `src/extension/harness.ts` (правки против теста), `src/extension/profiles.ts`, `src/extension/vision-runner.ts`, `src/extension/vision-runner.test.ts`, `src/extension/fallback-wiring.test.ts` (новый), `src/extension/llm.ts` (удалён). Это ЧУЖОЙ WIP — **НЕ трогать, НЕ коммитить, НЕ удалять**. Работать только в `src/tracker/step.ts`, `src/tracker/supervisor.ts`, `src/extension/index.ts` и их тестах.
 - Сначала покажи пользователю своё собственное первое `jj st`, чтобы обе стороны видели, что WIP не тронут.

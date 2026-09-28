@@ -5,8 +5,8 @@
 #   sh vscode-ext/progress-harness/scripts/jj-commit-hunks.test.sh
 set -u
 
-# Invoked by ABSOLUTE PATH, and the bin/ directory is deliberately NOT added to PATH: that is how
-# a worker has to call it, because the plugin's bin/ is not on an agent's PATH.
+# Invoked by path with scripts/ deliberately NOT on PATH, so the sibling `jj-commit` must be found
+# by location, as it is when a human runs it from the repo.
 CMD="$(cd "$(dirname "$0")" && pwd)/jj-commit-hunks"
 
 pass=0

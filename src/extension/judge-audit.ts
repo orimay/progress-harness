@@ -2,7 +2,7 @@
  * THE JUDGE'S FAILED SPAWNS, REMEMBERED — who refused to rule and why, so the next ruling does not
  * pay the same dead spawn to find out the same thing.
  *
- * MEASURED 2026-09-23 (`.guide/harness.log` in `~/Projects/private`): the judge exited 1 with an
+ * MEASURED 2026-09-23 (the workspace's `.guide/harness.log`): the judge exited 1 with an
  * Anthropic API error on stderr (`err_fae2fede`, `err_78849f99`, `err_896d8b6a`, `err_fec07be9`)
  * and nothing on stdout. Four runs of one healthy task each paid the same dead spawn, and the task
  * was parked on a question about ITSELF. The failure is invisible to a pre-spawn probe — the pair

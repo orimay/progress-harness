@@ -5,7 +5,7 @@
 /**
  * Headless activation smoke of the BUILT extension bundle against the LIVE tracker daemon.
  * Run with the repo root as PROGRESS_HARNESS_ROOT (or the first workspace folder on this machine).
- *     node scripts/activation-smoke.mjs /Users/dmitriibaranov/Projects/private
+ *     node scripts/activation-smoke.mjs <workspace>
  *
  * Exits 0 with a readable board snapshot when the real daemon is up; exits 1 on any error,
  * including an `ERROR` line in the extension's output channel.

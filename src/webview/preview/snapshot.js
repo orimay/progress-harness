@@ -15,7 +15,7 @@
   // The root picker's list, in the order the host enumerates it: the current folder, then parents
   // that hold a .guide (nearest first), then children that hold one (nearest first).
   const noroot = q.get('noroot') === '1';
-  const repo = '/Users/dmitriibaranov/Projects/private';
+  const repo = '/work/project';
   const here = noroot ? `${repo}/vscode-ext/progress-harness/src` : repo;
   const roots = noroot
     ? [

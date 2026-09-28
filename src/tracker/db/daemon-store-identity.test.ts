@@ -17,7 +17,7 @@ import {
  * board of zeros over a tracker holding 32 tasks (user report, 2026-09-19).
  */
 describe('servesThisStore', () => {
-  const ROOT = '/Users/x/Projects/private';
+  const ROOT = '/work/project';
 
   it('adopts the port when a process holding THIS store listens on it', async () => {
     expect(
@@ -83,7 +83,7 @@ describe('servesThisStore', () => {
  * 2026-08-19 corruption shape.
  */
 describe('daemonPidsForStore when the process table cannot be read', () => {
-  const ROOT = '/Users/x/Projects/private';
+  const ROOT = '/work/project';
   const LINE = `57918 surreal start --bind 127.0.0.1:27184 surrealkv:${ROOT}/.guide/db`;
 
   it('retries a failing `ps` instead of reporting the store unheld', async () => {

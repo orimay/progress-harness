@@ -55,7 +55,7 @@ function run(root: string, argv: string[]) {
 
 const IDE_BLOCK =
   '<ide_opened_file>The user opened the file ' +
-  '/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/src/shared/protocol.ts ' +
+  '/work/project/vscode-ext/progress-harness/src/shared/protocol.ts ' +
   'in the IDE. This may or may not be related to the current task.</ide_opened_file>';
 
 /** One queued mid-turn interjection, in the shape Claude Code records it. */

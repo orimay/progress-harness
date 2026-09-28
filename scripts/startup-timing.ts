@@ -1,7 +1,7 @@
 // Read-only startup timing of the board's cold path against the LIVE tracker daemon: what the host
 // pays between `activated` and the first populated board frame. Does NOT call `activate()` — that
 // reaps and adopts the live window's workers — so the bundle is only loaded, never activated.
-// Run: cd vscode-ext/progress-harness && node_modules/.bin/jiti scripts/startup-timing.ts /Users/dmitriibaranov/Projects/private
+// Run: cd vscode-ext/progress-harness && node_modules/.bin/jiti scripts/startup-timing.ts <workspace>
 import Module, { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { resolve } from 'node:path';
