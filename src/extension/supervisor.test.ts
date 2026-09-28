@@ -250,8 +250,8 @@ describe('the case file and the judge’s own command line', () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
       expect(prompt).toContain('No builds, no tests');
-      expect(prompt).toContain('write output into the tree the worker uses');
-      expect(prompt).toContain('Rule "release" with the exact command');
+      expect(prompt).toContain('write output into tree worker uses');
+      expect(prompt).toContain('Rule "release", exact command');
       expect(prompt).not.toContain('run the check it was supposed to make pass');
     }
   });
@@ -262,7 +262,7 @@ describe('the case file and the judge’s own command line', () => {
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
       expect(prompt).toContain('still holds its task, still works in this tree');
       expect(prompt).toContain('its commit carries your change as its own');
-      expect(prompt).toContain('evicts the worker from its task');
+      expect(prompt).toContain('evicts worker from its task');
       expect(prompt).toContain('Change still worth that cost');
       expect(prompt).not.toMatch(/\bgit\b/);
       expect(prompt).toContain('guide-show <task-id>');

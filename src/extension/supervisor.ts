@@ -585,8 +585,8 @@ export const JUDGE_TRACKER_COMMAND = 'guide-show';
 const JUDGE_COMMAND_RULES = [
   `- Already in the workspace.`,
   `- Tracker read: \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`) — page, criteria, work log. Read-only.`,
-  '- You READ. You change nothing. Write/Edit not loaded, `guide` denied, shell is for reading. Why: the worker still holds its task, still works in this tree. Your edit lands under it unannounced — its next check runs on a tree it did not make, its commit carries your change as its own, nobody verifies it. A tracker write evicts the worker from its task mid-run; the host writes the tracker once the worker is gone. Change still worth that cost (task outcome no longer matters, say)? Make it. Name what you changed, and why, in "note".',
-  '- No builds, no tests (`tsc`, `npm test`, `vitest`…). They outlast your time budget and write output into the tree the worker uses. The worker has the time — it runs them. Criterion needs one? Rule "release" with the exact command in "note". Never "stop" only because you did not run it.',
+  '- You READ. You change nothing. Write/Edit not loaded, `guide` denied, shell for reading. Why: worker still holds its task, still works in this tree. Your edit lands under it unannounced — its next check runs on tree it did not make, its commit carries your change as its own, nobody verifies it. Tracker write evicts worker from its task mid-run; host writes tracker once worker gone. Change still worth that cost (task outcome no longer matters, say)? Make it. Name what changed, and why, in "note".',
+  '- No builds, no tests (`tsc`, `npm test`, `vitest`…). They outlast your time budget, write output into tree worker uses. Worker has the time — it runs them. Criterion needs one? Rule "release", exact command in "note". Never "stop" only because you did not run it.',
 ];
 
 /**
