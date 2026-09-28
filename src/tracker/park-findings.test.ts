@@ -86,7 +86,7 @@ describe('park: an agent files a finding', () => {
         '{"role":"triage"}',
       ]);
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain('waiting for the user to approve it');
+      expect(result.stdout).toContain('waiting for user to approve it');
       expect(result.stdout).not.toContain('"page":"triage"');
       const [parked] = messages(result.stdout);
       expect(parked?.author).toBe('agent');
@@ -116,7 +116,7 @@ describe('park: an agent files a finding', () => {
       ]);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('autoaccept is on, so it is queued for triage');
-      expect(result.stdout).toContain('This is a FINDING an agent parked');
+      expect(result.stdout).toContain('This is FINDING agent parked');
       const [parked] = messages(result.stdout);
       expect(parked?.approved_at).toBeDefined();
       expect(parked?.triage_started_at).toBeDefined();
@@ -130,7 +130,7 @@ describe('findings: the user approves, dismisses and sets policy', () => {
     'refuses an approval that does not come from the user',
     () => {
       const result = step(['{"page":"findings","approve":["find01"]}'], PARKED);
-      expect(result.stdout).toContain("the USER's decisions");
+      expect(result.stdout).toContain("USER's decisions");
       expect(messages(result.stdout)[0]?.approved_at).toBeUndefined();
     },
     TEST_TIMEOUT_MS,
@@ -278,7 +278,7 @@ describe('findings: the user takes an approval back, or holds a finding', () => 
     'refuses a hold that does not come from the user',
     () => {
       const result = step(['{"page":"findings","hold":["find01"]}'], PARKED);
-      expect(result.stdout).toContain("the USER's decisions");
+      expect(result.stdout).toContain("USER's decisions");
       expect(messages(result.stdout)[0]?.finding_held_at).toBeUndefined();
     },
     TEST_TIMEOUT_MS,

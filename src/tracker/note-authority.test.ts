@@ -102,7 +102,7 @@ describe('notes carry their author, and the reader is told which one governs', (
     expect(show.out).toMatch(/\[dx[0-9a-f]{6}\] agent \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z: first finding/);
     expect(show.out).toMatch(/\[dx[0-9a-f]{6}\] USER \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z: use the new API/);
     expect(show.out).toContain('newer outranks older');
-    expect(show.out).toContain('a USER note outranks');
+    expect(show.out).toContain('USER note outranks');
   });
 
   it('hides a retired note behind one line, and prints it only when asked', async () => {

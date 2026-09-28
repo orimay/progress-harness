@@ -88,7 +88,7 @@ describe('questions page', () => {
 
     expect(code).toBe(0);
     expect(out).toContain('STEP {"page":"questions"}');
-    expect(out).toContain('2 unresolved question(s) across the tracker');
+    expect(out).toContain('2 unresolved question(s) across tracker');
     for (const [qid, task] of [
       [qAlpha, alpha],
       [qBeta, beta],
@@ -170,11 +170,11 @@ describe('questions page', () => {
 
     const read = await step(db, { page: 'questions', question: answered });
     expect(read.code).toBe(0);
-    expect(read.out).toContain('answered by the user: yes, ship it');
+    expect(read.out).toContain('answered by user: yes, ship it');
 
     const readSettled = await step(db, { page: 'questions', question: settled });
     expect(readSettled.code).toBe(0);
-    expect(readSettled.out).toContain("settled on evidence (NOT the user's words): it does");
+    expect(readSettled.out).toContain("settled on evidence (NOT user's words): it does");
     expect(readSettled.out).toContain('determined by: db/schema.ts defines it');
   });
 
@@ -209,7 +209,7 @@ describe('questions page', () => {
     expect(answered.out).toContain(`✓ answer recorded on ${shortId(task.id)} ${qid}`);
 
     // And the task-side payload the read form prints goes to the owning task.
-    const goTo = payloadAfter(read.out, 'Go to the task');
+    const goTo = payloadAfter(read.out, 'Go to task');
     expect(goTo).toStrictEqual({ page: 'show', task: shortId(task.id) });
   });
 });

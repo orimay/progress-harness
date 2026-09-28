@@ -201,12 +201,12 @@ describe('lane discipline for harness workers', () => {
       ],
     };
     const built = await step(db, complete);
-    expect(built.out.join('\n')).toContain('Next in the pool');
+    expect(built.out.join('\n')).toContain('Next in pool');
 
     process.env.HARNESS_WORKER = 'validate';
     const validated = await step(db, { ...complete, evidence: 're-ran the check myself' });
     expect(validated.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
-    expect(validated.out.join('\n')).not.toContain('Next in the pool');
+    expect(validated.out.join('\n')).not.toContain('Next in pool');
   });
 });

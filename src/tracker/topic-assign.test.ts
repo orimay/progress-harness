@@ -136,7 +136,7 @@ describe('searching the index against one task', () => {
     const task = await seedTask();
     const { code, out } = await step({ page: 'topic', task: shortId(task.id) });
     expect(code).toBe(0);
-    expect(out).toContain('the index is empty');
+    expect(out).toContain('index is empty');
   });
 
   it('refuses a task id that names nothing, and writes nothing', async () => {
@@ -235,7 +235,7 @@ describe('the four moments the worker is told to look', () => {
 
     const { out } = await step({ page: 'start', task: sid });
     const listing = out.slice(out.indexOf('Topics — '));
-    expect(listing).toContain('Topics — 5 tag(s) in the index.');
+    expect(listing).toContain('Topics — 5 tag(s) in index.');
     for (const { tag, text } of [
       { tag: UI_TAG, text: UI_TEXT },
       { tag: PROSE_TAG, text: PROSE_TEXT },
@@ -247,7 +247,7 @@ describe('the four moments the worker is told to look', () => {
     expect(listing.split('\n').find(l => l.includes(UI_TAG))).toContain('(on this task)');
     // One sentence: look a tag up before working on its subject, and the call that reads one.
     expect(listing).toContain(
-      'before you work on a subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.',
+      'before you work on subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.',
     );
     // The set call offers every tag the task does not carry yet.
     const assign = listing.split('\n').find(l => l.includes('"tags":['));

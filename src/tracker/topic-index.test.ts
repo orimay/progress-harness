@@ -125,7 +125,7 @@ describe('AC2 — the index enumerates itself', () => {
   it('says the index is empty rather than printing nothing', async () => {
     const { code, out } = await step({ page: 'topic' });
     expect(code).toBe(0);
-    expect(out).toContain('the index is empty');
+    expect(out).toContain('index is empty');
   });
 
   it('says so when a named tag has nothing filed under it', async () => {

@@ -98,7 +98,7 @@ describe('inbox page', () => {
     'refuses an agent the write',
     () => {
       const result = step(['{"page":"inbox","edit":"user01","text":"changed"}'], WAITING);
-      expect(result.stdout).toContain("the USER's moves");
+      expect(result.stdout).toContain("USER's moves");
       expect(message(result.stdout, 'user01')?.text).toBe('add a dark mode');
     },
     TEST_TIMEOUT_MS,
@@ -151,7 +151,7 @@ describe('inbox page', () => {
         ],
         TRIAGING,
       );
-      expect(result.stdout).toContain('✓ released msg:user01 — back in the triage queue');
+      expect(result.stdout).toContain('✓ released msg:user01 — back in triage queue');
       expect(message(result.stdout, 'user01')?.user_hold_at).toBeUndefined();
     },
     TEST_TIMEOUT_MS,
@@ -162,7 +162,7 @@ describe('inbox page', () => {
     () => {
       const result = step(['{"page":"inbox","delete":"user01","fromUser":true}'], WAITING);
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain('msg:user01 will be removed from the triage queue for good');
+      expect(result.stdout).toContain('msg:user01 will be removed from triage queue for good');
       expect(result.stdout).toContain('Nothing is removed yet.');
       expect(result.stdout).toContain('"delete":"user01","confirm":true');
       expect(message(result.stdout, 'user01')?.text).toBe('add a dark mode');
@@ -188,7 +188,7 @@ describe('inbox page', () => {
     'refuses an agent the delete',
     () => {
       const result = step(['{"page":"inbox","delete":"user01","confirm":true}'], WAITING);
-      expect(result.stdout).toContain("the USER's moves");
+      expect(result.stdout).toContain("USER's moves");
       expect(message(result.stdout, 'user01')?.text).toBe('add a dark mode');
     },
     TEST_TIMEOUT_MS,

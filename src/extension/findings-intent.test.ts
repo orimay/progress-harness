@@ -175,7 +175,7 @@ describe('the Findings tab, through the findings page', () => {
     await send({ type: 'approveFinding', findingId });
     const triage = await run('{"role":"triage"}');
     expect(triage.out).toContain('foo.ts:42 crashes on empty input');
-    expect(triage.out).toContain('The user added context to it');
+    expect(triage.out).toContain('User added context to it');
     expect(triage.out).toContain('only on Windows paths');
   });
 

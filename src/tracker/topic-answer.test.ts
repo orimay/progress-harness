@@ -163,7 +163,7 @@ describe('before the question is asked at all', () => {
     // The form a worker lands on when it sends `question` before it has written the ask.
     const { out } = await step({ page: 'question', task: shortId(task.id) });
     expect(out).toContain(UI_TEXT);
-    expect(out).toContain('read against your ask before the user is');
+    expect(out).toContain('read against your ask before user is');
   });
 
   it('says nothing extra on a task the index carries nothing for', async () => {

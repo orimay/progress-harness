@@ -92,7 +92,7 @@ describe('the skip-the-validator rule, end to end', () => {
     await step(db, { page: 'start', task: sid });
     const { out } = await step(db, complete(sid));
     expect(await stateOf(db, task)).toBe('done');
-    expect(out.join('\n')).toContain('DONE without a validator');
+    expect(out.join('\n')).toContain('DONE without validator');
   });
 
   it('still goes to a validator when the change wrote the test it is checked by', async () => {

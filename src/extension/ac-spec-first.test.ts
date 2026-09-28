@@ -46,7 +46,7 @@ describe('the doctrine itself', () => {
 
   it('is listed in the page index every task and triage brief already carries', () => {
     expect(step).toContain(
-      "['criteria', 'Acceptance criteria as the spec: written first, appended when discovered']",
+      "['criteria', 'Acceptance criteria as spec: written first, appended when discovered']",
     );
   });
 });

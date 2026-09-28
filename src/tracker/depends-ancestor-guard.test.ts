@@ -91,7 +91,7 @@ describe('depends refuses an edge onto a parent or ancestor', () => {
 
     expect(code).toBe(1);
     expect(out).toContain(`${shortId(p.id)} is ${shortId(c.id)}'s own parent`);
-    expect(out).toContain('a child may never wait on its parent');
+    expect(out).toContain('child may never wait on its parent');
     expect(out).toContain(`${shortId(p.id)} done first`);
     expect(out).toContain(shortId(p.id));
     expect(out).toContain('split');

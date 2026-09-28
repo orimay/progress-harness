@@ -828,7 +828,7 @@ type StepRequest = Static<typeof StepSchema>;
 const SCHEMA_HELP: Record<string, string> = {
   '/acs': '{"help":"acs"} — AC-first: submit all ACs before task work.',
   '/triage': '{"help":"triage"} — AC-first process: extract | link | done.',
-  '/task': '{"help":"task"} — use the short id (e.g. "abc123").',
+  '/task': '{"help":"task"} — use short id (e.g. "abc123").',
   '/page': '{"help":"pages"} — all valid pages.',
 };
 
@@ -938,8 +938,8 @@ function validateStepRequest(
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return {
       valid: false,
-      error: 'request must be a JSON object.',
-      fix: "Start with: step '{}' — every response's STEP line is the template for your next call.",
+      error: 'request must be JSON object.',
+      fix: "Start with: step '{}' — every response's STEP line is template for your next call.",
       help: '{"help":"entry"}',
     };
   }
@@ -978,7 +978,7 @@ function validateStepRequest(
         fix:
           `Your payload is fine — do NOT remove ${undeclared.join(', ')}. ` +
           `${undeclared.length === 1 ? 'It is' : 'They are'} listed under PAGE_FIELDS["${page}"] ` +
-          'but absent from StepSchema.properties (both in src/step.ts); a field must be declared ' +
+          'but absent from StepSchema.properties (both in src/step.ts); field must be declared ' +
           'in BOTH lists.' +
           (alsoUnknown.length > 0
             ? ` Separately, unknown field(s): ${alsoUnknown.join(', ')} — remove those.`
@@ -1045,7 +1045,7 @@ function validateStepRequest(
       error: hint ? `${fullPath} required${hint}` : `${fullPath} required.`,
       fix: containerPath
         ? `Add "${first}": <value> to ${containerPath}.`
-        : `Add "${first}": <value> to fix. Send step '{}' to see what the system expects next.`,
+        : `Add "${first}": <value> to fix. Send step '{}' to see what system expects next.`,
       help,
     };
   }
@@ -1058,10 +1058,10 @@ function validateStepRequest(
     if (field === 'evidence' && looksLikeAcChecks(valueAtInstancePath(raw, err.instancePath))) {
       return {
         valid: false,
-        error: '"evidence" is prose; the per-AC array goes in "acChecks".',
+        error: '"evidence" is prose; per-AC array goes in "acChecks".',
         fix:
-          'MOVE the array, do not retype it: "acChecks": <the array you just sent>, and make ' +
-          '"evidence": "<what you verified, fresh, against the NAMED artifact>" a sentence.',
+          'MOVE array, do not retype it: "acChecks": <the array you just sent>, and make ' +
+          '"evidence": "<what you verified, fresh, against NAMED artifact>" sentence.',
         help: '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       };
     }
@@ -1098,7 +1098,7 @@ function validateStepRequest(
   return {
     valid: false,
     error: `${renderInstancePath(err.instancePath) || 'value'}: ${err.message}`,
-    fix: 'Check the value type and try again.',
+    fix: 'Check value type and try again.',
     help,
   };
 }
@@ -1280,7 +1280,7 @@ const PAGE_EXAMPLES = {
   capture: {
     page: 'capture',
     ask: 'REPLACE ME - what should change, one sentence',
-    verify: 'REPLACE ME - the observable state that proves it is done',
+    verify: 'REPLACE ME - observable state that proves it is done',
     summary: 'REPLACE ME - title, about ten words',
     confirm: true,
   },
@@ -1296,7 +1296,7 @@ function pageExample(page: string): string | undefined {
   const canonical = canonicalPage(page);
   if (!(canonical in PAGE_EXAMPLES)) return undefined;
   const example = PAGE_EXAMPLES[canonical as keyof typeof PAGE_EXAMPLES];
-  return `Ready to send (replace the REPLACE ME values, keep every field): ${JSON.stringify(example)}`;
+  return `Ready to send (replace REPLACE ME values, keep every field): ${JSON.stringify(example)}`;
 }
 
 /** The page(s) that DO read a field — what a misaddressed field's error points the caller at. */
@@ -1380,7 +1380,7 @@ function validatePageFields(
   const lead =
     selfOwner === undefined
       ? ''
-      : `{"page":"${selfOwner}"} is the call you want for "${selfNamed}" — `;
+      : `{"page":"${selfOwner}"} is call you want for "${selfNamed}" — `;
   const leftovers = offenders.filter(f => synonymOnPage(f, accepted) === undefined);
   const renameFix =
     renames.length === 0
@@ -1391,7 +1391,7 @@ function validatePageFields(
       ? ''
       : `Drop ${leftovers.map(f => `"${f}"`).join(', ')} from this call, or send ${
           leftovers.length === 1 ? 'it' : 'each'
-        } to the page that owns it. `;
+        } to page that owns it. `;
   return {
     valid: false,
     error: `${lead}the "${page}" page does not accept ${named.join(', ')} — ${
@@ -1437,7 +1437,7 @@ const TO_STATE: Record<string, TaskState> = {
  * here: closing a task is the completion gate's job (evidence + per-AC verification + an EXECUTED
  * check), and a page that flips the state word instead walks around all of it. */
 const SETTABLE_STATES = Object.keys(TO_STATE).filter(word => word !== 'done');
-const STATE_HELP = `{"help":"state"} = settable states: ${SETTABLE_STATES.join(', ')}. "done" is set by {"page":"complete"} (it runs a check); questions are embedded — use {"page":"question"}.`;
+const STATE_HELP = `{"help":"state"} = settable states: ${SETTABLE_STATES.join(', ')}. "done" is set by {"page":"complete"} (it runs check); questions are embedded — use {"page":"question"}.`;
 
 /** The `STEP {...}` line every response leads with — the next request's exact template. */
 function stepLine(state: Record<string, unknown>): string {
@@ -1692,21 +1692,21 @@ export function printObstaclePrompt(): void {
   if (obstaclePromptPrinted) return;
   obstaclePromptPrinted = true;
   console.log('');
-  console.log('BEFORE YOU RETURN — what got in your way? A tooling trap, a misleading');
-  console.log('error, flaky infrastructure, a blocked path, or anything you found and');
+  console.log('BEFORE YOU RETURN — what got in your way? Tooling trap, misleading');
+  console.log('error, flaky infrastructure, blocked path, or anything you found and');
   console.log('cannot fix in scope: FILE it as tracked work. Saying it only in your final');
   console.log('message does NOT count — that message is read once and gone, and an');
-  console.log('intermediate one never reaches the parent at all.');
+  console.log('intermediate one never reaches parent at all.');
   console.log(
-    '  Fits an existing task (preferred): {"page":"enrich","task":"<id>","note":"<what happened, how to reproduce, what it cost>"}',
+    '  Fits existing task (preferred): {"page":"enrich","task":"<id>","note":"<what happened, how to reproduce, what it cost>"}',
   );
   console.log(
     '  Nothing can carry it:              {"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true}',
   );
   console.log(
-    '  NOT {"page":"extend"} / {"page":"split"} — those add a SUBTASK to the task you just',
+    '  NOT {"page":"extend"} / {"page":"split"} — those add SUBTASK to task you just',
   );
-  console.log('  did, and a child that is not done blocks its completion. capture files at ROOT.');
+  console.log('  did, and child that is not done blocks its completion. capture files at ROOT.');
   console.log('Nothing got in your way? Then there is nothing to file — return.');
 }
 
@@ -1745,8 +1745,8 @@ function parkedRefusal(state: Record<string, unknown>, sid: string): number {
   return promptError(
     state,
     `${sid} has unresolved question(s) — it is non-actionable until they resolve.`,
-    `If it is a genuine USER decision, answer first: {"page":"answer","task":"${sid}","question":"<id shown in the questions block>","answer":"<their words>"}. If recorded evidence or the code ALREADY determines it, settle it yourself: {"page":"question","task":"${sid}","question":"<id>","settled":"<what the evidence determines>","evidence":"<what determined it>"}.`,
-    '{"help":"question"} = park / move / revise / settle · {"help":"answer"} = record the user\'s answer.',
+    `If it is genuine USER decision, answer first: {"page":"answer","task":"${sid}","question":"<id shown in questions block>","answer":"<their words>"}. If recorded evidence or code ALREADY determines it, settle it yourself: {"page":"question","task":"${sid}","question":"<id>","settled":"<what evidence determines>","evidence":"<what determined it>"}.`,
+    '{"help":"question"} = park / move / revise / settle · {"help":"answer"} = record user\'s answer.',
   );
 }
 
@@ -1759,7 +1759,7 @@ async function resolveTask(
     const task = await findTaskByShortId(db, ref.replace(/^task:/, ''));
     return task
       ? { task }
-      : { error: `task "${ref}" not found. Send {"task":"<short-id>"} with the correct id.` };
+      : { error: `task "${ref}" not found. Send {"task":"<short-id>"} with correct id.` };
   }
   const active = await activeTask(db);
   return active
@@ -1798,7 +1798,7 @@ async function noWorkPage(db: Surreal, msg: MessageRecord, sid: string): Promise
     }
   }
   console.log('');
-  console.log('Send the line below (copy-paste) to COMMIT the zero-work verdict, with "reason"');
+  console.log('Send line below (copy-paste) to COMMIT zero-work verdict, with "reason"');
   console.log('replaced by WHY this message owes no outcome — it is required, and it is the only');
   console.log('thing that will distinguish this message from one destroyed without triage:');
   console.log('');
@@ -1806,7 +1806,7 @@ async function noWorkPage(db: Surreal, msg: MessageRecord, sid: string): Promise
     `  {"page":"no-work","message":"${sid}","acs":[],"triage":"done","no_work":true,"reason":"<why this message owes no work>"}`,
   );
   console.log('');
-  console.log('After commit, the message is processed + addressed, and the next queue item shows.');
+  console.log('After commit, message is processed + addressed, and next queue item shows.');
   console.log('');
   console.log('{"help":"triage"} = AC-first process. {"help":"contract"} = rules.');
   return 0;
@@ -1927,9 +1927,9 @@ function acCheckProblem(entry: AcCheck): string | undefined {
   if (checked === '') return 'no "checked" — say what you actually ran, read or looked at.';
   if (result === '') return 'no "result" — say what that check showed.';
   if (checked.length < 10 || vacuous(checked))
-    return `"checked": "${checked}" names no actual check — a command, a file+lines, a screen you looked at.`;
+    return `"checked": "${checked}" names no actual check — command, file+lines, screen you looked at.`;
   if (result.length < 10 || vacuous(result))
-    return `"result": "${result}" states no outcome — what did the check actually show?`;
+    return `"result": "${result}" states no outcome — what did check actually show?`;
   if (vacuous(result.replace(/^(the |it |this )/, '')))
     return `"result": "${result}" states no outcome.`;
   return undefined;
@@ -2008,7 +2008,7 @@ async function renderRepeatPrecedent(db: Surreal, m: MessageRecord, msgSid: stri
     if (!bare) return;
     // A first-of-its-kind bare word: no precedent to inherit, but the same reading is owed.
     console.log(
-      `This message is ONE WORD, so it states no demand by itself — do not guess one. Read what it follows: {"page":"chain","message":"${msgSid}","depth":6}, and judge it against the task that conversation was about. It may well be a real ask in shorthand.`,
+      `This message is ONE WORD, so it states no demand by itself — do not guess one. Read what it follows: {"page":"chain","message":"${msgSid}","depth":6}, and judge it against task that conversation was about. It may well be real ask in shorthand.`,
     );
     console.log('');
     return;
@@ -2026,7 +2026,7 @@ async function renderRepeatPrecedent(db: Surreal, m: MessageRecord, msgSid: stri
     const carriers = await getTasksLinkingMessage(db, prior.id);
     const verdict =
       prior.processed_at === undefined
-        ? 'still in the queue'
+        ? 'still in queue'
         : carriers.length > 0
           ? `carried by ${carriers.map(t => shortId(t.id)).join(', ')}`
           : 'closed as zero work, carrying no task';
@@ -2034,22 +2034,22 @@ async function renderRepeatPrecedent(db: Surreal, m: MessageRecord, msgSid: stri
   }
   console.log('');
   console.log(
-    'The same body must not collect two different verdicts. If this arrival says nothing the earlier one did not, record that in one call instead of re-triaging it:',
+    'Same body must not collect two different verdicts. If this arrival says nothing earlier one did not, record that in one call instead of re-triaging it:',
   );
   console.log(
     `  {"page":"triage","message":"${msgSid}","covered_by":"msg:${shortId(earlier[earlier.length - 1].id)}"}`,
   );
   console.log(
-    `  — that links this message to whatever covers it and takes it out of the queue.${
+    `  — that links this message to whatever covers it and takes it out of queue.${
       bare
-        ? ' This body is ONE WORD, so it carries no intent of its own: what decides is the conversation it sits in — read it with {"page":"chain","message":"' +
+        ? ' This body is ONE WORD, so it carries no intent of its own: what decides is conversation it sits in — read it with {"page":"chain","message":"' +
           msgSid +
           '","depth":6} before either exit.'
         : ''
     }`,
   );
   console.log(
-    'If the chain shows it IS asking for something new, triage it normally below and say what changed.',
+    'If chain shows it IS asking for something new, triage it normally below and say what changed.',
   );
   console.log('');
 }
@@ -2063,17 +2063,17 @@ async function renderFindingProvenance(db: Surreal, m: MessageRecord): Promise<v
   const from = m.task_context ? ` while working on task ${shortId(m.task_context)}` : '';
   console.log('');
   console.log(
-    `This is a FINDING an agent parked${from} (kind: ${m.finding_kind ?? 'other'}), not the user's words.`,
+    `This is FINDING agent parked${from} (kind: ${m.finding_kind ?? 'other'}), not user's words.`,
   );
   if (m.finding_note) {
-    console.log("The user added context to it — weigh it as the user's words:");
+    console.log("User added context to it — weigh it as user's words:");
     console.log(`  ${m.finding_note.split('\n').join('\n  ')}`);
   }
   const { policy } = await readFindingSettings(db);
   if (policy === '') return;
   for (const line of findingPolicyLines(policy)) console.log(line);
   console.log(
-    'Apply it: a finding the policy says to ignore gets "no_work": true with the policy as "reason".',
+    'Apply it: finding policy says to ignore gets "no_work": true with policy as "reason".',
   );
 }
 
@@ -2134,35 +2134,35 @@ async function renderTriagePage(
     );
     console.log('');
     console.log(
-      'A request expects WORK DONE, not research. Each AC names the outcome the USER will see',
+      'Request expects WORK DONE, not research. Each AC names outcome USER will see',
     );
     console.log(
-      '("the Harness shows topic rules and lets me add one"), never a step toward it ("compare X',
+      '("Harness shows topic rules and lets me add one"), never step toward it ("compare X',
     );
     console.log(
-      'with Y", "decide whether…", "fix or file"). Research the ask needs is filed AS A TASK',
+      'with Y", "decide whether…", "fix or file"). Research ask needs is filed AS TASK',
     );
     console.log(
-      "(extract it), never written as the message's criteria. A message with criteria but no",
+      "(extract it), never written as message's criteria. Message with criteria but no",
     );
     console.log(
-      'linked task is not triaged — the tracker sends it back here. Only no_work keeps it out.',
+      'linked task is not triaged — tracker sends it back here. Only no_work keeps it out.',
     );
     console.log('');
     console.log(
-      'An AC is a demand — something the task will be VERIFIED against ("the app matches the proto",',
+      'AC is demand — something task will be VERIFIED against ("app matches proto",',
     );
     console.log(
-      '"messages land in the table"). A dev-server note, a finding, or other background info is NOT',
+      '"messages land in table"). Dev-server note, finding, or other background info is NOT',
     );
     console.log(
-      'an AC — never put it in acs[]. It belongs on the task as context instead: {"page":"enrich"}',
+      'AC — never put it in acs[]. It belongs on task as context instead: {"page":"enrich"}',
     );
     console.log(
-      'after extract/link, or {"page":"discovery"} for an investigation finding. Example of the',
+      'after extract/link, or {"page":"discovery"} for investigation finding. Example of the',
     );
     console.log(
-      'mistake: "Note dev-server access: app runs at https://localhost:3000/..." is context, not a demand.',
+      'mistake: "Note dev-server access: app runs at https://localhost:3000/..." is context, not demand.',
     );
     console.log('');
     console.log(
@@ -2182,23 +2182,23 @@ async function renderTriagePage(
       );
       console.log('');
       console.log(
-        '  Go do the real work (edit files, write code), then come back and resolve the AC:',
+        '  Go do real work (edit files, write code), then come back and resolve AC:',
       );
       console.log('');
-      console.log('  To create a new tracked task for this AC:');
+      console.log('  To create new tracked task for this AC:');
       console.log(
         '    {"page":"triage","message":"<id>","ac":<N>,"triage":"extract","ask":"...","verify":"<file+command>","summary":"...","confirm":true}',
       );
       console.log('');
-      console.log('  To link AC to an existing task that already covers it:');
+      console.log('  To link AC to existing task that already covers it:');
       console.log(
         '    {"page":"triage","message":"<id>","ac":<N>,"triage":"link","tasks":["<task-id>"]}',
       );
       console.log('');
       console.log(
-        '  Unclear? Create the task ANYWAY, then attach the question(s) to it — the task is what',
+        '  Unclear? Create task ANYWAY, then attach question(s) to it — task is what',
       );
-      console.log('  the question hangs on, so extract first and ask second:');
+      console.log('  question hangs on, so extract first and ask second:');
       console.log(
         '    {"page":"question","task":"<the id extract just printed>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}',
       );
@@ -2215,17 +2215,17 @@ async function renderTriagePage(
       );
       console.log('');
       console.log(
-        '  Any measurement you write into the task carries its status: OBSERVED (say HOW) ·',
+        '  Any measurement you write into task carries its status: OBSERVED (say HOW) ·',
       );
       console.log(
-        '  HYPOTHESIS (the executor re-derives it) · counts DATED and a LOWER BOUND (re-run them).',
+        '  HYPOTHESIS (executor re-derives it) · counts DATED and LOWER BOUND (re-run them).',
       );
       console.log('');
       console.log(
         '{"help":"triage"} explains AC-first. {"help":"extract"} = fields. {"help":"link"} = linking.',
       );
       console.log(
-        '{"help":"evidence"} = what a claim may say. {"help":"traps"} = named traps. {"help":"contract"} = rules.',
+        '{"help":"evidence"} = what claim may say. {"help":"traps"} = named traps. {"help":"contract"} = rules.',
       );
     } else {
       console.log(
@@ -2246,10 +2246,10 @@ async function renderTriagePage(
  */
 async function triageRuleLines(db: Surreal, msgSid: string): Promise<string[]> {
   return [
-    'States a STANDING RULE (a convention for all later work, e.g. "all testing must be black-box only")?',
-    'File it into the topic index on any triage call — a rule-only message pairs it with the zero-work close:',
-    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"standing rule, filed to the topic index","rule":{"tags":["<tag>"],"text":"<Short declarative title>\\n<the full rule>"}}`,
-    '  Several rules in one message: send "rule" as an array, one {"tags","text"} each.',
+    'States STANDING RULE (convention for all later work, e.g. "all testing must be black-box only")?',
+    'File it into topic index on any triage call — rule-only message pairs it with zero-work close:',
+    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"standing rule, filed to topic index","rule":{"tags":["<tag>"],"text":"<Short declarative title>\\n<the full rule>"}}`,
+    '  Several rules in one message: send "rule" as array, one {"tags","text"} each.',
     ...(await ruleWritingLines(db)),
     '',
   ];
@@ -2262,16 +2262,16 @@ async function triageRuleLines(db: Surreal, msgSid: string): Promise<string[]> {
  */
 async function guidanceLines(db: Surreal, msgSid: string): Promise<string[]> {
   return [
-    'GUIDANCE FOR AGENTS — the user wrote this on the Harness Guidance tab. It is standing guidance,',
-    'not a request for work. Split it into topic-index entries YOURSELF (the user gave no tag or',
-    'title), file them, and close the message in the same call.',
+    'GUIDANCE FOR AGENTS — user wrote this on Harness Guidance tab. It is standing guidance,',
+    'not request for work. Split it into topic-index entries YOURSELF (user gave no tag or',
+    'title), file them, and close message in same call.',
     '  ENTRIES — one per independent rule. Two unrelated instructions are two entries; one rule with',
     '    its reasons and examples is one entry.',
     ...(await ruleWritingLines(db)),
     'Send every entry in ONE call:',
-    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"guidance filed to the topic index","rule":[{"tags":["<tag>"],"text":"<Title>\\n<the rule>"}]}`,
-    'Part of it asks for work instead of stating a rule? Triage that part as usual, and send "rule"',
-    'on the same call.',
+    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"guidance filed to topic index","rule":[{"tags":["<tag>"],"text":"<Title>\\n<the rule>"}]}`,
+    'Part of it asks for work instead of stating rule? Triage that part as usual, and send "rule"',
+    'on same call.',
   ];
 }
 
@@ -2284,30 +2284,30 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
   const byTag = groupTopicEntriesByTag(await listAllTopicEntries(db));
   const tags = [...byTag.keys()].sort();
   return [
-    '  TAGS — reuse first. Test each candidate: would an agent about to do this kind of work look',
+    '  TAGS — reuse first. Test each candidate: would agent about to do this kind of work look',
     '    under it, and does it keep unrelated rules out?',
-    '    Give a rule SEVERAL tags when it governs several subjects an agent would look under',
+    '    Give rule SEVERAL tags when it governs several subjects agent would look under',
     '    separately ("Touch targets are 44px or larger" is both "mobile-app/ui" and "a11y");',
-    '    a task carrying any of them is briefed with it. One tag when one subject covers it.',
-    '    A new tag is lowercase-hyphenated, one subject, broad enough to gather more rules: "test",',
-    '    not "blackbox-test-for-login", not "code". Scope it "<area>/<subject>" only when the rule',
+    '    task carrying any of them is briefed with it. One tag when one subject covers it.',
+    '    New tag is lowercase-hyphenated, one subject, broad enough to gather more rules: "test",',
+    '    not "blackbox-test-for-login", not "code". Scope it "<area>/<subject>" only when rule',
     '    holds for one area alone ("mobile-app/ui"). Never vague ("misc", "important",',
-    '    "general"), never about the index ("rule", "topic", "guidance"), never a plural or scope',
-    '    twin of a tag below.',
-    '  TITLE — the first line, 100 characters at most: the rule itself as a declarative statement',
-    '    ("Tests are black-box only"), never a heading ("Testing", "About tests").',
-    '  RULE — the lines under the title: what to do and when it applies, with the user\'s reason',
-    '    when they gave one. Imperative and checkable, in the user\'s terms; add nothing they did',
+    '    "general"), never about index ("rule", "topic", "guidance"), never plural or scope',
+    '    twin of tag below.',
+    '  TITLE — first line, 100 characters at most: rule itself as declarative statement',
+    '    ("Tests are black-box only"), never heading ("Testing", "About tests").',
+    '  RULE — lines under title: what to do and when it applies, with user\'s reason',
+    '    when they gave one. Imperative and checkable, in user\'s terms; add nothing they did',
     '    not say.',
     tags.length === 0
-      ? '  The index has no tags yet — every tag you send is new.'
-      : '  Tags in the index — entries · first title:',
+      ? '  Index has no tags yet — every tag you send is new.'
+      : '  Tags in index — entries · first title:',
     ...tags.map(tag => {
       const entries = byTag.get(tag) ?? [];
       return `    "${tag}" (${entries.length}) — ${entries[0] ? topicTitleWithTags(entries[0]) : ''}`;
     }),
-    `  Trigger tags name a moment, not a subject: ${TRIGGER_TAGS.map(t => `"${t}"`).join(', ')} — read on`,
-    '    every question a worker raises, whatever its task\'s tags. File under it a rule that',
+    `  Trigger tags name a moment, not subject: ${TRIGGER_TAGS.map(t => `"${t}"`).join(', ')} — read on`,
+    '    every question worker raises, whatever its task\'s tags. File under it rule that',
     '    should settle questions.',
   ];
 }
@@ -2354,7 +2354,7 @@ async function answerOffHeadMessage(
     return promptError(
       echo,
       `no message msg:${named} exists — nothing was triaged and nothing was written.`,
-      `Check the id against what recorded it. Any message that does exist prints with {"page":"chain","message":"${named}"}. Do NOT retarget this payload at another id to make it go through.`,
+      `Check id against what recorded it. Any message that does exist prints with {"page":"chain","message":"${named}"}. Do NOT retarget this payload at another id to make it go through.`,
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -2377,14 +2377,14 @@ async function answerOffHeadMessage(
       console.log('');
       console.log('Nothing further is owed on this message. Report and end your turn.');
       console.log(
-        `If it genuinely needs judging again, put it back in the queue first: {"page":"retriage","messages":["${named}"],"confirm":true}.`,
+        `If it genuinely needs judging again, put it back in queue first: {"page":"retriage","messages":["${named}"],"confirm":true}.`,
       );
       return 0;
     }
     return promptError(
       echo,
-      `msg:${named} is already ${disposition} — it left the queue before this call, so nothing here was written. ${where}`,
-      `Read what landed with {"page":"chain","message":"${named}"} and add anything missing to the task above via {"page":"enrich"}. If the message really does need a fresh verdict: {"page":"retriage","messages":["${named}"],"confirm":true}, then step '{}'.`,
+      `msg:${named} is already ${disposition} — it left queue before this call, so nothing here was written. ${where}`,
+      `Read what landed with {"page":"chain","message":"${named}"} and add anything missing to task above via {"page":"enrich"}. If message really does need fresh verdict: {"page":"retriage","messages":["${named}"],"confirm":true}, then step '{}'.`,
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -2395,18 +2395,18 @@ async function answerOffHeadMessage(
   console.log(stepLine({ ...echo, covered_by: '<msg-or-task-id>' }));
   console.log('');
   console.log(
-    `msg:${named} is queued, but it is NOT open: the head is msg:${headSid}. Triage runs ONE message at a time, in order — a message is opened only once it reaches the head, so nothing was checked out here and nothing was written.`,
+    `msg:${named} is queued, but it is NOT open: head is msg:${headSid}. Triage runs ONE message at a time, in order — message is opened only once it reaches head, so nothing was checked out here and nothing was written.`,
   );
   console.log('');
   console.log(fencedMessage(row));
   console.log('');
   console.log('Two ways forward, and only two:');
   console.log(
-    '  · Can you already SEE that this is covered — a verbatim re-send, or an ask an existing task carries? Then say so, and you are done:',
+    '  · Can you already SEE that this is covered — verbatim re-send, or ask existing task carries? Then say so, and you are done:',
   );
   console.log(`      {"page":"triage","message":"${named}","covered_by":"<msg-or-task-id>"}`);
   console.log(
-    '    That links this message to what covers it and takes it out of the queue. It is a record, not a checkout.',
+    '    That links this message to what covers it and takes it out of queue. It is record, not checkout.',
   );
   console.log(
     `  · Otherwise there is nothing here for you to do. Report that and END YOUR TURN. Do NOT re-send this payload against msg:${headSid} — that message was served to another worker, and triaging it would be one worker draining two queue items.`,
@@ -2431,17 +2431,17 @@ async function fileTriageRule(
 ): Promise<number> {
   const msgSid = shortId(message.id);
   const echo = { page: 'triage', message: msgSid, rule: state.rule };
-  const help = '{"help":"topic"} = how to pick the tag and write the text.';
+  const help = '{"help":"topic"} = how to pick tag and write text.';
   if (!pinned)
     return promptError(
       { page: 'triage', message: msgSid },
-      '"rule" must pin the message that states it — nothing was filed.',
+      '"rule" must pin message that states it — nothing was filed.',
       `Resend with "message": "${msgSid}".`,
       help,
     );
   const rules = state.rule === undefined ? [] : Array.isArray(state.rule) ? state.rule : [state.rule];
   if (rules.length === 0)
-    return promptError(echo, '"rule" is an empty list — nothing was filed.', 'Send one {"tags","text"} per rule, or leave "rule" out.', help);
+    return promptError(echo, '"rule" is empty list — nothing was filed.', 'Send one {"tags","text"} per rule, or leave "rule" out.', help);
   const existing = (await listTopicTags(db)).map(t => t.tag);
   // Every rule is checked before any is filed: a refusal on the third must not leave the first two
   // in the index while the message stays open, to be filed again on the retry.
@@ -2460,8 +2460,8 @@ async function fileTriageRule(
           echo,
           `${which}${picked.refused} Nothing was filed.`,
           existing.length === 0
-            ? 'The index has no tags yet — coin one broad subject, e.g. "test".'
-            : `Tags the index carries: ${existing.map(t => `"${t}"`).join(', ')}.`,
+            ? 'Index has no tags yet — coin one broad subject, e.g. "test".'
+            : `Tags index carries: ${existing.map(t => `"${t}"`).join(', ')}.`,
           help,
         );
       if (!tags.includes(picked.tag)) tags.push(picked.tag);
@@ -2517,7 +2517,7 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
   if (named === '') {
     return promptError(
       echo,
-      '"covered_by" needs a "message" pin — it records something ABOUT one message, so it has to name which.',
+      '"covered_by" needs "message" pin — it records something ABOUT one message, so it has to name which.',
       'Send: {"page":"triage","message":"<the message you are dispositioning>","covered_by":"<what covers it>"}',
       '{"help":"triage"} = AC-first process.',
     );
@@ -2527,14 +2527,14 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       echo,
       `no message msg:${named} exists — nothing was written.`,
-      `Check the id: {"page":"chain","message":"${named}"} prints any message that does exist.`,
+      `Check id: {"page":"chain","message":"${named}"} prints any message that does exist.`,
       '{"help":"triage"} = AC-first process.',
     );
   }
   if (row.processed_at) {
     return promptError(
       echo,
-      `msg:${named} is already processed — it left the queue before this call, so there is nothing to disposition.`,
+      `msg:${named} is already processed — it left queue before this call, so there is nothing to disposition.`,
       `Read what landed: {"page":"chain","message":"${named}"}.`,
       '{"help":"triage"} = AC-first process.',
     );
@@ -2544,16 +2544,16 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
   if (bare === '') {
     return promptError(
       echo,
-      '"covered_by" must name the message or task that already covers this one.',
-      `Find it first — {"page":"chain","message":"${named}"} prints what this message follows, and {"page":"search","text":"<its words>"} finds a task that may already carry it.`,
+      '"covered_by" must name message or task that already covers this one.',
+      `Find it first — {"page":"chain","message":"${named}"} prints what this message follows, and {"page":"search","text":"<its words>"} finds task that may already carry it.`,
       '{"help":"triage"} = AC-first process.',
     );
   }
   if (bare === named) {
     return promptError(
       echo,
-      'a message cannot be covered by itself.',
-      'Name the EARLIER message it repeats, or the task that carries the work. If nothing covers it, it is real triage work and belongs to whoever is served it as the head — do not disposition it here.',
+      'message cannot be covered by itself.',
+      'Name EARLIER message it repeats, or task that carries work. If nothing covers it, it is real triage work and belongs to whoever is served it as head — do not disposition it here.',
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -2563,8 +2563,8 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
   if (!original && !task) {
     return promptError(
       echo,
-      `"covered_by": "${target}" names neither a message nor a task that exists — nothing was written.`,
-      'Quote an id you have actually SEEN: a msg:<id> from {"page":"chain"}, or a task id from {"page":"search","text":"<its words>"}. A guessed id would file this message against work that is not there.',
+      `"covered_by": "${target}" names neither message nor task that exists — nothing was written.`,
+      'Quote id you have actually SEEN: msg:<id> from {"page":"chain"}, or task id from {"page":"search","text":"<its words>"}. Guessed id would file this message against work that is not there.',
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -2584,19 +2584,19 @@ async function runCoveredBy(db: Surreal, state: StepState): Promise<number> {
   console.log('');
   const coveredBy = original ? `msg:${shortId(original.id)}` : shortId(task!.id);
   console.log(
-    `✓ msg:${named} recorded as covered by ${coveredBy} — linked, processed and addressed, so it is out of the triage queue.`,
+    `✓ msg:${named} recorded as covered by ${coveredBy} — linked, processed and addressed, so it is out of triage queue.`,
   );
   if (carriers.length > 0) {
     console.log(`  Now carried by: ${carriers.map(t => shortId(t.id)).join(', ')}.`);
   } else {
     console.log(
-      `  ${coveredBy} carries no task yet — it is still the queue's own work, and this message now points at it instead of demanding a second run.`,
+      `  ${coveredBy} carries no task yet — it is still queue's own work, and this message now points at it instead of demanding second run.`,
     );
   }
   console.log('');
   console.log('Nothing further is owed on this message. Report and end your turn.');
   console.log(
-    `If this was wrong, put it back in the queue: {"page":"retriage","messages":["${named}"],"confirm":true}.`,
+    `If this was wrong, put it back in queue: {"page":"retriage","messages":["${named}"],"confirm":true}.`,
   );
   return 0;
 }
@@ -2615,8 +2615,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     if (state.message !== undefined) {
       return promptError(
         { page: 'triage' },
-        `"message": "${state.message}" is not in the unprocessed pool — nothing was triaged.`,
-        `If it needs a fresh verdict, send: {"page":"retriage","messages":["${state.message}"],"confirm":true}, then step '{}'.`,
+        `"message": "${state.message}" is not in unprocessed pool — nothing was triaged.`,
+        `If it needs fresh verdict, send: {"page":"retriage","messages":["${state.message}"],"confirm":true}, then step '{}'.`,
         '{"help":"triage"} = AC-first process.',
       );
     }
@@ -2646,8 +2646,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     if (claim.byUser === true) {
       return promptError(
         { page: 'triage', message: msgSid },
-        `msg:${msgSid} was taken over by the user to edit it. Nothing was written.`,
-        'Return: it comes back to the triage queue when the user sends it back, with their new words.',
+        `msg:${msgSid} was taken over by user to edit it. Nothing was written.`,
+        'Return: it comes back to triage queue when user sends it back, with their new words.',
         '{"help":"triage"} = AC-first process.',
       );
     }
@@ -2658,8 +2658,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'triage', message: msgSid },
         `msg:${msgSid} is checked out to another triage lane${heldFor}. Nothing was written.`,
-        'Return and let that lane finish: the queue is worked one message at a time, and the head is the only processable message, so there is nothing else to pick up.',
-        `The checkout lapses after ${Math.round(TRIAGE_LEASE_MS / 60000)} minutes of silence, and any lane may take it then — a dead lane cannot hold the queue.`,
+        'Return and let that lane finish: queue is worked one message at a time, and head is the only processable message, so there is nothing else to pick up.',
+        `Checkout lapses after ${Math.round(TRIAGE_LEASE_MS / 60000)} minutes of silence, and any lane may take it then — dead lane cannot hold queue.`,
       );
     }
   }
@@ -2672,7 +2672,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     ) {
       return promptError(
         { page: 'triage', message: msgSid },
-        '"acs" must be an array of non-empty strings.',
+        '"acs" must be array of non-empty strings.',
         'Example: {"page":"triage","message":"<id>","acs":["story renders fire icon","hover shows tooltip"]}',
         '{"help":"acs"} = AC-first: list all independently verifiable outcomes.',
       );
@@ -2707,9 +2707,9 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       const storedResolved = mergeResolved({}, coveredAcs(stored, onRecord));
       const code = promptError(
         triageEcho(msgSid, { ...state, acs: stored, resolved: storedResolved }),
-        `msg:${msgSid} already carries ${stored.length} AC(s) — ${storedResolved.length} resolved. The board below is the one every verdict is judged against; the ${state.acs.length} you sent were NOT recorded.`,
-        'Resolve the STORED ACs by their numbers below — re-derive your "ac":N mapping from them, not from the list you typed.',
-        '{"help":"triage"} = AC-first: the board is on record, indices address it.',
+        `msg:${msgSid} already carries ${stored.length} AC(s) — ${storedResolved.length} resolved. Board below is one every verdict is judged against; the ${state.acs.length} you sent were NOT recorded.`,
+        'Resolve STORED ACs by their numbers below — re-derive your "ac":N mapping from them, not from list you typed.',
+        '{"help":"triage"} = AC-first: board is on record, indices address it.',
         `To overwrite it anyway: {"page":"triage","message":"${msgSid}","acs":[...],"acsReplace": true}`,
       );
       console.log('');
@@ -2744,7 +2744,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       triageEcho(msgSid, { ...state, resolved: [] }),
       `"resolved" index ${resolved.find(n => n > state.acs!.length)} exceeds ${state.acs.length} AC(s).`,
-      `Resend the STEP JSON from the last response — it has the correct "resolved" list. Use "resolved": [${state.acs.map((_, i) => i + 1).join(',')}] to mark all done at once.`,
+      `Resend STEP JSON from last response — it has correct "resolved" list. Use "resolved": [${state.acs.map((_, i) => i + 1).join(',')}] to mark all done at once.`,
       '{"help":"triage"} = resolved tracks which ACs have tasks.',
     );
   }
@@ -2755,8 +2755,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     if (!state.message) {
       return promptError(
         { page: 'triage' },
-        '"acs": [] requires an explicit "message" pin.',
-        'Send the message id of the message you are claiming has no work. It looks like: {"page":"triage","message":"<id>","acs":[],"no_work":true,"reason":"<why>"}',
+        '"acs": [] requires explicit "message" pin.',
+        'Send message id of message you are claiming has no work. It looks like: {"page":"triage","message":"<id>","acs":[],"no_work":true,"reason":"<why>"}',
         '{"help":"triage"} = AC-first. {"help":"acs"} = indexing.',
       );
     }
@@ -2771,7 +2771,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       if (!why) {
         return promptError(
           { page: 'triage', message: msgSid, acs: [], no_work: true },
-          'a zero-work verdict must state its "reason" — nothing was recorded.',
+          'zero-work verdict must state its "reason" — nothing was recorded.',
           `Say WHY this message owes no outcome: ${resendLine({ page: 'triage', message: msgSid, acs: [], no_work: true, reason: '<why this message owes no work>' })}. It is the only thing that will distinguish this message from one destroyed without triage.`,
           '{"help":"triage"} = AC-first process.',
         );
@@ -2792,10 +2792,10 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       if (leftover.length > 0) {
         console.log('');
         console.log(
-          '⚠ There are still unprocessed messages — likely your response was captured as a new message.',
+          '⚠ There are still unprocessed messages — likely your response was captured as new message.',
         );
-        console.log("  If you're in a loop, send {} to see what the system expects next, or use");
-        console.log('  a direct page like {"page":"capture"} or {"help":"ops"} to bypass triage.');
+        console.log("  If you're in loop, send {} to see what system expects next, or use");
+        console.log('  direct page like {"page":"capture"} or {"help":"ops"} to bypass triage.');
       }
       console.log('');
       return runRouter(db, state);
@@ -2821,7 +2821,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'triage', message: msgSid },
       `"triage": "${state.triage}" is not valid.`,
-      'Use "extract" to create a new task, "link" to reference an existing one, or "done" to finish.',
+      'Use "extract" to create new task, "link" to reference existing one, or "done" to finish.',
       '{"help":"triage"} = AC-first process. {"help":"extract"} = fields.',
     );
   }
@@ -2830,8 +2830,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   if (!pinned) {
     return promptError(
       { page: 'triage', message: msgSid },
-      'triage verdict must pin the message it judges.',
-      'Send step \'{}\' first, read the message, then answer with the returned STEP JSON (it carries the "message" field).',
+      'triage verdict must pin message it judges.',
+      'Send step \'{}\' first, read message, then answer with returned STEP JSON (it carries "message" field).',
       '{"help":"triage"} = AC-first process.',
     );
   }
@@ -2844,7 +2844,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     return promptError(
       { page: 'triage', message: msgSid },
-      'extract ACs first — no task work before "acs": [...] is on the table.',
+      'extract ACs first — no task work before "acs": [...] is on table.',
       'Send: {"page":"triage","message":"<id>","acs":["AC 1","AC 2",...]}',
       '{"help":"triage"} explains AC-first. {"help":"extract"} = per-AC fields.',
     );
@@ -2895,7 +2895,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'triage', message: msgSid, triage: 'done', resolved, confirm: true },
         `"done" refused — AC(s) ${claimedOnly.join(', ')} are resolved by your "resolved" claim alone; no task carries them.`,
-        `Nothing would track ${claimedOnly.length === 1 ? 'that demand' : 'those demands'} once the message leaves the queue. Give ${claimedOnly.length === 1 ? 'it' : 'each'} a task first ({"page":"triage","message":"${msgSid}","ac":${claimedOnly[0]},"triage":"extract"|"link",...}) — or, if the work is genuinely finished with no task needed, re-send this call with "confirm":true to record that on your word.`,
+        `Nothing would track ${claimedOnly.length === 1 ? 'that demand' : 'those demands'} once message leaves queue. Give ${claimedOnly.length === 1 ? 'it' : 'each'} task first ({"page":"triage","message":"${msgSid}","ac":${claimedOnly[0]},"triage":"extract"|"link",...}) — or, if work is genuinely finished with no task needed, re-send this call with "confirm":true to record that on your word.`,
         '{"help":"triage"} = AC-first. {"help":"acs"} = indexing.',
       );
     }
@@ -2905,7 +2905,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'triage', message: msgSid, triage: 'done' },
         `"done" refused — msg:${msgSid} has ${acs.length} criteri${acs.length === 1 ? 'on' : 'a'} and no linked task, so none of its work would be filed.`,
-        `Give each criterion a task ({"page":"triage","message":"${msgSid}","ac":1,"triage":"extract"|"link",...}), or, if the message owes no work, close it explicitly: {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"<why>"}.`,
+        `Give each criterion task ({"page":"triage","message":"${msgSid}","ac":1,"triage":"extract"|"link",...}), or, if message owes no work, close it explicitly: {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"<why>"}.`,
         '{"help":"triage"} = AC-first.',
       );
     }
@@ -2943,7 +2943,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     return promptError(
       { page: 'triage', message: msgSid, triage: state.triage },
-      `"ac": must be an integer 1..${acs.length}.`,
+      `"ac": must be integer 1..${acs.length}.`,
       `Add "ac": <1..${acs.length}> to tell us which AC this ${state.triage} resolves. If stuck, send step '{}'.`,
       '{"help":"triage"} = AC-first. {"help":"acs"} = indexing.',
     );
@@ -2958,7 +2958,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'triage', message: msgSid, ac: state.ac },
       `AC ${state.ac} is already resolved.`,
-      "Pick an unresolved AC from the board above. Send step '{}' to re-read it.",
+      "Pick unresolved AC from board above. Send step '{}' to re-read it.",
       '{"help":"triage"} = AC-first.',
     );
   }
@@ -2983,7 +2983,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           { ...triageEcho(msgSid, state), ac: state.ac, triage: 'link' },
           `task "${id}" not found — nothing linked (all-or-nothing).`,
-          'Check the short id. Use {"page":"search","query":"..."} to find tasks.',
+          'Check short id. Use {"page":"search","query":"..."} to find tasks.',
           '{"help":"link"} = linking rules.',
         );
       }
@@ -3049,8 +3049,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       message,
       nextState,
       `✓ AC ${state.ac} resolved — linked ${targets.map(t => `${shortId(t.id)} "${orderText(t)}"`).join(', ')}. ` +
-        'A new AC can change what a task IS, not just what it must do — reconsider title/summary/tags ' +
-        'and, if the AC no longer fits them, revise: {"page":"revise","task":"<short-id>","body":"...",' +
+        'New AC can change what task IS, not just what it must do — reconsider title/summary/tags ' +
+        'and, if AC no longer fits them, revise: {"page":"revise","task":"<short-id>","body":"...",' +
         '"summary":"...","tags":["..."]}. Never silent/automatic (see {"help":"contract"}).',
     );
     return 0;
@@ -3091,7 +3091,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ ...carried, ...(state.confirm ? { confirm: state.confirm } : {}) }));
     console.log('');
     console.log(
-      `⚠ AC ${state.ac} ("${acs[state.ac - 1]}") is already the contract of a live task — nothing was written:`,
+      `⚠ AC ${state.ac} ("${acs[state.ac - 1]}") is already contract of live task — nothing was written:`,
     );
     for (const t of existing) {
       const alsoCovers = [...covered.entries()]
@@ -3108,13 +3108,13 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     }
     console.log('');
     console.log(
-      `A merge resolves ONLY AC ${state.ac} of this message — ` +
+      `Merge resolves ONLY AC ${state.ac} of this message — ` +
         (stillOpen.length > 0
-          ? `AC(s) ${stillOpen.join(', ')} stay open, and the message stays in the queue until "done".`
-          : 'it is the last unresolved AC, and the message still needs "done" to close.'),
+          ? `AC(s) ${stillOpen.join(', ')} stay open, and message stays in queue until "done".`
+          : 'it is last unresolved AC, and message still needs "done" to close.'),
     );
     console.log('');
-    console.log('Choose one — a merge is a judgement about task identity, never automatic:');
+    console.log('Choose one — merge is judgement about task identity, never automatic:');
     // SERIALISED, never interpolated — the same fix `capture`'s gate carries below, ported here
     // because this twin was left live (task q4k8r860alk5kmz3y1j3). These lines are meant to be
     // pasted back verbatim, and they used to abbreviate the shared fields to `...same fields...`,
@@ -3149,7 +3149,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     if (state.duplicateAction === 'link') {
       return promptError(
         carried,
-        '"duplicateAction":"link" is not a triage verb — linking has its own one.',
+        '"duplicateAction":"link" is not triage verb — linking has its own one.',
         `Send: {"page":"triage","message":"${msgSid}","ac":${state.ac},"triage":"link","tasks":["<short-id>"]}`,
         '{"help":"link"} = linking rules.',
       );
@@ -3158,7 +3158,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         carried,
         '"duplicateAction":"merge" needs "duplicateTarget":"<short-id>".',
-        `Name the task this AC folds into: ${existing.map(t => shortId(t.id)).join(', ')}.`,
+        `Name task this AC folds into: ${existing.map(t => shortId(t.id)).join(', ')}.`,
         '{"help":"extract"} = per-AC fields.',
       );
     }
@@ -3167,8 +3167,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     if (!target) {
       return promptError(
         carried,
-        `duplicateTarget "${state.duplicateTarget}" is not one of the task(s) covering AC ${state.ac} — nothing was merged.`,
-        `Merge into one of: ${existing.map(t => `${shortId(t.id)} "${orderText(t)}"`).join(', ')}. To extract the new task as asked instead, send "duplicateAction":"create".`,
+        `duplicateTarget "${state.duplicateTarget}" is not one of task(s) covering AC ${state.ac} — nothing was merged.`,
+        `Merge into one of: ${existing.map(t => `${shortId(t.id)} "${orderText(t)}"`).join(', ')}. To extract new task as asked instead, send "duplicateAction":"create".`,
         '{"help":"extract"} = per-AC fields.',
       );
     }
@@ -3196,7 +3196,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       message,
       { ...state, resolved: [...resolved, state.ac] },
       `✓ AC ${state.ac} resolved — merged into existing ${shortId(target.id)} "${orderText(target)}" and enriched it (no duplicate created). ` +
-        'A re-ask can widen what a task IS, not just what it must do — reconsider title/summary/tags ' +
+        'Re-ask can widen what task IS, not just what it must do — reconsider title/summary/tags ' +
         'and, if it no longer fits, revise: {"page":"revise","task":"<short-id>","body":"...",' +
         '"summary":"...","tags":["..."]}. Never silent/automatic (see {"help":"contract"}).',
     );
@@ -3220,11 +3220,11 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   }
 
   const REQUIRED: { field: 'ask' | 'summary' | 'verify'; prompt: string }[] = [
-    { field: 'ask', prompt: 'ask — the task in one sentence (their words, maximal fidelity).' },
+    { field: 'ask', prompt: 'ask — task in one sentence (their words, maximal fidelity).' },
     {
       field: 'verify',
       prompt:
-        'verify — done-when: NAME the exact target artifact + evidence (story id/URL/file+command — the surface the user is looking at).',
+        'verify — done-when: NAME exact target artifact + evidence (story id/URL/file+command — surface user is looking at).',
     },
     { field: 'summary', prompt: 'summary — ~10 words, search-friendly.' },
   ];
@@ -3256,7 +3256,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine(carried));
     console.log('');
     console.log(
-      `Step: confirm — review the draft task for AC ${state.ac}: "${acs[state.ac - 1]}":`,
+      `Step: confirm — review draft task for AC ${state.ac}: "${acs[state.ac - 1]}":`,
     );
     console.log(`  title/ask:   ${state.ask}`);
     console.log(`  verify:      ${state.verify}`);
@@ -3326,7 +3326,7 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'chain' },
         `message "${state.message}" not found.`,
-        'Send step \'{}\' to see the current chain head. Use {"page":"capture"} to create a new message.',
+        'Send step \'{}\' to see current chain head. Use {"page":"capture"} to create new message.',
         '{"help":"chain"} = context view.',
       );
   } else {
@@ -3344,7 +3344,7 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
   console.log('');
   console.log(`Chain from msg:${shortId(start.id)}, newest first (${depth} back). Context ONLY —`);
   console.log(
-    'the triage action still targets the current message. Need further back? Raise "depth".',
+    'triage action still targets current message. Need further back? Raise "depth".',
   );
   // The walk is done FIRST so the state map covers exactly the rows this page prints: the chain
   // is at most `depth + 1` messages and their linked tasks, never the whole table.
@@ -3397,7 +3397,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
     console.log(
       'Step: retriage — add "messages": ["<msg-short-id>", ...] to send them back to the',
     );
-    console.log('unprocessed pool for a fresh verdict (links are kept). Then "confirm": true.');
+    console.log('unprocessed pool for fresh verdict (links are kept). Then "confirm": true.');
     return 0;
   }
   const targets: MessageRecord[] = [];
@@ -3407,7 +3407,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'retriage', messages: ids },
         `message "${id}" not found — nothing retriaged (all-or-nothing).`,
-        'Check the message short id. Use {"page":"chain"} to browse messages.',
+        'Check message short id. Use {"page":"chain"} to browse messages.',
         '{"help":"retriage"} = correction path.',
       );
     }
@@ -3417,7 +3417,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ page: 'retriage', messages: ids }));
     console.log('');
     console.log(
-      `Step: retriage — ${targets.length} message(s) will re-enter the unprocessed pool:`,
+      `Step: retriage — ${targets.length} message(s) will re-enter unprocessed pool:`,
     );
     for (const m of targets) console.log(`  msg:${shortId(m.id)}  ${m.text}`);
     console.log('Add "confirm":true and re-send to proceed. Nothing is written yet.');
@@ -3426,7 +3426,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
   }
   for (const m of targets) await markMessageUnprocessed(db, m.id);
   console.log(
-    `✓ ${targets.length} message(s) back in the unprocessed pool — triage them one at a time: step '{}'.`,
+    `✓ ${targets.length} message(s) back in unprocessed pool — triage them one at a time: step '{}'.`,
   );
   return 0;
 }
@@ -3437,7 +3437,7 @@ async function runRetriage(db: Surreal, state: StepState): Promise<number> {
 function findingPolicyLines(policy: string): string[] {
   if (policy === '') return [];
   return [
-    "The USER'S capture policy for findings — what to keep and what to discard:",
+    "USER'S capture policy for findings — what to keep and what to discard:",
     ...policy.split('\n').map(line => `  ${line}`),
   ];
 }
@@ -3456,22 +3456,22 @@ async function runPark(db: Surreal, state: StepState): Promise<number> {
       { page: 'park', kind },
       `unknown "kind": "${kind}".`,
       `Use one of: ${FINDING_KINDS.join(', ')}.`,
-      '{"help":"park"} = park a finding for triage.',
+      '{"help":"park"} = park finding for triage.',
     );
   }
   if (!state.text || state.text.trim() === '') {
     console.log(stepLine({ page: 'park' }));
     console.log('');
     console.log(
-      'Step: park — file something you found that is NOT your task\'s work, so it becomes a task ' +
-        'of its own instead of scope creep or a lost note. Add "text" (what you found, where, and ' +
+      'Step: park — file something you found that is NOT your task\'s work, so it becomes task ' +
+        'of its own instead of scope creep or lost note. Add "text" (what you found, where, and ' +
         `how to see it) and "kind" (${FINDING_KINDS.join(' | ')}), plus "task": "<your task id>".`,
     );
     for (const line of findingPolicyLines(settings.policy)) console.log(line);
     console.log(
       settings.autoaccept
         ? 'Autoaccept is ON: it goes straight to triage.'
-        : 'Autoaccept is OFF: it waits for the user to approve it before triage sees it.',
+        : 'Autoaccept is OFF: it waits for user to approve it before triage sees it.',
     );
     return 0;
   }
@@ -3482,8 +3482,8 @@ async function runPark(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'park', task: state.task },
         error ?? 'task not found.',
-        'Name the task you are working on, or omit "task".',
-        '{"help":"park"} = park a finding for triage.',
+        'Name task you are working on, or omit "task".',
+        '{"help":"park"} = park finding for triage.',
       );
     taskContext = task.id;
   }
@@ -3491,7 +3491,7 @@ async function runPark(db: Surreal, state: StepState): Promise<number> {
   const sid = shortId(message.id);
   console.log(
     message.approved_at === undefined
-      ? `✓ parked msg:${sid} (${kind}) — waiting for the user to approve it for triage. Carry on with your own task.`
+      ? `✓ parked msg:${sid} (${kind}) — waiting for user to approve it for triage. Carry on with your own task.`
       : `✓ parked msg:${sid} (${kind}) — autoaccept is on, so it is queued for triage. Carry on with your own task.`,
   );
   for (const line of findingPolicyLines(settings.policy)) console.log(line);
@@ -3522,9 +3522,9 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
   if (writes && state.fromUser !== true) {
     return promptError(
       { page: 'findings' },
-      'approving, dismissing, holding, editing and the findings settings are the USER\'s decisions.',
-      'An agent files a finding with {"page":"park"} and leaves the rest to the user.',
-      '{"help":"findings"} = the user\'s side of parked findings.',
+      'approving, dismissing, holding, editing and findings settings are USER\'s decisions.',
+      'Agent files finding with {"page":"park"} and leaves rest to user.',
+      '{"help":"findings"} = user\'s side of parked findings.',
     );
   }
   const resolve = async (ids: string[]) => {
@@ -3546,9 +3546,9 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
   if (missing !== undefined) {
     return promptError(
       { page: 'findings' },
-      `"${missing}" is not a parked finding — nothing written (all-or-nothing).`,
-      'List the waiting ones: {"page":"findings"}.',
-      '{"help":"findings"} = the user\'s side of parked findings.',
+      `"${missing}" is not parked finding — nothing written (all-or-nothing).`,
+      'List waiting ones: {"page":"findings"}.',
+      '{"help":"findings"} = user\'s side of parked findings.',
     );
   }
   // Edit first: "reword it, then approve it" is one request, and triage must read the new words.
@@ -3572,7 +3572,7 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
     const done = await dismissFinding(db, m.id, state.reason?.trim());
     console.log(
       done
-        ? `✓ dismissed msg:${shortId(m.id)} — out of the queue, kept for the record.`
+        ? `✓ dismissed msg:${shortId(m.id)} — out of queue, kept for record.`
         : `· msg:${shortId(m.id)} was not undecided (already approved or dismissed) — unchanged.`,
     );
   }
@@ -3580,7 +3580,7 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
     const done = await disapproveFinding(db, m.id);
     console.log(
       done
-        ? `✓ disapproved msg:${shortId(m.id)} — out of the triage queue, waiting for your decision again.`
+        ? `✓ disapproved msg:${shortId(m.id)} — out of triage queue, waiting for your decision again.`
         : `· msg:${shortId(m.id)} was not approved, or triage already has it — unchanged.`,
     );
   }
@@ -3638,13 +3638,13 @@ async function runFindings(db: Surreal, state: StepState): Promise<number> {
 /** The `findings` page's `edit`: rewrite an undecided finding's `text` and/or set the user's
  *  context on it (`note`). Returns the page's exit code — non-zero means nothing was written. */
 async function runFindingEdit(db: Surreal, state: StepState, ref: string): Promise<number> {
-  const help = '{"help":"findings"} = the user\'s side of parked findings.';
+  const help = '{"help":"findings"} = user\'s side of parked findings.';
   const m = await findMessageByShortId(db, parseMessageRef(ref) ?? ref);
   if (!m || m.author !== 'agent') {
     return promptError(
       { page: 'findings' },
-      `"${ref}" is not a parked finding — nothing written.`,
-      'List the waiting ones: {"page":"findings"}.',
+      `"${ref}" is not parked finding — nothing written.`,
+      'List waiting ones: {"page":"findings"}.',
       help,
     );
   }
@@ -3653,16 +3653,16 @@ async function runFindingEdit(db: Surreal, state: StepState, ref: string): Promi
   if (text === undefined && state.note === undefined) {
     return promptError(
       { page: 'findings', edit: sid },
-      'nothing to change — send the new words in "text", your context in "note", or both.',
-      'An empty "note" clears the context.',
+      'nothing to change — send new words in "text", your context in "note", or both.',
+      'Empty "note" clears context.',
       help,
     );
   }
   if (text === '') {
     return promptError(
       { page: 'findings', edit: sid },
-      '"text" is empty — a finding cannot be edited to nothing. Nothing written.',
-      'Send the new words in "text", or leave "text" out to change only the context.',
+      '"text" is empty — finding cannot be edited to nothing. Nothing written.',
+      'Send new words in "text", or leave "text" out to change only context.',
       help,
     );
   }
@@ -3670,7 +3670,7 @@ async function runFindingEdit(db: Surreal, state: StepState, ref: string): Promi
     return promptError(
       { page: 'findings', edit: sid },
       `msg:${sid} is already approved or dismissed — nothing written.`,
-      `An approval triage has not picked up can be taken back first: {"page":"findings","disapprove":["${sid}"],"fromUser":true}.`,
+      `Approval triage has not picked up can be taken back first: {"page":"findings","disapprove":["${sid}"],"fromUser":true}.`,
       help,
     );
   }
@@ -3692,9 +3692,9 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
   if (writes && state.fromUser !== true) {
     return promptError(
       { page: 'inbox' },
-      'editing, taking over, releasing and deleting a message are the USER\'s moves.',
-      'An agent reads messages through triage, never rewrites them.',
-      '{"help":"inbox"} = the user\'s side of untriaged messages.',
+      'editing, taking over, releasing and deleting message are USER\'s moves.',
+      'Agent reads messages through triage, never rewrites them.',
+      '{"help":"inbox"} = user\'s side of untriaged messages.',
     );
   }
   const resolve = async (ref: string) => {
@@ -3704,9 +3704,9 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
   const notFound = (ref: string) =>
     promptError(
       { page: 'inbox' },
-      `"${ref}" is not an untriaged message — nothing written.`,
+      `"${ref}" is not untriaged message — nothing written.`,
       'List them: {"page":"inbox"}.',
-      '{"help":"inbox"} = the user\'s side of untriaged messages.',
+      '{"help":"inbox"} = user\'s side of untriaged messages.',
     );
   // Edit, then take over, then release: "save and send back" is ONE request, in that order.
   if (state.edit !== undefined) {
@@ -3717,9 +3717,9 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
     if (text === '') {
       return promptError(
         { page: 'inbox', edit: sid },
-        '"text" is empty — a message cannot be edited to nothing. Nothing written.',
-        'Send the new words in "text".',
-        '{"help":"inbox"} = the user\'s side of untriaged messages.',
+        '"text" is empty — message cannot be edited to nothing. Nothing written.',
+        'Send new words in "text".',
+        '{"help":"inbox"} = user\'s side of untriaged messages.',
       );
     }
     if (!(await editMessageText(db, m.id, text))) {
@@ -3727,7 +3727,7 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
         { page: 'inbox', edit: sid },
         `msg:${sid} is being triaged or already triaged — nothing written.`,
         `Take it over first: {"page":"inbox","takeover":"${sid}","fromUser":true}.`,
-        '{"help":"inbox"} = the user\'s side of untriaged messages.',
+        '{"help":"inbox"} = user\'s side of untriaged messages.',
       );
     }
     console.log(`✓ edited msg:${sid}.`);
@@ -3738,7 +3738,7 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
     const sid = shortId(m.id);
     console.log(
       (await takeOverMessage(db, m.id))
-        ? `✓ took msg:${sid} over from triage — held out of the queue until it is released.`
+        ? `✓ took msg:${sid} over from triage — held out of queue until it is released.`
         : `· msg:${sid} is already triaged — unchanged.`,
     );
   }
@@ -3748,7 +3748,7 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
     const sid = shortId(m.id);
     console.log(
       (await releaseMessage(db, m.id))
-        ? `✓ released msg:${sid} — back in the triage queue.`
+        ? `✓ released msg:${sid} — back in triage queue.`
         : `· msg:${sid} was not taken over — unchanged.`,
     );
   }
@@ -3760,12 +3760,12 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
     if (state.confirm !== true) {
       console.log(stepLine({ page: 'inbox', delete: sid, fromUser: true }));
       console.log('');
-      console.log(`Step: delete — msg:${sid} will be removed from the triage queue for good.`);
+      console.log(`Step: delete — msg:${sid} will be removed from triage queue for good.`);
       console.log(`  "${clampNotice(m.text)}"`);
       console.log(
         linking.length === 0
           ? '  Linked from no task.'
-          : `  Linked from ${linking.length} task(s) — the link is stripped from each: ${linking
+          : `  Linked from ${linking.length} task(s) — link is stripped from each: ${linking
               .map(t => shortId(t.id))
               .join(', ')}`,
       );
@@ -3778,7 +3778,7 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
         { page: 'inbox', delete: sid },
         `msg:${sid} is being triaged or already triaged — nothing removed.`,
         `Take it over first: {"page":"inbox","takeover":"${sid}","fromUser":true}.`,
-        '{"help":"inbox"} = the user\'s side of untriaged messages.',
+        '{"help":"inbox"} = user\'s side of untriaged messages.',
       );
     }
     console.log(
@@ -4020,9 +4020,9 @@ function unrecordedCarrierAdvisory(
   );
   if (elsewhere.length === 0) return [];
   return [
-    '       ! no carrier above holds a per-AC verification for this criterion, and these linked',
+    '       ! no carrier above holds per-AC verification for this criterion, and these linked',
     '       DONE tasks DO carry one — not attributed to this AC (they do not hold its text), but',
-    '       read them before calling this AC a gap:',
+    '       read them before calling this AC gap:',
     ...elsewhere.map(
       t =>
         `       ? ${shortId(t.id)} [${shownState(t, states)}] "${orderText(t)}" — ` +
@@ -4089,7 +4089,7 @@ function renderMessageAcBoard(
       // cited task owes nothing (it is not added to the carrier footer either — it has no AC of
       // this message to answer for).
       lines.push(
-        `       met — delivered by ${shortId(citation.task)}, which was already finished when the verdict was given` +
+        `       met — delivered by ${shortId(citation.task)}, which was already finished when verdict was given` +
           ' (read-only citation: nothing was created and nothing is owed)',
       );
       return;
@@ -4099,7 +4099,7 @@ function renderMessageAcBoard(
         '       (no linked task records this AC — name any EXISTING task that carries it with',
       );
       lines.push(
-        `       {"fulfilled":false,"gaps":[{"ac":${n},"task":"<id>"}]} ({"page":"search","query":"..."} finds it), or it is a new gap)`,
+        `       {"fulfilled":false,"gaps":[{"ac":${n},"task":"<id>"}]} ({"page":"search","query":"..."} finds it), or it is new gap)`,
       );
       for (const cand of candidates) {
         const relation =
@@ -4132,7 +4132,7 @@ function renderMessageAcBoard(
   // criterion would misattribute it.
   if (verdictReason) {
     lines.push('');
-    lines.push(`Recorded rationale for the verdict: ${verdictReason}`);
+    lines.push(`Recorded rationale for verdict: ${verdictReason}`);
   }
   // The verification, ONCE per distinct carrier, in first-appearance order. Nested under each AC
   // it cost msg:2x6lyqi0kkc5u1p5d5rq three identical ~1.5KB copies of one three-criterion block
@@ -4143,7 +4143,7 @@ function renderMessageAcBoard(
   if (footer.length > 0) {
     lines.push('');
     lines.push(
-      "What each covering task verified — ONCE per task (the ↳ rows above name each AC's carrier):",
+      "What each covering task verified — ONCE per task (↳ rows above name each AC's carrier):",
     );
     for (const { task, acs } of footer) {
       lines.push(
@@ -4184,7 +4184,7 @@ function renderMessageAcBoard(
     lines.push('');
     lines.push(
       'Also linked and DONE, carrying no AC of this message — NOT attributed to any criterion above,' +
-        ' but read before calling one a gap:',
+        ' but read before calling one gap:',
     );
     for (const task of alsoDone) {
       lines.push(`  ${shortId(task.id)} [${shownState(task, states)}] "${orderText(task)}"`);
@@ -4239,7 +4239,7 @@ async function renderFulfillmentPage(db: Surreal, m: MessageRecord, note?: strin
     ),
   );
   console.log('');
-  console.log('Verdict — one answer PER AC above, never one flag for the whole message:');
+  console.log('Verdict — one answer PER AC above, never one flag for whole message:');
   if (linked.length > 0) {
     console.log(
       `  "fulfilled": true, "acVerdicts": [${criteria
@@ -4247,28 +4247,28 @@ async function renderFulfillmentPage(db: Surreal, m: MessageRecord, note?: strin
         .join(',')}]`,
     );
     console.log(
-      "      — read each covering task's verification above; if it does not actually satisfy the AC, that AC is a gap.",
+      "      — read each covering task's verification above; if it does not actually satisfy AC, that AC is gap.",
     );
   } else {
     console.log(
-      '  "fulfilled": true, "confirm": true    — no linked task recorded anything; the verdict is your own check',
+      '  "fulfilled": true, "confirm": true    — no linked task recorded anything; verdict is your own check',
     );
   }
   console.log(
     '  "fulfilled": false, "gaps": [{"ask":"...","verify":"...","summary":"..."}]  — new gap tasks',
   );
   console.log(
-    '  "fulfilled": false, "gaps": [{"ac":1,"task":"<existing task>"}]  — that AC is uncovered HERE, but an existing task already carries it: records it, creates nothing',
+    '  "fulfilled": false, "gaps": [{"ac":1,"task":"<existing task>"}]  — that AC is uncovered HERE, but existing task already carries it: records it, creates nothing',
   );
   console.log(
-    '      — the task does NOT have to be linked to this message yet; {"page":"search","query":"..."} finds it. That is the verdict for work already tracked elsewhere.',
+    '      — task does NOT have to be linked to this message yet; {"page":"search","query":"..."} finds it. That is verdict for work already tracked elsewhere.',
   );
   console.log(
-    '      — a LIVE task named there now OWES that AC; one already done/archived is recorded as a read-only MET citation instead, so a mixed verdict is ONE call.',
+    '      — LIVE task named there now OWES that AC; one already done/archived is recorded as read-only MET citation instead, so mixed verdict is ONE call.',
   );
   console.log('');
   console.log(
-    `Re-read this board without touching anything: {"page":"fulfillment","message":"${shortId(m.id)}","probe":true} — that call writes nothing and routes nowhere. A verdict is the only thing "probe" cannot carry.`,
+    `Re-read this board without touching anything: {"page":"fulfillment","message":"${shortId(m.id)}","probe":true} — that call writes nothing and routes nowhere. Verdict is the only thing "probe" cannot carry.`,
   );
   console.log('{"help":"contract"}');
 }
@@ -4310,8 +4310,8 @@ const GAP_LINK_SHAPE = '{"gaps":[{"ac":<N>,"task":"<existing-id>"}]}';
  */
 function fulfillmentVerdictTail(): number {
   console.log(
-    'A verdict judges ONE message and stops there — nothing else was touched and nothing was picked up. ' +
-      'Next message when you are ready: {"role":"triage","page":"triage"} · list the queue without checking anything out: {"role":"triage","page":"triage","probe":true}',
+    'Verdict judges ONE message and stops there — nothing else was touched and nothing was picked up. ' +
+      'Next message when you are ready: {"role":"triage","page":"triage"} · list queue without checking anything out: {"role":"triage","page":"triage","probe":true}',
   );
   return 0;
 }
@@ -4328,8 +4328,8 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     const probeEcho = { page: 'fulfillment', ...(state.message ? { message: state.message } : {}) };
     return promptError(
       { ...probeEcho, probe: true, fulfilled: state.fulfilled },
-      '"probe": true reads the board; it cannot carry a verdict ("fulfilled" writes).',
-      `${resendLine({ ...probeEcho, probe: true })} to read the board, then send the verdict WITHOUT "probe".`,
+      '"probe": true reads board; it cannot carry verdict ("fulfilled" writes).',
+      `${resendLine({ ...probeEcho, probe: true })} to read board, then send verdict WITHOUT "probe".`,
       '{"help":"fulfillment"} = per-AC verdict.',
     );
   }
@@ -4340,7 +4340,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'fulfillment' },
         `message "${state.message}" not found.`,
-        "Send step '{}' to see the current fulfillment-ready message. If none, the router picks it up automatically.",
+        "Send step '{}' to see current fulfillment-ready message. If none, router picks it up automatically.",
         '{"help":"fulfillment"} = contract check flow.',
       );
   } else {
@@ -4359,7 +4359,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
         ...(state.fulfilled !== undefined ? { fulfilled: state.fulfilled } : {}),
       },
       '"reason" is empty — nothing was recorded.',
-      'Say WHY this verdict was reached (what an AC was judged against, or why its literal wording was not the test), or leave "reason" out entirely: a verdict that rests on the recorded per-AC checks alone needs no prose.',
+      'Say WHY this verdict was reached (what AC was judged against, or why its literal wording was not test), or leave "reason" out entirely: verdict that rests on recorded per-AC checks alone needs no prose.',
       '{"help":"fulfillment"} = per-AC verdict.',
     );
   }
@@ -4369,8 +4369,8 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       // and dropping it in silence is the defect this field exists to fix, not one to repeat.
       return promptError(
         { page: 'fulfillment', message: shortId(message.id), reason },
-        '"reason" records why a VERDICT was reached — this call carries no verdict, so there is nothing for it to explain.',
-        `Send it WITH the verdict: ${resendLine({ page: 'fulfillment', message: shortId(message.id), fulfilled: true, reason })} (it is accepted on "fulfilled": false too).`,
+        '"reason" records why VERDICT was reached — this call carries no verdict, so there is nothing for it to explain.',
+        `Send it WITH verdict: ${resendLine({ page: 'fulfillment', message: shortId(message.id), fulfilled: true, reason })} (it is accepted on "fulfilled": false too).`,
         '{"help":"fulfillment"} = per-AC verdict.',
       );
     }
@@ -4407,8 +4407,8 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       if (state.confirm !== true) {
         return promptError(
           echo,
-          `msg:${msgSid} has NO live linked task — nothing recorded a verification, so "fulfilled": true would rest on your reading alone.\n${renderMessageAcBoard(criteria, linked, claimed, linkedStates)}`,
-          `Check each criterion above against the actual artifact now, then add "confirm":true and re-send. Any criterion that is NOT met is a gap: {"fulfilled":false,"gaps":[{"ask":"...","verify":"...","summary":"..."}]}.\n  ${resendLine({ ...echo, confirm: true })}`,
+          `msg:${msgSid} has NO live linked task — nothing recorded verification, so "fulfilled": true would rest on your reading alone.\n${renderMessageAcBoard(criteria, linked, claimed, linkedStates)}`,
+          `Check each criterion above against actual artifact now, then add "confirm":true and re-send. Any criterion that is NOT met is gap: {"fulfilled":false,"gaps":[{"ask":"...","verify":"...","summary":"..."}]}.\n  ${resendLine({ ...echo, confirm: true })}`,
           '{"help":"fulfillment"} = per-AC verdict.',
         );
       }
@@ -4427,8 +4427,8 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       if (stranger) {
         return promptError(
           echo,
-          `AC ${stranger[0]} names "${stranger[1] || '(nothing)'}", which is not a task linked to msg:${msgSid} — a task that never carried this message cannot be what fulfilled it.`,
-          `Name one of its linked tasks: ${linkedSids.join(', ')} — or, if none of them covers that AC, it is a gap: {"fulfilled":false,"gaps":[{"ask":"...","verify":"...","summary":"..."}]}.`,
+          `AC ${stranger[0]} names "${stranger[1] || '(nothing)'}", which is not task linked to msg:${msgSid} — task that never carried this message cannot be what fulfilled it.`,
+          `Name one of its linked tasks: ${linkedSids.join(', ')} — or, if none of them covers that AC, it is gap: {"fulfilled":false,"gaps":[{"ask":"...","verify":"...","summary":"..."}]}.`,
           '{"help":"fulfillment"} = per-AC verdict.',
         );
       }
@@ -4443,9 +4443,9 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           echo,
           `msg:${msgSid} has ${unanswered.length} criteri${unanswered.length === 1 ? 'on' : 'a'} with no verdict — "fulfilled": true would be claiming ${unanswered.length === 1 ? 'it' : 'them'} unchecked.\n${renderMessageAcBoard(criteria, linked, claimed, linkedStates, candidates)}`,
-          `Read what the covering task above actually verified for criterion ${next} — "${criteria[next - 1]}" — and record whose work carries it: ` +
-            `"acVerdicts": [{"ac":${next},"task":"<one of ${linkedSids.join(', ')}>"}] — one entry per criterion; keep the entries you already sent and re-send. ` +
-            'If no finished task actually delivers that criterion, do NOT force the verdict through — it is a gap: ' +
+          `Read what covering task above actually verified for criterion ${next} — "${criteria[next - 1]}" — and record whose work carries it: ` +
+            `"acVerdicts": [{"ac":${next},"task":"<one of ${linkedSids.join(', ')}>"}] — one entry per criterion; keep entries you already sent and re-send. ` +
+            'If no finished task actually delivers that criterion, do NOT force verdict through — it is gap: ' +
             '{"fulfilled":false,"gaps":[{"ask":"...","verify":"...","summary":"..."}]}.',
           '{"help":"fulfillment"} = per-AC verdict.',
         );
@@ -4486,8 +4486,8 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
         acVerdicts: state.acVerdicts,
         ...(state.gaps ? { gaps: state.gaps } : {}),
       },
-      `"acVerdicts" is only meaningful with "fulfilled": true, where it records which linked task carries each AC of a message being addressed IN FULL — on a false verdict it is read nowhere, so ${state.acVerdicts.length === 1 ? 'this entry' : `these ${state.acVerdicts.length} entries`} would be silently dropped.`,
-      `A MIXED verdict is one "gaps" list: move each MET criterion into it as ${GAP_LINK_SHAPE} — that names the existing task that delivered it and creates nothing (a LIVE task is recorded as owing that AC; a task already done/archived is recorded as a read-only MET citation) — and keep the genuine gap as its own entry.\n  ${resendLine({ page: 'fulfillment', message: msgSid, fulfilled: false, gaps: asGaps })}`,
+      `"acVerdicts" is only meaningful with "fulfilled": true, where it records which linked task carries each AC of message being addressed IN FULL — on false verdict it is read nowhere, so ${state.acVerdicts.length === 1 ? 'this entry' : `these ${state.acVerdicts.length} entries`} would be silently dropped.`,
+      `MIXED verdict is one "gaps" list: move each MET criterion into it as ${GAP_LINK_SHAPE} — that names existing task that delivered it and creates nothing (LIVE task is recorded as owing that AC; task already done/archived is recorded as read-only MET citation) — and keep genuine gap as its own entry.\n  ${resendLine({ page: 'fulfillment', message: msgSid, fulfilled: false, gaps: asGaps })}`,
       '{"help":"fulfillment"} = per-AC verdict.',
     );
   }
@@ -4497,8 +4497,8 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'fulfillment', message: msgSid, fulfilled: false },
       '"fulfilled": false needs "gaps": [...] — one entry per uncovered AC, in EITHER shape.',
-      'NEW task for the gap: {"gaps":[{"ask":"Add dark mode toggle","verify":"Dark mode button renders","summary":"UI: dark mode"}]}. ' +
-        `An EXISTING live task already carries that AC (creates nothing): ${GAP_LINK_SHAPE} — find it with {"page":"search","query":"..."}.`,
+      'NEW task for gap: {"gaps":[{"ask":"Add dark mode toggle","verify":"Dark mode button renders","summary":"UI: dark mode"}]}. ' +
+        `EXISTING live task already carries that AC (creates nothing): ${GAP_LINK_SHAPE} — find it with {"page":"search","query":"..."}.`,
       '{"help":"fulfillment"} = contract. {"help":"extract"} = per-gap fields (ask, verify, summary).',
     );
   }
@@ -4518,16 +4518,16 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       if (gap.ask !== undefined || gap.verify !== undefined || gap.summary !== undefined) {
         return promptError(
           { page: 'fulfillment', message: msgSid, fulfilled: false },
-          'a gap entry is EITHER a new task ("ask"/"verify"/"summary") or an existing one ("ac"/"task") — this one is both.',
-          `Naming a task records the AC against work that already exists and creates nothing; the three prose fields file a NEW board. Send them as separate entries. Link shape: ${GAP_LINK_SHAPE}.`,
+          'gap entry is EITHER new task ("ask"/"verify"/"summary") or existing one ("ac"/"task") — this one is both.',
+          `Naming task records AC against work that already exists and creates nothing; three prose fields file NEW board. Send them as separate entries. Link shape: ${GAP_LINK_SHAPE}.`,
           '{"help":"fulfillment"} = contract.',
         );
       }
       if (gap.ac === undefined || gap.ac < 1 || gap.ac > gapCriteria.length) {
         return promptError(
           { page: 'fulfillment', message: msgSid, fulfilled: false },
-          `a gap that names task "${gap.task}" needs "ac": 1..${gapCriteria.length} — WHICH criterion of msg:${msgSid} that task carries.`,
-          `Without it nothing records what the task now owes. Shape: ${GAP_LINK_SHAPE}.`,
+          `gap that names task "${gap.task}" needs "ac": 1..${gapCriteria.length} — WHICH criterion of msg:${msgSid} that task carries.`,
+          `Without it nothing records what task now owes. Shape: ${GAP_LINK_SHAPE}.`,
           '{"help":"fulfillment"} = contract. {"help":"acs"} = indexing.',
         );
       }
@@ -4536,7 +4536,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           { page: 'fulfillment', message: msgSid, fulfilled: false },
           `task "${gap.task}" not found — nothing recorded (all-or-nothing).`,
-          'Check the short id. Use {"page":"search","query":"..."} to find the task that carries this AC — it does NOT have to be linked to this message already.',
+          'Check short id. Use {"page":"search","query":"..."} to find task that carries this AC — it does NOT have to be linked to this message already.',
           '{"help":"fulfillment"} = contract.',
         );
       }
@@ -4560,7 +4560,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'fulfillment', message: msgSid, fulfilled: false },
         'each gap needs "ask", "verify", and "summary" — all-or-nothing.',
-        `Example: {"gaps":[{"ask":"Add dark mode toggle","verify":"Dark mode button renders","summary":"UI: dark mode"}]}. If an existing live task already carries the AC, name it instead — ${GAP_LINK_SHAPE} creates nothing.`,
+        `Example: {"gaps":[{"ask":"Add dark mode toggle","verify":"Dark mode button renders","summary":"UI: dark mode"}]}. If existing live task already carries AC, name it instead — ${GAP_LINK_SHAPE} creates nothing.`,
         '{"help":"fulfillment"} = contract.',
       );
     }
@@ -4613,7 +4613,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     console.log('Original message:');
     console.log(fencedMessage(message));
     console.log('');
-    console.log('Following messages (newer) that may supersede the gaps:');
+    console.log('Following messages (newer) that may supersede gaps:');
     for (const m of following) {
       console.log(fencedMessage(m));
     }
@@ -4667,7 +4667,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       db,
       task,
       state,
-      `msg:${msgSid} was recorded against this task as the carrier of AC ${ac} while you were working it: "${clampNotice(gapCriteria[ac - 1])}". ` +
+      `msg:${msgSid} was recorded against this task as carrier of AC ${ac} while you were working it: "${clampNotice(gapCriteria[ac - 1])}". ` +
         `New AC — reconsider title/summary/tags: {"page":"revise","task":"${shortId(task.id)}",...}.`,
       // The fulfillment PAGE is the lane, whatever `role` the caller sent — same as triage.
       'triage',
@@ -4702,7 +4702,7 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
       metGaps.map(g => g.task),
     );
     console.log(
-      `✓ ${metGaps.length} AC(s) of msg:${msgSid} recorded as MET by finished task(s) — a read-only citation, nothing created and nothing owed:`,
+      `✓ ${metGaps.length} AC(s) of msg:${msgSid} recorded as MET by finished task(s) — read-only citation, nothing created and nothing owed:`,
     );
     for (const { ac, task } of metGaps) {
       console.log(`  AC ${ac} met → ${taskRowFrom(task, metStates).trimStart()}`);
@@ -4791,7 +4791,7 @@ function captureTail(receiptId: string, text: string): number {
   // completion gate with only its done-when. The filer is the one who knows the criteria — say
   // where they go, in the receipt they are already reading.
   console.log(
-    `No ACs yet — the completion gate would check only the done-when. Add them: {"page":"revise","task":"${receiptId}","acs":["<AC 1>","<AC 2>"]}`,
+    `No ACs yet — completion gate would check only done-when. Add them: {"page":"revise","task":"${receiptId}","acs":["<AC 1>","<AC 2>"]}`,
   );
   return 0;
 }
@@ -4835,7 +4835,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         carried,
         `followUpOf "${state.followUpOf}" not found.`,
-        'Name the task you are working on — the one this follow-up comes from.',
+        'Name task you are working on — one this follow-up comes from.',
         '{"help":"capture"} = free-form task creation.',
       );
     }
@@ -4874,7 +4874,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       const captureExample = pageExample('capture');
       if (captureExample) console.log(captureExample);
       console.log(
-        'If a possible duplicate is then reported, "confirm":true alone creates NOTHING — re-send it with "duplicateAction":"create" (or "merge"/"link" + "duplicateTarget").',
+        'If possible duplicate is then reported, "confirm":true alone creates NOTHING — re-send it with "duplicateAction":"create" (or "merge"/"link" + "duplicateTarget").',
       );
       console.log('{"help":"capture"} explains. {"help":"contract"} = rules.');
       return 0;
@@ -4893,10 +4893,10 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     );
     console.log(`  constraints: ${state.constraints ?? '(none)'}`);
     console.log('');
-    console.log('Add "confirm":true to create, or edit a field first. Nothing is written yet.');
+    console.log('Add "confirm":true to create, or edit field first. Nothing is written yet.');
     console.log(resendLine({ ...carried, confirm: true }));
     console.log(
-      'If that reports a possible duplicate, "confirm":true alone creates NOTHING — the next send needs "duplicateAction":"create" (or "merge"/"link" + "duplicateTarget").',
+      'If that reports possible duplicate, "confirm":true alone creates NOTHING — next send needs "duplicateAction":"create" (or "merge"/"link" + "duplicateTarget").',
     );
     return 0;
   }
@@ -4990,7 +4990,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           carried,
           '"duplicateAction":"merge" needs "duplicateTarget":"<short-id>".',
-          'Pick one of the ids listed as a duplicate candidate.',
+          'Pick one of ids listed as duplicate candidate.',
           '{"help":"capture"} = free-form task creation.',
         );
       }
@@ -5002,7 +5002,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           carried,
           `duplicateTarget "${state.duplicateTarget}" not found.`,
-          'Check the short id. Use {"page":"chain"} to browse.',
+          'Check short id. Use {"page":"chain"} to browse.',
           '{"help":"capture"} = free-form task creation.',
         );
       }
@@ -5029,7 +5029,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           carried,
           '"duplicateAction":"link" needs "duplicateTarget":"<short-id>".',
-          'Pick one of the ids listed as a duplicate candidate.',
+          'Pick one of ids listed as duplicate candidate.',
           '{"help":"capture"} = free-form task creation.',
         );
       }
@@ -5041,7 +5041,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           carried,
           `duplicateTarget "${state.duplicateTarget}" not found.`,
-          'Check the short id. Use {"page":"chain"} to browse.',
+          'Check short id. Use {"page":"chain"} to browse.',
           '{"help":"capture"} = free-form task creation.',
         );
       }
@@ -5181,8 +5181,8 @@ function workLogLines(task: TaskRecord, sid: string): string[] {
     `Work log (${log.length} entr${log.length === 1 ? 'y' : 'ies'} — real, not reconstructed)` +
       (withheld === 0
         ? ', oldest first:'
-        : ` — showing the LAST ${shown.length}. The other ${withheld} ` +
-          `${withheld === 1 ? 'is' : 'are'} NOT on this page: read the log entire with ` +
+        : ` — showing LAST ${shown.length}. Other ${withheld} ` +
+          `${withheld === 1 ? 'is' : 'are'} NOT on this page: read log entire with ` +
           `{"page":"progress","task":"${sid}"} (no "text" — it prints and changes nothing):`),
     ...shown.map(entry => `  ${entry}`),
   ];
@@ -5208,10 +5208,10 @@ function isUnreadableAsk(task: TaskRecord): boolean {
 function unreadableAskRefusal(sid: string, echo: Record<string, unknown>): number {
   return promptError(
     echo,
-    `${sid} HAS NO READABLE ASK — its title, done-when and acceptance criteria are all empty in the tracker, so this page has nothing to hand you.`,
-    'Do not start it and do not invent one: a plan written against an empty ask is the failure this ' +
-      `message exists to replace. Hand it back — {"page":"question","task":"${sid}","ask":"<what is this task meant to accomplish?>"} — which parks it on the user and ends your run.`,
-    '{"help":"question"} = park a decision the user has to make.',
+    `${sid} HAS NO READABLE ASK — its title, done-when and acceptance criteria are all empty in tracker, so this page has nothing to hand you.`,
+    'Do not start it and do not invent one: plan written against empty ask is failure this ' +
+      `message exists to replace. Hand it back — {"page":"question","task":"${sid}","ask":"<what is this task meant to accomplish?>"} — which parks it on user and ends your run.`,
+    '{"help":"question"} = park decision user has to make.',
   );
 }
 
@@ -5233,7 +5233,7 @@ function askFirstLines(sid: string, task: TaskRecord): string[] {
   const ask = orderText(task).trim();
   const verify = task.verify?.trim() ?? '';
   return [
-    `THE ASK — ${sid}: ${ask === '' ? '(no title recorded)' : ask}`,
+    `ASK — ${sid}: ${ask === '' ? '(no title recorded)' : ask}`,
     ...fullBodyReadLine(sid, task, '  '),
     `  done-when: ${verify === '' ? '(none recorded — set one before you build)' : verify}`,
     ...acceptanceCriteria(task, '  '),
@@ -5262,13 +5262,13 @@ function mergeCheckLines(sid: string, task: TaskRecord, indent = '    '): string
   const open = openMergeCandidates(task);
   if (open.length === 0) return [];
   return [
-    `${indent}MERGE CHECK (${open.length}) — YOURS to settle, before the work. Read BOTH tickets first:`,
+    `${indent}MERGE CHECK (${open.length}) — YOURS to settle, before work. Read BOTH tickets first:`,
     ...open.flatMap(c => [
       `${indent}  ${c.other} — wording ${c.similarity.toFixed(2)} close to this one. Read it: {"page":"show","task":"${c.other}"}`,
       `${indent}     same job  → {"page":"merge","task":"${c.other}","to":"${sid}","confirm":true} (folds ${c.other} into ${sid})`,
       `${indent}     separate  → {"page":"merge","task":"${sid}","to":"${c.other}","separate":true,"why":"<what makes them different>"}`,
     ]),
-    `${indent}  A close score means the WORDING is close — nothing more. Decide from the tickets.`,
+    `${indent}  Close score means WORDING is close — nothing more. Decide from tickets.`,
   ];
 }
 
@@ -5340,7 +5340,7 @@ async function ancestryInheritedLines(
     const [oldest] = await getMessagesForTask(db, msgOwner.task.id);
     if (oldest)
       lines.push(
-        `    INHERITED from ancestor ${shortId(msgOwner.task.id)} "${orderText(msgOwner.task)}" — the user message it was extracted from, NOT this task's own brief:`,
+        `    INHERITED from ancestor ${shortId(msgOwner.task.id)} "${orderText(msgOwner.task)}" — user message it was extracted from, NOT this task's own brief:`,
         messageRowFull(oldest),
       );
   }
@@ -5394,7 +5394,7 @@ function answeredDecisions(task: TaskRecord): string[] {
 function fullBodyReadLine(sid: string, task: TaskRecord, indent = '    '): string[] {
   if (orderText(task) === task.title) return [];
   return [
-    `${indent}read the ask IN FULL: {"page":"show","task":"${sid}"} — the quoted line above is one clamped line of a longer filing; show prints the whole body and changes nothing.`,
+    `${indent}read ask IN FULL: {"page":"show","task":"${sid}"} — quoted line above is one clamped line of longer filing; show prints whole body and changes nothing.`,
   ];
 }
 
@@ -5439,11 +5439,11 @@ function checkCwd(): string {
  * check refusal) cannot drift apart. */
 function checkCwdNote(): string {
   return (
-    `checks run in ${checkCwd()} — the PROJECT ROOT, not the task's app directory ` +
-    '(or in a file-for-file copy of it, which the tracker makes so that nobody editing the real ' +
-    'tree can turn your check red; a path relative to the root works in both). ' +
-    'A check that needs another directory must carry it: prefix `cd <absolute dir> && ` — an ' +
-    'absolute path pins the check to the real tree, which is exactly right when it needs one.'
+    `checks run in ${checkCwd()} — PROJECT ROOT, not task's app directory ` +
+    '(or in file-for-file copy of it, which tracker makes so that nobody editing real ' +
+    'tree can turn your check red; path relative to root works in both). ' +
+    'Check that needs another directory must carry it: prefix `cd <absolute dir> && ` — an ' +
+    'absolute path pins check to real tree, which is exactly right when it needs one.'
   );
 }
 
@@ -5501,15 +5501,15 @@ function validateLaneStop(page: string): null | number {
   console.log(stepLine({ page }));
   console.log('');
   console.log(
-    '⚠ You are the VALIDATE lane. There is no next task for you — this is not your pool.',
+    '⚠ You are VALIDATE lane. There is no next task for you — this is not your pool.',
   );
   console.log(
-    "  You were spawned to check ONE task and return one verdict. Taking anything else on means the task you were spawned for stays unchecked while you do another lane's work.",
+    "  You were spawned to check ONE task and return one verdict. Taking anything else on means task you were spawned for stays unchecked while you do another lane's work.",
   );
   console.log(
-    '  Finish your verdict: {"page":"complete","task":"<the task you were given>","evidence":"<what YOU checked>",...} if it holds up, or {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}]} if it does not — that records the gaps and sends it back to a worker.',
+    '  Finish your verdict: {"page":"complete","task":"<the task you were given>","evidence":"<what YOU checked>",...} if it holds up, or {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}]} if it does not — that records gaps and sends it back to worker.',
   );
-  console.log('  Then STOP. Your run is over; the parent spawns whoever works next.');
+  console.log('  Then STOP. Your run is over; parent spawns whoever works next.');
   return 0;
 }
 
@@ -5547,20 +5547,20 @@ function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[
   if (harnessRole())
     return [
       '',
-      '▶ NO SUBAGENTS. You ARE the fresh worker for this task, started for it alone and thrown away',
-      '  when it ends, so handing any part of it down adds a hop, hides the work from the board, and',
-      '  dies with the transcript. Where you would have briefed subagents, FILE THEM AS CHILD TASKS —',
-      '  one call per piece, exactly the briefs you would have written:',
+      '▶ NO SUBAGENTS. You ARE fresh worker for this task, started for it alone and thrown away',
+      '  when it ends, so handing any part of it down adds hop, hides work from board, and',
+      '  dies with transcript. Where you would have briefed subagents, FILE THEM AS CHILD TASKS —',
+      '  one call per piece, exactly briefs you would have written:',
       `    {"page":"extend","task":"${sid}","ask":"<the piece>","verify":"<done-when>"}`,
-      '  That hands THIS task back to the pool as [open] and YOUR RUN ENDS THERE — do not start a',
-      '  child yourself. The children are served one at a time, before this task; once they are all',
-      '  done this task comes back to you (a fresh worker, with their work logs) to gather the',
+      '  That hands THIS task back to pool as [open] and YOUR RUN ENDS THERE — do not start a',
+      '  child yourself. Children are served one at a time, before this task; once they are all',
+      '  done this task comes back to you (fresh worker, with their work logs) to gather the',
       '  results — file another round of children if it needs one, or finish what only this task can',
-      '  do and send it for validation. This task stays open and stays yours the whole way.',
-      '  Turned out to be several separate asks rather than one job with pieces? That is a split:',
+      '  do and send it for validation. This task stays open and stays yours whole way.',
+      '  Turned out to be several separate asks rather than one job with pieces? That is split:',
       `    {"page":"split","task":"${sid}","parts":[{"title":"...","verify":"..."}]}`,
       ...taskContractLines(sid, task, inherited),
-      '  Record what you did as you go, so a resume (or the validator) can read it:',
+      '  Record what you did as you go, so resume (or validator) can read it:',
       `    {"page":"progress","task":"${sid}","text":"<what was actually accomplished>"} — append, never rewrite.`,
       '  When YOUR OWN work is verified, record YOUR evidence:',
       `    ${completionPayloadLine(sid, task)}`,
@@ -5569,10 +5569,10 @@ function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[
     ].join('\n');
   return [
     '',
-    '▶ DISPATCH: hand this task to a FRESH SUBAGENT — one task, one subagent, one at a time.',
+    '▶ DISPATCH: hand this task to FRESH SUBAGENT — one task, one subagent, one at a time.',
     '  Do NOT implement it in this thread. Brief it with:',
     ...taskContractLines(sid, task, inherited),
-    '    context:   the acceptance criteria, answered decisions and linked user messages above, plus the ancestry, subtasks and prior notes',
+    '    context:   acceptance criteria, answered decisions and linked user messages above, plus ancestry, subtasks and prior notes',
     '  When it reports back, record ITS evidence here:',
     `    ${completionPayloadLine(sid, task)}`,
     '    one acChecks entry per criterion — "checked" is what you actually ran/read, "result" is what it showed.',
@@ -5620,8 +5620,8 @@ async function claimRefusal(
     return promptError(
       echo,
       `${sid} is waiting on unfinished work: ${blockers.join(', ')} — it is out of selection until that lands.`,
-      `Finish what it waits on first, or lift the wait: {"page":"depends","task":"${sid}","clear":true}. Then re-send.`,
-      '{"help":"depends"} = declare what a task waits on.',
+      `Finish what it waits on first, or lift wait: {"page":"depends","task":"${sid}","clear":true}. Then re-send.`,
+      '{"help":"depends"} = declare what task waits on.',
     );
   }
   if (!unreachable.has(task.id.toString())) return null;
@@ -5637,11 +5637,11 @@ async function claimRefusal(
       parkedAbove ? 'parked on unresolved question(s)' : 'waiting on unfinished work'
     } — that whole subtree is out of selection until it resolves.`,
     parkedAbove
-      ? `Resolve it on ${asid} first: if recorded evidence or the code already determines it, {"page":"question","task":"${asid}","question":"<id shown on that task>","settled":"<what it determines>","evidence":"<what a reader can check>"}; if it is genuinely the user's call, {"page":"answer","task":"${asid}","question":"<id>","answer":"<their words>"}. Then re-send this.`
-      : `Finish what ${asid} waits on first, or lift the wait: {"page":"depends","task":"${asid}","clear":true}. Then re-send this.`,
+      ? `Resolve it on ${asid} first: if recorded evidence or code already determines it, {"page":"question","task":"${asid}","question":"<id shown on that task>","settled":"<what it determines>","evidence":"<what reader can check>"}; if it is genuinely user's call, {"page":"answer","task":"${asid}","question":"<id>","answer":"<their words>"}. Then re-send this.`
+      : `Finish what ${asid} waits on first, or lift wait: {"page":"depends","task":"${asid}","clear":true}. Then re-send this.`,
     parkedAbove
-      ? '{"help":"question"} = settle an evidence-determined question · {"help":"answer"} = record the user\'s own answer.'
-      : '{"help":"depends"} = declare what a task waits on.',
+      ? '{"help":"question"} = settle evidence-determined question · {"help":"answer"} = record user\'s own answer.'
+      : '{"help":"depends"} = declare what task waits on.',
   );
 }
 
@@ -5683,8 +5683,8 @@ async function precedenceRefusal(
     clampVerdict(
       `${shortId(task.id)} is outranked — ${osid} "${orderText(outranked)}" is prioritized work, and it is unfinished.`,
     ),
-    `Start that instead: {"page":"start","task":"${osid}"${laneArg}}. If the mark no longer applies, lift it: {"page":"prioritize","task":"<id>","clear":true}.`,
-    '{"help":"prioritize"} = a prioritized task and its whole subtree come before other work.',
+    `Start that instead: {"page":"start","task":"${osid}"${laneArg}}. If mark no longer applies, lift it: {"page":"prioritize","task":"<id>","clear":true}.`,
+    '{"help":"prioritize"} = prioritized task and its whole subtree come before other work.',
   );
 }
 
@@ -5746,7 +5746,7 @@ async function reapStaleHolder(db: Surreal, active: TaskRecord): Promise<boolean
     clampVerdict(
       `⚠ ${shortId(active.id)} "${orderText(active)}" has been in-progress with no progress logged for over ${Math.round(
         HOLDER_LIVENESS_MS / 60000,
-      )} minutes — its holder is gone, so the lane was released and it is back to open.`,
+      )} minutes — its holder is gone, so lane was released and it is back to open.`,
     ),
   );
   return true;
@@ -5764,8 +5764,8 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'start', ...lane },
         `task "${state.task}" not found.`,
-        'Check the short id. Omit "task" to start the next open leaf.',
-        '{"help":"start"} = begin work on a task.',
+        'Check short id. Omit "task" to start next open leaf.',
+        '{"help":"start"} = begin work on task.',
       );
   } else {
     // A task-less `start` is "give me whatever is next" — the same handout the router makes, so it
@@ -5778,7 +5778,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
         { page: 'start', ...lane },
         'no open leaf to start.',
         'Capture one first: {"page":"capture"}.',
-        '{"help":"start"} = begin work on a task.',
+        '{"help":"start"} = begin work on task.',
       );
   }
   const sid = shortId(task.id);
@@ -5850,9 +5850,9 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     if (task.verify && !state.task)
       return promptError(
         { page: 'start', task: sid, ...lane },
-        `${sid} "${orderText(task)}" already has a done-when, and you did not name this task — refusing to overwrite it.`,
-        `Start it as it stands: {"page":"start","task":"${sid}"${state.role ? `,"role":"${state.role}"` : ''}}. Meant to correct a done-when? {"page":"revise","task":"<short-id>","verify":"<done-when>"}.`,
-        '{"help":"revise"} = rewrite a task\'s done-when without starting it.',
+        `${sid} "${orderText(task)}" already has done-when, and you did not name this task — refusing to overwrite it.`,
+        `Start it as it stands: {"page":"start","task":"${sid}"${state.role ? `,"role":"${state.role}"` : ''}}. Meant to correct done-when? {"page":"revise","task":"<short-id>","verify":"<done-when>"}.`,
+        '{"help":"revise"} = rewrite task\'s done-when without starting it.',
       );
     await updateTaskFields(db, task.id, { verify: state.verify });
   }
@@ -5949,7 +5949,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   if (readOnly) {
     console.log(
       clampVerdict(
-        `✓ opened ${sid} "${orderText(task)}" [validating] — read-only; the task keeps its state.`,
+        `✓ opened ${sid} "${orderText(task)}" [validating] — read-only; task keeps its state.`,
       ),
     );
     // BEFORE the work, not after it. Whether the tree still matches the one the builder stamped
@@ -5960,9 +5960,9 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     console.log(
       // USER RULING, 2026-09-17: unfinished work is sent BACK, not asked about. This line is the
       // first thing a validator reads on the task, so it is where the wrong habit was learned.
-      'Its own worker called it finished and nothing has checked that. Verify the artifact yourself, then send {"page":"complete",...} to make it done, or {"page":"reject","task":"' +
+      'Its own worker called it finished and nothing has checked that. Verify artifact yourself, then send {"page":"complete",...} to make it done, or {"page":"reject","task":"' +
         sid +
-        '","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}]} to send it back to a worker with the gaps recorded. A question is only for a decision the USER has to make.',
+        '","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}]} to send it back to worker with gaps recorded. Question is only for decision USER has to make.',
     );
     return 0;
   }
@@ -6078,7 +6078,7 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
     console.log(clampVerdict(`Step: split — ${sid} "${orderText(task)}"`));
     if (sent.length > 0)
       console.log(
-        `Holding the ${sent.length} part(s) you sent — answer the gate alone, no need to re-send them.`,
+        `Holding the ${sent.length} part(s) you sent — answer gate alone, no need to re-send them.`,
       );
     console.log('Does splitting this task require research first?');
     console.log(`  No research: {"page":"split","task":"${sid}","researchGate":"no"}`);
@@ -6115,7 +6115,7 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
     const heldForResearch = await readSessionState(db, SPLIT_PARTS_SCOPE, sid);
     if (heldForResearch !== '') {
       console.log(
-        `The parts you sent with the gated call are still held — send {"page":"split","task":"${sid}","researchGate":"no"} to use them, or send new "parts" to replace them.`,
+        `Parts you sent with gated call are still held — send {"page":"split","task":"${sid}","researchGate":"no"} to use them, or send new "parts" to replace them.`,
       );
       return 0;
     }
@@ -6148,7 +6148,7 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'split', task: sid },
         'every part needs "title" and "verify".',
-        `Each part: {"title":"...","verify":"..."}. Nothing created (all-or-nothing).${fromGate ? ' These were the parts held at the research gate; they are no longer held — send the corrected "parts" with this call.' : ''}`,
+        `Each part: {"title":"...","verify":"..."}. Nothing created (all-or-nothing).${fromGate ? ' These were parts held at research gate; they are no longer held — send corrected "parts" with this call.' : ''}`,
         '{"help":"split"} = decomposition.',
       );
     }
@@ -6176,7 +6176,7 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       'Add "notes": ["<handle>", ...] to EACH part above (same "parts" array, same order) and re-send.',
     );
     console.log(
-      'Assign a note to the ONE part it is genuinely about; only list it on more than one part when the idea is really load-bearing for both — do not duplicate every note onto every part by default.',
+      'Assign note to ONE part it is genuinely about; only list it on more than one part when idea is really load-bearing for both — do not duplicate every note onto every part by default.',
     );
     console.log('Every original note must end up on at least one part — none may be dropped.');
     return 0;
@@ -6191,8 +6191,8 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
     if (missing.length > 0) {
       return promptError(
         { page: 'split', task: sid, parts },
-        `the proposed split drops ${missing.length} original note(s): ${missing.join(', ')}.`,
-        'Add each missing handle to whichever part it belongs on and re-send the same "parts" array with "notes" filled in. Nothing created yet.',
+        `proposed split drops ${missing.length} original note(s): ${missing.join(', ')}.`,
+        'Add each missing handle to whichever part it belongs on and re-send same "parts" array with "notes" filled in. Nothing created yet.',
         '{"help":"split"} = decomposition.',
       );
     }
@@ -6216,7 +6216,7 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
     );
   }
   console.log(
-    `✓ split ${sid} into ${created.length} subtask(s)${fromGate ? ' (from the parts held at the research gate)' : ''}:`,
+    `✓ split ${sid} into ${created.length} subtask(s)${fromGate ? ' (from parts held at research gate)' : ''}:`,
   );
   const splitStates = await effectiveStatesFor(db, created);
   console.log(created.map(t => taskRowFrom(t, splitStates)).join('\n'));
@@ -6242,14 +6242,14 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
 async function handBackToPool(db: Surreal, task: TaskRecord): Promise<string> {
   const first = (await getChildren(db, task.id)).find(c => c.state === 'open');
   const startLine = first
-    ? `Start the first: {"page":"start","task":"${shortId(first.id)}"}`
+    ? `Start first: {"page":"start","task":"${shortId(first.id)}"}`
     : 'No open subtask to start.';
   if (task.state !== 'in_progress') return startLine;
   await setTaskState(db, task.id, 'open');
   if (!harnessRole()) return startLine;
   return [
-    `✓ released ${shortId(task.id)} back to the pool [open] — it keeps the job, it just cannot hold it while children are open.`,
-    'YOUR RUN ENDS HERE. Do not start a child yourself: they are served one at a time before this',
+    `✓ released ${shortId(task.id)} back to pool [open] — it keeps job, it just cannot hold it while children are open.`,
+    'YOUR RUN ENDS HERE. Do not start child yourself: they are served one at a time before this',
     'task, and this task comes back around on its own once they are all done — to gather their',
     'results, file another round if it needs one, or finish. Report what you filed and stop.',
   ].join('\n');
@@ -6285,8 +6285,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     const stamp = lastVerificationStamp(task);
     return promptError(
       { page: 'complete', task: sid },
-      `${sid} is already [${task.state}] — nothing to complete; re-sending would stamp it a second time, and a stamp cannot be edited off.` +
-        `\n${stamp ?? '  (no verification stamp recorded — it was closed before the per-AC gate, or by {"page":"state"})'}`,
+      `${sid} is already [${task.state}] — nothing to complete; re-sending would stamp it second time, and stamp cannot be edited off.` +
+        `\n${stamp ?? '  (no verification stamp recorded — it was closed before per-AC gate, or by {"page":"state"})'}`,
       `Nothing to do here. Genuinely not finished? reopen it deliberately: {"page":"state","task":"${sid}","to":"open"} — then complete it again.`,
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
@@ -6295,8 +6295,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if (openQuestions > 0) {
     return promptError(
       { page: 'complete', task: sid },
-      `${sid} has ${openQuestions} unanswered question(s) — completing would lose the decision.`,
-      `Answer first: {"page":"answer","task":"${sid}","question":"<id shown in the questions block>","answer":"<their words>"}.`,
+      `${sid} has ${openQuestions} unanswered question(s) — completing would lose decision.`,
+      `Answer first: {"page":"answer","task":"${sid}","question":"<id shown in questions block>","answer":"<their words>"}.`,
       `Wrong task? Move it, never delete it: {"page":"question","task":"${sid}","question":"<id>","move_to":"<the task it is really about>"}.`,
     );
   }
@@ -6336,10 +6336,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         unfinishedChildren.map(c => `${shortId(c.id)} [${c.state}] "${orderText(c)}"`).join(', ') +
         '.',
       'Finish every subtask first — {"page":"start","task":"<short-id>"} for each — then re-send complete.\n' +
-        'Or is this a SURVEY/PLAN — its done-when satisfied by the plan EXISTING, with those children as follow-up work it does not perform? ' +
+        'Or is this SURVEY/PLAN — its done-when satisfied by plan EXISTING, with those children as follow-up work it does not perform? ' +
         'Then say so and verify every criterion yourself: re-send with "subtreeOwned": false ' +
-        '(no "acCoverage" — an unfinished subtask cannot carry your verification).',
-      '{"help":"split"} = subtasks are all-or-nothing unless the parent declares "subtreeOwned": false.',
+        '(no "acCoverage" — unfinished subtask cannot carry your verification).',
+      '{"help":"split"} = subtasks are all-or-nothing unless parent declares "subtreeOwned": false.',
     );
   }
   // ─── Per-AC verification gate ──────────────────────────────────────────────────────────────
@@ -6440,7 +6440,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       }
       const last = task.work_log[task.work_log.length - 1];
       console.log('');
-      console.log("▶ NEXT STEP (from the previous worker's log):");
+      console.log("▶ NEXT STEP (from previous worker's log):");
       console.log(`  ${last}`);
       console.log('');
     }
@@ -6454,12 +6454,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
     if (isBranch)
       console.log(
-        'A criterion already verified by one of the finished subtasks above? record whose instead of re-checking it: ' +
+        'Criterion already verified by one of finished subtasks above? record whose instead of re-checking it: ' +
           '"acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}].',
       );
     console.log('');
     console.log(
-      'Add "evidence": "<what you verified, fresh, against the NAMED artifact>" and re-send.',
+      'Add "evidence": "<what you verified, fresh, against NAMED artifact>" and re-send.',
     );
     console.log(
       'Add "check": "<shell cmd, exit 0 = done>" (runs from project root — use absolute or repo-relative paths) and re-send.',
@@ -6471,9 +6471,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     // exiting 0 having printed no summary and run nothing, which an exit-code gate reads as a green
     // suite. gate.ts refuses that shape; how to run the project's tests is the project's to say.
     console.log(
-      "  Tests: run them the way the project's CLAUDE.md / AGENTS.md says — this check has no tty, and a runner that needs one can exit 0 having run nothing.",
+      "  Tests: run them way project's CLAUDE.md / AGENTS.md says — this check has no tty, and runner that needs one can exit 0 having run nothing.",
     );
-    console.log('Prose can be faked. A passing command cannot. {"help":"complete"}');
+    console.log('Prose can be faked. Passing command cannot. {"help":"complete"}');
     return 0;
   }
   // ─── Missing-`check` refusal, BY NAME ──────────────────────────────────────────────────────
@@ -6495,12 +6495,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       { ...acEcho, evidence: state.evidence },
       `"check" is missing from this complete — ${sid} cannot be stamped on prose alone.`,
       'Add "check": "<shell cmd, exit 0 = done>" (runs from project root — use absolute or ' +
-        'repo-relative paths) and re-send. guide runs it and refuses a non-zero exit.\n' +
-        "  Run tests the way the project's CLAUDE.md / AGENTS.md says — this check has no tty, and a runner that needs one can exit 0 having run nothing.\n" +
-        '  Certain you DID send one? then the shell ate the field before guide-cli parsed the payload ' +
-        '(an apostrophe or a backtick inside the quoted argument, or a `\\` escape JSON does not define) — ' +
-        'the object arrived valid, just one field shorter. Do not re-quote it on the command line: write it with ' +
-        'python json.dumps into a file and send it on stdin, where no shell quoting applies — `guide step - < payload.json`.',
+        'repo-relative paths) and re-send. guide runs it and refuses non-zero exit.\n' +
+        "  Run tests way project's CLAUDE.md / AGENTS.md says — this check has no tty, and runner that needs one can exit 0 having run nothing.\n" +
+        '  Certain you DID send one? then shell ate field before guide-cli parsed payload ' +
+        '(apostrophe or backtick inside quoted argument, or a `\\` escape JSON does not define) — ' +
+        'object arrived valid, just one field shorter. Do not re-quote it on command line: write it with ' +
+        'python json.dumps into file and send it on stdin, where no shell quoting applies — `guide step - < payload.json`.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
@@ -6512,9 +6512,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       { ...acEcho, evidence: state.evidence, check: state.check },
       `${sid}: "userEffect": "${state.userEffect}" is neither form.`,
       'Add "userEffect", one of:\n' +
-        '  "reload: <what the user sees after Developer: Reload Window>" — the bundle is rebuilt (npm run build) and the change shows once they reload;\n' +
-        '  "none: <why nothing user-visible changed>" — an explicit decision, e.g. a test-only change.\n' +
-        'It is stamped into the verification record the fulfillment board quotes, so a fix the user never saw cannot pass as delivered.',
+        '  "reload: <what user sees after Developer: Reload Window>" — bundle is rebuilt (npm run build) and change shows once they reload;\n' +
+        '  "none: <why nothing user-visible changed>" — explicit decision, e.g. test-only change.\n' +
+        'It is stamped into verification record fulfillment board quotes, so fix user never saw cannot pass as delivered.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
@@ -6525,10 +6525,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if ((state.acDecisions ?? []).length > 0) {
     return promptError(
       { page: 'complete', task: sid, ...(state.evidence ? { evidence: state.evidence } : {}) },
-      '"acDecisions" is no longer accepted — a list of indices confirms every AC at once and ' +
-        'never says WHAT was checked or WHAT the result was. That is the assumption this gate exists to stop.',
+      '"acDecisions" is no longer accepted — list of indices confirms every AC at once and ' +
+        'never says WHAT was checked or WHAT result was. That is assumption this gate exists to stop.',
       'Verify each criterion on its own instead: "acChecks": [{"ac":1,"checked":"<the command you ' +
-        'ran / the file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion.',
+        'ran / file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion.',
       '{"help":"complete"} = per-AC verification.',
     );
   }
@@ -6548,10 +6548,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if (disclaimsSubtree && (state.acCoverage ?? []).length > 0) {
     return promptError(
       acEcho,
-      `${sid} declared "subtreeOwned": false — its subtree is NOT finished, so no subtask can carry a criterion's verification (still unfinished: ` +
+      `${sid} declared "subtreeOwned": false — its subtree is NOT finished, so no subtask can carry criterion's verification (still unfinished: ` +
         `${unfinishedChildren.map(c => shortId(c.id)).join(', ')}).`,
       'Drop "acCoverage" and verify every criterion here yourself: "acChecks": [{"ac":1,"checked":"<what you ran/read>","result":"<what it showed>"}]. ' +
-        'If a criterion really is one of those subtasks\' outcome, this is an UMBRELLA after all — drop "subtreeOwned" and finish them first.',
+        'If criterion really is one of those subtasks\' outcome, this is UMBRELLA after all — drop "subtreeOwned" and finish them first.',
       '{"help":"complete"} = per-AC verification.',
     );
   }
@@ -6569,8 +6569,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if (badRef) {
     return promptError(
       acEcho,
-      `"acCoverage" for criterion ${badRef[0]} names "${badRef[1] || '(nothing)'}", which is not a subtask of ${sid}.`,
-      `Name one of its subtasks: ${childSids.join(', ')} — or drop the entry and verify that criterion yourself here.`,
+      `"acCoverage" for criterion ${badRef[0]} names "${badRef[1] || '(nothing)'}", which is not subtask of ${sid}.`,
+      `Name one of its subtasks: ${childSids.join(', ')} — or drop entry and verify that criterion yourself here.`,
       '{"help":"complete"} = per-AC verification.',
     );
   }
@@ -6593,7 +6593,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     if (twin !== undefined) {
       return promptError(
         acEcho,
-        `criteria ${twin} and ${n} were given the SAME result text — one verification cannot stand for two criteria (that is the bulk attestation again, reworded).`,
+        `criteria ${twin} and ${n} were given SAME result text — one verification cannot stand for two criteria (that is bulk attestation again, reworded).`,
         `State what THAT criterion's own check showed: ${n}. "${criteria[n - 1]}" — what did you observe for it specifically?`,
         '{"help":"complete"} = per-AC verification.',
       );
@@ -6611,16 +6611,16 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       acEcho,
       `${sid} has ${unanswered.length} criteri${unanswered.length === 1 ? 'on' : 'a'} not yet verified` +
         `${isBranch ? ' and not claimed by any subtask' : ''}.\n${board}${subtaskBlock}`,
-      `Go check criterion ${next} — "${criteria[next - 1]}" — against the work actually done (run it, read it, look at it), then record THAT: ` +
-        `"acChecks": [{"ac":${next},"checked":"<the command you ran / the file+lines you read>","result":"<what it showed>"}] ` +
-        '— one entry per criterion, each with its own check and its own result; keep the entries you already sent and re-send. ' +
+      `Go check criterion ${next} — "${criteria[next - 1]}" — against work actually done (run it, read it, look at it), then record THAT: ` +
+        `"acChecks": [{"ac":${next},"checked":"<the command you ran / file+lines you read>","result":"<what it showed>"}] ` +
+        '— one entry per criterion, each with its own check and its own result; keep entries you already sent and re-send. ' +
         (isBranch
-          ? `Already verified by a finished subtask? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${childSids.join(', ')}>"}]. `
+          ? `Already verified by finished subtask? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${childSids.join(', ')}>"}]. `
           : '') +
         'Not fulfilled? do NOT force completion through — fulfil it first: ' +
-        `{"page":"split","task":"${sid}"} or {"page":"extend","task":"${sid}"} — both add a SUBTASK to this task, ` +
+        `{"page":"split","task":"${sid}"} or {"page":"extend","task":"${sid}"} — both add SUBTASK to this task, ` +
         'and every subtask must finish before this task can complete. ' +
-        'Out of scope for this task — a neighbouring gap, an obstacle, a finding? ' +
+        'Out of scope for this task — neighbouring gap, obstacle, finding? ' +
         '{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true} files it at ROOT in one call ' +
         'and leaves this task completable. Then come back to complete.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
@@ -6632,8 +6632,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if (isNoOpCheck(state.check)) {
     return promptError(
       { ...acEcho, evidence: state.evidence },
-      `check "${state.check}" is a no-op — it proves nothing.`,
-      'Give a command that actually inspects the artifact (grep changed code, run a test, typecheck the file).',
+      `check "${state.check}" is no-op — it proves nothing.`,
+      'Give command that actually inspects artifact (grep changed code, run test, typecheck file).',
       '{"help":"complete"} = finish task with evidence + verify.',
     );
   }
@@ -6648,7 +6648,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(
       result.unreported
-        ? '✗ NOT completed — the check exited 0 but nothing ran. Task stays in-progress.'
+        ? '✗ NOT completed — check exited 0 but nothing ran. Task stays in-progress.'
         : `✗ NOT completed — check exited ${result.exitCode}${result.timedOut ? ' (timed out)' : ''}. Task stays in-progress.`,
     );
     console.log(`  check: ${state.check}`);
@@ -6657,10 +6657,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     console.log(`  cwd: ${result.cwd} — ${result.why}.`);
     if (result.place === 'copy')
       console.log(
-        '  That copy is the project root, file for file — a path relative to the root still works; ' +
-          'an absolute path into your working tree does NOT.',
+        '  That copy is project root, file for file — path relative to root still works; ' +
+          'absolute path into your working tree does NOT.',
       );
-    console.log('  Needs another directory? prefix an absolute `cd <dir> && ` to the check.');
+    console.log('  Needs another directory? prefix absolute `cd <dir> && ` to check.');
     if (result.unreported) console.log(`  ${result.unreported}`);
     if (result.output) console.log(`  output:\n${clampOutput(result.output)}`);
     console.log('');
@@ -6670,7 +6670,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       console.log(
         `Check just needs longer? re-send with "timeoutMs": <ms> (${state.timeoutMs ?? CHECK_TIMEOUT_MS} used; max 600000).`,
       );
-    console.log('Do the actual work, then re-send complete with a check that passes.');
+    console.log('Do actual work, then re-send complete with check that passes.');
     return 0;
   }
   // The record of HOW each criterion was verified travels with the task — a later reader (or the
@@ -6729,7 +6729,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const stamp = `${isValidationVerdict ? 'Validated (independent re-check)' : 'Verified'}: ${
     state.evidence
   }\ncheck: ${state.check} → exit 0 (${
-    result.place === 'copy' ? 'run in a clean copy of the tree' : 'run in the project root'
+    result.place === 'copy' ? 'run in clean copy of tree' : 'run in project root'
   })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}${footprintStamp}${skipStamp}`;
   // `completeTask`, NOT a bare `setTaskState(done)`. Completion is not deletion, so the finished
   // id has to be stripped from every dependent's `blocked_by` BY HAND, so the stored rows stay
@@ -6776,16 +6776,16 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   console.log(
     clampVerdict(
       isValidationVerdict
-        ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); the task is now DONE.`
+        ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); task is now DONE.`
         : skip?.skip === true
-          ? `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); DONE without a validator: ${skip.reason}.`
+          ? `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); DONE without validator: ${skip.reason}.`
           : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
     ),
   );
   // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
   // that says DONE without saying which tree it was measured on is the receipt this exists to fix.
   if (freshness) console.log(freshness);
-  if (reloadAsk) console.log(`▶ Tell the user: ${reloadAsk}`);
+  if (reloadAsk) console.log(`▶ Tell user: ${reloadAsk}`);
   console.log('');
   // What this completion GATHERED. A branch task's own evidence is one line about the umbrella;
   // the record of what was actually DONE is the stamp each child wrote when IT completed, so the
@@ -6817,7 +6817,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
     for (const c of unfinishedChildren)
       console.log(`  ${shortId(c.id)} [${c.state}] "${orderText(c)}"`);
-    console.log('They stay in the pool — report them back so the parent can dispatch them.');
+    console.log('They stay in pool — report them back so parent can dispatch them.');
     console.log('');
   }
   // What this completion FREED. Naming it here is the point of routing through `completeTask`:
@@ -6826,11 +6826,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   if (unblocked.length > 0) {
     console.log(`${unblocked.length} task(s) unblocked — they waited only on ${sid}:`);
     for (const t of unblocked) console.log(`  ${shortId(t.id)}  "${orderText(t)}"`);
-    console.log('Report them back; the parent spawns a fresh worker for whichever it picks.');
+    console.log('Report them back; parent spawns fresh worker for whichever it picks.');
     console.log('');
   }
   if (expiring.length > 0) {
-    console.log(`${expiring.length} archived/context row(s) reached the end of their countdown:`);
+    console.log(`${expiring.length} archived/context row(s) reached end of their countdown:`);
     // Same shape as `taskRow` and every sibling listing above: short id, marker, then something
     // readable. An archived row's `summary` is routinely EMPTY, so a bare id with nothing after
     // it is all a real receipt printed for 163 rows — fall back to the title.
@@ -6850,10 +6850,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const ready = await fulfillmentReady(db);
   if (ready.length > 0) {
     console.log(
-      `${ready.length} linked message(s) now fully covered — the fulfillment verdict is triage's lane, not yours:`,
+      `${ready.length} linked message(s) now fully covered — fulfillment verdict is triage's lane, not yours:`,
     );
     for (const m of ready) console.log(`  msg:${shortId(m.id)}  ${clampNotice(m.text)}`);
-    console.log('Report that back; the parent spawns the triage lane to give the verdict.');
+    console.log('Report that back; parent spawns triage lane to give verdict.');
     console.log('');
   }
   // STOP here — do NOT route onward. A finishing worker reads its own tool output as instruction,
@@ -6866,7 +6866,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // is a task id at the end of the last page it will ever read, and that is all it took.
   const next = harnessRole() === 'validate' ? null : await nextLeaf(db);
   if (next)
-    console.log(`Next in the pool (someone else's task): ${shortId(next.id)} "${orderText(next)}"`);
+    console.log(`Next in pool (someone else's task): ${shortId(next.id)} "${orderText(next)}"`);
   // The TASK lane's genuine last-read surface: this page is where a finishing worker stops, and
   // the two lines below are the ones it acts on. The obstacle prompt goes immediately before them
   // so it is inside, not above, the "you are done now" moment.
@@ -6881,12 +6881,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   console.log(
     clampVerdict(
       isValidationVerdict
-        ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); the task is DONE. Nothing left to send for it.`
+        ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); task is DONE. Nothing left to send for it.`
         : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0), and it is now AWAITING VALIDATION. Nothing left for YOU to send for it.`,
     ),
   );
   console.log(
-    'This worker is done — report back. The parent spawns a fresh worker for the next task.',
+    'This worker is done — report back. Parent spawns fresh worker for next task.',
   );
   return 0;
 }
@@ -6924,7 +6924,7 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
     const reopened = await updateTaskFields(db, task.id, { answer: state.answer });
     await setTaskState(db, task.id, 'open');
     console.log(
-      `✓ answer recorded on ${sid} — reopened (open), not done. Finish the actual work, then {"page":"complete"}.`,
+      `✓ answer recorded on ${sid} — reopened (open), not done. Finish actual work, then {"page":"complete"}.`,
     );
     // Discovery point: a feedback answer's new content can reveal overlap with another task too
     // — same detection, same record-not-auto-merge treatment as the embedded-question path above.
@@ -6934,9 +6934,9 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
       await flagMergeCandidate(db, reopened, top);
       console.log(
         clampVerdict(
-          `⚠ possible merge: ${sid} may be the same work as ${shortId(top.task.id)} ` +
+          `⚠ possible merge: ${sid} may be same work as ${shortId(top.task.id)} ` +
             `"${orderText(top.task)}" (similarity ${top.similarity.toFixed(2)}) — recorded on ` +
-            `${sid} for the next worker on it to settle. ${sid} stays actionable.`,
+            `${sid} for next worker on it to settle. ${sid} stays actionable.`,
         ),
       );
     }
@@ -6948,7 +6948,7 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
       { page: 'answer', task: sid },
       `${sid} has no embedded questions.`,
       'Park one first: {"page":"question","task":"<short-id>","ask":"<one sentence>"}.',
-      '{"help":"question"} = park a USER decision on the task.',
+      '{"help":"question"} = park USER decision on task.',
     );
   }
   const questionId = state.question;
@@ -6965,7 +6965,7 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'answer', task: sid, question: questionId },
       `question ${questionId} is already answered.`,
-      `Pick an unanswered id: ${questions
+      `Pick unanswered id: ${questions
         .filter(isUnresolved)
         .map(q => q.id)
         .join(', ')}.`,
@@ -6996,9 +6996,9 @@ async function runAnswer(db: Surreal, state: StepState): Promise<number> {
   if (mergeCandidate) {
     console.log(
       clampVerdict(
-        `⚠ possible merge: ${sid} may be the same work as ${shortId(mergeCandidate.task.id)} ` +
+        `⚠ possible merge: ${sid} may be same work as ${shortId(mergeCandidate.task.id)} ` +
           `"${orderText(mergeCandidate.task)}" (similarity ${mergeCandidate.similarity.toFixed(2)}) — ` +
-          `recorded on ${sid} for the next worker on it to settle. ${sid} stays actionable.`,
+          `recorded on ${sid} for next worker on it to settle. ${sid} stays actionable.`,
       ),
     );
   }
@@ -7038,7 +7038,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       { page: 'question' },
       error ?? 'task not found.',
       'Send: {"page":"question","task":"<short-id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}',
-      '{"help":"question"} = park a user decision.',
+      '{"help":"question"} = park user decision.',
     );
   const sid = shortId(task.id);
   if (state.acknowledge === true) return runQuestionAcknowledge(db, state, task, sid);
@@ -7054,16 +7054,16 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ page: 'question', task: sid }));
     console.log('');
     console.log(
-      clampVerdict(`Step: question — park a USER decision on ${sid} "${orderText(task)}".`),
+      clampVerdict(`Step: question — park USER decision on ${sid} "${orderText(task)}".`),
     );
     console.log(
-      'A task that needs a USER decision is non-actionable until answered — it is not worked in the meantime.',
+      'Task that needs USER decision is non-actionable until answered — it is not worked in meantime.',
     );
     console.log(
       'Add "ask": "<one sentence>", "verify": "<done-when>", "summary": "<~10 words>" and re-send.',
     );
     console.log(
-      'The "ask" is read by the USER and rendered as markdown — {"help":"writing"} says how to write one they can answer at a glance.',
+      '"ask" is read by USER and rendered as markdown — {"help":"writing"} says how to write one they can answer at glance.',
     );
     // BEFORE the ask is even written — the earliest point the index can save the interruption, and
     // the cheapest one, because nothing has been composed yet. `resolveQuestionFromTopics` catches
@@ -7074,7 +7074,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       console.log('');
       console.log(
         clampVerdict(
-          `${sid} carries ${carried.length} topic(s) of standing context, and it is read against your ask before the user is — a question one of these answers is answered from it and never parked:`,
+          `${sid} carries ${carried.length} topic(s) of standing context, and it is read against your ask before user is — question one of these answers is answered from it and never parked:`,
         ),
       );
       for (const { tag, entries } of carried) {
@@ -7123,8 +7123,8 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       db,
       task,
       state,
-      'A question park from another lane arrived while you are working this task. It was refused — ' +
-        'nothing was parked and you still hold the task.',
+      'Question park from another lane arrived while you are working this task. It was refused — ' +
+        'nothing was parked and you still hold task.',
       state.role,
       true, // forceNotify: this notice is for the holder whatever lane the caller declared
       false,
@@ -7132,11 +7132,11 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'question', task: sid, ...callerLane },
       clampVerdict(
-        `${sid} "${orderText(task)}" is in-progress and you have not declared the lane holding it — parking a question here would evict that worker mid-run.`,
+        `${sid} "${orderText(task)}" is in-progress and you have not declared lane holding it — parking question here would evict that worker mid-run.`,
       ),
-      `If you ARE the worker holding ${sid}, say so and re-send the same payload with "role": "task" — parking your OWN decision pauses your own task, which is what that page is for.\n` +
-        `If you are not: a FINDING is not a user decision — record it ({"page":"enrich","task":"${sid}","note":"<what you found>"}) or file it ({"page":"capture","ask":"<one sentence>","summary":"<~10 words>","verify":"<done-when>"}). If it genuinely is the user's call, wait for the holder to finish and park it then.`,
-      '{"help":"question"} = park a user decision · {"help":"enrich"} = tell the working agent something.',
+      `If you ARE worker holding ${sid}, say so and re-send same payload with "role": "task" — parking your OWN decision pauses your own task, which is what that page is for.\n` +
+        `If you are not: FINDING is not user decision — record it ({"page":"enrich","task":"${sid}","note":"<what you found>"}) or file it ({"page":"capture","ask":"<one sentence>","summary":"<~10 words>","verify":"<done-when>"}). If it genuinely is user's call, wait for holder to finish and park it then.`,
+      '{"help":"question"} = park user decision · {"help":"enrich"} = tell working agent something.',
     );
   }
   // ─── The index answers first ───────────────────────────────────────────────────────────────
@@ -7174,7 +7174,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     console.log(`✓ question ${questionId} parked on ${sid} — non-actionable until answered.`);
   }
   console.log(
-    `The exit sequence asks it via AskUserQuestion; answering reopens: {"page":"answer","task":"${sid}","question":"${questionId}","answer":"..."}`,
+    `Exit sequence asks it via AskUserQuestion; answering reopens: {"page":"answer","task":"${sid}","question":"${questionId}","answer":"..."}`,
   );
   // The other way a task worker leaves: parking instead of completing. Both agent docs list it as
   // a return condition, so it gets the same prompt as `complete` — a worker that parked is if
@@ -7247,9 +7247,9 @@ async function resolveQuestionFromTopics(
           ? `topic entry ${state.topicId} is filed under ${quotedTags(entry)}, which ${sid} does not carry.`
           : `no topic entry "${state.topicId}" found.`,
         entry
-          ? `Judge that subject onto the task first ({"page":"topic","task":"${sid}"}), or answer from one of the entries ${sid} already carries — re-send the ask with no "topicId" to see them.`
-          : 'Re-send the same ask with no "topicId" and the entries this task carries are printed with their handles.',
-        '{"help":"question"} = park / move / revise / settle an open decision.',
+          ? `Judge that subject onto task first ({"page":"topic","task":"${sid}"}), or answer from one of entries ${sid} already carries — re-send ask with no "topicId" to see them.`
+          : 'Re-send same ask with no "topicId" and entries this task carries are printed with their handles.',
+        '{"help":"question"} = park / move / revise / settle open decision.',
       );
     return settleQuestionFromTopic(db, state, task, sid, ask, {
       entry,
@@ -7265,7 +7265,7 @@ async function resolveQuestionFromTopics(
   console.log('');
   console.log(
     clampVerdict(
-      `Step: question — NOT parked. ${sid} carries ${carried.length} topic(s) of standing context, and it is read before the user is.`,
+      `Step: question — NOT parked. ${sid} carries ${carried.length} topic(s) of standing context, and it is read before user is.`,
     ),
   );
   console.log(`  your ask: ${ask}`);
@@ -7281,12 +7281,12 @@ async function resolveQuestionFromTopics(
   console.log(
     `  {"page":"question","task":"${sid}","ask":"<the same ask>","topicId":"<the [t......] handle above>"}`,
   );
-  console.log('If none of them does, say so and it goes to the user:');
+  console.log('If none of them does, say so and it goes to user:');
   console.log(
     `  {"page":"question","task":"${sid}","ask":"<the same ask>","verify":"<done-when>","summary":"<~10 words>","escalate":true}`,
   );
   console.log(
-    'One of those entries wrong or out of date? Fix the INDEX rather than working around it: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
+    'One of those entries wrong or out of date? Fix INDEX rather than working around it: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
   );
   console.log('Nothing was written.');
   return 0;
@@ -7321,7 +7321,7 @@ async function settleQuestionFromTopic(
       id: questionId,
       settled: answer.entry.text,
       settled_at: now,
-      settled_by: `topic "${answer.tag}" entry [${handle}] in the index`,
+      settled_by: `topic "${answer.tag}" entry [${handle}] in index`,
       summary: state.summary,
       verify: state.verify,
     },
@@ -7339,13 +7339,13 @@ async function settleQuestionFromTopic(
   for (const line of topicEntryLines(answer.entry)) console.log(line);
   console.log('');
   console.log(
-    'Those are the words the index holds, verbatim — act on them as part of the ask and carry on.',
+    'Those are words index holds, verbatim — act on them as part of ask and carry on.',
   );
   console.log(
-    `If that entry genuinely does NOT answer you, say so and the question goes to the user: {"page":"question","task":"${sid}","ask":"<the same ask>","verify":"<done-when>","summary":"<~10 words>","escalate":true}`,
+    `If that entry genuinely does NOT answer you, say so and question goes to user: {"page":"question","task":"${sid}","ask":"<the same ask>","verify":"<done-when>","summary":"<~10 words>","escalate":true}`,
   );
   console.log(
-    `Wrong or out of date? Fix the INDEX rather than working around it, or every later task is answered the same way: {"page":"topic","topicId":"${handle}","clear":true}.`,
+    `Wrong or out of date? Fix INDEX rather than working around it, or every later task is answered same way: {"page":"topic","topicId":"${handle}","clear":true}.`,
   );
   return 0;
 }
@@ -7408,30 +7408,30 @@ async function runQuestionSettle(
   if (!state.settled || state.settled.trim() === '')
     return promptError(
       { page: 'question', question: target.id, task: sid },
-      'no settled value — nothing says what the evidence determines.',
-      'Add "settled": "<the resolution the evidence already determines, one sentence>". If the answer is a genuine PREFERENCE, or a call about the user\'s own machine, product or priorities, do NOT settle it — leave it parked for them.',
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      'no settled value — nothing says what evidence determines.',
+      'Add "settled": "<the resolution evidence already determines, one sentence>". If answer is genuine PREFERENCE, or call about user\'s own machine, product or priorities, do NOT settle it — leave it parked for them.',
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
   if (!state.evidence || state.evidence.trim() === '')
     return promptError(
       { page: 'question', question: target.id, task: sid },
-      'no evidence named — a question is never settled into thin air.',
-      'Add "evidence": "<the task, context row, file or measurement a reader can go and check>" — the settlement must name what determined it, the way a superseded context row names its replacement.',
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      'no evidence named — question is never settled into thin air.',
+      'Add "evidence": "<the task, context row, file or measurement reader can go and check>" — settlement must name what determined it, way superseded context row names its replacement.',
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
   if (target.answer)
     return promptError(
       { page: 'question', question: target.id, task: sid },
-      `question ${target.id} is already answered by the user — their words stand.`,
-      "Nothing to settle. If the answer needs correcting, that is the user's to give again.",
-      '{"help":"answer"} = record the user\'s answer on an embedded question.',
+      `question ${target.id} is already answered by user — their words stand.`,
+      "Nothing to settle. If answer needs correcting, that is user's to give again.",
+      '{"help":"answer"} = record user\'s answer on embedded question.',
     );
   if (target.settled)
     return promptError(
       { page: 'question', question: target.id, task: sid },
       `question ${target.id} is already settled — determined by: ${target.settled_by}.`,
-      'It is already resolved and its task is not parked on it. If the settlement was wrong, the USER answering it overrides in place.',
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      'It is already resolved and its task is not parked on it. If settlement was wrong, USER answering it overrides in place.',
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
 
   const { unresolved } = await settleQuestion(
@@ -7443,7 +7443,7 @@ async function runQuestionSettle(
   );
   console.log(stepLine({ page: 'question', question: target.id, task: sid }));
   console.log(
-    `✓ question ${target.id} on ${sid} SETTLED on evidence — not an answer, and never the user's words.`,
+    `✓ question ${target.id} on ${sid} SETTLED on evidence — not answer, and never user's words.`,
   );
   console.log(`  ask:          "${target.ask}"`);
   console.log(`  settled:      ${state.settled}`);
@@ -7454,7 +7454,7 @@ async function runQuestionSettle(
       : `${sid} still has ${unresolved} unresolved question(s).`,
   );
   console.log(
-    `The question stays readable on ${sid}, never deleted. If the user disagrees, their answer overrides it: {"page":"answer","task":"${sid}","question":"${target.id}","answer":"<their words>"}`,
+    `Question stays readable on ${sid}, never deleted. If user disagrees, their answer overrides it: {"page":"answer","task":"${sid}","question":"${target.id}","answer":"<their words>"}`,
   );
   return 0;
 }
@@ -7485,16 +7485,16 @@ async function runQuestionRevise(
   if (target.answer)
     return promptError(
       { page: 'question', question: target.id, task: sid },
-      `question ${target.id} is already answered — revising the ask would re-point the user's recorded words.`,
-      `Park a new question instead: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      `question ${target.id} is already answered — revising ask would re-point user's recorded words.`,
+      `Park new question instead: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
   if (target.settled)
     return promptError(
       { page: 'question', question: target.id, task: sid },
-      `question ${target.id} is already settled on evidence — revising the ask would re-point that settlement.`,
-      `Park a new question instead: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      `question ${target.id} is already settled on evidence — revising ask would re-point that settlement.`,
+      `Park new question instead: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
   const wanted = { ask: state.ask, summary: state.summary, verify: state.verify };
   if (Object.values(wanted).every(v => v === undefined || String(v).trim() === '')) {
@@ -7505,7 +7505,7 @@ async function runQuestionRevise(
     console.log(`  verify:  ${target.verify ?? '(none set)'}`);
     console.log(`  summary: ${target.summary ?? '(none set)'}`);
     console.log(
-      `Replace any subset: {"page":"question","task":"${sid}","question":"${target.id}","ask":"...","verify":"...","summary":"..."}. The superseded wording is kept readable; the question stays unanswered.`,
+      `Replace any subset: {"page":"question","task":"${sid}","question":"${target.id}","ask":"...","verify":"...","summary":"..."}. Superseded wording is kept readable; question stays unanswered.`,
     );
     return 0;
   }
@@ -7514,7 +7514,7 @@ async function runQuestionRevise(
   for (const key of changed) console.log(`  ${key} was: "${previous[key] ?? '(none set)'}"`);
   console.log(`  ${changed.map(key => `${key} now: "${wanted[key]}"`).join('\n  ')}`);
   console.log(
-    `${target.id} is still unanswered — revising corrects an ask, it never resolves one. The original wording stays readable on ${sid}.`,
+    `${target.id} is still unanswered — revising corrects ask, it never resolves one. Original wording stays readable on ${sid}.`,
   );
   return 0;
 }
@@ -7550,53 +7550,53 @@ async function runRetractAnswer(db: Surreal, state: StepState): Promise<number> 
       { page: 'retract-answer' },
       error ?? 'task not found.',
       'Send: {"page":"retract-answer","task":"<short-id>","question":"<question id>","to":"<what replaces the retracted answer>","evidence":"<what says it was wrong, normally the user\'s own later words>"}',
-      '{"help":"retract-answer"} = mark a wrong recorded answer retracted.',
+      '{"help":"retract-answer"} = mark wrong recorded answer retracted.',
     );
   const sid = shortId(task.id);
-  const target = pickQuestion(state, task, sid, 'retract the answer on');
+  const target = pickQuestion(state, task, sid, 'retract answer on');
   if (!target) return 0;
   if (!target.answer || target.answer.trim() === '')
     return promptError(
       { page: 'retract-answer', question: target.id, task: sid },
       `question ${target.id} on ${sid} is not answered — there are no recorded words to retract.`,
-      `Revise the ask in place instead: {"page":"question","task":"${sid}","question":"${target.id}","ask":"...","verify":"...","summary":"..."} — revise keeps the superseded wording readable and the question unanswered. A settlement is undone the same way: the user's answer overrides it in place.`,
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      `Revise ask in place instead: {"page":"question","task":"${sid}","question":"${target.id}","ask":"...","verify":"...","summary":"..."} — revise keeps superseded wording readable and question unanswered. Settlement is undone same way: user's answer overrides it in place.`,
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
   if (!state.to || state.to.trim() === '')
     return promptError(
       { page: 'retract-answer', question: target.id, task: sid },
-      `no replacement named — nothing says what replaces the answer on ${target.id}.`,
-      'Add "to": "<the question id, task, note or prose that now stands instead>". An answer is never retracted into thin air, the same way a superseded context row is only ever retired INTO the row that replaced it.',
-      '{"help":"retract-answer"} = mark a wrong recorded answer retracted.',
+      `no replacement named — nothing says what replaces answer on ${target.id}.`,
+      'Add "to": "<the question id, task, note or prose that now stands instead>". Answer is never retracted into thin air, same way superseded context row is only ever retired INTO row that replaced it.',
+      '{"help":"retract-answer"} = mark wrong recorded answer retracted.',
     );
   if (!state.evidence || state.evidence.trim() === '')
     return promptError(
       { page: 'retract-answer', question: target.id, task: sid },
-      `no evidence named — nothing says the answer on ${target.id} was wrong.`,
-      'Add "evidence": "<what says so — normally the user\'s own later words, quoted>". An answer is the user\'s words; it is never marked wrong on an agent\'s say-so alone.',
-      '{"help":"retract-answer"} = mark a wrong recorded answer retracted.',
+      `no evidence named — nothing says answer on ${target.id} was wrong.`,
+      'Add "evidence": "<what says so — normally user\'s own later words, quoted>". Answer is user\'s words; it is never marked wrong on agent\'s say-so alone.',
+      '{"help":"retract-answer"} = mark wrong recorded answer retracted.',
     );
   if (target.answer_retracted_to)
     return promptError(
       { page: 'retract-answer', question: target.id, task: sid },
-      `the answer on ${target.id} is already retracted in favour of: ${target.answer_retracted_to}.`,
-      'It already renders as retracted everywhere. A second call would overwrite that recorded retraction and its evidence, so park a new question for whatever is still open.',
-      '{"help":"question"} = park / move / revise / settle an open decision.',
+      `answer on ${target.id} is already retracted in favour of: ${target.answer_retracted_to}.`,
+      'It already renders as retracted everywhere. Second call would overwrite that recorded retraction and its evidence, so park new question for whatever is still open.',
+      '{"help":"question"} = park / move / revise / settle open decision.',
     );
 
   const { question } = await retractAnswer(db, task.id, target.id, state.to, state.evidence);
   console.log(stepLine({ page: 'retract-answer', task: sid, question: target.id, to: state.to }));
   console.log(
-    `✓ the answer on question ${target.id} of ${sid} is RETRACTED — replaced by: ${state.to}. ` +
-      "The user's words are NOT rewritten; every surface that prints the question now marks them " +
-      'retracted, inline, at the answer.',
+    `✓ answer on question ${target.id} of ${sid} is RETRACTED — replaced by: ${state.to}. ` +
+      "User's words are NOT rewritten; every surface that prints question now marks them " +
+      'retracted, inline, at answer.',
   );
   console.log(`  ask:            "${target.ask}"`);
   console.log(`  retracted answer (still readable, do not act on it): ${question.answer}`);
   console.log(`  replaced by:    ${state.to}`);
   console.log(`  retracted on:   ${state.evidence}`);
   console.log(
-    `${target.id} keeps its answer, so ${sid} is not re-parked on it — what replaces it carries the open decision. Park a fresh one if one is still needed: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
+    `${target.id} keeps its answer, so ${sid} is not re-parked on it — what replaces it carries open decision. Park fresh one if one is still needed: {"page":"question","task":"${sid}","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.`,
   );
   return 0;
 }
@@ -7625,25 +7625,25 @@ async function runQuestionAcknowledge(
     return promptError(
       { page: 'question', question: target.id, task: sid },
       `${target.id} on ${sid} is not answered or settled yet — there is nothing to have read.`,
-      'Acknowledging is the USER saying they have read a resolution. An OPEN question leaves the board by being answered ({"page":"answer"}) or settled on evidence, never by being acknowledged.',
-      '{"help":"question"} = park / move / revise / settle a decision.',
+      'Acknowledging is USER saying they have read resolution. OPEN question leaves board by being answered ({"page":"answer"}) or settled on evidence, never by being acknowledged.',
+      '{"help":"question"} = park / move / revise / settle decision.',
     );
   if (target.acknowledged_at !== undefined)
     return promptError(
       { page: 'question', question: target.id, task: sid },
-      `${target.id} on ${sid} is already acknowledged — it is off the board.`,
-      'Read the acknowledged set back with {"page":"question","acknowledge":true}.',
-      '{"help":"question"} = park / move / revise / settle a decision.',
+      `${target.id} on ${sid} is already acknowledged — it is off board.`,
+      'Read acknowledged set back with {"page":"question","acknowledge":true}.',
+      '{"help":"question"} = park / move / revise / settle decision.',
     );
   await acknowledgeQuestion(db, task.id, target.id);
   console.log(stepLine({ page: 'question', task: sid, question: target.id, acknowledge: true }));
   console.log(
-    `✓ ${target.id} on ${sid} is ACKNOWLEDGED — off the board, NOT deleted. Read it back any time with {"page":"question","acknowledge":true}.`,
+    `✓ ${target.id} on ${sid} is ACKNOWLEDGED — off board, NOT deleted. Read it back any time with {"page":"question","acknowledge":true}.`,
   );
   console.log(`  ask:    "${target.ask}"`);
   if (target.answer) console.log(`  answer: ${target.answer}`);
   if (target.settled)
-    console.log(`  settled on evidence (NOT the user's words): ${target.settled}`);
+    console.log(`  settled on evidence (NOT user's words): ${target.settled}`);
   return 0;
 }
 
@@ -7661,13 +7661,13 @@ async function runQuestionAcknowledged(db: Surreal): Promise<number> {
     return 0;
   }
   console.log(
-    `Step: question — ${acked.length} acknowledged question(s) (off the board, still readable):`,
+    `Step: question — ${acked.length} acknowledged question(s) (off board, still readable):`,
   );
   for (const { task, question } of acked) {
     console.log(`  ${question.id} on ${shortId(task.id)} — "${question.ask}"`);
     if (question.answer) console.log(`    answer: ${question.answer}`);
     if (question.settled)
-      console.log(`    settled on evidence (NOT the user's words): ${question.settled}`);
+      console.log(`    settled on evidence (NOT user's words): ${question.settled}`);
   }
   return 0;
 }
@@ -7703,11 +7703,11 @@ async function runQuestions(db: Surreal, state: StepState): Promise<number> {
   console.log(stepLine({ page: 'questions' }));
   console.log('');
   if (open.length === 0) {
-    console.log('Step: questions — nothing is parked: no task is holding an unresolved question.');
+    console.log('Step: questions — nothing is parked: no task is holding unresolved question.');
     return 0;
   }
   console.log(
-    `Step: questions — ${open.length} unresolved question(s) across the tracker, oldest first:`,
+    `Step: questions — ${open.length} unresolved question(s) across tracker, oldest first:`,
   );
   console.log('');
   for (const { task, question } of open) {
@@ -7727,7 +7727,7 @@ async function runQuestions(db: Surreal, state: StepState): Promise<number> {
   }
   console.log('');
   console.log(
-    'Read-only. Only the USER answers a question; a worker that finds recorded evidence already ' +
+    'Read-only. Only USER answers question; worker that finds recorded evidence already ' +
       'determines one settles it: {"page":"question","task":"<id>","question":"<qid>",' +
       '"settled":"<what it is>","evidence":"<what determined it>"}.',
   );
@@ -7776,15 +7776,15 @@ async function runQuestionsRead(db: Surreal, questionId: string): Promise<number
     console.log(`status: ANSWERED, then RETRACTED — do not act on it: ${question.answer}`);
     console.log(`        replaced by: ${question.answer_retracted_to}`);
   } else if (question.answer !== undefined) {
-    console.log(`status: answered by the user: ${question.answer}`);
+    console.log(`status: answered by user: ${question.answer}`);
   } else if (question.settled) {
-    console.log(`status: settled on evidence (NOT the user's words): ${question.settled}`);
+    console.log(`status: settled on evidence (NOT user's words): ${question.settled}`);
     console.log(`        determined by: ${question.settled_by ?? '(unrecorded)'}`);
   } else {
-    console.log('status: OPEN — waiting on the user, and holding its task out of the pool.');
+    console.log('status: OPEN — waiting on user, and holding its task out of pool.');
   }
   console.log('');
-  console.log(`Go to the task:  ${JSON.stringify({ page: 'show', task: sid })}`);
+  console.log(`Go to task:  ${JSON.stringify({ page: 'show', task: sid })}`);
   if (isUnresolved(question)) {
     console.log(
       `Answer it:       ${JSON.stringify({
@@ -7817,8 +7817,8 @@ async function runQuestionMove(
     return promptError(
       { page: 'question', task: sid, question: state.question },
       destError ?? `destination task "${state.move_to}" not found.`,
-      'Send "move_to": "<short-id of the task the question is actually about>".',
-      '{"help":"question"} = park / move a user decision.',
+      'Send "move_to": "<short-id of task question is actually about>".',
+      '{"help":"question"} = park / move user decision.',
     );
   const destSid = shortId(dest.id);
   // By short id: two lookups of the same row return distinct RecordId objects, so `===` on them
@@ -7826,16 +7826,16 @@ async function runQuestionMove(
   if (destSid === sid)
     return promptError(
       { page: 'question', task: sid },
-      `${destSid} is the task the question is already on — nothing to move.`,
+      `${destSid} is task question is already on — nothing to move.`,
       'Send "move_to": "<a DIFFERENT task\'s short-id>".',
-      '{"help":"question"} = park / move a user decision.',
+      '{"help":"question"} = park / move user decision.',
     );
   if (dest.state === 'done' || dest.state === 'archived')
     return promptError(
       { page: 'question', task: sid, question: state.question },
-      `${destSid} is ${dest.state} — a question parked there would never be asked.`,
-      'Move it onto an open task, or capture a new task for the decision first: {"page":"capture","ask":"..."}.',
-      '{"help":"question"} = park / move a user decision.',
+      `${destSid} is ${dest.state} — question parked there would never be asked.`,
+      'Move it onto open task, or capture new task for decision first: {"page":"capture","ask":"..."}.',
+      '{"help":"question"} = park / move user decision.',
     );
   const questions = task.questions ?? [];
   if (questions.length === 0)
@@ -7843,7 +7843,7 @@ async function runQuestionMove(
       { page: 'question', task: sid },
       `${sid} has no embedded questions to move.`,
       'Park one instead: {"page":"question","task":"<short-id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.',
-      '{"help":"question"} = park / move a user decision.',
+      '{"help":"question"} = park / move user decision.',
     );
   // By id, never by position — the same rule the answer page enforces (see TaskQuestion.id).
   const moved = questions.find(q => q.id === state.question);
@@ -7908,7 +7908,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
       console.log('Step: note — nothing acknowledged yet.');
       return 0;
     }
-    console.log(`Step: note — ${acked.length} acknowledged (off the board, still readable):`);
+    console.log(`Step: note — ${acked.length} acknowledged (off board, still readable):`);
     for (const n of acked) {
       console.log(`  [${shortId(n.id)}] ${n.ask}`);
       if (n.answer !== undefined) console.log(`      → ${n.answer}`);
@@ -7923,7 +7923,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'note', noteId: state.noteId },
         `no note "${state.noteId}" found.`,
-        'Check the id — it is printed when the note is first parked.',
+        'Check id — it is printed when note is first parked.',
         '{"help":"note"} = accumulate-and-report Claude-owed answers.',
       );
     // The USER acknowledging an answer: it leaves the board, the row stays.
@@ -7944,7 +7944,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
         );
       await acknowledgeNote(db, note.id);
       console.log(
-        `✓ note ${state.noteId} acknowledged — off the board, still readable: {"page":"note","acknowledge":true}.`,
+        `✓ note ${state.noteId} acknowledged — off board, still readable: {"page":"note","acknowledge":true}.`,
       );
       return 0;
     }
@@ -7959,13 +7959,13 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'note', noteId: state.noteId },
         `note "${state.noteId}" is already answered.`,
-        'Nothing to do — it is already parked for the end-of-session report.',
+        'Nothing to do — it is already parked for end-of-session report.',
         '{"help":"note"} = accumulate-and-report Claude-owed answers.',
       );
     }
     await answerNote(db, note.id, state.answer);
     console.log(
-      `✓ answer recorded on note ${state.noteId} — parked for the end-of-session report (not blocking, not a task).`,
+      `✓ answer recorded on note ${state.noteId} — parked for end-of-session report (not blocking, not task).`,
     );
     return 0;
   }
@@ -7974,7 +7974,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
   if (!state.ask || state.ask.trim() === '') {
     console.log(stepLine({ page: 'note' }));
     console.log('');
-    console.log('Step: note — park something the USER asked YOU (context/explanation), to be');
+    console.log('Step: note — park something USER asked YOU (context/explanation), to be');
     console.log('reported once at the end of the session. Never a decision you need FROM the');
     console.log('user — that is {"page":"question"} instead.');
     const pending = await listPendingNotes(db);
@@ -7988,12 +7988,12 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
     const onBoard = await listAnsweredUnacknowledgedNotes(db);
     if (onBoard.length > 0) {
       console.log('');
-      console.log("Answered, awaiting the USER's acknowledgement (still on their board):");
+      console.log("Answered, awaiting USER's acknowledgement (still on their board):");
       for (const n of onBoard) console.log(`  [${shortId(n.id)}] ${n.ask}`);
     }
     console.log('');
     console.log(
-      'Add "ask": "<what the user asked>" and, if you can answer it now (preferred), "answer":',
+      'Add "ask": "<what user asked>" and, if you can answer it now (preferred), "answer":',
     );
     console.log('"<your answer>" too. Optional "task": "<short-id>" for context. Re-send.');
     return 0;
@@ -8005,7 +8005,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'note', ask: state.ask },
         `task "${state.task}" not found.`,
-        'Check the short id, or omit "task" — it is optional context only.',
+        'Check short id, or omit "task" — it is optional context only.',
         '{"help":"note"} = accumulate-and-report Claude-owed answers.',
       );
     taskId = task.id;
@@ -8013,7 +8013,7 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
   const note = await insertNote(db, { ask: state.ask, answer: state.answer, task: taskId });
   console.log(
     state.answer
-      ? `✓ note [${shortId(note.id)}] answered — parked for the end-of-session report (not blocking, not a task).`
+      ? `✓ note [${shortId(note.id)}] answered — parked for end-of-session report (not blocking, not task).`
       : `✓ note [${shortId(note.id)}] parked, unanswered. Answer later: {"page":"note","noteId":"${shortId(note.id)}","answer":"..."}`,
   );
   return 0;
@@ -8027,7 +8027,7 @@ async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
     console.log(
       'Step: discovery — add "text": "<the finding>" (optional "task": "<id>" to attach it there;',
     );
-    console.log('otherwise it lands in the shared context table).');
+    console.log('otherwise it lands in shared context table).');
     return 0;
   }
   if (state.task) {
@@ -8036,7 +8036,7 @@ async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'discovery' },
         `task "${state.task}" not found.`,
-        'Check the short id. Send: {"page":"discovery","text":"..."} for shared context.',
+        'Check short id. Send: {"page":"discovery","text":"..."} for shared context.',
         '{"help":"discovery"} = log findings.',
       );
     await updateTaskFields(db, task.id, {
@@ -8052,7 +8052,7 @@ async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
       db,
       task,
       state,
-      `a discovery was logged on this task while you were working it: "${clampNotice(state.text)}"`,
+      `discovery was logged on this task while you were working it: "${clampNotice(state.text)}"`,
     );
     console.log(clampVerdict(`✓ discovery noted on ${shortId(task.id)} "${orderText(task)}".`));
     return 0;
@@ -8077,7 +8077,7 @@ function criteriaBoard(task: TaskRecord, indent = '  '): string[] {
 }
 
 const REJECT_HELP =
-  '{"help":"reject"} = send a task back to a worker with the unmet criteria recorded on it.';
+  '{"help":"reject"} = send task back to worker with unmet criteria recorded on it.';
 
 /**
  * `reject` — the VALIDATE lane's other verdict, and the exact inverse of `complete`: one call that
@@ -8123,15 +8123,15 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
   if (task.state === 'in_progress')
     return promptError(
       { page: 'reject', task: sid },
-      `${sid} is in progress — a worker holds it, so there is nothing to send back yet.`,
+      `${sid} is in progress — worker holds it, so there is nothing to send back yet.`,
       `Record what you found on it instead: {"page":"progress","task":"${sid}","text":"[finding] <what is missing>"}. Send it back once it reaches "validating".`,
       '{"help":"progress"} = log real work-done, for handoff.',
     );
   if (task.state === 'done' || task.state === 'archived')
     return promptError(
       { page: 'reject', task: sid },
-      `${sid} is "${task.state}" — this page sends a LIVE task back to a worker, it does not reopen a finished one.`,
-      `Reopen it first if its completion was premature: {"page":"state","task":"${sid}","to":"open"} (it stamps that the prior evidence is stale), then record what is missing.`,
+      `${sid} is "${task.state}" — this page sends LIVE task back to worker, it does not reopen finished one.`,
+      `Reopen it first if its completion was premature: {"page":"state","task":"${sid}","to":"open"} (it stamps that prior evidence is stale), then record what is missing.`,
       STATE_HELP,
     );
 
@@ -8144,7 +8144,7 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
       [
         `One entry per criterion you found unmet: {"page":"reject","task":"${sid}","acGaps":[{"ac":<n>,"gap":"<what is still missing>"}]}.`,
         ...criteriaBoard(task),
-        'Every criterion actually holds? Then this is not the page — send the completion check instead.',
+        'Every criterion actually holds? Then this is not page — send completion check instead.',
       ].join('\n'),
       REJECT_HELP,
     );
@@ -8165,9 +8165,9 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
   if (empty.length > 0)
     return promptError(
       { page: 'reject', task: sid },
-      `every entry needs a "gap" — ${empty.length === 1 ? 'one entry has' : `${empty.length} entries have`} none (ac ${empty.map(g => g.ac).join(', ')}).`,
-      'Say what is STILL MISSING, not that the criterion failed: the next worker acts on these words and cannot re-run a check you did not describe. ' +
-        'E.g. "gap":"write-log.test.ts has no test for the triage extract/link flow, and no verdict is recorded for it".',
+      `every entry needs "gap" — ${empty.length === 1 ? 'one entry has' : `${empty.length} entries have`} none (ac ${empty.map(g => g.ac).join(', ')}).`,
+      'Say what is STILL MISSING, not that criterion failed: next worker acts on these words and cannot re-run check you did not describe. ' +
+        'E.g. "gap":"write-log.test.ts has no test for triage extract/link flow, and no verdict is recorded for it".',
       REJECT_HELP,
     );
 
@@ -8198,7 +8198,7 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
   }
   console.log('');
   console.log(
-    'The next worker reads these under their criteria on the dispatch brief. Nothing was asked of the user.',
+    'Next worker reads these under their criteria on dispatch brief. Nothing was asked of user.',
   );
   return 0;
 }
@@ -8434,7 +8434,7 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
   if (!state.ask || !state.verify) {
     console.log(stepLine({ page: 'extend', task: sid }));
     console.log('');
-    console.log(clampVerdict(`Step: extend — add a subtask under ${sid} "${orderText(task)}".`));
+    console.log(clampVerdict(`Step: extend — add subtask under ${sid} "${orderText(task)}".`));
     console.log(
       'Add "ask": "<the subtask>", "verify": "<done-when>" (optional "summary") and re-send. Separate each independently checkable outcome in "verify" with ";" — each becomes its own criterion — or send them as "acs": ["...", "..."].',
     );
@@ -8549,16 +8549,16 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'revise' },
       'no task specified.',
-      'Send: {"page":"revise","task":"<short-id>","verify":"<done-when>"} (or "body"/"summary"/"tags") — revise never guesses a target.',
-      '{"help":"revise"} = rewrite a done-when/body/summary/tags without starting the task.',
+      'Send: {"page":"revise","task":"<short-id>","verify":"<done-when>"} (or "body"/"summary"/"tags") — revise never guesses target.',
+      '{"help":"revise"} = rewrite done-when/body/summary/tags without starting task.',
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
   if (!task)
     return promptError(
       { page: 'revise' },
       `task "${state.task}" not found.`,
-      'Check the short id and re-send.',
-      '{"help":"revise"} = rewrite a done-when/body/summary/tags without starting the task.',
+      'Check short id and re-send.',
+      '{"help":"revise"} = rewrite done-when/body/summary/tags without starting task.',
     );
   const sid = shortId(task.id);
   const tagsInput = state.tags !== undefined ? normalizeList(state.tags) : undefined;
@@ -8601,16 +8601,16 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
     console.log(`  summary: ${task.summary}`);
     console.log(`  tags:    ${task.tags.length > 0 ? task.tags.join(', ') : '(none)'}`);
     console.log(
-      `  acs:     ${storedAcs.length > 0 ? storedAcs.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — the completion gate has nothing to check this task against)'}`,
+      `  acs:     ${storedAcs.length > 0 ? storedAcs.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — completion gate has nothing to check this task against)'}`,
     );
     console.log(
-      `Replace any subset: {"page":"revise","task":"${sid}","verify":"<done-when: named artifact + evidence>","body":"<the task's full multi-paragraph text, not a heading>","summary":"...","tags":["..."]}. Send only the field(s) you want to change. This page never starts the task and never touches the others.`,
+      `Replace any subset: {"page":"revise","task":"${sid}","verify":"<done-when: named artifact + evidence>","body":"<the task's full multi-paragraph text, not heading>","summary":"...","tags":["..."]}. Send only field(s) you want to change. This page never starts task and never touches others.`,
     );
     console.log(
-      `Add acceptance criteria (APPENDED, never replaced by an add — this is the only AC write path for a task with no message): {"page":"revise","task":"${sid}","acs":["<AC 1>","<AC 2>"]}.`,
+      `Add acceptance criteria (APPENDED, never replaced by add — this is the only AC write path for task with no message): {"page":"revise","task":"${sid}","acs":["<AC 1>","<AC 2>"]}.`,
     );
     console.log(
-      `Remove one by its number above (the un-merge path — nothing is written until you confirm, and the refusal quotes what it would drop): {"page":"revise","task":"${sid}","acDrops":[2],"confirm":true}.`,
+      `Remove one by its number above (un-merge path — nothing is written until you confirm, and refusal quotes what it would drop): {"page":"revise","task":"${sid}","acDrops":[2],"confirm":true}.`,
     );
     return 0;
   }
@@ -8620,9 +8620,9 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
   if (dropsInput !== undefined && acsInput !== undefined)
     return promptError(
       { page: 'revise', task: sid },
-      '"acDrops" and "acs" in one call — the indices address the list AS STORED, so an append beside them has no unambiguous meaning.',
-      'Send the drop first, read the renumbered board with {"page":"show"}, then append.',
-      '{"help":"revise"} = the AC write paths and what each one addresses.',
+      '"acDrops" and "acs" in one call — indices address list AS STORED, so append beside them has no unambiguous meaning.',
+      'Send drop first, read renumbered board with {"page":"show"}, then append.',
+      '{"help":"revise"} = AC write paths and what each one addresses.',
     );
   const dropIndices = new Set(dropsInput ?? []);
   if (dropsInput !== undefined) {
@@ -8631,15 +8631,15 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
         { page: 'revise', task: sid, acDrops: dropsInput },
         `${sid} has no acceptance criteria to drop.`,
         'Nothing was written. Add criteria with "acs" first, or drop nothing.',
-        '{"help":"revise"} = the AC write paths and what each one addresses.',
+        '{"help":"revise"} = AC write paths and what each one addresses.',
       );
     const outOfRange = dropsInput.filter(n => n > storedAcs.length);
     if (outOfRange.length > 0)
       return promptError(
         { page: 'revise', task: sid, acDrops: dropsInput },
         `no criterion ${outOfRange.join(', ')} on ${sid} — it has ${storedAcs.length}, numbered 1..${storedAcs.length}.`,
-        `Nothing was written. The stored criteria are: ${storedAcs.map((a, i) => `${i + 1}. ${a}`).join(' | ')}`,
-        '{"help":"revise"} = the AC write paths and what each one addresses.',
+        `Nothing was written. Stored criteria are: ${storedAcs.map((a, i) => `${i + 1}. ${a}`).join(' | ')}`,
+        '{"help":"revise"} = AC write paths and what each one addresses.',
       );
     // Announce before the write, same as every other confirm gate: what a removal destroys is the
     // WORDING, and no page in this protocol reads a task's history back, so this print is the only
@@ -8653,14 +8653,14 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
         `Step: confirm — this would DROP ${dropping.length} of ${sid}'s ${storedAcs.length} acceptance criteri${storedAcs.length === 1 ? 'on' : 'a'}, and nothing has been written yet.`,
       );
       console.log(
-        '  Dropping — the completion gate will no longer check these, and there is no undo:',
+        '  Dropping — completion gate will no longer check these, and there is no undo:',
       );
       for (const n of dropsInput) console.log(`    ${n}. "${storedAcs[n - 1] ?? ''}"`);
       console.log(
-        `  Keeping: ${keeping.length > 0 ? keeping.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — the completion gate would have nothing to check this task against)'}`,
+        `  Keeping: ${keeping.length > 0 ? keeping.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — completion gate would have nothing to check this task against)'}`,
       );
       console.log(
-        'Add "confirm":true to drop them. If the criteria belong on ANOTHER task, put them there FIRST ({"page":"revise","task":"<other>","acs":[...]}) — dropped wording ends up on NO task, tracked nowhere.',
+        'Add "confirm":true to drop them. If criteria belong on ANOTHER task, put them there FIRST ({"page":"revise","task":"<other>","acs":[...]}) — dropped wording ends up on NO task, tracked nowhere.',
       );
       console.log(resendLine({ page: 'revise', task: sid, acDrops: dropsInput, confirm: true }));
       return 0;
@@ -8693,16 +8693,16 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
       `Step: confirm — this would replace ${sid}'s BODY (${task.title.length} chars) with ${fields.title.length} chars, and nothing has been written yet.`,
     );
     console.log(
-      '  "body" is the task\'s whole multi-paragraph text — the reproduction detail every page prints — NOT a one-line heading. If you meant a heading, there is no field for one: drop it.',
+      '  "body" is task\'s whole multi-paragraph text — reproduction detail every page prints — NOT one-line heading. If you meant heading, there is no field for one: drop it.',
     );
     console.log(
-      "  Stored body, in full — the only copy, since no page in the protocol reads a task's history and there is no undo:",
+      "  Stored body, in full — the only copy, since no page in protocol reads task's history and there is no undo:",
     );
     // Both RAW, not orderText: the gate exists to show the text whose LOSS is being approved, so
     // clamping either half would hide exactly what the caller is being asked about.
     console.log(`  ${task.title}`);
     console.log(`  Your replacement: ${fields.title}`);
-    console.log('Add "confirm":true to replace it, or re-send without the body field to keep it.');
+    console.log('Add "confirm":true to replace it, or re-send without body field to keep it.');
     console.log(
       resendLine({
         page: 'revise',
@@ -8763,22 +8763,22 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
   if (acsInput !== undefined) {
     const already = acsInput.length - newAcs.length;
     console.log(
-      `  acs: ${storedAcs.length} → ${storedAcs.length + newAcs.length}${already > 0 ? ` (${already} already on the task, appended nothing)` : ''} — the completion gate now checks each one:`,
+      `  acs: ${storedAcs.length} → ${storedAcs.length + newAcs.length}${already > 0 ? ` (${already} already on task, appended nothing)` : ''} — completion gate now checks each one:`,
     );
     for (const [i, ac] of [...storedAcs, ...newAcs].entries()) console.log(`    ${i + 1}. ${ac}`);
   }
   if (dropsInput !== undefined) {
     console.log(
-      `  acs: ${storedAcs.length} → ${kept.length} — DROPPED ${dropped.length}, which the completion gate no longer checks:`,
+      `  acs: ${storedAcs.length} → ${kept.length} — DROPPED ${dropped.length}, which completion gate no longer checks:`,
     );
     for (const [i, ac] of dropped.entries()) console.log(`    dropped ${dropsInput[i]}. "${ac}"`);
     console.log(
-      `  Remaining: ${kept.length > 0 ? kept.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — the completion gate has nothing to check this task against)'}`,
+      `  Remaining: ${kept.length > 0 ? kept.map((a, i) => `${i + 1}. ${a}`).join(' | ') : '(none — completion gate has nothing to check this task against)'}`,
     );
   }
   if (viaAlias)
     console.log(
-      '  Note: "title" is a deprecated alias — what you replaced is the task\'s BODY (its whole multi-paragraph text). Send "body" next time.',
+      '  Note: "title" is deprecated alias — what you replaced is task\'s BODY (its whole multi-paragraph text). Send "body" next time.',
     );
   console.log(`State unchanged: ${task.state}.`);
   return 0;
@@ -8792,7 +8792,7 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
       { page: 'enrich' },
       error ?? 'task not found.',
       'Send: {"page":"enrich","task":"<short-id>","note":"..."}',
-      '{"help":"enrich"} = attach a note.',
+      '{"help":"enrich"} = attach note.',
     );
   if (!state.note || state.note.trim() === '') {
     console.log(stepLine({ page: 'enrich', task: shortId(task.id) }));
@@ -8834,11 +8834,11 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     task,
     state,
     state.fromUser === true
-      ? `THE USER added context to this task while you were working it: "${clampNotice(state.note)}" — ` +
+      ? `USER added context to this task while you were working it: "${clampNotice(state.note)}" — ` +
           'it is not optional background, act on it before you finish.'
       : CLI.caller === 'supervisor'
-        ? `THE SUPERVISOR added a handoff to this task while you were working it: "${clampNotice(state.note)}" — ` +
-          'weigh it against the code and the user\'s rulings; it is not the user speaking.'
+        ? `SUPERVISOR added handoff to this task while you were working it: "${clampNotice(state.note)}" — ` +
+          'weigh it against code and user\'s rulings; it is not user speaking.'
         : `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
     undefined, // lane: whatever the caller declared; the process-derived caller carries who wrote
     // forceNotify: neither the user nor the supervisor is a lane, so the lane gate would drop this
@@ -8851,11 +8851,11 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   // `supersede-note` address notes by handle, and until now the only surface that printed one was
   // `show`. Derived from the text, so it costs nothing but a call to `noteHandle`.
   console.log(
-    `  [${appended.handle}] — the id {"page":"correct-note"} and {"page":"supersede-note"} take for this note.`,
+    `  [${appended.handle}] — id {"page":"correct-note"} and {"page":"supersede-note"} take for this note.`,
   );
   // The write half was never checkable from the caller side: this is the read-back that confirms
   // the note landed on the task the caller meant, and shows what it now sits after.
-  console.log(`Read the note list back: {"page":"show","task":"${shortId(task.id)}"}`);
+  console.log(`Read note list back: {"page":"show","task":"${shortId(task.id)}"}`);
   // New context can change what the task is ABOUT — so the index is worth re-reading against it.
   // `task` is the row as it was read, whose `dx_notes` predate this append; the ranking only gets
   // sharper once the note is in it, and re-fetching for a pointer line is not worth the read.
@@ -8927,10 +8927,10 @@ function noteLines(notes: string | undefined, { retired = false } = {}): string[
 function notePrecedenceLines(notes: string | undefined): string[] {
   if (taskNotes(notes).filter(n => !n.supersededBy).length < 2) return [];
   return [
-    '  Precedence: newer outranks older, and a USER note outranks agent and supervisor notes. ' +
-      'Two notes conflict? Retire the loser with {"page":"supersede-note"}. Ask the user (ONE ' +
-      'question, every reason at once) only when a USER note conflicts with another USER note, ' +
-      'the code, or a ruling — and then do what they answer.',
+    '  Precedence: newer outranks older, and USER note outranks agent and supervisor notes. ' +
+      'Two notes conflict? Retire loser with {"page":"supersede-note"}. Ask user (ONE ' +
+      'question, every reason at once) only when USER note conflicts with another USER note, ' +
+      'code, or ruling — and then do what they answer.',
   ];
 }
 
@@ -8943,8 +8943,8 @@ function retiredNotesLine(notes: string | undefined, sid: string): string[] {
   const n = taskNotes(notes).filter(note => note.supersededBy).length;
   if (n === 0) return [];
   return [
-    `  ${n} retired note${n === 1 ? '' : 's'} hidden — each overruled by a later note. Read them ` +
-      `({"page":"show","task":"${sid}","retiredNotes":true}) ONLY if a live note cites a handle ` +
+    `  ${n} retired note${n === 1 ? '' : 's'} hidden — each overruled by later note. Read them ` +
+      `({"page":"show","task":"${sid}","retiredNotes":true}) ONLY if live note cites handle ` +
       'you cannot act on without it.',
   ];
 }
@@ -8968,8 +8968,8 @@ function noteRemeasureLines(notes: string | undefined, sid: string): string[] {
     `  ${marked.length} of ${all.length} above marked MEASURED-THEN: each states a ` +
       'measurement and names no way to re-take it. It was true WHEN WRITTEN and nothing here ' +
       'claims it still is — re-measure before acting on one, then retire it: ' +
-      `{"page":"supersede-note","task":"${sid}","note":"${first.id}","to":"<dx…… id of the note that governs>"}` +
-      ' — "to" takes either the [dx……] id of a note that already exists or the TEXT of the ' +
+      `{"page":"supersede-note","task":"${sid}","note":"${first.id}","to":"<dx…… id of note that governs>"}` +
+      ' — "to" takes either [dx……] id of note that already exists or TEXT of the ' +
       're-measured note, which that one call writes and retires into.',
   ];
 }
@@ -9012,12 +9012,12 @@ function unknownNoteRefusal(
   const quoted = ref.length > 120 ? `${ref.slice(0, 120)}… (${ref.length} chars)` : ref;
   const mixedUp =
     field === 'to'
-      ? 'This is SHAPED like a note id (dx + 6 hex) but names no note here, so it was read as an ' +
-        'ID CLAIM and refused rather than written as a new note — a mistyped handle must never ' +
-        'silently become a note nobody meant to write. Send an id from the list below, or send ' +
-        "the governing note's TEXT instead and this page writes it and retires into it in the " +
+      ? 'This is SHAPED like note id (dx + 6 hex) but names no note here, so it was read as an ' +
+        'ID CLAIM and refused rather than written as new note — mistyped handle must never ' +
+        'silently become note nobody meant to write. Send id from list below, or send ' +
+        "governing note's TEXT instead and this page writes it and retires into it in the " +
         'same call. '
-      : '"note" takes the note\'s ID, not its text. ';
+      : '"note" takes note\'s ID, not its text. ';
   return promptError(
     { page, task: sid, [field]: ref },
     `no note "${quoted}" on ${sid}.`,
@@ -9025,13 +9025,13 @@ function unknownNoteRefusal(
       (ids.length > 0
         ? `Ids on this task: ${ids.join(', ')} — {"page":"show","task":"${sid}"} prints each ` +
           'one beside its note.'
-        : `${sid} carries no notes — {"page":"enrich"} writes the first one.`),
+        : `${sid} carries no notes — {"page":"enrich"} writes first one.`),
     `{"help":"${page}"} = ${
       page === 'correct-note'
         ? "replace one note's text"
         : page === 'delete-note'
           ? 'remove one note'
-          : 'retire one note into a later one'
+          : 'retire one note into later one'
     }.`,
   );
 }
@@ -9219,15 +9219,15 @@ function proseValues(state: StepState): { field: string; label: string; text: st
 function escapedBreakRefusal(page: string, sid: string | undefined, field: string): number {
   return promptError(
     { page, ...(sid ? { task: sid } : {}) },
-    `"${field}" contains the two-character sequence backslash-n twice in a row.`,
-    'That is almost always a paragraph break that did not survive JSON escaping, and it is what ' +
-      'stored the mangled notes this page exists to repair. Send REAL newlines, and do it with ' +
-      'NOTHING long as a shell token: (1) write each long field to its own file with a QUOTED ' +
-      "heredoc (<<'EOF'); (2) write the composer to a .js FILE, not to `node -e`; (3) run " +
-      '`node compose.js <dir>`, letting the composer read those files, JSON.stringify them and ' +
-      'spawn this CLI with an argv ARRAY. An inlined `node -e` script is only a half-fix: one ' +
-      'apostrophe in the prose ("start\'s") closes the shell quote and the shell blames a paren on an ' +
-      'innocent line. Writing ABOUT the escape sequence instead? Spell it out in words.',
+    `"${field}" contains two-character sequence backslash-n twice in row.`,
+    'That is almost always paragraph break that did not survive JSON escaping, and it is what ' +
+      'stored mangled notes this page exists to repair. Send REAL newlines, and do it with ' +
+      'NOTHING long as shell token: (1) write each long field to its own file with QUOTED ' +
+      "heredoc (<<'EOF'); (2) write composer to .js FILE, not to `node -e`; (3) run " +
+      '`node compose.js <dir>`, letting composer read those files, JSON.stringify them and ' +
+      'spawn this CLI with argv ARRAY. Inlined `node -e` script is only half-fix: one ' +
+      'apostrophe in prose ("start\'s") closes shell quote and shell blames paren on an ' +
+      'innocent line. Writing ABOUT escape sequence instead? Spell it out in words.',
     `{"help":"${page}"} = how this page takes prose.`,
   );
 }
@@ -9267,15 +9267,15 @@ async function runCorrectNote(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(`Step: correct-note — ${state.note} on ${sid} currently reads:`);
     console.log(`  ${found.note.text}`);
-    console.log('Add "text": "<the corrected text>" and re-send. It REPLACES the text above.');
+    console.log('Add "text": "<the corrected text>" and re-send. It REPLACES text above.');
     return 0;
   }
   if (RETIRED_MARK.test(state.text))
     return promptError(
       { page: 'correct-note', task: sid, note: state.note },
-      "a note's text may not begin with the RETIRED marker.",
-      'That marker is written only by {"page":"supersede-note"}, so that a reader can trust it. ' +
-        'Retire this note into a later one with {"page":"supersede-note","task":"' +
+      "note's text may not begin with RETIRED marker.",
+      'That marker is written only by {"page":"supersede-note"}, so that reader can trust it. ' +
+        'Retire this note into later one with {"page":"supersede-note","task":"' +
         `${sid}","note":"${state.note}","to":"<the note that governs>"}.`,
       '{"help":"correct-note"} = replace one note\'s text.',
     );
@@ -9293,13 +9293,13 @@ async function runCorrectNote(db: Surreal, state: StepState): Promise<number> {
   const naming =
     newIds.length === 1
       ? `it now reads as ${newIds[0]}`
-      : `the corrected text spans ${newIds.length} blocks: ${newIds.join(', ')}`;
+      : `corrected text spans ${newIds.length} blocks: ${newIds.join(', ')}`;
   console.log(`✓ note ${state.note} on ${sid} corrected — ${naming}.`);
   console.log(`  was: ${found.note.text}`);
   console.log(`  now: ${state.text}`);
   console.log(
-    '  A handle is derived from the text of ONE block, so it changed with the text — and real ' +
-      'newlines in a correction make several blocks, each with its own handle. Quote them from ' +
+    '  Handle is derived from text of ONE block, so it changed with text — and real ' +
+      'newlines in correction make several blocks, each with its own handle. Quote them from ' +
       `{"page":"show","task":"${sid}"}.`,
   );
   // Verdict repeated last: a receipt buried above a long dump is how three duplicate notes got
@@ -9334,7 +9334,7 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
       { page: 'supersede-note' },
       error ?? 'task not found.',
       'Send: {"page":"supersede-note","task":"<short-id>","note":"<retired note id>","to":"<id or TEXT of the note that governs>"}',
-      '{"help":"supersede-note"} = retire one note into a later one.',
+      '{"help":"supersede-note"} = retire one note into later one.',
     );
   const sid = shortId(task.id);
   const blocks = noteBlocks(task.dx_notes);
@@ -9356,11 +9356,11 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
     return promptError(
       { page: 'supersede-note', task: sid, note: state.note },
       'no governing note named.',
-      'Add "to": "<dx…… id of the LATER note that governs, or its TEXT>" — a note is never ' +
-        'retired into thin air, since the whole point of the marker is to name what to read ' +
-        'instead. Text is written as a new note and retired into in the same call. To undo an ' +
+      'Add "to": "<dx…… id of LATER note that governs, or its TEXT>" — note is never ' +
+        'retired into thin air, since whole point of marker is to name what to read ' +
+        'instead. Text is written as new note and retired into in same call. To undo an ' +
         'earlier retirement send "clear": true.',
-      '{"help":"supersede-note"} = retire one note into a later one.',
+      '{"help":"supersede-note"} = retire one note into later one.',
     );
   // `to` is EITHER an existing handle or the TEXT of the note that governs from here on, and the
   // discrimination is the whole risk of accepting both. `NOTE_HANDLE_SHAPE` is derived from
@@ -9385,11 +9385,11 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   if (!existing && noteBlocks(wanted).length > 1)
     return promptError(
       { page: 'supersede-note', task: sid, note: state.note },
-      'a governing note is ONE note, and this text is several.',
-      'The text in "to" spans multiple lines, so it would be stored as separate notes and the ' +
-        'retirement marker could name only one of them. Send it as a single block, or write it ' +
+      'governing note is ONE note, and this text is several.',
+      'Text in "to" spans multiple lines, so it would be stored as separate notes and the ' +
+        'retirement marker could name only one of them. Send it as single block, or write it ' +
         `with {"page":"enrich","task":"${sid}"} and send back one [dx……] handle.`,
-      '{"help":"supersede-note"} = retire one note into a later one.',
+      '{"help":"supersede-note"} = retire one note into later one.',
     );
   const created = existing ? undefined : appendNote(task.dx_notes ?? '', wanted);
   const governs = existing
@@ -9398,10 +9398,10 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   if (governs.id === found.note.id)
     return promptError(
       { page: 'supersede-note', task: sid, note: state.note },
-      'a note cannot supersede itself.',
-      '"to" must name a DIFFERENT note — the one a reader should act on instead. Wrong WORDING ' +
-        'rather than a wrong ruling? That is {"page":"correct-note"}.',
-      '{"help":"supersede-note"} = retire one note into a later one.',
+      'note cannot supersede itself.',
+      '"to" must name DIFFERENT note — one reader should act on instead. Wrong WORDING ' +
+        'rather than wrong ruling? That is {"page":"correct-note"}.',
+      '{"help":"supersede-note"} = retire one note into later one.',
     );
   // ONE write for both acts. The governing note is appended at the END, so `found.index` still
   // addresses the same block, and a caller never sees a task carrying a new note and no
@@ -9412,13 +9412,13 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   console.log(stepLine({ page: 'supersede-note', task: sid, note: found.note.id, to: governs.id }));
   console.log(
     `✓ note ${found.note.id} on ${sid} is RETIRED — superseded by ${governs.id}. Both stay ` +
-      'readable; every surface that prints notes now marks the retired one.',
+      'readable; every surface that prints notes now marks retired one.',
   );
   // BOTH acts on the receipt when this call wrote the governing note: the handle it minted is the
   // id every other note page takes, and not printing it is what forced the extra round trip.
   if (created && !created.duplicate)
     console.log(
-      `  created: [${created.handle}] — written by this call as a new note, and the id ` +
+      `  created: [${created.handle}] — written by this call as new note, and id ` +
         '{"page":"correct-note"} and {"page":"supersede-note"} take for it.',
     );
   console.log(`  retired: ${found.note.text}`);
@@ -9426,7 +9426,7 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   console.log(
     `  Undo: {"page":"supersede-note","task":"${sid}","note":"${found.note.id}","clear":true}.` +
       (created && !created.duplicate
-        ? ' The note this call wrote STAYS — no page removes a note.'
+        ? ' Note this call wrote STAYS — no page removes note.'
         : ''),
   );
   return 0;
@@ -9459,7 +9459,7 @@ async function runDeleteNote(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'delete-note', task: sid, note: state.note },
       `note ${state.note} governs ${retiredInto.map(n => n.id).join(', ')}, which is retired into it.`,
-      'Deleting it would leave that marker naming nothing. Clear the retirement first: ' +
+      'Deleting it would leave that marker naming nothing. Clear retirement first: ' +
         retiredInto
           .map(n => `{"page":"supersede-note","task":"${sid}","note":"${n.id}","clear":true}`)
           .join(' '),
@@ -9519,14 +9519,14 @@ async function runShow(db: Surreal, state: StepState): Promise<number> {
       if (ctx)
         return promptError(
           { page: 'context', task: state.task },
-          `"${ref}" is a shared-context row, not a task.`,
-          'Read it with {"page":"context","query":"<a word of its text>"} — or see it in full via the task that cites it. To change it: {"page":"discovery"} / {"page":"supersede-context"}.',
-          '{"help":"context"} = the shared context table.',
+          `"${ref}" is shared-context row, not task.`,
+          'Read it with {"page":"context","query":"<a word of its text>"} — or see it in full via task that cites it. To change it: {"page":"discovery"} / {"page":"supersede-context"}.',
+          '{"help":"context"} = shared context table.',
         );
       return promptError(
         { page: 'show', task: state.task },
         `task "${ref}" not found.`,
-        'Check the short id. Ids are exact keys — {"page":"search"} ranks by MEANING and cannot find one.',
+        'Check short id. Ids are exact keys — {"page":"search"} ranks by MEANING and cannot find one.',
         '{"help":"show"} = read one task by id.',
       );
     }
@@ -9582,8 +9582,8 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
     // `[dx……]` handle beside each one is what {"page":"correct-note"}/{"page":"supersede-note"}
     // take: positions drift, handles do not.
     console.log(
-      `Notes — ${notes.length} newline-delimited block(s) (a multi-paragraph note shows as ` +
-        "several), OLDEST FIRST, last = current. Quote a note's [id] to correct or retire it:",
+      `Notes — ${notes.length} newline-delimited block(s) (multi-paragraph note shows as ` +
+        "several), OLDEST FIRST, last = current. Quote note's [id] to correct or retire it:",
     );
     for (const line of notePrecedenceLines(task.dx_notes)) console.log(line);
     for (const line of notes) console.log(line);
@@ -9642,12 +9642,12 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
  * the single exclusion is `session_state` writes (this log itself, and other scratch machinery).
  */
 const WRITE_LOG_COMPLETENESS =
-  'COMPLETENESS — what silence means: every write into a TRACKED table (task, message, context, ' +
-  'note) appends here, because the log is taken at the single dispatch seam rather than page by ' +
-  "page. The one thing it never shows is a call whose ONLY write was to the protocol's scratch " +
-  'table `session_state` — a split gate holding its parts, a transcript sweep marker, a counter, ' +
-  'and this log itself; those change nothing you could re-send. So a tracked-state call that is ' +
-  'not here did NOT land and should be re-sent; a split gate that is not here may still be held.';
+  'COMPLETENESS — what silence means: every write into TRACKED table (task, message, context, ' +
+  'note) appends here, because log is taken at single dispatch seam rather than page by ' +
+  "page. One thing it never shows is call whose ONLY write was to protocol's scratch " +
+  'table `session_state` — split gate holding its parts, transcript sweep marker, counter, ' +
+  'and this log itself; those change nothing you could re-send. So tracked-state call that is ' +
+  'not here did NOT land and should be re-sent; split gate that is not here may still be held.';
 
 async function runWrites(db: Surreal, state: StepState): Promise<number> {
   const actor = state.actor ?? resolveActor();
@@ -9659,15 +9659,15 @@ async function runWrites(db: Surreal, state: StepState): Promise<number> {
     // so every unattributed call on this machine shares one log and the answer below is a mix.
     console.log(
       'No session id in this environment (CLAUDE_CODE_SESSION_ID is unset), so writes from every ' +
-        'unattributed caller share one log — read the entries below as "someone here", not "me".',
+        'unattributed caller share one log — read entries below as "someone here", not "me".',
     );
   } else {
     // The grain, stated on every render: a subagent shares its parent's session id, so this log
     // is the session's — never one worker's. Said here rather than left to the doc comment
     // because the reader is a worker deciding whether to re-send a call.
     console.log(
-      `${actor} is a SESSION, not one worker: every worker it spawned and the parent that ` +
-        'spawned them write into this one log — read the entries below as "this session", not "me".',
+      `${actor} is SESSION, not one worker: every worker it spawned and parent that ` +
+        'spawned them write into this one log — read entries below as "this session", not "me".',
     );
   }
   if (entries.length === 0) {
@@ -9682,7 +9682,7 @@ async function runWrites(db: Surreal, state: StepState): Promise<number> {
     const recent = await recentWriteLogActors(db, { exclude: actor });
     if (recent.length > 0) {
       console.log(
-        'Other actors with a recent write log (a predecessor may be filed under one of these): ' +
+        'Other actors with recent write log (predecessor may be filed under one of these): ' +
           recent.map(r => `${r.actor} (${r.at})`).join(', '),
       );
     }
@@ -9698,12 +9698,12 @@ async function runWrites(db: Surreal, state: StepState): Promise<number> {
   for (const entry of entries) console.log(writeLogRow(entry, pageColumn));
   if (entries.length >= WRITE_LOG_LIMIT)
     console.log(
-      `  … the log holds the most recent ${WRITE_LOG_LIMIT}; anything older has fallen off.`,
+      `  … log holds most recent ${WRITE_LOG_LIMIT}; anything older has fallen off.`,
     );
   console.log('');
   console.log(
-    'Each row is a write that COMMITTED. One that is here landed, though it may be a sibling ' +
-      "worker's or the parent's, so match the page AND the target before reading it as yours.",
+    'Each row is write that COMMITTED. One that is here landed, though it may be sibling ' +
+      "worker's or parent's, so match page AND target before reading it as yours.",
   );
   console.log(WRITE_LOG_COMPLETENESS);
   console.log('Read-only: nothing was written.');
@@ -9740,12 +9740,12 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(
       `Step: progress — log what you just ACTUALLY accomplished on ${sid} "${orderText(task)}" ` +
-        '(not a plan, not a claim — done work). Add "text": "..." and re-send.',
+        '(not plan, not claim — done work). Add "text": "..." and re-send.',
     );
     // These lines are painted as MARKDOWN in the board's activity feed, same as every other prose
     // field, so the display format is part of the instruction and not a nicety — see {"help":"writing"}.
     console.log(
-      'Rendered as markdown for a human reader (short lines, "- " bullets, `backticks` for paths ' +
+      'Rendered as markdown for human reader (short lines, "- " bullets, `backticks` for paths ' +
         'and commands): {"help":"writing"}.',
     );
     const log = task.work_log ?? [];
@@ -9783,8 +9783,8 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
 export function findingRestartLine(sid: string): string {
   return [
     '▶ FINDING LOGGED — restart now, with clean context.',
-    `  Nothing more to add on it: ONE {"page":"handoff","task":"${sid}","text":"<the exact next step>"}, then return. A fresh worker starts from your log.`,
-    '  Still on this same point (seconds more, not a new direction)? Finish, log it, then hand off.',
+    `  Nothing more to add on it: ONE {"page":"handoff","task":"${sid}","text":"<the exact next step>"}, then return. Fresh worker starts from your log.`,
+    '  Still on this same point (seconds more, not new direction)? Finish, log it, then hand off.',
   ].join('\n');
 }
 
@@ -9804,16 +9804,16 @@ async function runHandoff(db: Surreal, state: StepState): Promise<number> {
       { page: 'handoff' },
       error ?? 'task not found.',
       'Send: {"page":"handoff","task":"<short-id>","text":"<last steps, findings, and the next step>"}',
-      '{"help":"handoff"} = end this session and continue the task in a fresh one.',
+      '{"help":"handoff"} = end this session and continue task in fresh one.',
     );
   const sid = shortId(task.id);
   if (!state.text || state.text.trim() === '') {
     console.log(stepLine({ page: 'handoff', task: sid }));
     console.log('');
     console.log(
-      `Step: handoff — ${sid} continues in a FRESH session that starts from the task and its work log alone. ` +
-        'Add "text": what you did since your last log entry, what you found, and the exact next step. ' +
-        'Anything not in the log is gone once you return.',
+      `Step: handoff — ${sid} continues in FRESH session that starts from task and its work log alone. ` +
+        'Add "text": what you did since your last log entry, what you found, and exact next step. ' +
+        'Anything not in log is gone once you return.',
     );
     return 0;
   }
@@ -9821,8 +9821,8 @@ async function runHandoff(db: Surreal, state: StepState): Promise<number> {
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ handed off ${sid} "${orderText(task)}": ${entry}`));
   console.log(
-    'RETURN NOW. Do not start another step: the next worker picks this task up in a new session, ' +
-      'briefed with the task and every work-log entry.',
+    'RETURN NOW. Do not start another step: next worker picks this task up in new session, ' +
+      'briefed with task and every work-log entry.',
   );
   return 0;
 }
@@ -9928,7 +9928,7 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
   console.log('');
   console.log(renderAcVerificationBoard(criteria, current, new Map()));
   console.log(
-    'All criteria verified? finish through the gate: {"page":"complete","task":"' +
+    'All criteria verified? finish through gate: {"page":"complete","task":"' +
       sid +
       '","evidence":"...","check":"<shell cmd, exit 0 = done>"} — already-recorded criteria stay verified; fill any that are still open.',
   );
@@ -9956,16 +9956,16 @@ async function runDelete(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'delete' },
       'no task specified.',
-      'Add "task": "<short-id>" — delete never guesses a target.',
-      '{"help":"delete"} = remove a task permanently.',
+      'Add "task": "<short-id>" — delete never guesses target.',
+      '{"help":"delete"} = remove task permanently.',
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
   if (!task)
     return promptError(
       { page: 'delete' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse tasks.',
-      '{"help":"delete"} = remove a task permanently.',
+      'Check short id. Use {"page":"chain"} to browse tasks.',
+      '{"help":"delete"} = remove task permanently.',
     );
   const sid = shortId(task.id);
   const doomed = [task, ...(await getDescendants(db, task.id))];
@@ -9988,7 +9988,7 @@ async function runDelete(db: Surreal, state: StepState): Promise<number> {
       }
       if (related.length > 0) {
         console.log(
-          `  ${related.length} task(s) cross-reference it via related_to — the link is stripped from each:`,
+          `  ${related.length} task(s) cross-reference it via related_to — link is stripped from each:`,
         );
         for (const t of related) console.log(`    ${shortId(t.id)}  "${orderText(t)}"`);
       }
@@ -10017,8 +10017,8 @@ async function runDelete(db: Surreal, state: StepState): Promise<number> {
     const doomedAnswered = doomedQuestions.length - doomedOpen.length;
     if (doomedAnswered > 0)
       console.log(
-        `  ${doomedAnswered} answered question(s) go too — the settled decision and the evidence ` +
-          'behind it are lost with the row.',
+        `  ${doomedAnswered} answered question(s) go too — settled decision and evidence ` +
+          'behind it are lost with row.',
       );
     console.log('Add "confirm":true and re-send to delete. Nothing is removed yet.');
     console.log(resendLine({ page: 'delete', task: sid, confirm: true }));
@@ -10089,7 +10089,7 @@ async function runDeleteContext(db: Surreal, state: StepState): Promise<number> 
     return promptError(
       { page: 'delete-context' },
       'no context entry specified.',
-      'Add "context": "<context short id>" — delete-context never guesses a target.',
+      'Add "context": "<context short id>" — delete-context never guesses target.',
       '{"help":"delete-context"} = remove one shared-context row.',
     );
   const entry = await findContextByShortId(db, state.context);
@@ -10097,7 +10097,7 @@ async function runDeleteContext(db: Surreal, state: StepState): Promise<number> 
     return promptError(
       { page: 'delete-context' },
       `context "${state.context}" not found.`,
-      'Check the id — it is the one {"page":"discovery"} echoed when the entry was written.',
+      'Check id — it is one {"page":"discovery"} echoed when entry was written.',
       '{"help":"delete-context"} = remove one shared-context row.',
     );
   const sid = shortId(entry.id);
@@ -10105,12 +10105,12 @@ async function runDeleteContext(db: Surreal, state: StepState): Promise<number> 
   if (state.confirm !== true) {
     console.log(stepLine({ page: 'delete-context', context: sid }));
     console.log('');
-    console.log(`Step: delete-context — ${sid} will be removed from the shared context table.`);
+    console.log(`Step: delete-context — ${sid} will be removed from shared context table.`);
     console.log(`  "${clampNotice(entry.text)}"`);
     console.log(
       referencing.length === 0
         ? '  Referenced by no task.'
-        : `  Referenced by ${referencing.length} task(s) — the reference is stripped from each: ${referencing
+        : `  Referenced by ${referencing.length} task(s) — reference is stripped from each: ${referencing
             .map(id => shortId(id))
             .join(', ')}`,
     );
@@ -10147,23 +10147,23 @@ async function runSupersedeContext(db: Surreal, state: StepState): Promise<numbe
     return promptError(
       { page: 'supersede-context' },
       'no context entry specified.',
-      'Add "context": "<short id of the row being RETIRED>" — this page never guesses a target.',
-      '{"help":"supersede-context"} = retire a shared-context row that a newer one replaced.',
+      'Add "context": "<short id of row being RETIRED>" — this page never guesses target.',
+      '{"help":"supersede-context"} = retire shared-context row that newer one replaced.',
     );
   const entry = await findContextByShortId(db, state.context);
   if (!entry)
     return promptError(
       { page: 'supersede-context', context: state.context },
       `context "${state.context}" not found.`,
-      'Check the id — {"page":"context","query":"<a word from the row>"} prints it.',
-      '{"help":"supersede-context"} = retire a shared-context row that a newer one replaced.',
+      'Check id — {"page":"context","query":"<a word from the row>"} prints it.',
+      '{"help":"supersede-context"} = retire shared-context row that newer one replaced.',
     );
   const sid = shortId(entry.id);
 
   if (state.clear === true) {
     await unsupersedeContext(db, entry.id);
     console.log(stepLine({ page: 'supersede-context', context: sid, clear: true }));
-    console.log(`✓ ${sid} is active again — nothing supersedes it, and the flag is gone.`);
+    console.log(`✓ ${sid} is active again — nothing supersedes it, and flag is gone.`);
     console.log(`  "${clampNotice(entry.text)}"`);
     return 0;
   }
@@ -10172,26 +10172,26 @@ async function runSupersedeContext(db: Surreal, state: StepState): Promise<numbe
     return promptError(
       { page: 'supersede-context', context: sid },
       'no replacement named.',
-      'Add "to": "<short id of the row that REPLACES it>" — a row is never retired into thin ' +
-        'air, since the whole point is that the flag names what to read instead. To undo an ' +
+      'Add "to": "<short id of row that REPLACES it>" — row is never retired into thin ' +
+        'air, since whole point is that flag names what to read instead. To undo an ' +
         'earlier marking send "clear": true.',
-      '{"help":"supersede-context"} = retire a shared-context row that a newer one replaced.',
+      '{"help":"supersede-context"} = retire shared-context row that newer one replaced.',
     );
   const replacement = await findContextByShortId(db, state.to);
   if (!replacement)
     return promptError(
       { page: 'supersede-context', context: sid, to: state.to },
       `context "${state.to}" not found.`,
-      'The replacement must already exist — write it with {"page":"discovery"} first, then ' +
-        'retire the old row into it.',
-      '{"help":"supersede-context"} = retire a shared-context row that a newer one replaced.',
+      'Replacement must already exist — write it with {"page":"discovery"} first, then ' +
+        'retire old row into it.',
+      '{"help":"supersede-context"} = retire shared-context row that newer one replaced.',
     );
   if (replacement.id.toString() === entry.id.toString())
     return promptError(
       { page: 'supersede-context', context: sid },
-      'a row cannot supersede itself.',
-      '"to" must name a DIFFERENT row — the one a reader should believe instead of this one.',
-      '{"help":"supersede-context"} = retire a shared-context row that a newer one replaced.',
+      'row cannot supersede itself.',
+      '"to" must name DIFFERENT row — one reader should believe instead of this one.',
+      '{"help":"supersede-context"} = retire shared-context row that newer one replaced.',
     );
 
   const { repointed } = await supersedeContext(db, entry.id, replacement.id);
@@ -10202,13 +10202,13 @@ async function runSupersedeContext(db: Surreal, state: StepState): Promise<numbe
   console.log(`  replaces: "${clampNotice(replacement.text)}"`);
   if (repointed > 0) {
     console.log(
-      `  ${repointed} task(s) that cited ${sid} now cite ${newSid} — a task is never briefed ` +
-        'from a row flagged "do not act on it", and the replacement does not sit unreferenced.',
+      `  ${repointed} task(s) that cited ${sid} now cite ${newSid} — task is never briefed ` +
+        'from row flagged "do not act on it", and replacement does not sit unreferenced.',
     );
   }
   console.log(
     `  Undo: {"page":"supersede-context","context":"${sid}","clear":true}` +
-      (repointed > 0 ? ' — clears the flag only; the moved references stay moved.' : ''),
+      (repointed > 0 ? ' — clears flag only; moved references stay moved.' : ''),
   );
   return 0;
 }
@@ -10240,19 +10240,19 @@ async function runCorrectContext(db: Surreal, state: StepState): Promise<number>
     return promptError(
       { page: 'correct-context' },
       'no context entry specified.',
-      'Add "context": "<short id of the row that is stale on ONE point>" — this page never ' +
-        'guesses a target.',
-      '{"help":"correct-context"} = flag one part of a shared-context row as corrected, without ' +
-        'retiring the row.',
+      'Add "context": "<short id of row that is stale on ONE point>" — this page never ' +
+        'guesses target.',
+      '{"help":"correct-context"} = flag one part of shared-context row as corrected, without ' +
+        'retiring row.',
     );
   const entry = await findContextByShortId(db, state.context);
   if (!entry)
     return promptError(
       { page: 'correct-context', context: state.context },
       `context "${state.context}" not found.`,
-      'Check the id — {"page":"context","query":"<a word from the row>"} prints it.',
-      '{"help":"correct-context"} = flag one part of a shared-context row as corrected, without ' +
-        'retiring the row.',
+      'Check id — {"page":"context","query":"<a word from the row>"} prints it.',
+      '{"help":"correct-context"} = flag one part of shared-context row as corrected, without ' +
+        'retiring row.',
     );
   const sid = shortId(entry.id);
 
@@ -10260,30 +10260,30 @@ async function runCorrectContext(db: Surreal, state: StepState): Promise<number>
     return promptError(
       { page: 'correct-context', context: sid },
       'no correcting row named.',
-      'Add "to": "<short id of the row that CORRECTS it>" — the flag exists to name what to ' +
+      'Add "to": "<short id of row that CORRECTS it>" — flag exists to name what to ' +
         'read instead on that one point, so it is never raised into thin air. Whole row wrong? ' +
         'That is {"page":"supersede-context"}.',
-      '{"help":"correct-context"} = flag one part of a shared-context row as corrected, without ' +
-        'retiring the row.',
+      '{"help":"correct-context"} = flag one part of shared-context row as corrected, without ' +
+        'retiring row.',
     );
   const correction = await findContextByShortId(db, state.to);
   if (!correction)
     return promptError(
       { page: 'correct-context', context: sid, to: state.to },
       `context "${state.to}" not found.`,
-      'The correcting row must already exist — write it with {"page":"discovery"} first, then ' +
-        'point the stale row at it.',
-      '{"help":"correct-context"} = flag one part of a shared-context row as corrected, without ' +
-        'retiring the row.',
+      'Correcting row must already exist — write it with {"page":"discovery"} first, then ' +
+        'point stale row at it.',
+      '{"help":"correct-context"} = flag one part of shared-context row as corrected, without ' +
+        'retiring row.',
     );
   const newSid = shortId(correction.id);
   if (correction.id.toString() === entry.id.toString())
     return promptError(
       { page: 'correct-context', context: sid },
-      'a row cannot correct itself.',
-      '"to" must name a DIFFERENT row — the one that overturned one part of this one.',
-      '{"help":"correct-context"} = flag one part of a shared-context row as corrected, without ' +
-        'retiring the row.',
+      'row cannot correct itself.',
+      '"to" must name DIFFERENT row — one that overturned one part of this one.',
+      '{"help":"correct-context"} = flag one part of shared-context row as corrected, without ' +
+        'retiring row.',
     );
 
   if (state.clear === true) {
@@ -10292,8 +10292,8 @@ async function runCorrectContext(db: Surreal, state: StepState): Promise<number>
     console.log(`✓ ${sid} is no longer flagged as partly corrected by ${newSid}.`);
     console.log(`  "${clampNotice(entry.text)}"`);
     console.log(
-      '  Any OTHER correction on that row is untouched — the relation is many-valued, so this ' +
-        'clears exactly the one pair you named.',
+      '  Any OTHER correction on that row is untouched — relation is many-valued, so this ' +
+        'clears exactly one pair you named.',
     );
     return 0;
   }
@@ -10302,13 +10302,13 @@ async function runCorrectContext(db: Surreal, state: StepState): Promise<number>
   console.log(stepLine({ page: 'correct-context', context: sid, to: newSid }));
   console.log(
     `✓ ${sid} is flagged "partly corrected by ${newSid}" — it stays LIVE, keeps its task ` +
-      'references and is not demoted; only the corrected part is retracted.',
+      'references and is not demoted; only corrected part is retracted.',
   );
   console.log(`  partly stale: "${clampNotice(entry.text)}"`);
   console.log(`  corrects it:  "${clampNotice(correction.text)}"`);
   console.log(
-    `  Both sides say it: ${newSid} now reads "partly corrects ${sid}", so a reader who finds ` +
-      'only one of them is told about the other.',
+    `  Both sides say it: ${newSid} now reads "partly corrects ${sid}", so reader who finds ` +
+      'only one of them is told about other.',
   );
   console.log(`  Read it back: {"page":"context","query":"<a word of ${sid}'s text>"}.`);
   console.log(
@@ -10355,33 +10355,33 @@ async function runLinkContext(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'link-context' },
       'no task specified.',
-      'Add "task": "<task short id>" — this page never guesses which task cites the row.',
-      '{"help":"link-context"} = cite an existing shared-context row from a task.',
+      'Add "task": "<task short id>" — this page never guesses which task cites row.',
+      '{"help":"link-context"} = cite existing shared-context row from task.',
     );
   if (!state.context)
     return promptError(
       { page: 'link-context', task: state.task },
       'no context entry specified.',
       'Add "context": "<context short id>" — {"page":"context","query":"<a word from it>"} ' +
-        'prints the ids.',
-      '{"help":"link-context"} = cite an existing shared-context row from a task.',
+        'prints ids.',
+      '{"help":"link-context"} = cite existing shared-context row from task.',
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
   if (!task)
     return promptError(
       { page: 'link-context', task: state.task, context: state.context },
       `task "${state.task}" not found.`,
-      'Check the short id — {"page":"search","query":"..."} finds it.',
-      '{"help":"link-context"} = cite an existing shared-context row from a task.',
+      'Check short id — {"page":"search","query":"..."} finds it.',
+      '{"help":"link-context"} = cite existing shared-context row from task.',
     );
   const entry = await findContextByShortId(db, state.context);
   if (!entry)
     return promptError(
       { page: 'link-context', task: state.task, context: state.context },
       `context "${state.context}" not found.`,
-      'This page only attaches rows that ALREADY exist — write a new finding with ' +
-        '{"page":"discovery","text":"..."} first (it echoes the id).',
-      '{"help":"link-context"} = cite an existing shared-context row from a task.',
+      'This page only attaches rows that ALREADY exist — write new finding with ' +
+        '{"page":"discovery","text":"..."} first (it echoes id).',
+      '{"help":"link-context"} = cite existing shared-context row from task.',
     );
   const sid = shortId(entry.id);
   const tid = shortId(task.id);
@@ -10400,7 +10400,7 @@ async function runLinkContext(db: Surreal, state: StepState): Promise<number> {
     console.log(
       left.length === 0
         ? '  No task references it now — its orphan countdown has restarted at 1000. Re-cite it ' +
-            `with {"page":"link-context","task":"<id>","context":"${sid}"} to stop the clock.`
+            `with {"page":"link-context","task":"<id>","context":"${sid}"} to stop clock.`
         : `  Still referenced by ${left.length} task(s): ${left.map(id => shortId(id)).join(', ')}.`,
     );
     return 0;
@@ -10423,13 +10423,13 @@ async function runLinkContext(db: Surreal, state: StepState): Promise<number> {
       // substitute rides its own line: swapping it in here made the echo, which is what a work
       // log quotes, claim the LIVE row was cited when the stale one was.
       { page: 'link-context', task: tid, context: sid },
-      `${sid} is SUPERSEDED — a task is never briefed from a row flagged "do not act on it".`,
-      `Cite ${live} instead: it is the live row that replaced it.\n  ${resendLine({
+      `${sid} is SUPERSEDED — task is never briefed from row flagged "do not act on it".`,
+      `Cite ${live} instead: it is live row that replaced it.\n  ${resendLine({
         page: 'link-context',
         task: tid,
         context: live,
       })}`,
-      '{"help":"link-context"} = cite an existing shared-context row from a task.',
+      '{"help":"link-context"} = cite existing shared-context row from task.',
     );
   }
 
@@ -10443,7 +10443,7 @@ async function runLinkContext(db: Surreal, state: StepState): Promise<number> {
   );
   console.log(`  "${clampNotice(entry.text)}"`);
   console.log(
-    `  Referenced by ${referencing.length} task(s) — no orphan countdown runs on a row a task cites.`,
+    `  Referenced by ${referencing.length} task(s) — no orphan countdown runs on row task cites.`,
   );
   console.log(`  Read it back: {"page":"context","task":"${tid}"}.`);
   console.log(`  Undo: {"page":"link-context","task":"${tid}","context":"${sid}","clear":true}.`);
@@ -10517,7 +10517,7 @@ async function contextEntryBlock(
     ...(retiredBy ? [`SUPERSEDED by ${retiredBy} — retracted, do not act on it`] : []),
     ...(replaces ? [`supersedes ${replaces}`] : []),
     ...(correctedBy
-      ? [`partly corrected by ${correctedBy.join(', ')} — the rest of this row stands`]
+      ? [`partly corrected by ${correctedBy.join(', ')} — rest of this row stands`]
       : []),
     ...(corrects ? [`partly corrects ${corrects.join(', ')}`] : []),
     ...(note ? [note] : []),
@@ -10535,7 +10535,7 @@ async function contextEntryBlock(
           replaces !== undefined ||
           correctedBy !== undefined ||
           corrects !== undefined
-            ? `countdown frozen at ${entry.counter} — one end of a correction/retirement, not an orphan`
+            ? `countdown frozen at ${entry.counter} — one end of correction/retirement, not orphan`
             : `orphan countdown ${entry.counter}`,
         ]
       : []),
@@ -10639,7 +10639,7 @@ async function printContextDuplicates(
     console.log(`    newer ${newerSid}: "${clampNotice(newer.text)}"`);
     console.log(
       `    {"page":"supersede-context","context":"${olderSid}","to":"${newerSid}"}` +
-        ' — retires the older, keeps its task references.',
+        ' — retires older, keeps its task references.',
     );
   }
   console.log('');
@@ -10682,8 +10682,8 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'context', task: state.task },
         `task "${state.task}" not found.`,
-        'Check the short id, or drop "task" to read the whole shared context table.',
-        '{"help":"context"} = read the shared context table.',
+        'Check short id, or drop "task" to read whole shared context table.',
+        '{"help":"context"} = read shared context table.',
       );
     const entries = await getContexts(db, task.context_refs ?? []);
     console.log(stepLine({ page: 'context', task: shortId(task.id) }));
@@ -10729,7 +10729,7 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     if (rows.length === 0) {
       console.log(`No shared-context row matches "${query}".`);
-      console.log('{"page":"context"} lists the table itself.');
+      console.log('{"page":"context"} lists table itself.');
       return 0;
     }
     console.log(`${rows.length} shared-context row(s) matching "${query}":`);
@@ -10760,8 +10760,8 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
   if (shown.length === 0) {
     console.log(
       orphanedOnly
-        ? 'No shared-context row is counting down — every row is still referenced by a task.'
-        : 'The shared context table is empty.',
+        ? 'No shared-context row is counting down — every row is still referenced by task.'
+        : 'Shared context table is empty.',
     );
     return 0;
   }
@@ -10857,8 +10857,8 @@ async function runExpiring(db: Surreal, state: StepState): Promise<number> {
   const atZero = expiredTaskCount + expiredContexts;
   if (atZero > 0)
     console.log(
-      `\n${atZero} of them already reached zero: announced once on the completion that ended ` +
-        'their countdown, and waiting for a deliberate delete ever since.',
+      `\n${atZero} of them already reached zero: announced once on completion that ended ` +
+        'their countdown, and waiting for deliberate delete ever since.',
     );
   console.log('');
   console.log('Nothing was deleted by reading this. One counter step = one ROOT-task completion.');
@@ -10891,7 +10891,7 @@ async function runInterrupt(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'interrupt' },
       'nothing is in-progress.',
-      'Use {"page":"start"} to begin a task first.',
+      'Use {"page":"start"} to begin task first.',
       '{"help":"interrupt"} = pause current, start another.',
     );
   if (!state.task) {
@@ -10910,7 +10910,7 @@ async function runInterrupt(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'interrupt' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse.',
+      'Check short id. Use {"page":"chain"} to browse.',
       '{"help":"interrupt"} = pause current, start another.',
     );
   const activeSid = shortId(active.id);
@@ -10976,22 +10976,22 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       echo,
       'name exactly one of "task" or "message".',
-      'Send "task":"<short-id>" to move a task, or "message":"<id>" to move a message.',
+      'Send "task":"<short-id>" to move task, or "message":"<id>" to move message.',
       help,
       example,
     );
   if (!state.folder?.trim())
-    return promptError(echo, 'no "folder" given.', 'Add "folder": the other tracker folder.', help, example);
+    return promptError(echo, 'no "folder" given.', 'Add "folder": other tracker folder.', help, example);
 
   const here = stepProjectRoot();
   const folder = isAbsolute(state.folder) ? resolve(state.folder) : resolve(here, state.folder);
   if (folder === resolve(here))
-    return promptError(echo, `"${folder}" is this folder already.`, 'Name a different folder.', help);
+    return promptError(echo, `"${folder}" is this folder already.`, 'Name different folder.', help);
   if (!hasGuideDir(folder))
     return promptError(
       echo,
       `"${folder}" holds no tracker (no .guide/ folder).`,
-      'Pick a folder that already has a tracker — open it as a board tab first to create one.',
+      'Pick folder that already has tracker — open it as board tab first to create one.',
       help,
     );
 
@@ -11003,7 +11003,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       echo,
       `${state.task ? `task "${state.task}"` : `message "${state.message}"`} not found in this folder.`,
-      'Check the id. Use {"page":"chain"} to browse.',
+      'Check id. Use {"page":"chain"} to browse.',
       help,
     );
 
@@ -11013,7 +11013,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine(echo));
     console.log('');
     console.log(
-      `⚠ ${held.length} task(s) in this move are being worked right now, and a worker keeps ` +
+      `⚠ ${held.length} task(s) in this move are being worked right now, and worker keeps ` +
         'writing to this folder until its run ends:',
     );
     for (const t of held) console.log(`  ${shortId(t.id)} [${t.state}]  "${orderText(t)}"`);
@@ -11026,7 +11026,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(`⚠ ${triaging.length} message(s) in this move are being triaged right now:`);
     for (const m of triaging) console.log(`  msg:${shortId(m.id)}  "${clampNotice(m.text)}"`);
-    console.log('  Fix: take the message over on the board (or wait for triage), then move again. Nothing moved.');
+    console.log('  Fix: take message over on board (or wait for triage), then move again. Nothing moved.');
     return 1;
   }
 
@@ -11035,7 +11035,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(`Step: move-folder — these move to ${folder} together:`);
     for (const line of bundleLines(bundle)) console.log(line);
-    console.log('Ids stay the same. Each moved row gets the move time as its creation time.');
+    console.log('Ids stay same. Each moved row gets move time as its creation time.');
     console.log('Add "confirm":true and re-send to move. Nothing is moved yet.');
     console.log(resendLine({ ...echo, folder, confirm: true }));
     return 0;
@@ -11067,16 +11067,16 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'move' },
       'no task specified.',
-      'Add "task": "<short-id>" — move requires a target.',
-      '{"help":"move"} = reparent a task.',
+      'Add "task": "<short-id>" — move requires target.',
+      '{"help":"move"} = reparent task.',
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
   if (!task)
     return promptError(
       { page: 'move' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse.',
-      '{"help":"move"} = reparent a task.',
+      'Check short id. Use {"page":"chain"} to browse.',
+      '{"help":"move"} = reparent task.',
     );
   const sid = shortId(task.id);
 
@@ -11091,7 +11091,7 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
       'Add "parent": "<short-id of new parent>" (or "parent": null for root) and re-send.',
     );
     console.log(
-      'An id that matches no task is refused — it is NOT read as root, so a typo cannot orphan this task.',
+      'Id that matches no task is refused — it is NOT read as root, so typo cannot orphan this task.',
     );
     return 0;
   }
@@ -11109,8 +11109,8 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'move', task: sid },
       `parent "${newParentId}" not found — ${sid} was NOT moved (still under ${currentParent}).`,
-      'Check the short id ({"page":"chain"} browses the tree), or send "parent": null to move to root.',
-      '{"help":"move"} = reparent a task.',
+      'Check short id ({"page":"chain"} browses tree), or send "parent": null to move to root.',
+      '{"help":"move"} = reparent task.',
     );
   }
   const newParentDisplay = newParent
@@ -11144,9 +11144,9 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
     if (err instanceof CycleError) {
       return promptError(
         { page: 'move', task: sid, parent: state.parent },
-        'cannot move to a descendant (would create a cycle).',
-        "Pick a parent that is not in the task's subtree.",
-        '{"help":"move"} = reparent a task.',
+        'cannot move to descendant (would create cycle).',
+        "Pick parent that is not in task's subtree.",
+        '{"help":"move"} = reparent task.',
       );
     }
     throw err;
@@ -11160,7 +11160,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'merge' },
       'no task specified.',
-      'Add "task": "<short-id of duplicate>" — merge requires a duplicate task.',
+      'Add "task": "<short-id of duplicate>" — merge requires duplicate task.',
       '{"help":"merge"} = merge duplicate tasks.',
     );
   const duplicate = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
@@ -11168,7 +11168,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'merge' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse.',
+      'Check short id. Use {"page":"chain"} to browse.',
       '{"help":"merge"} = merge duplicate tasks.',
     );
   const dupSid = shortId(duplicate.id);
@@ -11189,7 +11189,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'merge', task: dupSid },
       `target task "${state.to}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse.',
+      'Check short id. Use {"page":"chain"} to browse.',
       '{"help":"merge"} = merge duplicate tasks.',
     );
   const targetSid = shortId(target.id);
@@ -11204,7 +11204,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'merge', separate: true, task: dupSid, to: targetSid },
         'no reason given for keeping them separate.',
-        `Add "why": "<what makes ${dupSid} and ${targetSid} different jobs>" — the next reader of ${dupSid} gets your words, and that is what stops the pair being flagged again.`,
+        `Add "why": "<what makes ${dupSid} and ${targetSid} different jobs>" — next reader of ${dupSid} gets your words, and that is what stops pair being flagged again.`,
         '{"help":"merge"} = merge duplicate tasks, or record two as separate work.',
       );
     const settled = await settleMergeCandidate(db, duplicate.id, targetSid, why);
@@ -11212,13 +11212,13 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'merge', separate: true, task: dupSid, to: targetSid },
         `${dupSid} has no open merge nomination for ${targetSid}.`,
-        `Nothing to settle — either it was settled already, or the pair was never flagged. Check ${dupSid}'s MERGE CHECK block: {"page":"work","task":"${dupSid}"}.`,
+        `Nothing to settle — either it was settled already, or pair was never flagged. Check ${dupSid}'s MERGE CHECK block: {"page":"work","task":"${dupSid}"}.`,
         '{"help":"merge"} = merge duplicate tasks, or record two as separate work.',
       );
     console.log(
       `✓ recorded: ${dupSid} and ${targetSid} are SEPARATE work — "${why}". Nothing was merged.`,
     );
-    console.log(`  ${dupSid} keeps its own work; the pair will not be flagged again.`);
+    console.log(`  ${dupSid} keeps its own work; pair will not be flagged again.`);
     return 0;
   }
 
@@ -11234,10 +11234,10 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
       `Duplicate has ${dupChildren.length} child(ren), target has ${targetChildren.length} child(ren).`,
     );
     console.log(
-      "Action: fold duplicate INTO target — target keeps its id and gains the duplicate's " +
+      "Action: fold duplicate INTO target — target keeps its id and gains duplicate's " +
         'messages, ACs, files and reference edges, its title/summary/verify/why appended to ' +
         'dx_notes, and its children reparented; notes and message task_context are repointed. ' +
-        'Target is reopened if closed. The duplicate record itself is then deleted.',
+        'Target is reopened if closed. Duplicate record itself is then deleted.',
     );
     // The duplicate's EMBEDDED questions travel with it (db/tasks.ts mergeTasks) — named here,
     // before any write, because an unanswered one is a USER decision and carrying it changes which
@@ -11247,13 +11247,13 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     const dupOpen = dupQuestions.filter(isUnresolved);
     if (dupQuestions.length > 0) {
       console.log(
-        `Questions: ${dupQuestions.length} on the duplicate (${dupOpen.length} unanswered) are ` +
-          `CARRIED onto ${targetSid}; an unanswered one parks ${targetSid} until it is answered.`,
+        `Questions: ${dupQuestions.length} on duplicate (${dupOpen.length} unanswered) are ` +
+          `CARRIED onto ${targetSid}; unanswered one parks ${targetSid} until it is answered.`,
       );
       for (const q of dupOpen) {
         console.log(`  [?] ${q.id}: ${q.ask}`);
         console.log(
-          `      about a DIFFERENT task? move it first: {"page":"question","task":"${dupSid}","question":"${q.id}","move_to":"<the task it is really about>"}`,
+          `      about DIFFERENT task? move it first: {"page":"question","task":"${dupSid}","question":"${q.id}","move_to":"<the task it is really about>"}`,
         );
       }
     }
@@ -11308,7 +11308,7 @@ async function runMerge(db: Surreal, state: StepState): Promise<number> {
     if (err instanceof CycleError || err instanceof MergeCycleError) {
       return promptError(
         { page: 'merge', task: dupSid, to: targetSid },
-        'cannot merge (would create a cycle).',
+        'cannot merge (would create cycle).',
         "Ensure target is not in duplicate's subtree.",
         '{"help":"merge"} = merge duplicate tasks.',
       );
@@ -11379,12 +11379,12 @@ function orderSkipReason(
     const asid = culprit ? shortId(culprit.id) : '<ancestor>';
     const parkedAbove = culprit ? hasOpenQuestion(culprit) : false;
     return parkedAbove
-      ? `skipped: under ${asid}, parked on an unanswered question — that whole subtree is out of selection`
+      ? `skipped: under ${asid}, parked on unanswered question — that whole subtree is out of selection`
       : `skipped: under ${asid}, waiting on ${culprit ? waitOn(culprit) : 'unfinished work'} — that whole subtree is out of selection`;
   }
   if (isBlocked(task, byId)) return `skipped: waiting on ${waitOn(task)}`;
   const effective = states.get(key);
-  if (effective === 'questions') return 'skipped: parked on an unanswered question';
+  if (effective === 'questions') return 'skipped: parked on unanswered question';
   if (effective === 'blocked') return 'skipped: its own open subtask(s) are served first';
   if (effective === 'in_progress') return null;
   // Everything past this point is the CATCH-ALL, and it is the point of it: the four causes above
@@ -11402,7 +11402,7 @@ function orderSkipReason(
   // `dfsLeaf` only ever returns a row whose own state is `open`, so any other effective state is
   // a row selection will not hand out however it is ranked.
   if (effective !== undefined && effective !== 'open')
-    return `skipped: [${effective}] — selection only ever hands out an open row`;
+    return `skipped: [${effective}] — selection only ever hands out open row`;
   return null;
 }
 
@@ -11449,11 +11449,11 @@ async function orderListing(
   if (servable.length === 0) {
     lines.push(
       queue.length === 0
-        ? 'No task carries a priority mark — the router walks plain sort_order.'
-        : `No SERVABLE task carries a priority mark — all ${terminal} marked task(s) are done/archived. The router walks plain sort_order.`,
+        ? 'No task carries priority mark — router walks plain sort_order.'
+        : `No SERVABLE task carries priority mark — all ${terminal} marked task(s) are done/archived. Router walks plain sort_order.`,
     );
   } else {
-    lines.push('Priority order (served top-down, each subtree finished before the next):');
+    lines.push('Priority order (served top-down, each subtree finished before next):');
     servable.forEach((t, i) => {
       const why = orderSkipReason(t, view, states);
       // The EFFECTIVE state, never the raw `state` column. `blocked` is derived and never stored
@@ -11488,7 +11488,7 @@ async function orderListing(
   );
   if (unmarked > 0) {
     lines.push(
-      '  Find them with {"page":"search","query":"<words>"} or {"page":"session-status"}; give one a place here with {"page":"prioritize","task":"<id>","after":"<id>"}.',
+      '  Find them with {"page":"search","query":"<words>"} or {"page":"session-status"}; give one place here with {"page":"prioritize","task":"<id>","after":"<id>"}.',
     );
   }
   return lines;
@@ -11506,7 +11506,7 @@ async function runOrder(db: Surreal, _state: StepState): Promise<number> {
     if (why) console.log(explainPickLine(why));
   }
   console.log(
-    'Read-only — this page never writes. Change the order with {"page":"prioritize", ...}.',
+    'Read-only — this page never writes. Change order with {"page":"prioritize", ...}.',
   );
   return 0;
 }
@@ -11528,16 +11528,16 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'prioritize' },
       'no task specified.',
-      'Add "task": "<short-id>" — prioritize never guesses a target.',
-      '{"help":"prioritize"} = rank a task above other work.',
+      'Add "task": "<short-id>" — prioritize never guesses target.',
+      '{"help":"prioritize"} = rank task above other work.',
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
   if (!task)
     return promptError(
       { page: 'prioritize' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse tasks.',
-      '{"help":"prioritize"} = rank a task above other work.',
+      'Check short id. Use {"page":"chain"} to browse tasks.',
+      '{"help":"prioritize"} = rank task above other work.',
     );
   const sid = shortId(task.id);
   // Filled by the placement branch, which reads the order back to render where the mark landed;
@@ -11553,15 +11553,15 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
     await clearPriority(db, task.id);
     console.log(stepLine({ page: 'prioritize', task: sid, clear: true }));
     console.log(
-      `✓ lifted priority from ${sid} "${orderText(task)}" — it rejoins the normal order.`,
+      `✓ lifted priority from ${sid} "${orderText(task)}" — it rejoins normal order.`,
     );
   } else {
     if (state.before !== undefined && state.after !== undefined)
       return promptError(
         { page: 'prioritize' },
-        'both "before" and "after" given — a task has one place in the order.',
+        'both "before" and "after" given — task has one place in order.',
         'Send one of "before" / "after" / "first".',
-        '{"help":"prioritize"} = rank a task above other work.',
+        '{"help":"prioritize"} = rank task above other work.',
       );
     const placement: PriorityPlacement = {};
     // The anchor AS IT STOOD BEFORE the write — an unmarked one is given a mark of its own by
@@ -11577,8 +11577,8 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           { page: 'prioritize' },
           `"${field}" task "${value}" not found.`,
-          'Check the short id. Use {"page":"chain"} to browse tasks.',
-          '{"help":"prioritize"} = rank a task above other work.',
+          'Check short id. Use {"page":"chain"} to browse tasks.',
+          '{"help":"prioritize"} = rank task above other work.',
         );
       placement[field] = neighbour.id;
       anchor = neighbour;
@@ -11593,8 +11593,8 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
         return promptError(
           { page: 'prioritize' },
           err.message,
-          'Name a different neighbour, or send "first": true to go to the front.',
-          '{"help":"prioritize"} = rank a task above other work.',
+          'Name different neighbour, or send "first": true to go to front.',
+          '{"help":"prioritize"} = rank task above other work.',
         );
       throw err;
     }
@@ -11626,8 +11626,8 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
       const anchorRank = marked.find(t => t.id.toString() === anchor?.id.toString())?.priority;
       console.log(
         `  ${shortId(anchor.id)} "${orderText(anchor)}" carried no mark, so it was given one too ` +
-          `(rank ${anchorRank ?? 0}) — nothing can sit behind an unmarked task, and the pair is ` +
-          'now adjacent at the bottom of the order.',
+          `(rank ${anchorRank ?? 0}) — nothing can sit behind unmarked task, and pair is ` +
+          'now adjacent at bottom of order.',
       );
     }
     console.log(`  ${landedLine(marked, task.id)}`);
@@ -11635,7 +11635,7 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
     // silently, which is indistinguishable from being dropped — the failure this page had before.
     if (placed.priority_why !== undefined)
       console.log(
-        `  Reason recorded: ${placed.priority_why} — it prints next to the rank on {"page":"order"}.`,
+        `  Reason recorded: ${placed.priority_why} — it prints next to rank on {"page":"order"}.`,
       );
   }
 
@@ -11654,7 +11654,7 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
     'Insert one relative to another instead of appending: {"page":"prioritize","task":"<id>","before":"<other>"}',
   );
   console.log(
-    'Say why, so the next reader can tell an argued placement from an accident: {"page":"prioritize","task":"<id>","after":"<other>","why":"<reason>"}',
+    'Say why, so next reader can tell argued placement from accident: {"page":"prioritize","task":"<id>","after":"<other>","why":"<reason>"}',
   );
   console.log(
     'Lift it when it no longer outranks anything: {"page":"prioritize","task":"<id>","clear":true}',
@@ -11676,9 +11676,9 @@ function landedLine(queue: TaskRecord[], id: RecordId<'task'>): string {
   const previous = at === -1 ? undefined : queue[at - 1];
   const next = at === -1 ? undefined : queue[at + 1];
   if (previous && next) return `Landed between ${label(previous)} and ${label(next)}.`;
-  if (previous) return `Landed behind ${label(previous)} — the back of the order.`;
-  if (next) return `Landed ahead of ${label(next)} — the front of the order.`;
-  return 'Landed as the only mark in the order.';
+  if (previous) return `Landed behind ${label(previous)} — back of order.`;
+  if (next) return `Landed ahead of ${label(next)} — front of order.`;
+  return 'Landed as the only mark in order.';
 }
 
 /**
@@ -11700,7 +11700,7 @@ export function explainPickLine(why: PickExplanation): string {
     parts.push(`ahead of ${why.aheadOf} other open task(s)`);
   }
   parts.push(`${why.waiting} open task(s) waiting on unfinished work`);
-  parts.push(`${why.parked} parked on a question`);
+  parts.push(`${why.parked} parked on question`);
   return `Why this one: ${parts.join('; ')}.`;
 }
 
@@ -11745,13 +11745,13 @@ async function showDependencies(db: Surreal, task: TaskRecord): Promise<number> 
     console.log(
       `Also held from ABOVE: ${shortId(culprit.id)} "${orderText(culprit)}" ${
         hasOpenQuestion(culprit)
-          ? 'is parked on an unanswered question'
+          ? 'is parked on unanswered question'
           : 'is waiting on unfinished work'
       } — that prunes this whole subtree out of selection.`,
     );
   }
   console.log(
-    'Read-only: nothing was written. Declare a wait with ' +
+    'Read-only: nothing was written. Declare wait with ' +
       `{"page":"depends","task":"${sid}","on":["<blocker-id>"]}, lift every wait with "clear": true.`,
   );
   return 0;
@@ -11768,7 +11768,7 @@ async function showDependencies(db: Surreal, task: TaskRecord): Promise<number> 
  * can see what it is actually waiting on rather than just its immediate neighbour.
  */
 async function runDepends(db: Surreal, state: StepState): Promise<number> {
-  const help = '{"help":"depends"} = declare what a task waits on.';
+  const help = '{"help":"depends"} = declare what task waits on.';
   if (!state.task)
     return promptError(
       { page: 'depends' },
@@ -11781,7 +11781,7 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'depends' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse tasks.',
+      'Check short id. Use {"page":"chain"} to browse tasks.',
       help,
     );
   const sid = shortId(task.id);
@@ -11802,14 +11802,14 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'depends' },
         `dependency "${raw}" not found.`,
-        'Check the short id. Use {"page":"chain"} to browse tasks.',
+        'Check short id. Use {"page":"chain"} to browse tasks.',
         help,
       );
     if (blocker.id.toString() === task.id.toString())
       return promptError(
         { page: 'depends' },
         `${sid} cannot wait on itself.`,
-        'Name a different task.',
+        'Name different task.',
         help,
       );
     if (state.clear !== true) {
@@ -11820,10 +11820,10 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
           { page: 'depends' },
           `${shortId(blocker.id)} is ${sid}'s own ${
             isParent ? 'parent' : 'ancestor'
-          } — a child may never wait on its parent.`,
-          `Children are served BEFORE their parent, so a parent a child waits on can never run and the whole subtree stalls. If ${sid} needs a specific part of ${shortId(
+          } — child may never wait on its parent.`,
+          `Children are served BEFORE their parent, so parent child waits on can never run and whole subtree stalls. If ${sid} needs specific part of ${shortId(
             ancestor.id,
-          )} done first, carve that part OUT as a sibling child of it ({"page":"split","task":"${shortId(
+          )} done first, carve that part OUT as sibling child of it ({"page":"split","task":"${shortId(
             ancestor.id,
           )}",...}), then wait on THAT child instead.`,
           help,
@@ -11833,8 +11833,8 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
     if (state.clear !== true && (await wouldCreateBlockCycle(db, task.id, blocker.id)))
       return promptError(
         { page: 'depends' },
-        `${shortId(blocker.id)} already waits on ${sid} — that would be a cycle, and neither could ever start.`,
-        `Lift the other edge first: {"page":"depends","task":"${shortId(blocker.id)}","on":["${sid}"],"clear":true}`,
+        `${shortId(blocker.id)} already waits on ${sid} — that would be cycle, and neither could ever start.`,
+        `Lift other edge first: {"page":"depends","task":"${shortId(blocker.id)}","on":["${sid}"],"clear":true}`,
         help,
       );
     resolved.push(blocker);
@@ -11866,8 +11866,8 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
     if (pending.length === 0)
       return promptError(
         { page: 'depends', task: sid },
-        `${finishedList} — already finished, and a wait on finished work is no wait at all (blockedness is derived from the blocker's state), so nothing was written.`,
-        `Name a task that is still open, or read what ${sid} already waits on: {"page":"depends","task":"${sid}"}`,
+        `${finishedList} — already finished, and wait on finished work is no wait at all (blockedness is derived from blocker's state), so nothing was written.`,
+        `Name task that is still open, or read what ${sid} already waits on: {"page":"depends","task":"${sid}"}`,
         help,
       );
     console.log(stepLine({ page: 'depends', task: sid, on: pending.map(t => shortId(t.id)) }));
@@ -11878,11 +11878,11 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
       pending.map(t => t.id),
     );
     console.log(
-      `✓ ${sid} "${orderText(task)}" waits on ${pending.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of the router until those are done.`,
+      `✓ ${sid} "${orderText(task)}" waits on ${pending.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
     );
     if (finished.length > 0)
       console.log(
-        `⚠ skipped ${finishedList} — already finished, so an edge onto it would prune nothing; not written.`,
+        `⚠ skipped ${finishedList} — already finished, so edge onto it would prune nothing; not written.`,
       );
   }
 
@@ -11895,7 +11895,7 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
     console.log(`Waiting on (transitive, ${chain.length}):`);
     for (const dep of chain) console.log(taskRowFrom(dep, states));
   } else {
-    console.log(`${sid} waits on nothing — it is back in the router's pool.`);
+    console.log(`${sid} waits on nothing — it is back in router's pool.`);
   }
   const next = await nextLeaf(db);
   if (next) {
@@ -11912,7 +11912,7 @@ async function runReorder(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'reorder' },
       'no task specified.',
-      'Add "task": "<short-id>" — reorder requires a target.',
+      'Add "task": "<short-id>" — reorder requires target.',
       '{"help":"reorder"} = change sort order.',
     );
   const task = await findTaskByShortId(db, state.task.replace(/^task:/, ''));
@@ -11920,7 +11920,7 @@ async function runReorder(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'reorder' },
       `task "${state.task}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse.',
+      'Check short id. Use {"page":"chain"} to browse.',
       '{"help":"reorder"} = change sort order.',
     );
   const sid = shortId(task.id);
@@ -11954,8 +11954,8 @@ async function runReorder(db: Surreal, state: StepState): Promise<number> {
   ) {
     return promptError(
       { page: 'reorder', task: sid },
-      `"position" must be an integer from 0 to ${siblings.length - 1}.`,
-      'Send the corrected position value.',
+      `"position" must be integer from 0 to ${siblings.length - 1}.`,
+      'Send corrected position value.',
       '{"help":"reorder"} = change sort order.',
     );
   }
@@ -12009,21 +12009,21 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'group' },
       'no parent specified.',
-      'Add "parent": "<short-id>" to gather under an existing task, or "ask": "<new parent title>" + "summary": "<one line>" to create the parent now.',
+      'Add "parent": "<short-id>" to gather under existing task, or "ask": "<new parent title>" + "summary": "<one line>" to create parent now.',
       '{"help":"group"} = reparent multiple tasks.',
     );
   if (state.parent && draftTitle)
     return promptError(
       { page: 'group' },
-      'both an existing parent and a new-parent draft were given.',
-      `Drop "ask"/"summary" to gather under ${state.parent}, or drop "parent" to create the new parent instead.`,
+      'both existing parent and new-parent draft were given.',
+      `Drop "ask"/"summary" to gather under ${state.parent}, or drop "parent" to create new parent instead.`,
       '{"help":"group"} = reparent multiple tasks.',
     );
   if (draftTitle && !draftSummary)
     return promptError(
       { page: 'group', ask: state.ask },
-      'the new parent has no summary.',
-      'Add "summary": "<one line>" — a created parent needs both a title ("ask") and a summary.',
+      'new parent has no summary.',
+      'Add "summary": "<one line>" — created parent needs both title ("ask") and summary.',
       '{"help":"group"} = reparent multiple tasks.',
     );
 
@@ -12034,14 +12034,14 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'group' },
       `parent "${state.parent}" not found.`,
-      'Check the short id. Use {"page":"chain"} to browse.',
+      'Check short id. Use {"page":"chain"} to browse.',
       '{"help":"group"} = reparent multiple tasks.',
     );
   const parentSid = parent ? shortId(parent.id) : undefined;
   // What every page below calls the destination, and what the STEP JSON echoes back for it.
   const target = parent
     ? `${parentSid} "${orderText(parent)}"`
-    : `a NEW parent "${orderText({ summary: draftSummary, title: draftTitle! })}"`;
+    : `NEW parent "${orderText({ summary: draftSummary, title: draftTitle! })}"`;
   const targetEcho = parent ? { parent: parentSid } : { ask: state.ask, summary: state.summary };
 
   if (!state.children) {
@@ -12068,7 +12068,7 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'group', ...targetEcho, children: state.children },
         `child "${childId}" not found.`,
-        'Check the short id. All children must be valid tasks.',
+        'Check short id. All children must be valid tasks.',
         '{"help":"group"} = reparent multiple tasks.',
       );
     children.push(child);
@@ -12117,8 +12117,8 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
     if (err instanceof Error && (err.message.includes('Cycle') || err.message.includes('cycle'))) {
       return promptError(
         { page: 'group', ...targetEcho, children: state.children },
-        'cannot move to a descendant of any child (would create cycles).',
-        'Pick a parent that is not a descendant of any child.',
+        'cannot move to descendant of any child (would create cycles).',
+        'Pick parent that is not descendant of any child.',
         '{"help":"group"} = reparent multiple tasks.',
       );
     }
@@ -12127,8 +12127,8 @@ async function runGroup(db: Surreal, state: StepState): Promise<number> {
     if (err instanceof Error && err.message.includes('do not share the same parent')) {
       return promptError(
         { page: 'group', ...targetEcho, children: state.children },
-        'the children do not share the same parent, so there is no level for a new parent to slot into. Nothing was created.',
-        `Move them to the same parent first ({"page":"move","task":"<short-id>","parent":"<short-id>"}), then re-send. Current parents: ${children
+        'children do not share same parent, so there is no level for new parent to slot into. Nothing was created.',
+        `Move them to same parent first ({"page":"move","task":"<short-id>","parent":"<short-id>"}), then re-send. Current parents: ${children
           .map(c => `${shortId(c.id)} → ${c.parent ? shortId(c.parent) : '(root)'}`)
           .join(', ')}.`,
         '{"help":"group"} = reparent multiple tasks.',
@@ -12144,7 +12144,7 @@ async function runSearch(db: Surreal, state: StepState): Promise<number> {
   if (!state.query || state.query.trim() === '') {
     console.log(stepLine({ page: 'search' }));
     console.log('');
-    console.log('Step: search — add "query": "<free text>" for a semantic search over all tasks.');
+    console.log('Step: search — add "query": "<free text>" for semantic search over all tasks.');
     return 0;
   }
   // An id is an EXACT key, and this page ranks by MEANING: a bare short id used to be embedded as
@@ -12159,7 +12159,7 @@ async function runSearch(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     if (exact) {
       const states = await effectiveStatesFor(db, [exact]);
-      console.log(`"${bareId}" is a task id, not a query — exact match:`);
+      console.log(`"${bareId}" is task id, not query — exact match:`);
       console.log(`  ${taskRowFrom(exact, states)}`);
       console.log(`Read it in full: {"page":"show","task":"${bareId}"}`);
       return 0;
@@ -12167,10 +12167,10 @@ async function runSearch(db: Surreal, state: StepState): Promise<number> {
     const ctx = await findContextByShortId(db, bareId);
     console.log(
       ctx
-        ? `"${bareId}" is a SHARED-CONTEXT row, not a task — read it with {"page":"context","query":"<a word of its text>"}.`
-        : `"${bareId}" looks like a short id, and no task carries it. Ids are exact keys — this page ranks by MEANING and can never match one, so a miss here is NOT evidence the record is gone.`,
+        ? `"${bareId}" is SHARED-CONTEXT row, not task — read it with {"page":"context","query":"<a word of its text>"}.`
+        : `"${bareId}" looks like short id, and no task carries it. Ids are exact keys — this page ranks by MEANING and can never match one, so miss here is NOT evidence record is gone.`,
     );
-    console.log('Read a task by id: {"page":"show","task":"<short-id>"}.');
+    console.log('Read task by id: {"page":"show","task":"<short-id>"}.');
     if (!ctx) console.log('Search by CONTENT instead: {"page":"search","query":"<free text>"}.');
     return 0;
   }
@@ -12298,7 +12298,7 @@ async function topicIndexPromptLines(db: Surreal, task: TaskRecord): Promise<str
     .filter(c => !c.carried && c.relevance > 0)
     .slice(0, TOPIC_PROMPT_NAMES)
     .map(c => c.tag);
-  const parts = [`Topics — ${candidates.length} tag(s) in the index carry standing context`];
+  const parts = [`Topics — ${candidates.length} tag(s) in index carry standing context`];
   // On `show`, `enrich` and `retag` no entries were printed, so the carried tag names still inform.
   if (carried.length > 0)
     parts.push(`this task carries ${carried.join(', ')}`);
@@ -12329,13 +12329,13 @@ async function topicIndexListingLines(db: Surreal, task: TaskRecord): Promise<st
   const column = Math.max(...candidates.map(c => c.tag.length)) + 2;
   const offer = candidates.filter(c => !c.carried).map(c => c.tag);
   return [
-    `Topics — ${candidates.length} tag(s) in the index. Each holds the rules, tools and knowledge already given for its subject: before you work on a subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.`,
+    `Topics — ${candidates.length} tag(s) in index. Each holds rules, tools and knowledge already given for its subject: before you work on subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.`,
     ...candidates.map(
       c => `  ${c.tag.padEnd(column)}${c.carried ? '(on this task)  ' : ''}·  ${c.description}`,
     ),
     offer.length === 0
       ? '  This task already carries every tag listed.'
-      : `  Set the ones this task is about: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
+      : `  Set ones this task is about: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
   ];
 }
 
@@ -12363,12 +12363,12 @@ async function topicContextLines(db: Surreal, task: TaskRecord): Promise<string[
   const carried = await listTopicEntriesForTags(db, task.tags ?? []);
   if (carried.length === 0) return [];
   return [
-    `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with, and what the index holds under them. These are rules, patterns and answers already given: act on them as part of the ask, and do not ask to be told them again.`,
+    `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with, and what index holds under them. These are rules, patterns and answers already given: act on them as part of ask, and do not ask to be told them again.`,
     ...carried.flatMap(({ tag, entries }) => [
       `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
       ...entries.flatMap(topicEntryLines),
     ]),
-    '  One of them wrong or out of date? Fix the INDEX rather than working around it, or every later task is taught the same thing: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
+    '  One of them wrong or out of date? Fix INDEX rather than working around it, or every later task is taught same thing: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
     '',
   ];
 }
@@ -12393,9 +12393,9 @@ async function runTopicForTask(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'topic', task: state.task },
       `"task" cannot be combined with ${conflicts.join(', ')}.`,
-      '"task" searches the index FOR that task and sets what applies; "tag"/"text"/"topicId" ' +
-        'read and write the index itself. Send one or the other.',
-      '{"help":"topic"} = the per-tag index of reusable context.',
+      '"task" searches index FOR that task and sets what applies; "tag"/"text"/"topicId" ' +
+        'read and write index itself. Send one or other.',
+      '{"help":"topic"} = per-tag index of reusable context.',
     );
 
   const ref = (state.task ?? '').replace(/^task:/, '');
@@ -12404,8 +12404,8 @@ async function runTopicForTask(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'topic', task: ref },
       `task "${ref}" not found.`,
-      'Check the short id. Ids are exact keys — {"page":"search"} ranks by MEANING and cannot find one.',
-      '{"help":"topic"} = the per-tag index of reusable context.',
+      'Check short id. Ids are exact keys — {"page":"search"} ranks by MEANING and cannot find one.',
+      '{"help":"topic"} = per-tag index of reusable context.',
     );
 
   const indexed = await listTopicTags(db);
@@ -12444,11 +12444,11 @@ async function assignTopicTags(
       { page: 'topic', task: sid, tags: wanted },
       `nothing is filed under ${unknown.map(t => `"${t}"`).join(', ')} — no tag was applied.`,
       indexed.length === 0
-        ? 'The index is empty. File the context first: {"page":"topic","tag":"<subject>","text":"<the rule>"}.'
-        : `The index carries: ${indexed.map(t => t.tag).join(', ')}. File context under a new ` +
+        ? 'Index is empty. File context first: {"page":"topic","tag":"<subject>","text":"<the rule>"}.'
+        : `Index carries: ${indexed.map(t => t.tag).join(', ')}. File context under new ` +
           'subject first ({"page":"topic","tag":"<subject>","text":"<the rule>"}), or apply a ' +
           'plain tag that carries none with {"page":"retag"}.',
-      '{"help":"topic"} = the per-tag index of reusable context.',
+      '{"help":"topic"} = per-tag index of reusable context.',
     );
 
   const already = wanted.filter(t => task.tags.includes(t));
@@ -12467,8 +12467,8 @@ async function assignTopicTags(
     );
   if (already.length > 0)
     console.log(`  already carried: ${already.join(', ')} — nothing written twice.`);
-  console.log(`Read the task back: {"page":"show","task":"${sid}"}.`);
-  console.log(`Search the index again whenever its tags change: {"page":"topic","task":"${sid}"}.`);
+  console.log(`Read task back: {"page":"show","task":"${sid}"}.`);
+  console.log(`Search index again whenever its tags change: {"page":"topic","task":"${sid}"}.`);
   return 0;
 }
 
@@ -12480,14 +12480,14 @@ async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<numbe
   console.log(stepLine({ page: 'topic', task: sid }));
   console.log('');
   if (candidates.length === 0) {
-    console.log('Step: topic — the index is empty. Nothing has been filed under any tag yet.');
+    console.log('Step: topic — index is empty. Nothing has been filed under any tag yet.');
     console.log('');
-    console.log('File the first entry: {"page":"topic","tag":"<subject>","text":"<the rule>"}.');
+    console.log('File first entry: {"page":"topic","tag":"<subject>","text":"<the rule>"}.');
     return 0;
   }
   console.log(
     clampVerdict(
-      `Step: topic — ${candidates.length} tag(s) in the index, closest first for ${sid} "${orderText(task)}":`,
+      `Step: topic — ${candidates.length} tag(s) in index, closest first for ${sid} "${orderText(task)}":`,
     ),
   );
   const shown = candidates.slice(0, TOPIC_CANDIDATE_LIMIT);
@@ -12498,20 +12498,20 @@ async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<numbe
   }
   if (candidates.length > shown.length)
     console.log(
-      `  … ${candidates.length - shown.length} more — the whole index: {"page":"topic"}.`,
+      `  … ${candidates.length - shown.length} more — whole index: {"page":"topic"}.`,
     );
   const carried = candidates.filter(c => c.carried).map(c => c.tag);
   if (carried.length > 0) console.log(`  already on this task: ${carried.join(', ')}`);
   console.log('');
   console.log(
-    'The score orders the list, it does not decide it — judge a topic the way you judge a skill ' +
+    'Score orders list, it does not decide it — judge topic way you judge skill ' +
       'by its description, and read its entry titles before you set it: {"page":"topic","tag":"<tag>"}.',
   );
   const offer = shown.filter(c => !c.carried).map(c => c.tag);
   console.log(
     offer.length === 0
       ? 'This task already carries every topic listed above.'
-      : `Set the ones that apply: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
+      : `Set ones that apply: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
   );
   return 0;
 }
@@ -12527,16 +12527,16 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         { page: 'topic', clear: true },
         'no entry named.',
-        'Add "topicId": "<entry handle>" — the [t......] id printed beside each entry.',
-        '{"help":"topic"} = the per-tag index of reusable context.',
+        'Add "topicId": "<entry handle>" — [t......] id printed beside each entry.',
+        '{"help":"topic"} = per-tag index of reusable context.',
       );
     const entry = await findTopicEntryById(db, state.topicId);
     if (!entry)
       return promptError(
         { page: 'topic', topicId: state.topicId },
         `no topic entry "${state.topicId}" found.`,
-        'Read a tag back to see its entry ids: {"page":"topic","tag":"<tag>"}.',
-        '{"help":"topic"} = the per-tag index of reusable context.',
+        'Read tag back to see its entry ids: {"page":"topic","tag":"<tag>"}.',
+        '{"help":"topic"} = per-tag index of reusable context.',
       );
     if (state.clear !== true) {
       console.log(stepLine({ page: 'topic', topicId: state.topicId }));
@@ -12564,7 +12564,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       const left = await listTopicEntries(db, tag);
       console.log(
         left.length === 0
-          ? `"${tag}" now has no context — it is off the index until something is filed under it again.`
+          ? `"${tag}" now has no context — it is off index until something is filed under it again.`
           : `"${tag}" still carries ${left.length} entr${left.length === 1 ? 'y' : 'ies'}.`,
       );
     }
@@ -12589,7 +12589,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ page: 'topic' }));
     console.log('');
     if (tags.length === 0) {
-      console.log('Step: topic — the index is empty. Nothing has been filed under any tag yet.');
+      console.log('Step: topic — index is empty. Nothing has been filed under any tag yet.');
     } else {
       console.log(`Step: topic — ${tags.length} topic(s) carry context:`);
       const column = Math.max(...tags.map(t => t.tag.length)) + 2;
@@ -12600,13 +12600,13 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       }
     }
     console.log('');
-    console.log('File context under a tag: {"page":"topic","tag":"<tag>","text":"<the rule>"}.');
+    console.log('File context under tag: {"page":"topic","tag":"<tag>","text":"<the rule>"}.');
     console.log(
-      'Tag it the way tasks are tagged (verbatim match), e.g. "mobile-app/ui" — that is how',
+      'Tag it way tasks are tagged (verbatim match), e.g. "mobile-app/ui" — that is how',
     );
-    console.log('a task carrying the tag finds this context.');
+    console.log('task carrying tag finds this context.');
     console.log(
-      'Reuse a tag listed above before coining one; open the text with a short declarative title line. Rules: {"help":"topic"}.',
+      'Reuse tag listed above before coining one; open text with short declarative title line. Rules: {"help":"topic"}.',
     );
     return 0;
   }
@@ -12630,7 +12630,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
   if (entries.length === 0) {
     console.log(`Step: topic — nothing is filed under ${tagNames}.`);
     console.log('');
-    console.log(`File the first entry: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
+    console.log(`File first entry: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
     console.log('See what tags do exist: {"page":"topic"}.');
     return 0;
   }
@@ -12638,12 +12638,12 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
   for (const entry of entries) console.log(`  [${shortId(entry.id)}] ${topicTitleWithTags(entry)}`);
   console.log('');
   console.log(
-    'Skip a title whose tags show it is about a subject you are not working on.',
+    'Skip title whose tags show it is about subject you are not working on.',
   );
   console.log(
-    `Load the ones that apply, in full: {"page":"topic",${tagJson},"topicIds":[${entries
+    `Load ones that apply, in full: {"page":"topic",${tagJson},"topicIds":[${entries
       .map(e => JSON.stringify(shortId(e.id)))
-      .join(',')}]} — keep only the ids you need.`,
+      .join(',')}]} — keep only ids you need.`,
   );
   console.log(`Add another: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
@@ -12663,8 +12663,8 @@ async function showChosenTopicEntries(db: Surreal, tags: string[], ids: string[]
     return promptError(
       payload,
       'no entry named.',
-      'Add "topicIds": ["<entry handle>", ...] — the [t......] ids a tag read prints beside each title.',
-      '{"help":"topic"} = the per-tag index of reusable context.',
+      'Add "topicIds": ["<entry handle>", ...] — [t......] ids tag read prints beside each title.',
+      '{"help":"topic"} = per-tag index of reusable context.',
     );
   const found = await Promise.all(ids.map(id => findTopicEntryById(db, id)));
   const missing = ids.filter((_, i) => !found[i]);
@@ -12682,8 +12682,8 @@ async function showChosenTopicEntries(db: Surreal, tags: string[], ids: string[]
       ]
         .filter(Boolean)
         .join('; ') + ' — nothing was loaded.',
-      `Read the titles for their ids: {"page":"topic",${tags.length > 0 ? JSON.stringify(tagArg).slice(1, -1) : '"tag":"<tag>"'}}.`,
-      '{"help":"topic"} = the per-tag index of reusable context.',
+      `Read titles for their ids: {"page":"topic",${tags.length > 0 ? JSON.stringify(tagArg).slice(1, -1) : '"tag":"<tag>"'}}.`,
+      '{"help":"topic"} = per-tag index of reusable context.',
     );
   const entries = found.filter(e => e !== undefined);
   console.log(stepLine(payload));
@@ -12775,7 +12775,7 @@ async function runNext(db: Surreal, state: StepState): Promise<number> {
     // Named explicitly, because it is the one bucket the reader cannot infer from the other two:
     // these rows ARE open work, withheld only because something above them is parked or blocked.
     const pruned = dispatchable.length - candidates.length;
-    const under = pruned > 0 ? `, ${pruned} under a parked or blocked ancestor` : '';
+    const under = pruned > 0 ? `, ${pruned} under parked or blocked ancestor` : '';
     console.log(`none — ${blocked} blocked, ${parked} parked on questions${under}`);
     return 0;
   }
@@ -12800,7 +12800,7 @@ async function runNext(db: Surreal, state: StepState): Promise<number> {
   console.log('');
   console.log(
     resume
-      ? 'Resume it: {"page":"work","role":"task"} — this task is already in-progress; the bare work call re-renders it with its work log.'
+      ? 'Resume it: {"page":"work","role":"task"} — this task is already in-progress; bare work call re-renders it with its work log.'
       : `Work it: {"page":"start","task":"${sid}"}`,
   );
   return 0;
@@ -12935,7 +12935,7 @@ async function runWork(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'work', ...lane },
       error ?? `task "${state.task}" not found.`,
-      'Check the short id. Omit "task" to resume the in-progress one.',
+      'Check short id. Omit "task" to resume in-progress one.',
       '{"help":"ops"} = available pages.',
     );
   return renderWorkPage(db, task, state, lane);
@@ -12988,7 +12988,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine(lane));
     console.log('');
     console.log('Triage clear — no unprocessed messages, nothing awaiting fulfillment.');
-    console.log('Task work belongs to the task worker; this lane is done until a message lands.');
+    console.log('Task work belongs to task worker; this lane is done until message lands.');
     printObstaclePrompt();
     return 0;
   }
@@ -13109,7 +13109,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine(lane));
     console.log('');
     console.log('Task pool clear — no actionable open tasks.');
-    console.log('Any remaining messages belong to the triage worker; this lane is done.');
+    console.log('Any remaining messages belong to triage worker; this lane is done.');
     printObstaclePrompt();
     return 0;
   }
@@ -13117,19 +13117,19 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
   console.log(stepLine({ page: 'all-clear' }));
   console.log('');
   console.log('All clear — no unprocessed, no actionable open tasks.');
-  console.log('Before stopping: give the user a final summary of the work completed this session.');
+  console.log('Before stopping: give user final summary of work completed this session.');
   // "All clear" is about what is DISPATCHABLE, and was read as "the tracker is empty" — so name
   // the pool that is still not done next to it. `open` itself is unchanged: it is what gated the
   // branch above, and every stop gate branches on the same field.
   if (c.remaining > 0) {
     console.log(
       `Not done: ${c.remaining} task(s) — ${c.open} open · ${c.active} in-progress · ` +
-        `${c.blocked} blocked · ${c.parked} parked on a question · ${c.feedback} feedback.`,
+        `${c.blocked} blocked · ${c.parked} parked on question · ${c.feedback} feedback.`,
     );
   }
   if (c.questions > 0) {
     console.log(
-      `Questions: ${c.questions} — ask EVERY one of them before doing any other work: back-to-back AskUserQuestion calls of at most 4 questions each (the tool's per-call cap), issued one after another with NO work in between, until ZERO questions remain parked — do not act on any answer until the queue is empty. The USER answers a genuine PREFERENCE, or a call about their own machine, product or priorities. Any of these that the recorded evidence or the code ALREADY determines, settle yourself instead of asking: {"page":"question","task":"<id>","question":"<qid>","settled":"...","evidence":"..."}:`,
+      `Questions: ${c.questions} — ask EVERY one of them before doing any other work: back-to-back AskUserQuestion calls of at most 4 questions each (tool's per-call cap), issued one after another with NO work in between, until ZERO questions remain parked — do not act on any answer until queue is empty. USER answers genuine PREFERENCE, or call about their own machine, product or priorities. Any of these that recorded evidence or code ALREADY determines, settle yourself instead of asking: {"page":"question","task":"<id>","question":"<qid>","settled":"...","evidence":"..."}:`,
     );
     const openQuestions = await listOpenQuestions(db);
     for (const { task, question } of openQuestions) {
@@ -13143,7 +13143,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
       'Make each AskUserQuestion entry answerable by someone who never worked on this project:',
     );
     console.log(
-      '  task title, what is known/decided, the concrete options, and why their call matters — in plain language.',
+      '  task title, what is known/decided, concrete options, and why their call matters — in plain language.',
     );
     console.log(
       'For each answer, record it: {"page":"answer","task":"<id>","question":"<the [qid] shown above>","answer":"<their words>"}.',
@@ -13265,7 +13265,7 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"question","task":"<the id extract just printed>","ask":"<one sentence>",\n' +
     '"verify":"<done-when>","summary":"<~10 words>"}. One task may carry several\n' +
     'questions; each unresolved one keeps it non-actionable, and answers become part\n' +
-    "of task's context. Attach only what is genuinely USER's — preference, or a\n" +
+    "of task's context. Attach only what is genuinely USER's — preference, or\n" +
     'call about their own machine, product or priorities. Anything recorded evidence\n' +
     'or code already determines is settled by worker instead\n' +
     '({"help":"question"}), never parked.\n' +
@@ -13503,7 +13503,7 @@ const HELP_TOPICS: Record<string, string> = {
     '- concrete OPTIONS, with tradeoff of each in clause,\n' +
     '- motivating CONTEXT this decision needs and nothing beyond it,\n' +
     'in plain language, understandable at glance.\n' +
-    'NO task ids, page names, file paths or jargon as only context. Ask is\n' +
+    'NO task ids, page names, file paths or jargon as the only context. Ask is\n' +
     'rendered as markdown — full doctrine on every prose field: {"help":"writing"}.\n' +
     '"summary" is ~10 plain words; "verify" says what answer unblocks work.',
 
@@ -13959,7 +13959,7 @@ const HELP_TOPICS: Record<string, string> = {
     'state what must be true, then make it true. They are what {"page":"complete"} is checked\n' +
     'against, one by one, so work with no criteria is work nothing can confirm.\n' +
     'WHERE THEY ARE WRITTEN: triage and capture take "acs" from message; {"page":"revise",\n' +
-    '"task":"<short-id>","acs":["<AC>"]} writes or adds them on ANY task, and is only path for\n' +
+    '"task":"<short-id>","acs":["<AC>"]} writes or adds them on ANY task, and is the only path for\n' +
     'task that has no message behind it; {"page":"extend"} files CHILD and takes no "acs", so\n' +
     "child's criteria are that revise call, made right after it, on new id.\n" +
     'EACH ONE is single checkable statement that names what would PROVE it — command to run,\n' +
@@ -13989,7 +13989,7 @@ const HELP_TOPICS: Record<string, string> = {
     'Record or VOID per-criterion verification DURING work, so partial progress survives\n' +
     'interrupted run. "task": "<short-id>", "acChecks": [{"ac":N,"checked":"<the command you ran /\n' +
     'file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion\n' +
-    "you have verified. This is durable form of complete's gate: work page shows the\n" +
+    "you have verified. This is durable form of complete's gate: work page shows\n" +
     'running tally, and complete seeds its gate from it, so criteria already recorded stay\n' +
     'verified — final call only fills what is still open.\n' +
     'Earlier check may STOP holding — rework broke it, or validator found it did not:\n' +
@@ -14499,69 +14499,69 @@ function runHelp(state: StepState): number {
     console.log('guide-cli step protocol — pages and their purpose:\n');
     const pages = [
       ['triage', 'Process one unprocessed message, AC-first'],
-      ['capture', 'Create a task (no trigger message)'],
-      ['start', 'Mark a task in-progress'],
-      ['work', 'Re-render a task brief (bare = resume the in-progress one)'],
-      ['complete', 'Finish a task with evidence + executable check'],
-      ['fulfillment', 'Confirm a message is addressed'],
-      ['split', 'Decompose a task into subtasks'],
-      ['question', 'Park / move / revise / settle a decision on a task'],
-      ['answer', "Record the user's answer to a question"],
+      ['capture', 'Create task (no trigger message)'],
+      ['start', 'Mark task in-progress'],
+      ['work', 'Re-render task brief (bare = resume in-progress one)'],
+      ['complete', 'Finish task with evidence + executable check'],
+      ['fulfillment', 'Confirm message is addressed'],
+      ['split', 'Decompose task into subtasks'],
+      ['question', 'Park / move / revise / settle decision on task'],
+      ['answer', "Record user's answer to question"],
       ['state', 'Set any task state'],
-      ['reject', 'Send a task back to a worker with the unmet criteria recorded'],
-      ['revise', "Rewrite a task's own body/summary/done-when, or append ACs, without starting it"],
+      ['reject', 'Send task back to worker with unmet criteria recorded'],
+      ['revise', "Rewrite task's own body/summary/done-when, or append ACs, without starting it"],
       ['interrupt', 'Pause + switch tasks'],
       ['extend', 'Add one subtask'],
-      ['enrich', 'Append a note'],
-      ['note', 'Record something the USER asked Claude (the inverse of question)'],
+      ['enrich', 'Append note'],
+      ['note', 'Record something USER asked Claude (inverse of question)'],
       ['show', 'Read-only: one task by id — body, ACs, and every note in append order'],
       ['progress', 'Log real work-done, for handoff'],
-      ['handoff', 'Context too large: log your last steps, end this session, continue in a fresh one'],
-      ['discovery', 'Log a finding'],
+      ['handoff', 'Context too large: log your last steps, end this session, continue in fresh one'],
+      ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
-      ['context', 'Read the shared context table (find a finding by its words)'],
-      ['topic', 'The per-tag index of reusable context — file a standing rule, read a tag back'],
+      ['context', 'Read shared context table (find finding by its words)'],
+      ['topic', 'Per-tag index of reusable context — file standing rule, read tag back'],
       ['delete-context', 'Remove one shared-context row (what discovery wrote)'],
-      ['supersede-context', 'Retire a shared-context row a newer one replaced (it stays readable)'],
+      ['supersede-context', 'Retire shared-context row newer one replaced (it stays readable)'],
       [
         'correct-context',
-        'Flag ONE point in a shared-context row as corrected (it stays live, is not demoted)',
+        'Flag ONE point in shared-context row as corrected (it stays live, is not demoted)',
       ],
-      ['correct-note', "Replace ONE note's text, addressed by the id show prints beside it"],
-      ['supersede-note', 'Retire one note into a later one (both readable, retired is marked)'],
-      ['delete-note', 'Remove ONE note from a task for good, addressed by the id show prints'],
+      ['correct-note', "Replace ONE note's text, addressed by id show prints beside it"],
+      ['supersede-note', 'Retire one note into later one (both readable, retired is marked)'],
+      ['delete-note', 'Remove ONE note from task for good, addressed by id show prints'],
       [
         'retract-answer',
-        'Mark a WRONG recorded answer retracted, into what replaces it (their words stay readable)',
+        'Mark WRONG recorded answer retracted, into what replaces it (their words stay readable)',
       ],
       [
         'link-context',
-        'Cite an EXISTING shared-context row from a task (stops its orphan countdown)',
+        'Cite EXISTING shared-context row from task (stops its orphan countdown)',
       ],
       [
         'questions',
-        'Read-only: every open question tracker-wide; resolve a question id to its owning task',
+        'Read-only: every open question tracker-wide; resolve question id to its owning task',
       ],
-      ['expiring', 'Read-only: what a countdown is about to expire (archived + orphaned rows)'],
+      ['expiring', 'Read-only: what countdown is about to expire (archived + orphaned rows)'],
       ['archive-done', 'Bulk archive done tasks'],
-      ['move', 'Reparent a task'],
-      ['merge', 'Fold a duplicate task into the one that survives'],
-      ['order', 'Read-only: show the standing priority order'],
-      ['next', 'Read-only: the one task the router would serve next'],
-      ['prioritize', 'Rank a task (and its subtree) above other work'],
-      ['depends', 'Read what a task waits on, or declare that it cannot start until others land'],
+      ['move', 'Reparent task'],
+      ['merge', 'Fold duplicate task into one that survives'],
+      ['order', 'Read-only: show standing priority order'],
+      ['next', 'Read-only: one task router would serve next'],
+      ['prioritize', 'Rank task (and its subtree) above other work'],
+      ['depends', 'Read what task waits on, or declare that it cannot start until others land'],
       ['reorder', 'Change sibling order'],
-      ['group', 'Gather tasks under a parent'],
+      ['group', 'Gather tasks under parent'],
       ['search', 'Semantic search'],
-      ['retag', 'Apply a tag to tasks (manual; auto-propagation covers new tags)'],
-      ['batch', 'Apply a template of work to multiple targets'],
+      ['retag', 'Apply tag to tasks (manual; auto-propagation covers new tags)'],
+      ['batch', 'Apply template of work to multiple targets'],
       ['tags', 'Tag rules and best practices'],
       ['chain', 'Read message context; also message→task provenance (dup-check for "extend X")'],
-      ['retriage', 'Re-process a message'],
+      ['retriage', 'Re-process message'],
       ['thoughts', "Agent-only: read Claude's own saved statements"],
-      ['criteria', 'Acceptance criteria as the spec: written first, appended when discovered'],
+      ['criteria', 'Acceptance criteria as spec: written first, appended when discovered'],
       ['contract', 'Task management rules'],
-      ['session-status', 'Read-only: is it safe to end the session?'],
+      ['session-status', 'Read-only: is it safe to end session?'],
     ];
     const nameColumn = Math.max(...pages.map(([name]) => name.length)) + 2;
     for (const [name, desc] of pages) {
@@ -14659,7 +14659,7 @@ async function runRetag(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'retag' },
       'no tag specified.',
-      'Add "tag": "<tag-name>" — the tag to apply.',
+      'Add "tag": "<tag-name>" — tag to apply.',
       '{"help":"retag"} = bulk tag tasks.',
     );
   }
@@ -14738,7 +14738,7 @@ async function runBatch(db: Surreal, state: StepState): Promise<number> {
     return promptError(
       { page: 'batch' },
       error ?? 'task not found.',
-      'Add "task": "<short-id>" — batch requires a target.',
+      'Add "task": "<short-id>" — batch requires target.',
       '{"help":"batch"} = apply template to targets.',
     );
   const sid = shortId(task.id);
@@ -14765,13 +14765,13 @@ async function runBatch(db: Surreal, state: StepState): Promise<number> {
     console.log(stepLine({ page: 'batch', task: sid }));
     console.log('');
     console.log(
-      clampVerdict(`Step: batch — set up a batch operation for ${sid} "${orderText(task)}".`),
+      clampVerdict(`Step: batch — set up batch operation for ${sid} "${orderText(task)}".`),
     );
     console.log(
-      'Add "template": [{"title": "...", "verify": "..."}, ...] — the work to apply to each target.',
+      'Add "template": [{"title": "...", "verify": "..."}, ...] — work to apply to each target.',
     );
     console.log('Use {target} placeholder in title/verify/summary — it is replaced per target.');
-    console.log('Then add "targets": ["A", "B", ...] — the discovered target names.');
+    console.log('Then add "targets": ["A", "B", ...] — discovered target names.');
     console.log('{"help":"batch"} = full docs.');
     return 0;
   }
@@ -14781,7 +14781,7 @@ async function runBatch(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(`Step: batch — ${template.length} template part(s) set. Now add targets.`);
     console.log(
-      'Add "targets": ["A", "B", ...] — the discovered items this batch will generate work for.',
+      'Add "targets": ["A", "B", ...] — discovered items this batch will generate work for.',
     );
     if (task.targets && task.targets.length > 0) {
       console.log(`Existing targets: ${task.targets.join(', ')}`);
@@ -15296,17 +15296,17 @@ export async function runStep(
     const where = fromStdin ? 'stdin' : 'the argument';
     const fix =
       objects >= 2
-        ? `${where} held ${objects} JSON objects — guide-cli takes ONE payload per call, and this is not quoting damage. Send the first object alone, read the response, then send the next.`
+        ? `${where} held ${objects} JSON objects — guide-cli takes ONE payload per call, and this is not quoting damage. Send first object alone, read response, then send next.`
         : looksLikeObject && fromStdin
-          ? 'this payload ARRIVED on stdin, where no shell quoting applies — nothing mangled it, so the text itself is malformed ' +
-            '(a trailing comma, an unescaped quote, a `\\` escape JSON does not define, or two objects run together). ' +
-            'Rebuild it with python `json.dumps` and send it on stdin again; re-sending it the same way will fail the same way.'
+          ? 'this payload ARRIVED on stdin, where no shell quoting applies — nothing mangled it, so text itself is malformed ' +
+            '(trailing comma, unescaped quote, a `\\` escape JSON does not define, or two objects run together). ' +
+            'Rebuild it with python `json.dumps` and send it on stdin again; re-sending it same way will fail same way.'
           : looksLikeObject
-            ? 'if the payload held BACKTICKS or apostrophes, your SHELL mangled it before guide-cli saw ' +
-              'it (backticks are command-substituted and can even RUN; apostrophes split the argument) ' +
+            ? 'if payload held BACKTICKS or apostrophes, your SHELL mangled it before guide-cli saw ' +
+              'it (backticks are command-substituted and can even RUN; apostrophes split argument) ' +
               '— re-send it on stdin, unquoted: `guide step - < payload.json`. Otherwise start with: ' +
-              "step '{}' — every response's STEP line is the template for your next call."
-            : "Start with: step '{}' — every response's STEP line is the template for your next call.";
+              "step '{}' — every response's STEP line is template for your next call."
+            : "Start with: step '{}' — every response's STEP line is template for your next call.";
     return promptError(
       { page: 'entry' },
       `request is not valid JSON.\n  Received on ${fromStdin ? 'stdin' : 'argv'}: ${echoReceived(raw)}`,
@@ -15335,8 +15335,8 @@ export async function runStep(
   if (state.fromUser === true && CLI.caller !== 'user') {
     return promptError(
       { ...state, fromUser: undefined },
-      `"fromUser" is refused: this call comes from ${CLI.caller === 'agent' ? 'an agent' : `the ${CLI.caller}`}, not the user.`,
-      'Only the user\'s own dashboard speaks as the user. Drop "fromUser"; if the change needs the user, ask them with {"page":"question"}.',
+      `"fromUser" is refused: this call comes from ${CLI.caller === 'agent' ? 'an agent' : `the ${CLI.caller}`}, not user.`,
+      'Only user\'s own dashboard speaks as user. Drop "fromUser"; if change needs user, ask them with {"page":"question"}.',
     );
   }
   if (CLI.caller === 'user') state.fromUser = true;
@@ -15389,10 +15389,10 @@ export async function runStep(
     if (stray !== undefined) {
       return promptError(
         { page },
-        `"${stray}" is not a field of page "${page}".`,
-        `Remove it — "${stray}" belongs to the triage pages. See what "${page}" accepts.` +
+        `"${stray}" is not field of page "${page}".`,
+        `Remove it — "${stray}" belongs to triage pages. See what "${page}" accepts.` +
           (stray === 'message'
-            ? ' To READ a message: {"page":"chain","message":"<id>","depth":0}.'
+            ? ' To READ message: {"page":"chain","message":"<id>","depth":0}.'
             : ''),
         `{"help":"${page}"} = this page's fields.`,
         pageExample(page),
@@ -15415,8 +15415,8 @@ export async function runStep(
   ) {
     return promptError(
       { role: 'task' },
-      'this is triage work (message → task extraction, AC resolution, fulfillment verdict) — the task lane must not perform it.',
-      'Report this back; the parent spawns the triage lane for it. Send {"role":"task"} to resume task work.',
+      'this is triage work (message → task extraction, AC resolution, fulfillment verdict) — task lane must not perform it.',
+      'Report this back; parent spawns triage lane for it. Send {"role":"task"} to resume task work.',
       '{"help":"role"} = lane contract.',
     );
   }

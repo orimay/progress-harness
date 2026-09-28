@@ -92,7 +92,7 @@ describe('the user adds context to a task that is being worked right now', () =>
     // The one-shot push AND the sticky gate — the worker has already loaded this task, so being
     // told once is not enough if it never re-reads a page before `complete`.
     expect(row.change_notice).toContain('deprecated this morning');
-    expect(row.change_notice).toContain('THE USER');
+    expect(row.change_notice).toContain('USER');
     expect(row.pending_review).toBe(true);
   });
 

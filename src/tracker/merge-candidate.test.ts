@@ -164,7 +164,7 @@ describe('the pages are wired to it', () => {
   it('records rather than parks at the detection point, in both answer paths', () => {
     expect(step.match(/flagMergeCandidate\(/g)).toHaveLength(1);
     expect(step).not.toContain('parkMergeCandidate');
-    expect(step.match(/for the next worker on it to settle/g)).toHaveLength(2);
+    expect(step.match(/for next worker on it to settle/g)).toHaveLength(2);
   });
 
   it('takes "separate" on the merge page, with no confirm gate and a mandatory reason', () => {

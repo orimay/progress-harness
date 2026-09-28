@@ -96,7 +96,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
     expect(sent.code).toBe(0);
     expect(sent.out).toContain('→ open — 3 unmet criteria recorded on it.');
     expect(sent.out).toContain('     ✗ no test for the triage extract/link flow');
-    expect(sent.out).toContain('Nothing was asked of the user.');
+    expect(sent.out).toContain('Nothing was asked of user.');
 
     const stored = await readTask(db, task);
     expect(stored.state).toBe('open');
@@ -122,7 +122,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
 
     expect(opened.code).toBe(0);
     expect(opened.out).toContain(`{"page":"reject","task":"${sid}"`);
-    expect(opened.out).toContain('A question is only for a decision the USER has to make.');
+    expect(opened.out).toContain('Question is only for decision USER has to make.');
     expect(opened.out).not.toContain('park a question naming the gap');
   });
 
@@ -221,7 +221,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
 
     const blank = await step(db, { page: 'reject', task: sid, acGaps: [{ ac: 1, gap: '  ' }] });
     expect(blank.code).toBe(1);
-    expect(blank.out).toContain('every entry needs a "gap"');
+    expect(blank.out).toContain('every entry needs "gap"');
   });
 
   /**

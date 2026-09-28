@@ -187,15 +187,15 @@ describe('guidance the user wrote on the Harness Guidance tab', () => {
     expect(page.out).toContain('Split it into topic-index entries YOURSELF');
     expect(page.out).toContain('ENTRIES — one per independent rule');
     expect(page.out).toContain('"test" (1) — Tests run in CI  · tags: test, ci');
-    expect(page.out).toContain('TITLE — the first line, 100 characters at most');
-    expect(page.out).toContain(`{"page":"triage","message":"${guidance}","acs":[],"no_work":true,"reason":"guidance filed to the topic index","rule":[{"tags":["<tag>"]`);
+    expect(page.out).toContain('TITLE — first line, 100 characters at most');
+    expect(page.out).toContain(`{"page":"triage","message":"${guidance}","acs":[],"no_work":true,"reason":"guidance filed to topic index","rule":[{"tags":["<tag>"]`);
     // The generic standing-rule prompt is not printed a second time under the AC instructions.
-    expect(page.out).not.toContain('States a STANDING RULE');
+    expect(page.out).not.toContain('States STANDING RULE');
   });
 
   it('an ordinary message gets the generic standing-rule prompt, not the guidance one', async () => {
     const page = await step({ page: 'triage', message: msgSid, role: 'triage' });
-    expect(page.out).toContain('States a STANDING RULE');
+    expect(page.out).toContain('States STANDING RULE');
     expect(page.out).not.toContain('GUIDANCE FOR AGENTS');
   });
 });

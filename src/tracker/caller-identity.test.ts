@@ -118,7 +118,7 @@ describe('the caller is the process, not a payload field', () => {
     });
     expect(res.code).toBe(0);
     const row = await readTask(db, task);
-    expect(row.change_notice).toContain('THE USER');
+    expect(row.change_notice).toContain('USER');
     expect(row.pending_review).toBe(true);
   });
 
@@ -131,7 +131,7 @@ describe('the caller is the process, not a payload field', () => {
     });
     expect(res.code).toBe(0);
     const row = await readTask(db, task);
-    expect(row.change_notice).toContain('THE SUPERVISOR');
+    expect(row.change_notice).toContain('SUPERVISOR');
     expect(row.change_notice).not.toContain('THE USER');
     expect(row.pending_review).toBe(true);
   });
