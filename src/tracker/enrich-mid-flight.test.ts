@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
+import { CLI } from './cli-env.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
@@ -54,7 +55,12 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
   const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     out.push(args.map(a => String(a)).join(' '));
   });
-  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  // A `fromUser` payload is the host's, sent as the user; anything else is a worker's.
+  const fromUser = (payload as { fromUser?: boolean }).fromUser === true;
+  CLI.caller = fromUser ? 'user' : 'agent';
+  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests).finally(() => {
+    CLI.caller = 'agent';
+  });
   log.mockRestore();
   return { code, out: out.join('\n') };
 }

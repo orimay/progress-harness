@@ -39,8 +39,8 @@
  *     on it and nobody is told;
  *   - stop the worker and RELEASE the task back to the pool, for the case the judge can name as a
  *     one-off (a killed tool, a flaky network read) where the next attempt starts clean;
- *   - add context to the task — `enrich` with `fromUser`, which a LIVE worker is notified of, so
- *     the supervisor can tell a worker what it seems to be stuck on exactly as the user would;
+ *   - add context to the task — `enrich` as the `supervisor` caller, which a LIVE worker is
+ *     notified of, labelled as the supervisor's handoff and never as the user's;
  *   - SPLIT the task it was working on: a run that goes silent under a task too big to finish in one
  *     is the commonest case there is, and decomposing it is a judgement the judge can make on the
  *     evidence. The parts go back to the pool as subtasks and the parent is handed back with them —

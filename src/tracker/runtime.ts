@@ -8,7 +8,7 @@
 import type { Surreal } from 'surrealdb';
 import { format } from 'node:util';
 import type { GuideCounts } from '../engine/core.ts';
-import { CLI, ExitSignal, stdinFrom } from './cli-env.ts';
+import { type Caller, CLI, ExitSignal, stdinFrom } from './cli-env.ts';
 import { connectDb, sessionIsRoot } from './db/daemon.ts';
 import { createMemDb } from './db/engine.ts';
 import { countTriagingMessages, countUnprocessedMessages } from './db/messages.ts';
@@ -103,10 +103,15 @@ export class TrackerRuntime {
    * Run one tracker command (`counts`, `step '<json>'`, `status`, `watch`, …). Returns the exit
    * code and the captured stdout/stderr — the modern, promises-based shape of the subprocess call.
    */
-  async call(argv: string[], stdin = ''): Promise<TrackerCommandResult> {
+  async call(
+    argv: string[],
+    stdin = '',
+    opts: { caller?: Exclude<Caller, 'agent'> } = {},
+  ): Promise<TrackerCommandResult> {
+    const caller = opts.caller ?? 'host';
     const result = tail.then(
-      () => this.runOne(argv, stdin),
-      () => this.runOne(argv, stdin),
+      () => this.runOne(argv, stdin, caller),
+      () => this.runOne(argv, stdin, caller),
     );
     // Swallow the tail's rejection so one failed command does not break the queue itself.
     tail = result.then(
@@ -116,7 +121,11 @@ export class TrackerRuntime {
     return result;
   }
 
-  private async runOne(argv: string[], stdin: string): Promise<TrackerCommandResult> {
+  private async runOne(
+    argv: string[],
+    stdin: string,
+    caller: Caller,
+  ): Promise<TrackerCommandResult> {
     const out: string[] = [];
     const err: string[] = [];
     // The whole console OBJECT is swapped, never its methods: VS Code's extension host redefines
@@ -140,6 +149,7 @@ export class TrackerRuntime {
     const prevArgv = CLI.argv;
     const prevStdin = CLI.stdin;
     const prevIsTTY = CLI.isTTY;
+    const prevCaller = CLI.caller;
     const prevRoot = process.env.GUIDE_PROJECT_ROOT;
     const prevDbDir = process.env.GUIDE_DB_DIR;
     const errors: string[] = [];
@@ -148,6 +158,7 @@ export class TrackerRuntime {
       // `step -` reads its payload here; deeper commands that read env use the project root.
       CLI.stdin = stdinFrom(stdin);
       CLI.isTTY = false;
+      CLI.caller = caller;
       process.env.GUIDE_PROJECT_ROOT = this.root;
       process.env.GUIDE_DB_DIR = this.root;
       await cliMain();
@@ -164,6 +175,7 @@ export class TrackerRuntime {
       CLI.argv = prevArgv;
       CLI.stdin = prevStdin;
       CLI.isTTY = prevIsTTY;
+      CLI.caller = prevCaller;
       if (prevRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
       else process.env.GUIDE_PROJECT_ROOT = prevRoot;
       if (prevDbDir === undefined) delete process.env.GUIDE_DB_DIR;

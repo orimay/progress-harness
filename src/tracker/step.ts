@@ -13,6 +13,7 @@ import type {
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
 import { runCheckSomewhere } from './checkspace.ts';
+import { CLI } from './cli-env.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
   CONTEXT_ORPHAN_COUNTER,
@@ -577,8 +578,8 @@ interface StepState {
   followUpOf?: string;
   allMessages?: boolean;
   role?: 'task' | 'triage';
-  /** `enrich` only — see the schema field: the write is the USER's, so it always reaches the
-   *  worker holding the task, which an unlabelled (holder-shaped) caller deliberately does not. */
+  /** The write is the USER's. Never trusted from a payload: `runStep` refuses it unless the
+   *  process-level caller is `user` (cli-env.ts `Caller`), and sets it when it is. */
   fromUser?: boolean;
   /** `park` only: what the finding reports — one of `FINDING_KINDS`. */
   kind?: string;
@@ -8828,11 +8829,14 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     state.fromUser === true
       ? `THE USER added context to this task while you were working it: "${clampNotice(state.note)}" — ` +
           'it is not optional background, act on it before you finish.'
-      : `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
-    undefined, // lane: whatever the caller declared; `fromUser` is what carries the user's write
-    // forceNotify: the user is not a lane, so the lane gate would drop this notice on the floor —
-    // and the user's own mid-flight context is precisely the write that must reach the worker.
-    state.fromUser === true,
+      : CLI.caller === 'supervisor'
+        ? `THE SUPERVISOR added a handoff to this task while you were working it: "${clampNotice(state.note)}" — ` +
+          'weigh it against the code and the user\'s rulings; it is not the user speaking.'
+        : `context was added to this task while you were working it: "${clampNotice(state.note)}"`,
+    undefined, // lane: whatever the caller declared; the process-derived caller carries who wrote
+    // forceNotify: neither the user nor the supervisor is a lane, so the lane gate would drop this
+    // notice on the floor — and their mid-flight context is precisely what must reach the worker.
+    state.fromUser === true || CLI.caller === 'supervisor',
   );
   console.log(clampVerdict(`✓ enriched ${shortId(task.id)} "${orderText(task)}".`));
   // The handle, HERE, because not printing it is what forced an extra `show` on the caller who
@@ -13586,8 +13590,8 @@ const HELP_TOPICS: Record<string, string> = {
     'one that is dependency-blocked or sits under a parked/blocked ancestor.\n' +
     'Reopening a done task stamps an audit note (prior evidence is stale) and CLEARS its\n' +
     "per-criterion verification (ac_checks) — the old done verdict's claims do not survive rework.\n" +
-    'The one path to "done" here is the USER\'s own hand on the dashboard, which sends\n' +
-    '"fromUser": true alongside it — not a payload an agent writes. It skips no gate you could\n' +
+    'The one path to "done" here is the USER\'s own hand on the dashboard — the host speaks as the\n' +
+    'user, and no payload an agent writes can. It skips no gate you could\n' +
     'have satisfied: it runs no check and verifies no criterion, and it stamps the task saying so.',
 
   'reject':
@@ -13638,8 +13642,9 @@ const HELP_TOPICS: Record<string, string> = {
     'longer describe it, enrich does not touch those either — use {"page":"revise"}. See\n' +
     '{"help":"contract"} for the acs-vs-context split this rests on.\n' +
     'Mid-flight: a note on a task somebody is EXECUTING reaches that worker only if the write is\n' +
-    'not holder-shaped — the triage lane ("role":"triage") or the user\'s own host ("fromUser":\n' +
-    'true, which the dashboard sends). An unlabelled enrich is read as the holder writing its own\n' +
+    'not holder-shaped — the triage lane ("role":"triage"), the supervisor or the user\'s own\n' +
+    'dashboard (both known to the host, never declared in a payload). An unlabelled enrich is read\n' +
+    'as the holder writing its own\n' +
     'note and stays silent on purpose.\n' +
     'Read the notes back with {"page":"show","task":"<short-id>"} — check what a task already\n' +
     'carries BEFORE appending, so the same point is not recorded twice and a later note that\n' +
@@ -13858,7 +13863,7 @@ const HELP_TOPICS: Record<string, string> = {
   'findings':
     'The USER\'s side of parked findings (Claude messages filed with {"page":"park"}). Bare, it\n' +
     'lists the ones waiting for approval with the autoaccept switch and the capture policy. Writes\n' +
-    'carry "fromUser": true: "approve": ["<msg id>"] queues them for triage, "dismiss": ["<msg id>"]\n' +
+    'come only from the user\'s dashboard: "approve": ["<msg id>"] queues them for triage, "dismiss": ["<msg id>"]\n' +
     '(+ "reason") drops them with a recorded verdict, "disapprove": ["<msg id>"] takes an approval\n' +
     'back while triage has not got it yet, "hold": ["<msg id>"] puts a waiting one on hold (not\n' +
     'queued, not dismissed) and "unhold": ["<msg id>"] releases it, "edit": "<msg id>" + "text"\n' +
@@ -13868,8 +13873,8 @@ const HELP_TOPICS: Record<string, string> = {
 
   'inbox':
     'The USER\'s side of untriaged messages (theirs and parked findings). Bare, it lists them with\n' +
-    'where each stands: waiting (editable), being triaged, or taken over. Writes carry "fromUser":\n' +
-    'true: "edit": "<msg id>" + "text" rewrites one (refused while a triage run holds it),\n' +
+    'where each stands: waiting (editable), being triaged, or taken over. Writes come only from\n' +
+    'the user\'s dashboard: "edit": "<msg id>" + "text" rewrites one (refused while a triage run holds it),\n' +
     '"takeover": "<msg id>" takes it from triage and holds it out of the queue, "release":\n' +
     '"<msg id>" sends it back, "delete": "<msg id>" removes it for good — the first call is a\n' +
     'preview that writes nothing, "confirm": true deletes (refused while a triage run holds it).\n' +
@@ -15270,6 +15275,21 @@ export async function runStep(
     );
   }
   state = validated.state as StepState;
+
+  // `fromUser` is DERIVED from the process, never trusted from the payload. USER RULING,
+  // 2026-09-28: nobody may pretend to be the user, and the possibility must not exist. The flag
+  // used to be self-declared: the supervisor sent it to force its handoffs through, so a worker
+  // read them as "THE USER added context" and obeyed a wrong one (djlehjju7wyvhe0whb3i). Only the
+  // extension host's in-process call can name the user (runtime.ts `call`); an agent's CLI process
+  // is always `agent`.
+  if (state.fromUser === true && CLI.caller !== 'user') {
+    return promptError(
+      { ...state, fromUser: undefined },
+      `"fromUser" is refused: this call comes from ${CLI.caller === 'agent' ? 'an agent' : `the ${CLI.caller}`}, not the user.`,
+      'Only the user\'s own dashboard speaks as the user. Drop "fromUser"; if the change needs the user, ask them with {"page":"question"}.',
+    );
+  }
+  if (CLI.caller === 'user') state.fromUser = true;
 
   // A RECORD-PREFIXED message id is the same id. Harness briefs print message ids as `msg:<id>`
   // and the db prints them as `message:<id>`, so both forms arrive here verbatim — and the triage

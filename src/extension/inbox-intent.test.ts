@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArgvKind } from '../tracker/argv.ts';
+import { CLI } from '../tracker/cli-env.ts';
 import { readBoard } from '../tracker/db/board-read.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
@@ -40,9 +41,12 @@ async function send(intent: InboxIntent): Promise<{ code: number; out: string }>
   const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     out.push(args.map(a => String(a)).join(' '));
   });
+  // The host sends these as the user (index.ts `runGuide` with `caller: 'user'`).
+  CLI.caller = 'user';
   try {
     return { code: await runStep(db, inboxPayload(intent), ArgvKind.requests), out: out.join('\n') };
   } finally {
+    CLI.caller = 'agent';
     log.mockRestore();
   }
 }

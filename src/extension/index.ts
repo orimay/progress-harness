@@ -2080,18 +2080,18 @@ async function ruleOnSilence(
     text: `${verdict.judged ? 'the supervisor read the run and ruled' : 'the supervisor ruled'}: ${verdict.reason}`,
   });
 
-  // THE ONLY POWER APPLIED TO A LIVE WORKER. `enrich` with `fromUser` is delivered to the agent
-  // holding the task mid-run, which is the whole point: a worker that is stuck on something the
-  // supervisor can name gets told, exactly as the user would tell it.
+  // THE ONLY POWER APPLIED TO A LIVE WORKER. `enrich` as the `supervisor` caller is delivered to
+  // the agent holding the task mid-run, which is the whole point: a worker that is stuck on
+  // something the supervisor can name gets told — labelled as the supervisor, never as the user.
   if (verdict.note && taskId && s.supervisorNotes[lane] !== verdict.note) {
     s.supervisorNotes[lane] = verdict.note;
     try {
       await runGuide(
         [
           'step',
-          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note, fromUser: true }),
+          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note }),
         ],
-        { root: s.root, timeoutMs: 30_000 },
+        { root: s.root, timeoutMs: 30_000, caller: 'supervisor' },
       );
       s.activity.record({
         kind: 'system',
@@ -3010,9 +3010,9 @@ async function ruleOnStalledExit(
       await runGuide(
         [
           'step',
-          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note, fromUser: true }),
+          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note }),
         ],
-        { root: s.root, timeoutMs: 30_000 },
+        { root: s.root, timeoutMs: 30_000, caller: 'supervisor' },
       );
       s.activity.record({
         kind: 'system',
@@ -3959,7 +3959,7 @@ async function describeFromAnswer(taskId: string, answer: string): Promise<void>
  */
 async function addTaskContext(taskId: string, note: string): Promise<void> {
   const payload = JSON.stringify({ page: 'enrich', task: taskId, note, fromUser: true });
-  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  await runGuide(['step', payload], { timeoutMs: 30_000, caller: 'user' });
   activeSession().activity.record({
     kind: 'system',
     text: `you added context to ${shortTaskId(taskId)}: ${note}`,
@@ -4009,7 +4009,7 @@ async function deleteTaskNote(taskId: string, noteId: string): Promise<void> {
  * which wakes the triage supervisor's LIVE SELECT, and triage turns it into a task.
  */
 async function runFindingsIntent(intent: FindingsIntent): Promise<void> {
-  await runGuide(['step', findingsPayload(intent)], { timeoutMs: 30_000 });
+  await runGuide(['step', findingsPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
   activeSession().activity.record({ kind: 'system', text: findingsActivity(intent) });
 }
 
@@ -4020,7 +4020,7 @@ async function runFindingsIntent(intent: FindingsIntent): Promise<void> {
  * now against words the user is rewriting.
  */
 async function runInboxIntent(intent: InboxIntent): Promise<void> {
-  await runGuide(['step', inboxPayload(intent)], { timeoutMs: 30_000 });
+  await runGuide(['step', inboxPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
   if (intent.type === 'takeOverMessage') {
     for (const worker of stopWorkersFor(`message:${intent.messageId}`, 'triage')) {
       log(`stopped the triage worker (pid ${worker.pid}) on msg:${intent.messageId} — you took it over`);
@@ -4289,7 +4289,7 @@ async function finishTask(
   // the `step` call is still in flight, then the repaint and the ack land on top of it in order.
   if (intentId && sender) post(sender, { type: 'confirmed', id: intentId });
   const payload = JSON.stringify({ page: 'state', task: taskId, to: 'done', fromUser: true });
-  await runGuide(['step', payload], { timeoutMs: 30_000 });
+  await runGuide(['step', payload], { timeoutMs: 30_000, caller: 'user' });
   activeSession().activity.record({
     kind: 'system',
     text: `you marked ${shortTaskId(taskId) ?? taskId} done`,

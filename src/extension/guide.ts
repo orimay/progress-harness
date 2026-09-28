@@ -638,7 +638,13 @@ export async function getBoardData(root?: string): Promise<BoardData> {
  */
 export function runGuide(
   args: string[],
-  opts?: { cwd?: string; root?: string; timeoutMs?: number },
+  opts?: {
+    cwd?: string;
+    root?: string;
+    timeoutMs?: number;
+    /** Who this call speaks for. Only `user` may write as the user (step.ts `runStep`). */
+    caller?: 'host' | 'supervisor' | 'user';
+  },
 ): Promise<string> {
   const { timeoutMs = 120_000 } = opts ?? {};
   const runtime = runtimeOf(opts?.root);
@@ -649,7 +655,7 @@ export function runGuide(
     }, timeoutMs);
   });
   return Promise.race([
-    runtime.call(args).then(res => {
+    runtime.call(args, '', { caller: opts?.caller }).then(res => {
       const out = (res.stdout + (res.stdout && res.stderr ? `\n${res.stderr}` : res.stderr)).trim();
       if (res.code !== 0) throw new GuideError(`guide-cli exited ${res.code}`, res.code, out);
       return res.stdout.trim();

@@ -5,6 +5,14 @@
  * `TrackerRuntime` (runtime.ts) sets for exactly the duration of one command.
  */
 
+/**
+ * Who issued the running command. Set by the PROCESS, never by a payload: the standalone CLI an
+ * agent shells out to (cli-main.ts) never sets it, so it stays `agent`; only the extension host's
+ * in-process runtime (runtime.ts `call`) names `host`, `supervisor` or `user`. USER RULING,
+ * 2026-09-28: nobody may pretend to be the user, and the possibility must not exist.
+ */
+export type Caller = 'agent' | 'host' | 'supervisor' | 'user';
+
 export interface CliEnv {
   /** The command line the vendored `main()` dispatches on: index 0 = subcommand name. */
   argv: string[];
@@ -12,6 +20,7 @@ export interface CliEnv {
   stdin: AsyncIterable<Buffer | string> & { isTTY?: boolean };
   /** Whether stdin is attached to a terminal — only used to gate the interactive exit guard. */
   isTTY: boolean;
+  caller: Caller;
 }
 
 /** The injected process-shape of the tracker bridge. Defaults mirror a shell invocation so the
@@ -20,6 +29,7 @@ export const CLI: CliEnv = {
   argv: [],
   stdin: Object.assign(Object.create(null), { isTTY: false }) as CliEnv['stdin'],
   isTTY: false,
+  caller: 'agent',
 };
 
 /** A command finished: the vendored `process.exit(code)` became this, caught by the runtime. */

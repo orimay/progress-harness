@@ -487,6 +487,15 @@ async function seedFromFile(db: Surreal, path: string): Promise<void> {
  */
 const LAST_TASK_TOKEN = '@@LAST_TASK@@';
 
+/**
+ * TEST AFFORDANCE, mem engine only — an argv request that STARTS with `@@AS_USER@@` runs as the `user`
+ * caller (cli-env.ts `Caller`). The user's own pages (Finish, findings, inbox) are otherwise
+ * unreachable from a spawned CLI, which is always `agent` — that is the point of the caller. It is
+ * no hole: the mem engine's db lives and dies with this process, so nothing written through it can
+ * reach a real tracker.
+ */
+const AS_USER_TOKEN = '@@AS_USER@@';
+
 /** Short ids of every task that exists right now — diffed around a request to find what it created. */
 async function taskShortIds(db: Surreal): Promise<Set<string>> {
   const [rows] = await db.query<[{ id: RecordId }[]]>('SELECT id FROM task');
@@ -1149,7 +1158,16 @@ async function main(): Promise<void> {
   // 986 dies with rc 137, no output), so a long step payload passed as an argument is lost with no
   // way for this process to notice or report it. Stdin is not part of the command line, so a
   // payload of any size survives there.
-  const resolved = resolveArgvRequests(CLI.argv.slice(3));
+  // `@@AS_USER@@` is stripped BEFORE the argv door reads the requests, which would otherwise take
+  // the prefixed text for a shell-split payload.
+  const userRequests = new Set<string>();
+  const argvRequests = CLI.argv.slice(3).map(arg => {
+    if (process.env.GUIDE_ENGINE !== 'mem' || !arg.startsWith(AS_USER_TOKEN)) return arg;
+    const bare = arg.slice(AS_USER_TOKEN.length);
+    userRequests.add(bare);
+    return bare;
+  });
+  const resolved = resolveArgvRequests(argvRequests);
   // Shell wreckage is refused on every engine: it is one payload, and the object it was is gone.
   if (resolved.kind === ArgvKind.shellSplit) {
     console.log(shellDamagePrompt(resolved));
@@ -1199,10 +1217,17 @@ async function main(): Promise<void> {
       }
       payload = payload.replaceAll(LAST_TASK_TOKEN, lastCreated);
     }
+    const asUser = request !== undefined && userRequests.has(request);
     const before = chained ? await taskShortIds(db) : undefined;
+    const prevCaller = CLI.caller;
+    if (asUser) CLI.caller = 'user';
     // The door's verdict travels with the payload: only it knows stdin from argv, and the
     // invalid-JSON refusal is wrong without it (e20420nem7dn0im8n59w).
-    code = await withStepLog(payload, () => runStep(db, payload, resolved.kind));
+    try {
+      code = await withStepLog(payload, () => runStep(db, payload, resolved.kind));
+    } finally {
+      CLI.caller = prevCaller;
+    }
     if (code !== 0) {
       notRun = requests.length - index - 1;
       break;

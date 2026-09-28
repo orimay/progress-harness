@@ -25,6 +25,12 @@ import { describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
+
+/** A spawned CLI is always the `agent` caller; a `"fromUser":true` request is the user's own
+ * write, so it runs as the user through the mem-engine-only `@@AS_USER@@` token (index.ts). */
+function asUser(request: string): string {
+  return request.includes('"fromUser":true') ? `@@AS_USER@@${request}` : request;
+}
 const SPAWN_TIMEOUT_MS = 25_000;
 const TEST_TIMEOUT_MS = 30_000;
 
@@ -43,7 +49,7 @@ function writeSeed(tasks: unknown[]): string {
 }
 
 function step(requests: string[], seed: unknown[]) {
-  return spawnSync('bun', [CLI, 'step', ...requests], {
+  return spawnSync('bun', [CLI, 'step', ...requests.map(asUser)], {
     encoding: 'utf8',
     timeout: SPAWN_TIMEOUT_MS,
     env: {

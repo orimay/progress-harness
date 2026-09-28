@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
+import { CLI } from './cli-env.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { rankTopicsFor } from './db/topics.ts';
@@ -48,11 +49,14 @@ describe('enrich when the topic pointer read fails after the write', () => {
     );
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    CLI.caller = 'user';
     const code = await runStep(
       db,
       JSON.stringify({ page: 'enrich', task: shortId(task.id), note: 'the box must clear', fromUser: true }),
       ArgvKind.requests,
-    );
+    ).finally(() => {
+      CLI.caller = 'agent';
+    });
     const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
     expect(code).toBe(0);
     expect(rows?.[0]?.dx_notes).toContain('the box must clear');

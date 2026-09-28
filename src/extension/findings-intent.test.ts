@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArgvKind } from '../tracker/argv.ts';
+import { CLI } from '../tracker/cli-env.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
   approveFinding,
@@ -43,9 +44,13 @@ async function run(raw: string): Promise<{ code: number; out: string }> {
   const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     out.push(args.map(a => String(a)).join(' '));
   });
+  // The host sends the tab's writes as the user (index.ts `runGuide` with `caller: 'user'`); a
+  // `park` in the same file is an agent's.
+  CLI.caller = raw.includes('"fromUser":true') ? 'user' : 'agent';
   try {
     return { code: await runStep(db, raw, ArgvKind.requests), out: out.join('\n') };
   } finally {
+    CLI.caller = 'agent';
     log.mockRestore();
   }
 }
