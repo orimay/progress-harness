@@ -500,7 +500,7 @@ export function transcriptHints(opts: {
     return [
       `opencode stores every session in sqlite at ${db}.`,
       title
-        ? `Find this run: sqlite3 "${db}" "SELECT id FROM session WHERE title = '${title}'" — the harness spawned this worker under that title.`
+        ? `Find this run: sqlite3 "${db}" "SELECT id FROM session WHERE title = '${title}'" — harness spawned this worker under that title.`
         : `Find this run: sqlite3 "${db}" "SELECT id, created_at FROM session ORDER BY created_at DESC LIMIT 5" — the newest session working in ${opts.cwd} is this worker.`,
       `Read it: sqlite3 "${db}" "SELECT m.role, p.type, substr(p.text,1,2000) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id = '<id>' ORDER BY p.id DESC LIMIT 40"`,
     ];
@@ -511,9 +511,9 @@ export function transcriptHints(opts: {
   // has handed a judge the wrong one before (2026-09-17, below).
   if (opts.recorded && 'transcript' in opts.recorded && existsSync(opts.recorded.transcript)) {
     return [
-      `claude writes this run's transcript as JSONL. The harness recorded its exact file when it spawned the worker: ${opts.recorded.transcript}`,
+      `claude writes this run's transcript as JSONL. Harness recorded its exact file when it spawned worker: ${opts.recorded.transcript}`,
       'Read that file and no other: every other file in its directory belongs to another session.',
-      'Read the end of it with: tail -c 60000 <path> — each line is one event; the last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
+      'Read end of it with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
     ];
   }
   const dir = transcriptStore(opts);
@@ -560,12 +560,12 @@ export function transcriptHints(opts: {
     ),
     own.length > 0
       ? 'Those were created after this run started, so one of them is its own.'
-      : 'NONE of these was created after this run started — every one of them may belong to another session sharing this directory. Confirm before you trust it (see below), and if you cannot, rule on the tracker and the process list alone.',
-    "CONFIRM THE FILE IS THIS RUN'S before you read anything into it: `head -c 4000 <path>` and check the first user message is the harness brief for the task named above. A transcript that ends in a completed tool call and goes quiet is a FINISHED session — somebody else's. This worker is still running (see the pid above), so its transcript cannot have ended.",
+      : 'NONE of these was created after this run started — every one of them may belong to another session sharing this directory. Confirm before you trust it (see below), and if you cannot, rule on tracker and process list alone.',
+    "CONFIRM FILE IS THIS RUN'S before you read anything into it: `head -c 4000 <path>` and check first user message is harness brief for task named above. Transcript that ends in completed tool call and goes quiet is FINISHED session — somebody else's. This worker is still running (see pid above), so its transcript cannot have ended.",
     // Worded to stay clear of the provider's `reasoning_extraction` safeguard, same as the worker
     // brief (see `model-refusal.ts`): "what it was thinking" reads as asking for a model's own
     // reasoning, "the last entries it wrote" describes exactly the same lines in the same file.
-    'Read the end of one with: tail -c 60000 <path> — each line is one event; the last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
+    'Read end of one with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
   ];
 }
 
@@ -583,7 +583,7 @@ export const JUDGE_TRACKER_COMMAND = 'guide-show';
  * decide a change is worth it, and says so (user ruling, 2026-09-28).
  */
 const JUDGE_COMMAND_RULES = [
-  `- Already in the workspace.`,
+  `- Already in workspace.`,
   `- Tracker read: \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`) — page, criteria, work log. Read-only.`,
   '- You READ. You change nothing. Write/Edit not loaded, `guide` denied, shell for reading. Why: worker still holds its task, still works in this tree. Your edit lands under it unannounced — its next check runs on tree it did not make, its commit carries your change as its own, nobody verifies it. Tracker write evicts worker from its task mid-run; host writes tracker once worker gone. Change still worth that cost (task outcome no longer matters, say)? Make it. Name what changed, and why, in "note".',
   '- No builds, no tests (`tsc`, `npm test`, `vitest`…). They outlast your time budget, write output into tree worker uses. Worker has the time — it runs them. Criterion needs one? Rule "release", exact command in "note". Never "stop" only because you did not run it.',
@@ -595,7 +595,7 @@ const JUDGE_COMMAND_RULES = [
  * have a perfect caveman prompt for it").
  */
 const FINDING_RULES = [
-  '- "finding" = you saw something wrong with HOW this task is being handled, not with the task\'s own work. Bad brief. Wrong lane. Tracker did something odd. Task wording sends workers the wrong way. Same mistake every run. File it: "finding":{"kind":"bug"|"improvement"|"other","text":"<what is wrong, where, how to see it>"}. The harness parks it for the user, who decides if it becomes a task. It rides along with any action and touches nothing else. Nothing wrong with the handling? Leave it out.',
+  '- "finding" = you saw something wrong with HOW this task is being handled, not with task\'s own work. Bad brief. Wrong lane. Tracker did something odd. Task wording sends workers wrong way. Same mistake every run. File it: "finding":{"kind":"bug"|"improvement"|"other","text":"<what is wrong, where, how to see it>"}. Harness parks it for user, who decides if it becomes task. It rides along with any action and touches nothing else. Nothing wrong with handling? Leave it out.',
 ];
 
 /**
@@ -611,7 +611,7 @@ export function judgePrompt(facts: SilenceFacts): string {
     ? facts.steps
         .map(s => `  - ${s.at} ${stepLine(s)}`)
         .join('\n')
-    : '  (none — it never reached the tracker)';
+    : '  (none — it never reached tracker)';
   const running =
     facts.descendants === null
       ? '  (could not be read — treat as unknown, not as "nothing is running")'
@@ -639,9 +639,9 @@ export function judgePrompt(facts: SilenceFacts): string {
     // judge was looking at (usually another session's transcript). MEASURED 2026-09-17: a worker
     // that had filed a progress line five minutes earlier was ruled "a crashed/orphaned session,
     // not a live one" and stopped mid-task.
-    `The worker process (pid ${facts.pid}) IS RUNNING RIGHT NOW — the harness is asking you from`,
-    'inside that run. It has not crashed, it is not an orphan, and its session has not ended. The',
-    'only question is whether it is MAKING PROGRESS. If your evidence says the session is over, your',
+    `Worker process (pid ${facts.pid}) IS RUNNING RIGHT NOW — harness is asking you from`,
+    'inside that run. It has not crashed, it is not orphan, and its session has not ended. The',
+    'Only question is whether it is MAKING PROGRESS. If your evidence says session is over, your',
     'evidence is about some other session: say so and rule "wait" rather than ruling on it.',
     '',
     `Lane: ${facts.role}`,
@@ -659,55 +659,55 @@ export function judgePrompt(facts: SilenceFacts): string {
     // That log is the run's own account of why it is taking this long, and it is the difference
     // between "silent for 40 minutes" and "silent for 40 minutes, halfway through a migration it
     // said it was starting". The judge is told to read it before it counts the silence against it.
-    'The task it is working on, as the tracker has it — READ ITS WORK LOG: those are the progress',
-    'reports this run filed itself, and they are the only place it says what it is in the middle of:',
+    'Task it is working on, as tracker has it — READ ITS WORK LOG: those are progress',
+    'reports this run filed itself, and they are the only place it says what it is in middle of:',
     '---',
     // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     facts.taskView?.trim() ||
-      `(could not be read${facts.taskViewWhy ? `: ${facts.taskViewWhy}` : ''} — judge on the evidence below alone)`,
+      `(could not be read${facts.taskViewWhy ? `: ${facts.taskViewWhy}` : ''} — judge on evidence below alone)`,
     '---',
     '',
-    'Its own transcript — open it, this is the evidence the harness cannot summarise:',
+    'Its own transcript — open it, this is evidence harness cannot summarise:',
     facts.transcripts?.length
       ? facts.transcripts
           .map(l => (l.startsWith(' ') ? l : `  ${l}`))
           .join('\n')
       : `  (its transcript could not be located${facts.transcriptStore ? ` — nothing written since this run started under ${facts.transcriptStore}` : ''})`,
     '',
-    'The tail of its output:',
+    'Tail of its output:',
     '---',
     // `claude -p --output-format text` prints NOTHING until the run ends, so a live worker's stdout
     // is always empty. Saying so keeps the judge from reading the blank as a dead run and sends it
     // to the transcript, which is the live output.
     facts.stdoutTail.slice(-6_000) ||
-      '(nothing yet — the CLI prints its output only when the run ends; the transcript above is what it is writing now)',
+      '(nothing yet — CLI prints its output only when run ends; transcript above is what it is writing now)',
     '---',
     '',
-    "The harness's own log for this run (stderr lines, earlier rulings):",
+    "Harness's own log for this run (stderr lines, earlier rulings):",
     facts.log.length ? facts.log.slice(-20).map(l => `  ${clamp(l, 400)}`).join('\n') : '  (empty)',
     '',
-    'You have read-only access to the repository this run is working in. USE IT before you rule:',
-    'open the files the task names, read the test it is trying to pass, check whether the change it',
-    'describes is already on disk. A ruling you can point at a file for is worth four you guessed.',
+    'You have read-only access to repository this run is working in. USE IT before you rule:',
+    'open files task names, read test it is trying to pass, check whether change it',
+    'describes is already on disk. Ruling you can point at file for is worth four you guessed.',
     ...JUDGE_COMMAND_RULES,
     '',
     'What you need to know to judge this:',
-    '- Silence is NOT evidence of a wedge. A test suite, a build, a long read or a single long model turn are all minutes of it, and the CLI prints nothing until the run ends.',
-    '- A child process CONSUMING CPU is a run in flight: that is the mechanical proof of life, and no amount of silence counts against it (a build computing for an hour is a build working). Only an IDLE child among running ones is worth reading, and even idle-for-a-while is not stuck on this evidence alone. "Stuck" means an exceptional timeout, not a moderate one.',
-    '- Stopping a worker loses everything it has not written to the tracker. Waiting on a wedged worker only costs an idle lane.',
-    '- So WAIT unless you can point at something in the evidence above that says the run is over or cannot finish.',
-    '- YOU ARE THE JUDGE. If the run has to end, decide what happens to the task. Do not park a question because the choice is hard: "retry it, or split it?" is YOUR call, made on the evidence above, and asking it is the one answer that is always wrong.',
-    '- Your "reason", "note" and "question" are read LATER, raw, by a person who was not there — the reason on the board, the question by the user, the note by the next worker. Write them in the language of the task and its context (English only when nothing there names another), in plain sentences that need none of the evidence above to be understood.',
+    '- Silence is NOT evidence of wedge. Test suite, build, long read or single long model turn are all minutes of it, and CLI prints nothing until run ends.',
+    '- Child process CONSUMING CPU is run in flight: that is mechanical proof of life, and no amount of silence counts against it (build computing for hour is build working). Only IDLE child among running ones is worth reading, and even idle-for-a-while is not stuck on this evidence alone. "Stuck" means exceptional timeout, not moderate one.',
+    '- Stopping worker loses everything it has not written to tracker. Waiting on wedged worker only costs idle lane.',
+    '- So WAIT unless you can point at something in evidence above that says run is over or cannot finish.',
+    '- YOU ARE JUDGE. If run has to end, decide what happens to task. Do not park question because choice is hard: "retry it, or split it?" is YOUR call, made on evidence above, and asking it is one answer that is always wrong.',
+    '- Your "reason", "note" and "question" are read LATER, raw, by person who was not there — reason on board, question by user, note by next worker. Write them in language of task and its context (English only when nothing there names another), in plain sentences that need none of evidence above to be understood.',
     '',
     'Reply with ONE JSON object and nothing else:',
-    '{"action":"wait"|"stop"|"release"|"split","reason":"<one sentence a person reads>","note":"<optional: context to push onto the task; a running worker is told about it, so write it as you would to the worker>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<optional: a decision only the user can make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"},"recheckMs":<optional ms to wait before looking again>}',
+    '{"action":"wait"|"stop"|"release"|"split","reason":"<one sentence person reads>","note":"<optional: context to push onto task; running worker is told about it, so write it as you would to worker>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<optional: decision only user can make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"},"recheckMs":<optional ms to wait before looking again>}',
     '',
     '- "wait" keeps it running.',
-    '- "split" ends it and DECOMPOSES the task into "parts", which become subtasks and go back into the pool in the order you give; the parent follows them. Choose it when the task is simply bigger than one run — a worker that went quiet under a task that names three or four separate pieces of work is the ordinary case, and this is the fix for it. Every part needs a "title" and a "verify" that can be checked (a file path, a test command). If the task page above lists notes, give every handle in it to whichever part it belongs on: "notes":["dx1a2b3c"]. A handle left off every part is refused.',
-    '- "release" ends it and hands the task straight back to the pool, to be picked up again within seconds. Only choose it if you can name what made this a ONE-OFF (a tool that was killed, a network read that failed, a machine that was asleep) and why the next attempt starts clean.',
-    '- "stop" ends it and FREEZES the task: your "question" (or a plain one if you give none) is parked on it and no worker picks it up until the user answers. Keep it for what only the user can settle — whether the feature is still wanted, which of two designs to take, permission for something destructive. Not for "should this be retried".',
-    '- Use "note" when you can see what it is stuck on: that is the one way to help a worker that is still alive. It rides along with any action, so a "split" can also tell the parts what the last run learned.',
-    '- Your "note" REPLACES your previous handoff on this task (the note the task page labels `supervisor`), which is retired when yours lands. Carry forward whatever in it still holds, drop what the evidence overturned, and never contradict a USER note: if you disagree with one, say so in "question" with every reason at once.',
+    '- "split" ends it and DECOMPOSES task into "parts", which become subtasks and go back into pool in order you give; parent follows them. Choose it when task is simply bigger than one run — worker that went quiet under task that names three or four separate pieces of work is ordinary case, and this is fix for it. Every part needs "title" and "verify" that can be checked (file path, test command). If task page above lists notes, give every handle in it to whichever part it belongs on: "notes":["dx1a2b3c"]. Handle left off every part is refused.',
+    '- "release" ends it and hands task straight back to pool, to be picked up again within seconds. Only choose it if you can name what made this ONE-OFF (tool that was killed, network read that failed, machine that was asleep) and why next attempt starts clean.',
+    '- "stop" ends it and FREEZES task: your "question" (or plain one if you give none) is parked on it and no worker picks it up until user answers. Keep it for what only user can settle — whether feature is still wanted, which of two designs to take, permission for something destructive. Not for "should this be retried".',
+    '- Use "note" when you can see what it is stuck on: that is one way to help worker that is still alive. It rides along with any action, so "split" can also tell parts what last run learned.',
+    '- Your "note" REPLACES your previous handoff on this task (note task page labels `supervisor`), which is retired when yours lands. Carry forward whatever in it still holds, drop what evidence overturned, and never contradict USER note: if you disagree with one, say so in "question" with every reason at once.',
     ...FINDING_RULES,
   ].join('\n');
 }
@@ -1382,11 +1382,11 @@ export interface ExitFacts {
 /** What the footprint says, in the words a person would use. */
 function footprintInWords(footprint: WorkerFootprint): string {
   if (footprint === 'silent')
-    return 'it never reached the tracker at all — not one `guide step` call';
+    return 'it never reached tracker at all — not one `guide step` call';
   if (footprint === 'read')
-    return 'it only READ the tracker (it looked at the task and never wrote anything back)';
+    return 'it only READ tracker (it looked at task and never wrote anything back)';
   if (footprint === 'logged')
-    return 'it wrote a progress line and nothing else — a plan for what it was about to do, filed instead of the doing';
+    return 'it wrote progress line and nothing else — plan for what it was about to do, filed instead of doing';
   return `its footprint was "${footprint}"`;
 }
 
@@ -1396,7 +1396,7 @@ function footprintInWords(footprint: WorkerFootprint): string {
  * `complete` is exactly the result that vanished without trace.
  */
 function stepLine(step: StepObservation): string {
-  const what = step.page ?? (step.asked ? `{"${step.asked}"}` : '(a request naming no page)');
+  const what = step.page ?? (step.asked ? `{"${step.asked}"}` : '(request naming no page)');
   const outcome =
     step.exit === undefined
       ? ' — no result recorded (still running, or killed mid-call)'
@@ -1412,59 +1412,59 @@ export function exitPrompt(facts: ExitFacts): string {
     ? facts.steps
         .map(s => `  - ${s.at} ${stepLine(s)}`)
         .join('\n')
-    : '  (none — it never reached the tracker)';
+    : '  (none — it never reached tracker)';
   return [
     // Same marker as the silence prompt, and for the same reason: this is delivered on a judge's
     // stdin inside a project the tracker sweeps, and without it the case file is recorded as a
     // message the user wrote.
     JUDGE_BRIEF_MARKER,
     '',
-    'An agent worker has just ENDED ITS RUN having accomplished nothing on the tracker. Decide what',
-    'happens to the work it was given.',
+    'Agent worker has just ENDED ITS RUN having accomplished nothing on tracker. Decide what',
+    'happens to work it was given.',
     '',
     // The mirror image of the silence prompt's standing correction. There, the judge kept reading a
     // live run as finished; here it must not be told to wait for a process that is gone.
-    'The worker process is ALREADY GONE. There is nothing to wait for and nothing to interrupt —',
-    'the only question is what the NEXT run gets.',
+    'Worker process is ALREADY GONE. There is nothing to wait for and nothing to interrupt —',
+    'the only question is what NEXT run gets.',
     '',
     `Lane: ${facts.role}`,
-    `Working on: ${facts.taskView ? 'the task below' : '(no task page available)'}`,
-    `The run lasted: ${seconds(facts.runningMs)}`,
+    `Working on: ${facts.taskView ? 'task below' : '(no task page available)'}`,
+    `Run lasted: ${seconds(facts.runningMs)}`,
     `What it did: ${footprintInWords(facts.footprint)}`,
     facts.attempt > 1
-      ? `THIS IS RUN ${facts.attempt} IN A ROW on this subject that has ended with nothing. The ${facts.attempt - 1} before it were handed back and changed nothing either.`
-      : 'This is the first run on this subject that has ended with nothing.',
+      ? `THIS IS RUN ${facts.attempt} IN ROW on this subject that has ended with nothing. The ${facts.attempt - 1} before it were handed back and changed nothing either.`
+      : 'This is first run on this subject that has ended with nothing.',
     '',
     // THE RUN NEVER HAPPENED. Said here, in the case file, because everything above and below it is
     // written for a worker that had a turn and wasted it — and a judge reading that framing against
     // an empty run writes a handoff note to a worker that will never read it.
     ...(facts.refused
       ? [
-          `WHY THERE IS NOTHING TO READ: the worker never got a turn. The provider's own safety filter rejected the harness brief before the model saw it${
+          `WHY THERE IS NOTHING TO READ: worker never got turn. Provider's own safety filter rejected harness brief before model saw it${
             facts.refused.category
               ? ` (it labelled it "${facts.refused.category}")`
               : ''
-          }, and it has now done so ${facts.refused.streak} times in a row on this subject${
+          }, and it has now done so ${facts.refused.streak} times in row on this subject${
             facts.refused.model ? ` on ${facts.refused.model}` : ''
           }${facts.refused.requestId ? `, most recently request ${facts.refused.requestId}` : ''}.`,
-          'The lane retried immediately each time, which is why you are only being asked now. Judge',
+          'Lane retried immediately each time, which is why you are only being asked now. Judge',
           'accordingly:',
-          '- This is NOT evidence about the task. Nothing has been tried on it. Do not rule on whether it is too big, blocked or badly written.',
-          '- A handoff note changes NOTHING here: no worker is reading it, because no worker is being admitted. Write one anyway (it is required) but keep it to the fact that the requests are being rejected.',
-          '- "release" is a bet that the rejection was intermittent. The lane has already made that bet three times.',
-          '- "stop" is usually the honest ruling: the only fixes belong to the USER — bind this lane to a different model, or report the rejection to Anthropic with the request id above. Put THAT to them in your question, and say plainly that the task itself is untouched. Nothing has been retried on another model behind their back, and nothing will be.',
+          '- This is NOT evidence about task. Nothing has been tried on it. Do not rule on whether it is too big, blocked or badly written.',
+          '- Handoff note changes NOTHING here: no worker is reading it, because no worker is being admitted. Write one anyway (it is required) but keep it to fact that requests are being rejected.',
+          '- "release" is bet that rejection was intermittent. Lane has already made that bet three times.',
+          '- "stop" is usually honest ruling: the only fixes belong to USER — bind this lane to different model, or report rejection to Anthropic with request id above. Put THAT to them in your question, and say plainly that task itself is untouched. Nothing has been retried on another model behind their back, and nothing will be.',
           '',
         ]
       : []),
     'Tracker calls it made, oldest first:',
     steps,
     '',
-    'The task it was working on, as the tracker has it — READ ITS WORK LOG and its notes; they are',
-    'what the last runs left behind, and the note you write joins them:',
+    'Task it was working on, as tracker has it — READ ITS WORK LOG and its notes; they are',
+    'what last runs left behind, and note you write joins them:',
     '---',
     // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     facts.taskView?.trim() ||
-      `(could not be read${facts.taskViewWhy ? `: ${facts.taskViewWhy}` : ''} — judge on the evidence below alone)`,
+      `(could not be read${facts.taskViewWhy ? `: ${facts.taskViewWhy}` : ''} — judge on evidence below alone)`,
     '---',
     '',
     'Its own transcript — open it. This is where it says what it could not get past:',
@@ -1474,32 +1474,32 @@ export function exitPrompt(facts: ExitFacts): string {
           .join('\n')
       : `  (its transcript could not be located${facts.transcriptStore ? ` — nothing written since this run started under ${facts.transcriptStore}` : ''})`,
     '',
-    'The tail of its output:',
+    'Tail of its output:',
     '---',
     facts.stdoutTail.slice(-6_000) || '(nothing)',
     '---',
     '',
-    'You have read-only access to the repository this run worked in. USE IT: open the files the task',
-    'names, read the check it was supposed to make pass, see whether the change is already on disk.',
-    'A run that "did nothing" quite often did the work and failed to file it, and that is something',
-    'you can see and the harness cannot.',
+    'You have read-only access to repository this run worked in. USE IT: open files task',
+    'names, read check it was supposed to make pass, see whether change is already on disk.',
+    'Run that "did nothing" quite often did work and failed to file it, and that is something',
+    'you can see and harness cannot.',
     ...JUDGE_COMMAND_RULES,
     '',
     'What you need to know to judge this:',
-    '- A run ending with nothing is NOT proof the task is impossible. The commonest causes are a task too big to finish in one run, a blocker the run hit and did not write down, and a run that spent its whole turn reading.',
-    "- The next worker starts from the task's context and nothing else. Whatever this run learned is lost unless you write it down — that is what your note is for.",
-    '- Handing it straight back with no note means the next run repeats this one exactly. If you cannot name what will be different next time, that is a reason to split it or to freeze it, not a reason to retry it.',
-    '- Your "reason", "note" and "question" are read LATER, raw, by a person who was not there — the reason on the board, the note by the next worker, the question by the user. Write them in the language of the task and its context (English only when nothing there names another), in plain sentences that need none of this case file to be understood.',
+    '- Run ending with nothing is NOT proof task is impossible. Commonest causes are task too big to finish in one run, blocker run hit and did not write down, and run that spent its whole turn reading.',
+    "- Next worker starts from task's context and nothing else. Whatever this run learned is lost unless you write it down — that is what your note is for.",
+    '- Handing it straight back with no note means next run repeats this one exactly. If you cannot name what will be different next time, that is reason to split it or to freeze it, not reason to retry it.',
+    '- Your "reason", "note" and "question" are read LATER, raw, by person who was not there — reason on board, note by next worker, question by user. Write them in language of task and its context (English only when nothing there names another), in plain sentences that need none of this case file to be understood.',
     '',
     'Reply with ONE JSON object and nothing else:',
-    '{"action":"release"|"split"|"stop"|"wait","reason":"<one sentence a person reads>","note":"<REQUIRED: the handoff for the next run>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<only with stop: the decision the user has to make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"}}',
+    '{"action":"release"|"split"|"stop"|"wait","reason":"<one sentence person reads>","note":"<REQUIRED: handoff for next run>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<only with stop: decision user has to make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"}}',
     '',
-    '- "note" IS REQUIRED, whatever else you decide. It is pushed onto the task and it is the first thing the next worker reads, so write it TO THAT WORKER: what this run got stuck on, what it already tried, what to do first. Do not repeat what the task page above already says — only what is missing from it.',
-    '- Your "note" REPLACES your previous handoff on this task (the note the task page labels `supervisor`), which is retired when yours lands. Carry forward whatever in it still holds, drop what the evidence overturned, and never contradict a USER note: if you disagree with one, say so in "question" with every reason at once.',
-    '- "release" hands the task straight back to the pool; a worker picks it up within seconds, now with your note on it. Choose it when you can say what the next run will do differently.',
-    '- "split" DECOMPOSES the task into "parts", which become subtasks worked in the order you give, the parent following them. Choose it when the run ran out of turn rather than out of ideas — a task naming three or four separate pieces of work is the ordinary case. Every part needs a "title" and a checkable "verify". If the task page lists note handles, give each one to the part it belongs on ("notes":["dx1a2b3c"]); a handle left off every part is refused.',
-    '- "stop" FREEZES the task on your "question" and no worker touches it until the user answers. This is the right ruling for a real blocker only a person can clear — a missing credential, a decision about scope, a destructive change nobody has authorised. It is also the right ruling once retrying has plainly stopped working: a loop nobody is told about is worse than a question.',
-    '- "wait" means you could not rule. Prefer any of the three above; there is no run left to wait for.',
+    '- "note" IS REQUIRED, whatever else you decide. It is pushed onto task and it is first thing next worker reads, so write it TO THAT WORKER: what this run got stuck on, what it already tried, what to do first. Do not repeat what task page above already says — only what is missing from it.',
+    '- Your "note" REPLACES your previous handoff on this task (note task page labels `supervisor`), which is retired when yours lands. Carry forward whatever in it still holds, drop what evidence overturned, and never contradict USER note: if you disagree with one, say so in "question" with every reason at once.',
+    '- "release" hands task straight back to pool; worker picks it up within seconds, now with your note on it. Choose it when you can say what next run will do differently.',
+    '- "split" DECOMPOSES task into "parts", which become subtasks worked in order you give, parent following them. Choose it when run ran out of turn rather than out of ideas — task naming three or four separate pieces of work is ordinary case. Every part needs "title" and checkable "verify". If task page lists note handles, give each one to part it belongs on ("notes":["dx1a2b3c"]); handle left off every part is refused.',
+    '- "stop" FREEZES task on your "question" and no worker touches it until user answers. This is right ruling for real blocker only person can clear — missing credential, decision about scope, destructive change nobody has authorised. It is also right ruling once retrying has plainly stopped working: loop nobody is told about is worse than question.',
+    '- "wait" means you could not rule. Prefer any of three above; there is no run left to wait for.',
     ...FINDING_RULES,
   ].join('\n');
 }

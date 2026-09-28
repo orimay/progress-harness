@@ -211,7 +211,7 @@ describe('the case file and the judge’s own command line', () => {
     expect(prompt).toContain('CONSUMING CPU (0:04.17)');
     expect(prompt).toContain('progress');
     expect(prompt).toContain('running the suite');
-    expect(prompt).toContain('Silence is NOT evidence of a wedge');
+    expect(prompt).toContain('Silence is NOT evidence of wedge');
   });
 
   it('runs the judge as a plain one-shot read — no permission bypass, no tracker shim', () => {
@@ -401,9 +401,9 @@ describe('the judge decides instead of asking', () => {
 
   it('is told to decide, and told that asking "retry or split" is the wrong answer', () => {
     const prompt = judgePrompt(factsOf({}));
-    expect(prompt).toContain('YOU ARE THE JUDGE');
+    expect(prompt).toContain('YOU ARE JUDGE');
     expect(prompt).toContain('"split"');
-    expect(prompt).toContain('asking it is the one answer that is always wrong');
+    expect(prompt).toContain('asking it is one answer that is always wrong');
   });
 
   it('names the task in the one question the heuristics can still park', () => {
@@ -422,7 +422,7 @@ describe('the judge decides instead of asking', () => {
 describe('the judge is told what the output and host log hold', () => {
   it('explains an empty stdout instead of printing a bare "(nothing)"', () => {
     const prompt = judgePrompt(factsOf({ stdoutTail: '' }));
-    expect(prompt).toContain('the CLI prints its output only when the run ends');
+    expect(prompt).toContain('CLI prints its output only when run ends');
   });
 
   it('includes the harness log for the run', () => {
@@ -438,7 +438,7 @@ describe('the judge is told the worker is alive', () => {
     // crashed/orphaned session, not a live one".
     const prompt = judgePrompt(factsOf({ pid: 4321 }));
     expect(prompt).toContain('pid 4321) IS RUNNING RIGHT NOW');
-    expect(prompt).toContain('It has not crashed, it is not an orphan');
+    expect(prompt).toContain('It has not crashed, it is not orphan');
     expect(prompt).toContain('your');
     expect(prompt).toContain('evidence is about some other session');
   });
@@ -537,7 +537,7 @@ describe('whose transcript is it', () => {
       statFile: () => ({ at: started, born: started - 3_600_000 }),
     }).join('\n');
     expect(hints).toContain('NONE of these was created after this run started');
-    expect(hints).toContain('rule on the tracker and the process list alone');
+    expect(hints).toContain('rule on tracker and process list alone');
   });
 
   it('never lets a finished transcript stand for a running worker', () => {
@@ -547,8 +547,8 @@ describe('whose transcript is it', () => {
       startedAt: Date.now(),
       home: dirWith('mine.jsonl'),
     }).join('\n');
-    expect(hints).toContain('CONFIRM THE FILE IS THIS RUN');
-    expect(hints).toContain('is a FINISHED session');
+    expect(hints).toContain('CONFIRM FILE IS THIS RUN');
+    expect(hints).toContain('is FINISHED session');
   });
 });
 

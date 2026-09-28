@@ -169,8 +169,8 @@ describe('the lanes are wired to it', () => {
     // …and the judge's case file carries it, rather than the lane paraphrasing it.
     expect(host).toContain('refused: opts.refused,');
     const prompt = readFileSync(join(__dirname, 'supervisor.ts'), 'utf8');
-    expect(prompt).toContain('the worker never got a turn');
-    expect(prompt).toContain('This is NOT evidence about the task');
+    expect(prompt).toContain('worker never got turn');
+    expect(prompt).toContain('This is NOT evidence about task');
   });
 
   it('forgets the streak when a run is admitted, so a lane cannot inherit an old verdict', () => {
