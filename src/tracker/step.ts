@@ -13174,108 +13174,108 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
 
 const HELP_TOPICS: Record<string, string> = {
   'entry':
-    "The ROUTER — what a bare `step '{}'` reaches, and the page every response's STEP line\n" +
-    'falls back to. It picks the lane for you: an unprocessed message routes to triage, otherwise\n' +
-    'the in-progress or next dispatchable task is rendered, otherwise "all clear". Fields:\n' +
-    '"role":"task"|"triage" pins the lane, "allMessages":true prints every linked message instead\n' +
-    'of the recent ones, "probe":true looks WITHOUT claiming (no message is marked started).\n' +
-    'Payloads are ONE JSON object per call, single-quoted for the shell: step \'{"page":"start",\n' +
-    '"task":"<short-id>"}\'. Backticks and apostrophes inside it are mangled by the shell before\n' +
-    "guide-cli sees them — send those on stdin, where no quoting applies: guide step - <<'JSON'\n" +
-    'then the object, then JSON on its own line (or guide step - < payload.json). An empty stdin\n' +
-    'is refused, never routed, so a page in the answer means the payload was really read.',
+    "ROUTER — what bare `step '{}'` reaches, and page every response's STEP line\n" +
+    'falls back to. It picks lane for you: unprocessed message routes to triage, otherwise\n' +
+    'in-progress or next dispatchable task is rendered, otherwise "all clear". Fields:\n' +
+    '"role":"task"|"triage" pins lane, "allMessages":true prints every linked message instead\n' +
+    'of recent ones, "probe":true looks WITHOUT claiming (no message is marked started).\n' +
+    'Payloads are ONE JSON object per call, single-quoted for shell: step \'{"page":"start",\n' +
+    '"task":"<short-id>"}\'. Backticks and apostrophes inside it are mangled by shell before\n' +
+    "tracker sees them — send those on stdin, where no quoting applies: guide step - <<'JSON'\n" +
+    'then object, then JSON on its own line (or guide step - < payload.json). Empty stdin\n' +
+    'is refused, never routed, so page in answer means payload was really read.',
 
   'all-clear':
-    "Not a page you send — the router's own echo when nothing is dispatchable and nothing is\n" +
+    "Not page you send — router's own echo when nothing is dispatchable and nothing is\n" +
     'unprocessed. It prints what is still NOT done (open · in-progress · blocked · parked ·\n' +
-    'feedback) so "all clear" is never read as "the tracker is empty". Sending it is accepted and\n' +
+    'feedback) so "all clear" is never read as "tracker is empty". Sending it is accepted and\n' +
     'behaves as {"page":"entry"} — see {"help":"entry"}.',
 
   'triage':
-    'Process one unprocessed message at a time, oldest first. Extract the Acceptance\n' +
-    'Criteria (ACs) the message implies — every independently verifiable outcome — then\n' +
-    'resolve EVERY AC: a new task ({"page":"extract"}) or a link to an existing one\n' +
-    '({"page":"link"}). Only when all ACs are resolved does "done" finish the message.\n' +
-    'ZERO WORK: {"acs":[],"no_work":true} — only after reading the previous message and its\n' +
+    'Process one unprocessed message at a time, oldest first. Extract Acceptance\n' +
+    'Criteria (ACs) message implies — every independently verifiable outcome — then\n' +
+    'resolve EVERY AC: new task ({"page":"extract"}) or link to existing one\n' +
+    '({"page":"link"}). Only when all ACs are resolved does "done" finish message.\n' +
+    'ZERO WORK: {"acs":[],"no_work":true} — only after reading previous message and its\n' +
     'linked tasks for context.\n' +
     'STANDING RULE ("all testing must be black-box only"): add "rule": {"tags","text"} to any\n' +
-    'triage call and it is filed into the topic index — reuse tags the index carries, else\n' +
-    'coin one per {"help":"topic"}; several tags when the rule governs several subjects. The\n' +
-    'text opens with a short declarative title line. Several rules: "rule": [{"tags","text"},\n' +
-    '...], filed all-or-nothing. A message the user wrote on the\n' +
+    'triage call and it is filed into topic index — reuse tags index carries, else\n' +
+    'coin one per {"help":"topic"}; several tags when rule governs several subjects.\n' +
+    'Text opens with short declarative title line. Several rules: "rule": [{"tags","text"},\n' +
+    '...], filed all-or-nothing. Message user wrote on\n' +
     'Harness Guidance tab IS guidance: split it into entries yourself, as its page says.\n' +
-    'A REQUEST EXPECTS WORK DONE, NOT RESEARCH. Each AC names the outcome the USER will see\n' +
-    '("the Harness shows topic rules and lets me add one"), never a step toward it ("compare\n' +
-    'X with Y", "decide whether…", "fix or file"). Research the ask needs is FILED AS A TASK\n' +
-    '(extract it, a child of the work it serves), never written as the message\'s criteria.\n' +
-    'A message with criteria but no linked task is NOT triaged: the tracker sends it back to\n' +
-    'this queue on its own, with a line saying why. Only a zero-work verdict keeps it out.\n' +
-    'acs[] is ONLY for demands the task is VERIFIED against. A dev-server note, background\n' +
-    'info or an investigation finding ("turns out X was already fixed") is NOT an AC, even\n' +
-    'alongside a real one — it belongs on the task as context ({"page":"enrich"}) or as a\n' +
-    'finding ({"page":"discovery"}). See {"help":"contract"} for the split.\n' +
-    'Before finishing a create/enrich, place it among the open work: {"page":"prioritize"}\n' +
-    'ranks it ahead of or behind specific tasks; {"page":"depends"} declares a hard wait\n' +
+    'REQUEST EXPECTS WORK DONE, NOT RESEARCH. Each AC names outcome USER will see\n' +
+    '("Harness shows topic rules and lets me add one"), never step toward it ("compare\n' +
+    'X with Y", "decide whether…", "fix or file"). Research ask needs is FILED AS TASK\n' +
+    '(extract it, child of work it serves), never written as message\'s criteria.\n' +
+    'Message with criteria but no linked task is NOT triaged: tracker sends it back to\n' +
+    'this queue on its own, with line saying why. Only zero-work verdict keeps it out.\n' +
+    'acs[] is ONLY for demands task is VERIFIED against. Dev-server note, background\n' +
+    'info or investigation finding ("turns out X was already fixed") is NOT AC, even\n' +
+    'alongside real one — it belongs on task as context ({"page":"enrich"}) or as\n' +
+    'finding ({"page":"discovery"}). See {"help":"contract"} for split.\n' +
+    'Before finishing create/enrich, place it among open work: {"page":"prioritize"}\n' +
+    'ranks it ahead of or behind specific tasks; {"page":"depends"} declares hard wait\n' +
     'when it must never run before another lands. See {"help":"contract"}.\n' +
-    'A MESSAGE PIN that is NOT the head is ANSWERED, not refused: you get that message\n' +
-    'body, the head\'s id, and ONE recording exit — {"page":"triage","message":"<id>",\n' +
-    '"covered_by":"<msg-or-task-id>"} — for when it repeats an earlier message or an ask an\n' +
-    'existing task carries. That links and disposes the named message; it never opens it\n' +
-    'and never touches the head. Anything else on a non-head message: report and end your\n' +
-    'turn — never re-send the payload against the head; that message went to another\n' +
-    'worker. A refusal saying ALREADY PROCESSED means your work LANDED, not that it\n' +
+    'MESSAGE PIN that is NOT head is ANSWERED, not refused: you get that message\n' +
+    'body, head\'s id, and ONE recording exit — {"page":"triage","message":"<id>",\n' +
+    '"covered_by":"<msg-or-task-id>"} — for when it repeats earlier message or ask\n' +
+    'existing task carries. That links and disposes named message; it never opens it\n' +
+    'and never touches head. Anything else on non-head message: report and end your\n' +
+    'turn — never re-send payload against head; that message went to another\n' +
+    'worker. Refusal saying ALREADY PROCESSED means your work LANDED, not that it\n' +
     'failed: read what it landed on with {"page":"chain","message":"<id>"}.\n' +
-    'READ-ONLY CHECK: {"role":"triage","page":"triage","probe":true} lists the queue\n' +
-    'without waiting and without checking the head out — "probe":true suppresses the only\n' +
-    'write on the path. Use it when the brief forbids opening the bounded wait.\n' +
-    'EPISTEMIC STATUS — every measurement you write into a task says what KIND of claim it is,\n' +
-    'because a restatement strips provenance and the next reader cannot tell an inherited claim\n' +
-    'from a tested one. OBSERVED: say HOW — the command run, the file+lines read, the URL\n' +
+    'READ-ONLY CHECK: {"role":"triage","page":"triage","probe":true} lists queue\n' +
+    'without waiting and without checking head out — "probe":true suppresses only\n' +
+    'write on path. Use it when brief forbids opening bounded wait.\n' +
+    'EPISTEMIC STATUS — every measurement you write into task says what KIND of claim it is,\n' +
+    'because restatement strips provenance and next reader cannot tell inherited claim\n' +
+    'from tested one. OBSERVED: say HOW — command run, file+lines read, URL\n' +
     'rendered; nothing is OBSERVED unless that exact statement was executed and seen. HYPOTHESIS:\n' +
-    'the causal story is labelled as one, and the executor is told to RE-DERIVE it from a fresh\n' +
+    'causal story is labelled as one, and executor is told to RE-DERIVE it from fresh\n' +
     'run. LOWER BOUND: date every count and every list, say which KINDS of thing were searched\n' +
-    'for, and tell the executor to re-run it — a grep result is a floor, never an inventory.\n' +
+    'for, and tell executor to re-run it — grep result is floor, never inventory.\n' +
     'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   'extract':
-    'Create a new task for ONE AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
-    '(done-when: NAME the exact target artifact + evidence — story id/URL/file+command),\n' +
+    'Create new task for ONE AC. Fields: "ask" (one sentence, user\'s words), "verify"\n' +
+    '(done-when: NAME exact target artifact + evidence — story id/URL/file+command),\n' +
     '"summary" (~10 words). Optional: "type" ("task"|"feedback"),\n' +
-    '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip the\n' +
+    '"tags" (["tag-a"]), "constraints". Then "confirm": true. No work implied? Skip\n' +
     'task and claim zero-work at triage ({"acs":[],"no_work":true}) instead.\n' +
-    'Every prose field here renders as MARKDOWN for a human reader — format, plain\n' +
+    'Every prose field here renders as MARKDOWN for human reader — format, plain\n' +
     'language, one checkable statement per AC: {"help":"writing"}.\n' +
-    '"confirm":true is NOT always the last step: if a LIVE task already contracts to this\n' +
-    'exact AC, it is reprinted and NOTHING is written — a merge is a judgement about task\n' +
+    '"confirm":true is NOT always last step: if LIVE task already contracts to this\n' +
+    'exact AC, it is reprinted and NOTHING is written — merge is judgement about task\n' +
     'identity, never taken for you. Answer with "duplicateAction":"merge" +\n' +
     '"duplicateTarget":"<short-id>" to fold into it, or "duplicateAction":"create" to\n' +
-    'extract the task as asked anyway. Merging resolves ONLY that one AC; the message\n' +
-    'stays in the queue.\n' +
-    'The AC being extracted must be a verifiable demand, not context or a finding — those\n' +
-    'go onto the task via {"page":"enrich"} / {"page":"discovery"} once it exists, never\n' +
-    'into acs[] (the split: {"help":"contract"}).\n' +
-    '"type":"feedback" is still WORK the USER needs from Claude — a real decision or\n' +
-    'investigation, not merely a question. It still needs a real "verify" and only closes\n' +
-    'via {"page":"complete"} with a passing check, same as "task". The reverse case — the\n' +
+    'extract task as asked anyway. Merging resolves ONLY that one AC; message\n' +
+    'stays in queue.\n' +
+    'AC being extracted must be verifiable demand, not context or finding — those\n' +
+    'go onto task via {"page":"enrich"} / {"page":"discovery"} once it exists, never\n' +
+    'into acs[] (split: {"help":"contract"}).\n' +
+    '"type":"feedback" is still WORK USER needs from Claude — real decision or\n' +
+    'investigation, not merely question. It still needs real "verify" and only closes\n' +
+    'via {"page":"complete"} with passing check, same as "task". Reverse case —\n' +
     'USER asked Claude something (context/explanation) that Claude simply answers and\n' +
-    'reports once at the end, gating no task — is {"page":"note"}, never\n' +
+    'reports once at end, gating no task — is {"page":"note"}, never\n' +
     '"type":"feedback" for that.\n' +
-    'UNCLEAR? Create the task ANYWAY, then attach the question(s) to it — never stall\n' +
-    'for lack of a task to hang a question on:\n' +
+    'UNCLEAR? Create task ANYWAY, then attach question(s) to it — never stall\n' +
+    'for lack of task to hang question on:\n' +
     '{"page":"question","task":"<the id extract just printed>","ask":"<one sentence>",\n' +
     '"verify":"<done-when>","summary":"<~10 words>"}. One task may carry several\n' +
-    'questions; each unresolved one keeps it non-actionable, and the answers become part\n' +
-    "of the task's context. Attach only what is genuinely the USER's — a preference, or a\n" +
-    'call about their own machine, product or priorities. Anything the recorded evidence\n' +
-    'or the code already determines is settled by the worker instead\n' +
+    'questions; each unresolved one keeps it non-actionable, and answers become part\n' +
+    "of task's context. Attach only what is genuinely USER's — preference, or a\n" +
+    'call about their own machine, product or priorities. Anything recorded evidence\n' +
+    'or code already determines is settled by worker instead\n' +
     '({"help":"question"}), never parked.\n' +
-    'EPISTEMIC STATUS — every measurement you write into a task says what KIND of claim it is,\n' +
-    'because a restatement strips provenance and the next reader cannot tell an inherited claim\n' +
-    'from a tested one. OBSERVED: say HOW — the command run, the file+lines read, the URL\n' +
+    'EPISTEMIC STATUS — every measurement you write into task says what KIND of claim it is,\n' +
+    'because restatement strips provenance and next reader cannot tell inherited claim\n' +
+    'from tested one. OBSERVED: say HOW — command run, file+lines read, URL\n' +
     'rendered; nothing is OBSERVED unless that exact statement was executed and seen. HYPOTHESIS:\n' +
-    'the causal story is labelled as one, and the executor is told to RE-DERIVE it from a fresh\n' +
+    'causal story is labelled as one, and executor is told to RE-DERIVE it from fresh\n' +
     'run. LOWER BOUND: date every count and every list, say which KINDS of thing were searched\n' +
-    'for, and tell the executor to re-run it — a grep result is a floor, never an inventory.\n' +
+    'for, and tell executor to re-run it — grep result is floor, never inventory.\n' +
     'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   'link': 'Link existing task(s) to cover one AC. "tasks": ["<short-id>", ...]. All-or-nothing.',
@@ -13285,429 +13285,429 @@ const HELP_TOPICS: Record<string, string> = {
   // bodies use constantly — look composable, costing a full round trip on an otherwise correct
   // payload. The rejection already names the enum; the help is what is read BEFORE the payload.
   'no-work':
-    'Spelling of {"page":"triage"} that files the zero-work claim — see {"help":"triage"}.',
+    'Spelling of {"page":"triage"} that files zero-work claim — see {"help":"triage"}.',
 
   'capture':
-    'Create a task without a triggering message — discovery-grade ask. Same fields as extract\n' +
+    'Create task without triggering message — discovery-grade ask. Same fields as extract\n' +
     '("ask", "verify", "summary", optional "type" ("task"|"feedback" — those two values only,\n' +
-    'nothing else is accepted; a bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
-    "Use when you spot work that the user didn't directly ask for, or when splitting a large task.\n" +
-    'FOLLOW-UP WORK for the task you are on? Add "followUpOf":"<that task id>": the new task is\n' +
+    'nothing else is accepted; bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
+    "Use when you spot work that user didn't directly ask for, or when splitting large task.\n" +
+    'FOLLOW-UP WORK for task you are on? Add "followUpOf":"<that task id>": new task is\n' +
     'linked to every message that task carries, so each message\'s fulfillment board lists it and\n' +
     'waits for it. Leave "followUpOf" off only for work unrelated to those messages — or park it\n' +
-    '({"page":"park"}) when it is a finding for the user to approve rather than work to file.\n' +
-    'Prose is rendered as markdown for a human reader, same as extract: {"help":"writing"}.\n' +
-    '"confirm":true is NOT always the last step: if the duplicate check surfaces a candidate, a\n' +
-    'payload carrying only "confirm":true is not honoured — the candidates are reprinted and\n' +
+    '({"page":"park"}) when it is finding for user to approve rather than work to file.\n' +
+    'Prose is rendered as markdown for human reader, same as extract: {"help":"writing"}.\n' +
+    '"confirm":true is NOT always last step: if duplicate check surfaces candidate,\n' +
+    'payload carrying only "confirm":true is not honoured — candidates are reprinted and\n' +
     'NOTHING is created. Add "duplicateAction":"create" (or "merge"/"link" with\n' +
-    '"duplicateTarget", or "ignoreDuplicates":true / "checkDuplicates":false to skip the check)\n' +
-    'to get through. Re-sending the same payload unchanged will never get through that gate.\n' +
-    'It is safe, though: capture IS idempotent on an exact re-send — an identical\n' +
-    '"ask"+"verify"+"summary" lands on the row that already exists and creates nothing. Read\n' +
-    'the "✓ filed <id>" receipt on the LAST line either way to see which task you have.\n' +
-    'Capture only FILES: it never starts a task, whatever "role" it carries.\n' +
-    'It files a NEW ROOT task, so it is NOT how you record a decision on the task you are\n' +
-    'closing — the duplicate check flags that very task and every branch either mints a fresh\n' +
-    'OPEN "nothing to build" task or folds the decision into a task about to close. Use\n' +
-    '{"page":"discovery"} for the durable shared-context row and {"page":"enrich"} for the\n' +
-    'same prose on the task.',
+    '"duplicateTarget", or "ignoreDuplicates":true / "checkDuplicates":false to skip check)\n' +
+    'to get through. Re-sending same payload unchanged will never get through that gate.\n' +
+    'It is safe, though: capture IS idempotent on exact re-send — identical\n' +
+    '"ask"+"verify"+"summary" lands on row that already exists and creates nothing. Read\n' +
+    '"✓ filed <id>" receipt on LAST line either way to see which task you have.\n' +
+    'Capture only FILES: it never starts task, whatever "role" it carries.\n' +
+    'It files NEW ROOT task, so it is NOT how you record decision on task you are\n' +
+    'closing — duplicate check flags that very task and every branch either mints fresh\n' +
+    'OPEN "nothing to build" task or folds decision into task about to close. Use\n' +
+    '{"page":"discovery"} for durable shared-context row and {"page":"enrich"} for\n' +
+    'same prose on task.',
 
   'start':
-    'Mark a task as in-progress. The recommended next leaf is the default; specify "task":\n' +
+    'Mark task as in-progress. Recommended next leaf is default; specify "task":\n' +
     '"<short-id>" for any other. No verify? You must supply one — no plan, no build.\n' +
-    'ONE TASK, ONE SUBAGENT, ONE AT A TIME: the started task is executed by a fresh subagent,\n' +
-    'never in this thread — the main thread only drives the step protocol and records what the\n' +
-    'subagent reports. Starting a second task while one is in-progress is refused; finish it or\n' +
+    'ONE TASK, ONE SUBAGENT, ONE AT TIME: started task is executed by fresh subagent,\n' +
+    'never in this thread — main thread only drives step protocol and records what\n' +
+    'subagent reports. Starting second task while one is in-progress is refused; finish it or\n' +
     '{"page":"interrupt"} to set it aside.\n' +
     'Advanced: pre-load context via {"page":"chain"} before starting.',
 
   'complete':
     'YOU, THE WORKER, CALL IT once every criterion is checked. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"The new test failed before the fix and passes after it.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"New test failed before fix and passes after it.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
     'JSON\n' +
-    'Finish a task. Requires BOTH "evidence" (prose: what you verified, against the NAMED\n' +
-    'artifact, fresh after the last change) AND "check" (a shell command that exits 0 only\n' +
+    'Finish task. Requires BOTH "evidence" (prose: what you verified, against NAMED\n' +
+    'artifact, fresh after last change) AND "check" (shell command that exits 0 only\n' +
     'when truly done — guide runs it now). No passing command, no completion.\n' +
     '\n' +
-    'What a check may and may not be: {"help":"complete-check"}.\n' +
+    'What check may and may not be: {"help":"complete-check"}.\n' +
     'What evidence is worth anything: {"help":"complete-evidence"}.\n' +
-    'What counts as a verified criterion: {"help":"complete-acs"}.\n' +
-    'When the task cannot complete yet: {"help":"complete-gate"}.\n' +
-    'Optional "userEffect": "reload: <what the user sees after Reload Window>" or "none: <why\n' +
-    'nothing user-visible changed>". It is stamped into the verification record the fulfillment\n' +
-    'board quotes. The project\'s CLAUDE.md / AGENTS.md says when it is required.\n' +
+    'What counts as verified criterion: {"help":"complete-acs"}.\n' +
+    'When task cannot complete yet: {"help":"complete-gate"}.\n' +
+    'Optional "userEffect": "reload: <what user sees after Reload Window>" or "none: <why\n' +
+    'nothing user-visible changed>". It is stamped into verification record fulfillment\n' +
+    'board quotes. Project\'s CLAUDE.md / AGENTS.md says when it is required.\n' +
     '\n' +
-    `WHERE it runs: ${CHECK_CWD_TOKEN} — the PROJECT ROOT, not the task's app directory. A path or\n` +
-    'a runner that only resolves inside an app fails here for a reason that reads like a bad\n' +
-    'path; prefix an absolute `cd <dir> && ` when the check needs one.\n' +
-    'Slow check? The default budget is ' +
-    `${CHECK_TIMEOUT_MS}ms and the hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
-    'way inside that. Narrowing the check to fit the clock verifies less than you meant.\n' +
-    'A suite too slow for even the ceiling is NOT a reason to check less. Run it YOURSELF,\n' +
-    'off the clock, keep the log, and let the check judge the log in milliseconds, with the\n' +
-    "log judge the project's CLAUDE.md / AGENTS.md names. That route is only worth anything if\n" +
-    'the judge refuses the two logs that would otherwise pass for a whole green run: one that\n' +
-    'any source file is NEWER than (the tree moved after the run, so the log describes\n' +
-    'something else), and one covering fewer files than the suite has (the quiet narrowing).\n' +
-    'No such judge? Then the check runs the suite. Name the log in your "evidence" too.',
+    `WHERE it runs: ${CHECK_CWD_TOKEN} — PROJECT ROOT, not task's app directory. Path or\n` +
+    'runner that only resolves inside app fails here for reason that reads like bad\n' +
+    'path; prefix absolute `cd <dir> && ` when check needs one.\n' +
+    'Slow check? Default budget is ' +
+    `${CHECK_TIMEOUT_MS}ms and hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
+    'way inside that. Narrowing check to fit clock verifies less than you meant.\n' +
+    'Suite too slow for even ceiling is NOT reason to check less. Run it YOURSELF,\n' +
+    'off clock, keep log, and let check judge log in milliseconds, with\n' +
+    "log judge project's CLAUDE.md / AGENTS.md names. That route is only worth anything if\n" +
+    'judge refuses two logs that would otherwise pass for whole green run: one that\n' +
+    'any source file is NEWER than (tree moved after run, so log describes\n' +
+    'something else), and one covering fewer files than suite has (quiet narrowing).\n' +
+    'No such judge? Then check runs suite. Name log in your "evidence" too.',
 
   'complete-check':
-    'YOU, THE WORKER, CALL IT with a check that inspects the change. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT with check that inspects change. Copy this:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"complete","task":"<id>","evidence":"foo.ts handles empty input; its test passes.","check":"grep -q emptyInput src/foo.ts && npm test -- src/foo.test.ts"}\n' +
     'JSON\n' +
-    'WHAT A CHECK MUST DO. It is a shell command that exits 0 only when truly done. A check\n' +
+    'WHAT CHECK MUST DO. It is shell command that exits 0 only when truly done. Check\n' +
     'that REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass",\n' +
     '": verified", "true; true": every branch trivial means nothing was inspected. One branch\n' +
-    'that reads a file, runs a test or greps the change is enough.\n' +
-    'A check that ENDS in a test runner must let the runner\'s summary through, and is refused\n' +
-    'if it exits 0 without one — that is the shape of a run that never happened. Some runners\n' +
-    "need a tty and this check has none, so run tests the way the project's CLAUDE.md /\n" +
+    'that reads file, runs test or greps change is enough.\n' +
+    'Check that ENDS in test runner must let runner\'s summary through, and is refused\n' +
+    'if it exits 0 without one — that is shape of run that never happened. Some runners\n' +
+    "need tty and this check has none, so run tests way project's CLAUDE.md /\n" +
     'AGENTS.md says.\n' +
-    'The check runs at the PROJECT ROOT, never in the task\'s app directory — a path or a\n' +
-    'runner that only resolves inside an app fails for a reason that reads like a bad path,\n' +
-    'so prefix an absolute `cd <dir> && ` when the check needs one ({"help":"complete"} for\n' +
-    'where it runs and the budget).',
+    'Check runs at PROJECT ROOT, never in task\'s app directory — path or\n' +
+    'runner that only resolves inside app fails for reason that reads like bad path,\n' +
+    'so prefix absolute `cd <dir> && ` when check needs one ({"help":"complete"} for\n' +
+    'where it runs and budget).',
 
   'complete-evidence':
-    'YOU, THE WORKER, CALL IT with evidence that names the artifact and the test. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT with evidence that names artifact and test. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced the crash (1 failed), then passed after the fix (4 passed).","check":"npm test -- src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced crash (1 failed), then passed after fix (4 passed).","check":"npm test -- src/foo.test.ts"}\n' +
     'JSON\n' +
-    'WHAT EVIDENCE IS WORTH ANYTHING. "evidence" is prose: what you verified, against the\n' +
-    'NAMED artifact, fresh after the last change. A fix nothing failed for proves nothing:\n' +
-    'a BUG is fixed test-first — the test that reproduces it is written FIRST and seen\n' +
-    'failing before the fix, and the evidence names that test. When the check judged a\n' +
+    'WHAT EVIDENCE IS WORTH ANYTHING. "evidence" is prose: what you verified, against\n' +
+    'NAMED artifact, fresh after last change. Fix nothing failed for proves nothing:\n' +
+    'BUG is fixed test-first — test that reproduces it is written FIRST and seen\n' +
+    'failing before fix, and evidence names that test. When check judged\n' +
     'captured log (see {"help":"complete"}), name that log in your "evidence" too.',
 
   'complete-acs':
     'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after the last edit.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"read README.md lines 10-14","result":"line 12 names --x"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"read README.md lines 10-14","result":"line 12 names --x"}]}\n' +
     'JSON\n' +
-    'WHAT COUNTS AS A VERIFIED CRITERION. ACs are the task\'s CONTRACT, not context, and none\n' +
+    'WHAT COUNTS AS VERIFIED CRITERION. ACs are task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
     'record what you actually ran/read and what it showed —\n' +
     '"acChecks": [{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>"}],\n' +
-    'one entry per criterion. A bulk confirmation ("acDecisions": [1,2,3]) is REJECTED: an\n' +
-    'index says nothing about what was checked. A task with NO acs still has one criterion —\n' +
+    'one entry per criterion. Bulk confirmation ("acDecisions": [1,2,3]) is REJECTED:\n' +
+    'index says nothing about what was checked. Task with NO acs still has one criterion —\n' +
     'its done-when.\n' +
-    'A BRANCH task (one with subtasks) is asked only about the criteria its subtasks do not\n' +
-    'cover: the page prints the parent ACs and the subtask ACs side by side, and YOU make the\n' +
+    'BRANCH task (one with subtasks) is asked only about criteria its subtasks do not\n' +
+    'cover: page prints parent ACs and subtask ACs side by side, and YOU make\n' +
     'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +
-    'criterion a finished subtask already verified; everything else you verify here.',
+    'criterion finished subtask already verified; everything else you verify here.',
 
   'complete-gate':
-    'WHEN THE TASK CANNOT COMPLETE YET. If a criterion is NOT fulfilled, do not force it\n' +
+    'WHEN TASK CANNOT COMPLETE YET. If criterion is NOT fulfilled, do not force it\n' +
     'through and do not leave it to guesswork — spawn subtasks to fulfill it first:\n' +
     '{"page":"split","task":"<short-id>"} or {"page":"extend","task":"<short-id>"} — BOTH add\n' +
-    'subtasks to this task, and a task with subtasks cannot complete while any child is not\n' +
-    'done (split is all-or-nothing), so neither is where an OUT-OF-SCOPE finding goes: that\n' +
+    'subtasks to this task, and task with subtasks cannot complete while any child is not\n' +
+    'done (split is all-or-nothing), so neither is where OUT-OF-SCOPE finding goes: that\n' +
     'is {"page":"capture", ..., "confirm": true}, which files at root in one call and leaves\n' +
     'this task completable.\n' +
-    'ONE exception, and you must declare it: a SURVEY/PLAN task whose done-when is that the\n' +
-    'plan EXISTS (a census, a decision, a set of filed follow-ups) and whose children are\n' +
-    'work it does NOT perform. Re-send with "subtreeOwned": false. It lifts only the parent\n' +
+    'ONE exception, and you must declare it: SURVEY/PLAN task whose done-when is that\n' +
+    'plan EXISTS (census, decision, set of filed follow-ups) and whose children are\n' +
+    'work it does NOT perform. Re-send with "subtreeOwned": false. It lifts only parent\n' +
     'gate: you still verify EVERY criterion yourself, "acCoverage" is refused (nothing\n' +
-    'unfinished can carry a verification), and the stamp records the declaration plus the\n' +
-    'subtasks left open. If any criterion is really a subtask\'s outcome, this is an\n' +
-    'UMBRELLA — finish the subtasks instead.\n' +
-    'If new ACs/context landed on this task WHILE it was in-progress (a "PENDING REVIEW"\n' +
+    'unfinished can carry verification), and stamp records declaration plus\n' +
+    'subtasks left open. If any criterion is really subtask\'s outcome, this is\n' +
+    'UMBRELLA — finish subtasks instead.\n' +
+    'If new ACs/context landed on this task WHILE it was in-progress ("PENDING REVIEW"\n' +
     'banner), re-read it — {"page":"work"} or {"page":"start"} — then add\n' +
     '"acknowledgeReview": true once reconciled; complete refuses "done" until that flag is\n' +
     'cleared.',
 
   'fulfillment':
-    'YOU, THE WORKER, CALL IT once every linked task is done. Copy this — first read the board, then the verdict:\n' +
+    'YOU, THE WORKER, CALL IT once every linked task is done. Copy this — first read board, then verdict:\n' +
     'guide step \'{"page":"fulfillment","message":"<msg id>","probe":true}\'\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"fulfillment","message":"<msg id>","fulfilled":true,"acVerdicts":[{"ac":1,"task":"<linked task>"}]}\n' +
     'JSON\n' +
-    'Confirm a message is addressed. When all linked tasks are done, this page surfaces the\n' +
-    'original message, its triage AC board, and — per AC — the linked task that covers it with\n' +
-    'that task\'s own recorded "Criteria verified" checks. The verdict is PER AC, never one flag\n' +
-    'for the whole ask: "fulfilled": true, "acVerdicts": [{"ac":1,"task":"<linked task>"}, ...],\n' +
-    'one entry per criterion. A criterion no finished task delivers is not a verdict, it is a\n' +
-    'gap: "fulfilled": false with "gaps" tasks. A message left with NO live linked task has\n' +
+    'Confirm message is addressed. When all linked tasks are done, this page surfaces\n' +
+    'original message, its triage AC board, and — per AC — linked task that covers it with\n' +
+    'that task\'s own recorded "Criteria verified" checks. Verdict is PER AC, never one flag\n' +
+    'for whole ask: "fulfilled": true, "acVerdicts": [{"ac":1,"task":"<linked task>"}, ...],\n' +
+    'one entry per criterion. Criterion no finished task delivers is not verdict, it is\n' +
+    'gap: "fulfilled": false with "gaps" tasks. Message left with NO live linked task has\n' +
     'nothing recorded to read, so its true verdict takes "confirm": true instead.\n' +
-    'Either verdict may carry "reason": "<why>" — the judgement as a whole, not one criterion,\n' +
-    'stored on the message and printed back on the board. Say it whenever an AC was judged met in\n' +
-    'SUBSTANCE rather than by its literal wording, so the green is auditable instead of reading\n' +
-    'as a clean pass. Empty is refused; omitted is fine when the per-AC checks say it all.\n' +
-    'To READ the board and nothing else: "message": "<id>" with "probe": true — writes nothing,\n' +
-    'routes nowhere, and refuses to carry a "fulfilled" verdict.',
+    'Either verdict may carry "reason": "<why>" — judgement as whole, not one criterion,\n' +
+    'stored on message and printed back on board. Say it whenever AC was judged met in\n' +
+    'SUBSTANCE rather than by its literal wording, so green is auditable instead of reading\n' +
+    'as clean pass. Empty is refused; omitted is fine when per-AC checks say it all.\n' +
+    'To READ board and nothing else: "message": "<id>" with "probe": true — writes nothing,\n' +
+    'routes nowhere, and refuses to carry "fulfilled" verdict.',
 
   'work':
-    'Re-render the brief for a task: body, done-when, ACs, recursive context, subtasks, linked\n' +
-    'messages and why it was picked. "task": "<short-id>" for a specific task; omit it to resume\n' +
-    'whatever is in-progress (that bare form is the router). "role" narrows the lane.\n' +
-    'It claims nothing, but it is not inert either: it FLUSHES the pending change-notice for the\n' +
-    'task it renders. For a guaranteed-write-free read, including of a done or archived task, and\n' +
-    'for the full note history, use {"page":"show"}.',
+    'Re-render brief for task: body, done-when, ACs, recursive context, subtasks, linked\n' +
+    'messages and why it was picked. "task": "<short-id>" for specific task; omit it to resume\n' +
+    'whatever is in-progress (that bare form is router). "role" narrows lane.\n' +
+    'It claims nothing, but it is not inert either: it FLUSHES pending change-notice for\n' +
+    'task it renders. For guaranteed-write-free read, including of done or archived task, and\n' +
+    'for full note history, use {"page":"show"}.',
 
   'session-status':
-    'Read-only exit check: is it safe to end the session? No fields. Answers "safe to exit" when\n' +
-    'every task is done/archived, otherwise the open and in-progress counts and up to ten pending\n' +
-    'rows. It decides nothing and writes nothing — {"page":"state"} is what closes a task.',
+    'Read-only exit check: is it safe to end session? No fields. Answers "safe to exit" when\n' +
+    'every task is done/archived, otherwise open and in-progress counts and up to ten pending\n' +
+    'rows. It decides nothing and writes nothing — {"page":"state"} is what closes task.',
 
   'split':
-    'Decompose a task into ordered subtasks (parts). Each part needs "title" and "verify"\n' +
+    'Decompose task into ordered subtasks (parts). Each part needs "title" and "verify"\n' +
     '(its own artifact-named done-when). All-or-nothing: every part must be complete.\n' +
     'YOU, THE WORKER, CALL IT when your task turns out to be several separate asks. Copy this:\n' +
     'guide step \'{"page":"split","task":"<id>","parts":[{"title":"Add flag","verify":"--x prints X"},{"title":"Document flag","verify":"README names --x"}]}\'\n' +
     '\n' +
-    'NOTES ARE DISTRIBUTED, NOT COPIED. Splitting a task that carries notes into two or more parts\n' +
-    'gates once: the page prints the notes with their [dx……] handles and asks you to propose where\n' +
-    'each one goes, as "notes": ["dx……", ...] on each part. Re-send the same "parts" array with\n' +
-    'that field filled in and the subtasks are created carrying the notes you assigned.\n' +
-    'Assign a note to the ONE part it is genuinely about; list it on more than one part only when\n' +
-    'the idea is load-bearing for each of them in isolation. The goal is subtasks that are each\n' +
-    'SELF-CONTAINED, not a verbatim copy of the whole history on every board.\n' +
-    'The proposal is then judged for coverage: every original note must land on at least one part,\n' +
-    'and a distribution that drops one is refused by handle with nothing created. The original\n' +
-    "task keeps its own notes — nothing is removed from it, so the parent's history stays true.",
+    'NOTES ARE DISTRIBUTED, NOT COPIED. Splitting task that carries notes into two or more parts\n' +
+    'gates once: page prints notes with their [dx……] handles and asks you to propose where\n' +
+    'each one goes, as "notes": ["dx……", ...] on each part. Re-send same "parts" array with\n' +
+    'that field filled in and subtasks are created carrying notes you assigned.\n' +
+    'Assign note to ONE part it is genuinely about; list it on more than one part only when\n' +
+    'idea is load-bearing for each of them in isolation. Goal is subtasks that are each\n' +
+    'SELF-CONTAINED, not verbatim copy of whole history on every board.\n' +
+    'Proposal is then judged for coverage: every original note must land on at least one part,\n' +
+    'and distribution that drops one is refused by handle with nothing created. Original\n' +
+    "task keeps its own notes — nothing is removed from it, so parent's history stays true.",
 
   'question':
-    'YOU, THE WORKER, CALL IT to park a decision only the user can make. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to park decision only user can make. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"question","task":"<id>","role":"task","ask":"Should the export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"The user picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
+    '{"page":"question","task":"<id>","role":"task","ask":"Should export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"User picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
     'JSON\n' +
-    'Park / move / revise / settle a decision the USER has to make — the page hinges on\n' +
-    'whose call it is. The question hangs on the task it is about, so it can never be\n' +
-    'lost or detached from the work it belongs to. A parked question makes the task\n' +
-    'NON-ACTIONABLE until resolved (never worked in the meantime); answering it reopens\n' +
-    'the task for real work.\n' +
+    'Park / move / revise / settle decision USER has to make — page hinges on\n' +
+    'whose call it is. Question hangs on task it is about, so it can never be\n' +
+    'lost or detached from work it belongs to. Parked question makes task\n' +
+    'NON-ACTIONABLE until resolved (never worked in meantime); answering it reopens\n' +
+    'task for real work.\n' +
     '\n' +
-    'Pick the verb:\n' +
-    '- WRITE the ask so a user who was not there understands it at a glance:\n' +
+    'Pick verb:\n' +
+    '- WRITE ask so user who was not there understands it at glance:\n' +
     '  {"help":"question-writing"}.\n' +
-    '- PARK the decision — the payload, what is actually theirs, when the topic index\n' +
+    '- PARK decision — payload, what is actually theirs, when topic index\n' +
     '  answers instead: {"help":"question-park"}.\n' +
-    '- ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: {"help":"question-lane"}.\n' +
-    '- MOVE a question parked on the wrong task: {"help":"question-move"}.\n' +
-    '- SETTLE what recorded evidence or the code ALREADY determines: {"help":"question-settle"}.\n' +
-    '- REVISE an unresolved question whose premises died: {"help":"question-revise"}.\n' +
-    '- ACKNOWLEDGE when the USER has read the resolution: {"help":"question-acknowledge"}.\n' +
+    '- ON IN-PROGRESS TASK, DECLARE YOUR LANE: {"help":"question-lane"}.\n' +
+    '- MOVE question parked on wrong task: {"help":"question-move"}.\n' +
+    '- SETTLE what recorded evidence or code ALREADY determines: {"help":"question-settle"}.\n' +
+    '- REVISE unresolved question whose premises died: {"help":"question-revise"}.\n' +
+    '- ACKNOWLEDGE when USER has read resolution: {"help":"question-acknowledge"}.\n' +
     '\n' +
-    'A question is NEVER deleted; it stays readable on its task.',
+    'Question is NEVER deleted; it stays readable on its task.',
 
   'question-writing':
-    'YOU, THE WORKER, CALL IT with an ask that stands alone. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT with ask that stands alone. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"question","task":"<id>","role":"task","ask":"Should the export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"The user picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
+    '{"page":"question","task":"<id>","role":"task","ask":"Should export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"User picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
     'JSON\n' +
-    'WRITE THE ASK FOR THE READER WHO WAS NOT THERE. The user who answers may never have\n' +
-    'seen this project and is being interrupted mid-work, so the ask must stand alone:\n' +
-    '- the DECISION they must make,\n' +
-    '- the concrete OPTIONS, with the tradeoff of each in a clause,\n' +
-    '- the motivating CONTEXT this decision needs and nothing beyond it,\n' +
-    'in plain language, understandable at a glance.\n' +
-    'NO task ids, page names, file paths or jargon as the only context. The ask is\n' +
-    'rendered as markdown — the full doctrine on every prose field: {"help":"writing"}.\n' +
-    '"summary" is ~10 plain words; "verify" says what answer unblocks the work.',
+    'WRITE ASK FOR READER WHO WAS NOT THERE. User who answers may never have\n' +
+    'seen this project and is being interrupted mid-work, so ask must stand alone:\n' +
+    '- DECISION they must make,\n' +
+    '- concrete OPTIONS, with tradeoff of each in clause,\n' +
+    '- motivating CONTEXT this decision needs and nothing beyond it,\n' +
+    'in plain language, understandable at glance.\n' +
+    'NO task ids, page names, file paths or jargon as only context. Ask is\n' +
+    'rendered as markdown — full doctrine on every prose field: {"help":"writing"}.\n' +
+    '"summary" is ~10 plain words; "verify" says what answer unblocks work.',
 
   'question-park':
-    'Park a decision the USER genuinely has to make:\n' +
+    'Park decision USER genuinely has to make:\n' +
     '{"page":"question","task":"<short-id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}.\n' +
-    'The task becomes NON-ACTIONABLE until resolved — never worked in the meantime. The\n' +
-    'stop gate asks the USER via AskUserQuestion; their answer is recorded with\n' +
+    'Task becomes NON-ACTIONABLE until resolved — never worked in meantime.\n' +
+    'Stop gate asks USER via AskUserQuestion; their answer is recorded with\n' +
     '{"page":"answer","task":"<id>","question":"<question id>","answer":"..."} and reopens\n' +
-    'the task for real work. The decision can never be lost or detached from the work it\n' +
+    'task for real work. Decision can never be lost or detached from work it\n' +
     'belongs to.\n' +
     '\n' +
-    'PARK ONLY WHAT IS ACTUALLY THEIRS. Before parking, check whether the codebase or the\n' +
-    'tracker already answers it — read the components, tests, docs and task bodies that\n' +
-    'touch it. Park a genuine PREFERENCE, or a decision about the user\'s own machine,\n' +
-    'product or priorities. Do NOT park what the recorded evidence or the code already\n' +
-    'determines: that costs an interruption and freezes the task for nothing.\n' +
+    'PARK ONLY WHAT IS ACTUALLY THEIRS. Before parking, check whether codebase or\n' +
+    'tracker already answers it — read components, tests, docs and task bodies that\n' +
+    'touch it. Park genuine PREFERENCE, or decision about user\'s own machine,\n' +
+    'product or priorities. Do NOT park what recorded evidence or code already\n' +
+    'determines: that costs interruption and freezes task for nothing.\n' +
     '\n' +
-    'THE INDEX ANSWERS FIRST. If the task carries topics ({"help":"topic"}), the standing\n' +
-    'context filed under them is read against your ask BEFORE the user is. When an entry\n' +
-    'covers it, the question is answered from that entry on the spot — settled, recorded\n' +
-    'on the task, and the task is NOT parked or released, so you keep it and carry on.\n' +
-    'When the task carries context but none of it is close enough, the park is REFUSED and\n' +
-    'every carried entry is printed in full, with two ways on: answer from the one that\n' +
+    'INDEX ANSWERS FIRST. If task carries topics ({"help":"topic"}), standing\n' +
+    'context filed under them is read against your ask BEFORE user is. When entry\n' +
+    'covers it, question is answered from that entry on spot — settled, recorded\n' +
+    'on task, and task is NOT parked or released, so you keep it and carry on.\n' +
+    'When task carries context but none of it is close enough, park is REFUSED and\n' +
+    'every carried entry is printed in full, with two ways on: answer from one that\n' +
     'covers it,\n' +
     '{"page":"question","task":"<id>","ask":"<the same ask>","topicId":"<the [t......] handle>"},\n' +
-    'or say the context does not answer you and send it to the user by adding\n' +
-    '"escalate": true to the same payload. Neither route asks the user, so a rule already\n' +
-    'written down never costs an interruption twice. An entry that answered you WRONGLY is\n' +
-    'a bug in the index — fix it there ({"page":"topic","topicId":"<handle>","clear":true}),\n' +
-    'or every later task is answered the same way.',
+    'or say context does not answer you and send it to user by adding\n' +
+    '"escalate": true to same payload. Neither route asks user, so rule already\n' +
+    'written down never costs interruption twice. Entry that answered you WRONGLY is\n' +
+    'bug in index — fix it there ({"page":"topic","topicId":"<handle>","clear":true}),\n' +
+    'or every later task is answered same way.',
 
   'question-lane':
     'YOU, THE WORKER, CALL IT on your own in-progress task with "role":"task". Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"question","task":"<id>","role":"task","ask":"Keep old rows on export, or drop them?","verify":"The user picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
+    '{"page":"question","task":"<id>","role":"task","ask":"Keep old rows on export, or drop them?","verify":"User picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
     'JSON\n' +
-    'ON AN IN-PROGRESS TASK, DECLARE YOUR LANE: "role": "task". Parking releases the task,\n' +
-    'so a park by anyone OTHER than the worker holding it EVICTS that worker mid-run (it\n' +
-    'can then neither re-start — "one task at a time" — nor edit a file, since the edit\n' +
-    'guard needs a task in-progress). Only a caller that declares the task lane may park on\n' +
-    'an in-progress task; every other caller is refused and the holder is told it happened.\n' +
+    'ON IN-PROGRESS TASK, DECLARE YOUR LANE: "role": "task". Parking releases task,\n' +
+    'so park by anyone OTHER than worker holding it EVICTS that worker mid-run (it\n' +
+    'can then neither re-start — "one task at a time" — nor edit file, since edit\n' +
+    'guard needs task in-progress). Only caller that declares task lane may park on\n' +
+    'in-progress task; every other caller is refused and holder is told it happened.\n' +
     'Parking your OWN decision pauses your OWN task, which is what this page is for.',
 
   'question-move':
-    'MOVE a question parked on the WRONG task instead of deleting it:\n' +
-    '{"page":"question","task":"<from>","question":"<question id>","move_to":"<to>"} — the\n' +
-    'question travels verbatim, the source task becomes completable again, and the\n' +
-    'destination carries the decision. Use this whenever an unrelated parked question is\n' +
-    'blocking a finished task. Every verb addresses an existing question BY ID, never by\n' +
+    'MOVE question parked on WRONG task instead of deleting it:\n' +
+    '{"page":"question","task":"<from>","question":"<question id>","move_to":"<to>"} —\n' +
+    'question travels verbatim, source task becomes completable again, and\n' +
+    'destination carries decision. Use this whenever unrelated parked question is\n' +
+    'blocking finished task. Every verb addresses existing question BY ID, never by\n' +
     'position.',
 
   'question-settle':
-    'SETTLE a question the recorded evidence or the code ALREADY DETERMINES — you may do\n' +
-    'this yourself, without the user:\n' +
-    '{"page":"question","task":"<id>","question":"<question id>","settled":"<what the\n' +
+    'SETTLE question recorded evidence or code ALREADY DETERMINES — you may do\n' +
+    'this yourself, without user:\n' +
+    '{"page":"question","task":"<id>","question":"<question id>","settled":"<what\n' +
     'evidence determines, one sentence>","evidence":"<the task, context row, file or\n' +
-    'measurement a reader can go and check>"}. Both fields are REQUIRED; a settlement with\n' +
-    'no evidence is REFUSED, the same way a shared-context row is never retired into thin\n' +
-    'air but only into the row that replaced it.\n' +
-    'A settlement is NOT an answer: it is stored in its own field, printed with its own\n' +
-    'marker and the label "settled on evidence (NOT the user\'s words)", and it leaves the\n' +
-    'answer empty — so it can never be replayed as something the user said, and their real\n' +
-    'answer still overrides it in place later. The question is never deleted; it stays\n' +
-    'readable on its task. NEVER settle a genuine PREFERENCE, or a call about the user\'s\n' +
+    'measurement reader can go and check>"}. Both fields are REQUIRED; settlement with\n' +
+    'no evidence is REFUSED, same way shared-context row is never retired into thin\n' +
+    'air but only into row that replaced it.\n' +
+    'Settlement is NOT answer: it is stored in its own field, printed with its own\n' +
+    'marker and label "settled on evidence (NOT user\'s words)", and it leaves\n' +
+    'answer empty — so it can never be replayed as something user said, and their real\n' +
+    'answer still overrides it in place later. Question is never deleted; it stays\n' +
+    'readable on its task. NEVER settle genuine PREFERENCE, or call about user\'s\n' +
     'own machine, product or priorities — those stay parked for them however convenient\n' +
     'settling would be.',
 
   'question-revise':
-    'REVISE an unresolved question whose premises died — the diagnosis it was written from\n' +
+    'REVISE unresolved question whose premises died — diagnosis it was written from\n' +
     'was later disproved, or it is stale or over-broad:\n' +
     '{"page":"question","task":"<id>","question":"<question id>","ask":"...","verify":"...","summary":"..."} —\n' +
-    'any subset; the superseded wording is kept readable (revisions[0] is always the\n' +
-    'original) and the question stays unanswered. Correct it here instead of parking a\n' +
-    'SECOND question and asking the user the same thing twice, once wrongly. REFUSED once\n' +
-    'the question is answered or settled — rewriting the ask would re-point words or\n' +
+    'any subset; superseded wording is kept readable (revisions[0] is always\n' +
+    'original) and question stays unanswered. Correct it here instead of parking\n' +
+    'SECOND question and asking user same thing twice, once wrongly. REFUSED once\n' +
+    'question is answered or settled — rewriting ask would re-point words or\n' +
     'evidence already recorded against it.',
 
   'question-acknowledge':
-    'ACKNOWLEDGE a question the USER has read the resolution of:\n' +
+    'ACKNOWLEDGE question USER has read resolution of:\n' +
     '{"page":"question","task":"<id>","question":"<qid>","acknowledge":true} — it leaves\n' +
-    'the Progress Harness answered list WITHOUT being deleted, and\n' +
-    '{"page":"question","acknowledge":true} (no task) reads the acknowledged ones back.\n' +
-    'This is the USER\'s gesture, not yours, and it is REFUSED on a question that is still\n' +
-    'open: an open one leaves the board by being answered or settled, never by being\n' +
+    'Progress Harness answered list WITHOUT being deleted, and\n' +
+    '{"page":"question","acknowledge":true} (no task) reads acknowledged ones back.\n' +
+    'This is USER\'s gesture, not yours, and it is REFUSED on question that is still\n' +
+    'open: open one leaves board by being answered or settled, never by being\n' +
     'acknowledged.',
 
   'answer':
-    "Record the user's answer on an embedded question and reopen its task for work.\n" +
-    '"task": "<short-id>", "question": "<question id, as printed in the questions block>",\n' +
-    '"answer": "<their words, verbatim>". Never a position: the lists you read are filtered to the\n' +
-    'unanswered, so a position addresses a different question than the one you meant.\n' +
-    'Feedback-state tasks answer directly (no index) and REOPEN too — recording an answer never\n' +
-    'closes a task; only {"page":"complete"} with a passing check does. The task is actionable\n' +
+    "Record user's answer on embedded question and reopen its task for work.\n" +
+    '"task": "<short-id>", "question": "<question id, as printed in questions block>",\n' +
+    '"answer": "<their words, verbatim>". Never position: lists you read are filtered to\n' +
+    'unanswered, so position addresses different question than one you meant.\n' +
+    'Feedback-state tasks answer directly (no index) and REOPEN too — recording answer never\n' +
+    'closes task; only {"page":"complete"} with passing check does. Task is actionable\n' +
     'again once ALL its questions are resolved.\n' +
-    'THIS PAGE IS THE USER\'S VOICE AND NOTHING ELSE: "answer" is their words, verbatim. Never put\n' +
-    'your own conclusion here, however well evidenced. A question that recorded evidence or the code\n' +
+    'THIS PAGE IS USER\'S VOICE AND NOTHING ELSE: "answer" is their words, verbatim. Never put\n' +
+    'your own conclusion here, however well evidenced. Question that recorded evidence or code\n' +
     'ALREADY determines is SETTLED, not answered — {"page":"question","task":"<id>",\n' +
-    '"question":"<qid>","settled":"...","evidence":"..."} — which resolves it without the user, keeps\n' +
+    '"question":"<qid>","settled":"...","evidence":"..."} — which resolves it without user, keeps\n' +
     'it visibly distinct from their words, and names what determined it ({"help":"question"}).\n' +
-    'A decision YOU need FROM the user belongs here (questions[]), never {"page":"note"} — that\n' +
-    'page is the other direction: something the USER asked YOU, accumulated and reported once at\n' +
+    'Decision YOU need FROM user belongs here (questions[]), never {"page":"note"} — that\n' +
+    'page is other direction: something USER asked YOU, accumulated and reported once at\n' +
     'session end, never gating any task.',
 
   'note':
-    'Mechanism B: accumulate something the USER asked CLAUDE (context, an explanation) — the\n' +
-    'INVERSE of {"page":"question"} (a decision Claude needs FROM the user). "ask": "<what they\n' +
+    'Mechanism B: accumulate something USER asked CLAUDE (context, explanation) —\n' +
+    'INVERSE of {"page":"question"} (decision Claude needs FROM user). "ask": "<what they\n' +
     'asked>", optional "answer": "<your answer>" (address it right away — preferred) and optional\n' +
     '"task": "<short-id>" for context. Answer later with "noteId": "<id>" and "answer": "...".\n' +
     "Never blocks, never gates any task's completion — every answered note is simply listed ONCE\n" +
-    'in the end-of-session report ("guide report") and then marked reported.\n' +
-    'NEVER use this for a genuine user-facing product/architecture decision — use {"page":"question"}\n' +
-    'instead, whose answer path reopens the task for real implementation.\n' +
-    'The USER clears one when they are done with it: {"page":"note","noteId":"<id>",\n' +
-    '"acknowledge":true} takes it off the Progress Harness board WITHOUT deleting it, and\n' +
-    '{"page":"note","acknowledge":true} (no id) reads the acknowledged ones back.',
+    'in end-of-session report ("guide report") and then marked reported.\n' +
+    'NEVER use this for genuine user-facing product/architecture decision — use {"page":"question"}\n' +
+    'instead, whose answer path reopens task for real implementation.\n' +
+    'USER clears one when they are done with it: {"page":"note","noteId":"<id>",\n' +
+    '"acknowledge":true} takes it off Progress Harness board WITHOUT deleting it, and\n' +
+    '{"page":"note","acknowledge":true} (no id) reads acknowledged ones back.',
 
   'discovery':
-    'Log a finding onto a task\'s dx_notes or the shared context table. "text": "<the finding>"\n' +
+    'Log finding onto task\'s dx_notes or shared context table. "text": "<the finding>"\n' +
     'and optional "task": "<short-id>" to attach it there.\n' +
-    'A shared-context row written here (no "task") is readable and removable: {"page":"context",\n' +
+    'Shared-context row written here (no "task") is readable and removable: {"page":"context",\n' +
     '"query":"<a word from it>"} finds it again (no id needed) and {"page":"delete-context",\n' +
     '"context":"<that id>"} takes it back out.',
 
   'state':
-    'Set a task\'s state. "to": one of: open, in-progress, feedback, archive.\n' +
-    'NOT "done" — closing a task goes through {"page":"complete"}, which demands evidence, a\n' +
-    'command it RUNS, and a stated check+result per acceptance criterion. This page verifies\n' +
-    'nothing, so it refuses that word and points there. A task that turns out not to be worth\n' +
+    'Set task\'s state. "to": one of: open, in-progress, feedback, archive.\n' +
+    'NOT "done" — closing task goes through {"page":"complete"}, which demands evidence,\n' +
+    'command it RUNS, and stated check+result per acceptance criterion. This page verifies\n' +
+    'nothing, so it refuses that word and points there. Task that turns out not to be worth\n' +
     'doing is "archive", not done.\n' +
-    'There is no "question" state either: park a USER decision with {"page":"question",...}\n' +
-    '(the task becomes non-actionable until answered).\n' +
-    '"in-progress" answers the same bans {"page":"start"} does — one task at a time, and never\n' +
-    'one that is dependency-blocked or sits under a parked/blocked ancestor.\n' +
-    'Reopening a done task stamps an audit note (prior evidence is stale) and CLEARS its\n' +
-    "per-criterion verification (ac_checks) — the old done verdict's claims do not survive rework.\n" +
-    'The one path to "done" here is the USER\'s own hand on the dashboard — the host speaks as the\n' +
-    'user, and no payload an agent writes can. It skips no gate you could\n' +
-    'have satisfied: it runs no check and verifies no criterion, and it stamps the task saying so.',
+    'There is no "question" state either: park USER decision with {"page":"question",...}\n' +
+    '(task becomes non-actionable until answered).\n' +
+    '"in-progress" answers same bans {"page":"start"} does — one task at a time, and never\n' +
+    'one that is dependency-blocked or sits under parked/blocked ancestor.\n' +
+    'Reopening done task stamps audit note (prior evidence is stale) and CLEARS its\n' +
+    "per-criterion verification (ac_checks) — old done verdict's claims do not survive rework.\n" +
+    'One path to "done" here is USER\'s own hand on dashboard — host speaks as\n' +
+    'user, and no payload agent writes can. It skips no gate you could\n' +
+    'have satisfied: it runs no check and verifies no criterion, and it stamps task saying so.',
 
   'reject':
-    "Send a task BACK to a worker with the unmet criteria recorded on it — the validate lane's\n" +
-    'other verdict, the inverse of {"page":"complete"}. "task": "<short-id>", "acGaps":\n' +
-    '[{"ac":<1-based index into the criteria board>,"gap":"<what is STILL MISSING>"}], optional\n' +
-    '"reason": "<why, in one line>". Several entries may name the same "ac".\n' +
-    'USER RULING: unfinished work is NOT a question. A criterion you found unmet goes here — the\n' +
-    'task returns to "open" and the next worker reads each gap under its own criterion on the\n' +
-    'dispatch brief. {"page":"question"} is only for a decision the USER genuinely has to make.\n' +
-    'Write the gap as the missing THING, not as a failed check: the next worker acts on your words\n' +
-    'and cannot re-run a check you did not describe.\n' +
-    'Refused on an in-progress task (a worker holds it — log a [finding] instead) and on a\n' +
+    "Send task BACK to worker with unmet criteria recorded on it — validate lane's\n" +
+    'other verdict, inverse of {"page":"complete"}. "task": "<short-id>", "acGaps":\n' +
+    '[{"ac":<1-based index into criteria board>,"gap":"<what is STILL MISSING>"}], optional\n' +
+    '"reason": "<why, in one line>". Several entries may name same "ac".\n' +
+    'USER RULING: unfinished work is NOT question. Criterion you found unmet goes here —\n' +
+    'task returns to "open" and next worker reads each gap under its own criterion on\n' +
+    'dispatch brief. {"page":"question"} is only for decision USER genuinely has to make.\n' +
+    'Write gap as missing THING, not as failed check: next worker acts on your words\n' +
+    'and cannot re-run check you did not describe.\n' +
+    'Refused on in-progress task (worker holds it — log [finding] instead) and on\n' +
     'done/archived one (reopen via {"page":"state"} first). Every criterion met? Use\n' +
-    '{"page":"complete"}, which runs a check. The gaps are cleared when the task completes.',
+    '{"page":"complete"}, which runs check. Gaps are cleared when task completes.',
 
   'interrupt':
-    'Pause the current in-progress task (back to open) and start another. "task": "<short-id>"\n' +
-    "of the task to switch to. If the target isn't tracked yet, capture it first.",
+    'Pause current in-progress task (back to open) and start another. "task": "<short-id>"\n' +
+    "of task to switch to. If target isn't tracked yet, capture it first.",
 
   'extend':
-    'Add one subtask under a task. "task": "<short-id>", "ask": "<title>", "verify":\n' +
+    'Add one subtask under task. "task": "<short-id>", "ask": "<title>", "verify":\n' +
     '"<done-when>", optional "summary", optional "acs": ["<outcome>", ...].\n' +
     'One criterion per independently checkable outcome: send them as "acs", or separate them\n' +
     'in "verify" with ";" and each clause is recorded as its own criterion.\n' +
-    'It is NOT a standalone filing: the new task is a CHILD, and its parent cannot complete\n' +
-    'while it is unfinished. Use extend only for work the parent genuinely owns. Follow-up work\n' +
-    'the user\'s request still needs, but that must not hold up the parent, goes to\n' +
-    '{"page":"capture"} with "followUpOf":"<this task id>" — a root task linked to this task\'s\n' +
-    'messages, so their fulfillment waits for it. A finding unrelated to those messages goes to\n' +
+    'It is NOT standalone filing: new task is CHILD, and its parent cannot complete\n' +
+    'while it is unfinished. Use extend only for work parent genuinely owns. Follow-up work\n' +
+    'user\'s request still needs, but that must not hold up parent, goes to\n' +
+    '{"page":"capture"} with "followUpOf":"<this task id>" — root task linked to this task\'s\n' +
+    'messages, so their fulfillment waits for it. Finding unrelated to those messages goes to\n' +
     '{"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
-    'Before calling this on an "extend X" ask: resolve X to the task(s) it already has, don\'t\n' +
-    'guess a new one. If you know (or can find) the message that first raised X, check what it\n' +
+    'Before calling this on "extend X" ask: resolve X to task(s) it already has, don\'t\n' +
+    'guess new one. If you know (or can find) message that first raised X, check what it\n' +
     'already spawned: {"page":"chain","message":"<that msg id>","depth":0} lists its linked\n' +
-    'tasks — extend one of those instead of minting a duplicate. No message id in hand? Fall\n' +
-    'back to {"page":"search","query":"X"} to find the task directly. Only use this page once\n' +
-    'you have named the right parent — it never guesses a target.\n' +
-    'This page takes NO "acs", so the child is filed with nothing to verify it against: write its\n' +
-    'criteria in the very next call, {"page":"revise","task":"<the new child id>","acs":["<AC>"]},\n' +
-    'before anyone executes it. Criteria first, then the work — {"help":"criteria"}.',
+    'tasks — extend one of those instead of minting duplicate. No message id in hand? Fall\n' +
+    'back to {"page":"search","query":"X"} to find task directly. Only use this page once\n' +
+    'you have named right parent — it never guesses target.\n' +
+    'This page takes NO "acs", so child is filed with nothing to verify it against: write its\n' +
+    'criteria in very next call, {"page":"revise","task":"<the new child id>","acs":["<AC>"]},\n' +
+    'before anyone executes it. Criteria first, then work — {"help":"criteria"}.',
 
   'enrich':
-    "Append freeform CONTEXT to a task's dx_notes — background, nuance, findings; never something\n" +
-    'the task is verified against. "task": "<short-id>", "note": "<text>".\n' +
-    'Context is NOT an AC: an AC (acs[], set via triage/capture/extend) is a demand the task must\n' +
-    'satisfy and is what "complete" is checked against; enrich never changes acs and adding an AC\n' +
-    "is never done through enrich. If new context also means the task's TITLE/SUMMARY/TAGS no\n" +
+    "Append freeform CONTEXT to task's dx_notes — background, nuance, findings; never something\n" +
+    'task is verified against. "task": "<short-id>", "note": "<text>".\n' +
+    'Context is NOT AC: AC (acs[], set via triage/capture/extend) is demand task must\n' +
+    'satisfy and is what "complete" is checked against; enrich never changes acs and adding AC\n' +
+    "is never done through enrich. If new context also means task's TITLE/SUMMARY/TAGS no\n" +
     'longer describe it, enrich does not touch those either — use {"page":"revise"}. See\n' +
-    '{"help":"contract"} for the acs-vs-context split this rests on.\n' +
-    'Mid-flight: a note on a task somebody is EXECUTING reaches that worker only if the write is\n' +
-    'not holder-shaped — the triage lane ("role":"triage"), the supervisor or the user\'s own\n' +
-    'dashboard (both known to the host, never declared in a payload). An unlabelled enrich is read\n' +
-    'as the holder writing its own\n' +
+    '{"help":"contract"} for acs-vs-context split this rests on.\n' +
+    'Mid-flight: note on task somebody is EXECUTING reaches that worker only if write is\n' +
+    'not holder-shaped — triage lane ("role":"triage"), supervisor or user\'s own\n' +
+    'dashboard (both known to host, never declared in payload). Unlabelled enrich is read\n' +
+    'as holder writing its own\n' +
     'note and stays silent on purpose.\n' +
-    'Read the notes back with {"page":"show","task":"<short-id>"} — check what a task already\n' +
-    'carries BEFORE appending, so the same point is not recorded twice and a later note that\n' +
-    'overturns an earlier one is written knowing what it overturns. Wrote one wrong?\n' +
-    '{"page":"correct-note"} replaces its text; {"page":"supersede-note"} retires it into the\n' +
+    'Read notes back with {"page":"show","task":"<short-id>"} — check what task already\n' +
+    'carries BEFORE appending, so same point is not recorded twice and later note that\n' +
+    'overturns earlier one is written knowing what it overturns. Wrote one wrong?\n' +
+    '{"page":"correct-note"} replaces its text; {"page":"supersede-note"} retires it into\n' +
     'note that governs instead.\n' +
-    'EPISTEMIC STATUS — every measurement you write into a task says what KIND of claim it is,\n' +
-    'because a restatement strips provenance and the next reader cannot tell an inherited claim\n' +
-    'from a tested one. OBSERVED: say HOW — the command run, the file+lines read, the URL\n' +
+    'EPISTEMIC STATUS — every measurement you write into task says what KIND of claim it is,\n' +
+    'because restatement strips provenance and next reader cannot tell inherited claim\n' +
+    'from tested one. OBSERVED: say HOW — command run, file+lines read, URL\n' +
     'rendered; nothing is OBSERVED unless that exact statement was executed and seen. HYPOTHESIS:\n' +
-    'the causal story is labelled as one, and the executor is told to RE-DERIVE it from a fresh\n' +
+    'causal story is labelled as one, and executor is told to RE-DERIVE it from fresh\n' +
     'run. LOWER BOUND: date every count and every list, say which KINDS of thing were searched\n' +
-    'for, and tell the executor to re-run it — a grep result is a floor, never an inventory.\n' +
+    'for, and tell executor to re-run it — grep result is floor, never inventory.\n' +
     'Also RECEIVED CLAIM and NEGATIVE CLAIM: {"help":"evidence"} · named traps: {"help":"traps"}.',
 
   // Why two topics and not one long block on `triage`: this prose is read at the moment a note is
@@ -13715,158 +13715,158 @@ const HELP_TOPICS: Record<string, string> = {
   // every note needs sit inline on triage/extract/enrich; the case law — the named traps, each
   // earned by a wasted cycle — is one hop away so it costs nothing to carry until it is cited.
   'evidence':
-    'YOU, THE WORKER, CALL IT by labelling every claim you write into a task. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT by labelling every claim you write into task. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran npm test -- src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips the guard; re-derive from a fresh run."}\n' +
+    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran npm test -- src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips guard; re-derive from fresh run."}\n' +
     'JSON\n' +
-    'EPISTEMIC STATUS of anything triage writes into a task. FOUR kinds of claim; say which.\n' +
-    'OBSERVED — say HOW it was observed: the command run, the file+lines read, the URL rendered.\n' +
+    'EPISTEMIC STATUS of anything triage writes into task. FOUR kinds of claim; say which.\n' +
+    'OBSERVED — say HOW it was observed: command run, file+lines read, URL rendered.\n' +
     'Nothing is OBSERVED unless that exact statement was executed and seen.\n' +
-    'HYPOTHESIS — the causal story ("X happens because Y"). Label it, and instruct the executor to\n' +
-    'RE-DERIVE it from a fresh run. Carry that instruction on EVERY brief: a wrong hypothesis with\n' +
-    'a re-measure instruction costs nothing and comes back as a finding; without it, it costs the\n' +
-    'task (OBSERVED 2026-08-31, the control pair on ejp6o9gt9qaouojsehls).\n' +
-    'RECEIVED CLAIM — a precedent found in the repo. That the pattern EXISTS is an observation;\n' +
-    'that it is CORRECT is not, and marking it OBSERVED is a category error. Write "pattern X\n' +
+    'HYPOTHESIS — causal story ("X happens because Y"). Label it, and instruct executor to\n' +
+    'RE-DERIVE it from fresh run. Carry that instruction on EVERY brief: wrong hypothesis with\n' +
+    're-measure instruction costs nothing and comes back as finding; without it, it costs\n' +
+    'task (OBSERVED 2026-08-31, control pair on ejp6o9gt9qaouojsehls).\n' +
+    'RECEIVED CLAIM — precedent found in repo. That pattern EXISTS is observation;\n' +
+    'that it is CORRECT is not, and marking it OBSERVED is category error. Write "pattern X\n' +
     'exists at <path>, correctness UNVERIFIED" and say what would FALSIFY it. Keep that marker\n' +
-    'when the claim is restated into a task body — a restatement strips provenance, and an\n' +
-    'inherited claim is most dangerous once it reads like a tested one.\n' +
-    'LOWER BOUND — every count and every list is DATED and is a FLOOR, never an inventory. Say\n' +
-    'which KINDS of thing the search looked for, and tell the executor to re-run it: "I grepped\n' +
-    'for assignments" and "these are the writers" are different claims and only the first is true.\n' +
-    'NEGATIVE CLAIM — "does not work at all", "is completely broken", "was lost in a merge",\n' +
+    'when claim is restated into task body — restatement strips provenance, and\n' +
+    'inherited claim is most dangerous once it reads like tested one.\n' +
+    'LOWER BOUND — every count and every list is DATED and is FLOOR, never inventory. Say\n' +
+    'which KINDS of thing search looked for, and tell executor to re-run it: "I grepped\n' +
+    'for assignments" and "these are writers" are different claims and only first is true.\n' +
+    'NEGATIVE CLAIM — "does not work at all", "is completely broken", "was lost in merge",\n' +
     '"already does X": never write one unless that exact statement was executed and observed.\n' +
-    'A negative scope claim is the one thing triage almost never measures. Write the narrow thing\n' +
-    'seen ("these N stories are blank") and mark the generalisation a HYPOTHESIS.\n' +
+    'Negative scope claim is one thing triage almost never measures. Write narrow thing\n' +
+    'seen ("these N stories are blank") and mark generalisation HYPOTHESIS.\n' +
     'Named traps to cite by name: {"help":"traps"}.',
 
   // ONE place the prose rules live. They used to be repeated at every page that authors prose,
   // which is how a rule drifts: six copies, five of them stale. Every such page now carries a
   // one-line pointer here instead, and this is the page that actually states the rule.
   'writing':
-    'HOW EVERY PROSE FIELD MUST READ — because a human reads it. "ask", "verify", "summary",\n' +
+    'HOW EVERY PROSE FIELD MUST READ — because human reads it. "ask", "verify", "summary",\n' +
     'acceptance criteria, "constraints", "evidence", enrich/discovery notes and progress lines are\n' +
-    'all rendered as MARKDOWN in the UI a person looks at, so markdown is the display format, not a\n' +
-    'nicety: a 400-word paragraph is painted as a 400-word paragraph.\n' +
-    'WRITE IT FOR THE READER WHO WAS NOT THERE: every field is read LATER, in isolation — by a\n' +
-    'fresh worker, by the validator, by the user inspecting the board — so it must name what, whom\n' +
-    'and where in plain words. Never leave a situation the reader has to guess from context you did\n' +
+    'all rendered as MARKDOWN in UI person looks at, so markdown is display format, not\n' +
+    'nicety: 400-word paragraph is painted as 400-word paragraph.\n' +
+    'WRITE IT FOR READER WHO WAS NOT THERE: every field is read LATER, in isolation — by\n' +
+    'fresh worker, by validator, by user inspecting board — so it must name what, whom\n' +
+    'and where in plain words. Never leave situation reader has to guess from context you did\n' +
     'not write.\n' +
-    'FORMAT: short paragraphs split by a blank line · "- " bullets for anything enumerable ·\n' +
-    '`backticks` for identifiers, paths and commands · **bold** only for the one thing that matters ·\n' +
+    'FORMAT: short paragraphs split by blank line · "- " bullets for anything enumerable ·\n' +
+    '`backticks` for identifiers, paths and commands · **bold** only for one thing that matters ·\n' +
     'no headings above "###", no ASCII tables, no wall of text.\n' +
-    'LANGUAGE: the same language as the task, its messages and the context this text is written\n' +
+    'LANGUAGE: same language as task, its messages and context this text is written\n' +
     'against — English only when nothing there names another. Plain sentences, acronyms expanded on\n' +
-    'first use, and enough context for the thing being described — not the whole history around it.\n' +
-    'ACCEPTANCE CRITERIA: one checkable statement each ("`guide step` rejects a payload with no\n' +
-    'task id"), never a paragraph holding several.\n' +
-    'QUESTIONS have a different reader — the USER, who has not seen this code and is being\n' +
-    'interrupted. Write the "ask" to be understandable at a glance: a short paragraph of the\n' +
-    'background THIS decision needs and nothing beyond it, then the real options as a "- " list\n' +
-    'with the tradeoff of each in a clause. No task ids, page names, file paths or jargon as the\n' +
-    'only context. "summary" is ~10 plain words; "verify" says what answer unblocks the work.\n' +
-    'PROGRESS LINES: concrete and self-contained ("built X, wired Y, verified Z") — a later resume\n' +
-    'and the validator read exactly those words.',
+    'first use, and enough context for thing being described — not whole history around it.\n' +
+    'ACCEPTANCE CRITERIA: one checkable statement each ("`guide step` rejects payload with no\n' +
+    'task id"), never paragraph holding several.\n' +
+    'QUESTIONS have different reader — USER, who has not seen this code and is being\n' +
+    'interrupted. Write "ask" to be understandable at glance: short paragraph of\n' +
+    'background THIS decision needs and nothing beyond it, then real options as "- " list\n' +
+    'with tradeoff of each in clause. No task ids, page names, file paths or jargon as\n' +
+    'only context. "summary" is ~10 plain words; "verify" says what answer unblocks work.\n' +
+    'PROGRESS LINES: concrete and self-contained ("built X, wired Y, verified Z") — later resume\n' +
+    'and validator read exactly those words.',
 
   'traps':
-    'NAMED TRAPS behind {"help":"evidence"} — cite by name. Every count below is DATED and is a\n' +
-    'LOWER BOUND; re-run the sweep rather than trusting the number.\n' +
-    'TESTS-ENCODE-THE-BUG — a green spec is not evidence the behaviour is correct; it may be the\n' +
-    'artefact HOLDING the defect in place, because its author recorded the output seen rather than\n' +
-    'the output owed. A MEASUREMENT ASSERTION (contrast, colour, computed style, geometry) is the\n' +
-    'highest-risk shape: it returns a plausible number even when the subject never rendered,\n' +
-    'whereas a text or role assertion usually goes red. FOUR instances as of the sweep that closed\n' +
-    '2026-09-04 (the sweep write-up, with a\n' +
-    '.check.sh that re-derives every count): (1) a spec asserting a wrong `3/3 items` count —\n' +
-    'HISTORICAL, already fixed, the code is gone; (2) a spec asserting a stale review verdict\n' +
-    'outranked a note — HISTORICAL, moot, that rung no longer exists; (3) a reactor fixture\n' +
-    'declaring blockersDone: 1 on a task whose only blocker is undone, self-inconsistent with the\n' +
-    'invariant production maintains; (4) five contrast specs measuring an empty placeholder\n' +
-    'instead of their subject. REQUIRED: any task whose AC is "make the failing test pass", or\n' +
-    'that cites a passing spec as evidence an area is safe, carries an explicit AC asking whether\n' +
-    'the SPEC ITSELF IS RIGHT, and its completion note says whether an assertion was changed and\n' +
-    'why. When a change makes an unrelated-looking test fail, do not assume your change broke it.\n' +
-    'VACUOUS FIXTURE — a fixture BOTH candidate sources satisfy proves nothing and passes on day\n' +
-    'one for the wrong reason. Before accepting a green on a repointing or migration, name the\n' +
-    'source being pinned, name the source being ruled out, and ask whether the fixture gives them\n' +
-    'DIFFERENT answers; if not, skew it until it does. Cousin of mutation-checking — a test that\n' +
-    'stays green when the behaviour is removed and a test that stays green whichever source is\n' +
-    'used are the same defect.\n' +
-    'MISSING ROW — when a fixture puts an id in an edge set, ask what the deriving code does when\n' +
-    'that id resolves to NOTHING, and state which FLAVOUR of nothing the mock produces: a dangling\n' +
-    'id and a throw answer OPPOSITELY (one reads as cleared, the other as still blocking). The\n' +
-    'dominant cause in the 2026-09-04 sweep, not carelessness about the invariant.\n' +
-    'INVISIBLE WRITER — a schema default, a computed/VALUE column, a DEFINE FIELD default or an\n' +
-    'ORM hook writes with NO assignment statement, so a statement-shaped search misses it BY\n' +
-    'CONSTRUCTION. An enumeration of writers must state which KINDS of writer it looked for.\n' +
-    'PRESENCE IS NOT EXECUTION — a registered step that never runs is indistinguishable from one\n' +
-    'that RAN: present, exported, listed, type-checked, suite green, nothing done. When the fix is\n' +
-    '"add a registered X" (migration, plugin, lint rule, hook, route), the AC demands evidence X\n' +
+    'NAMED TRAPS behind {"help":"evidence"} — cite by name. Every count below is DATED and is\n' +
+    'LOWER BOUND; re-run sweep rather than trusting number.\n' +
+    'TESTS-ENCODE-THE-BUG — green spec is not evidence behaviour is correct; it may be\n' +
+    'artefact HOLDING defect in place, because its author recorded output seen rather than\n' +
+    'output owed. MEASUREMENT ASSERTION (contrast, colour, computed style, geometry) is\n' +
+    'highest-risk shape: it returns plausible number even when subject never rendered,\n' +
+    'whereas text or role assertion usually goes red. FOUR instances as of sweep that closed\n' +
+    '2026-09-04 (sweep write-up, with\n' +
+    '.check.sh that re-derives every count): (1) spec asserting wrong `3/3 items` count —\n' +
+    'HISTORICAL, already fixed, code is gone; (2) spec asserting stale review verdict\n' +
+    'outranked note — HISTORICAL, moot, that rung no longer exists; (3) reactor fixture\n' +
+    'declaring blockersDone: 1 on task whose only blocker is undone, self-inconsistent with\n' +
+    'invariant production maintains; (4) five contrast specs measuring empty placeholder\n' +
+    'instead of their subject. REQUIRED: any task whose AC is "make failing test pass", or\n' +
+    'that cites passing spec as evidence area is safe, carries explicit AC asking whether\n' +
+    'SPEC ITSELF IS RIGHT, and its completion note says whether assertion was changed and\n' +
+    'why. When change makes unrelated-looking test fail, do not assume your change broke it.\n' +
+    'VACUOUS FIXTURE — fixture BOTH candidate sources satisfy proves nothing and passes on day\n' +
+    'one for wrong reason. Before accepting green on repointing or migration, name\n' +
+    'source being pinned, name source being ruled out, and ask whether fixture gives them\n' +
+    'DIFFERENT answers; if not, skew it until it does. Cousin of mutation-checking — test that\n' +
+    'stays green when behaviour is removed and test that stays green whichever source is\n' +
+    'used are same defect.\n' +
+    'MISSING ROW — when fixture puts id in edge set, ask what deriving code does when\n' +
+    'that id resolves to NOTHING, and state which FLAVOUR of nothing mock produces: dangling\n' +
+    'id and throw answer OPPOSITELY (one reads as cleared, other as still blocking).\n' +
+    'Dominant cause in 2026-09-04 sweep, not carelessness about invariant.\n' +
+    'INVISIBLE WRITER — schema default, computed/VALUE column, DEFINE FIELD default or\n' +
+    'ORM hook writes with NO assignment statement, so statement-shaped search misses it BY\n' +
+    'CONSTRUCTION. Enumeration of writers must state which KINDS of writer it looked for.\n' +
+    'PRESENCE IS NOT EXECUTION — registered step that never runs is indistinguishable from one\n' +
+    'that RAN: present, exported, listed, type-checked, suite green, nothing done. When fix is\n' +
+    '"add registered X" (migration, plugin, lint rule, hook, route), AC demands evidence X\n' +
     'RAN, never evidence that it exists.',
 
   'correct-note':
-    'REPLACE the text of ONE note on a task — for a note whose stored text is not what its\n' +
-    'author wrote (the classic: paragraph breaks stored as literal backslash-n).\n' +
-    '  "task": "<short-id>", "note": "<the [dx……] id printed beside the note>", "text": "<the\n' +
+    'REPLACE text of ONE note on task — for note whose stored text is not what its\n' +
+    'author wrote (classic: paragraph breaks stored as literal backslash-n).\n' +
+    '  "task": "<short-id>", "note": "<the [dx……] id printed beside note>", "text": "<the\n' +
     '  corrected text>"\n' +
-    'The id comes from {"page":"show"} — it is derived from the note\'s TEXT, so it changes when\n' +
-    'the text does, and the receipt prints the new one. Send "note" alone to read the current\n' +
+    'Id comes from {"page":"show"} — it is derived from note\'s TEXT, so it changes when\n' +
+    'text does, and receipt prints new one. Send "note" alone to read current\n' +
     'text back before replacing it.\n' +
-    'Both readings actually real (two honest rulings, the later one governs)? Do not overwrite —\n' +
+    'Both readings actually real (two honest rulings, later one governs)? Do not overwrite —\n' +
     '{"page":"supersede-note"} keeps both and marks which governs.',
 
   'supersede-note':
-    'RETIRE one note by naming the LATER note that governs instead. Both stay readable; every\n' +
-    'surface that prints notes marks the retired one RETIRED, so it stops reading as an order.\n' +
-    '  "task": "<short-id>", "note": "<id of the note being retired>", "to": "<dx…… id of the\n' +
+    'RETIRE one note by naming LATER note that governs instead. Both stay readable; every\n' +
+    'surface that prints notes marks retired one RETIRED, so it stops reading as order.\n' +
+    '  "task": "<short-id>", "note": "<id of note being retired>", "to": "<dx…… id of\n' +
     '  note that governs, OR its text>"   ·   undo with "clear": true\n' +
-    '"note" names a note that ALREADY EXISTS — it never takes note TEXT, since you cannot retire\n' +
-    'a note that was never written. "to" takes either: a [dx……] id, or the TEXT of the governing\n' +
-    'note, which this page then writes and retires into in the SAME call (its receipt prints the\n' +
-    'new handle). A "to" shaped like an id that names no note is refused, not written as text.\n' +
-    'Same shape as {"page":"supersede-context"}: the target is the note you distrust. Nothing is\n' +
-    'retired into thin air — the marker exists to name what to read instead.\n' +
-    'Wrong WORDING rather than a wrong ruling? That is {"page":"correct-note"}.',
+    '"note" names note that ALREADY EXISTS — it never takes note TEXT, since you cannot retire\n' +
+    'note that was never written. "to" takes either: [dx……] id, or TEXT of governing\n' +
+    'note, which this page then writes and retires into in SAME call (its receipt prints\n' +
+    'new handle). "to" shaped like id that names no note is refused, not written as text.\n' +
+    'Same shape as {"page":"supersede-context"}: target is note you distrust. Nothing is\n' +
+    'retired into thin air — marker exists to name what to read instead.\n' +
+    'Wrong WORDING rather than wrong ruling? That is {"page":"correct-note"}.',
 
   'delete-note':
-    'REMOVE one note from a task for good — the board\'s remove control on a context entry.\n' +
-    '  "task": "<short-id>", "note": "<the [dx……] id printed beside the note>", "confirm": true\n' +
-    'Without "confirm" it prints the note and removes nothing. A note that another note is\n' +
-    'retired into is refused: deleting it would leave that marker naming nothing — clear the\n' +
+    'REMOVE one note from task for good — board\'s remove control on context entry.\n' +
+    '  "task": "<short-id>", "note": "<the [dx……] id printed beside note>", "confirm": true\n' +
+    'Without "confirm" it prints note and removes nothing. Note that another note is\n' +
+    'retired into is refused: deleting it would leave that marker naming nothing — clear\n' +
     'retirement first with {"page":"supersede-note","clear":true}.\n' +
-    'Only the WORDING wrong? {"page":"correct-note"}. A later ruling governs? {"page":"supersede-note"}.',
+    'Only WORDING wrong? {"page":"correct-note"}. Later ruling governs? {"page":"supersede-note"}.',
 
   'retract-answer':
-    'MARK a recorded ANSWER retracted — for the answer the USER gave and then corrected. Their\n' +
-    'words are never rewritten: they stay readable verbatim, and every surface that prints the\n' +
-    'question marks them retracted INLINE, at the answer, so the wrong wording cannot be read as\n' +
+    'MARK recorded ANSWER retracted — for answer USER gave and then corrected. Their\n' +
+    'words are never rewritten: they stay readable verbatim, and every surface that prints\n' +
+    'question marks them retracted INLINE, at answer, so wrong wording cannot be read as\n' +
     'current.\n' +
-    '  "task": "<short-id>", "question": "<question id, as printed in the questions block>",\n' +
+    '  "task": "<short-id>", "question": "<question id, as printed in questions block>",\n' +
     '  "to": "<the question id, task, note or prose that stands INSTEAD>", "evidence": "<what says\n' +
-    "  the answer was wrong — normally the user's own later words, quoted>\n" +
-    'Both "to" and "evidence" are required. An answer is never retracted into thin air (the same\n' +
-    'rule {"page":"supersede-context"} and a settlement\'s evidence follow), and an answer is the\n' +
+    "  answer was wrong — normally user's own later words, quoted>\n" +
+    'Both "to" and "evidence" are required. Answer is never retracted into thin air (same\n' +
+    'rule {"page":"supersede-context"} and settlement\'s evidence follow), and answer is\n' +
     "user's words, so it is never marked wrong on your say-so alone.\n" +
-    'The question KEEPS its answer, so its task is not re-parked and work continues; whatever\n' +
-    'replaces the answer carries the open decision. Park a fresh {"page":"question"} if one is\n' +
+    'Question KEEPS its answer, so its task is not re-parked and work continues; whatever\n' +
+    'replaces answer carries open decision. Park fresh {"page":"question"} if one is\n' +
     'still needed.\n' +
-    'Refused on an UNANSWERED question — there is nothing recorded to retract. Correct the ask in\n' +
-    'place with the REVISE form of {"page":"question"} instead. A SETTLEMENT is not an answer\n' +
-    "either: the user's real answer overrides one in place.",
+    'Refused on UNANSWERED question — there is nothing recorded to retract. Correct ask in\n' +
+    'place with REVISE form of {"page":"question"} instead. SETTLEMENT is not answer\n' +
+    "either: user's real answer overrides one in place.",
 
   'show':
-    'READ one task by id — read-only. "task": "<short-id>" (omitted = the in-progress task).\n' +
+    'READ one task by id — read-only. "task": "<short-id>" (omitted = in-progress task).\n' +
     'Prints: body, state/rank/tags/blockers, done-when, ACs, every LIVE dx_notes note in APPEND\n' +
-    'ORDER (oldest first, LAST = current; retired ones only with "retiredNotes": true), the work log, questions, subtasks, and how many shared-context\n' +
-    'rows the task cites. Writes NOTHING: no state change, no note appended, no change_notice\n' +
-    'flushed — safe on a done or archived task.\n' +
-    'This is the READ side of enrich. Pages that LOOK like a read and are not: "work" ignores its\n' +
+    'ORDER (oldest first, LAST = current; retired ones only with "retiredNotes": true), work log, questions, subtasks, and how many shared-context\n' +
+    'rows task cites. Writes NOTHING: no state change, no note appended, no change_notice\n' +
+    'flushed — safe on done or archived task.\n' +
+    'This is READ side of enrich. Pages that LOOK like read and are not: "work" ignores its\n' +
     'task argument, "state" and "note" only write, "thoughts" reads Claude-authored MESSAGES and\n' +
-    'not dx_notes, and "context","task":X prints only the shared-context rows behind a task.\n' +
-    'dx_notes carries no timestamps, so when two notes conflict the LATER (lower in the list) is\n' +
-    'the current ruling — say so on the record with {"page":"supersede-note"}, which marks the\n' +
-    'stale one RETIRED, or fix a note whose stored text is wrong with {"page":"correct-note"}.\n' +
-    'Each note prints the [dx……] id those two pages take, and a note that states a MEASUREMENT\n' +
+    'not dx_notes, and "context","task":X prints only shared-context rows behind task.\n' +
+    'dx_notes carries no timestamps, so when two notes conflict LATER (lower in list) is\n' +
+    'current ruling — say so on record with {"page":"supersede-note"}, which marks\n' +
+    'stale one RETIRED, or fix note whose stored text is wrong with {"page":"correct-note"}.\n' +
+    'Each note prints [dx……] id those two pages take, and note that states MEASUREMENT\n' +
     'and no way to re-take it is marked MEASURED-THEN — it was true when written and nothing\n' +
     'claims it still is, so re-measure before acting on it.\n' +
     'Ids are exact keys — {"page":"search"} ranks by MEANING and cannot find one; it now says so\n' +
@@ -13874,72 +13874,72 @@ const HELP_TOPICS: Record<string, string> = {
 
   'writes':
     'READ what YOU already wrote — read-only. No fields (or "actor": "<session id>" to read\n' +
-    "another worker's log). Lists the writes that LANDED, newest first, with the page, the short id\n" +
-    'it addressed and the timestamp.\n' +
-    'For resuming after a kill: you were interrupted mid-flow and cannot tell which of your calls\n' +
-    'committed. Every other page shows CURRENT state, from which a landed write can only be\n' +
-    'inferred — and inferring wrong means re-sending, which has already produced a duplicate task.\n' +
-    'A page listed here committed: do NOT re-send it. A page you sent that is missing did not: do.\n' +
-    'Recorded automatically, only after the write commits, so a gate or a refusal never appears.\n' +
-    'The actor is the session id from the environment, so a subagent and its parent have separate\n' +
-    'logs — a parent asking on a dead worker\'s behalf must pass that worker\'s "actor". Logs are\n' +
-    'capped at the most recent entries and swept after seven days idle.',
+    "another worker's log). Lists writes that LANDED, newest first, with page, short id\n" +
+    'it addressed and timestamp.\n' +
+    'For resuming after kill: you were interrupted mid-flow and cannot tell which of your calls\n' +
+    'committed. Every other page shows CURRENT state, from which landed write can only be\n' +
+    'inferred — and inferring wrong means re-sending, which has already produced duplicate task.\n' +
+    'Page listed here committed: do NOT re-send it. Page you sent that is missing did not: do.\n' +
+    'Recorded automatically, only after write commits, so gate or refusal never appears.\n' +
+    'Actor is session id from environment, so subagent and its parent have separate\n' +
+    'logs — parent asking on dead worker\'s behalf must pass that worker\'s "actor". Logs are\n' +
+    'capped at most recent entries and swept after seven days idle.',
 
   'handoff':
-    'End THIS session and continue the task in a fresh one, when your own context has grown too\n' +
+    'End THIS session and continue task in fresh one, when your own context has grown too\n' +
     'large to work in. "task": "<short-id>", "text": "<what you did since your last log entry, what\n' +
-    'you found, and the exact next step>". The text is appended to the work log as "[handoff] …";\n' +
-    'then return. The task stays in progress, and the next worker starts a NEW session briefed with\n' +
-    'the task and the entire work log, so anything not logged is lost. Yours to call, never automatic.\n' +
+    'you found, and exact next step>". Text is appended to work log as "[handoff] …";\n' +
+    'then return. Task stays in progress, and next worker starts NEW session briefed with\n' +
+    'task and entire work log, so anything not logged is lost. Yours to call, never automatic.\n' +
     'YOU, THE WORKER, CALL IT — nobody does it for you. Copy this, then return:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z."}\n' +
     'JSON',
 
   'park':
-    'File something you found that is NOT your task\'s work — a bug, a failing test, uncommitted\n' +
-    'leftovers, an improvement — as a Claude message, instead of fixing it inside the wrong task\n' +
+    'File something you found that is NOT your task\'s work — bug, failing test, uncommitted\n' +
+    'leftovers, improvement — as Claude message, instead of fixing it inside wrong task\n' +
     'or dropping it. "text": "<what you found, where, how to see it>", "kind": "bug" |\n' +
     '"failing-test" | "leftover" | "improvement" | "other", "task": "<your task id>". It waits for\n' +
-    'the user to approve it before triage turns it into a task, unless the user turned autoaccept\n' +
-    'on. Then carry on with your own task. The user\'s capture policy, when set, is printed with it.\n' +
-    'Send it without "text" to read the policy first.\n' +
-    'YOU, THE WORKER, CALL IT. Copy this — first the policy, then the finding:\n' +
+    'user to approve it before triage turns it into task, unless user turned autoaccept\n' +
+    'on. Then carry on with your own task. User\'s capture policy, when set, is printed with it.\n' +
+    'Send it without "text" to read policy first.\n' +
+    'YOU, THE WORKER, CALL IT. Copy this — first policy, then finding:\n' +
     'guide step \'{"page":"park","task":"<id>","kind":"bug"}\'\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"park","task":"<id>","kind":"bug","text":"foo.ts:42 crashes on empty input; run X"}\n' +
     'JSON',
 
   'findings':
-    'The USER\'s side of parked findings (Claude messages filed with {"page":"park"}). Bare, it\n' +
-    'lists the ones waiting for approval with the autoaccept switch and the capture policy. Writes\n' +
-    'come only from the user\'s dashboard: "approve": ["<msg id>"] queues them for triage, "dismiss": ["<msg id>"]\n' +
-    '(+ "reason") drops them with a recorded verdict, "disapprove": ["<msg id>"] takes an approval\n' +
-    'back while triage has not got it yet, "hold": ["<msg id>"] puts a waiting one on hold (not\n' +
+    'USER\'s side of parked findings (Claude messages filed with {"page":"park"}). Bare, it\n' +
+    'lists ones waiting for approval with autoaccept switch and capture policy. Writes\n' +
+    'come only from user\'s dashboard: "approve": ["<msg id>"] queues them for triage, "dismiss": ["<msg id>"]\n' +
+    '(+ "reason") drops them with recorded verdict, "disapprove": ["<msg id>"] takes approval\n' +
+    'back while triage has not got it yet, "hold": ["<msg id>"] puts waiting one on hold (not\n' +
     'queued, not dismissed) and "unhold": ["<msg id>"] releases it, "edit": "<msg id>" + "text"\n' +
-    'and/or "note" rewrites an undecided one and sets the user\'s context on it ("note": "" clears\n' +
+    'and/or "note" rewrites undecided one and sets user\'s context on it ("note": "" clears\n' +
     'it), "autoaccept": true|false, and\n' +
-    '"policy": "<which findings to keep or discard>" ("" clears it). Not an agent\'s page.',
+    '"policy": "<which findings to keep or discard>" ("" clears it). Not agent\'s page.',
 
   'inbox':
-    'The USER\'s side of untriaged messages (theirs and parked findings). Bare, it lists them with\n' +
+    'USER\'s side of untriaged messages (theirs and parked findings). Bare, it lists them with\n' +
     'where each stands: waiting (editable), being triaged, or taken over. Writes come only from\n' +
-    'the user\'s dashboard: "edit": "<msg id>" + "text" rewrites one (refused while a triage run holds it),\n' +
-    '"takeover": "<msg id>" takes it from triage and holds it out of the queue, "release":\n' +
-    '"<msg id>" sends it back, "delete": "<msg id>" removes it for good — the first call is a\n' +
-    'preview that writes nothing, "confirm": true deletes (refused while a triage run holds it).\n' +
-    'Not an agent\'s page.',
+    'user\'s dashboard: "edit": "<msg id>" + "text" rewrites one (refused while triage run holds it),\n' +
+    '"takeover": "<msg id>" takes it from triage and holds it out of queue, "release":\n' +
+    '"<msg id>" sends it back, "delete": "<msg id>" removes it for good — first call is\n' +
+    'preview that writes nothing, "confirm": true deletes (refused while triage run holds it).\n' +
+    'Not agent\'s page.',
 
   'progress':
-    'Log real work-done DURING a task, for handoff — never a plan or a claim. "task":\n' +
+    'Log real work-done DURING task, for handoff — never plan or claim. "task":\n' +
     '"<short-id>", "text": "<what you just actually accomplished>". Distinct from enrich\n' +
-    "(freeform context) and from complete's final evidence stamp: this is the append-only record\n" +
-    'a fresh worker resuming an in-progress task (or a later report) reads instead of having to\n' +
+    "(freeform context) and from complete's final evidence stamp: this is append-only record\n" +
+    'fresh worker resuming in-progress task (or later report) reads instead of having to\n' +
     "reconstruct or fabricate what happened. Shown on start (resuming) and on complete's evidence\n" +
-    'prompt. Log it whenever you finish a real chunk of work, not just at the end.\n' +
-    'Reasoning is part of the handoff: record a discovery as "[finding] <what you learned>" and a\n' +
-    'discarded/picked approach as "[decision] <what you chose and why>" in the same text field — a\n' +
-    'later resume and the validator read exactly those words.\n' +
+    'prompt. Log it whenever you finish real chunk of work, not just at end.\n' +
+    'Reasoning is part of handoff: record discovery as "[finding] <what you learned>" and\n' +
+    'discarded/picked approach as "[decision] <what you chose and why>" in same text field —\n' +
+    'later resume and validator read exactly those words.\n' +
     'YOU, THE WORKER, CALL IT after every real chunk of work. Copy this:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"progress","task":"<id>","text":"Built X, verified Y. [finding] Z was not obvious."}\n' +
@@ -13955,281 +13955,281 @@ const HELP_TOPICS: Record<string, string> = {
   // "pointer, not a copy" shape as {"help":"writing"}, because a rule copied into six places is a
   // rule that drifts in five of them.
   'criteria':
-    'ACCEPTANCE CRITERIA ARE THE SPEC, and the spec comes FIRST — the same order as test-first:\n' +
+    'ACCEPTANCE CRITERIA ARE SPEC, and spec comes FIRST — same order as test-first:\n' +
     'state what must be true, then make it true. They are what {"page":"complete"} is checked\n' +
     'against, one by one, so work with no criteria is work nothing can confirm.\n' +
-    'WHERE THEY ARE WRITTEN: triage and capture take "acs" from the message; {"page":"revise",\n' +
-    '"task":"<short-id>","acs":["<AC>"]} writes or adds them on ANY task, and is the only path for\n' +
-    'a task that has no message behind it; {"page":"extend"} files a CHILD and takes no "acs", so\n' +
-    "a child's criteria are that revise call, made right after it, on the new id.\n" +
-    'EACH ONE is a single checkable statement that names what would PROVE it — the command to run,\n' +
-    'the file+lines to read, the surface to look at. A criterion nobody can check is not a\n' +
+    'WHERE THEY ARE WRITTEN: triage and capture take "acs" from message; {"page":"revise",\n' +
+    '"task":"<short-id>","acs":["<AC>"]} writes or adds them on ANY task, and is only path for\n' +
+    'task that has no message behind it; {"page":"extend"} files CHILD and takes no "acs", so\n' +
+    "child's criteria are that revise call, made right after it, on new id.\n" +
+    'EACH ONE is single checkable statement that names what would PROVE it — command to run,\n' +
+    'file+lines to read, surface to look at. Criterion nobody can check is not\n' +
     'criterion: rewrite it until it says how it would be SEEN to be met.\n' +
-    'NEW ONES GET DISCOVERED WHILE THE WORK HAPPENS, and that is expected, not a failure of the\n' +
-    'filing — the code shows an edge case, a second caller, another surface the same fix has to\n' +
-    'reach. APPEND it the moment you see it: the same revise call, whose "acs" is append-only and\n' +
+    'NEW ONES GET DISCOVERED WHILE WORK HAPPENS, and that is expected, not failure of\n' +
+    'filing — code shows edge case, second caller, another surface same fix has to\n' +
+    'reach. APPEND it the moment you see it: same revise call, whose "acs" is append-only and\n' +
     'deduped, so nothing already agreed is lost. Log why it appeared ({"page":"progress","task":\n' +
-    '"<id>","text":"[finding] AC added — <what the work showed>"}), then SATISFY it in this run, or\n' +
-    'file that piece as a child task if it is its own unit of work. From then on it is part of the\n' +
-    'contract: the validator checks it like every other criterion, and the task does not complete\n' +
+    '"<id>","text":"[finding] AC added — <what work showed>"}), then SATISFY it in this run, or\n' +
+    'file that piece as child task if it is its own unit of work. From then on it is part of\n' +
+    'contract: validator checks it like every other criterion, and task does not complete\n' +
     'while it is unmet.\n' +
-    'NEVER DROP A CRITERION TO MAKE A COMPLETION PASS. "acDrops" is for wording that was\n' +
-    'MIS-SCOPED — it belongs on another task, or the ask never contained it — which is why it is\n' +
-    'confirm-gated and quotes every criterion it would remove: a drop is a decision a human can\n' +
-    'read back. A criterion you could not MEET is a different thing entirely: leave it unverified,\n' +
-    'say in the log what stopped you, and hand the task back. Recording a check as you go:\n' +
-    '{"help":"ac"} · how a criterion must read: {"help":"writing"}.',
+    'NEVER DROP CRITERION TO MAKE COMPLETION PASS. "acDrops" is for wording that was\n' +
+    'MIS-SCOPED — it belongs on another task, or ask never contained it — which is why it is\n' +
+    'confirm-gated and quotes every criterion it would remove: drop is decision human can\n' +
+    'read back. Criterion you could not MEET is different thing entirely: leave it unverified,\n' +
+    'say in log what stopped you, and hand task back. Recording check as you go:\n' +
+    '{"help":"ac"} · how criterion must read: {"help":"writing"}.',
 
   'ac':
-    'YOU, THE WORKER, CALL IT as soon as a criterion is checked. Copy this — record a check, or void one:\n' +
+    'YOU, THE WORKER, CALL IT as soon as criterion is checked. Copy this — record check, or void one:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"ac","task":"<id>","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"}]}\n' +
     'JSON\n' +
     'guide step \'{"page":"ac","task":"<id>","acChecks":[{"ac":1,"unverify":true}]}\'\n' +
-    'Record or VOID per-criterion verification DURING work, so partial progress survives an\n' +
+    'Record or VOID per-criterion verification DURING work, so partial progress survives\n' +
     'interrupted run. "task": "<short-id>", "acChecks": [{"ac":N,"checked":"<the command you ran /\n' +
-    'the file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion\n' +
-    "you have verified. This is the durable form of complete's gate: the work page shows the\n" +
+    'file+lines you read>","result":"<what it actually showed>"}] — one entry per criterion\n' +
+    "you have verified. This is durable form of complete's gate: work page shows the\n" +
     'running tally, and complete seeds its gate from it, so criteria already recorded stay\n' +
-    'verified — the final call only fills what is still open.\n' +
-    'An earlier check may STOP holding — rework broke it, or a validator found it did not:\n' +
-    '{"ac":N,"unverify":true} returns criterion N to unverified, so the claim is never left\n' +
+    'verified — final call only fills what is still open.\n' +
+    'Earlier check may STOP holding — rework broke it, or validator found it did not:\n' +
+    '{"ac":N,"unverify":true} returns criterion N to unverified, so claim is never left\n' +
     'standing when it is no longer true. Same entry shape as complete\'s "acChecks".\n' +
-    'The criteria themselves are the SPEC, written before the work, and a new one discovered while\n' +
+    'Criteria themselves are SPEC, written before work, and new one discovered while\n' +
     'you work is APPENDED rather than carried in your head — {"help":"criteria"}.',
 
   'delete':
-    'Remove a task and its entire subtree. Requires "confirm": true. Irreversible.\n' +
+    'Remove task and its entire subtree. Requires "confirm": true. Irreversible.\n' +
     'Questions parked on any of those rows are destroyed with them — delete never carries or\n' +
-    'moves them. The un-confirmed preview quotes every UNANSWERED one with the\n' +
+    'moves them. Un-confirmed preview quotes every UNANSWERED one with\n' +
     '{"page":"question",…,"move_to":"<task>"} command that saves it first.',
 
   'context':
-    'READ the shared context table — what {"page":"discovery"} writes when it is given no "task".\n' +
-    "Read-only, and the counterpart to that write: the discovery receipt prints a row's id once,\n" +
-    'this page finds the row again without it.\n' +
+    'READ shared context table — what {"page":"discovery"} writes when it is given no "task".\n' +
+    "Read-only, and counterpart to that write: discovery receipt prints row's id once,\n" +
+    'this page finds row again without it.\n' +
     '  "query": "<free text>"  rows whose TEXT contains it, then semantic neighbours\n' +
-    '  "task": "<short-id>"    the rows behind that task\'s context refs (what "[+N ctx]" hides)\n' +
+    '  "task": "<short-id>"    rows behind that task\'s context refs (what "[+N ctx]" hides)\n' +
     '  "view": "orphaned"      rows no task references, counting down to expiry, closest first\n' +
-    '  (nothing)               the whole table, newest first; "limit" defaults to 20\n' +
+    '  (nothing)               whole table, newest first; "limit" defaults to 20\n' +
     'Every row comes back with its own short id and FULL text, so {"page":"delete-context"} can\n' +
-    'be aimed at anything you find here. A row another one has RETIRED is flagged "SUPERSEDED by\n' +
-    '<id>" and sorted below every live match; the row that replaced it says "supersedes <id>".',
+    'be aimed at anything you find here. Row another one has RETIRED is flagged "SUPERSEDED by\n' +
+    '<id>" and sorted below every live match; row that replaced it says "supersedes <id>".',
 
   'topic':
-    'The per-tag INDEX of reusable context — rules, patterns, preferences and standing answers,\n' +
-    'filed under the SUBJECT they are about instead of under a task. Say a thing once here and\n' +
+    'Per-tag INDEX of reusable context — rules, patterns, preferences and standing answers,\n' +
+    'filed under SUBJECT they are about instead of under task. Say thing once here and\n' +
     'every task carrying that tag can be briefed from it, instead of it being restated per task.\n' +
-    '  (nothing)                  the index: every tag that has context, and how much\n' +
+    '  (nothing)                  index: every tag that has context, and how much\n' +
     '  "tag": "<tag>"             read one tag back — one title line per entry, with its id\n' +
     '                             and ALL its tags\n' +
     '  "tags": ["<a>","<b>"]      read several at once — every entry under ANY of them, once\n' +
-    '  "tag"/"tags" + "topicIds": ["<id>"]   load the entries you chose, in full and verbatim\n' +
-    '  "tag" + "text": "<rule>"   file an entry under that tag — the same text under a second\n' +
-    '                             tag adds that tag to the one entry, it is never copied\n' +
+    '  "tag"/"tags" + "topicIds": ["<id>"]   load entries you chose, in full and verbatim\n' +
+    '  "tag" + "text": "<rule>"   file entry under that tag — same text under second\n' +
+    '                             tag adds that tag to one entry, it is never copied\n' +
     '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
-    '  "task": "<short id>"       rank the index against ONE task: what each subject is about,\n' +
+    '  "task": "<short id>"       rank index against ONE task: what each subject is about,\n' +
     '                             closest first, so you can judge which ones it is actually about\n' +
-    '  "task" + "tags": ["<tag>"] set the ones that apply (adds to the task\'s tags, never\n' +
-    '                             replaces them; only tags the index carries)\n' +
-    'SEARCH IT AT FOUR MOMENTS — before starting a task, after reviewing it, when you extend its\n' +
-    'context, and when its tags change. The ranking is a HINT for ordering: judge a topic the way\n' +
-    'you judge a skill by its description, and read a tag\'s titles before you set it.\n' +
-    'Writing APPENDS — a second entry under a tag never overwrites the first, and re-sending\n' +
+    '  "task" + "tags": ["<tag>"] set ones that apply (adds to task\'s tags, never\n' +
+    '                             replaces them; only tags index carries)\n' +
+    'SEARCH IT AT FOUR MOMENTS — before starting task, after reviewing it, when you extend its\n' +
+    'context, and when its tags change. Ranking is HINT for ordering: judge topic way\n' +
+    'you judge skill by its description, and read tag\'s titles before you set it.\n' +
+    'Writing APPENDS — second entry under tag never overwrites first, and re-sending\n' +
     'identical text writes nothing twice. Text comes back exactly as authored, never clamped.\n' +
-    'ONE ENTRY, SEVERAL TAGS: a rule that governs several subjects carries each of them, and a\n' +
+    'ONE ENTRY, SEVERAL TAGS: rule that governs several subjects carries each of them, and\n' +
     'task carrying any of them is briefed with it once. Every title and entry is shown with\n' +
-    'ALL its tags: skip one found through a tag whose other tags say it is not your subject.\n' +
-    'Tag it the way TASKS are tagged and spell it identically (e.g. "mobile-app/ui"): the\n' +
-    'tag is stored verbatim so it matches a task\'s own tags.\n' +
-    'PICK THE TAG: REUSE one the index already carries ({"page":"topic"}) before coining one. A\n' +
+    'ALL its tags: skip one found through tag whose other tags say it is not your subject.\n' +
+    'Tag it way TASKS are tagged and spell it identically (e.g. "mobile-app/ui"):\n' +
+    'tag is stored verbatim so it matches task\'s own tags.\n' +
+    'PICK TAG: REUSE one index already carries ({"page":"topic"}) before coining one.\n' +
     'new tag is lowercase-hyphenated, one subject, broad enough to gather more rules ("test",\n' +
     'not "blackbox-test-for-login"), optionally scoped as "<area>/<subject>". Never vague\n' +
-    '("misc", "important") or about the index itself ("rule", "topic").\n' +
-    'WRITE THE TEXT: first line a short declarative title ("Tests are black-box only") — it is\n' +
-    'what a reader scanning the index sees — then the full rule below it.\n' +
+    '("misc", "important") or about index itself ("rule", "topic").\n' +
+    'WRITE TEXT: first line short declarative title ("Tests are black-box only") — it is\n' +
+    'what reader scanning index sees — then full rule below it.\n' +
     'NOT {"page":"discovery"}, which\n' +
-    'writes a task-owned context row that expires once no task cites it — a standing rule filed\n' +
-    'there dies with the last task that needed it.\n' +
-    `TRIGGER TAGS (${TRIGGER_TAGS.map(t => `"${t}"`).join(', ')}) name a moment, not a subject:\n` +
-    '"question" entries are read on EVERY question a worker raises, whether or not the task\n' +
-    'carries the tag. The set is fixed in code; nobody coins a new one.',
+    'writes task-owned context row that expires once no task cites it — standing rule filed\n' +
+    'there dies with last task that needed it.\n' +
+    `TRIGGER TAGS (${TRIGGER_TAGS.map(t => `"${t}"`).join(', ')}) name moment, not subject:\n` +
+    '"question" entries are read on EVERY question worker raises, whether or not task\n' +
+    'carries tag. Set is fixed in code; nobody coins new one.',
 
   'delete-context':
-    'Remove ONE row from the shared context table (what {"page":"discovery"} writes when it is\n' +
-    'given no "task"). "context": "<context short id>", then "confirm": true. The first call is a\n' +
-    'preview: it prints the row and how many tasks reference it, and writes nothing.\n' +
-    'Every task referencing the row has that reference stripped automatically. Only the named row\n' +
-    'is removed — nothing cascades, unlike {"page":"delete"} which takes a task AND its subtree.\n' +
+    'Remove ONE row from shared context table (what {"page":"discovery"} writes when it is\n' +
+    'given no "task"). "context": "<context short id>", then "confirm": true. First call is\n' +
+    'preview: it prints row and how many tasks reference it, and writes nothing.\n' +
+    'Every task referencing row has that reference stripped automatically. Only named row\n' +
+    'is removed — nothing cascades, unlike {"page":"delete"} which takes task AND its subtree.\n' +
     'Irreversible.',
 
   'link-context':
-    'CITE an EXISTING shared-context row from a task — the write side of task.context_refs, and\n' +
-    'the only thing that takes a row OFF its orphan countdown. A row written by\n' +
+    'CITE EXISTING shared-context row from task — write side of task.context_refs, and\n' +
+    'only thing that takes row OFF its orphan countdown. Row written by\n' +
     '{"page":"discovery"} (with no "task") is born referenced by nothing and starts counting down\n' +
-    'to deletion; citing it from a task that needs it stops the clock and makes it show up in\n' +
+    'to deletion; citing it from task that needs it stops clock and makes it show up in\n' +
     '{"page":"context","task":"<id>"} for whoever works that task next.\n' +
     '  "task": "<short id>", "context": "<context short id>"\n' +
-    '  "clear": true                              stop citing it (the countdown restarts if no\n' +
+    '  "clear": true                              stop citing it (countdown restarts if no\n' +
     '                                             other task cites it)\n' +
-    'Safe to repeat — a second identical call changes nothing. The row must already exist (write\n' +
-    'a new one with {"page":"discovery"} first), and a RETIRED row is refused: the refusal names\n' +
-    'the live row that replaced it, so no task is ever briefed from something flagged\n' +
+    'Safe to repeat — second identical call changes nothing. Row must already exist (write\n' +
+    'new one with {"page":"discovery"} first), and RETIRED row is refused: refusal names\n' +
+    'live row that replaced it, so no task is ever briefed from something flagged\n' +
     '"do not act on it".',
 
   'supersede-context':
-    'RETIRE one shared-context row because a newer one replaced it — the third state between\n' +
-    'leaving a wrong finding in place (where it keeps being taught as fact) and deleting it\n' +
-    '(which destroys the evidence of what was believed and why).\n' +
-    '  "context": "<id of the row being retired>", "to": "<id of the row that replaces it>"\n' +
+    'RETIRE one shared-context row because newer one replaced it — third state between\n' +
+    'leaving wrong finding in place (where it keeps being taught as fact) and deleting it\n' +
+    '(which destroys evidence of what was believed and why).\n' +
+    '  "context": "<id of row being retired>", "to": "<id of row that replaces it>"\n' +
     '  "clear": true                              undo it — that row is active again\n' +
-    'One call, no confirmation: nothing is destroyed and "clear" reverses it. The retired row\n' +
+    'One call, no confirmation: nothing is destroyed and "clear" reverses it. Retired row\n' +
     'stays readable in {"page":"context"} but is flagged "SUPERSEDED by <id>" and sorted BELOW\n' +
-    'every live match, and the replacement is flagged "supersedes <id>" — so a reader who finds\n' +
-    'either one is told about the other without knowing this page exists.',
+    'every live match, and replacement is flagged "supersedes <id>" — so reader who finds\n' +
+    'either one is told about other without knowing this page exists.',
 
   'correct-context':
-    'Flag ONE point in a shared-context row as corrected by another row, WITHOUT retiring the\n' +
-    'rest of it — the lighter half of {"page":"supersede-context"}, for a row that is right\n' +
+    'Flag ONE point in shared-context row as corrected by another row, WITHOUT retiring\n' +
+    'rest of it — lighter half of {"page":"supersede-context"}, for row that is right\n' +
     'except on one sentence (retiring that row would retract everything in it that still holds).\n' +
-    '  "context": "<id of the partly stale row>", "to": "<id of the row that corrects it>"\n' +
+    '  "context": "<id of partly stale row>", "to": "<id of row that corrects it>"\n' +
     '  "clear": true                              drop that one pointer (needs "to" as well)\n' +
-    'The flagged row STAYS LIVE: it keeps its full text, keeps every task reference (nothing is\n' +
-    'repointed — it is still the right row to brief from) and is NOT sorted below live matches.\n' +
-    'It gains one line, "partly corrected by <id> — the rest of this row stands", and the\n' +
-    'correcting row gains the mirror line "partly corrects <id>" — so a reader who finds either\n' +
-    'one is told about the other. One correcting row can be pointed at several stale rows.\n' +
-    'Nothing is rewritten: the original wording stays exactly as it was recorded.',
+    'Flagged row STAYS LIVE: it keeps its full text, keeps every task reference (nothing is\n' +
+    'repointed — it is still right row to brief from) and is NOT sorted below live matches.\n' +
+    'It gains one line, "partly corrected by <id> — rest of this row stands", and\n' +
+    'correcting row gains mirror line "partly corrects <id>" — so reader who finds either\n' +
+    'one is told about other. One correcting row can be pointed at several stale rows.\n' +
+    'Nothing is rewritten: original wording stays exactly as it was recorded.',
 
   'questions':
-    'Every UNRESOLVED question in the tracker, in one read-only listing, and the route back from a\n' +
-    'question id to the task it is parked on. Questions are embedded ON a task, so until this page\n' +
-    'every route ran task -> question only: holding just an id left you with no way to find the task.\n' +
-    '  {"page":"questions"}                    list them all, oldest first — each entry names the\n' +
-    "                                          question id, its task's id and title, and the ask\n" +
-    '  "question": "<qid>"                     resolve ONE id to its owning task and print the full ask\n' +
-    'Every entry prints the ready-to-send JSON for the next hop, so question -> task is one\n' +
-    'copy-paste. The read form also works on an ANSWERED or SETTLED question — that is how you read\n' +
-    'a resolution back. This page writes NOTHING: only the USER answers ({"page":"answer"}), and\n' +
+    'Every UNRESOLVED question in tracker, in one read-only listing, and route back from\n' +
+    'question id to task it is parked on. Questions are embedded ON task, so until this page\n' +
+    'every route ran task -> question only: holding just id left you with no way to find task.\n' +
+    '  {"page":"questions"}                    list them all, oldest first — each entry names\n' +
+    "                                          question id, its task's id and title, and ask\n" +
+    '  "question": "<qid>"                     resolve ONE id to its owning task and print full ask\n' +
+    'Every entry prints ready-to-send JSON for next hop, so question -> task is one\n' +
+    'copy-paste. Read form also works on ANSWERED or SETTLED question — that is how you read\n' +
+    'resolution back. This page writes NOTHING: only USER answers ({"page":"answer"}), and\n' +
     'moving, revising or settling is {"page":"question"}.',
 
   'expiring':
-    'Everything a deletion COUNTDOWN is running out on, in one read-only listing, closest to\n' +
+    'Everything deletion COUNTDOWN is running out on, in one read-only listing, closest to\n' +
     'expiry first: archived tasks (counter stamped by {"page":"archive-done"}) and shared-context\n' +
-    'rows no task references any more. Until this page, the only announcement either got was the\n' +
-    'completion receipt on the step that ENDED the countdown — too late to act on.\n' +
+    'rows no task references any more. Until this page, only announcement either got was\n' +
+    'completion receipt on step that ENDED countdown — too late to act on.\n' +
     '  "limit": <n>   how many rows to print (default 20)\n' +
-    'One counter step = one ROOT-task completion, and bulk operations stamp a whole cohort with\n' +
-    'the same number, so they all land together. A row at |0 was announced once and is waiting\n' +
-    'for a deliberate delete. This page writes NOTHING: keep a task with {"page":"state","task":\n' +
+    'One counter step = one ROOT-task completion, and bulk operations stamp whole cohort with\n' +
+    'same number, so they all land together. Row at |0 was announced once and is waiting\n' +
+    'for deliberate delete. This page writes NOTHING: keep task with {"page":"state","task":\n' +
     '"<id>","to":"open"}, remove with {"page":"delete"} or {"page":"delete-context"}.',
 
   'archive-done': 'Convert every [done] task to [archived]. Requires "confirm": true.',
 
   'merge':
-    'Fold a DUPLICATE task into the task that survives. Two ids plus a confirm: "task":\n' +
-    '"<short-id of the duplicate, the row that disappears>", "to": "<short-id of the task that\n' +
-    'KEEPS its id>", then "confirm":true. Nothing is written before the confirm call — sending\n' +
-    'only "task" prints the duplicate and asks for "to"; sending both prints what the fold would\n' +
+    'Fold DUPLICATE task into task that survives. Two ids plus confirm: "task":\n' +
+    '"<short-id of duplicate, row that disappears>", "to": "<short-id of task that\n' +
+    'KEEPS its id>", then "confirm":true. Nothing is written before confirm call — sending\n' +
+    'only "task" prints duplicate and asks for "to"; sending both prints what fold would\n' +
     'do and asks for confirm.\n' +
-    "The target gains the duplicate's messages, ACs, files and reference edges, its\n" +
-    'title/summary/verify/why appended as a note, and its children reparented; notes and message\n' +
-    'context are repointed and a closed target is reopened. The duplicate row is then deleted.\n' +
-    "The duplicate's EMBEDDED questions are CARRIED onto the target too, answered ones as history\n" +
-    'and UNRESOLVED ones still unresolved — so a parked user decision is never destroyed by a\n' +
-    'fold, and an unresolved one parks the TARGET until it is answered. The confirm preview names\n' +
-    'each unresolved question with the exact {"page":"question",…,"move_to":"<task>"} command that\n' +
-    'relocates it, for a decision that belongs on some other task instead.\n' +
-    'SETTLING A MERGE NOMINATION as separate work is the SAME page, and the answer to half of\n' +
+    "Target gains duplicate's messages, ACs, files and reference edges, its\n" +
+    'title/summary/verify/why appended as note, and its children reparented; notes and message\n' +
+    'context are repointed and closed target is reopened. Duplicate row is then deleted.\n' +
+    "Duplicate's EMBEDDED questions are CARRIED onto target too, answered ones as history\n" +
+    'and UNRESOLVED ones still unresolved — so parked user decision is never destroyed by\n' +
+    'fold, and unresolved one parks TARGET until it is answered. Confirm preview names\n' +
+    'each unresolved question with exact {"page":"question",…,"move_to":"<task>"} command that\n' +
+    'relocates it, for decision that belongs on some other task instead.\n' +
+    'SETTLING MERGE NOMINATION as separate work is SAME page, and answer to half of\n' +
     'them: "task": "<the flagged task>", "to": "<the other one>", "separate": true, "why":\n' +
-    '"<what makes them different jobs>". It merges NOTHING — it records your ruling on the\n' +
-    'flagged task so the pair is never flagged again, and your words are what the next reader of\n' +
-    'it sees. No confirm, because nothing is destroyed. The nomination came from wording\n' +
-    'similarity alone, which on a tracker this size hits unrelated tasks routinely, so READ BOTH\n' +
-    'tickets ({"page":"show","task":"<id>"}) and rule. That call is yours, not the user\'s — park\n' +
-    'a {"page":"question"} only if you have read both and genuinely cannot tell.\n' +
+    '"<what makes them different jobs>". It merges NOTHING — it records your ruling on\n' +
+    'flagged task so pair is never flagged again, and your words are what next reader of\n' +
+    'it sees. No confirm, because nothing is destroyed. Nomination came from wording\n' +
+    'similarity alone, which on tracker this size hits unrelated tasks routinely, so READ BOTH\n' +
+    'tickets ({"page":"show","task":"<id>"}) and rule. That call is yours, not user\'s — park\n' +
+    '{"page":"question"} only if you have read both and genuinely cannot tell.\n' +
     'Not {"page":"group"} (gather siblings under one parent, all rows survive) and not\n' +
     '{"page":"move"} (reparent one task, nothing is folded).',
 
   'move':
-    'YOU, THE WORKER, CALL IT to reparent a task, or to lift it to root. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to reparent task, or to lift it to root. Copy this:\n' +
     'guide step \'{"page":"move","task":"<id>","parent":"<new-parent>"}\'\n' +
     'guide step \'{"page":"move","task":"<id>","parent":null}\'\n' +
-    'Reparent a task to a new parent (or root). "task": "<short-id>", "parent": "<new-parent>"\n' +
-    'or "parent": null for root — the literal null, not the word "root". A "parent" that matches\n' +
-    'no task is refused by name and the task stays where it is; it is never read as root. Omitting\n' +
+    'Reparent task to new parent (or root). "task": "<short-id>", "parent": "<new-parent>"\n' +
+    'or "parent": null for root — literal null, not word "root". "parent" that matches\n' +
+    'no task is refused by name and task stays where it is; it is never read as root. Omitting\n' +
     '"parent" is not root either — it re-prompts. Cycle detection prevents descendant-as-parent.',
 
   'move-folder':
-    'Move a task, or a message, into ANOTHER folder\'s tracker — and everything linked to it with it.\n' +
+    'Move task, or message, into ANOTHER folder\'s tracker — and everything linked to it with it.\n' +
     'guide step \'{"page":"move-folder","task":"<id>","folder":"/abs/path/to/other/folder"}\'\n' +
     'guide step \'{"page":"move-folder","message":"<id>","folder":"/abs/path/to/other/folder"}\'\n' +
-    'A task takes its subtree, the messages it was filed from and its notes; a message takes every\n' +
+    'Task takes its subtree, messages it was filed from and its notes; message takes every\n' +
     'task filed from it. Repeated until nothing new joins. Attachments go with their message;\n' +
-    'linked context entries are copied. Ids stay the same. Without "confirm":true it lists what\n' +
-    'would move and writes nothing. Refused while a worker holds any task in the move.',
+    'linked context entries are copied. Ids stay same. Without "confirm":true it lists what\n' +
+    'would move and writes nothing. Refused while worker holds any task in move.',
 
   'next':
-    'Read-only: the ONE task the router would serve next, or a none-line saying how many rows are\n' +
-    'blocked or parked on a question. No required fields; "role":"task"|"triage" narrows the lane.\n' +
-    'It NEVER claims the task — this is the safe probe, unlike the bare router or {"page":"start"}.\n' +
-    'The closing "Work it:" line is the payload that would start it.',
+    'Read-only: ONE task router would serve next, or none-line saying how many rows are\n' +
+    'blocked or parked on question. No required fields; "role":"task"|"triage" narrows lane.\n' +
+    'It NEVER claims task — this is safe probe, unlike bare router or {"page":"start"}.\n' +
+    'Closing "Work it:" line is payload that would start it.',
 
   'order':
-    'YOU, THE WORKER, CALL IT to read the priority order. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to read priority order. Copy this:\n' +
     'guide step \'{"page":"order"}\'\n' +
-    'Show the standing priority order — read only, writes nothing. No "task" needed: it lists\n' +
-    'every marked task strongest-first, names the router\'s next pick, and answers "why this one"\n' +
-    'for it. Every other view of the queue is a side effect of mutating it ("prioritize" prints it\n' +
-    'only after placing/lifting a mark); this is the one page for "what is the order?" on its own.\n' +
-    'It is NOT the whole queue and does not pretend to be: MARKED tasks only, terminal rows left\n' +
-    'out of the served listing (they can never be handed to anyone), and a line naming how many\n' +
+    'Show standing priority order — read only, writes nothing. No "task" needed: it lists\n' +
+    'every marked task strongest-first, names router\'s next pick, and answers "why this one"\n' +
+    'for it. Every other view of queue is side effect of mutating it ("prioritize" prints it\n' +
+    'only after placing/lifting mark); this is one page for "what is order?" on its own.\n' +
+    'It is NOT whole queue and does not pretend to be: MARKED tasks only, terminal rows left\n' +
+    'out of served listing (they can never be handed to anyone), and line naming how many\n' +
     'open tasks carry no mark at all — those are served after every row it shows.\n' +
-    'Rows print each task\'s one-line "summary", not its title: a title here is the whole filing.',
+    'Rows print each task\'s one-line "summary", not its title: title here is whole filing.',
 
   'prioritize':
-    'YOU, THE WORKER, CALL IT to place a task by naming a neighbour. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to place task by naming neighbour. Copy this:\n' +
     'guide step \'{"page":"prioritize","task":"<id>","before":"<other-id>"}\'\n' +
-    'Rank a task above other open work. "task": "<short-id>" — the router serves it, and every\n' +
+    'Rank task above other open work. "task": "<short-id>" — router serves it, and every\n' +
     'open task in its subtree, before anything unprioritized. Precedence is DERIVED from ancestry,\n' +
-    'so splitting/extending/moving the priority keeps the lane: a subtask added later inherits it,\n' +
-    'and the subtree is finished before unrelated work resumes.\n' +
-    'Prioritizing several tasks queues them in the order you named them (first named, first served);\n' +
-    're-sending on an already-prioritized task changes nothing.\n' +
-    'Lift it again with "clear": true so a finished priority never stays wedged at the front.\n' +
-    'RELATIVE placement — the form to reach for, because it needs no arithmetic and renumbers\n' +
+    'so splitting/extending/moving priority keeps lane: subtask added later inherits it,\n' +
+    'and subtree is finished before unrelated work resumes.\n' +
+    'Prioritizing several tasks queues them in order you named them (first named, first served);\n' +
+    're-sending on already-prioritized task changes nothing.\n' +
+    'Lift it again with "clear": true so finished priority never stays wedged at front.\n' +
+    'RELATIVE placement — form to reach for, because it needs no arithmetic and renumbers\n' +
     'nothing: "before": "<other-id>" ranks it strictly ahead of that task, "after": "<other-id>"\n' +
-    'strictly behind it and ahead of whatever followed, and "first": true puts it at the front.\n' +
-    'The rank lands MIDWAY between the two neighbours (6 and 7 -> 6.5), so there is always room to\n' +
-    'insert again and no other task is ever touched. Never send a rank yourself — name a task.\n' +
-    'An anchor that carries NO mark is given one at the bottom of the order, right next to the\n' +
-    'task being placed, so a family stays adjacent instead of the call being refused.\n' +
-    'Every placement echoes which two marks the rank LANDED between, read back from the order.',
+    'strictly behind it and ahead of whatever followed, and "first": true puts it at front.\n' +
+    'Rank lands MIDWAY between two neighbours (6 and 7 -> 6.5), so there is always room to\n' +
+    'insert again and no other task is ever touched. Never send rank yourself — name task.\n' +
+    'Anchor that carries NO mark is given one at bottom of order, right next to\n' +
+    'task being placed, so family stays adjacent instead of call being refused.\n' +
+    'Every placement echoes which two marks rank LANDED between, read back from order.',
 
   'depends':
-    'Declare what a task waits on: {"page":"depends","task":"<short-id>","on":["<blocker-id>"]}.\n' +
-    'The waiting task AND its whole subtree stay out of the router until every task it names is\n' +
-    'done — the wait is transitive, so a chain (A waits on B, B waits on C) is resolved end to end\n' +
-    'and the page prints the full chain back. Cycles are refused: two tasks can never wait on each\n' +
-    'other. Completing a blocker lifts the wait automatically; "clear": true lifts it by hand,\n' +
-    'either for the ids in "on" or for every wait when "on" is omitted.\n' +
-    'READ it with the task ALONE: {"page":"depends","task":"<short-id>"} prints the current chain\n' +
+    'Declare what task waits on: {"page":"depends","task":"<short-id>","on":["<blocker-id>"]}.\n' +
+    'Waiting task AND its whole subtree stay out of router until every task it names is\n' +
+    'done — wait is transitive, so chain (Waits on B, B waits on C) is resolved end to end\n' +
+    'and page prints full chain back. Cycles are refused: two tasks can never wait on each\n' +
+    'other. Completing blocker lifts wait automatically; "clear": true lifts it by hand,\n' +
+    'either for ids in "on" or for every wait when "on" is omitted.\n' +
+    'READ it with task ALONE: {"page":"depends","task":"<short-id>"} prints current chain\n' +
     '(and says `waits on nothing` when there is none) and writes nothing — no mutation needed to\n' +
-    'find out what a row is waiting on.',
+    'find out what row is waiting on.',
 
   'reorder':
-    'Change a task\'s position among its siblings. "task": "<short-id>", "position": <new-index>.',
+    'Change task\'s position among its siblings. "task": "<short-id>", "position": <new-index>.',
 
   'group':
     'YOU, THE WORKER, CALL IT to gather siblings under one parent. Copy this:\n' +
     'guide step \'{"page":"group","parent":"<id>","children":["<id1>","<id2>"]}\'\n' +
-    'Gather tasks under a common parent. "parent": "<short-id>", "children": ["id1", "id2", ...].\n' +
-    'CREATE the parent instead of naming one: drop "parent" and send "ask": "<new parent title>" +\n' +
-    '"summary": "<one line>" — the new umbrella is inserted at the children\'s own level and its id\n' +
-    'is reported. Children must already share one parent; move them to the same parent first.',
+    'Gather tasks under common parent. "parent": "<short-id>", "children": ["id1", "id2", ...].\n' +
+    'CREATE parent instead of naming one: drop "parent" and send "ask": "<new parent title>" +\n' +
+    '"summary": "<one line>" — new umbrella is inserted at children\'s own level and its id\n' +
+    'is reported. Children must already share one parent; move them to same parent first.',
 
   'search':
-    'YOU, THE WORKER, CALL IT to find a task by meaning. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to find task by meaning. Copy this:\n' +
     'guide step \'{"page":"search","query":"empty input crash in foo"}\'\n' +
     'Semantic search over all tasks. "query": "<free text>" — returns matches by 384-dim\n' +
     'cosine similarity embedding.',
@@ -14237,246 +14237,246 @@ const HELP_TOPICS: Record<string, string> = {
   'retag':
     'YOU, THE WORKER, CALL IT to tag tasks. Copy this:\n' +
     'guide step \'{"page":"retag","tag":"tracker-help","tasks":["<id>"]}\'\n' +
-    'Apply a tag to one or more tasks. "tag": "<lowercase-hyphenated>", "tasks": ["<short-id>", ...].\n' +
-    'Typically surfaced automatically when a new tag is created via extract/capture.',
+    'Apply tag to one or more tasks. "tag": "<lowercase-hyphenated>", "tasks": ["<short-id>", ...].\n' +
+    'Typically surfaced automatically when new tag is created via extract/capture.',
 
   'chain':
-    'Read-only context: walk previous messages (prev links) starting from the current\n' +
+    'Read-only context: walk previous messages (prev links) starting from current\n' +
     'unprocessed message. Each fenced with its linked tasks. "depth": N to go further back.\n' +
-    'Also the message → task PROVENANCE lookup: "message": "<any msg id>" (processed or not)\n' +
-    'jumps the walk to that message and prints its linked tasks — the task(s) that message\n' +
+    'Also message → task PROVENANCE lookup: "message": "<any msg id>" (processed or not)\n' +
+    'jumps walk to that message and prints its linked tasks — task(s) that message\n' +
     'already spawned. Use "depth": 0 to see just that one message\'s links, nothing further back.\n' +
-    'USE THIS before creating a new task on an "extend X" request: find (or recall) the message\n' +
+    'USE THIS before creating new task on "extend X" request: find (or recall) message\n' +
     'that first asked for X, then {"page":"chain","message":"<that id>","depth":0} to see what it\n' +
-    'already spawned. A live match → {"page":"extend","task":"<that id>",...} (or the triage\n' +
-    '"link" verdict) reuses it; only mint a new task when nothing already covers X. This is how\n' +
-    'the agent resolves "extend X" without guessing or duplicating — see {"help":"contract"}.',
+    'already spawned. Live match → {"page":"extend","task":"<that id>",...} (or triage\n' +
+    '"link" verdict) reuses it; only mint new task when nothing already covers X. This is how\n' +
+    'agent resolves "extend X" without guessing or duplicating — see {"help":"contract"}.',
 
   'thoughts':
     'Agent-only, on-demand read of Claude-authored rows (author="claude") — never rendered to\n' +
-    'the user, never in the unprocessed queue, never a gate. Pull it when a task/topic needs\n' +
+    'user, never in unprocessed queue, never gate. Pull it when task/topic needs\n' +
     'context from something Claude itself said earlier. "query": "<text>" substring-filters;\n' +
     'omitted → most recent "limit" (default 20).',
 
   'batch':
-    'Apply a template of subtasks to multiple discovered targets. Use when the same work\n' +
+    'Apply template of subtasks to multiple discovered targets. Use when same work\n' +
     'needs doing for many items (e.g. "add tests to every component").\n' +
-    '  1. Capture the high-level task.\n' +
+    '  1. Capture high-level task.\n' +
     '  2. Set template: {"page":"batch","task":"<id>","template":[\n' +
     '       {"title":"Add tests for {target}","verify":"npm test -- {target}"}\n' +
     '     ]}\n' +
     '  3. Add targets: {"page":"batch","task":"<id>","targets":["A","B"]}\n' +
     '  4. Confirm to generate per-target group tasks with templated subtasks.\n' +
     "  5. Work through each target's subtasks.\n" +
-    '  6. Recurse: call batch on a target group (template inherited) with sub-targets.\n' +
+    '  6. Recurse: call batch on target group (template inherited) with sub-targets.\n' +
     '  {target} in title/verify/summary is replaced with each target name.\n' +
     '  Add targets incrementally — new ones generate without redoing existing.',
 
   'retriage':
-    'Correction: send processed message(s) back to the unprocessed pool for a fresh verdict.\n' +
+    'Correction: send processed message(s) back to unprocessed pool for fresh verdict.\n' +
     'Linked tasks are kept. Requires "confirm": true.',
 
   'contract':
-    'YOU, THE WORKER, CALL IT to read the rule group you need. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to read rule group you need. Copy this:\n' +
     'guide step \'{"help":"contract-worker"}\'\n' +
-    'Task management rules — everything a task, ask and criterion is governed by, grouped:\n' +
+    'Task management rules — everything task, ask and criterion is governed by, grouped:\n' +
     '\n' +
-    '  EXECUTION: one task, one subagent, one at a time, and what a completion must prove:\n' +
+    '  EXECUTION: one task, one subagent, one at a time, and what completion must prove:\n' +
     '    {"help":"contract-worker"}.\n' +
-    '  EXTRACTION: how an ask becomes tasks — one task per AC, re-asks, unlinked messages:\n' +
+    '  EXTRACTION: how ask becomes tasks — one task per AC, re-asks, unlinked messages:\n' +
     '    {"help":"contract-extract"}.\n' +
-    '  OVERLAP: overlapping asks, extend, respawning an umbrella, merge-then-split:\n' +
+    '  OVERLAP: overlapping asks, extend, respawning umbrella, merge-then-split:\n' +
     '    {"help":"contract-merge"}.\n' +
     '  ACs vs CONTEXT: two different things, never conflated:\n' +
     '    {"help":"contract-context"}.\n' +
-    '  EDITING: adding an AC never rewrites title/summary/tags:\n' +
+    '  EDITING: adding AC never rewrites title/summary/tags:\n' +
     '    {"help":"contract-edit"}.\n' +
-    '  PLACEMENT: where new/enriched work sits among the open tasks:\n' +
+    '  PLACEMENT: where new/enriched work sits among open tasks:\n' +
     '    {"help":"contract-schedule"}.',
 
   'contract-worker':
-    'YOU, THE WORKER, CALL IT to complete against the named artifact. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to complete against named artifact. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before the fix and passes after it.","check":"npm test -- src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before fix and passes after it.","check":"npm test -- src/foo.test.ts"}\n' +
     'JSON\n' +
-    'ONE TASK, ONE SUBAGENT, ONE AT A TIME. A started task is executed by a FRESH\n' +
-    'subagent, never in the main thread — the main thread only drives the step protocol.\n' +
-    'VERIFY must NAME the exact target artifact + evidence (story id/URL/file+command) —\n' +
-    'the surface the USER is looking at. Complete ONLY with fresh evidence produced\n' +
+    'ONE TASK, ONE SUBAGENT, ONE AT TIME. Started task is executed by FRESH\n' +
+    'subagent, never in main thread — main thread only drives step protocol.\n' +
+    'VERIFY must NAME exact target artifact + evidence (story id/URL/file+command) —\n' +
+    'surface USER is looking at. Complete ONLY with fresh evidence produced\n' +
     'against that named artifact.\n' +
-    'A BUG is fixed test-first: write the test that reproduces it, watch it FAIL, then\n' +
-    'fix — the completion evidence names that test.',
+    'BUG is fixed test-first: write test that reproduces it, watch it FAIL, then\n' +
+    'fix — completion evidence names that test.',
 
   'contract-extract':
     'YOU, THE WORKER, CALL IT once per outcome, one criterion each. Copy this:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"extend","task":"<id>","ask":"Add --x flag","verify":"guide --x prints X","acs":["guide --x prints X"]}\n' +
     'JSON\n' +
-    'PER MESSAGE, extract to the MAXIMUM: one task per AC, finer ACs become subtasks.\n' +
+    'PER MESSAGE, extract to MAXIMUM: one task per AC, finer ACs become subtasks.\n' +
     'Duplicates are DELIBERATE re-asks, re-extract them in full.\n' +
-    'A message stays UNLINKED only if it implies zero work, and only after reading the\n' +
+    'Message stays UNLINKED only if it implies zero work, and only after reading\n' +
     'previous message + its linked tasks for context.',
 
   'contract-merge':
-    'YOU, THE WORKER, CALL IT to see what an ask already spawned. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to see what ask already spawned. Copy this:\n' +
     'guide step \'{"page":"chain","message":"<msg id>","depth":0}\'\n' +
-    'OVERLAPPING ASK → merge/extend the existing item (via step protocol), not a new task.\n' +
-    'An "extend X" ask: look up what X already spawned before creating anything —\n' +
+    'OVERLAPPING ASK → merge/extend existing item (via step protocol), not new task.\n' +
+    '"extend X" ask: look up what X already spawned before creating anything —\n' +
     '{"page":"chain","message":"<X\'s originating msg id>","depth":0} returns its linked\n' +
     'task(s) (message → task provenance); no msg id in hand → {"page":"search","query":"X"}.\n' +
     'See {"help":"chain"} / {"help":"extend"}.\n' +
-    'RESPAWNING AN UMBRELLA → enumerate its old children first so nothing is lost.\n' +
-    'MERGE-THEN-SPLIT: when several OPEN tasks share a topic but do not fully overlap (e.g.\n' +
+    'RESPAWNING UMBRELLA → enumerate its old children first so nothing is lost.\n' +
+    'MERGE-THEN-SPLIT: when several OPEN tasks share topic but do not fully overlap (e.g.\n' +
     'one says "enrichment should update tags", another says "enrichment should update\n' +
-    'embedding"), do not leave them as separate siblings and do not force one into the\n' +
-    'other. First merge/group them under the shared topic — preserving each task\'s own\n' +
-    'extra context (dx_notes, ACs) rather than dropping the parts that do not overlap —\n' +
+    'embedding"), do not leave them as separate siblings and do not force one into\n' +
+    'other. First merge/group them under shared topic — preserving each task\'s own\n' +
+    'extra context (dx_notes, ACs) rather than dropping parts that do not overlap —\n' +
     'then split that merged group into properly grouped and sequenced subtasks, one AC\n' +
-    'each. This is the default move for overlapping-but-not-identical asks, not a special\n' +
-    'case reserved for when a user explicitly asks for it. Worked example: task\n' +
-    'mlo4uxbqg2p6r41grcij ("Redesign the task enrichment & completion-integrity model")\n' +
+    'each. This is default move for overlapping-but-not-identical asks, not special\n' +
+    'case reserved for when user explicitly asks for it. Worked example: task\n' +
+    'mlo4uxbqg2p6r41grcij ("Redesign task enrichment & completion-integrity model")\n' +
     'grouped several overlapping enrichment-related asks under one umbrella, then split\n' +
     'into sequenced subtasks including 1azztzm80e853sm6clvz, qevow83rj1d1070d6jxb and\n' +
     '7nhd2fbssoqwb8y74nty — each keeping its own AC/context instead of being collapsed\n' +
-    'into a single vague task.',
+    'into single vague task.',
 
   'contract-context':
-    'YOU, THE WORKER, CALL IT to add context, never a criterion. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to add context, never criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"enrich","task":"<id>","note":"Background: foo.ts was split from bar.ts in 2026-08."}\n' +
     'JSON\n' +
     'ACs vs CONTEXT — two different things, never conflate them:\n' +
-    '  · acs[] (triage/capture/extend/link) = what the task is VERIFIED against — a demand\n' +
-    "    from the user's message. A cold worker reads acs to know what to build/prove.\n" +
+    '  · acs[] (triage/capture/extend/link) = what task is VERIFIED against — demand\n' +
+    "    from user's message. Cold worker reads acs to know what to build/prove.\n" +
     '  · dx_notes ("enrich") = freeform CONTEXT that enriches understanding — background,\n' +
-    '    nuance, prior findings. Never checked at completion; never mistaken for an AC.',
+    '    nuance, prior findings. Never checked at completion; never mistaken for AC.',
 
   'contract-edit':
-    'YOU, THE WORKER, CALL IT when a new criterion changes the gist. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT when new criterion changes gist. Copy this:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"revise","task":"<id>","summary":"Add --x flag and document it","tags":["cli"]}\n' +
     'JSON\n' +
-    'ADDING AN AC NEVER SILENTLY REWRITES title/summary/tags — guide-cli has no model\n' +
+    'ADDING AC NEVER SILENTLY REWRITES title/summary/tags — tracker has no model\n' +
     'inside it to judge whether new wording still fits, so it never guesses. Every AC-add\n' +
-    'site (triage link/merge) instead PRINTS a "reconsider title/summary/tags" nudge\n' +
-    'naming the task; the agent that read the new AC judges whether the gist changed and,\n' +
+    'site (triage link/merge) instead PRINTS "reconsider title/summary/tags" nudge\n' +
+    'naming task; agent that read new AC judges whether gist changed and,\n' +
     'if so, calls {"page":"revise",...} to rewrite them. Revising title/summary/tags\n' +
-    'recomputes the embedding automatically (updateTaskFields) — no separate regen step\n' +
+    'recomputes embedding automatically (updateTaskFields) — no separate regen step\n' +
     'exists or is needed. See {"help":"revise"}.',
 
   'contract-schedule':
-    'YOU, THE WORKER, CALL IT to place new work — soft order, or a hard wait. Copy this:\n' +
+    'YOU, THE WORKER, CALL IT to place new work — soft order, or hard wait. Copy this:\n' +
     'guide step \'{"page":"prioritize","task":"<id>","after":"<other-id>"}\'\n' +
     'guide step \'{"page":"depends","task":"<id>","on":["<blocker-id>"]}\'\n' +
-    'CREATING OR ENRICHING A TASK is also the moment to place it among existing open\n' +
-    'work — check {"page":"order"} (or a quick {"page":"search"}) for open tasks it\n' +
+    'CREATING OR ENRICHING TASK is also moment to place it among existing open\n' +
+    'work — check {"page":"order"} (or quick {"page":"search"}) for open tasks it\n' +
     'should run ahead of or behind, and rank it with {"page":"prioritize","task":"<id>",\n' +
-    '"before"/"after"/"first":...} when it should. If ordering alone is not enough — the\n' +
+    '"before"/"after"/"first":...} when it should. If ordering alone is not enough —\n' +
     'new/enriched task must NEVER be routed to execution before another task lands, not\n' +
     'just "sooner" — declare it instead: {"page":"depends","task":"<id>","on":\n' +
-    '["<blocker-id>"]} keeps the whole subtree out of the router until every named blocker\n' +
-    'is done. Priority is the soft "run before/after" case; depends is the hard "must not\n' +
-    'start before" case — reach for depends whenever a priority mark could still be raced\n' +
+    '["<blocker-id>"]} keeps whole subtree out of router until every named blocker\n' +
+    'is done. Priority is soft "run before/after" case; depends is hard "must not\n' +
+    'start before" case — reach for depends whenever priority mark could still be raced\n' +
     'past by something else finishing first. See {"help":"prioritize"} / {"help":"depends"}.',
 
   'revise':
-    "Rewrite a task's done-when, body, summary and/or tags — any subset, in one call — WITHOUT\n" +
+    "Rewrite task's done-when, body, summary and/or tags — any subset, in one call — WITHOUT\n" +
     'starting it: {"page":"revise","task":"<short-id>","verify":"<done-when>","body":"...",\n' +
-    '"summary":"...","tags":["..."]}. Only the field(s) you send change; everything else on the\n' +
-    'task, including its state, is untouched. Omit them all to READ what is stored first — the\n' +
-    'page prints them and changes nothing. The task must be named: revise never guesses a target,\n' +
-    'and no other page writes these fields onto a task you did not name.\n' +
-    'It also takes "acs": ["<AC 1>","<AC 2>"] — the acceptance-criteria write path for a task that\n' +
+    '"summary":"...","tags":["..."]}. Only field(s) you send change; everything else on\n' +
+    'task, including its state, is untouched. Omit them all to READ what is stored first —\n' +
+    'page prints them and changes nothing. Task must be named: revise never guesses target,\n' +
+    'and no other page writes these fields onto task you did not name.\n' +
+    'It also takes "acs": ["<AC 1>","<AC 2>"] — acceptance-criteria write path for task that\n' +
     'has NO message behind it (one filed via {"page":"capture"}, which triage\'s acs can never\n' +
-    'reach). ACs sent that way are APPENDED and deduped, never replaced, so criteria a task was\n' +
-    'triaged out of a message for survive an addition. {"page":"show"} lists them and\n' +
+    'reach). ACs sent that way are APPENDED and deduped, never replaced, so criteria task was\n' +
+    'triaged out of message for survive addition. {"page":"show"} lists them and\n' +
     '{"page":"complete"} checks each one.\n' +
-    'Removing one is a SEPARATE field, because append-only left a wrongly-merged scope\n' +
-    'unrecoverable by any supported call: "acDrops": [2,3] drops criteria by the 1-based number\n' +
-    '{"page":"show"} prints, and is REFUSED until you add "confirm": true — the refusal quotes\n' +
+    'Removing one is SEPARATE field, because append-only left wrongly-merged scope\n' +
+    'unrecoverable by any supported call: "acDrops": [2,3] drops criteria by 1-based number\n' +
+    '{"page":"show"} prints, and is REFUSED until you add "confirm": true — refusal quotes\n' +
     'every criterion it would drop, lists what would remain, and writes nothing. There is no undo\n' +
-    "and no page reads a task's history, so if the wording belongs on ANOTHER task, append it\n" +
-    'there FIRST and drop it here second — that is how a mis-merge is un-merged. "acDrops" and\n' +
-    '"acs" in ONE call are refused: the numbers address the list as stored.\n' +
-    'Appending is also the normal mid-work move, not a correction: a criterion the work itself\n' +
-    'reveals is added here and then satisfied, never dropped to make a completion pass — the whole\n' +
+    "and no page reads task's history, so if wording belongs on ANOTHER task, append it\n" +
+    'there FIRST and drop it here second — that is how mis-merge is un-merged. "acDrops" and\n' +
+    '"acs" in ONE call are refused: numbers address list as stored.\n' +
+    'Appending is also normal mid-work move, not correction: criterion work itself\n' +
+    'reveals is added here and then satisfied, never dropped to make completion pass — whole\n' +
     'rule is {"help":"criteria"}.\n' +
-    '"body" is the task\'s WHOLE multi-paragraph text — the reproduction detail every page prints,\n' +
-    'stored as its identity — not a one-line heading; there is no heading field. It was once named\n' +
-    '"title", which is how a one-line replacement destroyed a ~700-word body: that spelling still\n' +
-    'works as a deprecated alias, but is warned in the receipt, and either spelling is REFUSED\n' +
-    'until you add "confirm": true when the replacement collapses a long stored body. Nothing is\n' +
-    'written on that refusal — not the body, not the fields sent with it.\n' +
-    'This is also the answer to "does adding an AC regenerate title/summary/tags?" — it does NOT,\n' +
-    'automatically: guide-cli cannot judge whether new wording still fits, only the agent reading\n' +
-    'the AC can. Every AC-add site nudges that judgment; revise is where you act on it. Rewriting\n' +
-    'title/summary/tags here recomputes the task\'s embedding automatically. See {"help":"contract"}.',
+    '"body" is task\'s WHOLE multi-paragraph text — reproduction detail every page prints,\n' +
+    'stored as its identity — not one-line heading; there is no heading field. It was once named\n' +
+    '"title", which is how one-line replacement destroyed ~700-word body: that spelling still\n' +
+    'works as deprecated alias, but is warned in receipt, and either spelling is REFUSED\n' +
+    'until you add "confirm": true when replacement collapses long stored body. Nothing is\n' +
+    'written on that refusal — not body, not fields sent with it.\n' +
+    'This is also answer to "does adding AC regenerate title/summary/tags?" — it does NOT,\n' +
+    'automatically: tracker cannot judge whether new wording still fits, only agent reading\n' +
+    'AC can. Every AC-add site nudges that judgment; revise is where you act on it. Rewriting\n' +
+    'title/summary/tags here recomputes task\'s embedding automatically. See {"help":"contract"}.',
 
   'ops':
     'Available pages (send as {"page":"<name>", ...}):\n' +
     '  work        Show current task context (default)\n' +
-    '  start       Start a task (or switch via interrupt)\n' +
+    '  start       Start task (or switch via interrupt)\n' +
     '  complete    Finish with evidence + executable check\n' +
     '  split       Decompose into subtasks\n' +
-    '  capture     Create a task (no trigger message)\n' +
+    '  capture     Create task (no trigger message)\n' +
     '  extend      Add one subtask\n' +
     '  interrupt   Pause current, start another\n' +
-    '  prioritize  Rank a task (and its subtree) above other work\n' +
-    '  question    Park / move / revise / settle a decision on a task\n' +
-    "  answer      Record the user's answer to a question\n" +
+    '  prioritize  Rank task (and its subtree) above other work\n' +
+    '  question    Park / move / revise / settle decision on task\n' +
+    "  answer      Record user's answer to question\n" +
     '  state       Set any task state\n' +
-    '  reject      Send a task back to a worker with the unmet criteria recorded\n' +
-    '  enrich      Append context (dx_notes) — never an AC, never title/summary/tags\n' +
-    '  show        Read-only: one task by id — body, ACs, notes in append order (the READ side\n' +
+    '  reject      Send task back to worker with unmet criteria recorded\n' +
+    '  enrich      Append context (dx_notes) — never AC, never title/summary/tags\n' +
+    '  show        Read-only: one task by id — body, ACs, notes in append order (READ side\n' +
     '              of enrich; work/state/note/thoughts are NOT reads — see {"help":"show"})\n' +
-    "  revise      Correct a task's verify/body/summary/tags without starting it\n" +
-    '  progress    Log real work-done, for handoff — never a plan or claim\n' +
-    '  discovery   Log a finding\n' +
-    '  fulfill     Confirm a message is addressed\n' +
+    "  revise      Correct task's verify/body/summary/tags without starting it\n" +
+    '  progress    Log real work-done, for handoff — never plan or claim\n' +
+    '  discovery   Log finding\n' +
+    '  fulfill     Confirm message is addressed\n' +
     '  search      Semantic search\n' +
-    '  retag       Apply a tag to tasks\n' +
-    '  batch       Apply a template of work to multiple targets\n' +
+    '  retag       Apply tag to tasks\n' +
+    '  batch       Apply template of work to multiple targets\n' +
     '  delete      Remove task + subtree\n' +
-    '  context     Read the shared context table (find a finding by its words)\n' +
+    '  context     Read shared context table (find finding by its words)\n' +
     '  delete-context Remove one shared-context row (what discovery wrote)\n' +
-    '  supersede-context Retire a shared-context row a newer one replaced (it stays readable)\n' +
-    '  correct-context Flag ONE point in a shared-context row as corrected (row stays live)\n' +
-    '  correct-note Replace the text of ONE note on a task (addressed by its printed id)\n' +
-    '  supersede-note Retire one note into a later one (both stay readable, retired is marked)\n' +
-    '  delete-note Remove ONE note from a task for good (addressed by its printed id)\n' +
-    '  questions   Read-only: every open question tracker-wide; resolve a question id to its task\n' +
-    '  expiring    Read-only: what a countdown is about to expire (archived + orphaned rows)\n' +
+    '  supersede-context Retire shared-context row newer one replaced (it stays readable)\n' +
+    '  correct-context Flag ONE point in shared-context row as corrected (row stays live)\n' +
+    '  correct-note Replace text of ONE note on task (addressed by its printed id)\n' +
+    '  supersede-note Retire one note into later one (both stay readable, retired is marked)\n' +
+    '  delete-note Remove ONE note from task for good (addressed by its printed id)\n' +
+    '  questions   Read-only: every open question tracker-wide; resolve question id to its task\n' +
+    '  expiring    Read-only: what countdown is about to expire (archived + orphaned rows)\n' +
     '  archive-done Bulk archive done tasks\n' +
     '  chain       Read message context; also message→task provenance (dup-check for "extend X")\n' +
-    '  retriage    Re-process a message\n' +
+    '  retriage    Re-process message\n' +
     "  thoughts    Agent-only: read Claude's own saved statements\n" +
     'For details: {"help":"<page-name>"}',
 
   'role':
     'Which pool this worker drains, when triage runs in PARALLEL with execution:\n' +
-    '  "role":"triage"  messages only — triage and fulfillment. Never offered a task; an empty\n' +
+    '  "role":"triage"  messages only — triage and fulfillment. Never offered task; empty\n' +
     '                   queue means this lane is done, even while tasks are open.\n' +
-    '  "role":"task"    tasks only — never held back by unprocessed messages, and an empty task\n' +
-    '                   pool means this lane is done, even while messages wait. The pick is\n' +
+    '  "role":"task"    tasks only — never held back by unprocessed messages, and empty task\n' +
+    '                   pool means this lane is done, even while messages wait. Pick is\n' +
     '                   STARTED for you: this lane never hands out work that is not in-progress.\n' +
-    'Send it on every call (it rides in the STEP line). No role = the serial single-worker\n' +
-    'contract: the message queue must be drained before any task work is offered.\n' +
-    'CLAIM-ON-READ: because a task-less "role":"task" call STARTS the pick, send it AT MOST ONCE\n' +
-    'per intended dispatch — never as a read-only probe or double-check, or you claim a task with\n' +
-    'no worker behind it. The message queue claims on read too: any call that renders the triage\n' +
-    'page CHECKS THAT MESSAGE OUT, so "role":"triage" and a role-less {} are not read-only either.\n' +
-    'To read the router without claiming anything, add "probe":true — the same page, no checkout,\n' +
-    'no start. That is what the stop gates send when they quote the next page back at you.',
+    'Send it on every call (it rides in STEP line). No role = serial single-worker\n' +
+    'contract: message queue must be drained before any task work is offered.\n' +
+    'CLAIM-ON-READ: because task-less "role":"task" call STARTS pick, send it AT MOST ONCE\n' +
+    'per intended dispatch — never as read-only probe or double-check, or you claim task with\n' +
+    'no worker behind it. Message queue claims on read too: any call that renders triage\n' +
+    'page CHECKS THAT MESSAGE OUT, so "role":"triage" and role-less {} are not read-only either.\n' +
+    'To read router without claiming anything, add "probe":true — same page, no checkout,\n' +
+    'no start. That is what stop gates send when they quote next page back at you.',
 
   'tags':
     'Tag rules for extract/capture:\n' +
     '  · lowercase-hyphenated — "error-handling", "surrealdb-migration". No spaces/camelCase.\n' +
-    '  · REUSE existing tags (shown sorted by usage). New when none fit the task.\n' +
+    '  · REUSE existing tags (shown sorted by usage). New when none fit task.\n' +
     '  · Test each tag: "Would someone filter by this? Does it distinguish from unrelated?"\n' +
     '  · Avoid: trivial words ("fix","todo","wip"), path snippets, punctuation-only.\n' +
-    "  · Zero tags is always OK — don't force one when the task is straightforward.\n" +
+    "  · Zero tags is always OK — don't force one when task is straightforward.\n" +
     '  · Right granularity: not too broad ("code"), not too narrow ("fix-line-42").\n' +
-    '  · New tags trigger a retag page — agent reviews matching tasks and applies.',
+    '  · New tags trigger retag page — agent reviews matching tasks and applies.',
 };
 
 /** `{"help":"x_y"}` and `{"help":"X-Y"}` are the same topic — one spelling rule, used by the

@@ -28,16 +28,16 @@ describe('the doctrine itself', () => {
   });
 
   it('says the spec comes first and names where criteria are written', () => {
-    expect(step).toContain('ACCEPTANCE CRITERIA ARE THE SPEC, and the spec comes FIRST');
+    expect(step).toContain('ACCEPTANCE CRITERIA ARE SPEC, and spec comes FIRST');
     expect(step).toContain('WHERE THEY ARE WRITTEN');
     // Each criterion has to carry its own proof, or the completion gate has nothing to check.
-    expect(step).toContain('a single checkable statement that names what would PROVE it');
+    expect(step).toContain('single checkable statement that names what would PROVE it');
   });
 
   it('makes a mid-work discovery an APPEND, not a rewrite or a drop', () => {
-    expect(step).toContain('NEW ONES GET DISCOVERED WHILE THE WORK HAPPENS');
+    expect(step).toContain('NEW ONES GET DISCOVERED WHILE WORK HAPPENS');
     expect(step).toContain('APPEND it the moment you see it');
-    expect(step).toContain('NEVER DROP A CRITERION TO MAKE A COMPLETION PASS');
+    expect(step).toContain('NEVER DROP CRITERION TO MAKE COMPLETION PASS');
     // And the legal use of `acDrops` is named in the same breath, so the rule does not read as
     // "the field is forbidden" — it is for scope that was never the task's, not for a criterion
     // the worker could not satisfy.
@@ -56,7 +56,7 @@ describe('the stages that point at it', () => {
     // Two tails hold it; the fresh one is also what a TRIAGE worker is briefed with, which is the
     // stage that writes the criteria in the first place.
     expect(harness.match(/^\s+criteriaRule,$/gm)).toHaveLength(2);
-    expect(harness).toContain('THE ACCEPTANCE CRITERIA ARE THE SPEC, AND THEY COME FIRST');
+    expect(harness).toContain('ACCEPTANCE CRITERIA ARE SPEC, AND THEY COME FIRST');
     expect(harness).toContain('Full rule, including what "acDrops" is actually for');
   });
 
@@ -65,7 +65,7 @@ describe('the stages that point at it', () => {
     // starts appearing in both files, the two copies drift and the worker obeys whichever it read
     // last — the same reason `writingRule` is a pointer.
     expect(harness).not.toContain('WHERE THEY ARE WRITTEN');
-    expect(harness).not.toContain('NEW ONES GET DISCOVERED WHILE THE WORK HAPPENS');
+    expect(harness).not.toContain('NEW ONES GET DISCOVERED WHILE WORK HAPPENS');
   });
 
   it('tells the validator an appended criterion is binding', () => {
@@ -80,7 +80,7 @@ describe('the stages that point at it', () => {
     const pointers = step.split('\n').filter(line => line.includes('{"help":"criteria"}'));
     expect(pointers.length).toBeGreaterThanOrEqual(3);
     expect(step).toContain(
-      '\'This page takes NO "acs", so the child is filed with nothing to verify it against',
+      '\'This page takes NO "acs", so child is filed with nothing to verify it against',
     );
   });
 });

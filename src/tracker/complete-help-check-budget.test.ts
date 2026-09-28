@@ -47,7 +47,7 @@ describe('help complete: a suite past the check ceiling', () => {
       expect(stderr).toBe('');
       expect(code).toBe(0);
 
-      expect(stdout).toContain('judge the log in milliseconds');
+      expect(stdout).toContain('judge log in milliseconds');
       // Which judge is the project's to say; the harness names no script of its own author's
       // (user ruling, 2026-09-28).
       expect(stdout).toContain('CLAUDE.md / AGENTS.md');

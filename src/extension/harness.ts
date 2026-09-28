@@ -688,7 +688,7 @@ async function briefText(
    * criteria in the first place.
    */
   const criteriaRule =
-    'THE ACCEPTANCE CRITERIA ARE THE SPEC, AND THEY COME FIRST — test-first, not form at end. ' +
+    'ACCEPTANCE CRITERIA ARE SPEC, AND THEY COME FIRST — test-first, not form at end. ' +
     'FILING work (triage, capture, extend): criteria before anyone executes, each naming its proof. ' +
     'DOING work: making them true IS work. ' +
     'Work reveals demand they miss (edge case, other caller, second surface)? ' +

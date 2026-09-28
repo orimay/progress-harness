@@ -197,7 +197,7 @@ describe('the page is reachable the way every other page is', () => {
     const { code, out } = await step({ help: 'topic' });
     expect(code).toBe(0);
     expect(out).toContain('Help: topic');
-    expect(out).toContain('per-tag');
+    expect(out).toContain('Per-tag');
   });
 
   it('is listed in the page index a fresh worker is briefed with', async () => {
