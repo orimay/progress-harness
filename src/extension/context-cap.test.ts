@@ -58,7 +58,7 @@ describe('the tracker says so once the session is past the soft cap', () => {
     // A worker's own budget counter reads millions, so a bare "cap" read as an injected lie.
     expect(banner).toContain('COST cap, not your context window');
     expect(banner).toContain('{"page":"handoff"');
-    expect(banner).toContain('At 160K the harness stops this run');
+    expect(banner).toContain('At 160K harness stops this run');
   });
 });
 

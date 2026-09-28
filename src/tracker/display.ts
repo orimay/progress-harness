@@ -91,7 +91,7 @@ export function questionsBlock(task: TaskRecord): string {
   for (const q of questions) {
     if (q.settled) {
       lines.push(`  [=] ${q.id}: ${q.ask}`);
-      lines.push(`      settled on evidence (NOT the user's words): ${q.settled}`);
+      lines.push(`      settled on evidence (NOT user's words): ${q.settled}`);
       lines.push(`      determined by: ${q.settled_by ?? '(unrecorded)'}`);
     } else if (q.answer_retracted_to) {
       // Inline, never a trailing footnote and never only a note further up the page: the wrong
@@ -113,10 +113,10 @@ export function questionsBlock(task: TaskRecord): string {
       // question #2 of 3 is copy-paste and never hand-assembly. Same two routes, same placeholders
       // as `step.ts`'s parked refusal — one wording for "how a question resolves", not two.
       lines.push(
-        `      answer (the USER's words): {"page":"answer","task":"${sid}","question":"${q.id}","answer":"<their words>"}`,
+        `      answer (USER's words): {"page":"answer","task":"${sid}","question":"${q.id}","answer":"<their words>"}`,
       );
       lines.push(
-        `      settle (evidence already determines it): {"page":"question","task":"${sid}","question":"${q.id}","settled":"<what the evidence determines>","evidence":"<what determined it>"}`,
+        `      settle (evidence already determines it): {"page":"question","task":"${sid}","question":"${q.id}","settled":"<what evidence determines>","evidence":"<what determined it>"}`,
       );
     }
   }
@@ -375,20 +375,20 @@ export function messageRowFull(m: MessageRecord): string {
 export function linkedMessages(msgs: MessageRecord[], showAll: boolean): string {
   if (msgs.length === 0) return '';
   const lines = [
-    `Originating message(s) for this task — provenance, NOT the triage queue (${msgs.length} linked):`,
+    `Originating message(s) for this task — provenance, NOT triage queue (${msgs.length} linked):`,
   ];
   const toShow = showAll ? msgs : msgs.slice(0, 1);
   toShow.forEach(m => {
     lines.push(
       m.processed_at
         ? '  already triaged — context only, there is nothing to triage here'
-        : '  STILL UNPROCESSED — the triage lane owns it; do not triage it from this page',
+        : '  STILL UNPROCESSED — triage lane owns it; do not triage it from this page',
     );
     lines.push(messageRowFull(m));
   });
   if (!showAll && msgs.length > 1) {
     lines.push(
-      `  (+${msgs.length - 1} more — add "allMessages": true and re-send to view the rest)`,
+      `  (+${msgs.length - 1} more — add "allMessages": true and re-send to view rest)`,
     );
   }
   return lines.join('\n');
@@ -476,10 +476,10 @@ export function orchestrationState(counts: OrchestrationCounts): OrchestrationSt
 }
 
 const ORCHESTRATION_EXPLANATION: Record<OrchestrationState, string> = {
-  'WORKING': 'a worker holds a task',
-  'TRIAGING': 'the triage lane holds a message; no worker holds a task (triage never claims one)',
+  'WORKING': 'worker holds task',
+  'TRIAGING': 'triage lane holds message; no worker holds task (triage never claims one)',
   'DISPATCHING':
-    'no worker holds a task; the main thread is between dispatches (capturing, spawning the next worker, verifying the last one)',
+    'no worker holds task; main thread is between dispatches (capturing, spawning next worker, verifying last one)',
   'AWAITING-USER': 'nothing is runnable; questions are waiting on you',
   'IDLE': 'nothing in progress and nothing queued',
 };

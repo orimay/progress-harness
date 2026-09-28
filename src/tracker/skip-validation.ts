@@ -85,13 +85,13 @@ export function skipValidation(
   if (unchecked !== -1)
     return {
       skip: false,
-      reason: `AC ${unchecked + 1} rests on judgement, not on a command that can fail`,
+      reason: `AC ${unchecked + 1} rests on judgement, not on command that can fail`,
     };
   if (changed === null)
     return { skip: false, reason: 'no git here, so it cannot be told whether tests moved' };
   const test = changed.find(isTestPath);
   if (test !== undefined)
-    return { skip: false, reason: `this change touches ${test} — the checks themselves moved` };
+    return { skip: false, reason: `this change touches ${test} — checks themselves moved` };
   return {
     skip: true,
     reason: `all ${checks.length} criteria are answered by commands that would fail, and no test file moved`,

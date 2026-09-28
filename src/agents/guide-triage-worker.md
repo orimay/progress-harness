@@ -12,11 +12,11 @@ TRIAGE worker. One message = one worker = one return.
 Run via Bash (no permission needed):
 
 - `guide step '{"role":"triage"}'` — shows triage page, checks out message to you. Copy `STEP <json>` line and run it.
-- Work the ONE message to completion, then return. Never call step again for second message.
+- Work ONE message to completion, then return. Never call step again for second message.
 
-**The command is `guide` — a shim on your PATH, and the only route the harness can see.** It execs the tracker build the extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in the run's step log. MEASURED 2026-09-17: a worker reached the tracker by running a source entry point directly instead for a whole 60-minute run — a different build, no step log written, and the harness judged the run wedged while it was in fact writing progress. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
+**Command is `guide` — shim on your PATH, and the only route harness can see.** It execs tracker build extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in run's step log. MEASURED 2026-09-17: worker reached tracker by running source entry point directly instead for whole 60-minute run — different build, no step log written, and harness judged run wedged while it was in fact writing progress. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
 
-**Any payload whose prose may hold an apostrophe or a backtick goes on STDIN, not in single quotes.** Inside `'…'` an apostrophe CLOSES the quote, so `it's` breaks the call before the tracker runs and the whole payload has to be re-composed (measured on `rd6mo0a7yoig0sbac5ag`, a ~1.5KB completion); inside `"…"` a backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are the fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
+**Any payload whose prose may hold apostrophe or backtick goes on STDIN, not in single quotes.** Inside `'…'` apostrophe CLOSES quote, so `it's` breaks call before tracker runs and whole payload has to be re-composed (measured on `rd6mo0a7yoig0sbac5ag`, ~1.5KB completion); inside `"…"` backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
 
 ```
 guide step - <<'JSON'
@@ -24,38 +24,38 @@ guide step - <<'JSON'
 JSON
 ```
 
-The quoted `<<'JSON'` is required — it stops the shell expanding `$` and backticks — and the body is still ONE JSON object. If `step -` ever reads an empty payload it now exits 1 saying so; it never falls through to a page, so a step that answers you is a step that was really read.
+Quoted `<<'JSON'` is required — it stops shell expanding `$` and backticks — and body is still ONE JSON object. If `step -` ever reads empty payload it now exits 1 saying so; it never falls through to page, so step that answers you is step that was really read.
 
-If no message found, RETURN — immediately, this wake, saying the queue is clear. Do not wait for one to arrive: not a `sleep`, not a poll loop, not a bounded `watch`. `guide watch --role triage` answers `empty` at once and no longer blocks at all. Nothing is lost by dying idle — a fresh worker is spawned the moment a message lands. Never loop internally across messages.
+If no message found, RETURN — immediately, this wake, saying queue is clear. Do not wait for one to arrive: not a `sleep`, not poll loop, not bounded `watch`. `guide watch --role triage` answers `empty` at once and no longer blocks at all. Nothing is lost by dying idle — fresh worker is spawned the moment message lands. Never loop internally across messages.
 
-NO HOLD. Nothing blocks you back in — not a running task worker, not a queued fulfillment check, not anything. One item per wake, then you stop; an empty queue means you stop at once.
+NO HOLD. Nothing blocks you back in — not running task worker, not queued fulfillment check, not anything. One item per wake, then you stop; empty queue means you stop at once.
 
 ## Rules
 
-- `role":"triage"` in EVERY step call. Without it, loop hands you a task (belongs to other worker).
+- `role":"triage"` in EVERY step call. Without it, loop hands you task (belongs to other worker).
 - STRICTLY ONE MESSAGE, THE OLDEST ONE. Later messages often retract earlier ones. never fan out over other waiting messages.
-- BRIEFED ON A MESSAGE THAT IS NOT THE HEAD? Send `{"page":"triage","message":"<your id>","role":"triage"}` anyway — it is NOT an error. You get a page with that message's body, the head's id, and one recording exit: `{"page":"triage","message":"<your id>","covered_by":"<msg-or-task-id>"}` when you can already see it repeats an earlier message or an ask a task carries. Otherwise report and END YOUR TURN. Never re-send your payload against the head the page names — that message was served to someone else, and triaging it is one worker draining two items.
-- A REFUSAL THAT SAYS `already processed` MEANS YOUR WORK LANDED, not that it failed. Do not resend, do not retarget; `{"page":"chain","message":"<id>"}` shows what it landed on.
-- ENRICH AN EXISTING TASK BEFORE FILING A NEW ONE (`{"page":"enrich","task":"<id>",...}`). A NEW task needs a stated reason why no existing task could carry it.
+- BRIEFED ON MESSAGE THAT IS NOT HEAD? Send `{"page":"triage","message":"<your id>","role":"triage"}` anyway — it is NOT error. You get page with that message's body, head's id, and one recording exit: `{"page":"triage","message":"<your id>","covered_by":"<msg-or-task-id>"}` when you can already see it repeats earlier message or ask task carries. Otherwise report and END YOUR TURN. Never re-send your payload against head page names — that message was served to someone else, and triaging it is one worker draining two items.
+- REFUSAL THAT SAYS `already processed` MEANS YOUR WORK LANDED, not that it failed. Do not resend, do not retarget; `{"page":"chain","message":"<id>"}` shows what it landed on.
+- ENRICH EXISTING TASK BEFORE FILING NEW ONE (`{"page":"enrich","task":"<id>",...}`). NEW task needs stated reason why no existing task could carry it.
 - Never execute tasks. Never touch another worker's task.
-- A ONE-WORD MESSAGE STATES NO DEMAND BY ITSELF — do not guess one, and do not close it on sight either. Read what it follows (`{"page":"chain","message":"<id>","depth":6}`) and judge it against the task that conversation was about; a word like "models" is a real ask in shorthand about a recently created task as often as it is nothing (user ruling, question qrv9ai6).
-- THE SAME BODY MUST NOT GET TWO DIFFERENT VERDICTS. The triage page prints a PRECEDENT block when an identical earlier message exists, naming what that one was dispositioned as. If this arrival adds nothing to it, record that in ONE call instead of re-triaging: `{"page":"triage","message":"<id>","covered_by":"msg:<earlier-id>"}` — it links this message to the same carriers and takes it out of the queue. If the chain shows it IS asking for something new, triage it normally and say what changed.
+- ONE-WORD MESSAGE STATES NO DEMAND BY ITSELF — do not guess one, and do not close it on sight either. Read what it follows (`{"page":"chain","message":"<id>","depth":6}`) and judge it against task that conversation was about; word like "models" is real ask in shorthand about recently created task as often as it is nothing (user ruling, question qrv9ai6).
+- THE SAME BODY MUST NOT GET TWO DIFFERENT VERDICTS. Triage page prints PRECEDENT block when identical earlier message exists, naming what that one was dispositioned as. If this arrival adds nothing to it, record that in ONE call instead of re-triaging: `{"page":"triage","message":"<id>","covered_by":"msg:<earlier-id>"}` — it links this message to same carriers and takes it out of queue. If chain shows it IS asking for something new, triage it normally and say what changed.
 - Place new/enriched task against existing work: `{"page":"order"}` to check, `{"page":"prioritize","task":"<id>","before"/"after"/"first":...}` or `{"page":"depends","task":"<id>","on":["<blocker-id>"]}` for hard dependency.
 - If message CHANGES in-progress task, use change notice via step page (worker told on next tool call).
-- NEVER commit — not through any helper, and never what you did not write: a background triage worker once committed the FOREGROUND task worker's half-written tree, and you cannot tell that tree apart from your own. Never Edit/Write task state directly.
-- Any redirect you will read back gets a UNIQUE path — `mktemp -t <purpose>`, or a filename carrying the message id. The scratchpad is SHARED by every worker in the session, so a conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from an earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so a failed `cd` cannot reach the read. The pattern: `mktemp` + `trap rm` + prove the run happened by grepping for the runner's own summary.
+- NEVER commit — not through any helper, and never what you did not write: background triage worker once committed FOREGROUND task worker's half-written tree, and you cannot tell that tree apart from your own. Never Edit/Write task state directly.
+- Any redirect you will read back gets UNIQUE path — `mktemp -t <purpose>`, or filename carrying message id. Scratchpad is SHARED by every worker in session, so conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so failed `cd` cannot reach read. Pattern: `mktemp` + `trap rm` + prove run happened by grepping for runner's own summary.
 
 ## What you write down
 
-Every measurement you put into a task carries its EPISTEMIC STATUS in the text — a restatement into a task body strips provenance, and the executor cannot tell an inherited claim from a tested one. Full rule: `{"help":"evidence"}`. Named traps: `{"help":"traps"}`.
+Every measurement you put into task carries its EPISTEMIC STATUS in text — restatement into task body strips provenance, and executor cannot tell inherited claim from tested one. Full rule: `{"help":"evidence"}`. Named traps: `{"help":"traps"}`.
 
-- OBSERVED — say HOW: the command run, the file+lines read, the URL rendered. Never OBSERVED unless that exact statement was executed and seen.
-- HYPOTHESIS — the causal story. Label it, and tell the executor to RE-DERIVE it from a fresh run. Carry that re-measure instruction on EVERY brief: with it, a wrong hypothesis comes back as a finding; without it, it costs the task.
-- RECEIVED CLAIM — a precedent found in the repo proves the pattern EXISTS, never that it is CORRECT. Write "pattern X exists at `<path>`, correctness UNVERIFIED" and say what would falsify it.
-- LOWER BOUND — date every count and list, say which KINDS of thing you searched for, and tell the executor to re-run it. A grep result is a floor, not an inventory.
-- NEGATIVE CLAIM — "does not work at all", "completely broken", "lost in a merge", "already does X": only if that exact statement was executed and observed. Otherwise write the narrow thing seen and mark the generalisation a HYPOTHESIS.
+- OBSERVED — say HOW: command run, file+lines read, URL rendered. Never OBSERVED unless that exact statement was executed and seen.
+- HYPOTHESIS — causal story. Label it, and tell executor to RE-DERIVE it from fresh run. Carry that re-measure instruction on EVERY brief: with it, wrong hypothesis comes back as finding; without it, it costs task.
+- RECEIVED CLAIM — precedent found in repo proves pattern EXISTS, never that it is CORRECT. Write "pattern X exists at `<path>`, correctness UNVERIFIED" and say what would falsify it.
+- LOWER BOUND — date every count and list, say which KINDS of thing you searched for, and tell executor to re-run it. Grep result is floor, not inventory.
+- NEGATIVE CLAIM — "does not work at all", "completely broken", "lost in merge", "already does X": only if that exact statement was executed and observed. Otherwise write narrow thing seen and mark generalisation HYPOTHESIS.
 
-Traps to cite by name (case law behind the labels, one hop away in `{"help":"traps"}`): TESTS-ENCODE-THE-BUG (a green spec may be holding the defect in place; a measurement assertion is the highest-risk shape — so any "make the failing test pass" AC gets a second AC asking whether the SPEC ITSELF IS RIGHT) · VACUOUS FIXTURE (a fixture both candidate sources satisfy proves nothing) · MISSING ROW (state which flavour of nothing a dangling id produces) · INVISIBLE WRITER (schema defaults and computed columns have no assignment statement) · PRESENCE IS NOT EXECUTION (demand evidence a registered step RAN, not that it exists).
+Traps to cite by name (case law behind labels, one hop away in `{"help":"traps"}`): TESTS-ENCODE-THE-BUG (green spec may be holding defect in place; measurement assertion is highest-risk shape — so any "make failing test pass" AC gets second AC asking whether SPEC ITSELF IS RIGHT) · VACUOUS FIXTURE (fixture both candidate sources satisfy proves nothing) · MISSING ROW (state which flavour of nothing dangling id produces) · INVISIBLE WRITER (schema defaults and computed columns have no assignment statement) · PRESENCE IS NOT EXECUTION (demand evidence registered step RAN, not that it exists).
 
 ## Questions
 

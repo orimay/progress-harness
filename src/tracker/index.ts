@@ -255,15 +255,15 @@ function assertKnownSeedKeys(seedTasks: SeedTask[], path: string): void {
       if (directive) {
         throw new Error(
           `seedFromFile: seed key "${key}" on task ${index} ("${seed.title ?? ''}") in ${path} is ` +
-            'written by the loader itself and a literal one would be DROPPED — the row it links ' +
-            'to has no id until the seed is created. Name that row by its position in this file ' +
+            'written by loader itself and literal one would be DROPPED — row it links ' +
+            'to has no id until seed is created. Name that row by its position in this file ' +
             `instead: "${directive}".`,
         );
       }
       throw new Error(
         `seedFromFile: unknown seed key "${key}" on task ${index} ("${seed.title ?? ''}") in ` +
-          `${path} — nothing would write it. Fix the key, or add it to SEED_DIRECTIVE_KEYS ` +
-          '(index.ts) / OPTIONAL_KEYS (db/tasks.ts) if the loader should carry it.',
+          `${path} — nothing would write it. Fix key, or add it to SEED_DIRECTIVE_KEYS ` +
+          '(index.ts) / OPTIONAL_KEYS (db/tasks.ts) if loader should carry it.',
       );
     }
   }
@@ -652,8 +652,8 @@ async function main(): Promise<void> {
     if (cmd === 'pause') {
       requestStop(root);
       console.log(
-        'graceful stop REQUESTED — the in-flight triage message and task finish normally, then ' +
-          'no further lane worker is spawned and the session is allowed to end idle. Clear it ' +
+        'graceful stop REQUESTED — in-flight triage message and task finish normally, then ' +
+          'no further lane worker is spawned and session is allowed to end idle. Clear it ' +
           'with `guide resume`.',
       );
     } else {
@@ -725,7 +725,7 @@ async function main(): Promise<void> {
       else if (payload.captured === 0) console.log('sweep-transcript: nothing new.');
       else {
         console.log(
-          `sweep-transcript: captured ${payload.captured} message(s) the prompt hook missed — ${payload.ids
+          `sweep-transcript: captured ${payload.captured} message(s) prompt hook missed — ${payload.ids
             .map(id => `msg:${id}`)
             .join(', ')}. Triage via step '{}'.`,
         );
@@ -927,23 +927,23 @@ async function main(): Promise<void> {
     console.log('');
     console.log('Contract (task management rules):');
     console.log(
-      '  · One task, one subagent, one at a time: a started task is executed by a FRESH subagent,',
+      '  · One task, one subagent, one at a time: started task is executed by FRESH subagent,',
     );
-    console.log('    never in the main thread — the main thread only drives the step protocol.');
+    console.log('    never in main thread — main thread only drives step protocol.');
     console.log(
-      '  · Verify must NAME the exact target artifact + evidence (story id/URL/file+command)',
+      '  · Verify must NAME exact target artifact + evidence (story id/URL/file+command)',
     );
-    console.log('    — the surface the USER is looking at.');
+    console.log('    — surface USER is looking at.');
     console.log('  · Complete ONLY with fresh evidence produced against that named artifact.');
     console.log(
-      '  · A BUG is fixed test-first: write the test that reproduces it, watch it FAIL, then fix',
+      '  · BUG is fixed test-first: write test that reproduces it, watch it FAIL, then fix',
     );
-    console.log('    — the completion evidence names that test.');
+    console.log('    — completion evidence names that test.');
     console.log(
-      '  · Overlapping ask → merge/extend the existing item (via step protocol), not a new task.',
+      '  · Overlapping ask → merge/extend existing item (via step protocol), not new task.',
     );
     console.log(
-      '  · Respawning an umbrella → enumerate its old children first so nothing is lost.',
+      '  · Respawning umbrella → enumerate its old children first so nothing is lost.',
     );
     console.log('');
     console.log('Message extraction:');
@@ -951,11 +951,11 @@ async function main(): Promise<void> {
     console.log(
       '  · Finer ACs become subtasks; duplicates are deliberate re-asks, re-extract them in full.',
     );
-    console.log('  · Per extracted task, link as addressing the message — for EVERY task in it.');
+    console.log('  · Per extracted task, link as addressing message — for EVERY task in it.');
     console.log(
-      '  · A message stays unlinked ONLY if it implies zero work, and only after reading',
+      '  · Message stays unlinked ONLY if it implies zero work, and only after reading',
     );
-    console.log('    the previous message + its linked tasks for context.');
+    console.log('    previous message + its linked tasks for context.');
     if (process.env.GUIDE_ENGINE === 'mem') {
       await dumpMessages(db);
     }
@@ -1066,7 +1066,7 @@ async function main(): Promise<void> {
     } else if (result.outcome === WatchOutcome.empty) {
       console.log(
         `${result.outcome}: nothing for the ${result.role} lane — return now, do not wait. ` +
-          'Nothing is checked out to you and nothing will be lost: the next item spawns a fresh worker.',
+          'Nothing is checked out to you and nothing will be lost: next item spawns fresh worker.',
       );
       // The OTHER surface a returning worker reads last: it never reaches `complete`, and an empty
       // answer is a legitimate return, so the obstacle prompt has to live here too or that whole
@@ -1074,11 +1074,11 @@ async function main(): Promise<void> {
       printObstaclePrompt();
     } else if (result.outcome === WatchOutcome.conflict) {
       console.log(
-        `${result.outcome}: the tracker was too busy to answer — nothing was read. ` +
-          'Respawn this lane; it is transient, not a tracker that is down.',
+        `${result.outcome}: tracker was too busy to answer — nothing was read. ` +
+          'Respawn this lane; it is transient, not tracker that is down.',
       );
     } else if (result.outcome === WatchOutcome.error) {
-      console.log(`${result.outcome}: ${result.error ?? 'the check could not be made'}`);
+      console.log(`${result.outcome}: ${result.error ?? 'check could not be made'}`);
     } else {
       console.log(`${result.outcome}: ${JSON.stringify(payload.row)}`);
     }
@@ -1190,7 +1190,7 @@ async function main(): Promise<void> {
     resolved.requests.length > 0 ? resolved.requests : [undefined];
   if (requests.length > 1 && process.env.GUIDE_ENGINE !== 'mem') {
     console.log(
-      '⚠ one request per invocation — process one page at a time. Send the first request alone, read the response, then send the next.',
+      '⚠ one request per invocation — process one page at a time. Send first request alone, read response, then send next.',
     );
     throw new ExitSignal(1);
   }
@@ -1207,7 +1207,7 @@ async function main(): Promise<void> {
     if (chained && payload?.includes(LAST_TASK_TOKEN)) {
       if (lastCreated === undefined) {
         console.log(
-          `${LAST_TASK_TOKEN} names the task an earlier request in this chain created — no single earlier request created one.`,
+          `${LAST_TASK_TOKEN} names task earlier request in this chain created — no single earlier request created one.`,
         );
         code = 1;
         // This request is refused BEFORE running, so it did not run either — unlike the exit-code
@@ -1308,9 +1308,9 @@ export async function cliMain(): Promise<void> {
     // report's retry 3s later). So the engine's words are kept and the instruction is added.
     if (isRetryableConflict(err)) {
       console.error(
-        'RETRYABLE — the tracker is NOT down. Another guide-cli lane was mid-write when this one ' +
-          'connected; your request was never processed and nothing was written. Send the IDENTICAL ' +
-          'command again. Only treat the tracker as unreachable if it keeps failing.',
+        'RETRYABLE — tracker is NOT down. Another guide-cli lane was mid-write when this one ' +
+          'connected; your request was never processed and nothing was written. Send IDENTICAL ' +
+          'command again. Only treat tracker as unreachable if it keeps failing.',
       );
     }
     throw new ExitSignal(1);

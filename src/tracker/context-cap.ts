@@ -30,11 +30,11 @@ export function capBannerText(reading: {
   if (tokens < soft) return undefined;
   const k = (n: number) => `${Math.round(n / 1000)}K`;
   return [
-    `⚠ CONTEXT CAP (from the harness that runs you) — this session is at ${k(tokens)} tokens, past its ${k(soft)} cap.`,
-    'This is a COST cap, not your context window: every turn re-reads the whole session, and the account pays for all of it.',
-    'Finish ONLY the thought you are on — seconds of work, not a new direction. Then:',
+    `⚠ CONTEXT CAP (from harness that runs you) — this session is at ${k(tokens)} tokens, past its ${k(soft)} cap.`,
+    'This is COST cap, not your context window: every turn re-reads whole session, and account pays for all of it.',
+    'Finish ONLY thought you are on — seconds of work, not new direction. Then:',
     '  1. progress: what you did and found since your last entry, [finding]/[decision] included.',
     '  2. ONE {"page":"handoff","task":"<id>","text":"<the exact next step>"}, and return.',
-    `A fresh worker continues from your log. At ${k(hard)} the harness stops this run; anything unlogged is lost.`,
+    `Fresh worker continues from your log. At ${k(hard)} harness stops this run; anything unlogged is lost.`,
   ].join('\n');
 }

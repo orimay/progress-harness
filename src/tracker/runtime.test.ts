@@ -53,7 +53,7 @@ describe('TrackerRuntime (in-process)', () => {
     // from a successful write.
     const { code, stdout } = await runtime.call(['step', '-'], '');
     expect(code).toBe(1);
-    expect(stdout).toContain('read an EMPTY payload from stdin');
+    expect(stdout).toContain('read EMPTY payload from stdin');
     expect(stdout).toContain('NOTHING WAS WRITTEN');
     expect(stdout).not.toContain('STEP {');
   });

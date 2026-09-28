@@ -18,9 +18,9 @@ export interface Channel {
 
 const PARK_TEACHING = (guideCmd: string): string =>
   [
-    'Task needs USER decision? Do not ask in chat — park it as an embedded question:',
+    'Task needs USER decision? Do not ask in chat — park it as embedded question:',
     `  ${guideCmd} step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}'`,
-    'Write the ask to stand alone — user who answers may never have seen project. Decision, options, context in plain language.',
+    'Write ask to stand alone — user who answers may never have seen project. Decision, options, context in plain language.',
     `Reopens when answered: ${guideCmd} step '{"page":"answer","task":"<id>","question":"<qid>","answer":"..."}'`,
   ].join('\n');
 
@@ -50,9 +50,9 @@ export function injectedContext(opts: {
     '',
     `Counts: ${counts}`,
     '',
-    'Task needs USER decision? Park it on the task, do not ask in chat:',
+    'Task needs USER decision? Park it on task, do not ask in chat:',
     '  step \'{"page":"question","task":"<task id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}\'',
-    'Write the ask to stand alone: decision, options, context in plain language. Each answer → record on task (reopens for work): step \'{"page":"answer","task":"<id>","question":"<question id>","answer":"..."}\'.',
+    'Write ask to stand alone: decision, options, context in plain language. Each answer → record on task (reopens for work): step \'{"page":"answer","task":"<id>","question":"<question id>","answer":"..."}\'.',
     '',
     `Once all else drained, remaining questions go out as back-to-back ${opts.askTool} calls of at most 4 questions each, one after another with no work in between, until ZERO questions remain parked.`,
     '',
@@ -91,7 +91,7 @@ export function taskChangedBlock(opts: {
     // Never `step '{}'`: that is the pick-the-next-task page, and a worker holding a task is
     // forbidden to call it (one task per worker). The re-read has to NAME the task.
     `Re-read task (${opts.guideCmd} step '{"page":"show","task":"${target}"}') before next edit — plan was made against old wording.`,
-    'landed on YOUR task — unrelated message would have let you finish undisturbed. Treat it as a restart of this same task with the updated context, not extra scope.',
+    'landed on YOUR task — unrelated message would have let you finish undisturbed. Treat it as restart of this same task with updated context, not extra scope.',
   ].join('\n');
 }
 
@@ -180,7 +180,7 @@ export function agentStatusLine(opts: { counts: GuideCounts | null; live?: LiveA
   const prefix = 'progress-guide';
   const counts = opts.counts;
   if (!counts) {
-    return `${prefix} ⚠ AGENT STATE UNKNOWN — the tracker cannot be read, so whether anything is running is unknown.`;
+    return `${prefix} ⚠ AGENT STATE UNKNOWN — tracker cannot be read, so whether anything is running is unknown.`;
   }
   const queued = [
     counts.open > 0 ? `${counts.open} open${notDoneSuffix(counts)}` : '',
@@ -218,7 +218,7 @@ export function agentStatusLine(opts: { counts: GuideCounts | null; live?: LiveA
 export function stepBlock(opts: { guideCmd: string; stepOut: string }): string {
   return [
     'SESSION NOT COMPLETE — work this now (run via Bash: ' +
-      `${opts.guideCmd} step '<STEP JSON + fields>'; copy the STEP line from the page below):`,
+      `${opts.guideCmd} step '<STEP JSON + fields>'; copy STEP line from page below):`,
     '',
     opts.stepOut || '(guide step returned nothing)',
     '',
@@ -280,7 +280,7 @@ export function workerParentStepBlock(opts: {
   const { open, active, unprocessed } = opts.counts;
   const lines = [
     `SESSION NOT COMPLETE — open work (${open} open, ${active} in-progress, ${unprocessed} unprocessed)${notDoneSuffix(opts.counts)}. ` +
-      'Runtime delegates to guide-worker subagent — parent does NOT run guide steps itself, except ONE that names + starts the task it hands over.',
+      'Runtime delegates to guide-worker subagent — parent does NOT run guide steps itself, except ONE that names + starts task it hands over.',
     '',
   ];
   if (opts.roles && opts.roles.length > 0) {
@@ -307,8 +307,8 @@ export function workerParentStepBlock(opts: {
     return lines.join('\n');
   }
   lines.push(
-    'Spawn a FRESH "progress-guide:guide-worker" for NEXT task — one worker, ONE task.',
-    '  Spawn it in the FOREGROUND (run_in_background: false) and wait — the worker while it works. Task worker ALREADY running? Do not spawn second — wait for it and spend the wait on messages.',
+    'Spawn FRESH "progress-guide:guide-worker" for NEXT task — one worker, ONE task.',
+    '  Spawn it in FOREGROUND (run_in_background: false) and wait — worker while it works. Task worker ALREADY running? Do not spawn second — wait for it and spend wait on messages.',
     TASK_LANE_FOREGROUND_TRADEOFF,
   );
   if (opts.marker) {
@@ -331,7 +331,7 @@ export function workerParentStepBlock(opts: {
  * context with it, which is exactly what the fresh spawn prevents.
  */
 const ONE_TASK_PER_WORKER =
-  '  Task worker executes THAT ONE task and returns. Returning while other work open = NORMAL, not stall — keep spawning a fresh worker while open tasks remain; one at a time.';
+  '  Task worker executes THAT ONE task and returns. Returning while other work open = NORMAL, not stall — keep spawning fresh worker while open tasks remain; one at a time.';
 
 /**
  * WHAT THIS SENTENCE USED TO CLAIM, AND WHY IT NO LONGER MAY (task gh4c48g6k711mimdsp71).
@@ -348,14 +348,14 @@ const ONE_TASK_PER_WORKER =
  * waiter to close it.
  */
 const TASK_LANE_FOREGROUND_TRADEOFF =
-  '  Foreground ties you up for its whole run — user sees the worker. Mid-run messages: ' +
-  'NOT captured while you are held — hooks dont fire in a subagent and you make no tool calls of your own, so the client queues them and they are swept the moment your turn ends; ' +
-  'TRIAGE lane keeps converting whatever is ALREADY queued alongside the running worker; push channel tells that worker alone if triage changes its task. ' +
-  'New message WAITS by default unless it updates the running task (then re-read + re-plan); unrelated message lets the worker finish.';
+  '  Foreground ties you up for its whole run — user sees worker. Mid-run messages: ' +
+  'NOT captured while you are held — hooks dont fire in subagent and you make no tool calls of your own, so client queues them and they are swept the moment your turn ends; ' +
+  'TRIAGE lane keeps converting whatever is ALREADY queued alongside running worker; push channel tells that worker alone if triage changes its task. ' +
+  'New message WAITS by default unless it updates running task (then re-read + re-plan); unrelated message lets worker finish.';
 
 function taskBriefLines(guideCmd: string, stepOut?: string): string[] {
   const lines = [
-    '  BRIEF IT WITH THE TASK — spawn prompt without task id is defect. Worker starts with no conversation: prompt MUST carry task id, done-when, context.',
+    '  BRIEF IT WITH TASK — spawn prompt without task id is defect. Worker starts with no conversation: prompt MUST carry task id, done-when, context.',
     `    No id? ${guideCmd} step '{"role":"task"}' names + starts next task, prints DISPATCH brief.`,
   ];
   if (stepOut) {
@@ -372,7 +372,7 @@ function taskBriefLines(guideCmd: string, stepOut?: string): string[] {
  * the tracker (and resets the parent's continue budget), so it never lands here.
  */
 const WORKER_STAGNANT_VALVE =
-  'Worker returning without the tracker moving at all (identical counts, nothing completed/parked) → spawn one replacement. That one also unmoved → gate releases you to report the blocker to user — never loop re-spawns.';
+  'Worker returning without tracker moving at all (identical counts, nothing completed/parked) → spawn one replacement. That one also unmoved → gate releases you to report blocker to user — never loop re-spawns.';
 
 /**
  * Stop-hook visible release for the PARENT in WORKER mode: a replacement worker was spawned but
@@ -421,9 +421,9 @@ export function questionAskBlock(opts: {
 }): string {
   const { questions, feedback } = opts.counts;
   return [
-    `SESSION NOT COMPLETE — ${questions} question(s), ${feedback} feedback item(s) await the USER. Exit sequence.`,
+    `SESSION NOT COMPLETE — ${questions} question(s), ${feedback} feedback item(s) await USER. Exit sequence.`,
     '',
-    `Ask EVERY parked question before any other work: back-to-back ${opts.askTool} calls of at most 4 questions each (the tool's per-call cap), issued one after another with NO work in between, until zero questions remain parked — no answer is acted on until the queue is empty. Each must be answerable by someone who has never worked on this project — write standalone:`,
+    `Ask EVERY parked question before any other work: back-to-back ${opts.askTool} calls of at most 4 questions each (tool's per-call cap), issued one after another with NO work in between, until zero questions remain parked — no answer is acted on until queue is empty. Each must be answerable by someone who has never worked on this project — write standalone:`,
     "  · Lead with context: what task is, what's known, why user's call needed now.",
     "  · Choice? Concrete options + trade-offs, say what you recommend and why, don't presume answer.",
     '  · Plain user language: no task ids, page names, file paths, jargon — explain technical refs in clause.',
@@ -442,7 +442,7 @@ export function stagnantRelease(opts: {
 }): string {
   return [
     `progress-guide NON-STOP: ${opts.continues} blocked stops with no tracker progress — ` +
-      `releasing the stop. Open work remains (${opts.counts.open} open, ${opts.counts.active} in-progress): ` +
+      `releasing stop. Open work remains (${opts.counts.open} open, ${opts.counts.active} in-progress): ` +
       opts.guideCmd,
   ].join('\n');
 }
@@ -459,10 +459,10 @@ export function stagnantRelease(opts: {
  */
 export function heldElsewhereRelease(opts: { guideCmd: string; counts: GuideCounts }): string {
   return [
-    `progress-guide: task lane held by a worker outside this session (${opts.counts.open} open, ` +
-      `${opts.counts.active} in-progress) — nothing here to spawn or watch. Ending the turn; the next ` +
-      'real signal (a new message, or a task-notification from a worker this session spawned) is what ' +
-      `resumes it, not a check-back. ${opts.guideCmd} step '{"role":"task"}' re-surfaces the same task ` +
+    `progress-guide: task lane held by worker outside this session (${opts.counts.open} open, ` +
+      `${opts.counts.active} in-progress) — nothing here to spawn or watch. Ending turn; next ` +
+      'real signal (new message, or task-notification from worker this session spawned) is what ' +
+      `resumes it, not check-back. ${opts.guideCmd} step '{"role":"task"}' re-surfaces same task ` +
       'once it is free, if this session is what picks it back up.',
   ].join('\n');
 }
@@ -478,10 +478,10 @@ export function heldElsewhereRelease(opts: { guideCmd: string; counts: GuideCoun
 export function stopRequestedRelease(opts: { guideCmd: string; counts: GuideCounts }): string {
   return [
     'progress-guide: GRACEFUL STOP requested — not spawning any lane worker. Whatever was in ' +
-      'flight finishes and lands its own writes; nothing was interrupted. Left on the board: ' +
+      'flight finishes and lands its own writes; nothing was interrupted. Left on board: ' +
       `${opts.counts.open} open, ${opts.counts.active} in-progress, ${opts.counts.unprocessed} ` +
-      'unprocessed message(s). Ending the turn idle. Resume the lanes with ' +
-      `\`${opts.guideCmd} resume\` (or the stop button in the Progress Harness UI).`,
+      'unprocessed message(s). Ending turn idle. Resume lanes with ' +
+      `\`${opts.guideCmd} resume\` (or stop button in Progress Harness UI).`,
   ].join('\n');
 }
 
@@ -508,8 +508,8 @@ export function hardCeilingRelease(opts: { guideCmd: string; continues: number }
  * releases on coarse counts and cannot see whether the repo already answers the question.
  */
 const ASK_LAST_RESORT =
-  'Before ANY question, check whether the codebase already answers it (read components/tests/docs touching it). ' +
-  'Reserve interactive ask for a decision only the user can make (preference/priority/intent) AND that blocks all remaining work; ' +
+  'Before ANY question, check whether codebase already answers it (read components/tests/docs touching it). ' +
+  'Reserve interactive ask for decision only user can make (preference/priority/intent) AND that blocks all remaining work; ' +
   'everything else PARKED. While work open, answer = keep dispatching workers, not ask. Being permitted to ask is not evidence asking warranted.';
 
 /** Ask-guard block: a user question was attempted while actionable work remains. */
@@ -518,9 +518,9 @@ export function askGuardBlock(opts: { guideCmd: string; counts: GuideCounts }): 
   return [
     `BLOCKED: question to user attempted with open work (${open} open, ${active} in-progress, ${unprocessed} unprocessed).`,
     '',
-    'Task needs USER decision? Instead of asking now, park it as an embedded question:',
+    'Task needs USER decision? Instead of asking now, park it as embedded question:',
     '  step \'{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}\'',
-    'Write the ask to stand alone: decision, options, context in plain language.',
+    'Write ask to stand alone: decision, options, context in plain language.',
     'Task non-actionable until answered; reopens when answered (step \'{"page":"answer","task":"<id>","question":"<qid>","answer":"..."}\'). Then keep draining open work.',
     '',
     'Parking does NOT unlock this tool, nor does parked question: questions asked only when NO open and NO in-progress task remains. Park it, keep working board.',
@@ -537,11 +537,11 @@ export function workerAskGuardBlock(opts: { guideCmd: string; counts: GuideCount
   const { open, active, unprocessed } = opts.counts;
   return [
     `BLOCKED: question to user attempted with open work (${open} open, ${active} in-progress, ${unprocessed} unprocessed). Runtime delegates to guide-worker — parent does NOT run guide steps itself.`,
-    'Wait for the running worker, or spawn a FRESH "progress-guide:guide-worker" for the next task if the last one returned — open work is workers\' job, one task per worker.',
+    'Wait for running worker, or spawn FRESH "progress-guide:guide-worker" for next task if last one returned — open work is workers\' job, one task per worker.',
     ...taskBriefLines(opts.guideCmd),
-    'Task needs USER decision? Worker cannot finish it now — park it as an embedded question:',
+    'Task needs USER decision? Worker cannot finish it now — park it as embedded question:',
     '  step \'{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>"}\'',
-    'Write the ask to stand alone: decision, options, context in plain language.',
+    'Write ask to stand alone: decision, options, context in plain language.',
     'Task non-actionable until answered; reopens when parent records answer (step \'{"page":"answer","task":"<id>","question":"<qid>","answer":"..."}\').',
     'Only parent asks, only when board drained: parked question does not unlock this guard — keep workers going, do not interrupt for it.',
     ASK_LAST_RESORT,
@@ -570,8 +570,8 @@ export function editGuardBlock(opts: {
   const { open } = opts.counts;
   return [
     `BLOCKED: ${opts.tool} was attempted with NO task in progress (${open} open, 0 in-progress).`,
-    ...(opts.trackerRoot ? [`These counts are from the tracker at: ${opts.trackerRoot}`] : []),
-    'Every file change must belong to an in_progress task — invisible to tracker otherwise: nothing to review, resume, or record.',
+    ...(opts.trackerRoot ? [`These counts are from tracker at: ${opts.trackerRoot}`] : []),
+    'Every file change must belong to in_progress task — invisible to tracker otherwise: nothing to review, resume, or record.',
     ...(opts.worker
       ? [
           'Runtime delegates execution to subagent: spawn FRESH "progress-guide:guide-worker" for next open task instead of editing here — one task per worker. It starts task and does this edit under it.',
@@ -612,8 +612,8 @@ const LANE_FALLBACK: Partial<Record<WorkerRole, string>> = {
 
 const LANE_DUTY: Record<WorkerRole, string> = {
   triage:
-    'turns unprocessed messages into tasks and verifies fulfillment-ready work until the message queue is clear — never executes a task',
-  task: 'executes EXACTLY ONE task, returns — never triages the message queue',
+    'turns unprocessed messages into tasks and verifies fulfillment-ready work until message queue is clear — never executes task',
+  task: 'executes EXACTLY ONE task, returns — never triages message queue',
 };
 
 /**
@@ -672,7 +672,7 @@ function laneSpawnLines(opts: {
   if (taskLaneResumed) {
     lines.push(
       'In-progress task has NO worker on it (liveness probe found none in ANY session; worker died/session gone) though tracker shows checked out. ' +
-        'Task lane FREE — spawning below RESUMES abandoned task, NOT a second worker. Do not wait; none there.',
+        'Task lane FREE — spawning below RESUMES abandoned task, NOT second worker. Do not wait; none there.',
       '',
     );
   }
@@ -682,7 +682,7 @@ function laneSpawnLines(opts: {
   if (triageLaneResumed) {
     lines.push(
       'Checked-out message has NO triage worker on it (probe found none; run died/never spawned) though tracker shows checked out. ' +
-        'Triage lane FREE — spawning below RESUMES abandoned message, NOT a second worker. Do not wait; none there.',
+        'Triage lane FREE — spawning below RESUMES abandoned message, NOT second worker. Do not wait; none there.',
       '',
     );
   }
@@ -693,17 +693,17 @@ function laneSpawnLines(opts: {
   // there is no dead run to read, and the line would be noise on the common path.
   if (taskLaneResumed || triageLaneResumed) {
     lines.push(
-      'The dead run may have LANDED writes before it died — brief the replacement to read them FIRST: ' +
+      'Dead run may have LANDED writes before it died — brief replacement to read them FIRST: ' +
         `${opts.guideCmd} step '{"page":"writes","actor":"<dead session id>"}'.` +
-        ' Every row there COMMITTED (do not re-send it); a call not listed never landed. A subagent shares its parent session id, so drop "actor" unless the dead run was in another session.',
+        ' Every row there COMMITTED (do not re-send it); call not listed never landed. Subagent shares its parent session id, so drop "actor" unless dead run was in another session.',
       '',
     );
   }
   if (roles.length > 0) {
     lines.push(
       roles.length > 1
-        ? 'Spawn a FRESH worker for BOTH lanes CONCURRENTLY — both Task calls go out in the same message, so triage converts queue while execution runs:'
-        : 'Spawn a FRESH worker for the lane that has work:',
+        ? 'Spawn FRESH worker for BOTH lanes CONCURRENTLY — both Task calls go out in same message, so triage converts queue while execution runs:'
+        : 'Spawn FRESH worker for lane that has work:',
     );
   }
   for (const role of roles) {
@@ -725,21 +725,21 @@ function laneSpawnLines(opts: {
   if (roles.length > 0) {
     if (roles.includes('task')) {
       lines.push(
-        '  Run the TASK lane in the FOREGROUND (run_in_background: false) and wait — one subagent per task, user watches worker. Completion gate holds session open while work remains.',
+        '  Run TASK lane in FOREGROUND (run_in_background: false) and wait — one subagent per task, user watches worker. Completion gate holds session open while work remains.',
         TASK_LANE_FOREGROUND_TRADEOFF,
       );
     }
     if (roles.includes('triage')) {
-      lines.push(`  Run the TRIAGE lane ${TRIAGE_SPAWN_BACKGROUND}`, TRIAGE_LANE_BACKGROUND_RULE);
+      lines.push(`  Run TRIAGE lane ${TRIAGE_SPAWN_BACKGROUND}`, TRIAGE_LANE_BACKGROUND_RULE);
     }
     lines.push(
       '  Never run two workers of SAME role on one tracker; one worker at a time per lane.',
       '  Workers do work: you do not execute tasks or edit files. Message lands (step or PreToolUse announces)? ' +
-        `spawn the TRIAGE lane for it ${TRIAGE_SPAWN_BACKGROUND}`,
+        `spawn TRIAGE lane for it ${TRIAGE_SPAWN_BACKGROUND}`,
     );
     if (roles.includes('task')) {
       lines.push(
-        '  Each task gets a FRESH task worker: never continue returned one with more work. Worker starts from nothing but brief + guide-cli — keeps leftover context out of next task.',
+        '  Each task gets FRESH task worker: never continue returned one with more work. Worker starts from nothing but brief + guide-cli — keeps leftover context out of next task.',
       );
     }
   }
@@ -772,7 +772,7 @@ function taskLaneRunningLines(
   taskWorkerLive?: boolean,
 ): string[] {
   return [
-    'A task worker is ALREADY running — wait for it and spend the wait on messages. No second task worker: one task, one worker.',
+    'Task worker is ALREADY running — wait for it and spend wait on messages. No second task worker: one task, one worker.',
     ...(heldBy
       ? [
           `  ${HOLD_INSTRUCTION(guideCmd)}`,
@@ -782,16 +782,16 @@ function taskLaneRunningLines(
       : taskWorkerLive === true
         ? [
             `  ${HOLD_INSTRUCTION(guideCmd)}`,
-            `  OWNER ALIVE — a "${WORKER_AGENT.task}" process is running RIGHT NOW (liveness sentinel in .guide/, owner pid answers signal 0). ` +
-              'No wait record names the task, so the gate cannot say WHICH task it holds — but it is a live worker, not a corpse. ' +
-              'Do NOT brief anyone to resume this task: two workers in one tree interleave edits and one commits the other half-written.',
-            '  RECORD THE WAIT so the gate can name it (and so a worker that dies is detectable): ' +
+            `  OWNER ALIVE — "${WORKER_AGENT.task}" process is running RIGHT NOW (liveness sentinel in .guide/, owner pid answers signal 0). ` +
+              'No wait record names task, so gate cannot say WHICH task it holds — but it is live worker, not corpse. ' +
+              'Do NOT brief anyone to resume this task: two workers in one tree interleave edits and one commits other half-written.',
+            '  RECORD WAIT so gate can name it (and so worker that dies is detectable): ' +
               WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>'),
           ]
         : [
-            '  RESUME PATH — no wait record vouches for a running task worker, and no live one was observed: task abandoned, not worked. ' +
-              `Spawn ONE fresh "${WORKER_AGENT.task}" now, brief with that task (${guideCmd} step '{"role":"task"}' names it). Not a second worker.`,
-            '  RECORD THE WAIT so gate stops repeating this: `active` is tracker checkout, not liveness. ' +
+            '  RESUME PATH — no wait record vouches for running task worker, and no live one was observed: task abandoned, not worked. ' +
+              `Spawn ONE fresh "${WORKER_AGENT.task}" now, brief with that task (${guideCmd} step '{"role":"task"}' names it). Not second worker.`,
+            '  RECORD WAIT so gate stops repeating this: `active` is tracker checkout, not liveness. ' +
               `Say who you spawned on which task, then hold: ${WAIT_RECORD_COMMAND(`"${WORKER_AGENT.task}"`, '<TASK-ID>')}`,
           ]),
   ];
@@ -835,8 +835,8 @@ const WAIT_RECORD_COMMAND = (agent: string, task: string): string =>
  */
 const HOLD_INSTRUCTION = (_guideCmd: string): string =>
   'HOLD — end your turn, idle. Do NOT re-announce ("still waiting" is spam you pay for), do NOT poll, ' +
-  'do NOT open a bounded wait: an idle turn costs nothing and loses nothing. ' +
-  "The task worker's return wakes you; a message the user types is swept into the queue and this gate reads it on the next fire.";
+  'do NOT open bounded wait: idle turn costs nothing and loses nothing. ' +
+  "Task worker's return wakes you; message user types is swept into queue and this gate reads it on next fire.";
 
 /**
  * The REPEAT wait: the previous stop already rendered the wait block and the tracker has not moved
@@ -861,10 +861,10 @@ export function waitReminderLine(opts: { guideCmd: string; counts: GuideCounts }
  */
 function triageLaneRunningLines(guideCmd: string): string[] {
   return [
-    'A triage worker is ALREADY running — it holds the message it checked out (one message, one worker). No second worker.',
-    '  Triage = short lane, returns on own, gate fires again to name next lane. Message landing meanwhile = next triage run, not a second one now.',
+    'Triage worker is ALREADY running — it holds message it checked out (one message, one worker). No second worker.',
+    '  Triage = short lane, returns on own, gate fires again to name next lane. Message landing meanwhile = next triage run, not second one now.',
     '  RESUME PATH — if NO triage worker is actually running (never spawned / returned without processing), message abandoned: ' +
-      `spawn ONE fresh "${WORKER_AGENT.triage}" (${guideCmd} step '{"role":"triage"}' names it). Resumes abandoned message — not a second worker.`,
+      `spawn ONE fresh "${WORKER_AGENT.triage}" (${guideCmd} step '{"role":"triage"}' names it). Resumes abandoned message — not second worker.`,
   ];
 }
 
@@ -899,10 +899,10 @@ function triageLaneRunningLines(guideCmd: string): string[] {
  * tells the running task worker if triage changed the task under it.
  */
 const TRIAGE_SPAWN_BACKGROUND =
-  'in the BACKGROUND (run_in_background: true) — do NOT wait for it, so you stay free for the FOREGROUND task lane while queue converts.';
+  'in BACKGROUND (run_in_background: true) — do NOT wait for it, so you stay free for FOREGROUND task lane while queue converts.';
 
 const TRIAGE_LANE_BACKGROUND_RULE =
-  '  Both lanes therefore go out in ONE message and run side by side: task worker watched, triage not waited on. Triage checks table once, works AT MOST one message, returns — an empty table means it returns at once, it never waits — writes only to tracker; push channel tells running task worker if triage changes its task.';
+  '  Both lanes therefore go out in ONE message and run side by side: task worker watched, triage not waited on. Triage checks table once, works AT MOST one message, returns — empty table means it returns at once, it never waits — writes only to tracker; push channel tells running task worker if triage changes its task.';
 
 /**
  * ONE ITEM PER WAKE — the triage lane's contract, in the words the worker itself reads.
@@ -914,10 +914,10 @@ const TRIAGE_LANE_BACKGROUND_RULE =
  */
 export const TRIAGE_ONE_ITEM_RULE =
   'TRIAGE lane = one item per wake: check table once, work AT MOST one message, ' +
-  'return the moment it resolves. Nothing in the table = return IMMEDIATELY; never wait for one to arrive, ' +
-  'not on a timer, not on a bounded watch, not on anything. Never reach into queue for second message. ' +
-  'Being SHOWN next page = not a reason to work it — queued FULFILLMENT included: leave it, it is picked up next wake. ' +
-  'A fresh worker is spawned for the next item the moment one exists.';
+  'return the moment it resolves. Nothing in table = return IMMEDIATELY; never wait for one to arrive, ' +
+  'not on timer, not on bounded watch, not on anything. Never reach into queue for second message. ' +
+  'Being SHOWN next page = not reason to work it — queued FULFILLMENT included: leave it, it is picked up next wake. ' +
+  'Fresh worker is spawned for next item the moment one exists.';
 
 /**
  * THE TASK LANE'S HALF OF ONE-ITEM-ONE-WORKER, in the words the held worker reads.
@@ -931,7 +931,7 @@ export const TRIAGE_ONE_ITEM_RULE =
  */
 const TASK_OWN_CHECKOUT_RULE =
   'Page above = task ALREADY checked out to your lane, NOT new assignment (gate renders read-only, starts nothing). ' +
-  'If NOT the task you were briefed for, you were not handed it — you must not adopt it: say so, return, stop. ' +
+  'If NOT task you were briefed for, you were not handed it — you must not adopt it: say so, return, stop. ' +
   'Do not argue block turn after turn — budgeted, ends by itself. File what you saw: {"page":"enrich","task":"<id>","note":"<gate showed vs briefed>"}.';
 
 export function workerStepBlock(opts: {
@@ -962,9 +962,9 @@ export function workerStepBlock(opts: {
 /** Worker release: only user-awaiting questions remain — the worker returns, the parent asks. */
 export function workerDeferQuestions(opts: { guideCmd: string }): string {
   return [
-    'WORKER STOP — only user-awaiting questions remain and you cannot ask the user. ' +
-      `Park any pending decision as an embedded question (${opts.guideCmd} step '{"page":"question",...}') and return this to the parent — ` +
-      'the parent asks the user and records the answers.',
+    'WORKER STOP — only user-awaiting questions remain and you cannot ask user. ' +
+      `Park any pending decision as embedded question (${opts.guideCmd} step '{"page":"question",...}') and return this to parent — ` +
+      'parent asks user and records answers.',
   ].join('\n');
 }
 
@@ -972,7 +972,7 @@ export function workerDeferQuestions(opts: { guideCmd: string }): string {
 export function workerDeferFailClosed(opts: { countsExit: number; countsOutput: string }): string {
   return [
     'WORKER STOP — guide-cli is unreachable and you cannot verify open work. ' +
-      `Do not fabricate progress. Return this to the parent (counts exit ${opts.countsExit}):\n\n${opts.countsOutput || '(no output)'}`,
+      `Do not fabricate progress. Return this to parent (counts exit ${opts.countsExit}):\n\n${opts.countsOutput || '(no output)'}`,
   ].join('\n');
 }
 
@@ -983,7 +983,7 @@ export function workerDeferStagnant(opts: {
   continues: number;
 }): string {
   return [
-    `WORKER STOP — ${opts.continues} blocked stops with no tracker progress. Return to the parent; ` +
+    `WORKER STOP — ${opts.continues} blocked stops with no tracker progress. Return to parent; ` +
       `open work remains (${opts.counts.open} open, ${opts.counts.active} in-progress): ${opts.guideCmd}`,
   ].join('\n');
 }
@@ -991,11 +991,11 @@ export function workerDeferStagnant(opts: {
 /** Worker block: a subagent attempted to ask the user — it must park instead and return. */
 export function workerAskAttemptBlock(opts: { guideCmd: string }): string {
   return [
-    'BLOCKED: a worker subagent cannot ask the user — only the parent can.',
+    'BLOCKED: worker subagent cannot ask user — only parent can.',
     '',
     PARK_TEACHING(opts.guideCmd),
     '',
-    'Park the decision and return to the parent; the parent asks the user in one batch and records the answers.',
+    'Park decision and return to parent; parent asks user in one batch and records answers.',
   ].join('\n');
 }
 
@@ -1018,7 +1018,7 @@ export function workerFoldContext(opts: {
   const laneRule =
     opts.role === 'triage'
       ? TRIAGE_ONE_ITEM_RULE
-      : 'TASK LANE: work the ONE task you were briefed for — complete it or park every decision on it, then return. Never pick a second task, never triage the message queue.';
+      : 'TASK LANE: work ONE task you were briefed for — complete it or park every decision on it, then return. Never pick second task, never triage message queue.';
   return [
     '[progress-guide] WORKER — conversation folded; your lane standing order is preserved below:',
     '',
@@ -1028,7 +1028,7 @@ export function workerFoldContext(opts: {
     `Stay in lane: "role":"${opts.role}" in every step call (${opts.guideCmd} step '{"role":"${opts.role}"}').`,
     laneRule,
     '',
-    'Cannot ask the user. Park decisions as embedded questions (step \'{"page":"question",...}\'); return to the parent when your lane is done or the tracker is broken.',
+    'Cannot ask user. Park decisions as embedded questions (step \'{"page":"question",...}\'); return to parent when your lane is done or tracker is broken.',
   ].join('\n');
 }
 
@@ -1060,8 +1060,8 @@ export function workerDelegateContext(opts: {
           triaging: opts.triaging,
         })
       : [
-          'Spawn a FRESH "progress-guide:guide-worker", briefed ONE task.',
-          '  Spawn it in the FOREGROUND (run_in_background: false) and wait — the worker while it works. Task worker ALREADY running? Do not spawn second — wait for it and spend the wait on messages.',
+          'Spawn FRESH "progress-guide:guide-worker", briefed ONE task.',
+          '  Spawn it in FOREGROUND (run_in_background: false) and wait — worker while it works. Task worker ALREADY running? Do not spawn second — wait for it and spend wait on messages.',
           TASK_LANE_FOREGROUND_TRADEOFF,
           `  Open task with exact first line: ${opts.marker}`,
           ...taskBriefLines(opts.guideCmd),
@@ -1070,7 +1070,7 @@ export function workerDelegateContext(opts: {
   return [
     '=== GUIDE (auto-injected — WORKER MODE) ===',
     '',
-    "Delegate guide work to WORKER subagents. Do NOT run guide steps yourself — the ONE exception: one step that names + starts next task, whose DISPATCH brief you hand to worker. Dispatching = yours; executing = worker's.",
+    "Delegate guide work to WORKER subagents. Do NOT run guide steps yourself — ONE exception: one step that names + starts next task, whose DISPATCH brief you hand to worker. Dispatching = yours; executing = worker's.",
     '',
     // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
     `Counts: ${opts.countsOut || '(guide-cli unavailable)'}`,

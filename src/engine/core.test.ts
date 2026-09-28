@@ -293,7 +293,7 @@ describe('onStop', () => {
       nextContinues: 1,
       askMode: true,
     });
-    expect(r.action === 'block' && r.message).toContain('await the USER');
+    expect(r.action === 'block' && r.message).toContain('await USER');
     expect(r.action === 'block' && r.message).toContain('AskUserQuestion');
     expect(r.action === 'block' && r.message).toContain('Do NOT stop while questions remain');
     expect(r.action === 'block' && r.message).toContain('"page":"answer"');
@@ -348,7 +348,7 @@ describe('onStop', () => {
     });
     expect(r).toMatchObject({ action: 'block', reason: 'step', nextContinues: 1 });
     expect(r.action === 'block' && r.message).toContain('guide-worker');
-    expect(r.action === 'block' && r.message).toContain('Spawn a FRESH');
+    expect(r.action === 'block' && r.message).toContain('Spawn FRESH');
     expect(r.action === 'block' && r.message).toContain('exact first line: [marker]');
     expect(r.action === 'block' && r.message).not.toContain('run via Bash');
   });
@@ -481,7 +481,7 @@ describe('onStop', () => {
       ],
     });
     expect(r).toMatchObject({ action: 'release', reason: 'held-elsewhere' });
-    expect(r.action === 'release' && r.message).toContain('held by a worker outside this session');
+    expect(r.action === 'release' && r.message).toContain('held by worker outside this session');
   });
 
   it('still releases via held-elsewhere, not the generic stagnant ceiling, however high continues climbs', () => {
@@ -597,13 +597,13 @@ describe('onAskGuard', () => {
   it('blocks while actionable work remains and teaches the park-as-question protocol', () => {
     const r = guard({ ...done, open: 2 });
     expect(r.action).toBe('block');
-    expect(r.action === 'block' && r.message).toContain('park it as an embedded question');
+    expect(r.action === 'block' && r.message).toContain('park it as embedded question');
     expect(r.action === 'block' && r.message).toContain('"page":"question"');
-    expect(r.action === 'block' && r.message).toContain('Write the ask to stand alone');
+    expect(r.action === 'block' && r.message).toContain('Write ask to stand alone');
     // What the block PROMISES has to match what the guard now does: parking is how the decision
     // is recorded, NOT a way to unlock this tool early.
     expect(r.action === 'block' && r.message).toContain('Parking does NOT unlock this tool');
-    expect(r.action === 'block' && r.message).not.toContain('while ANY question awaits an answer');
+    expect(r.action === 'block' && r.message).not.toContain('while ANY question awaits answer');
   });
 
   it('allows when only questions remain (asking is how they resolve)', () => {
@@ -715,7 +715,7 @@ describe('onAskGuard', () => {
     const r = guard({ ...done, open: 2, questions: 0 }, 0, '', true);
     expect(r).toMatchObject({ action: 'block' });
     expect(r.action === 'block' && r.message).toContain(
-      'check whether the codebase already answers it',
+      'check whether codebase already answers it',
     );
   });
 
@@ -731,9 +731,9 @@ describe('onAskGuard', () => {
   it('teaches check-the-codebase-first and asks-are-the-users-alone in the inline block', () => {
     const r = guard({ ...done, open: 2 });
     expect(r.action === 'block' && r.message).toContain(
-      'check whether the codebase already answers it',
+      'check whether codebase already answers it',
     );
-    expect(r.action === 'block' && r.message).toContain('only the user can make');
+    expect(r.action === 'block' && r.message).toContain('only user can make');
     expect(r.action === 'block' && r.message).toContain('keep dispatching workers');
   });
 
@@ -747,9 +747,9 @@ describe('onAskGuard', () => {
       channel,
     });
     expect(r.action === 'block' && r.message).toContain(
-      'check whether the codebase already answers it',
+      'check whether codebase already answers it',
     );
-    expect(r.action === 'block' && r.message).toContain('only the user can make');
+    expect(r.action === 'block' && r.message).toContain('only user can make');
   });
 
   it('fails closed when the tracker is unreachable', () => {
@@ -777,11 +777,11 @@ describe('onAskGuard', () => {
     });
     expect(r.action).toBe('block');
     expect(r.action === 'block' && r.message).toContain('guide-worker');
-    expect(r.action === 'block' && r.message).toContain('Wait for the running worker');
+    expect(r.action === 'block' && r.message).toContain('Wait for running worker');
     expect(r.action === 'block' && r.message).toContain('one task per worker');
-    expect(r.action === 'block' && r.message).toContain('spawn a FRESH');
+    expect(r.action === 'block' && r.message).toContain('spawn FRESH');
     expect(r.action === 'block' && r.message).toContain('does not unlock this guard');
-    expect(r.action === 'block' && r.message).not.toContain('while ANY question awaits an answer');
+    expect(r.action === 'block' && r.message).not.toContain('while ANY question awaits answer');
   });
 
   it('keeps the inline block when delegation is disabled, even on a subagent-capable runtime', () => {
@@ -794,7 +794,7 @@ describe('onAskGuard', () => {
       channel,
     });
     expect(r.action).toBe('block');
-    expect(r.action === 'block' && r.message).toContain('park it as an embedded question');
+    expect(r.action === 'block' && r.message).toContain('park it as embedded question');
     expect(r.action === 'block' && r.message).not.toContain('guide-worker');
   });
 });
@@ -862,7 +862,7 @@ describe('onEditGuard', () => {
     });
     expect(r.action).toBe('block');
     expect(r.action === 'block' && r.message).toContain(
-      'These counts are from the tracker at: /work/project',
+      'These counts are from tracker at: /work/project',
     );
   });
 
@@ -893,7 +893,7 @@ describe('injectedContext', () => {
     expect(text).toContain('back-to-back AskUserQuestion calls of at most 4 questions each');
     expect(text).toContain('until ZERO questions remain parked');
     expect(text).not.toContain('in one batch');
-    expect(text).toContain('Write the ask to stand alone');
+    expect(text).toContain('Write ask to stand alone');
   });
 
   it('falls back to placeholders when guide-cli output is missing', () => {
@@ -936,7 +936,7 @@ describe('workerParentStepBlock', () => {
       counts: { ...done, open: 3 },
       marker: '[marker]',
     });
-    expect(text).toContain('Spawn it in the FOREGROUND (run_in_background: false)');
+    expect(text).toContain('Spawn it in FOREGROUND (run_in_background: false)');
     expect(text).toContain('ALREADY running');
   });
 
@@ -948,7 +948,7 @@ describe('workerParentStepBlock', () => {
     });
     expect(text).toContain('FRESH');
     expect(text).toContain('ONE task');
-    expect(text).not.toContain('continue the guide loop');
+    expect(text).not.toContain('continue guide loop');
     expect(text).not.toContain('until no actionable work remains');
   });
 
@@ -959,7 +959,7 @@ describe('workerParentStepBlock', () => {
       marker: '[marker]',
     });
     expect(text).toContain('NORMAL');
-    expect(text).toContain('keep spawning a fresh worker while open tasks remain');
+    expect(text).toContain('keep spawning fresh worker while open tasks remain');
   });
 
   it('keeps the stagnant valve pinned to genuine no-tracker-progress, not to a finished task', () => {
@@ -968,8 +968,8 @@ describe('workerParentStepBlock', () => {
       counts: { ...done, open: 3 },
       marker: '[marker]',
     });
-    expect(text).toContain('without the tracker moving at all');
-    expect(text).toContain('report the blocker');
+    expect(text).toContain('without tracker moving at all');
+    expect(text).toContain('report blocker');
   });
 });
 
@@ -1070,8 +1070,8 @@ describe('workerDelegateContext', () => {
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
-    expect(text).toContain('Spawn it in the FOREGROUND (run_in_background: false)');
-    expect(text).toContain('the worker while it works');
+    expect(text).toContain('Spawn it in FOREGROUND (run_in_background: false)');
+    expect(text).toContain('worker while it works');
     expect(text).not.toContain('run_in_background: true');
     expect(text).toContain('ALREADY running');
   });
@@ -1083,8 +1083,8 @@ describe('workerDelegateContext', () => {
       marker: '[marker]',
     });
     expect(text).toContain('ONE task');
-    expect(text).toContain('keep spawning a fresh worker while open tasks remain');
-    expect(text).not.toContain('run the guide loop');
+    expect(text).toContain('keep spawning fresh worker while open tasks remain');
+    expect(text).not.toContain('run guide loop');
   });
 
   it('mentions the parent-only ask batch and the marker line', () => {
@@ -1125,7 +1125,7 @@ describe('two-worker parent context', () => {
     expect(triageOnly).not.toContain('"role":"task"');
     // guide-worker is named ONLY as the triage lane's fallback, never as a second lane to run.
     expect(triageOnly).toContain('"progress-guide:guide-worker" for this lane instead');
-    expect(triageOnly).not.toContain('it never triages the message queue');
+    expect(triageOnly).not.toContain('it never triages message queue');
   });
 
   it('keeps the single-worker wording when no roles are given', () => {
@@ -1165,11 +1165,11 @@ describe('two-worker parent context', () => {
     });
     for (const text of [stop, context]) {
       expect(text).toContain('EXACTLY ONE task');
-      expect(text).toContain('keep spawning a fresh worker while open tasks remain');
-      expect(text).toContain('Run the TASK lane in the FOREGROUND (run_in_background: false)');
+      expect(text).toContain('keep spawning fresh worker while open tasks remain');
+      expect(text).toContain('Run TASK lane in FOREGROUND (run_in_background: false)');
       // Scoped to the TASK lane: triage is backgrounded in this very text, so a bare
       // `not.toContain('run_in_background: true')` would assert the wrong lane's rule.
-      expect(text).not.toContain('TASK lane in the BACKGROUND');
+      expect(text).not.toContain('TASK lane in BACKGROUND');
     }
   });
 
@@ -1184,17 +1184,17 @@ describe('two-worker parent context', () => {
       marker: '[marker]',
       roles: ['triage', 'task'],
     });
-    expect(text).toContain('Run the TASK lane in the FOREGROUND (run_in_background: false)');
-    expect(text).toContain('Run the TRIAGE lane in the BACKGROUND (run_in_background: true)');
-    expect(text).toContain('do NOT wait for it, so you stay free for the FOREGROUND task lane');
+    expect(text).toContain('Run TASK lane in FOREGROUND (run_in_background: false)');
+    expect(text).toContain('Run TRIAGE lane in BACKGROUND (run_in_background: true)');
+    expect(text).toContain('do NOT wait for it, so you stay free for FOREGROUND task lane');
     expect(text).toContain(
-      'spawn the TRIAGE lane for it in the BACKGROUND (run_in_background: true)',
+      'spawn TRIAGE lane for it in BACKGROUND (run_in_background: true)',
     );
     expect(text).toContain('Both lanes therefore go out in ONE message and run side by side');
-    expect(text).toContain('Each task gets a FRESH task worker');
+    expect(text).toContain('Each task gets FRESH task worker');
     // Positive count, not "at least one": the background clause is single-sourced, and both triage
     // spawn directives in this text must carry it — no more, no fewer.
-    expect(text.split('in the BACKGROUND (run_in_background: true)').length - 1).toBe(2);
+    expect(text.split('in BACKGROUND (run_in_background: true)').length - 1).toBe(2);
     expect(text.split('run_in_background: false').length - 1).toBe(1);
   });
 
@@ -1206,8 +1206,8 @@ describe('two-worker parent context', () => {
       marker: '[marker]',
       roles: ['triage', 'task'],
     });
-    expect(text).toContain('Run the TRIAGE lane in the BACKGROUND (run_in_background: true)');
-    expect(text).toContain('Run the TASK lane in the FOREGROUND (run_in_background: false)');
+    expect(text).toContain('Run TRIAGE lane in BACKGROUND (run_in_background: true)');
+    expect(text).toContain('Run TASK lane in FOREGROUND (run_in_background: false)');
   });
 
   // Triage-only: the lane still names its own placement, because this is the text the parent reads
@@ -1219,7 +1219,7 @@ describe('two-worker parent context', () => {
       marker: '[marker]',
       roles: ['triage'],
     });
-    expect(text).toContain('Run the TRIAGE lane in the BACKGROUND (run_in_background: true)');
+    expect(text).toContain('Run TRIAGE lane in BACKGROUND (run_in_background: true)');
     expect(text).not.toContain('run_in_background: false');
   });
 
@@ -1231,9 +1231,9 @@ describe('two-worker parent context', () => {
       ids: ['abc'],
     });
     expect(text).toContain('"progress-guide:guide-triage-worker"');
-    expect(text).toContain('in the BACKGROUND (run_in_background: true)');
-    expect(text).toContain('do NOT wait for it, so you stay free for the FOREGROUND task lane');
-    expect(text.split('in the BACKGROUND (run_in_background: true)').length - 1).toBe(1);
+    expect(text).toContain('in BACKGROUND (run_in_background: true)');
+    expect(text).toContain('do NOT wait for it, so you stay free for FOREGROUND task lane');
+    expect(text.split('in BACKGROUND (run_in_background: true)').length - 1).toBe(1);
   });
 
   // The foreground rule replaced a background rule whose reasoning was NOT wrong about the cost:
@@ -1279,12 +1279,12 @@ describe('two-worker parent context', () => {
       expect(text).toContain('swept the moment your turn ends');
       expect(text).not.toContain('resident triage worker');
       expect(text).toContain(
-        'TRIAGE lane keeps converting whatever is ALREADY queued alongside the running worker',
+        'TRIAGE lane keeps converting whatever is ALREADY queued alongside running worker',
       );
       expect(text).toContain('push channel tells that worker alone');
       // The user's conditional policy, both halves.
       expect(text).toContain('WAITS by default');
-      expect(text).toContain('unrelated message lets the worker finish');
+      expect(text).toContain('unrelated message lets worker finish');
     }
   });
 
@@ -1295,8 +1295,8 @@ describe('two-worker parent context', () => {
       marker: '[marker]',
       roles: ['triage'],
     });
-    expect(text).toContain('never executes a task');
-    expect(text).toContain('until the message queue is clear');
+    expect(text).toContain('never executes task');
+    expect(text).toContain('until message queue is clear');
   });
 });
 
@@ -1313,7 +1313,7 @@ describe('workerFoldContext', () => {
     expect(text).toContain('conversation folded');
     expect(text).toContain('executes EXACTLY ONE task');
     expect(text).toContain('"role":"task"');
-    expect(text).toContain('Cannot ask the user');
+    expect(text).toContain('Cannot ask user');
   });
 
   it('states the triage one-item rule verbatim for a triage lane', () => {
@@ -1345,7 +1345,7 @@ describe('task worker briefing', () => {
 
   it('makes the task id a REQUIRED part of the spawn prompt', () => {
     const text = injected(['task']);
-    expect(text).toContain('BRIEF IT WITH THE TASK');
+    expect(text).toContain('BRIEF IT WITH TASK');
     expect(text).toContain('task id');
     expect(text).toContain('done-when');
   });
@@ -1359,7 +1359,7 @@ describe('task worker briefing', () => {
   });
 
   it('never demands a task brief for the triage lane', () => {
-    expect(injected(['triage'])).not.toContain('BRIEF IT WITH THE TASK');
+    expect(injected(['triage'])).not.toContain('BRIEF IT WITH TASK');
   });
 
   it('demands the brief in the roleless single-worker wording too', () => {
@@ -1368,7 +1368,7 @@ describe('task worker briefing', () => {
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
-    expect(text).toContain('BRIEF IT WITH THE TASK');
+    expect(text).toContain('BRIEF IT WITH TASK');
   });
 
   // The stop gate has ALREADY run the step (nonstop.sh) and holds the page that names and starts
@@ -1389,7 +1389,7 @@ describe('task worker briefing', () => {
       stepOut: 'STEP {"page":"start"}\n✓ started abc123 "Do the thing"',
     });
     expect(text).toContain('✓ started abc123 "Do the thing"');
-    expect(text).toContain('BRIEF IT WITH THE TASK');
+    expect(text).toContain('BRIEF IT WITH TASK');
   });
 
   it('threads the page through the stop gate, not just the message builder', () => {
@@ -1425,13 +1425,13 @@ describe('task worker briefing', () => {
       guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 2 },
     });
-    expect(text).toContain('spawn a FRESH "progress-guide:guide-worker"');
-    expect(text).toContain('BRIEF IT WITH THE TASK');
+    expect(text).toContain('spawn FRESH "progress-guide:guide-worker"');
+    expect(text).toContain('BRIEF IT WITH TASK');
   });
 
   it('still demands a brief when the gate has no page to hand over', () => {
     const text = stop({ roles: ['task'] });
-    expect(text).toContain('BRIEF IT WITH THE TASK');
+    expect(text).toContain('BRIEF IT WITH TASK');
     expect(text).toContain('step \'{"role":"task"}\'');
   });
 });
@@ -1465,14 +1465,14 @@ describe('task lane while a task is already in progress', () => {
         expiresAt: Math.floor(Date.now() / 1000) + 900,
       },
     ]);
-    expect(text).toContain('held by a worker outside this session');
-    expect(text).not.toContain('Spawn a FRESH worker');
+    expect(text).toContain('held by worker outside this session');
+    expect(text).not.toContain('Spawn FRESH worker');
   });
 
   it('resumes (RESUME PATH block, not a release) when nothing vouches for the holder', () => {
     const text = gate({ ...done, open: 75, active: 1 });
     expect(text).toContain('RESUME PATH');
-    expect(text).not.toContain('held by a worker outside this session');
+    expect(text).not.toContain('held by worker outside this session');
   });
 
   it('keeps the spawn instruction when tasks are open and none is in progress', () => {
@@ -1481,23 +1481,23 @@ describe('task lane while a task is already in progress', () => {
     // alongside the task worker (task gh4c48g6k711mimdsp71 — a spawn over nothing is the green
     // lane the user reported). With a message queued this reads "BOTH lanes CONCURRENTLY" again,
     // which the case below pins.
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).toContain('EXACTLY ONE task');
     expect(text).not.toContain('ALREADY running');
   });
 
   it('names BOTH lanes as soon as the queue is not empty', () => {
     const text = gate({ ...done, open: 75, unprocessed: 1 });
-    expect(text).toContain('Spawn a FRESH worker for BOTH lanes CONCURRENTLY');
+    expect(text).toContain('Spawn FRESH worker for BOTH lanes CONCURRENTLY');
   });
 
   it("leaves the triage lane's spawn instruction untouched while a task runs", () => {
     const text = gate({ ...done, open: 75, active: 1, unprocessed: 2 });
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).toContain('progress-guide:guide-triage-worker');
     expect(text).toContain('"role":"triage"');
-    expect(text).toContain('wait for it and spend the wait on messages');
-    expect(text).not.toContain('it never triages the message queue');
+    expect(text).toContain('wait for it and spend wait on messages');
+    expect(text).not.toContain('it never triages message queue');
   });
 
   // The auto-injected context is the OTHER surface that names lanes to spawn. It must hold the
@@ -1515,24 +1515,24 @@ describe('task lane while a task is already in progress', () => {
   it('holds the task lane in the auto-injected context too', () => {
     const text = injected({ roles: ['task'], active: 1 });
     expect(text).toContain(
-      'A task worker is ALREADY running — wait for it and spend the wait on messages',
+      'Task worker is ALREADY running — wait for it and spend wait on messages',
     );
     expect(text).toContain('RESUME PATH');
-    expect(text).not.toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).not.toContain('Spawn FRESH worker for lane that has work');
   });
 
   it('keeps the injected spawn instruction when nothing is in progress', () => {
     const text = injected({ roles: ['task'], active: 0 });
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).not.toContain('ALREADY running — wait for it');
   });
 
   it('still spawns the triage lane from the injected context while a task runs', () => {
     const text = injected({ roles: ['triage', 'task'], active: 1 });
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).toContain('progress-guide:guide-triage-worker');
     expect(text).toContain('"role":"triage"');
-    expect(text).toContain('wait for it and spend the wait on messages');
+    expect(text).toContain('wait for it and spend wait on messages');
   });
 });
 
@@ -1574,9 +1574,9 @@ describe('triage lane while a triage run already holds a message', () => {
 
   it('tells the parent to wait instead of spawning a second triage worker', () => {
     const text = gate({ ...done, unprocessed: 2, triaging: 1 });
-    expect(text).toContain('A triage worker is ALREADY running');
+    expect(text).toContain('Triage worker is ALREADY running');
     expect(text).not.toContain('turns unprocessed messages into tasks');
-    expect(text).not.toContain('Spawn a FRESH worker');
+    expect(text).not.toContain('Spawn FRESH worker');
   });
 
   it('carries a resume path so an abandoned checked-out message cannot deadlock the parent', () => {
@@ -1588,16 +1588,16 @@ describe('triage lane while a triage run already holds a message', () => {
 
   it('keeps the triage spawn instruction when no message is checked out', () => {
     const text = gate({ ...done, unprocessed: 2 });
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).toContain('progress-guide:guide-triage-worker');
-    expect(text).not.toContain('A triage worker is ALREADY running');
+    expect(text).not.toContain('Triage worker is ALREADY running');
   });
 
   it("leaves the task lane's spawn instruction untouched while triage runs", () => {
     const text = gate({ ...done, open: 3, unprocessed: 2, triaging: 1 });
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).toContain('"role":"task"');
-    expect(text).toContain('A triage worker is ALREADY running');
+    expect(text).toContain('Triage worker is ALREADY running');
     expect(text).not.toContain('turns unprocessed messages into tasks');
   });
 
@@ -1632,15 +1632,15 @@ describe('triage lane while a triage run already holds a message', () => {
 
   it('holds the triage lane in the auto-injected context too', () => {
     const text = injected({ roles: ['triage'], triaging: 1 });
-    expect(text).toContain('A triage worker is ALREADY running');
+    expect(text).toContain('Triage worker is ALREADY running');
     expect(text).toContain('RESUME PATH');
-    expect(text).not.toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).not.toContain('Spawn FRESH worker for lane that has work');
   });
 
   it('keeps the injected triage spawn instruction when nothing is checked out', () => {
     const text = injected({ roles: ['triage'], triaging: 0 });
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
-    expect(text).not.toContain('A triage worker is ALREADY running');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
+    expect(text).not.toContain('Triage worker is ALREADY running');
   });
 });
 
@@ -1696,7 +1696,7 @@ describe('quiet repeat-wait while a task worker runs', () => {
     expect(r.action).toBe('release');
     expect(r.action === 'release' ? r.reason : undefined).toBe('held-elsewhere');
     const text = msgOf(r);
-    expect(text).toContain('held by a worker outside this session');
+    expect(text).toContain('held by worker outside this session');
     expect(text).not.toContain('RESUME PATH');
     expect(text).not.toContain('counts --json');
     expect(text).not.toContain('WAITING');
@@ -1726,7 +1726,7 @@ describe('quiet repeat-wait while a task worker runs', () => {
       gate({ counts: { ...held, unprocessed: 2 }, repeatWait: true, waitingOn: vouched }),
     );
     expect(text).toContain('progress-guide:guide-triage-worker');
-    expect(text).toContain('A task worker is ALREADY running');
+    expect(text).toContain('Task worker is ALREADY running');
     expect(text).not.toContain('RESUME PATH');
     expect(text).toContain('HELD BY progress-guide:guide-worker');
   });
@@ -1739,7 +1739,7 @@ describe('quiet repeat-wait while a task worker runs', () => {
 
   it('never quiets a stop that is not a wait at all', () => {
     const text = msgOf(gate({ counts: { ...done, open: 75 }, repeatWait: true }));
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
   });
 
   // The quiet line SPEAKS for the task lane, so it may only stand in for the task lane's block. A
@@ -1748,7 +1748,7 @@ describe('quiet repeat-wait while a task worker runs', () => {
     const text = msgOf(
       gate({ counts: { ...done, unprocessed: 2, triaging: 1 }, repeatWait: true }),
     );
-    expect(text).toContain('A triage worker is ALREADY running');
+    expect(text).toContain('Triage worker is ALREADY running');
     expect(text).not.toContain('WAITING —');
   });
 
@@ -1825,7 +1825,7 @@ describe('the wait record tells a live worker apart from an abandoned task', () 
   it('drops the RESUME PATH when the parent named a live agent holding THIS task', () => {
     const text = msgOf(gate({ waitingOn: [waitOn()] }));
     expect(text).not.toContain('RESUME PATH');
-    expect(text).toContain('A task worker is ALREADY running');
+    expect(text).toContain('Task worker is ALREADY running');
     // Named, not merely implied: the parent has to be able to check the claim against the agent it
     // actually spawned. (Asserted on the sentence itself — the renew command below it repeats both
     // strings, so a looser match is satisfied without the wait ever being attributed to anyone.)
@@ -1835,7 +1835,7 @@ describe('the wait record tells a live worker apart from an abandoned task', () 
 
   it('still tells the parent to wait on the task lane while spawning only the lane left to spawn', () => {
     const r = gate({ waitingOn: [waitOn()] });
-    expect(msgOf(r)).toContain('A task worker is ALREADY running');
+    expect(msgOf(r)).toContain('Task worker is ALREADY running');
     expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual(['triage']);
     expect(r.action === 'block' ? r.waiting : undefined).toBe(true);
   });
@@ -1906,7 +1906,7 @@ describe('the wait record tells a live worker apart from an abandoned task', () 
       // The claim the one-liner makes on its own authority: unbacked, it is exactly the wrong
       // instruction. Matched on the reminder's own sentence — the loud block's "A task worker is
       // ALREADY running" stands next to the resume path that qualifies it, and is not this.
-      expect(text).not.toContain('a task worker is still running and nothing has moved');
+      expect(text).not.toContain('task worker is still running and nothing has moved');
       expect(text.split('\n').length).toBeGreaterThan(3);
     }
   });
@@ -1976,10 +1976,10 @@ describe('a task lane whose worker is proven gone is spawned into, not waited on
     // Not a wait: the harness must not remember this stop as one, or the next stop collapses it.
     expect(r.action === 'block' ? r.waiting : undefined).toBe(false);
     const text = msgOf(r);
-    expect(text).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(text).toContain('Spawn FRESH worker for lane that has work');
     expect(text).toContain('NO worker on it');
-    expect(text).not.toContain('A task worker is ALREADY running');
-    expect(text).not.toContain('held by a worker outside this session');
+    expect(text).not.toContain('Task worker is ALREADY running');
+    expect(text).not.toContain('held by worker outside this session');
   });
 
   // The successor's other half: WHAT the dead run already wrote. Nothing pointed at
@@ -1994,7 +1994,7 @@ describe('a task lane whose worker is proven gone is spawned into, not waited on
   // And ONLY there: an ordinary dispatch has no dead run to read, so the pointer would be noise.
   it('says nothing about writes when the lane is spawned with no death behind it', () => {
     const text = msgOf(gate({ counts: { ...done, open: 75, unprocessed: 2 }, live: [] }));
-    expect(text).toContain('Spawn a FRESH worker');
+    expect(text).toContain('Spawn FRESH worker');
     expect(text).not.toContain('"page":"writes"');
   });
 
@@ -2029,7 +2029,7 @@ describe('a task lane whose worker is proven gone is spawned into, not waited on
     const r = gate({ live: [] });
     expect(r.action).toBe('block');
     expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual(['task']);
-    expect(msgOf(r)).toContain('Spawn a FRESH worker for the lane that has work');
+    expect(msgOf(r)).toContain('Spawn FRESH worker for lane that has work');
   });
 
   // Both lanes have work and only the task lane is dead: the triage spawn must survive alongside it.
@@ -2082,7 +2082,7 @@ describe('an observed-live task worker is never briefed away as a dead run', () 
   it('says the owner is ALIVE instead of the RESUME PATH when no record names the task', () => {
     const text = msgOf(gate({ live: agent('progress-guide:guide-worker') }));
     expect(text).not.toContain('RESUME PATH');
-    expect(text).toContain('A task worker is ALREADY running');
+    expect(text).toContain('Task worker is ALREADY running');
     expect(text).toContain('OWNER ALIVE');
     // The two things the brief got wrong, named as such: it is not dead, and it is not resumable.
     expect(text).toContain('Do NOT brief anyone to resume this task');
@@ -2163,7 +2163,7 @@ describe('a triage lane whose worker is proven gone is spawned into, not waited 
     expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual(['triage']);
     const text = msgOf(r);
     expect(text).toContain('NO triage worker on it');
-    expect(text).not.toContain('A triage worker is ALREADY running');
+    expect(text).not.toContain('Triage worker is ALREADY running');
     // The triage lane writes to the tracker too (that IS its whole duty), so its resume needs the
     // same reading of what the dead run landed.
     expect(text).toContain('step \'{"page":"writes","actor":"<dead session id>"}\'');
@@ -2172,13 +2172,13 @@ describe('a triage lane whose worker is proven gone is spawned into, not waited 
   it('still waits on a checkout a live triage agent is holding', () => {
     const r = gate({ live: liveTriage });
     expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual([]);
-    expect(msgOf(r)).toContain('A triage worker is ALREADY running');
+    expect(msgOf(r)).toContain('Triage worker is ALREADY running');
   });
 
   it('leaves an unprobed harness holding the lane', () => {
     const r = gate({});
     expect(r.action === 'block' ? r.respawnRoles : undefined).toEqual([]);
-    expect(msgOf(r)).toContain('A triage worker is ALREADY running');
+    expect(msgOf(r)).toContain('Triage worker is ALREADY running');
   });
 });
 
@@ -2212,7 +2212,7 @@ describe('taskChangedBlock', () => {
     });
     expect(text).toContain('landed on YOUR task');
     expect(text).toContain('unrelated message would have let');
-    expect(text).toContain('restart of this same task with the updated context');
+    expect(text).toContain('restart of this same task with updated context');
   });
 });
 

@@ -167,7 +167,7 @@ describe('onSubagentStop', () => {
   it('releases the worker back to the parent when only questions remain', () => {
     const r = stop(questionsOnly, 0);
     expect(r).toMatchObject({ action: 'release', reason: 'defer-questions' });
-    expect(r.action === 'release' && r.message).toContain('return this to the parent');
+    expect(r.action === 'release' && r.message).toContain('return this to parent');
   });
 
   it('releases the worker back to the parent on a broken tracker (parent fails closed)', () => {
@@ -936,8 +936,8 @@ describe('the triage lane returns one message at a time', () => {
     const text = docText('../agents/guide-triage-worker.md');
     expect(text).toContain('STRICTLY ONE MESSAGE, THE OLDEST ONE');
     expect(text).toContain('never fan out over other waiting messages');
-    expect(text).toContain('ENRICH AN EXISTING TASK BEFORE FILING A NEW ONE');
-    expect(text).toContain('A NEW task needs a stated reason why no existing task could carry it');
+    expect(text).toContain('ENRICH EXISTING TASK BEFORE FILING NEW ONE');
+    expect(text).toContain('NEW task needs stated reason why no existing task could carry it');
   });
 });
 
@@ -945,8 +945,8 @@ describe('onSubagentAskAttempt', () => {
   it('always blocks: a worker must never ask the user directly, it parks instead', () => {
     const r = onSubagentAskAttempt({ channel });
     expect(r).toMatchObject({ action: 'block' });
-    expect(r.message).toContain('park it as an embedded question');
-    expect(r.message).toContain('return to the parent');
+    expect(r.message).toContain('park it as embedded question');
+    expect(r.message).toContain('return to parent');
   });
 
   it('works for both capable runtimes', () => {
@@ -1005,13 +1005,13 @@ describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
   for (const rel of LANE_DOCS) {
     it(`tells ${rel} to give every log it reads back a unique name`, () => {
       const text = laneDoc(rel);
-      expect(text).toContain('Any redirect you will read back gets a UNIQUE path');
+      expect(text).toContain('Any redirect you will read back gets UNIQUE path');
       expect(text).toContain('mktemp');
     });
 
     it(`tells ${rel} WHY a conventional name is invisible: a stale file answers with somebody else's success`, () => {
       const text = laneDoc(rel);
-      expect(text).toContain('scratchpad is SHARED');
+      expect(text).toContain('Scratchpad is SHARED');
       expect(text).toContain('`prepare.log`');
       expect(text).toContain("SOMEBODY ELSE'S SUCCESS");
     });
@@ -1034,9 +1034,9 @@ describe('the commit rule in the task brief is the project\'s, not the harness\'
 
   it('sends the worker to the project docs for how to commit, and has it read the commit back', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('Only if the task asks for it');
-    expect(text).toContain('the project\'s to say');
-    expect(text).toContain('read the commit back');
+    expect(text).toContain('Only if task asks for it');
+    expect(text).toContain('project\'s to say');
+    expect(text).toContain('read commit back');
   });
 
   it('forbids the triage lane from committing at all, and says whose tree it would take', () => {
@@ -1059,7 +1059,7 @@ describe('the commit rule in the task brief is the project\'s, not the harness\'
 describe('the dispute rule lives in the doc the task worker reads', () => {
   it('tells the worker to lay out all its reasons in one question, then obey', () => {
     const text = readFileSync(new URL('../agents/guide-worker.md', import.meta.url), 'utf8');
-    expect(text).toContain('The user is right by default');
+    expect(text).toContain('User is right by default');
     expect(text).toContain('EVERY reason in ONE question');
   });
 });

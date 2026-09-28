@@ -84,13 +84,13 @@ export function parseFootprint(stored: string | undefined): Footprint | null {
  */
 export function freshnessLine(stamped: Footprint | null, now: Footprint | null): string {
   if (!stamped)
-    return 'Tree freshness: not established — this task was completed without a footprint, so there is nothing to compare against. Judge the artifact itself.';
+    return 'Tree freshness: not established — this task was completed without footprint, so there is nothing to compare against. Judge artifact itself.';
   if (!now)
-    return `Tree freshness: cannot be checked here — the tree has no git file list, so no footprint can be taken now (at completion it was ${formatFootprint(stamped)}).`;
+    return `Tree freshness: cannot be checked here — tree has no git file list, so no footprint can be taken now (at completion it was ${formatFootprint(stamped)}).`;
   if (stamped.digest === now.digest)
     return `Tree freshness: UNCHANGED since this was completed (${formatFootprint(now)}) — what you are judging is what was stamped.`;
   return (
-    `Tree freshness: the tree has MOVED since this was completed (${formatFootprint(stamped)} → ${formatFootprint(now)}). ` +
-    'Another lane has been working. A green here may belong to somebody else’s change and a red may not be this task’s fault — read what moved before you rule.'
+    `Tree freshness: tree has MOVED since this was completed (${formatFootprint(stamped)} → ${formatFootprint(now)}). ` +
+    'Another lane has been working. Green here may belong to somebody else’s change and red may not be this task’s fault — read what moved before you rule.'
   );
 }

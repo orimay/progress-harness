@@ -177,10 +177,10 @@ describe('ask-guard block prose keeps the literals the shell suites grep for', (
     ['does not unlock this guard', 'hooks/ask-guard.test.sh:213'],
     // cases 2 / 7c: the only marker distinguishing the worker block from the inline one.
     ['guide-worker', 'hooks/ask-guard.test.sh:134'],
-    ['park it as an embedded question', 'hooks/ask-guard.test.sh:211'],
+    ['park it as embedded question', 'hooks/ask-guard.test.sh:211'],
     // case 8c, via ASK_LAST_RESORT — shared with the inline block.
-    ['check whether the codebase already answers it', 'hooks/ask-guard.test.sh:232'],
-    ['only the user can make', 'hooks/ask-guard.test.sh:233'],
+    ['check whether codebase already answers it', 'hooks/ask-guard.test.sh:232'],
+    ['only user can make', 'hooks/ask-guard.test.sh:233'],
   ];
 
   for (const [phrase, shellRef] of present) {

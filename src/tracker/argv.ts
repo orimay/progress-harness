@@ -154,20 +154,20 @@ export function shellDamagePrompt(resolved: ArgvResolution): string {
   const doubled = resolved.requests.find(t => SUBCOMMANDS.has(t.trim()));
   if (doubled !== undefined) {
     return [
-      `⚠ argv holds the subcommand name again — you passed \`${doubled.trim()}\` twice, so guide-cli read ${resolved.requests.length} arguments where it takes one payload.`,
+      `⚠ argv holds subcommand name again — you passed \`${doubled.trim()}\` twice, so guide-cli read ${resolved.requests.length} arguments where it takes one payload.`,
       ...echo,
-      `  Fix: send the payload ALONE after the subcommand — \`guide step '<json>'\`. If you build argv as a list, the list must not already end with \`${doubled.trim()}\` before you append it. No shell quoting is involved in this one.`,
+      `  Fix: send payload ALONE after subcommand — \`guide step '<json>'\`. If you build argv as list, list must not already end with \`${doubled.trim()}\` before you append it. No shell quoting is involved in this one.`,
     ].join('\n');
   }
   const lines = [
-    `⚠ your shell split ONE payload into ${resolved.requests.length} arguments — this is quoting damage, not a multi-page batch, and guide-cli never received the object you sent.`,
+    `⚠ your shell split ONE payload into ${resolved.requests.length} arguments — this is quoting damage, not multi-page batch, and guide-cli never received object you sent.`,
     ...echo,
-    "  Cause: an apostrophe inside a single-quoted payload ('…it's…') closes the quote, so the words after it become separate arguments. Backticks are the same hazard the other way: inside double quotes the shell EXECUTES them before guide-cli runs.",
-    '  Fix: send the payload on STDIN, where no shell quoting applies — write it to a file and run `guide step - < payload.json` (or pipe it in). Do not re-quote it on the command line.',
+    "  Cause: apostrophe inside single-quoted payload ('…it's…') closes quote, so words after it become separate arguments. Backticks are same hazard other way: inside double quotes shell EXECUTES them before guide-cli runs.",
+    '  Fix: send payload on STDIN, where no shell quoting applies — write it to file and run `guide step - < payload.json` (or pipe it in). Do not re-quote it on command line.',
   ];
   if (resolved.rejoins) {
     lines.push(
-      '  Not reassembled on purpose: the tokens rejoined with spaces do parse, but the apostrophes are already gone from them, so accepting that would record prose you never wrote.',
+      '  Not reassembled on purpose: tokens rejoined with spaces do parse, but apostrophes are already gone from them, so accepting that would record prose you never wrote.',
     );
   }
   return lines.join('\n');
@@ -182,9 +182,9 @@ export function shellDamagePrompt(resolved: ArgvResolution): string {
  */
 export function emptyStdinPrompt(): string {
   return [
-    '⚠ `step -` read an EMPTY payload from stdin — nothing was routed and NOTHING WAS WRITTEN.',
-    '  Refused rather than routed: an empty request would have answered with the default page at exit 0, and you would have read that as your write succeeding.',
-    '  Cause: stdin was closed, empty, or never connected — `guide step -` typed with no redirect, a heredoc whose body went somewhere else, or a wrapper that runs the CLI without passing its stdin through.',
-    "  Fix: send the payload on stdin as ONE JSON object — `guide step - <<'JSON'` … `JSON` (the quoted marker stops the shell expanding `$` and backticks), or `guide step - < payload.json`.",
+    '⚠ `step -` read EMPTY payload from stdin — nothing was routed and NOTHING WAS WRITTEN.',
+    '  Refused rather than routed: empty request would have answered with default page at exit 0, and you would have read that as your write succeeding.',
+    '  Cause: stdin was closed, empty, or never connected — `guide step -` typed with no redirect, heredoc whose body went somewhere else, or wrapper that runs CLI without passing its stdin through.',
+    "  Fix: send payload on stdin as ONE JSON object — `guide step - <<'JSON'` … `JSON` (quoted marker stops shell expanding `$` and backticks), or `guide step - < payload.json`.",
   ].join('\n');
 }

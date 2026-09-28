@@ -46,12 +46,12 @@ import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from '.
 const REAL_TREE_MARKERS: { re: RegExp; why: string }[] = [
   { re: /\bdocker\b|\bdocker-compose\b|\bpodman\b/, why: 'it drives containers' },
   { re: /\bcompose\s+(up|run|exec|build)\b/, why: 'it drives containers' },
-  { re: /\bkubectl\b|\bminikube\b/, why: 'it drives a cluster' },
-  { re: /\b(psql|mysql|redis-cli|mongosh)\b/, why: 'it talks to a database' },
-  { re: /\bplaywright\b|\bcypress\b|\bselenium\b/, why: 'it drives a browser' },
-  { re: /(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/, why: 'it binds a port' },
-  { re: /--port[= ]\d+|\bPORT=\d+/, why: 'it binds a port' },
-  { re: /\bvp (?:dev|serve|preview)\b|\bnpm run (?:dev|start|serve)\b/, why: 'it starts a server' },
+  { re: /\bkubectl\b|\bminikube\b/, why: 'it drives cluster' },
+  { re: /\b(psql|mysql|redis-cli|mongosh)\b/, why: 'it talks to database' },
+  { re: /\bplaywright\b|\bcypress\b|\bselenium\b/, why: 'it drives browser' },
+  { re: /(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/, why: 'it binds port' },
+  { re: /--port[= ]\d+|\bPORT=\d+/, why: 'it binds port' },
+  { re: /\bvp (?:dev|serve|preview)\b|\bnpm run (?:dev|start|serve)\b/, why: 'it starts server' },
 ];
 
 /**
@@ -68,9 +68,9 @@ export function needsRealTree(cmd: string): null | string {
 
 /** What a failed run looks like when the COPY was the wrong place, not the code. */
 const MISFIRE_MARKERS: { re: RegExp; why: string }[] = [
-  { re: /EADDRINUSE|address already in use/i, why: 'the port it wants is already taken' },
+  { re: /EADDRINUSE|address already in use/i, why: 'port it wants is already taken' },
   { re: /cannot connect to the docker daemon|docker: command not found/i, why: 'it needs docker' },
-  { re: /ECONNREFUSED/, why: 'it expects a service that is not running beside it' },
+  { re: /ECONNREFUSED/, why: 'it expects service that is not running beside it' },
   {
     re: /no such container|network .* not found/i,
     why: 'it expects containers that live elsewhere',
@@ -454,23 +454,23 @@ export function runCheckSomewhere(
   // Either spelling counts: a check written against the root the caller handed us names the tree
   // just as surely as one written against its resolved path.
   if (cmd.includes(root) || cmd.includes(given))
-    return real('in the project root — the check names it by absolute path');
+    return real('in project root — check names it by absolute path');
 
   const outside = needsRealTree(cmd);
-  if (outside) return real(`in the project root, because ${outside}`);
+  if (outside) return real(`in project root, because ${outside}`);
   if (learntRealTree(root, cmd))
-    return real('in the project root — this check has needed it before');
+    return real('in project root — this check has needed it before');
 
   const claimed = claimCopy(root);
-  if (!claimed) return real('in the project root — both copies of the tree were busy');
+  if (!claimed) return real('in project root — both copies of tree were busy');
   try {
     const warm = existsSync(warmMarker(claimed.dir));
     if (!syncCopy(root, claimed.dir, warm ? SYNC_BUDGET_MS : FIRST_SYNC_BUDGET_MS)) {
       if (!warm) {
         warmInBackground(root, claimed.dir);
-        return real('in the project root — its private copy is still being made');
+        return real('in project root — its private copy is still being made');
       }
-      return real('in the project root — a copy of the tree could not be made');
+      return real('in project root — copy of tree could not be made');
     }
     if (!warm) writeFileSync(warmMarker(claimed.dir), '');
     const result = runCheck(cmd, claimed.dir, timeoutMs, spawn);
@@ -478,13 +478,13 @@ export function runCheckSomewhere(
     if (misfire) {
       // NOT a failed check — a check run in the wrong place. Thrown away, learnt from, re-run.
       learnRealTree(root, cmd);
-      return real(`in the project root, because ${misfire}`);
+      return real(`in project root, because ${misfire}`);
     }
     return {
       ...result,
       cwd: claimed.dir,
       place: 'copy',
-      why: 'in a private copy of the tree, so nobody editing the real one could affect it',
+      why: 'in private copy of tree, so nobody editing real one could affect it',
     };
   } finally {
     rmSync(claimed.lock, { force: true });

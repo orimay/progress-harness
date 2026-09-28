@@ -198,10 +198,10 @@ export function unreportedTestRun(cmd: string, output: string): string | undefin
   if (!endsInTestRunner(cmd)) return undefined;
   if (TEST_RUN_REPORTED.test(output)) return undefined;
   return (
-    'the check ran a test runner, exited 0, and printed NO run summary — that is the shape of a ' +
-    'run that never happened, not of a passing suite. Checks run on a pipe, never a tty, and ' +
-    'some runners (`vp test` among them) need a tty: redirected, they can exit 0 having run nothing. Re-run it the way ' +
-    "the project's CLAUDE.md / AGENTS.md says to, or under a pty (`script`), and let the summary " +
+    'check ran test runner, exited 0, and printed NO run summary — that is shape of a ' +
+    'run that never happened, not of passing suite. Checks run on pipe, never tty, and ' +
+    'some runners (`vp test` among them) need tty: redirected, they can exit 0 having run nothing. Re-run it way ' +
+    "project's CLAUDE.md / AGENTS.md says to, or under pty (`script`), and let summary " +
     "reach this check's output."
   );
 }
