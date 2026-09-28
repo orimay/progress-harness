@@ -40,9 +40,9 @@ async function run(raw: string): Promise<number> {
 
 describe('the guidance index', () => {
   it('lists every entry with its short id, tag and full text', async () => {
-    await addTopicEntry(db, { tags: ['focus-assistant/ui'], text: 'Best UI\nAlways.' });
+    await addTopicEntry(db, { tags: ['mobile-app/ui'], text: 'Best UI\nAlways.' });
     expect(await readGuidanceEntries(db)).toEqual([
-      { id: expect.stringMatching(/^t[0-9a-z]{6}$/), tags: ['focus-assistant/ui'], text: 'Best UI\nAlways.' },
+      { id: expect.stringMatching(/^t[0-9a-z]{6}$/), tags: ['mobile-app/ui'], text: 'Best UI\nAlways.' },
     ]);
   });
 

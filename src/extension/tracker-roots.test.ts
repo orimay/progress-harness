@@ -36,7 +36,7 @@ describe('enumerateRoots', () => {
     '/w': ['apps', 'packages', 'node_modules', '.git'],
     '/w/apps': ['focus'],
     '/w/apps/focus': ['app'],
-    '/w/packages': ['guide-cli', 'memory-cli'],
+    '/w/packages': ['guide-cli', 'search-api'],
     '/w/packages/guide-cli': ['src'],
   };
 
@@ -71,13 +71,13 @@ describe('enumerateRoots', () => {
   });
 
   it('lists children that hold a tracker by ascending depth, alphabetically within a depth', () => {
-    const io = fakeIo(tree, ['/w/packages/memory-cli', '/w/packages/guide-cli', '/w/apps']);
+    const io = fakeIo(tree, ['/w/packages/search-api', '/w/packages/guide-cli', '/w/apps']);
     const roots = enumerateRoots('/w', io);
     const children = roots.filter(r => r.kind === TrackerRootKind.child);
     expect(children.map(c => [c.dir, c.distance])).toEqual([
       ['/w/apps', 1],
       ['/w/packages/guide-cli', 2],
-      ['/w/packages/memory-cli', 2],
+      ['/w/packages/search-api', 2],
     ]);
   });
 
@@ -139,7 +139,7 @@ describe('enumerateRoots over a real directory tree', () => {
   });
 
   mkdirSync(join(base, 'repo', '.guide'), { recursive: true });
-  mkdirSync(join(base, 'repo', 'apps', 'pwa'), { recursive: true });
+  mkdirSync(join(base, 'repo', 'apps', 'client'), { recursive: true });
   mkdirSync(join(base, 'repo', 'packages', 'lib', '.guide'), { recursive: true });
   mkdirSync(join(base, 'repo', 'node_modules', 'junk', '.guide'), { recursive: true });
 

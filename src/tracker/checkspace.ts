@@ -36,7 +36,7 @@ import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from '.
  *   - a misjudged place is never a failed check. If the copy turns out to have been wrong (the
  *     command wanted docker and said so), the run is thrown away, the command is REMEMBERED as
  *     one that needs the real tree, and it is re-run there. The worker sees one verdict.
- *   - degradation costs throughput, never correctness: no jj, no git, no rsync, no free copy —
+ *   - degradation costs throughput, never correctness: no git, no rsync, no free copy —
  *     every one of those falls back to the real tree, which is exactly what happens today.
  *   - `node_modules` is ALWAYS a symlink, never a copy. Copying it breaks pnpm's symlink farm and
  *     the suite dies with MODULE_NOT_FOUND (measured 2026-09-19); linking it ran 21/21.
@@ -152,13 +152,12 @@ function ask(cmd: string, args: string[], cwd: string): null | string {
 /**
  * THE FILE LIST THE COPY IS MADE OF — the tree as its VCS understands it, which is the only
  * definition of "the tree" that excludes build output and caches without a hand-written list.
- * jj first because this monorepo is jj; git second; null when neither answers, and null is not a
- * failure — see `fileListFallback`, which is what a folder under no VCS at all copies by.
+ * Tracked files plus untracked ones git does not ignore, since a file a worker just wrote is part
+ * of what it checks. null when git does not answer, and null is not a failure — see
+ * `fileListFallback`, which is what a folder under no VCS at all copies by.
  */
 export function trackedFiles(root: string): null | string[] {
-  const jj = ask('jj', ['file', 'list'], root);
-  const git = jj === null ? ask('git', ['ls-files'], root) : null;
-  const out = jj ?? git;
+  const out = ask('git', ['ls-files', '--cached', '--others', '--exclude-standard'], root);
   if (out === null) return null;
   const files = out
     .split('\n')
@@ -253,7 +252,7 @@ function syncCopy(root: string, dir: string, budgetMs: number): boolean {
  * Nothing in the copy is ignored BY the copy — but from inside it, every file in it is ignored by
  * a rule two directories up, and a scanner that believes that finds an empty tree.
  *
- * It is not a hypothetical: `apps/focus-assistant/apps/pwa`'s browser-mode vitest projects passed
+ * It is not a hypothetical: `apps/web-app/apps/client`'s browser-mode vitest projects passed
  * in the real tree and failed in the copy because Tailwind found no source files there, emitted no
  * utilities, and a spec measuring what `grow` does measured a layout with no `grow` in it — a
  * green-looking suite with one wrong number in it, which is the worst shape a false red can take
@@ -324,7 +323,7 @@ const STALE_WARM_MS = 10 * 60_000;
  * `--delete` above removes a link whose target went away, so this runs after every sync.
  *
  * EVERY means every: no depth limit. The search used to stop at `-maxdepth 4`, which in this
- * monorepo found 14 of the 19 and missed `apps/focus-assistant/apps/pwa/node_modules` — the
+ * monorepo found 14 of the 19 and missed `apps/web-app/apps/client/node_modules` — the
  * package whose test suites this whole module exists to run — because it sits five directories
  * down (task 8478l00j0c2c7snz7xxh). A depth is the wrong knob anyway: how deep a workspace nests
  * its packages is the workspace's business.

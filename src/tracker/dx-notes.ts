@@ -55,7 +55,7 @@ const NOTE_MEASUREMENT_ASSERTION =
  * instruction to re-measure. This is the half that makes a measuring note survive its own
  * expiry, so a note carrying it is never marked. */
 const NOTE_REMEASURE_RECIPE =
-  /`[^`]*\b(?:bun|vp|vpx|npx|tsc|jj|grep|node|python3?|curl)\b[^`]*`|\bre-?measure\b|\bre-?run\b|\bgate on\b|\bverify (?:with|by)\b/i;
+  /`[^`]*\b(?:npm|pnpm|yarn|npx|bun|vp|vpx|vpr|tsc|git|grep|node|python3?|curl)\b[^`]*`|\bre-?measure\b|\bre-?run\b|\bgate on\b|\bverify (?:with|by)\b/i;
 
 /** Completion receipts — `Verified: `, `Criteria verified (`, `complete`'s indented
  * checked/result lines — are full of counts BY CONSTRUCTION and already read as a dated stamp.

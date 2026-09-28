@@ -125,7 +125,7 @@ describe('the host applies the powers in the only safe order', () => {
   });
 
   it('keeps the step log out of the shim, where only shim callers reached it', () => {
-    // MEASURED 2026-09-17: a worker ran `vpx bun packages/guide-cli/src/index.ts step …` for its
+    // MEASURED 2026-09-17: a worker ran the tracker source entry point directly for its
     // whole run, never touching the PATH shim, so no step log existed and the harness judged a
     // working run as silent. The tee now belongs to the CLI itself.
     const runtime = read('agent-runtime.ts');

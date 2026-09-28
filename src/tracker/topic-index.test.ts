@@ -10,7 +10,7 @@ import { runStep } from './step.ts';
  * THE PER-TAG TOPIC INDEX (`zpol7yxjmyvephj4u5sb`).
  *
  * The user's ask: a thing said ONCE — "We strive for the best UI/UX/DX/AX ever possible" — filed
- * under the subject it is about (`focus-assistant/ui`), so it does not have to be repeated on
+ * under the subject it is about (`mobile-app/ui`), so it does not have to be repeated on
  * every task that touches it.
  *
  * What these specs pin down, one group per acceptance criterion:
@@ -30,7 +30,7 @@ const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 
 /** The user's own example, apostrophe-free but slash-bearing — both the tag and the text are the
  *  exact strings the filing quotes, so a transform anywhere in the path shows up as a diff. */
-const UI_TAG = 'focus-assistant/ui';
+const UI_TAG = 'mobile-app/ui';
 const UI_TEXT = 'We strive for the best UI/UX/DX/AX ever possible';
 
 let db: Surreal;
@@ -100,11 +100,11 @@ describe('AC1 — context is authored and read back under a tag, independent of 
   });
 
   it('files under a tag spelled exactly as tasks spell it — no re-casing, no re-punctuation', async () => {
-    await step({ page: 'topic', tag: '  Focus-Assistant/UI  ', text: UI_TEXT });
+    await step({ page: 'topic', tag: '  Mobile-App/UI  ', text: UI_TEXT });
     const entries = await listAllTopicEntries(db);
     // Trimmed (the shell and the author both add whitespace), never otherwise rewritten: the key
     // has to match `TaskRecord.tags`, which retag/capture/triage store verbatim.
-    expect(entries.map(e => e.tags)).toEqual([["Focus-Assistant/UI"]]);
+    expect(entries.map(e => e.tags)).toEqual([["Mobile-App/UI"]]);
   });
 });
 

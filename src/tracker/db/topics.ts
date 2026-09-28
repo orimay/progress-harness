@@ -70,11 +70,11 @@ export function pickRuleTag(
   if (existing.includes(wanted) || isTriggerTag(wanted)) return { tag: wanted, reused: true };
   if (!TOPIC_TAG_SHAPE.test(wanted))
     return {
-      refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, optionally scoped as "<area>/<subject>" (e.g. "test", "focus-assistant/ui").`,
+      refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, optionally scoped as "<area>/<subject>" (e.g. "test", "mobile-app/ui").`,
     };
   if (VAGUE_TOPIC_TAGS.has(subjectKey(wanted)))
     return {
-      refused: `"${wanted}" names no subject — a tag says what the rule is ABOUT ("test", "focus-assistant/ui"), never "misc", "important", "rule" or "topic".`,
+      refused: `"${wanted}" names no subject — a tag says what the rule is ABOUT ("test", "mobile-app/ui"), never "misc", "important", "rule" or "topic".`,
     };
   const twin = existing.find(e => subjectKey(e) === subjectKey(wanted));
   if (twin)
@@ -291,7 +291,7 @@ const TOPIC_SUBJECT_CHARS = 1000;
 /** Description clamp. Long enough for a full rule, short enough that ten candidates fit a screen. */
 const TOPIC_DESCRIPTION_CHARS = 100;
 
-/** Lowercased alphanumeric runs. `focus-assistant/ui` → focus, assistant, ui; the slug separators
+/** Lowercased alphanumeric runs. `mobile-app/ui` → mobile, app, ui; the slug separators
  *  a tag is built from (`-`, `/`, `_`) are exactly what has to be split on for its subject words
  *  to be comparable with a task's prose. */
 function wordsOf(text: string): string[] {
@@ -463,8 +463,8 @@ export interface TopicAnswer {
  * for the reason stated there: the real embedder is registered by `cli-main.ts` and the extension
  * host alone, so in a VSIX install — and in every test — the cosine half is NaN and the lexical
  * half is the only thing carrying the decision. 0.6 is "most of the tag's own subject words are in
- * the question", which for `focus-assistant/ui` means the ask has to name at least two of focus,
- * assistant, ui.
+ * the question", which for `mobile-app/ui` means the ask has to name at least two of mobile,
+ * app, ui.
  */
 const TOPIC_ANSWER_BAR = 0.6;
 

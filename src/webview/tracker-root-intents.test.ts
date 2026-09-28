@@ -35,7 +35,7 @@ const tab = (over: Partial<FolderTab>): FolderTab => ({
 const ROOTS = [
   root({ dir: '/w/apps', kind: 'current', label: 'apps', rel: '.', hasTracker: false }),
   root({ dir: '/w', kind: 'parent', distance: 1, label: 'w', rel: '..' }),
-  root({ dir: '/w/apps/pwa', kind: 'child', distance: 1, label: 'pwa', rel: 'pwa' }),
+  root({ dir: '/w/apps/client', kind: 'child', distance: 1, label: 'client', rel: 'client' }),
   root({ dir: '/w/apps/api', kind: 'child', distance: 1, label: 'api', rel: 'api' }),
 ];
 
@@ -48,11 +48,11 @@ afterEach(cleanup);
 
 describe('suggestion rows', () => {
   it("offers only folders with a tracker that are not a tab yet, in the host's order", () => {
-    expect(rootOptions(ROOTS, TABS).map(r => r.value)).toEqual(['/w', '/w/apps/pwa']);
+    expect(rootOptions(ROOTS, TABS).map(r => r.value)).toEqual(['/w', '/w/apps/client']);
   });
 
   it('offers nothing when every tracker nearby is already open', () => {
-    expect(rootOptions(ROOTS, [...TABS, tab({ root: '/w' }), tab({ root: '/w/apps/pwa' })])).toEqual(
+    expect(rootOptions(ROOTS, [...TABS, tab({ root: '/w' }), tab({ root: '/w/apps/client' })])).toEqual(
       [],
     );
   });
@@ -80,7 +80,7 @@ describe('suggestion rows', () => {
   });
 
   it("names the absolute path in a row's hover text, because that is what is being chosen", () => {
-    expect(rootTitle(ROOTS[2])).toContain('/w/apps/pwa');
+    expect(rootTitle(ROOTS[2])).toContain('/w/apps/client');
     expect(rootOptions(ROOTS, [])[1].title).toBe(rootTitle(ROOTS[2]));
   });
 
@@ -131,7 +131,7 @@ describe('the + menu', () => {
     const items = screen.getAllByRole('menuitem');
     expect(items.map(i => i.getAttribute('aria-label') ?? i.textContent?.trim())).toEqual([
       'w — 1 level up, /w',
-      'pwa — 1 level down, /w/apps/pwa',
+      'client — 1 level down, /w/apps/client',
       'Open a folder…',
     ]);
     expect(document.activeElement).toBe(items[0]);
@@ -141,8 +141,8 @@ describe('the + menu', () => {
   it('opens a picked suggestion as the active tab', async () => {
     const { send, add } = mount(ROOTS);
     await fireEvent.click(add);
-    await fireEvent.click(screen.getByRole('menuitem', { name: /pwa/ }));
-    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'setTrackerRoot', dir: '/w/apps/pwa' });
+    await fireEvent.click(screen.getByRole('menuitem', { name: /client/ }));
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'setTrackerRoot', dir: '/w/apps/client' });
     expect(screen.queryByRole('menu')).toBeNull();
   });
 

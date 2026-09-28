@@ -71,8 +71,8 @@ describe('visionRunPrompt', () => {
   });
 
   it('uses the caller CLI invocation, so a dev tree gets its own entry point', () => {
-    const p = visionRunPrompt(input({ cli: 'vpx bun /repo/src/index.ts' }));
-    expect(p).toContain('vpx bun /repo/src/index.ts attachment open ab12');
+    const p = visionRunPrompt(input({ cli: 'node /opt/guide/cli.js' }));
+    expect(p).toContain('node /opt/guide/cli.js attachment open ab12');
   });
 
   it('asks for transcription, not summary, and forbids guessing at what is unreadable', () => {

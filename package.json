@@ -11,7 +11,7 @@
   "scripts": {
     "build:ext": "vite build --config vite.ext.config.ts",
     "build:web": "vite build --config vite.webview.config.ts",
-    "build": "PATH=\"$HOME/.vite-plus/bin:$PATH\" npm run build:web && PATH=\"$HOME/.vite-plus/bin:$PATH\" npm run build:ext && mkdir -p dist/agent-bin && cp scripts/jj-commit scripts/jj-commit-hunks scripts/jj-show dist/agent-bin/ && node scripts/sync-installed.mjs",
+    "build": "PATH=\"$HOME/.vite-plus/bin:$PATH\" npm run build:web && PATH=\"$HOME/.vite-plus/bin:$PATH\" npm run build:ext && node scripts/sync-installed.mjs",
     "dev": "vite build --watch --config vite.webview.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node scripts/run-tests.mjs",

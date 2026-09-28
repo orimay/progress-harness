@@ -39,7 +39,7 @@ const done: GuideCounts = {
 };
 const openWork: GuideCounts = { ...done, open: 2, active: 1 };
 const questionsOnly: GuideCounts = { ...done, questions: 2 };
-const channel = { guideCmd: 'vpx bun packages/guide-cli/src/index.ts', askTool: 'AskUserQuestion' };
+const channel = { guideCmd: 'node /opt/guide/cli.js', askTool: 'AskUserQuestion' };
 
 describe('chooseWorkMode', () => {
   it('delegates to a worker when the runtime can deal with subagents and work is open', () => {
@@ -997,7 +997,7 @@ describe('an obstacle is FILED as a task before the agent returns, in BOTH lanes
 // && bunx nuxt prepare > scratchpad/prepare.log 2>&1; tail prepare.log` failed the `cd`, so
 // `nuxt prepare` never ran, yet `tail` printed a healthy "Types generated in .nuxt" from an EARLIER
 // worker's file at the same path — only a separately echoed exit=1 gave it away. Asserted by
-// PRESENCE in BOTH lane docs; `scripts/vp-test` is the in-repo pattern being pointed at.
+// PRESENCE in BOTH lane docs.
 describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
   const LANE_DOCS = ['../agents/guide-worker.md', '../agents/guide-triage-worker.md'] as const;
@@ -1016,50 +1016,27 @@ describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
       expect(text).toContain("SOMEBODY ELSE'S SUCCESS");
     });
 
-    it(`tells ${rel} to chain with && so a failed cd cannot reach the read, and cites scripts/vp-test`, () => {
+    it(`tells ${rel} to chain with && so a failed cd cannot reach the read`, () => {
       const text = laneDoc(rel);
       expect(text).toContain('Chain with `&&`, never `;`');
-      expect(text).toContain('`scripts/vp-test`');
     });
   }
 });
 
-// The commit protocol used to exist only in whatever prose an orchestrator happened to type into
-// the spawn message: measured on task am4r41btr6x25dtxb1q4, `grep jj-commit` over `agents/`,
-// `shared/`, `skills/`, `docs/`, `opencode/` and `packages/guide-cli/src` returned ZERO hits, so a
-// worker spawned by an orchestrator who did not know the recipe committed by hand — and by hand
-// this monorepo has three silent-drop shapes (per-package repos with an unversioned root, a
-// fileset a path cannot match creating an EMPTY commit, and zsh not word-splitting `$PATHS`).
-// Asserted by PRESENCE in the task-lane doc; the triage lane gets the PROHIBITION instead, because
-// it files and never implements, and a background triage worker once committed the foreground task
+// HOW to commit belongs to the project, not to the harness. USER RULING, 2026-09-28: the extension
+// knows nothing of the tools on its author's machine — another user has a different VCS, other
+// helpers, another shell. The brief keeps only what holds everywhere: commit only when asked, only
+// your own files by path, the project's own docs say how, and the result is read back. The triage
+// lane gets the PROHIBITION instead: a background triage worker once committed the foreground task
 // worker's half-written tree.
-describe('the commit protocol lives in the doc the task worker reads, not in spawn prose', () => {
+describe('the commit rule in the task brief is the project\'s, not the harness\'s', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('names jj-commit as a command on PATH, never by a machine path', () => {
+  it('sends the worker to the project docs for how to commit, and has it read the commit back', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('on your PATH beside `guide`');
-    expect(text).not.toMatch(/\/Users\/|\/home\//);
-  });
-
-  it('names the per-package-repo rule and that a workspace root may be in no repo', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('REPOS MAY BE PER-PACKAGE');
-    expect(text).toContain('in no repo at all');
-    expect(text).toContain('jj root');
-  });
-
-  it('names the unquoted-path-list trap and the xargs form that works', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('ONE ARGUMENT, MANY PATHS');
-    expect(text).toContain('does NOT word-split an unquoted parameter expansion');
-    expect(text).toContain('xargs jj-commit -m "$MSG" < paths.txt');
-  });
-
-  it('tells the task worker how to judge the result, never by a piped exit status', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('verified — all N path(s) landed');
-    expect(text).toContain('exit 65');
+    expect(text).toContain('Only if the task asks for it');
+    expect(text).toContain('the project\'s to say');
+    expect(text).toContain('read the commit back');
   });
 
   it('forbids the triage lane from committing at all, and says whose tree it would take', () => {
@@ -1068,35 +1045,13 @@ describe('the commit protocol lives in the doc the task worker reads, not in spa
     expect(text).toContain('never what you did not write');
     expect(text).toContain('half-written tree');
   });
-});
-
-// The tracker is the harness tree. What the worker runs is the BUNDLE: its `guide` shim execs
-// `dist/guide-cli.cjs`, so an edit under `src/**` is inert until `npm run build`. USER RULING,
-// 2026-09-28: the retired standalone tracker is unmaintained and agents must not know it exists, so
-// neither lane doc names its paths any more — a worker told "this tree is frozen" went and read it.
-// Asserted on the task-lane doc, the file Claude Code loads as the worker's own system prompt.
-describe('the tracker-tree landing rule lives in the doc the task worker reads', () => {
-  const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
-
-  it('names the harness tree as the tracker', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain(
-      'vscode-ext/progress-harness/src/{tracker,agents,engine}` is the tracker',
-    );
-  });
-
-  it('says a source-only fix is not done work, and names the rebuild', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('source-only fix is NOT done work');
-    expect(text).toContain('npm run build');
-  });
 
   for (const rel of ['../agents/guide-worker.md', '../agents/guide-triage-worker.md']) {
-    it(`keeps the retired standalone tracker out of ${rel}`, () => {
+    it(`keeps the harness's own source tree out of ${rel}`, () => {
       const text = laneDoc(rel);
+      expect(text).not.toContain('progress-harness');
       expect(text).not.toContain('packages/guide-cli');
       expect(text).not.toContain('plugins/progress-guide');
-      expect(text).not.toMatch(/\bguide-cli (runs|src)\b/);
     });
   }
 });

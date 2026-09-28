@@ -64,12 +64,12 @@
           rel: 'packages/guide-cli',
         },
         {
-          dir: `${repo}/packages/memory-cli`,
+          dir: `${repo}/packages/search-api`,
           kind: 'child',
           distance: 2,
           hasTracker: true,
-          label: 'memory-cli',
-          rel: 'packages/memory-cli',
+          label: 'search-api',
+          rel: 'packages/search-api',
         },
       ];
   const claudeModels = [
@@ -123,8 +123,8 @@
     tabs: [
       { root: here, name: here.split('/').pop(), renamed: false, preview: false, active: true, working: running, questions: 2 },
       {
-        root: `${repo}/apps/focus-assistant`,
-        name: 'Focus PWA',
+        root: `${repo}/apps/web-app`,
+        name: 'Client App',
         renamed: true,
         preview: false,
         active: false,
@@ -587,7 +587,7 @@
       validate: paused ? 'paused' : 'idle',
       validatePending: 0,
       waitingAgent: running ? 'guide-worker' : null,
-      elsewhere: elsewhere ? [{ dir: `${repo}/apps/pwa`, workers: 1 }] : [],
+      elsewhere: elsewhere ? [{ dir: `${repo}/apps/client`, workers: 1 }] : [],
       // A root with no tracker has nothing to continue: the board must not offer a task it
       // cannot have read.
       nextUp: noroot

@@ -14,7 +14,7 @@ Run via Bash (no permission needed):
 - `guide step '{"page":"start","task":"<task id>"}'` — re-read ACs, ancestry, subtasks, linked messages, notes. Idempotent.
 - Implement the task. Verify done-when, then record: `step '{"page":"complete","task":"<id>","evidence":"<verified>","check":"<command>"}'`
 
-**The command is `guide` — a shim on your PATH, and the only route the harness can see.** It execs the tracker build the extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in the run's step log. MEASURED 2026-09-17: a worker reached the tracker by absolute path (`vpx bun …/src/index.ts`) instead for a whole 60-minute run — a different build, no step log written, and the harness judged the run wedged while it was in fact writing progress. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
+**The command is `guide` — a shim on your PATH, and the only route the harness can see.** It execs the tracker build the extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in the run's step log. MEASURED 2026-09-17: a worker reached the tracker by running a source entry point directly instead for a whole 60-minute run — a different build, no step log written, and the harness judged the run wedged while it was in fact writing progress. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
 
 **Any payload whose prose may hold an apostrophe or a backtick goes on STDIN, not in single quotes.** Inside `'…'` an apostrophe CLOSES the quote, so `it's` breaks the call before the tracker runs and the whole payload has to be re-composed (measured on `rd6mo0a7yoig0sbac5ag`, a ~1.5KB completion); inside `"…"` a backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are the fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
 
@@ -26,7 +26,7 @@ JSON
 
 The quoted `<<'JSON'` is required — it stops the shell expanding `$` and backticks — and the body is still ONE JSON object. If `step -` ever reads an empty payload it now exits 1 saying so; it never falls through to a page, so a step that answers you is a step that was really read.
 
-Evidence must be real — never fabricate a check. `check` is executed, not described. Vitest needs pty: `scripts/vp-test --run <absolute path>`, from the project root — that wrapper is NOT on PATH under a bare name.
+Evidence must be real — never fabricate a check. `check` is executed, not described. How to run the project's tests is the project's to say (its CLAUDE.md / AGENTS.md); run them exactly that way.
 
 ## Rules
 
@@ -38,22 +38,11 @@ Evidence must be real — never fabricate a check. `check` is executed, not desc
 - Never triage unprocessed messages (that lane belongs to triage worker).
 - Never change file while no task is `in_progress`. If step page shows task NOT in_progress, re-run start before editing.
 - Never Edit/Write task state directly.
-- Any redirect you will read back gets a UNIQUE path — `mktemp -t <purpose>`, or a filename carrying the task id. The scratchpad is SHARED by every worker in the session, so a conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from an earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so a failed `cd` cannot reach the read. `scripts/vp-test` is the pattern: `mktemp` + `trap rm` + prove the run happened by grepping for the runner's own summary.
-
-## Where a tracker change lands
-
-**`vscode-ext/progress-harness/src/{tracker,agents,engine}` is the tracker.** The `guide` on your PATH execs the extension's build of it (`dist/guide-cli.cjs`), so that tree is both what you change and what you run.
-
-**A source-only fix is NOT done work**: what you run is the BUNDLE, and your edit to `src/**` changes nothing until `npm run build` is run in `vscode-ext/progress-harness` (it also syncs the installed extension). Say in your report that you rebuilt, or that you could not.
+- Any redirect you will read back gets a UNIQUE path — `mktemp -t <purpose>`, or a filename carrying the task id. The scratchpad is SHARED by every worker in the session, so a conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from an earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so a failed `cd` cannot reach the read. The pattern: `mktemp` + `trap rm` + prove the run happened by grepping for the runner's own summary.
 
 ## Commit
 
-Only if the task asks for it, and only through `jj-commit`, which the harness puts on your PATH beside `guide`, whatever repo you are working in. `cd` to the repo that OWNS the files, then call it with fileset paths relative to that repo: `cd <owning repo> && jj-commit -m "<msg>" src/index.ts`. Its siblings `jj-show` (read back) and `jj-commit-hunks` (commit only your hunks of a file a peer also edits) are on PATH the same way. `vp-test` is NOT: it is the workspace's, at `scripts/vp-test`. Never a mutating `git` command — these are jujutsu repos and git corrupts them (and `jj git init` COLOCATES by default in 0.44, so a throwaway repo needs `--no-colocate` or plain git lands at a workspace root).
-
-- REPOS MAY BE PER-PACKAGE. A workspace root can sit in no repo at all while each package under it is its own repo (jj has no submodules). So `cd` to the package that OWNS the files, confirm with `jj root`, and write fileset paths RELATIVE to that directory. Two consequences: root-file drift (`pnpm-lock.yaml` after a package dep change) is EXPECTED and not a defect to chase, and a fix whose load-bearing half is a root config CANNOT be committed at all — that needs a different home, and saying so is the honest report.
-- NEVER copy paths out of `jj status` into a fileset. Its prefix is not reliably the one your fileset needs, and in the COMMIT position a path jj cannot match is not an error, it is a DROP: raw `jj commit` exits 0 having created an EMPTY commit carrying your message, warning only `The given paths do not match any file` on a line that is easy to scroll past (`jj abandon <change-id>` undoes it). Catching that is what the helper is for — it probes every path through jj's own resolution before and after.
-- ONE ARGUMENT, MANY PATHS: `jj-commit -m msg $PATHS` fails as exit 66 because THIS SHELL IS ZSH and zsh does NOT word-split an unquoted parameter expansion — the whole list arrives as argv[1], and the old message blamed a typo in paths that were all correct. jj-commit now diagnoses this case by name and prints the forms that work: `xargs jj-commit -m "$MSG" < paths.txt`, or `tr '\n' '\0' < paths.txt | xargs -0 jj-commit -m "$MSG"` when a path contains a space (plain `xargs` splits `b/three notes.md` in two). Not `${=PATHS}`, not `setopt shwordsplit` — those split VALUES too.
-- NEVER pipe `jj-commit` to `tail`/`head`: the shell reports the LAST pipeline stage's status, so exit 65 — PARTIAL, jj succeeded but a path did NOT land, message names it and the `jj squash --into <rev> 'file:"…"'` that recovers it — is swallowed and prints `EXIT=0`, exactly in the repos that have unrelated uncommitted edits. Judge it on the printed `verified — all N path(s) landed` line. Exit 66 is checked BEFORE jj runs, so nothing was committed.
+Only if the task asks for it. Commit only the files you changed, named by path — never the whole working copy, which may hold other workers' edits. How to commit here (which VCS, which helper, which message form) is the project's to say: read its CLAUDE.md / AGENTS.md and follow it exactly. Then read the commit back and confirm every path you meant is in it — a VCS can accept a path it could not match and commit nothing for it. Never rewrite history you did not write.
 
 ## Questions
 

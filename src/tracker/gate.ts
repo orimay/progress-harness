@@ -200,10 +200,9 @@ export function unreportedTestRun(cmd: string, output: string): string | undefin
   return (
     'the check ran a test runner, exited 0, and printed NO run summary — that is the shape of a ' +
     'run that never happened, not of a passing suite. Checks run on a pipe, never a tty, and ' +
-    '`vp test` needs a pty: redirected, it can exit 0 having run nothing. Re-run it through the ' +
-    'pty wrapper — `scripts/vp-test <args>`, from the project root — or ' +
-    '`script -q "$(mktemp -t vptest)" vpx vp test <args> < /dev/null`, and let the summary reach ' +
-    "this check's output."
+    'some runners (`vp test` among them) need a tty: redirected, they can exit 0 having run nothing. Re-run it the way ' +
+    "the project's CLAUDE.md / AGENTS.md says to, or under a pty (`script`), and let the summary " +
+    "reach this check's output."
   );
 }
 

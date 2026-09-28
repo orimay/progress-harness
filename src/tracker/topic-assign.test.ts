@@ -15,7 +15,7 @@ import { runStep } from './step.ts';
  * SEARCHING THE TOPIC INDEX FOR A TASK, AND SETTING WHAT APPLIES (`cxvm3vihnhmjtdmq9zct`).
  *
  * The store this reads already exists (`db/topics.ts`, specced in `topic-index.test.ts`): context
- * filed under a SUBJECT, e.g. `focus-assistant/ui`, so a standing rule is said once. What was
+ * filed under a SUBJECT, e.g. `mobile-app/ui`, so a standing rule is said once. What was
  * missing is the step between "the index exists" and "the worker is briefed from it" — the
  * moment a worker looks at the index, decides which subjects its task is actually about, and
  * says so by tagging the task. Injection of the tagged context is `topic-inject.test.ts`
@@ -37,7 +37,7 @@ const ROOT = mkdtempSync(join(tmpdir(), 'harness-topic-assign-'));
 
 /** The user's own example tag, and a second subject with no word in common with the task below —
  *  so a ranking that works and one that returns the table in write order look different. */
-const UI_TAG = 'focus-assistant/ui';
+const UI_TAG = 'mobile-app/ui';
 const UI_TEXT = 'We strive for the best UI/UX/DX/AX ever possible';
 const PROSE_TAG = 'tracker/prose';
 const PROSE_TEXT = 'Every word earns its place.';
@@ -54,13 +54,13 @@ async function step(payload: unknown): Promise<{ code: number; out: string }> {
   return { code, out: lines.join('\n') };
 }
 
-/** A task whose words overlap `focus-assistant/ui` and not `tracker/prose`. */
+/** A task whose words overlap `mobile-app/ui` and not `tracker/prose`. */
 async function seedTask(fields: Partial<TaskRecord> = {}): Promise<TaskRecord> {
   return insertTask(
     db,
     {
-      title: 'restyle the focus assistant settings screen',
-      summary: 'the settings screen of the focus assistant',
+      title: 'restyle the mobile app settings screen',
+      summary: 'the settings screen of the mobile app',
       verify: 'it looks right',
       ...fields,
     },
@@ -279,7 +279,7 @@ describe('the four moments the worker is told to look', () => {
     await seedIndex();
     const { out } = await step({
       page: 'retag',
-      tag: 'focus-assistant/ui',
+      tag: 'mobile-app/ui',
       tasks: [shortId(task.id)],
     });
     expect(out).toContain(`{"page":"topic","task":"${shortId(task.id)}"}`);

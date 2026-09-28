@@ -453,7 +453,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
 
   it('names the task, and what it last logged, in the line it waits behind', async () => {
     // THE measured spin (jyq2cjbh1zkl3j2gfdtz): the task was in_progress with a NEXT STEP pending
-    // ("run the PWA suite"), and each resumed worker returned without running it and without
+    // ("run the client suite"), and each resumed worker returned without running it and without
     // logging a single progress entry. The lane then held with a message that said only "still
     // servable after 3 attempts" — nothing about the worker having done nothing. A resumed worker
     // that returns without moving the row at all must be called a spin in the detail a human reads.
@@ -467,7 +467,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
       stuck.id,
       {
         state: 'in_progress',
-        work_log: ['wired the injects', 'flipped the four sites — next: run the PWA suite'],
+        work_log: ['wired the injects', 'flipped the four sites — next: run the client suite'],
       },
       NO_EMBED,
     );
@@ -484,7 +484,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await until(() => waitLine(details) !== undefined);
     expect(waitLine(details)).toContain('resume that spins');
     expect(waitLine(details)).toContain('last log entry:');
-    expect(waitLine(details)).toContain('next: run the PWA suite');
+    expect(waitLine(details)).toContain('next: run the client suite');
 
     await sup.stop();
   });

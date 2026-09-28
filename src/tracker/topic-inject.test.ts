@@ -20,14 +20,14 @@ import { runStep } from './step.ts';
  * tagging is `topic` + `task` (`topic-assign.test.ts`). Neither of those tells the NEXT worker
  * anything — and the next worker is the one that would otherwise be told the rule by hand.
  *
- * So what is pinned here is the TEXT: a worker that starts a task tagged `focus-assistant/ui`
+ * So what is pinned here is the TEXT: a worker that starts a task tagged `mobile-app/ui`
  * must read the words filed under that tag, verbatim, without anyone restating them.
  */
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-topic-inject-'));
 
-const UI_TAG = 'focus-assistant/ui';
+const UI_TAG = 'mobile-app/ui';
 const UI_TEXT = 'We strive for the best UI/UX/DX/AX ever possible';
 const PROSE_TAG = 'tracker/prose';
 const PROSE_TEXT = 'Every word earns its place.';
@@ -48,8 +48,8 @@ async function seedTask(fields: Partial<TaskRecord> = {}): Promise<TaskRecord> {
   return insertTask(
     db,
     {
-      title: 'restyle the focus assistant settings screen',
-      summary: 'the settings screen of the focus assistant',
+      title: 'restyle the mobile app settings screen',
+      summary: 'the settings screen of the mobile app',
       verify: 'the screen matches the design system',
       ...fields,
     },

@@ -250,15 +250,9 @@ export function foldTaskAttachments(
   return found;
 }
 
-/**
- * How to invoke this CLI, as the caller actually reached it. The listing tells an agent how to
- * OPEN a file, and `guide` is only right when the shim is on PATH — in the running system a lane
- * invokes `vpx bun <repo>/packages/guide-cli/src/index.ts`, and a brief that says `guide` there
- * sends it to the VSCode harness build instead (which silently does something else).
- */
+/** How an agent invokes this CLI: the `guide` shim every worker has on its PATH. */
 export function cliInvocation(): string {
-  const entry = process.argv[1] ?? '';
-  return entry.endsWith('index.ts') ? `vpx bun ${entry}` : 'guide';
+  return 'guide';
 }
 
 /**

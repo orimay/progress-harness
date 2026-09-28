@@ -78,8 +78,8 @@ describe('parseUserEffect', () => {
 
 describe('touchesHarnessTree', () => {
   it('matches any mention of the harness tree', () => {
-    expect(touchesHarnessTree(['cd vscode-ext/progress-harness && scripts/vp-test'])).toBe(true);
-    expect(touchesHarnessTree(['apps/pwa/src/foo.ts', undefined])).toBe(false);
+    expect(touchesHarnessTree(['cd vscode-ext/progress-harness && npm test'])).toBe(true);
+    expect(touchesHarnessTree(['apps/client/src/foo.ts', undefined])).toBe(false);
   });
 });
 
@@ -129,7 +129,7 @@ describe('complete on harness-tree work', () => {
   });
 
   it('asks nothing of work outside the harness tree', async () => {
-    const task = await seedTask(db, 'apps/pwa renders the column');
+    const task = await seedTask(db, 'apps/client renders the column');
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
     await step(db, complete(sid));

@@ -584,9 +584,9 @@ export const JUDGE_TRACKER_COMMAND = 'guide-show';
  * already runs in the workspace; saying so is the fix.
  */
 const JUDGE_COMMAND_RULES = [
-  `- You are already in the workspace. Run commands bare: \`git status\`, \`jj log\`, \`tail -50 <file>\`. Never \`cd … &&\`, never \`git -C\`: those are denied.`,
+  `- You are already in the workspace. Run commands bare: \`git status\`, \`tail -50 <file>\`. Never \`cd … &&\`, never \`git -C\`: those are denied.`,
   `- Read any task from the tracker with \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`): its page, criteria and work log. It only reads.`,
-  '- You cannot run builds or tests: `vpx tsc`, `npm test`, `vitest` and the like are denied to you. The task\'s worker has a shell and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you could not run it.',
+  '- You cannot run builds or tests: `tsc`, `npm test`, `vitest` and the like are denied to you. The task\'s worker has a shell and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you could not run it.',
 ];
 
 /**
@@ -1055,16 +1055,6 @@ const JUDGE_TOOLS = [
   'Bash(git log:*)',
   'Bash(git diff:*)',
   'Bash(git status:*)',
-  // jj, because that is what several of these repos are actually versioned with (the user's
-  // ruling, 2026-09-17) — and "has this change landed already" is a question the history answers
-  // faster than the working copy does. Read-only subcommands only: no `new`, `squash`, `abandon`.
-  'Bash(jj log:*)',
-  'Bash(jj diff:*)',
-  'Bash(jj show:*)',
-  'Bash(jj status:*)',
-  'Bash(jj file show:*)',
-  'Bash(jj op log:*)',
-  'Bash(jj evolog:*)',
 ].join(',');
 
 /** Where the tracker CLI lives — the same bundle a worker's `guide` shim execs. */

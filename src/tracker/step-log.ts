@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs';
  * Tee one `step` call to `$GUIDE_STEP_LOG`, when a harness set one.
  *
  * The progress-harness used to tee from a `guide` shim it put first on PATH. MEASURED 2026-09-17:
- * a worker ran the CLI directly (`vpx bun packages/guide-cli/src/index.ts step …`) for its whole
+ * a worker ran the tracker source entry point directly for its whole
  * 60-minute run, so the shim was never in the picture, the step log was never created, and the
  * harness read that silence as a wedged worker — it judged, and nearly stopped, a run that was
  * writing progress lines the whole time. The tee belongs to the CLI: however it is invoked, the

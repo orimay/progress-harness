@@ -47,17 +47,15 @@ function ask(cmd: string, args: string[], cwd: string): null | string {
 }
 
 /**
- * The files that have MOVED in this tree, as its own VCS sees them — jj first because this
- * monorepo is jj, git second (tracked edits plus untracked additions, since a brand-new test file
- * is exactly the case rule 2 is about), null when neither answers.
+ * The files that have MOVED in this tree, as git sees them — tracked edits plus untracked
+ * additions, since a brand-new test file is exactly the case rule 2 is about; null when git does
+ * not answer.
  *
  * It is the working copy, not a per-task diff: the tracker records no file ownership, and with the
  * lanes running in parallel the working copy is a SUPERSET of what this task touched. A superset
  * is the safe direction — it can only send a task to a validator that might have skipped it.
  */
 export function changedFiles(root: string): null | string[] {
-  const jj = ask('jj', ['diff', '--name-only'], root);
-  if (jj !== null) return lines(jj);
   const tracked = ask('git', ['diff', '--name-only', 'HEAD'], root);
   if (tracked === null) return null;
   const untracked = ask('git', ['ls-files', '--others', '--exclude-standard'], root) ?? '';
@@ -90,7 +88,7 @@ export function skipValidation(
       reason: `AC ${unchecked + 1} rests on judgement, not on a command that can fail`,
     };
   if (changed === null)
-    return { skip: false, reason: 'no jj/git here, so it cannot be told whether tests moved' };
+    return { skip: false, reason: 'no git here, so it cannot be told whether tests moved' };
   const test = changed.find(isTestPath);
   if (test !== undefined)
     return { skip: false, reason: `this change touches ${test} — the checks themselves moved` };

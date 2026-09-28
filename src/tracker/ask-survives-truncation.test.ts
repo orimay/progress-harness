@@ -63,7 +63,7 @@ async function seedBuriedAsk(db: Surreal): Promise<TaskRecord> {
   return insertTask(
     db,
     {
-      title: 'Run an automated accessibility (axe) pass across the PWA and fix what it finds',
+      title: 'Run an automated accessibility (axe) pass across the web app and fix what it finds',
       summary: 'Run automated axe accessibility audit, fix findings',
       verify: 'Storybook axe run reports zero critical or serious violations',
       acs: ['axe reports no critical or serious violation, or each one is documented as accepted'],

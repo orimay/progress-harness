@@ -22,7 +22,7 @@ const tab = (over: Partial<FolderTab>): FolderTab => ({
 
 const TWO = [
   tab({ root: '/w/apps', name: 'apps', active: true }),
-  tab({ root: '/w/pwa', name: 'pwa' }),
+  tab({ root: '/w/client', name: 'client' }),
 ];
 
 const mount = (tabs: FolderTab[] = TWO) => {
@@ -42,13 +42,13 @@ describe('the folder tab strip', () => {
     const tabs = screen.getAllByRole('tab');
     expect(tabs).toHaveLength(2);
     expect(screen.getByRole('tab', { name: /apps/ }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tab', { name: /pwa/ }).getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tab', { name: /client/ }).getAttribute('aria-selected')).toBe('false');
   });
 
   it('switches folder on a click, and does nothing for the tab already active', async () => {
     const { send } = mount();
-    await fireEvent.click(screen.getByRole('tab', { name: /pwa/ }));
-    expect(send).toHaveBeenCalledWith({ type: 'setTrackerRoot', dir: '/w/pwa' });
+    await fireEvent.click(screen.getByRole('tab', { name: /client/ }));
+    expect(send).toHaveBeenCalledWith({ type: 'setTrackerRoot', dir: '/w/client' });
     send.mockClear();
     await fireEvent.click(screen.getByRole('tab', { name: /apps/ }));
     expect(send).not.toHaveBeenCalled();
@@ -65,8 +65,8 @@ describe('the folder tab strip', () => {
 
   it('closes a tab from its × and from a middle-click on it', async () => {
     const { send } = mount();
-    await fireEvent.click(screen.getByRole('button', { name: 'Close pwa' }));
-    expect(send).toHaveBeenLastCalledWith({ type: 'closeFolderTab', root: '/w/pwa' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close client' }));
+    expect(send).toHaveBeenLastCalledWith({ type: 'closeFolderTab', root: '/w/client' });
     send.mockClear();
     await middleClick(screen.getByRole('tab', { name: /apps/ }));
     // The strip's own middle-click (add a folder) must not fire as well.
@@ -84,14 +84,14 @@ describe('the folder tab strip', () => {
 
   it('renames inline: Enter saves the new name', async () => {
     const { send } = mount();
-    await fireEvent.dblClick(screen.getByRole('tab', { name: /pwa/ }));
-    const input = screen.getByRole('textbox', { name: /Rename tab pwa/ });
-    await fireEvent.update(input, 'Focus PWA');
+    await fireEvent.dblClick(screen.getByRole('tab', { name: /client/ }));
+    const input = screen.getByRole('textbox', { name: /Rename tab client/ });
+    await fireEvent.update(input, 'Client App');
     await fireEvent.keyDown(input, { key: 'Enter' });
     expect(send).toHaveBeenCalledExactlyOnceWith({
       type: 'renameFolderTab',
-      root: '/w/pwa',
-      name: 'Focus PWA',
+      root: '/w/client',
+      name: 'Client App',
     });
     expect(screen.queryByRole('textbox')).toBeNull();
   });
@@ -109,7 +109,7 @@ describe('the folder tab strip', () => {
   it('sends a blank name to reset a renamed tab', async () => {
     const { send } = mount([
       tab({ root: '/w/apps', name: 'Mine', renamed: true, active: true }),
-      tab({ root: '/w/pwa', name: 'pwa' }),
+      tab({ root: '/w/client', name: 'client' }),
     ]);
     await fireEvent.dblClick(screen.getByRole('tab', { name: /Mine/ }));
     const input = screen.getByRole('textbox', { name: /Rename tab Mine/ });
@@ -124,13 +124,13 @@ describe('the folder tab strip', () => {
 
   it('shows the full folder path in a tooltip on hover and on keyboard focus', async () => {
     mount();
-    const pwa = screen.getByRole('tab', { name: /pwa/ });
+    const client = screen.getByRole('tab', { name: /client/ });
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    await fireEvent.mouseEnter(pwa);
-    expect(screen.getByRole('tooltip').textContent).toContain('/w/pwa');
-    expect(pwa.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id);
-    await fireEvent.mouseLeave(pwa);
+    await fireEvent.mouseEnter(client);
+    expect(screen.getByRole('tooltip').textContent).toContain('/w/client');
+    expect(client.getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id);
+    await fireEvent.mouseLeave(client);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     await fireEvent.focus(screen.getByRole('tab', { name: /apps/ }));
@@ -140,26 +140,26 @@ describe('the folder tab strip', () => {
   it('writes a preview tab in italics and pins it on a double-click', async () => {
     const { send } = mount([
       tab({ root: '/w/apps', name: 'apps', active: true }),
-      tab({ root: '/w/pwa', name: 'pwa', preview: true }),
+      tab({ root: '/w/client', name: 'client', preview: true }),
     ]);
-    const preview = screen.getByRole('tab', { name: 'pwa — no agent working, preview — double-click to pin' });
-    expect(preview.querySelector('.italic')?.textContent).toBe('pwa');
+    const preview = screen.getByRole('tab', { name: 'client — no agent working, preview — double-click to pin' });
+    expect(preview.querySelector('.italic')?.textContent).toBe('client');
     expect(screen.getByRole('tab', { name: /apps/ }).querySelector('.italic')).toBeNull();
 
     await fireEvent.dblClick(preview);
-    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'pinFolderTab', root: '/w/pwa' });
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'pinFolderTab', root: '/w/client' });
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
   it('says in words whether an agent is working and how many questions are open', () => {
     mount([
       tab({ root: '/w/apps', name: 'apps', active: true, working: true, questions: 2 }),
-      tab({ root: '/w/pwa', name: 'pwa', questions: 1 }),
+      tab({ root: '/w/client', name: 'client', questions: 1 }),
       tab({ root: '/w/idle', name: 'idle', questions: 0 }),
     ]);
     const named = (name: string) => screen.getByRole('tab', { name });
     expect(named('apps — agent working, 2 open questions').textContent).toContain('2?');
-    expect(named('pwa — no agent working, 1 open question').textContent).toContain('1?');
+    expect(named('client — no agent working, 1 open question').textContent).toContain('1?');
     expect(named('idle — no agent working').textContent).not.toContain('?');
   });
 
@@ -168,7 +168,7 @@ describe('the folder tab strip', () => {
     const apps = screen.getByRole('tab', { name: /apps/ });
     apps.focus();
     await fireEvent.keyDown(apps, { key: 'ArrowRight' });
-    expect(document.activeElement).toBe(screen.getByRole('tab', { name: /pwa/ }));
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: /client/ }));
     await fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
     expect(document.activeElement).toBe(apps);
   });

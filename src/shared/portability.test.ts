@@ -48,3 +48,52 @@ describe('no file names the machine it was written on', () => {
     expect(hits).toEqual([]);
   });
 });
+
+/**
+ * THE EXTENSION DOES NOT KNOW THE TOOLS INSTALLED ON ITS AUTHOR'S MACHINE. USER RULING, 2026-09-28:
+ * an agent may be pointed at what the PROJECT declares (CLAUDE.md, AGENTS.md, skills, MCP servers),
+ * never at what merely happens to be installed here — another user has none of it. So no code path
+ * calls these tools and no text an agent reads recommends them. Comments may still record history.
+ */
+const MACHINE_TOOLS: [RegExp, string][] = [
+  [/\bjj (?:log|diff|show|status|file|op|evolog|commit|squash|root|describe)\b|ask\('jj'/, 'jj'],
+  [/jj-commit|jj-show/, 'jj helpers'],
+  [/playwright-cli/, 'playwright-cli'],
+  // vp / vpx / vpr are a public toolchain and may be named; the monorepo's own wrapper may not.
+  [/vp-test/, 'the vp-test wrapper'],
+  [/test-strict\.sh/, 'test-strict.sh'],
+];
+
+/** The author's other projects. Named nowhere — not in a test, not in a comment. */
+const SIBLING_PROJECTS = /focus-assistant|memory-cli|\bpwa\b/i;
+
+describe('no file names a sibling project of its author', () => {
+  it('holds none of them anywhere', () => {
+    const self = fileURLToPath(import.meta.url);
+    const hits = files(REPO).filter(path => path !== self).flatMap(path =>
+      readFileSync(path, 'utf8')
+        .split('\n')
+        .filter(line => SIBLING_PROJECTS.test(line))
+        .map(line => `${relative(REPO, path)}: ${line.trim().slice(0, 100)}`),
+    );
+    expect(hits).toEqual([]);
+  });
+});
+
+function codeLines(path: string): string[] {
+  const lines = readFileSync(path, 'utf8').split('\n');
+  if (path.endsWith('.md')) return lines;
+  return lines.filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l));
+}
+
+describe('no code path or agent-facing text leans on a tool of this machine', () => {
+  it('names none of them outside comments', () => {
+    const src = files(join(REPO, 'src')).filter(p => !/\.test\.ts$/.test(p));
+    const hits = src.flatMap(path =>
+      codeLines(path).flatMap(line =>
+        MACHINE_TOOLS.filter(([re]) => re.test(line)).map(([, what]) => `${relative(REPO, path)}: ${what}: ${line.trim().slice(0, 100)}`),
+      ),
+    );
+    expect(hits).toEqual([]);
+  });
+});

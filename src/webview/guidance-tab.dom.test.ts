@@ -28,7 +28,7 @@ const index: BoardGuidanceEntry[] = [
     text: 'A question the index already answers is never parked for the user\nguide answers it from the entry.',
   },
   { id: 't6crx79', tags: ['tracker/topic-index'], text: 'Blind-judge incidents: read blindReason first\nThe reason says why.' },
-  { id: 't3iuo3i', tags: ['focus-assistant/ui'], text: 'We strive for the best UI/UX/DX/AX ever possible' },
+  { id: 't3iuo3i', tags: ['mobile-app/ui'], text: 'We strive for the best UI/UX/DX/AX ever possible' },
 ];
 
 const tagRow = (tag: string) =>
@@ -68,11 +68,11 @@ describe('the Guidance tab', () => {
       .getAllByRole('listitem')
       .map(li => li.getAttribute('data-guidance-tag'))
       .filter(Boolean);
-    expect(tags).toEqual(['focus-assistant/ui', 'tracker/topic-index']);
+    expect(tags).toEqual(['mobile-app/ui', 'tracker/topic-index']);
     const summary = tagRow('tracker/topic-index')!.querySelector('summary')!.textContent!;
     expect(summary).toContain('2 rules');
     expect(summary).toContain('A question the index already answers is never parked for the user');
-    expect(tagRow('focus-assistant/ui')!.querySelector('summary')!.textContent).toContain('1 rule');
+    expect(tagRow('mobile-app/ui')!.querySelector('summary')!.textContent).toContain('1 rule');
   });
 
   it('opens a tag to its rules, each with its title and full text', () => {
@@ -87,29 +87,29 @@ describe('the Guidance tab', () => {
   it('lists an entry filed under two tags under each of them, with both tags on it', async () => {
     const both: BoardGuidanceEntry = {
       id: 'tboth01',
-      tags: ['focus-assistant/ui', 'a11y'],
+      tags: ['mobile-app/ui', 'a11y'],
       text: 'Touch targets are 44px or larger\nEvery tappable control is at least 44 by 44 pixels.',
     };
     acceptGuidance({ type: 'guidance', entries: [...index, both] });
     await nextTick();
 
-    for (const tag of ['a11y', 'focus-assistant/ui']) {
+    for (const tag of ['a11y', 'mobile-app/ui']) {
       const rule = within(screen.getByRole('list', { name: `Rules under ${tag}` }))
         .getAllByRole('listitem')
         .find(li => li.getAttribute('data-guidance-id') === 'tboth01');
       expect(rule, tag).toBeDefined();
       const tags = within(rule!).getByRole('list', { name: 'Tags of Touch targets are 44px or larger' });
       expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual([
-        'focus-assistant/ui',
+        'mobile-app/ui',
         'a11y',
       ]);
     }
     expect(tagRow('a11y')!.querySelector('summary')!.textContent).toContain('1 rule');
-    expect(tagRow('focus-assistant/ui')!.querySelector('summary')!.textContent).toContain('2 rules');
+    expect(tagRow('mobile-app/ui')!.querySelector('summary')!.textContent).toContain('2 rules');
   });
 
   it('asks to confirm a multi-tag removal only under the tag it was clicked in', async () => {
-    const both: BoardGuidanceEntry = { id: 'tboth01', tags: ['focus-assistant/ui', 'a11y'], text: 'Touch targets\n44px.' };
+    const both: BoardGuidanceEntry = { id: 'tboth01', tags: ['mobile-app/ui', 'a11y'], text: 'Touch targets\n44px.' };
     acceptGuidance({ type: 'guidance', entries: [...index, both] });
     await nextTick();
     const under = (tag: string) =>
@@ -118,7 +118,7 @@ describe('the Guidance tab', () => {
         .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
     await fireEvent.click(within(under('a11y')).getByRole('button', { name: 'Remove' }));
     expect(within(under('a11y')).getByRole('button', { name: 'Remove for good' })).toBeTruthy();
-    expect(within(under('focus-assistant/ui')).queryByRole('button', { name: 'Remove for good' })).toBeNull();
+    expect(within(under('mobile-app/ui')).queryByRole('button', { name: 'Remove for good' })).toBeNull();
   });
 
   it('sends free-form words for an agent to split, shows them waiting, then lists the filed rule', async () => {
@@ -209,7 +209,7 @@ describe('the Guidance tab', () => {
 
     it('edits one rule\'s tags, title and text directly', async () => {
       await fireEvent.click(within(rule('a11y', 'tlink02')).getByRole('button', { name: 'Edit' }));
-      await fireEvent.update(screen.getByLabelText('Tags, comma-separated'), 'a11y, focus-assistant/ui');
+      await fireEvent.update(screen.getByLabelText('Tags, comma-separated'), 'a11y, mobile-app/ui');
       await fireEvent.update(screen.getByLabelText('Title'), 'Buttons are labelled');
       await fireEvent.update(screen.getByLabelText('Rule'), 'Every button has an accessible name.');
       await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -217,7 +217,7 @@ describe('the Guidance tab', () => {
       expect(posted.at(-1)).toMatchObject({
         type: 'editGuidance',
         entryId: 'tlink02',
-        tags: ['a11y', 'focus-assistant/ui'],
+        tags: ['a11y', 'mobile-app/ui'],
         text: 'Buttons are labelled\nEvery button has an accessible name.',
       });
     });

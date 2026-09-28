@@ -252,7 +252,7 @@ describe('the case file and the judge’s own command line', () => {
   it('routes a build/test check to the worker lane: the judge cannot run it, the validator can', () => {
     const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm');
     const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
-    expect(allowed.some(t => t === 'Bash' || /^Bash\((npm|npx|vpx|vitest|node)/.test(t))).toBe(false);
+    expect(allowed.some(t => t === 'Bash' || /^Bash\((npm|npx|vitest|node)/.test(t))).toBe(false);
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
       expect(prompt).toContain('You cannot run builds or tests');
@@ -713,7 +713,7 @@ describe('finding the run’s own transcript', () => {
 });
 
 describe('what the judge may touch', () => {
-  it('can read the repo and its history — including jj — and can write nothing', () => {
+  it('can read the repo and its git history, and can write nothing', () => {
     const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'claude-opus-5');
     const allowed = args[args.indexOf('--allowedTools') + 1];
     for (const tool of [
@@ -721,12 +721,13 @@ describe('what the judge may touch', () => {
       'Grep',
       'Bash(tail:*)',
       'Bash(sqlite3:*)',
-      'Bash(jj log:*)',
-      'Bash(jj diff:*)',
+      'Bash(git log:*)',
+      'Bash(git diff:*)',
     ])
       expect(allowed).toContain(tool);
     // Not one of these, and not a bare Bash that would be all of them.
-    for (const forbidden of ['Write', 'Edit', 'Bash(guide', 'Bash(jj squash', 'Bash(jj new'])
+    // No jj: another machine may not have it (user ruling, 2026-09-28).
+    for (const forbidden of ['Write', 'Edit', 'Bash(guide', 'Bash(jj'])
       expect(allowed).not.toContain(forbidden);
     expect(allowed.split(',')).not.toContain('Bash');
     expect(args).not.toContain('--dangerously-skip-permissions');
@@ -771,7 +772,7 @@ describe('ruling on a worker that already exited', () => {
         JSON.stringify({
           action: 'release',
           reason: 'it never found the suite',
-          note: 'the PWA suite lives in apps/web, not at the root — run it there first',
+          note: 'the client suite lives in apps/web, not at the root — run it there first',
         }),
     });
     expect(verdict.action).toBe('release');

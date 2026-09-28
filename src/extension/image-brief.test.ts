@@ -14,8 +14,13 @@ describe('the task worker brief bans screenshot reads', () => {
 
   it('forbids Read on a produced screenshot and names the text dump instead', () => {
     expect(rule).toContain('Do NOT Read a .png/.jpg');
-    expect(rule).toContain('`bin/playwright-cli snapshot`');
-    expect(rule).toContain('`bin/playwright-cli eval');
+    expect(rule).toContain('accessibility tree or DOM text');
+  });
+
+  // USER RULING, 2026-09-28: which browser tool a project has is the project's to say; the brief
+  // names none.
+  it('names no browser tool', () => {
+    expect(rule).not.toMatch(/playwright|puppeteer|bin\//);
   });
 
   // USER NOTE, 2026-09-26: an image is read once, with the task in mind, and everything the work

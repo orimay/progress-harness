@@ -43,14 +43,14 @@ afterEach(() => {
 
 describe('needsRealTree', () => {
   it('keeps everything that reaches outside the tree in the tree', () => {
-    expect(needsRealTree('docker compose up -d && vp test')).toContain('containers');
+    expect(needsRealTree('docker compose up -d && npm test')).toContain('containers');
     expect(needsRealTree('psql -c "select 1"')).toContain('database');
     expect(needsRealTree('curl http://localhost:3000/health')).toContain('port');
     expect(needsRealTree('npx playwright test')).toContain('browser');
   });
 
   it('lets an ordinary check run in a copy', () => {
-    expect(needsRealTree('vpx vp test src/tracker')).toBeNull();
+    expect(needsRealTree('npm test -- src/tracker')).toBeNull();
     expect(needsRealTree('npx tsc --noEmit')).toBeNull();
     expect(needsRealTree('grep -rn foo src')).toBeNull();
   });
@@ -88,6 +88,19 @@ describe('what the copy is made of', () => {
     expect(files).toContain('src/a.txt');
     expect(files?.some(f => f.startsWith('.guide/'))).toBe(false);
   });
+  // A file the worker just wrote and never added is part of the tree it is checking. git alone is
+  // asked (user ruling, 2026-09-28: the harness leans on no tool another machine may not have).
+  it('lists a file nobody has added yet, and leaves out what is ignored', () => {
+    const root = tree();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'out/\n');
+    mkdirSync(join(root, 'out'), { recursive: true });
+    writeFileSync(join(root, 'out', 'bundle.js'), 'x');
+    writeFileSync(join(root, 'src', 'new.test.ts'), 'x');
+    const files = trackedFiles(root);
+    expect(files).toContain('src/new.test.ts');
+    expect(files?.some(f => f.startsWith('out/'))).toBe(false);
+  });
 });
 
 describe('runCheckSomewhere', () => {
@@ -111,7 +124,7 @@ describe('runCheckSomewhere', () => {
   });
 
   it('links a package’s node_modules however deep the workspace puts it', () => {
-    // The search used to stop at `-maxdepth 4`, so apps/focus-assistant/apps/pwa/node_modules —
+    // The search used to stop at `-maxdepth 4`, so apps/web-app/apps/client/node_modules —
     // five down, and the package whose suites the copy exists to run — was never linked
     // (task 8478l00j0c2c7snz7xxh). This package sits at the same depth.
     const root = tree();
@@ -178,7 +191,7 @@ describe('runCheckSomewhere', () => {
     // The hole this closes: `tree()` builds a root with no `.guide/`, and the copy pool creates
     // one on the way to `checkspace/`. Without the stamp the folder is plain, so the rsynced copy
     // of every tracked file below it is offered to the repo as new — thousands of them, which is
-    // exactly what happened in apps/focus-assistant (task yr6lagahaxf3ejmzinq4).
+    // exactly what happened in apps/web-app (task yr6lagahaxf3ejmzinq4).
     const root = tree();
     expect(existsSync(join(root, '.guide'))).toBe(false);
     runCheckSomewhere('true', root, 30_000);

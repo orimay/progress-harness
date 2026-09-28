@@ -8,25 +8,9 @@
 - `~/.local/bin/guide` execs the installed bundle (`dist/guide-cli.cjs`), the same file every worker runs, so a HUMAN typing `guide` in a terminal drives the live tracker. Seed test data with `node <repo>/dist/guide-cli.cjs` — see item 11 below.
 - This repo's tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a` / a bare `jj commit` of everything. See **Committing here** below.
 
-## Committing here: use jj, and NEVER reach for gpg
+## Committing here
 
-This repo is a **colocated jj repo** (`.jj/repo/store/git_target` -> `../../../.git`), so commit with **jj**, not plain git — user directive, 2026-09-15 (question `qxqstq2` on task `l4v3ngx5jx13ugcqc163`): _"we must use jj, not git"_. The helper `scripts/jj-commit` is the one to use; it verifies which files actually landed (exit 65 = partial).
-
-**Why that helper exists: every path argument to every `jj` subcommand is a FILESET PATTERN, matched as a glob.** A path containing `[...]` — every Nuxt dynamic route in this monorepo, `app/pages/task/[taskId]/` — is read as a character class and matches nothing, and quoting in the shell does not help because the glob is jj's. Measured 2026-09-05 on jj 0.44.0: `jj file show -r @- 'apps/pwa/app/pages/task/[taskId]/relations.tpl.vue'` exited **0** printing **0 bytes**, while the same read as `'file:"…"'` printed 17172; that empty output was read as "the file did not exist in the parent" and a pre-existing typecheck error got reported as newly introduced. On the commit side it is worse, because a mismatch is not an error but a DROP: measured 2026-09-06, `jj commit -m partial 'pages/task/[taskId]/relations.test.ts' pages/plain/index.vue sub/deep/thing.ts` exited 0, created the commit, and left the bracketed path still `M` in `jj status`; bare `jj squash` prints `Nothing changed.` and exits 0. So wrap every path yourself as `'file:"<path>"'`, or use the wrappers, which do it and then verify the landed set.
-
-**This repo is deliberately UNSIGNED, and you need NO `--no-gpg-sign` flag.** Signing is off here three ways over: global jj sets `git.sign-commits = false` and `signing.behavior = "drop"`, this repo's local git config sets `commit.gpgsign false` and `tag.gpgsign false`, and since 2026-09-17 the global `~/.gitconfig` no longer sets `commit.gpgSign` at all. Any older note telling you to pass `git commit --no-gpg-sign` here is stale — the flag is a no-op now.
-
-**Signing belongs to the core project only** (`~/Projects/core`), where it is configured in that repo's own `.jj/repo/config.toml` (gpg backend, key `3AF5B2EC3C34522D`, `git.sign-on-push = true`). Nothing outside core signs.
-
-If you ever meet a pinentry prompt or `gpg failed to sign the data`, do NOT work around it with a flag and do not retry: something has re-enabled signing where it should not be. The signing key is a **smartcard subkey** (`gpg --list-secret-keys 3AF5B2EC3C34522D` shows `ssb>` with a card serial), so a non-interactive agent shell can never sign — `gpg --batch --detach-sign` exits 2 with `signing failed: Operation cancelled` in under a second. File it as a tracker task instead.
-
-## `command not found: <your whole command line>` is a quoting bug, not a missing binary
-
-The agent shell is zsh (`$0` = `/bin/zsh`, `ZSH_VERSION=5.9`, `BASH_VERSION` unset), and zsh does NOT word-split an unquoted parameter — so a command kept in a string variable runs as one command whose NAME contains spaces. The habit every shell-literate worker has, `JJ="jj --config user.name=spec --config user.email=spec@example.invalid"; $JJ commit -m base`, prints `command not found: jj --config user.name=spec …` and exits **127** (measured 2026-09-06, zsh 5.9), while the identical two lines under `bash -c` run jj normally. The message names a filename that cannot exist, but it is the same SHAPE a genuinely missing binary produces, so it gets read as a PATH problem.
-
-**The failed command is not the damage; everything measured after it is.** Reproduced with the fixture step's output sent to `/dev/null`, the way a probe script does it: `$JJ commit -m base` exited 127 unseen, so the base commit never happened, and then `jj diff -r @- --name-only` printed 0 bytes at exit 0 and `jj squash --into @-` exited 127 — which is exactly the signature of the fileset trap above, and was read as jj behaviour for a whole round-trip. A probe that hides stdout has to check the rc of its FIXTURE steps, because a fixture that never ran produces output that looks like data.
-
-**Use a shell function or an array, never a string variable.** `jj() { command jj --config user.name=spec "$@"; }` (the `command` is load-bearing — without it zsh re-resolves the function and dies with `maximum nested function level reached`), or `jj_args=(--config user.name=spec); jj "${jj_args[@]}" commit -m base`. Do NOT reach for `${=VAR}` or `setopt shwordsplit`: both run the command correctly and so look like a fix, but they split on every whitespace including whitespace inside a value, so the first commit message containing a space silently becomes extra arguments. The same trap arrives a second way — an unquoted path LIST (`PATHS=$(…); jj-commit -m x $PATHS`) hands one argument holding every path. One path per line through `xargs` is the working form, `-0` if a path can contain a space.
+Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path. The VCS recipe (jj, the fileset trap, the path-verifying helpers, signing) is the workspace's, in the workspace root `AGENTS.md`, *Committing*.
 
 ## Watching the Board during development
 
@@ -217,7 +201,7 @@ TEST_STRICT_LOG=/tmp/harness-suite.log ./scripts/test-strict.sh     # run the su
 ./scripts/test-strict.sh --verdict-only /tmp/harness-suite.log --full   # judge a captured log
 ```
 
-`--verdict-only` is what the tracker's `complete` help sends a worker to when a suite is past the gate's 600s ceiling: run it off the clock, keep the log, let the check judge the log in milliseconds. It is only worth anything because of two further refusals — a log any file under `src/` or `scripts/` is NEWER than is STALE (exit 7), and under `--full` a log covering fewer files than `src/` holds is a PARTIAL run (exit 8). This package's own suite is nowhere near that ceiling (26.75s, 127 files, 2026-09-22), so a live `npm test` check is fine here; It is written for vitest and judges vitest's own summary lines. Spec: `src/tracker/test-strict.test.ts`.
+`--verdict-only` is this project's log judge — the one the tracker's `complete` help tells a worker to take from AGENTS.md when a suite is past the gate's 600s ceiling: run it off the clock, keep the log, let the check judge the log in milliseconds. It is only worth anything because of two further refusals — a log any file under `src/` or `scripts/` is NEWER than is STALE (exit 7), and under `--full` a log covering fewer files than `src/` holds is a PARTIAL run (exit 8). This package's own suite is nowhere near that ceiling (26.75s, 127 files, 2026-09-22), so a live `npm test` check is fine here; It is written for vitest and judges vitest's own summary lines. Spec: `src/tracker/test-strict.test.ts`.
 
 ## Why `vp check` is not the gate here
 

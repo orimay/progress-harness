@@ -47,12 +47,11 @@ describe('help complete: a suite past the check ceiling', () => {
       expect(stderr).toBe('');
       expect(code).toBe(0);
 
-      expect(stdout).toContain(
-        'vscode-ext/progress-harness/scripts/test-strict.sh --verdict-only',
-      );
-      expect(stdout).toContain('--full');
-      // The judge it names must be one that survives guide-cli's deletion (coiceoh2r50n8qtu152p).
-      expect(stdout).not.toContain('packages/guide-cli');
+      expect(stdout).toContain('judge the log in milliseconds');
+      // Which judge is the project's to say; the harness names no script of its own author's
+      // (user ruling, 2026-09-28).
+      expect(stdout).toContain('CLAUDE.md / AGENTS.md');
+      expect(stdout).not.toMatch(/scripts\/|test-strict/);
       // Not just the command: the two refusals, or the route reads like a way to skip the suite.
       expect(stdout).toContain('NEWER');
       expect(stdout).toContain('fewer files');

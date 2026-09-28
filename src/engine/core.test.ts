@@ -37,7 +37,7 @@ const done: GuideCounts = {
   feedback: 0,
   unprocessed: 0,
 };
-const channel = { guideCmd: 'vpx bun packages/guide-cli/src/index.ts', askTool: 'AskUserQuestion' };
+const channel = { guideCmd: 'node /opt/guide/cli.js', askTool: 'AskUserQuestion' };
 
 describe('isActionable', () => {
   it('is false when every field is zero', () => {
@@ -909,7 +909,7 @@ describe('injectedContext', () => {
 describe('questionAskBlock', () => {
   it('instructs back-to-back capped calls until the parked queue is empty', () => {
     const text = questionAskBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       counts: {
         open: 0,
@@ -932,7 +932,7 @@ describe('workerParentStepBlock', () => {
   // staring at a parent that has gone quiet behind a backgrounded run.
   it('tells the parent to re-spawn the worker in the foreground, and not to double up', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 3 },
       marker: '[marker]',
     });
@@ -942,7 +942,7 @@ describe('workerParentStepBlock', () => {
 
   it('tells the parent to spawn a FRESH worker for ONE task, not to hand it the pool', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 3 },
       marker: '[marker]',
     });
@@ -954,7 +954,7 @@ describe('workerParentStepBlock', () => {
 
   it('says a worker returning with work still open is NORMAL and to spawn the next one', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 3 },
       marker: '[marker]',
     });
@@ -964,7 +964,7 @@ describe('workerParentStepBlock', () => {
 
   it('keeps the stagnant valve pinned to genuine no-tracker-progress, not to a finished task', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 3 },
       marker: '[marker]',
     });
@@ -1053,7 +1053,7 @@ describe('normalizeCounts', () => {
 describe('workerDelegateContext', () => {
   it('tells the parent to spawn the guide-worker and never run steps itself', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       countsOut: '{"open":1}',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
@@ -1066,7 +1066,7 @@ describe('workerDelegateContext', () => {
   // The no-`roles` fallback spawn text, which renders whenever the caller passes no lanes at all.
   it('tells the parent to run the worker in the foreground so the user sees it work', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
@@ -1078,7 +1078,7 @@ describe('workerDelegateContext', () => {
 
   it('briefs the parent for ONE task per worker, re-spawning for the next', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
@@ -1089,7 +1089,7 @@ describe('workerDelegateContext', () => {
 
   it('mentions the parent-only ask batch and the marker line', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
@@ -1101,7 +1101,7 @@ describe('workerDelegateContext', () => {
 describe('two-worker parent context', () => {
   it('tells the parent to spawn the triage worker and the task worker CONCURRENTLY', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       countsOut: '{"open":1,"unprocessed_messages":2}',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
@@ -1116,7 +1116,7 @@ describe('two-worker parent context', () => {
 
   it('names only the worker whose pool has work', () => {
     const triageOnly = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
       roles: ['triage'],
@@ -1130,7 +1130,7 @@ describe('two-worker parent context', () => {
 
   it('keeps the single-worker wording when no roles are given', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
@@ -1140,7 +1140,7 @@ describe('two-worker parent context', () => {
 
   it('re-spawns both lanes from the stop gate too', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 2, unprocessed: 1 },
       marker: '[marker]',
       roles: ['triage', 'task'],
@@ -1152,13 +1152,13 @@ describe('two-worker parent context', () => {
 
   it('describes the task lane as ONE task per worker in both spawn texts', () => {
     const stop = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 2, unprocessed: 1 },
       marker: '[marker]',
       roles: ['triage', 'task'],
     });
     const context = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
       roles: ['triage', 'task'],
@@ -1179,7 +1179,7 @@ describe('two-worker parent context', () => {
   // queue is only converted between task runs.
   it('backgrounds the triage lane while the task lane stays in the foreground', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
       roles: ['triage', 'task'],
@@ -1201,7 +1201,7 @@ describe('two-worker parent context', () => {
   // The stop-hook spawn block renders the same lane lines, so the asymmetry has to survive there too.
   it('backgrounds triage in the stop-block spawn text as well', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 2, unprocessed: 1 },
       marker: '[marker]',
       roles: ['triage', 'task'],
@@ -1214,7 +1214,7 @@ describe('two-worker parent context', () => {
   // when a message lands with no task to spawn alongside it.
   it('backgrounds the triage lane when it is the only lane with work', () => {
     const text = workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 0, unprocessed: 1 },
       marker: '[marker]',
       roles: ['triage'],
@@ -1227,7 +1227,7 @@ describe('two-worker parent context', () => {
   // moment a foreground triage spawn would stall the parent behind the queue.
   it('tells the parent to spawn the captured-message triage run in the background', () => {
     const text = messageCapturedBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       ids: ['abc'],
     });
     expect(text).toContain('"progress-guide:guide-triage-worker"');
@@ -1243,25 +1243,25 @@ describe('two-worker parent context', () => {
   it('states the parent-blocking cost of a foreground task worker and how messages are still consumed while it runs', () => {
     const texts = [
       workerDelegateContext({
-        guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+        guideCmd: 'node /opt/guide/cli.js',
         askTool: 'AskUserQuestion',
         marker: '[marker]',
         roles: ['triage', 'task'],
       }),
       workerParentStepBlock({
-        guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+        guideCmd: 'node /opt/guide/cli.js',
         counts: { ...done, open: 2, unprocessed: 1 },
         marker: '[marker]',
         roles: ['triage', 'task'],
       }),
       // The single-lane fallbacks render their own spawn text and must carry it too.
       workerDelegateContext({
-        guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+        guideCmd: 'node /opt/guide/cli.js',
         askTool: 'AskUserQuestion',
         marker: '[marker]',
       }),
       workerParentStepBlock({
-        guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+        guideCmd: 'node /opt/guide/cli.js',
         counts: { ...done, open: 3 },
         marker: '[marker]',
       }),
@@ -1290,7 +1290,7 @@ describe('two-worker parent context', () => {
 
   it('keeps the triage lane draining its own queue', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
       roles: ['triage'],
@@ -1303,7 +1303,7 @@ describe('two-worker parent context', () => {
 describe('workerFoldContext', () => {
   const card = (role: WorkerRole) =>
     workerFoldContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       role,
       countsOut: '{"open":1}',
     });
@@ -1336,7 +1336,7 @@ describe('workerFoldContext', () => {
 describe('task worker briefing', () => {
   const injected = (roles: WorkerRole[], active = 0) =>
     workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
       roles,
@@ -1364,7 +1364,7 @@ describe('task worker briefing', () => {
 
   it('demands the brief in the roleless single-worker wording too', () => {
     const text = workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
     });
@@ -1376,7 +1376,7 @@ describe('task worker briefing', () => {
   // had just been shown and could no longer see.
   const stop = (opts: { roles?: WorkerRole[]; active?: number; stepOut?: string }) =>
     workerParentStepBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 2, active: opts.active ?? 0 },
       marker: '[marker]',
       roles: opts.roles,
@@ -1422,7 +1422,7 @@ describe('task worker briefing', () => {
   // same consequence, so it carries the same demand.
   it('demands the brief in the ask-guard spawn instruction too', () => {
     const text = workerAskGuardBlock({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       counts: { ...done, open: 2 },
     });
     expect(text).toContain('spawn a FRESH "progress-guide:guide-worker"');
@@ -1504,7 +1504,7 @@ describe('task lane while a task is already in progress', () => {
   // task lane exactly as the stop gate does, or the two contradict each other in the same turn.
   const injected = (opts: { roles: WorkerRole[]; active?: number }) =>
     workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       countsOut: '{"open":75,"active":1}',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
@@ -1622,7 +1622,7 @@ describe('triage lane while a triage run already holds a message', () => {
   // does, or the two surfaces contradict each other in the same turn.
   const injected = (opts: { roles: WorkerRole[]; triaging?: number }) =>
     workerDelegateContext({
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
       countsOut: '{"unprocessed_messages":2}',
       askTool: 'AskUserQuestion',
       marker: '[marker]',
@@ -2186,7 +2186,7 @@ describe('taskChangedBlock', () => {
   it('carries the tracker notice verbatim and says to act on it before continuing', () => {
     const text = taskChangedBlock({
       notice: 'msg:abc was linked to this task while you were working it: "also handle timeouts"',
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
     });
     expect(text).toContain('CHANGED WHILE YOU WORKED IT');
     expect(text).toContain('also handle timeouts');
@@ -2196,9 +2196,9 @@ describe('taskChangedBlock', () => {
   it('tells the worker to re-read the task rather than trust its plan', () => {
     const text = taskChangedBlock({
       notice: 'changed',
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
     });
-    expect(text).toContain('vpx bun packages/guide-cli/src/index.ts');
+    expect(text).toContain('node /opt/guide/cli.js');
     expect(text).toContain('shown once');
   });
 
@@ -2208,7 +2208,7 @@ describe('taskChangedBlock', () => {
   it('frames the interrupt as a restart of the same task, and says an unrelated message would not have fired', () => {
     const text = taskChangedBlock({
       notice: 'changed',
-      guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+      guideCmd: 'node /opt/guide/cli.js',
     });
     expect(text).toContain('landed on YOUR task');
     expect(text).toContain('unrelated message would have let');
@@ -2405,7 +2405,7 @@ describe('onStop carries the status readout on every outcome', () => {
 });
 
 describe('cli round-trip — in-process (vendored cli.ts replaces the upstream bun spawn)', () => {
-  // Upstream shelled out to `vpx bun shared/cli.ts`; the vendored copy exposes the exact same
+  // Upstream shelled out to a bun entry point; the vendored copy exposes the exact same
   // request schema through `runCliOperation`, so every case below exercises the identical switch,
   // with the JSON hop in place.
   function cliOut(req: unknown): Promise<string> {
@@ -2486,7 +2486,7 @@ describe('cli round-trip — in-process (vendored cli.ts replaces the upstream b
         countsOut: '{"open":1}',
         askTool: 'AskUserQuestion',
         worker: true,
-        guideCmd: 'vpx bun packages/guide-cli/src/index.ts',
+        guideCmd: 'node /opt/guide/cli.js',
         marker: '[marker]',
       }),
     ) as { text: string };

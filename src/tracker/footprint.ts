@@ -25,7 +25,7 @@ import { trackedFiles } from './checkspace.ts';
  * and accepted blind spot, and the honest description of it is "nothing has been touched", which
  * is what the line says.
  *
- * NO VCS, NO FOOTPRINT. Without `jj` or `git` there is no definition of "the tree" that excludes
+ * NO VCS, NO FOOTPRINT. Without `git` there is no definition of "the tree" that excludes
  * build output, and a digest over a `dist/` folder changes on every build for no reason worth
  * reporting. `null` is returned instead, and the receipt says freshness could not be established
  * rather than inventing a number that means nothing.
@@ -86,7 +86,7 @@ export function freshnessLine(stamped: Footprint | null, now: Footprint | null):
   if (!stamped)
     return 'Tree freshness: not established — this task was completed without a footprint, so there is nothing to compare against. Judge the artifact itself.';
   if (!now)
-    return `Tree freshness: cannot be checked here — the tree has no jj/git file list, so no footprint can be taken now (at completion it was ${formatFootprint(stamped)}).`;
+    return `Tree freshness: cannot be checked here — the tree has no git file list, so no footprint can be taken now (at completion it was ${formatFootprint(stamped)}).`;
   if (stamped.digest === now.digest)
     return `Tree freshness: UNCHANGED since this was completed (${formatFootprint(now)}) — what you are judging is what was stamped.`;
   return (

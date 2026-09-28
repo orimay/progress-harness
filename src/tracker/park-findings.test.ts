@@ -82,7 +82,7 @@ describe('park: an agent files a finding', () => {
     'writes an agent-authored message that waits for approval and does not reach triage',
     () => {
       const result = step([
-        '{"page":"park","text":"vp test fails in apps/pwa foo.test.ts","kind":"failing-test"}',
+        '{"page":"park","text":"npm test fails in apps/client foo.test.ts","kind":"failing-test"}',
         '{"role":"triage"}',
       ]);
       expect(result.status).toBe(0);

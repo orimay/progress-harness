@@ -98,7 +98,7 @@ describe('triage files a standing rule into the topic index', () => {
   });
 
   it('coins a new lowercase-hyphenated tag when none fits', async () => {
-    await addTopicEntry(db, { tags: ['focus-assistant/ui'], text: 'Best UI ever\nWe strive for the best UI.' });
+    await addTopicEntry(db, { tags: ['mobile-app/ui'], text: 'Best UI ever\nWe strive for the best UI.' });
 
     const res = await triageRule(msgSid, { tags: ['test'], text: RULE_TEXT });
     expect(res.code).toBe(0);
@@ -140,13 +140,13 @@ describe('several rules in one call', () => {
     await addTopicEntry(db, { tags: ['test'], text: 'Tests run in CI\nEvery suite runs on each push.' });
     const res = await triageRule(msgSid, [
       { tags: ['test'], text: RULE_TEXT },
-      { tags: ['focus-assistant/ui'], text: UI_RULE },
+      { tags: ['mobile-app/ui'], text: UI_RULE },
     ]);
     expect(res.code).toBe(0);
     expect(res.out).toContain('rule filed under existing tag "test"');
-    expect(res.out).toContain('rule filed under NEW tag "focus-assistant/ui"');
+    expect(res.out).toContain('rule filed under NEW tag "mobile-app/ui"');
     expect(await listTopicTags(db)).toEqual([
-      { tag: 'focus-assistant/ui', entries: 1 },
+      { tag: 'mobile-app/ui', entries: 1 },
       { tag: 'test', entries: 2 },
     ]);
   });

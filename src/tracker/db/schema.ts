@@ -404,7 +404,7 @@ export interface TaskRecord {
    * The tree as it stood when the BUILDER stamped this task complete — `<digest>/<file count>`,
    * see tracker/footprint.ts. Read by the validator, which takes its own and prints the two side
    * by side, so a verdict on a tree that moved in between is visible as one. ABSENT on every row
-   * completed before the field existed and on every tree with no jj/git file list; both are
+   * completed before the field existed and on every tree with no git file list; both are
    * reported as "not established", never as "unchanged".
    */
   footprint?: string;
@@ -708,7 +708,7 @@ export interface ContextRecord {
  * ONE entry in the per-tag topic index — a reusable rule, pattern, preference or standing answer,
  * filed under the SUBJECT it is about rather than under any task. The thing the user asked for so
  * that "we strive for the best UI/UX/DX/AX ever possible" is said ONCE and read by every worker
- * whose task touches `focus-assistant/ui`, instead of being restated on each one.
+ * whose task touches `mobile-app/ui`, instead of being restated on each one.
  *
  * Not a `ContextRecord`, and the difference is lifetime, not shape: a context row is born owned by
  * the tasks that cite it and counts down to deletion the moment none do, which is exactly wrong
@@ -724,7 +724,7 @@ export interface TopicRecord {
    * addressed for removal, since positions in a tag's list drift as entries are added. */
   id: RecordId<'topic'>;
   /**
-   * The subjects this entry is filed under, e.g. `['test', 'focus-assistant/ui']` — at least one,
+   * The subjects this entry is filed under, e.g. `['test', 'mobile-app/ui']` — at least one,
    * each once. One rule can belong to several subjects at once (user note dx4c83e7), and a task
    * carrying ANY of them is briefed with it. Stored VERBATIM (trimmed only): each is matched
    * against `TaskRecord.tags`, which `retag`/`capture`/`triage` also write verbatim, so
@@ -746,8 +746,7 @@ export interface TopicRecord {
  * DDL copied verbatim from docs/superpowers/specs/2026-07-01-interactive-progress-cli-design.md
  * § "DB Schema" (record REFERENCE clauses verified by spike/references.ts and spike/ddl.surql
  * on the native daemon — v3.0.0 originally, re-verified on the v3.2.4 it is now pinned to — and on
- * @surrealdb/wasm 3.0.3 mem:// — no capability flags, no fallback needed). Only `IF NOT EXISTS`/`OVERWRITE` idempotency modifiers were added,
- * matching packages/memory-cli/src/schema.ts.
+ * @surrealdb/wasm 3.0.3 mem:// — no capability flags, no fallback needed). Only `IF NOT EXISTS`/`OVERWRITE` idempotency modifiers were added.
  */
 /**
  * `root` (optional) is the resolved project root of the tracker being connected — the folder
@@ -760,8 +759,7 @@ export async function applySchema(
   serializeRepairs: <T>(run: () => Promise<T>) => Promise<T> = run => run(),
 ): Promise<void> {
   // The DDL half runs only when the store's recorded `SCHEMA_DDL_HASH` differs from this build's
-  // (task 86xpjhrbaup2xw4wu2bo, same skip-when-current gate as focus-assistant's
-  // `applySchemaSteps`). The key is a hash of the DDL text, not a hand-bumped number: any edit to
+  // (task 86xpjhrbaup2xw4wu2bo). The key is a hash of the DDL text, not a hand-bumped number: any edit to
   // `SCHEMA_DDL` re-applies it on the next connect, so a store defined by an older build still
   // gets the tightened `state` ASSERT and re-DEFINEd events (task 4g2oqoz24wng44nwrlax rejected a
   // marker for exactly that risk), while a current store skips all 150-odd statements.
@@ -1036,7 +1034,7 @@ const SCHEMA_DDL = `
   DEFINE INDEX IF NOT EXISTS task_archive_counter ON task FIELDS archive_counter;
   DEFINE INDEX IF NOT EXISTS task_embedding ON task FIELDS embedding HNSW DIMENSION 384 DIST COSINE;
 
-  -- Guard: a task can never block itself (mirrors memory-cli's prevent_self_ref event)
+  -- Guard: a task can never block itself
   DEFINE EVENT IF NOT EXISTS task_no_self_block ON task WHEN $after != NONE THEN {
     IF $after.blocked_by CONTAINS $after.id THEN
       THROW 'task cannot block itself'
@@ -1148,7 +1146,7 @@ const SCHEMA_DDL = `
   -- =====================================================================
   -- One row = one entry filed under one or more tags. Deliberately NOT the context table: a context row is
   -- owned by the tasks that cite it and is deleted once none do (see the counter field above),
-  -- while a topic entry is the standing rule for a SUBJECT (focus-assistant/ui) and outlives every
+  -- while a topic entry is the standing rule for a SUBJECT (mobile-app/ui) and outlives every
   -- task that ever read it.
 
   DEFINE TABLE IF NOT EXISTS topic SCHEMAFULL;

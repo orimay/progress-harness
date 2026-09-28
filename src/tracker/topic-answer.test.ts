@@ -29,15 +29,15 @@ import { runStep } from './step.ts';
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-topic-answer-'));
 
-const UI_TAG = 'focus-assistant/ui';
+const UI_TAG = 'mobile-app/ui';
 const UI_TEXT = 'We strive for the best UI/UX/DX/AX ever possible';
 const PROSE_TAG = 'tracker/prose';
 const PROSE_TEXT = 'Every word earns its place.';
 
-/** Names the tag's whole subject (focus, assistant, ui), so it clears the bar with no embedder —
+/** Names the tag's whole subject (mobile, app, ui), so it clears the bar with no embedder —
  *  which is what a worker asking about the screen it was sent to build actually writes. */
 const COVERED_ASK =
-  'Should the focus assistant settings UI ship a plain select, or the accessible listbox the design system implies?';
+  'Should the mobile app settings UI ship a plain select, or the accessible listbox the design system implies?';
 /** Shares nothing with either tag's subject: the index carries context, none of it about this. */
 const UNCOVERED_ASK = 'Which Postgres migration tool should we adopt for the daemon store?';
 
@@ -57,8 +57,8 @@ async function seedTask(fields: Partial<TaskRecord> = {}): Promise<TaskRecord> {
   return insertTask(
     db,
     {
-      title: 'restyle the focus assistant settings screen',
-      summary: 'the settings screen of the focus assistant',
+      title: 'restyle the mobile app settings screen',
+      summary: 'the settings screen of the mobile app',
       verify: 'the screen matches the design system',
       ...fields,
     },
@@ -347,7 +347,7 @@ describe('findTopicAnswer', () => {
   it('scores against the ASK, not the task — a task can carry a subject its question is not about', async () => {
     await addTopicEntry(db, { tags: [PROSE_TAG], text: PROSE_TEXT });
 
-    // The task is about the focus assistant UI; this question is about prose, and the prose topic
+    // The task is about the mobile app UI; this question is about prose, and the prose topic
     // is the one that answers it.
     const found = await findTopicAnswer(db, [PROSE_TAG], 'Is this tracker prose too long?');
     expect(found?.entry.text).toBe(PROSE_TEXT);

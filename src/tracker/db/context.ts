@@ -158,7 +158,7 @@ export interface SearchContextOptions {
 /**
  * Semantic search over the context table (spec "Context sub-flow" — "Similar existing" list, and
  * the `context` page's search). KNN candidate selection via the HNSW `<|K,COSINE|>` operator
- * (memory-cli's verified pattern — `k` is interpolated as a literal, matching every existing
+ * (`k` is interpolated as a literal, matching every existing
  * `<|N,COSINE|>` call site; it's an internal integer, never user text), exact score via
  * `vector::similarity::cosine`. Reverse task-reference count per entry via the ONLY working
  * reverse-lookup form on this build: `<~(task FIELD context_refs)` (`.refs()` and

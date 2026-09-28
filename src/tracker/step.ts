@@ -2277,8 +2277,7 @@ async function guidanceLines(db: Surreal, msgSid: string): Promise<string[]> {
 
 /**
  * HOW TO WRITE AN ENTRY — tag, title, rule — with the index's own tags beside it, so a tag is
- * judged against what exists. The tag test is `TAG_PROMPT`'s in
- * `packages/memory-cli/src/commands/curate-prompts.ts`; its no-meta rule has the one exception
+ * judged against what exists. Its no-meta rule has the one exception
  * decided on task `keqagyxkc6fw9w5iappx`: the trigger tags, which code names.
  */
 async function ruleWritingLines(db: Surreal): Promise<string[]> {
@@ -2288,11 +2287,11 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '  TAGS — reuse first. Test each candidate: would an agent about to do this kind of work look',
     '    under it, and does it keep unrelated rules out?',
     '    Give a rule SEVERAL tags when it governs several subjects an agent would look under',
-    '    separately ("Touch targets are 44px or larger" is both "focus-assistant/ui" and "a11y");',
+    '    separately ("Touch targets are 44px or larger" is both "mobile-app/ui" and "a11y");',
     '    a task carrying any of them is briefed with it. One tag when one subject covers it.',
     '    A new tag is lowercase-hyphenated, one subject, broad enough to gather more rules: "test",',
     '    not "blackbox-test-for-login", not "code". Scope it "<area>/<subject>" only when the rule',
-    '    holds for one area alone ("focus-assistant/ui"). Never vague ("misc", "important",',
+    '    holds for one area alone ("mobile-app/ui"). Never vague ("misc", "important",',
     '    "general"), never about the index ("rule", "topic", "guidance"), never a plural or scope',
     '    twin of a tag below.',
     '  TITLE — the first line, 100 characters at most: the rule itself as a declarative statement',
@@ -6467,15 +6466,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       'Add "check": "<shell cmd, exit 0 = done>" (runs from project root — use absolute or repo-relative paths) and re-send.',
     );
     console.log(
-      '  Examples: grep -q "counts(db)" src/step.ts · vpx bun test <file> · npx tsc --noEmit',
+      '  Examples: grep -q "counts(db)" src/step.ts · npm test -- <file> · npx tsc --noEmit',
     );
-    // `vp test` wants a pty and this check runs on a pipe: redirected it has been measured exiting
-    // 0 having printed no summary and run nothing, which an exit-code gate reads as a green suite.
-    // `scripts/vp-test` (repo root — it is NOT on PATH as a bare name) attaches the pty and
-    // refuses that shape; gate.ts refuses it here too, so naming the safe form up front saves a
-    // rejected completion.
+    // Some runners want a tty and this check runs on a pipe: redirected, one has been measured
+    // exiting 0 having printed no summary and run nothing, which an exit-code gate reads as a green
+    // suite. gate.ts refuses that shape; how to run the project's tests is the project's to say.
     console.log(
-      '  vitest: `scripts/vp-test --run <file>`, NOT `vpx vp test` — it needs a pty and this check has none.',
+      "  Tests: run them the way the project's CLAUDE.md / AGENTS.md says — this check has no tty, and a runner that needs one can exit 0 having run nothing.",
     );
     console.log('Prose can be faked. A passing command cannot. {"help":"complete"}');
     return 0;
@@ -6500,7 +6497,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       `"check" is missing from this complete — ${sid} cannot be stamped on prose alone.`,
       'Add "check": "<shell cmd, exit 0 = done>" (runs from project root — use absolute or ' +
         'repo-relative paths) and re-send. guide runs it and refuses a non-zero exit.\n' +
-        '  A vitest check goes through `scripts/vp-test --run <file>` (pty); a bare `vpx vp test` can exit 0 having run nothing.\n' +
+        "  Run tests the way the project's CLAUDE.md / AGENTS.md says — this check has no tty, and a runner that needs one can exit 0 having run nothing.\n" +
         '  Certain you DID send one? then the shell ate the field before guide-cli parsed the payload ' +
         '(an apostrophe or a backtick inside the quoted argument, or a `\\` escape JSON does not define) — ' +
         'the object arrived valid, just one field shorter. Do not re-quote it on the command line: write it with ' +
@@ -9242,7 +9239,7 @@ function escapedBreakRefusal(page: string, sid: string | undefined, field: strin
       "heredoc (<<'EOF'); (2) write the composer to a .js FILE, not to `node -e`; (3) run " +
       '`node compose.js <dir>`, letting the composer read those files, JSON.stringify them and ' +
       'spawn this CLI with an argv ARRAY. An inlined `node -e` script is only a half-fix: one ' +
-      'apostrophe in the prose ("start\'s") closes the shell quote and zsh blames a paren on an ' +
+      'apostrophe in the prose ("start\'s") closes the shell quote and the shell blames a paren on an ' +
       'innocent line. Writing ABOUT the escape sequence instead? Spell it out in words.',
     `{"help":"${page}"} = how this page takes prose.`,
   );
@@ -10345,7 +10342,7 @@ async function runCorrectContext(db: Surreal, state: StepState): Promise<number>
  * Measured on the live table 2026-08-31: of 123 rows only 53 were referenced by any task, and the
  * other 70 — every row `discovery` had ever written, since a row is born unreferenced — were
  * ticking down a 1000-tick orphan counter toward deletion, including the only live row of the
- * apps/pwa working-rules chain at `orphan countdown 995`. Recording a finding therefore scheduled
+ * apps/client working-rules chain at `orphan countdown 995`. Recording a finding therefore scheduled
  * it for deletion, and nothing a worker could send could take it off that clock.
  *
  * A page of its own rather than a "link" field on {"page":"context"}: that page is documented and
@@ -12259,7 +12256,7 @@ function topicEntryLines(entry: TopicRecord): string[] {
 
 /**
  * `topic` — the per-tag INDEX of reusable context: rules, patterns, preferences and standing
- * answers, filed under the subject they are about (`focus-assistant/ui`) instead of under a task.
+ * answers, filed under the subject they are about (`mobile-app/ui`) instead of under a task.
  *
  * It exists so a thing is said ONCE. The user's ask: "We really need this, so that we didn't have
  * to repeat over and over the same rules, patterns, approaches". A `{"page":"discovery"}` row is
@@ -12618,7 +12615,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log('File context under a tag: {"page":"topic","tag":"<tag>","text":"<the rule>"}.');
     console.log(
-      'Tag it the way tasks are tagged (verbatim match), e.g. "focus-assistant/ui" — that is how',
+      'Tag it the way tasks are tagged (verbatim match), e.g. "mobile-app/ui" — that is how',
     );
     console.log('a task carrying the tag finds this context.');
     console.log(
@@ -13340,7 +13337,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete':
     'YOU, THE WORKER, CALL IT once every criterion is checked. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"The new test failed before the fix and passes after it.","check":"scripts/vp-test --run src/foo.test.ts","acChecks":[{"ac":1,"checked":"scripts/vp-test --run src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"The new test failed before the fix and passes after it.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
     'JSON\n' +
     'Finish a task. Requires BOTH "evidence" (prose: what you verified, against the NAMED\n' +
     'artifact, fresh after the last change) AND "check" (a shell command that exits 0 only\n' +
@@ -13361,27 +13358,26 @@ const HELP_TOPICS: Record<string, string> = {
     `${CHECK_TIMEOUT_MS}ms and the hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
     'way inside that. Narrowing the check to fit the clock verifies less than you meant.\n' +
     'A suite too slow for even the ceiling is NOT a reason to check less. Run it YOURSELF,\n' +
-    'off the clock, keep the log, and let the check judge the log in milliseconds:\n' +
-    '  "check": "vscode-ext/progress-harness/scripts/test-strict.sh --verdict-only <log> --full"\n' +
-    'That route is only worth anything because it refuses the two logs that would otherwise\n' +
-    'pass for a whole green run: one that any source file is NEWER than (exit 7 — the tree\n' +
-    'moved after the run, so the log describes something else), and, with --full, one covering\n' +
-    'fewer files than the suite has (exit 8 — the quiet narrowing). Name the log in your\n' +
-    '"evidence" too.',
+    'off the clock, keep the log, and let the check judge the log in milliseconds, with the\n' +
+    "log judge the project's CLAUDE.md / AGENTS.md names. That route is only worth anything if\n" +
+    'the judge refuses the two logs that would otherwise pass for a whole green run: one that\n' +
+    'any source file is NEWER than (the tree moved after the run, so the log describes\n' +
+    'something else), and one covering fewer files than the suite has (the quiet narrowing).\n' +
+    'No such judge? Then the check runs the suite. Name the log in your "evidence" too.',
 
   'complete-check':
     'YOU, THE WORKER, CALL IT with a check that inspects the change. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"foo.ts handles empty input; its test passes.","check":"grep -q emptyInput src/foo.ts && scripts/vp-test --run src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"foo.ts handles empty input; its test passes.","check":"grep -q emptyInput src/foo.ts && npm test -- src/foo.test.ts"}\n' +
     'JSON\n' +
     'WHAT A CHECK MUST DO. It is a shell command that exits 0 only when truly done. A check\n' +
     'that REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass",\n' +
     '": verified", "true; true": every branch trivial means nothing was inspected. One branch\n' +
     'that reads a file, runs a test or greps the change is enough.\n' +
     'A check that ENDS in a test runner must let the runner\'s summary through, and is refused\n' +
-    'if it exits 0 without one — that is the shape of a run that never happened. vitest needs\n' +
-    'a pty and this check has none, so run it as `scripts/vp-test --run <file>` from the\n' +
-    'project root, never a bare `vpx vp test`.\n' +
+    'if it exits 0 without one — that is the shape of a run that never happened. Some runners\n' +
+    "need a tty and this check has none, so run tests the way the project's CLAUDE.md /\n" +
+    'AGENTS.md says.\n' +
     'The check runs at the PROJECT ROOT, never in the task\'s app directory — a path or a\n' +
     'runner that only resolves inside an app fails for a reason that reads like a bad path,\n' +
     'so prefix an absolute `cd <dir> && ` when the check needs one ({"help":"complete"} for\n' +
@@ -13390,7 +13386,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-evidence':
     'YOU, THE WORKER, CALL IT with evidence that names the artifact and the test. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced the crash (1 failed), then passed after the fix (4 passed).","check":"scripts/vp-test --run src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced the crash (1 failed), then passed after the fix (4 passed).","check":"npm test -- src/foo.test.ts"}\n' +
     'JSON\n' +
     'WHAT EVIDENCE IS WORTH ANYTHING. "evidence" is prose: what you verified, against the\n' +
     'NAMED artifact, fresh after the last change. A fix nothing failed for proves nothing:\n' +
@@ -13401,7 +13397,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-acs':
     'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after the last edit.","check":"scripts/vp-test --run src/foo.test.ts","acChecks":[{"ac":1,"checked":"scripts/vp-test --run src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"read README.md lines 10-14","result":"line 12 names --x"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after the last edit.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"read README.md lines 10-14","result":"line 12 names --x"}]}\n' +
     'JSON\n' +
     'WHAT COUNTS AS A VERIFIED CRITERION. ACs are the task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
@@ -13734,7 +13730,7 @@ const HELP_TOPICS: Record<string, string> = {
   'evidence':
     'YOU, THE WORKER, CALL IT by labelling every claim you write into a task. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran scripts/vp-test --run src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips the guard; re-derive from a fresh run."}\n' +
+    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran npm test -- src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips the guard; re-derive from a fresh run."}\n' +
     'JSON\n' +
     'EPISTEMIC STATUS of anything triage writes into a task. FOUR kinds of claim; say which.\n' +
     'OBSERVED — say HOW it was observed: the command run, the file+lines read, the URL rendered.\n' +
@@ -13793,7 +13789,7 @@ const HELP_TOPICS: Record<string, string> = {
     'the output owed. A MEASUREMENT ASSERTION (contrast, colour, computed style, geometry) is the\n' +
     'highest-risk shape: it returns a plausible number even when the subject never rendered,\n' +
     'whereas a text or role assertion usually goes red. FOUR instances as of the sweep that closed\n' +
-    '2026-09-04 (apps/focus-assistant/docs/fixture-encodes-the-bug-sweep-2026-09-04.md, with a\n' +
+    '2026-09-04 (the sweep write-up, with a\n' +
     '.check.sh that re-derives every count): (1) a spec asserting a wrong `3/3 items` count —\n' +
     'HISTORICAL, already fixed, the code is gone; (2) a spec asserting a stale review verdict\n' +
     'outranked a note — HISTORICAL, moot, that rung no longer exists; (3) a reactor fixture\n' +
@@ -14000,7 +13996,7 @@ const HELP_TOPICS: Record<string, string> = {
   'ac':
     'YOU, THE WORKER, CALL IT as soon as a criterion is checked. Copy this — record a check, or void one:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"ac","task":"<id>","acChecks":[{"ac":1,"checked":"scripts/vp-test --run src/foo.test.ts","result":"4 passed, 0 failed"}]}\n' +
+    '{"page":"ac","task":"<id>","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"}]}\n' +
     'JSON\n' +
     'guide step \'{"page":"ac","task":"<id>","acChecks":[{"ac":1,"unverify":true}]}\'\n' +
     'Record or VOID per-criterion verification DURING work, so partial progress survives an\n' +
@@ -14057,7 +14053,7 @@ const HELP_TOPICS: Record<string, string> = {
     'ONE ENTRY, SEVERAL TAGS: a rule that governs several subjects carries each of them, and a\n' +
     'task carrying any of them is briefed with it once. Every title and entry is shown with\n' +
     'ALL its tags: skip one found through a tag whose other tags say it is not your subject.\n' +
-    'Tag it the way TASKS are tagged and spell it identically (e.g. "focus-assistant/ui"): the\n' +
+    'Tag it the way TASKS are tagged and spell it identically (e.g. "mobile-app/ui"): the\n' +
     'tag is stored verbatim so it matches a task\'s own tags.\n' +
     'PICK THE TAG: REUSE one the index already carries ({"page":"topic"}) before coining one. A\n' +
     'new tag is lowercase-hyphenated, one subject, broad enough to gather more rules ("test",\n' +
@@ -14280,7 +14276,7 @@ const HELP_TOPICS: Record<string, string> = {
     'needs doing for many items (e.g. "add tests to every component").\n' +
     '  1. Capture the high-level task.\n' +
     '  2. Set template: {"page":"batch","task":"<id>","template":[\n' +
-    '       {"title":"Add tests for {target}","verify":"bun test {target}"}\n' +
+    '       {"title":"Add tests for {target}","verify":"npm test -- {target}"}\n' +
     '     ]}\n' +
     '  3. Add targets: {"page":"batch","task":"<id>","targets":["A","B"]}\n' +
     '  4. Confirm to generate per-target group tasks with templated subtasks.\n' +
@@ -14314,7 +14310,7 @@ const HELP_TOPICS: Record<string, string> = {
   'contract-worker':
     'YOU, THE WORKER, CALL IT to complete against the named artifact. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before the fix and passes after it.","check":"scripts/vp-test --run src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before the fix and passes after it.","check":"npm test -- src/foo.test.ts"}\n' +
     'JSON\n' +
     'ONE TASK, ONE SUBAGENT, ONE AT A TIME. A started task is executed by a FRESH\n' +
     'subagent, never in the main thread — the main thread only drives the step protocol.\n' +

@@ -40,7 +40,7 @@ export function ensureGuideDir(root: string): string {
  * creation gate would refuse them — but the folder they just made still has to be ignored. It is
  * the checkspace pool that makes this urgent rather than tidy: it rsyncs the whole tracked tree
  * into `.guide/checkspace/`, so an unignored `.guide/` does not leak a file or two, it offers the
- * repo thousands of them at once (task yr6lagahaxf3ejmzinq4, measured in apps/focus-assistant).
+ * repo thousands of them at once (task yr6lagahaxf3ejmzinq4).
  */
 export function stampGuideIgnore(root: string): void {
   try {

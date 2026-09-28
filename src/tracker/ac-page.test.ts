@@ -125,7 +125,7 @@ describe('the ac page (durable per-AC verification)', () => {
       evidence: 'verified against the report',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 2, checked: 'vpx bun test src/final.ts', result: 'exit 0, one test passed' },
+        { ac: 2, checked: 'npm test -- src/final.ts', result: 'exit 0, one test passed' },
       ],
     });
     expect(done.code).toBe(0);
@@ -140,7 +140,7 @@ describe('the ac page (durable per-AC verification)', () => {
     ]);
     expect(stored.dx_notes ?? '').toContain('Criteria verified (2):');
     expect(stored.dx_notes ?? '').toContain('checked: grep "lead" src/report.md');
-    expect(stored.dx_notes ?? '').toContain('checked: vpx bun test src/final.ts');
+    expect(stored.dx_notes ?? '').toContain('checked: npm test -- src/final.ts');
   });
 
   it('a persisted check alone does not complete the OTHER criterion — it must still be verified', async () => {
@@ -177,7 +177,7 @@ describe('the ac page (durable per-AC verification)', () => {
       evidence: 'verified against the report',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 2, checked: 'vpx bun test src/final.ts', result: 'exit 0, one test passed' },
+        { ac: 2, checked: 'npm test -- src/final.ts', result: 'exit 0, one test passed' },
       ],
     });
     expect((await readTask(db, task)).state).toBe('validating');

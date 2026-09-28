@@ -67,7 +67,7 @@ describe('agentStatusLine surfaces the not-done pool total, not just open', () =
 });
 
 describe('stepBlockFallback surfaces the not-done pool total', () => {
-  const guideCmd = 'vpx bun packages/guide-cli/src/index.ts';
+  const guideCmd = 'node /opt/guide/cli.js';
 
   it('renders both 35 and 20 for a pool that differs from open', () => {
     const text = stepBlockFallback({ guideCmd, counts: pool35 });
@@ -88,7 +88,7 @@ describe('stepBlockFallback surfaces the not-done pool total', () => {
 });
 
 describe('workerParentStepBlock actionable-work-remains line surfaces the not-done pool total', () => {
-  const guideCmd = 'vpx bun packages/guide-cli/src/index.ts';
+  const guideCmd = 'node /opt/guide/cli.js';
 
   it('renders both 35 and 20 for a pool that differs from open', () => {
     const text = workerParentStepBlock({ guideCmd, counts: pool35 });
@@ -115,7 +115,7 @@ describe('workerParentStepBlock actionable-work-remains line surfaces the not-do
 // genuinely drained of actionable work; see core.test.ts's onAskGuard "unlocks once every
 // remaining task is blocked-by-children or parked on a question").
 describe('workerAskGuardBlock reason text tracks only the actionable fields', () => {
-  const guideCmd = 'vpx bun packages/guide-cli/src/index.ts';
+  const guideCmd = 'node /opt/guide/cli.js';
 
   it('names open/active/unprocessed, not blocked/questions/parked, as the reason for blocking', () => {
     const text = workerAskGuardBlock({
@@ -147,7 +147,7 @@ describe('workerAskGuardBlock reason text tracks only the actionable fields', ()
 // in the SAME second the prose moves, with a message that says "wording drift" and names the
 // shell assertion to update alongside it.
 describe('ask-guard block prose keeps the literals the shell suites grep for', () => {
-  const guideCmd = 'vpx bun packages/guide-cli/src/index.ts';
+  const guideCmd = 'node /opt/guide/cli.js';
   const counts: GuideCounts = { ...done, open: 1, active: 1 };
   const worker = workerAskGuardBlock({ guideCmd, counts });
   const inline = askGuardBlock({ guideCmd, counts });

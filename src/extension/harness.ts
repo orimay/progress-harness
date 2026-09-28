@@ -756,15 +756,15 @@ async function briefText(
    * READ THE PAGE AS TEXT, NOT AS A PICTURE. Measured on the work account's transcripts, Sep 20-26:
    * 215 image Reads cost 206.8M context tokens (7.4% of the spend), ~28.3K per PNG and retained
    * for the rest of the session; 86% of all Read tokens were images, mostly the worker's own board
-   * shots from `bin/playwright-cli screenshot`. Nothing in the brief asked for them — workers
+   * shots from a browser CLI. Nothing in the brief asked for them — workers
    * reached for a screenshot by habit. USER NOTE on dwzldgw2sjyfb8x7uw9r: an image is read ONCE,
    * with the task in mind, its findings stored, and re-read only if unavoidable — so a genuinely
    * visual question still gets its one look, and the log carries it from then on.
    */
   const imageRule =
     'READ PAGES AS TEXT, NEVER AS SCREENSHOTS. A PNG costs ~28K tokens and stays in your context for the rest of the run. ' +
-    'Do NOT Read a .png/.jpg you or a tool just produced (a `playwright-cli screenshot` of the board or an app) to check what a page shows. ' +
-    'Dump it as text instead: `bin/playwright-cli snapshot` (the element tree with refs) or `bin/playwright-cli eval "() => ..."` returning the DOM text, attributes or computed styles you need. ' +
+    'Do NOT Read a .png/.jpg you or a tool just produced (a screenshot of the board or an app) to check what a page shows. ' +
+    'Dump it as text instead: the accessibility tree or DOM text, attributes and computed styles you need, from whatever browser tool the project provides. ' +
     'Only a genuinely visual question (layout, overlap, colour) justifies an image: look at it ONCE, and in that same turn log EVERY detail the task needs from it (text, values, layout, colours, what is wrong) as a [finding] that starts with the image path — that text stands in for the image from then on. ' +
     'BEFORE you Read any image, search the work log for its path: if a [finding] describes it, work from that text. Re-read it only for a question that text cannot answer, and append what the second look added to the log. ' +
     'A file attached to the task is read through its recorded description (`guide attachment list <task-id>`); open it only when that does not answer you, then `guide attachment describe` it.';
