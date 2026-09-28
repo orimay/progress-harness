@@ -108,19 +108,60 @@ export function noteMeasuredThen(text: string): boolean {
  */
 export const RETIRED_MARK = /^\[RETIRED - superseded by (dx[0-9a-f]{6})\] /;
 
+/**
+ * WHO WROTE A NOTE AND WHEN — `[<author> <UTC minute>] `, right after any retirement marker.
+ * INLINE for the reason `RETIRED_MARK` is: every reader of the blob joins it, none can miss it.
+ * The author is the process-level caller (cli-env.ts `Caller`), never a payload field, so a note
+ * cannot claim to be the user's. Measured on djlehjju7wyvhe0whb3i: four supervisor handoffs on one
+ * task, none saying whose it was, read at equal weight with the user's. Notes written before the
+ * stamp existed carry none, and read as author unknown.
+ */
+const STAMP = /^\[(agent|host|supervisor|user) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)\] /;
+
+export type NoteAuthor = 'agent' | 'host' | 'supervisor' | 'user';
+
+/** Who is writing, and the UTC minute they write at. */
+export function noteSigner(author: NoteAuthor, now = new Date()): { author: NoteAuthor; at: string } {
+  return { author, at: `${now.toISOString().slice(0, 16)}Z` };
+}
+
+/** The stamp for a note `author` writes now. */
+export function noteStamp(author: NoteAuthor, now = new Date()): string {
+  const { at } = noteSigner(author, now);
+  return `[${author} ${at}] `;
+}
+
 export interface ParsedNote {
-  /** Content-derived handle of the note's TEXT — unchanged by retiring it. */
+  /** Content-derived handle of the note's TEXT — unchanged by retiring or stamping it. */
   id: string;
-  /** The note without its retirement marker. */
+  /** The note without its retirement marker or stamp. */
   text: string;
   /** Handle of the note that governs instead, when this one is retired. */
   supersededBy?: string;
+  /** Who wrote it, when it carries a stamp. */
+  author?: NoteAuthor;
+  /** When it was written (UTC minute), when it carries a stamp. */
+  at?: string;
 }
 
 export function parseNote(block: string): ParsedNote {
   const mark = RETIRED_MARK.exec(block);
-  const text = mark ? block.slice(mark[0].length) : block;
-  return { id: noteHandle(text), text, ...(mark?.[1] ? { supersededBy: mark[1] } : {}) };
+  const rest = mark ? block.slice(mark[0].length) : block;
+  const stamp = STAMP.exec(rest);
+  const text = stamp ? rest.slice(stamp[0].length) : rest;
+  return {
+    id: noteHandle(text),
+    text,
+    ...(mark?.[1] ? { supersededBy: mark[1] } : {}),
+    ...(stamp ? { author: stamp[1] as NoteAuthor, at: stamp[2] } : {}),
+  };
+}
+
+/** A parsed note back into its `dx_notes` block — the inverse of `parseNote`. */
+export function noteBlock(note: ParsedNote): string {
+  const retired = note.supersededBy ? `[RETIRED - superseded by ${note.supersededBy}] ` : '';
+  const stamp = note.author && note.at ? `[${note.author} ${note.at}] ` : '';
+  return `${retired}${stamp}${note.text}`;
 }
 
 /** One note as every surface renders it: the parsed note plus the mark a reader must not have to

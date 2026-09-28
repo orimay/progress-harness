@@ -77,7 +77,7 @@ describe('there is only ONE parser of dx_notes', () => {
     // `noteLines` is what a terminal prints; it is the same fold the board paints, so the two
     // cannot show a different set, a different order, or a different verdict on one note.
     expect(read('src/tracker/step.ts')).toContain("} from './dx-notes.ts';");
-    expect(read('src/tracker/step.ts')).toContain('return taskNotes(notes).map((note, i) => {');
+    expect(read('src/tracker/step.ts')).toContain('const shown = taskNotes(notes).filter(');
   });
 
   it('never re-parses it in the webview, which has neither the hash nor the marker', () => {

@@ -227,8 +227,11 @@ import {
 } from './display.ts';
 import {
   NOTE_HANDLE_SHAPE,
+  noteBlock,
   noteBlocks,
   noteHandle,
+  noteSigner,
+  noteStamp,
   type ParsedNote,
   parseNote,
   RETIRED_MARK,
@@ -581,6 +584,8 @@ interface StepState {
   /** The write is the USER's. Never trusted from a payload: `runStep` refuses it unless the
    *  process-level caller is `user` (cli-env.ts `Caller`), and sets it when it is. */
   fromUser?: boolean;
+  /** `show` only: also print the retired notes, which every other surface hides. */
+  retiredNotes?: boolean;
   /** `park` only: what the finding reports — one of `FINDING_KINDS`. */
   kind?: string;
   /** `findings` only: parked findings the user approves into triage / dismisses, takes an
@@ -797,6 +802,7 @@ const StepSchema = Type.Object(
      * have to be excluded from every one of them.
      */
     fromUser: Type.Optional(Type.Boolean()),
+    retiredNotes: Type.Optional(Type.Boolean()),
     kind: Type.Optional(Type.String()),
     approve: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     dismiss: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
@@ -1200,7 +1206,7 @@ const PAGE_FIELDS = {
   'next': [],
   'extend': ['task', 'ask', 'summary', 'verify', 'acs'],
   'enrich': ['task', 'note', 'fromUser'],
-  'show': ['task'],
+  'show': ['task', 'retiredNotes'],
   'writes': ['actor'],
   'progress': ['task', 'text'],
   'handoff': ['task', 'text'],
@@ -5909,7 +5915,9 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       // The handles are printed here too, so a note found to be wrong can be corrected from the
       // surface that showed it.
       console.log('Prior work found:');
+      for (const line of notePrecedenceLines(task.dx_notes)) console.log(line);
       for (const line of noteLines(task.dx_notes)) console.log(line);
+      for (const line of retiredNotesLine(task.dx_notes, sid)) console.log(line);
       for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
       console.log('');
     }
@@ -6164,7 +6172,8 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
         `Step: split — ${sid} carries ${originalHandles.size} note(s); propose where each goes before the ${parts.length} subtask(s) are created.`,
       ),
     );
-    for (const line of noteLines(task.dx_notes)) console.log(line);
+    // Every handle, retired ones too: the split must place every original note (judged below).
+    for (const line of noteLines(task.dx_notes, { retired: true })) console.log(line);
     console.log(
       'Add "notes": ["<handle>", ...] to EACH part above (same "parts" array, same order) and re-send.',
     );
@@ -8821,7 +8830,21 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
-  await updateTaskFields(db, task.id, { dx_notes: appended.notes });
+  // ONE LIVE SUPERVISOR HANDOFF PER TASK. Each handoff is the supervisor's whole current read of
+  // the task, carrying forward what still holds, so the one before it is retired into it: on
+  // djlehjju7wyvhe0whb3i four handoffs piled up and a worker obeyed a stale, wrong one.
+  const notes =
+    CLI.caller === 'supervisor'
+      ? noteBlocks(appended.notes)
+          .map(block => {
+            const note = parseNote(block);
+            return note.author === 'supervisor' && !note.supersededBy && note.id !== appended.handle
+              ? noteBlock({ ...note, supersededBy: appended.handle })
+              : block;
+          })
+          .join('\n')
+      : appended.notes;
+  await updateTaskFields(db, task.id, { dx_notes: notes });
   await notifyRunningAgent(
     db,
     task,
@@ -8879,9 +8902,14 @@ function appendNote(
   existing: string,
   text: string,
 ): { notes: string; handle: string; duplicate: boolean } {
-  const duplicate = existing !== '' && `\n${existing}\n`.includes(`\n${text}\n`);
+  // Matched on the note's TEXT: the stamp differs on every retry, the words do not. A retired
+  // note with the same words is not a match — writing it again is a new, live note.
+  const duplicate = taskNotes(existing).some(n => !n.supersededBy && n.text === text);
+  // Only the first line is stamped: a multi-line text is stored as several blocks, and the
+  // author of the rest is the author of the one it follows.
+  const stamped = `${noteStamp(CLI.caller)}${text}`;
   return {
-    notes: duplicate ? existing : existing !== '' ? `${existing}\n${text}` : text,
+    notes: duplicate ? existing : existing !== '' ? `${existing}\n${stamped}` : stamped,
     handle: noteHandle(text),
     duplicate,
   };
@@ -8891,16 +8919,50 @@ function appendNote(
  * Notes as EVERY surface prints them: numbered, each carrying the handle a caller quotes back,
  * and a retired one marked so plainly it cannot be read as a live instruction.
  */
-function noteLines(notes: string | undefined): string[] {
-  return taskNotes(notes).map((note, i) => {
+function noteLines(notes: string | undefined, { retired = false } = {}): string[] {
+  const shown = taskNotes(notes).filter(note => retired || !note.supersededBy);
+  return shown.map((note, i) => {
+    // The author says whose word it is; USER in capitals because it is the one that outranks.
+    const by = note.author ? `${note.author === 'user' ? 'USER' : note.author} ${note.at}: ` : '';
     if (note.supersededBy)
-      return `  ${i + 1}. [${note.id}] RETIRED — superseded by ${note.supersededBy}, do not act on it: ${note.text}`;
+      return `  ${i + 1}. [${note.id}] RETIRED — superseded by ${note.supersededBy}, do not act on it: ${by}${note.text}`;
     // A note that states a measurement and no way to re-take it is marked where it is READ, not
     // where it was written: the mark is derived from the text, so it lands on the whole existing
     // corpus too. See `noteMeasuredThen` for why this is not an as-of stamp.
     const mark = note.measuredThen ? 'MEASURED-THEN ' : '';
-    return `  ${i + 1}. [${note.id}] ${mark}${note.text}`;
+    return `  ${i + 1}. [${note.id}] ${by}${mark}${note.text}`;
   });
+}
+
+/**
+ * The line ABOVE a note list that says which note governs — printed once, and only when there are
+ * two live notes to disagree. USER RULING, 2026-09-28: a newer note outranks an older one, a
+ * contradiction is settled without the user where it can be, and an agent that disagrees with the
+ * user says so once, with every reason, then does what the user answers.
+ */
+function notePrecedenceLines(notes: string | undefined): string[] {
+  if (taskNotes(notes).filter(n => !n.supersededBy).length < 2) return [];
+  return [
+    '  Precedence: newer outranks older, and a USER note outranks agent and supervisor notes. ' +
+      'Two notes conflict? Retire the loser with {"page":"supersede-note"}. Ask the user (ONE ' +
+      'question, every reason at once) only when a USER note conflicts with another USER note, ' +
+      'the code, or a ruling — and then do what they answer.',
+  ];
+}
+
+/**
+ * The line that stands in for the retired notes a list left out. Retired notes stay in the log for
+ * history; a reader acting on the task needs only the note that governs, so they cost it nothing
+ * unless one is really needed.
+ */
+function retiredNotesLine(notes: string | undefined, sid: string): string[] {
+  const n = taskNotes(notes).filter(note => note.supersededBy).length;
+  if (n === 0) return [];
+  return [
+    `  ${n} retired note${n === 1 ? '' : 's'} hidden — each overruled by a later note. Read them ` +
+      `({"page":"show","task":"${sid}","retiredNotes":true}) ONLY if a live note cites a handle ` +
+      'you cannot act on without it.',
+  ];
 }
 
 /**
@@ -9235,11 +9297,13 @@ async function runCorrectNote(db: Surreal, state: StepState): Promise<number> {
     );
   // The retirement marker survives a correction: correcting the WORDING of a note that a later
   // one already overruled must not quietly promote it back to a live instruction.
-  const prefix = found.note.supersededBy
-    ? `[RETIRED - superseded by ${found.note.supersededBy}] `
-    : '';
+  // The corrector signs the new wording: the stamp says who wrote the text a reader sees.
   const next = [...blocks];
-  next[found.index] = `${prefix}${state.text}`;
+  next[found.index] = noteBlock({
+    ...found.note,
+    text: state.text,
+    ...noteSigner(CLI.caller),
+  });
   await updateTaskFields(db, task.id, { dx_notes: next.join('\n') });
   const newIds = noteBlocks(state.text).map(noteHandle);
   const naming =
@@ -9296,7 +9360,7 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
 
   if (state.clear === true) {
     const next = [...blocks];
-    next[found.index] = found.note.text;
+    next[found.index] = noteBlock({ ...found.note, supersededBy: undefined });
     await updateTaskFields(db, task.id, { dx_notes: next.join('\n') });
     console.log(stepLine({ page: 'supersede-note', task: sid, note: state.note, clear: true }));
     console.log(`✓ note ${state.note} on ${sid} is live again — nothing supersedes it.`);
@@ -9359,7 +9423,7 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   // addresses the same block, and a caller never sees a task carrying a new note and no
   // retirement (or the reverse) because a second call was lost.
   const next = noteBlocks(created ? created.notes : (task.dx_notes ?? ''));
-  next[found.index] = `[RETIRED - superseded by ${governs.id}] ${found.note.text}`;
+  next[found.index] = noteBlock({ ...found.note, supersededBy: governs.id });
   await updateTaskFields(db, task.id, { dx_notes: next.join('\n') });
   console.log(stepLine({ page: 'supersede-note', task: sid, note: found.note.id, to: governs.id }));
   console.log(
@@ -9482,7 +9546,7 @@ async function runShow(db: Surreal, state: StepState): Promise<number> {
         '{"help":"show"} = read one task by id.',
       );
     }
-    return showTask(db, task);
+    return showTask(db, task, state.retiredNotes === true);
   }
   const { task, error } = await resolveTask(db, undefined);
   if (!task)
@@ -9492,11 +9556,11 @@ async function runShow(db: Surreal, state: StepState): Promise<number> {
       'Send: {"page":"show","task":"<short-id>"}',
       '{"help":"show"} = read one task by id.',
     );
-  return showTask(db, task);
+  return showTask(db, task, state.retiredNotes === true);
 }
 
 /** Render one task, read-only. Split out so both `show` branches print the identical block. */
-async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
+async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Promise<number> {
   const sid = shortId(task.id);
   const children = await getChildren(db, task.id);
   const states = await effectiveStatesFor(db, [task, ...children]);
@@ -9523,8 +9587,9 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
     `Criteria (${criteria.length}) — {"page":"complete"} takes one acChecks entry per criterion, "ac": 1..${criteria.length}:`,
   );
   for (const [i, c] of criteria.entries()) console.log(`  ${i + 1}. ${c}`);
-  const notes = noteLines(task.dx_notes);
-  if (notes.length === 0) {
+  const notes = noteLines(task.dx_notes, { retired: retiredNotes });
+  const hidden = retiredNotes ? [] : retiredNotesLine(task.dx_notes, sid);
+  if (notes.length === 0 && hidden.length === 0) {
     console.log('Notes: none yet — {"page":"enrich"} appends one.');
   } else {
     // Numbered by newline-delimited BLOCK — the unit `enrich` appends and dedupes on — so a
@@ -9536,7 +9601,9 @@ async function showTask(db: Surreal, task: TaskRecord): Promise<number> {
       `Notes — ${notes.length} newline-delimited block(s) (a multi-paragraph note shows as ` +
         "several), OLDEST FIRST, last = current. Quote a note's [id] to correct or retire it:",
     );
+    for (const line of notePrecedenceLines(task.dx_notes)) console.log(line);
     for (const line of notes) console.log(line);
+    for (const line of hidden) console.log(line);
     for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
   }
   for (const line of completionReceiptLines(task)) console.log(line);
@@ -13806,8 +13873,8 @@ const HELP_TOPICS: Record<string, string> = {
 
   'show':
     'READ one task by id — read-only. "task": "<short-id>" (omitted = the in-progress task).\n' +
-    'Prints: body, state/rank/tags/blockers, done-when, ACs, every dx_notes note in APPEND ORDER\n' +
-    '(oldest first, LAST = current), the work log, questions, subtasks, and how many shared-context\n' +
+    'Prints: body, state/rank/tags/blockers, done-when, ACs, every LIVE dx_notes note in APPEND\n' +
+    'ORDER (oldest first, LAST = current; retired ones only with "retiredNotes": true), the work log, questions, subtasks, and how many shared-context\n' +
     'rows the task cites. Writes NOTHING: no state change, no note appended, no change_notice\n' +
     'flushed — safe on a done or archived task.\n' +
     'This is the READ side of enrich. Pages that LOOK like a read and are not: "work" ignores its\n' +
