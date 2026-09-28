@@ -14,7 +14,7 @@
  * Exits 1 on any error (port already taken, VS Code launch failure, Board not found, etc).
  *
  * This script encapsulates the working recipe discovered through thirteen documented traps:
- * see vscode-ext/progress-harness/AGENTS.md § "Watching the Board live" for the full story.
+ * see AGENTS.md § "Watching the Board live" for the full story.
  */
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';

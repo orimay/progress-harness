@@ -252,7 +252,7 @@ function syncCopy(root: string, dir: string, budgetMs: number): boolean {
  * Nothing in the copy is ignored BY the copy — but from inside it, every file in it is ignored by
  * a rule two directories up, and a scanner that believes that finds an empty tree.
  *
- * It is not a hypothetical: `apps/web-app/apps/client`'s browser-mode vitest projects passed
+ * It is not a hypothetical: a client app's browser-mode vitest projects passed
  * in the real tree and failed in the copy because Tailwind found no source files there, emitted no
  * utilities, and a spec measuring what `grow` does measured a layout with no `grow` in it — a
  * green-looking suite with one wrong number in it, which is the worst shape a false red can take
@@ -322,8 +322,8 @@ const STALE_WARM_MS = 10 * 60_000;
  * a pnpm workspace puts one in every package and a package whose own is missing resolves nothing.
  * `--delete` above removes a link whose target went away, so this runs after every sync.
  *
- * EVERY means every: no depth limit. The search used to stop at `-maxdepth 4`, which in this
- * monorepo found 14 of the 19 and missed `apps/web-app/apps/client/node_modules` — the
+ * EVERY means every: no depth limit. The search used to stop at `-maxdepth 4`, which in one
+ * monorepo found 14 of the 19 and missed a client app's `node_modules` — the
  * package whose test suites this whole module exists to run — because it sits five directories
  * down (task 8478l00j0c2c7snz7xxh). A depth is the wrong knob anyway: how deep a workspace nests
  * its packages is the workspace's business.

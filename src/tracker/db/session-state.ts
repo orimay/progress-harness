@@ -28,8 +28,7 @@ import { RecordId } from 'surrealdb';
  * The hooks do NOT go through this module. They are `bash`, they cannot import it, and spawning
  * guide-cli to read one integer costs ~1.6s where the whole point is that a `PreToolUse` hook
  * costs nothing. They speak to the same daemon over its HTTP `/sql` endpoint with one `curl`
- * (~4ms) — see `plugins/progress-guide/hooks/state.sh`, which documents that this file is the
- * schema it mirrors.
+ * (~4ms) — the hook scripts mirror this file's schema.
  */
 
 /** How long a scope's rows survive without being written. Mirrors the seven days the file sweep

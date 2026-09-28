@@ -696,7 +696,7 @@ async function main(): Promise<void> {
           // nothing about the board — a stopped tracker still reports every open task it has.
           stop_requested: stopped,
           // The project these counts were read from. Each project now gets its own isolated
-          // daemon/namespace (packages/guide-cli/src/db/daemon.ts `resolveProjectDaemon`), but a
+          // daemon/namespace (`resolveProjectDaemon` in db/daemon.ts), but a
           // caller may still be running from a different cwd than the one this connection
           // resolved to — the edit-guard hook echoes this back in its block message so a
           // cross-project block names its source instead of reading as an unexplained refusal.

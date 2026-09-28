@@ -579,12 +579,12 @@ export const JUDGE_TRACKER_COMMAND = 'guide-show';
 
 /**
  * How to run a command the judge is allowed. The allow-list matches a command by how it STARTS, so
- * `cd <root> && git status` and `git -C <root> status` are denied where `git status` runs — which is
- * how a judge reported "every git read was auto-denied" (supervisor finding, 2026-09-26). It
- * already runs in the workspace; saying so is the fix.
+ * `cd <root> && tail …` is denied where `tail …` runs — which is how a judge reported "every read
+ * was auto-denied" (supervisor finding, 2026-09-26). It already runs in the workspace; saying so is
+ * the fix. No VCS is named: the project may use git, jj, svn or none (user ruling, 2026-09-28).
  */
 const JUDGE_COMMAND_RULES = [
-  `- You are already in the workspace. Run commands bare: \`git status\`, \`tail -50 <file>\`. Never \`cd … &&\`, never \`git -C\`: those are denied.`,
+  `- You are already in the workspace. Run commands bare: \`tail -50 <file>\`. Never \`cd … &&\`: that is denied.`,
   `- Read any task from the tracker with \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`): its page, criteria and work log. It only reads.`,
   '- You cannot run builds or tests: `tsc`, `npm test`, `vitest` and the like are denied to you. The task\'s worker has a shell and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you could not run it.',
 ];
@@ -1050,11 +1050,8 @@ const JUDGE_TOOLS = [
   'Bash(head:*)',
   'Bash(wc:*)',
   'Bash(ls:*)',
-  'Bash(jq:*)',
+  // An opencode worker's transcript lives in its sqlite database (`transcriptPointer`).
   'Bash(sqlite3:*)',
-  'Bash(git log:*)',
-  'Bash(git diff:*)',
-  'Bash(git status:*)',
 ].join(',');
 
 /** Where the tracker CLI lives — the same bundle a worker's `guide` shim execs. */

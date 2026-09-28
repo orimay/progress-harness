@@ -42,7 +42,7 @@ export interface WriteLogEntry {
   /**
    * What the write DID, when `page` + `target` cannot say it — one short clause, already rendered.
    *
-   * Added for the triage page (f3s4igjgv20lkld5dcd6, ported from packages/guide-cli), where the
+   * Added for the triage page (f3s4igjgv20lkld5dcd6), where the
    * pair is genuinely ambiguous: an AC board, an extract, a link and a `done` verdict all log as
    * `triage` against the SAME message id, so a worker resuming mid-triage read identical rows and
    * could not tell which of its calls had landed. It also carries the id a triage write PRODUCES
@@ -99,7 +99,7 @@ export async function readWriteLog(db: Surreal, actor: string): Promise<WriteLog
 
 /**
  * Other actors that have a write log, newest-written first — the answer to "I was resumed and my
- * log is empty". Ported from packages/guide-cli (f3s4igjgv20lkld5dcd6): a worker cannot guess a
+ * log is empty". Task f3s4igjgv20lkld5dcd6: a worker cannot guess a
  * predecessor's uuid, so naming the ids that DID write recently is the only form of this answer
  * it can act on. Scoped by recency rather than listed whole — a resumed worker's predecessor died
  * minutes ago, not last week.

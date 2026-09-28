@@ -8,6 +8,10 @@
 - `~/.local/bin/guide` execs the installed bundle (`dist/guide-cli.cjs`), the same file every worker runs, so a HUMAN typing `guide` in a terminal drives the live tracker. Seed test data with `node <repo>/dist/guide-cli.cjs` — see item 11 below.
 - This repo's tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a` / a bare `jj commit` of everything. See **Committing here** below.
 
+## Completing a task here: `userEffect` is required
+
+A change here does nothing the user sees until the bundle is rebuilt and the window reloaded. So every `complete` of work in this tree carries `"userEffect"`: `"reload: <what the user sees after Developer: Reload Window>"`, or `"none: <why nothing user-visible changed>"`. The tracker stamps it into the verification record; it no longer enforces it (it knows no project's layout), so this file does.
+
 ## Committing here
 
 Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path. The VCS recipe (jj, the fileset trap, the path-verifying helpers, signing) is the workspace's, in the workspace root `AGENTS.md`, *Committing*.
@@ -41,7 +45,7 @@ for p in 9333 9334 9335 9336; do
 done
 ```
 
-3. **Launch VS Code development host** (replace `<repo>` with the absolute path to `vscode-ext/progress-harness`):
+3. **Launch VS Code development host** (replace `<repo>` with the absolute path to this package):
 
 ```sh
 env -u ELECTRON_RUN_AS_NODE "/Applications/Visual Studio Code.app/Contents/MacOS/Code" \
@@ -70,7 +74,7 @@ Check: `ps -axo pid=,command= | grep '[s]urrealkv:.*ph-ws1'` lists exactly ONE p
 
 5. **Read what the Board shows:**
 
-Use the script at `vscode-ext/progress-harness/scripts/watch-board.mjs`, or manually:
+Use the script at `scripts/watch-board.mjs`, or manually:
 
 ```sh
 curl -s http://127.0.0.1:9333/json/list | jq
@@ -146,7 +150,7 @@ NOTE: `ORDER BY <field>` needs that field SELECTed or it is a parse error.
 The script `scripts/watch-board.mjs` automates the entire flow:
 
 ```sh
-node vscode-ext/progress-harness/scripts/watch-board.mjs [--workspace /tmp/ph-ws] [--port 9345]
+node scripts/watch-board.mjs [--workspace /tmp/ph-ws] [--port 9345]
 ```
 
 It performs all steps: finds a free port (or uses the one you provide), sets up a throwaway workspace with fake profile settings, launches VS Code with the extension, opens the Board view via CDP, waits for the daemon to initialize, reads the Board's text content, prints it to stdout, and cleans up (SIGTERMs VS Code and the surreal daemon, removes temp directories).
@@ -207,7 +211,7 @@ TEST_STRICT_LOG=/tmp/harness-suite.log ./scripts/test-strict.sh     # run the su
 
 `vpx vp check` exits 1 in this package before it reaches anything a worker's own edit affects, for three independent pre-existing reasons:
 
-1. **Format stage.** It reports formatting issues in dozens of files, all pre-existing drift unrelated to any current change, and it stops there. Several of the flagged files are markdown, and oxfmt must NOT be run on `src/agents/*.md`: those two are agent BRIEFS a worker is handed RAW, and `src/engine/delegate.test.ts` asserts on exact phrases inside them. Formatting a copy of `src/agents/guide-triage-worker.md` rewrote the literal env-var family `RESIDENT_WAIT_MAX_*` into escaped garbage and collapsed deliberately separate rule lines in `guide-worker.md` into single paragraphs — a content change, not a style change. The monorepo root config excludes `vscode-ext/progress-harness/src/agents/*.md` for exactly this reason.
+1. **Format stage.** It reports formatting issues in dozens of files, all pre-existing drift unrelated to any current change, and it stops there. Several of the flagged files are markdown, and oxfmt must NOT be run on `src/agents/*.md`: those two are agent BRIEFS a worker is handed RAW, and `src/engine/delegate.test.ts` asserts on exact phrases inside them. Formatting a copy of `src/agents/guide-triage-worker.md` rewrote the literal env-var family `RESIDENT_WAIT_MAX_*` into escaped garbage and collapsed deliberately separate rule lines in `guide-worker.md` into single paragraphs — a content change, not a style change. The formatter config above this package excludes `src/agents/*.md` for exactly this reason.
 2. **Lint stage.** Run past the format stage with `vpx vp check --no-fmt`, it reports a few hundred pre-existing lint errors and warnings across more files than the format stage touches — typed-lint rules (`no-unsafe-member-access`, `no-confusing-void-expression`, and friends) over sources and over `scripts/*.mjs`. None of that is a worker's edit either.
 3. **No package-local config.** vp 0.2.1 resolves fmt/lint config from the WORKSPACE ROOT config only. A `vite.config.ts` placed in this directory is never loaded — verified by a config that throws on import: `vp check` ran to completion without the throw surfacing, while adding an ignore pattern to the workspace root `vite.config.ts` did take effect here. So the exclusions this package needs cannot be declared in this package, and the root config that would carry them is itself in no version control.
 

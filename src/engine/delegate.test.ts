@@ -1049,9 +1049,7 @@ describe('the commit rule in the task brief is the project\'s, not the harness\'
   for (const rel of ['../agents/guide-worker.md', '../agents/guide-triage-worker.md']) {
     it(`keeps the harness's own source tree out of ${rel}`, () => {
       const text = laneDoc(rel);
-      expect(text).not.toContain('progress-harness');
-      expect(text).not.toContain('packages/guide-cli');
-      expect(text).not.toContain('plugins/progress-guide');
+      expect(text).not.toMatch(/src\/(extension|tracker|engine)\//);
     });
   }
 });

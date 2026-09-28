@@ -3,11 +3,11 @@ import { join } from 'node:path';
 
 /**
  * The OBSERVED lane a live agent holds — read straight off the liveness sentinels
- * `plugins/progress-guide/hooks/lifecycle.sh` drops at spawn (`.guide/agent-live-<session>-
+ * the lifecycle hook drops at spawn (`.guide/agent-live-<session>-
  * <agent>`, one record per line: epoch / agent type / description / owner pid). This is a
- * miniature of `plugins/progress-guide/shared/liveness.ts`'s `readLiveAgents`, duplicated here
- * (not imported) because `packages/guide-cli` and `plugins/progress-guide` are separate
- * repos/packages and this side only needs one bit: which LANE (task vs triage), not the full
+ * miniature of the hook side's `readLiveAgents`, duplicated here
+ * (not imported) because the two live in separate
+ * packages and this side only needs one bit: which LANE (task vs triage), not the full
  * `LiveAgent` shape.
  *
  * Exists to close the same hole `orchestrationState`'s `liveLane` field closes: `active`/
@@ -98,7 +98,7 @@ export function readLiveLane(
 }
 
 /** Does this process exist? Any error other than "not permitted" means it does not. Mirrors
- * `plugins/progress-guide/shared/liveness.ts`'s `pidAlive` — same probe, duplicated for the same
+ * the hook side's `pidAlive` — same probe, duplicated for the same
  * reason as the reader above. */
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;

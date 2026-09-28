@@ -240,7 +240,7 @@ import {
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
 import { changedFiles, skipValidation } from './skip-validation.ts';
-import { parseUserEffect, touchesHarnessTree, userEffectStamp } from './user-effect.ts';
+import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
 
 /**
@@ -486,7 +486,7 @@ interface StepState {
    * verification. The default (absent, or `true`) is the UMBRELLA reading: the parent owns the
    * subtree and cannot finish before it does. */
   subtreeOwned?: boolean;
-  /** `complete` only, required when the task names the harness tree: what the user sees, as
+  /** `complete` only, optional: what the user sees, as
    * `reload: <what shows after Reload Window>` or `none: <why nothing user-visible changed>`.
    * See tracker/user-effect.ts. */
   userEffect?: string;
@@ -4283,8 +4283,7 @@ const GAP_LINK_SHAPE = '{"gaps":[{"ac":<N>,"task":"<existing-id>"}]}';
  * A verdict is a JUDGEMENT about ONE message, not a dispatch, so it ends at its own receipt and
  * offers the queue as a payload the caller can choose to send. It used to end with
  * `return runRouter(db, state)`, which is the same defect `captureTail` documents and the same
- * CLAIM INVARIANT it rests on (`plugins/progress-guide/shared/delegate.ts`, above
- * `isDispatchPage()`): a page rendering on somebody else's behalf may DISPLAY what is next and
+ * CLAIM INVARIANT it rests on (see `capture`'s tail below): a page rendering on somebody else's behalf may DISPLAY what is next and
  * must never start it. Measured 2026-09-07 on the build before this (task r04t496rzsrmqu1d357l),
  * with `state` — `role` included — forwarded straight through:
  *  - `"role":"triage"`/no role: the router rendered the next UNPROCESSED message's whole triage
@@ -4756,7 +4755,7 @@ interface DuplicateCandidate {
 /**
  * The tail of every successful `capture` path.
  *
- * THE CLAIM INVARIANT (`plugins/progress-guide/shared/delegate.ts`, above `isDispatchPage()`):
+ * THE CLAIM INVARIANT:
  * starting a task is a claim that some agent is working it, and only that agent may make it;
  * anything rendering on someone else's behalf may DISPLAY what is next and must never start it.
  * `capture` FILES an item — filing and dispatching are different intents — so it ends HERE and
@@ -5713,7 +5712,7 @@ const HOLDER_LIVENESS_MS = 30 * 60 * 1000;
  * The holder's last sign of life: its own `start` stamp, or a later `progress` entry.
  *
  * NOT `started_at` alone. A worker is stopped for SILENCE, not for duration (the harness window is
- * `DEFAULT_WORKER_IDLE_MS` in vscode-ext/progress-harness/src/extension/harness.ts), so a run that
+ * `DEFAULT_WORKER_IDLE_MS` in src/extension/harness.ts), so a run that
  * keeps logging can legitimately hold a task for hours — and measuring from the claim would declare
  * the most productive runs dead mid-sentence, handing their task to a second worker. Entries older
  * than `started_at` belong to a PREVIOUS holder, so they never count towards this one.
@@ -6505,25 +6504,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
-  // ─── Harness-tree work must say what the user sees ─────────────────────────────────────────
-  // See tracker/user-effect.ts. The builder's completion only: the validator's verdict re-checks
-  // the same work and the builder's statement is already on the row.
+  // ─── A stated user effect must be one of the two forms ─────────────────────────────────────
+  // See tracker/user-effect.ts. Optional: a project that requires it says so in its own docs.
   const userEffect = parseUserEffect(state.userEffect);
-  const needsUserEffect =
-    task.state !== 'validating' &&
-    touchesHarnessTree([
-      task.title,
-      task.summary,
-      task.verify,
-      state.evidence,
-      state.check,
-      ...(state.acChecks ?? []).map(c => c.checked),
-    ]);
-  if (needsUserEffect && !userEffect) {
+  if (state.userEffect && !userEffect) {
     return promptError(
       { ...acEcho, evidence: state.evidence, check: state.check },
-      `${sid} is harness-tree work, and nothing in this completion tells the user what changed for them` +
-        (state.userEffect ? ` — "userEffect": "${state.userEffect}" is neither form.` : '.'),
+      `${sid}: "userEffect": "${state.userEffect}" is neither form.`,
       'Add "userEffect", one of:\n' +
         '  "reload: <what the user sees after Developer: Reload Window>" — the bundle is rebuilt (npm run build) and the change shows once they reload;\n' +
         '  "none: <why nothing user-visible changed>" — an explicit decision, e.g. a test-only change.\n' +
@@ -9647,8 +9634,8 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
  * nothing to page through.
  */
 /**
- * What "not here" is allowed to mean — printed on EVERY render, empty log or not. Ported from
- * packages/guide-cli (f3s4igjgv20lkld5dcd6): the page used to say flatly that an unlisted call
+ * What "not here" is allowed to mean — printed on EVERY render, empty log or not. Since
+ * f3s4igjgv20lkld5dcd6: the page used to say flatly that an unlisted call
  * did not land, which drove a resumed worker to re-send a landed triage call and duplicate a
  * task's ACs. The boundary is exact because the log is instrumented at the ONE dispatch seam
  * (`withWriteLog`), which watches `db.query` and appends whenever a mutating statement resolves —
@@ -10342,7 +10329,7 @@ async function runCorrectContext(db: Surreal, state: StepState): Promise<number>
  * Measured on the live table 2026-08-31: of 123 rows only 53 were referenced by any task, and the
  * other 70 — every row `discovery` had ever written, since a row is born unreferenced — were
  * ticking down a 1000-tick orphan counter toward deletion, including the only live row of the
- * apps/client working-rules chain at `orphan countdown 995`. Recording a finding therefore scheduled
+ * a client app's working-rules chain at `orphan countdown 995`. Recording a finding therefore scheduled
  * it for deletion, and nothing a worker could send could take it off that clock.
  *
  * A page of its own rather than a "link" field on {"page":"context"}: that page is documented and
@@ -13347,9 +13334,9 @@ const HELP_TOPICS: Record<string, string> = {
     'What evidence is worth anything: {"help":"complete-evidence"}.\n' +
     'What counts as a verified criterion: {"help":"complete-acs"}.\n' +
     'When the task cannot complete yet: {"help":"complete-gate"}.\n' +
-    'HARNESS-TREE work (the task names vscode-ext/progress-harness) also needs "userEffect":\n' +
-    '"reload: <what the user sees after Reload Window>" or "none: <why nothing user-visible\n' +
-    'changed>". It is stamped into the verification record the fulfillment board quotes.\n' +
+    'Optional "userEffect": "reload: <what the user sees after Reload Window>" or "none: <why\n' +
+    'nothing user-visible changed>". It is stamped into the verification record the fulfillment\n' +
+    'board quotes. The project\'s CLAUDE.md / AGENTS.md says when it is required.\n' +
     '\n' +
     `WHERE it runs: ${CHECK_CWD_TOKEN} — the PROJECT ROOT, not the task's app directory. A path or\n` +
     'a runner that only resolves inside an app fails here for a reason that reads like a bad\n' +
@@ -15023,8 +15010,8 @@ function createdShortId(result: unknown): string {
 interface DispatchReport {
   page?: string;
   target?: string;
-  /** What the write DID, when page+target cannot say it — see `WriteLogEntry.effect`, ported from
-   *  packages/guide-cli (f3s4igjgv20lkld5dcd6). Set via `reportEffect`. */
+  /** What the write DID, when page+target cannot say it — see `WriteLogEntry.effect`
+   *  (f3s4igjgv20lkld5dcd6). Set via `reportEffect`. */
   effect?: string;
 }
 

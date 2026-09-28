@@ -26,10 +26,9 @@ import { TrackerRootKind, type TrackerRootOption } from '../shared/protocol.ts';
 /**
  * How many levels below the current folder are scanned for trackers.
  *
- * THREE, chosen against this monorepo's real shape: every nested `.guide/` here sits at depth 1
- * (`plugins/progress-guide`) or 2 (`packages/search-api`, `apps/web-app`), and 3 leaves
- * headroom for one more grouping level (`apps/x/packages/y`) without turning the picker into a
- * whole-tree crawl. A bound is not optional: an unbounded scan of a monorepo checkout walks
+ * THREE: a nested `.guide/` usually sits at depth 1 (`app`) or 2 (`packages/api`, `apps/web`),
+ * and 3 leaves headroom for one more grouping level (`apps/x/packages/y`) without turning the
+ * picker into a whole-tree crawl. A bound is not optional: an unbounded scan of a monorepo checkout walks
  * hundreds of thousands of directories on every snapshot.
  */
 export const CHILD_SCAN_DEPTH = 3;

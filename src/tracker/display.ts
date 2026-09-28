@@ -436,8 +436,8 @@ export interface OrchestrationCounts extends TaskCounts {
   /**
    * The lane a live agent is OBSERVED to hold, or `null`/`undefined` when nothing is recorded
    * running — `live-lane.ts`'s read of the `.guide/agent-live-<session>-<agent>` sentinels
-   * `lifecycle.sh` drops at spawn, the SAME mechanism `plugins/progress-guide/shared/liveness.ts`
-   * reads. `triaging`/`active` are message/task CHECKOUTS: a triage worker doing lane work that
+   * `lifecycle.sh` drops at spawn, the SAME mechanism the hook side's
+   * liveness reader uses. `triaging`/`active` are message/task CHECKOUTS: a triage worker doing lane work that
    * never checks out a message (verifying a fulfillment page, say) leaves both at 0 for its whole
    * run — measured live 2026-08-16, a triage agent ran an entire session that way while
    * `counts` reported active:0 and triaging:0, printing IDLE/AWAITING-USER while it worked.

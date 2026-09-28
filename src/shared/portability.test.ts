@@ -64,8 +64,12 @@ const MACHINE_TOOLS: [RegExp, string][] = [
   [/test-strict\.sh/, 'test-strict.sh'],
 ];
 
-/** The author's other projects. Named nowhere — not in a test, not in a comment. */
-const SIBLING_PROJECTS = /focus-assistant|memory-cli|\bpwa\b/i;
+/**
+ * The author's other projects, and the monorepo layout around this package. Named nowhere — not
+ * in a test, not in a comment (user ruling, 2026-09-28).
+ */
+const SIBLING_PROJECTS =
+  /focus-assistant|memory-cli|\bpwa\b|vscode-ext\/|plugins\/progress-guide|packages\/guide-cli|web-app/i;
 
 describe('no file names a sibling project of its author', () => {
   it('holds none of them anywhere', () => {

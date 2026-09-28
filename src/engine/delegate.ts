@@ -271,7 +271,7 @@ export function laneAgentLive(
  * release. The question this answers fails the other way. It is what silences the RESUME PATH, so
  * reading a stray subagent as "the owner is alive" would leave a genuinely abandoned task with
  * nobody on it and no prose left to recover it. So this is an ALLOWLIST — the same one
- * `packages/guide-cli/src/live-lane.ts` and `other_lane_live()` in `hooks/subagent.sh` keep, for
+ * `tracker/live-lane.ts` and `other_lane_live()` in `hooks/subagent.sh` keep, for
  * exactly this reason (classifying by negation there printed "WORKING — a worker holds a task" over
  * an empty tracker).
  *
@@ -336,7 +336,7 @@ export interface SubagentStopInput {
  * gate never blocks a triage worker back in over queue state at all. `counts.triaging` USED to be
  * substituted here, described as "a message is checked out to THIS run" — the triage-lane analogue
  * of `active`. IT IS NOT ONE, and that false premise is the whole defect: `triage_started_at`
- * (packages/guide-cli/src/db/messages.ts) is a bare re-stamped TIMESTAMP carrying no run identity,
+ * (tracker/db/messages.ts) is a bare re-stamped TIMESTAMP carrying no run identity,
  * `countTriagingMessages` tallies it TRACKER-WIDE over every unprocessed message, and nothing ever
  * clears it — so `triaging: 1` at a stop is equally "my own message, unfinished", "ANOTHER live
  * triage worker's message", or "a checkout left behind by a run that died".
@@ -404,7 +404,7 @@ export type SubagentStopResult =
  *     reading the state the page reads, so it waited for work it was already holding.
  *
  * AND THE PREMISE IS GONE. "Only the parent can respawn this lane" was true of a design where the
- * parent is the supervisor. It is not the supervisor: `vscode-ext/progress-harness/src/extension/
+ * parent is the supervisor. It is not the supervisor: `src/extension/
  * {task,triage}-supervisor.ts` holds one LIVE SELECT per lane for the whole session and spawns a
  * FRESH worker on the write. A message landing while a task worker runs wakes THAT, which is a
  * thing that can act, rather than an agent sitting in a bound hoping to be the one who sees it.

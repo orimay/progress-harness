@@ -9,8 +9,8 @@ import { describe, expect, it } from 'vitest';
  * quz78yp's ruling: a split with notes must DISTRIBUTE them, not duplicate every note onto
  * every subtask. The propose/judge flow is two step calls with the caller doing both halves —
  * the first without "notes" on the parts gets the note gate; the deterministic judge then
- * refuses a distribution that drops an original note. Ported from
- * packages/guide-cli/src/step.test.ts (task orsrn9l5738nf82n0xo9): this tree's `runSplit` had no
+ * refuses a distribution that drops an original note. Task
+ * orsrn9l5738nf82n0xo9: this tree's `runSplit` had no
  * counterpart until now.
  */
 

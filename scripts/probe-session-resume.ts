@@ -1,7 +1,7 @@
 // Live probe for `worker-sessions.ts`: starts a real `claude` worker (haiku, account `personal`),
 // SIGTERMs its process group mid-tool-call, then resumes the task on account `work` and asks what
 // the first run was told. Expected last line: `run 2 exit 0 stdout: ARM-OSPREY-7`.
-// Run: cd vscode-ext/progress-harness && vpx bun scripts/probe-session-resume.ts
+// Run from this package's root: vpx bun scripts/probe-session-resume.ts
 import { spawn, spawnSync } from 'child_process';
 import { mkdtempSync, mkdirSync, existsSync, readFileSync } from 'fs';
 import { tmpdir, homedir } from 'os';

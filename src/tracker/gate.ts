@@ -232,7 +232,7 @@ export interface CheckResult {
  * budget — and a check able to hold a lane for a quarter of an hour is its own problem anyway. The
  * supported route for a whole-suite gate is to run the suite OFF the clock and have the check
  * judge the captured log in milliseconds:
- *   `vscode-ext/progress-harness/scripts/test-strict.sh --verdict-only <log> --full`
+ *   `scripts/test-strict.sh --verdict-only <log> --full`
  * which refuses a log older than any source file and a log covering fewer files than the suite
  * has, so neither a stale log nor a quietly narrowed run can pass for the whole run.
  *

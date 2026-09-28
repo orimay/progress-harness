@@ -25,9 +25,7 @@ import { runStep } from './step.ts';
  * reads the task — agent or user — with the description an earlier reader recorded, so the bytes
  * are re-opened only when that description is not enough.
  *
- * Twin of `packages/guide-cli/src/db/attachments.test.ts`: the db helpers are shared code and land
- * in both trees. What is tested HERE and not there is the `show` render, because this tree's
- * `step.ts` is the one the extension host executes in-process.
+ * What is tested here is the `show` render, because this tree's `step.ts` is the one the extension host executes in-process.
  */
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);

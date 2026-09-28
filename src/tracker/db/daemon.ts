@@ -21,7 +21,7 @@ import { applySchema } from './schema.ts';
 import { migrateLegacyStateFiles } from './session-state.ts';
 
 // The port a FIRST guide-cli daemon on this machine prefers, and the port every existing hook
-// script (plugins/progress-guide/hooks/*.sh) and the opencode plugin default `GUIDE_DB_URL` to.
+// script and the opencode plugin default `GUIDE_DB_URL` to.
 // It is no longer a machine-wide singleton: `resolveProjectDaemon` below only adopts it when no
 // other project's daemon already authoritatively holds it (see that function's doc comment).
 // A project that gets it keeps it forever via `.guide/port` — this is why the CURRENT real

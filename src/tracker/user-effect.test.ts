@@ -9,12 +9,14 @@ import { createMemDb } from './db/engine.ts';
 import { insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
-import { parseUserEffect, touchesHarnessTree } from './user-effect.ts';
+import { parseUserEffect } from './user-effect.ts';
 
 /**
- * A harness-tree change the user never heard about (msg:gc629c5xqb5niniwpz02): the work landed in
- * source, the task went done, and nothing ever told the user to reload the window. Completion now
- * refuses such a task until it says what the user will see, or that nothing user-visible changed.
+ * A change the user never heard about (msg:gc629c5xqb5niniwpz02): the work landed in source, the
+ * task went done, and nothing ever told the user to reload the window. A completion may say what
+ * the user will see, and that statement is stamped into the verification record. Whether a
+ * project REQUIRES it is the project's to say in its own CLAUDE.md / AGENTS.md: the tracker knows
+ * no project's layout (user ruling, 2026-09-28).
  */
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
@@ -76,14 +78,7 @@ describe('parseUserEffect', () => {
   });
 });
 
-describe('touchesHarnessTree', () => {
-  it('matches any mention of the harness tree', () => {
-    expect(touchesHarnessTree(['cd vscode-ext/progress-harness && npm test'])).toBe(true);
-    expect(touchesHarnessTree(['apps/client/src/foo.ts', undefined])).toBe(false);
-  });
-});
-
-describe('complete on harness-tree work', () => {
+describe('complete with a user effect', () => {
   let db: Surreal;
 
   beforeEach(async () => {
@@ -96,18 +91,18 @@ describe('complete on harness-tree work', () => {
     vi.restoreAllMocks();
   });
 
-  it('refuses without "userEffect" and leaves the task in progress', async () => {
-    const task = await seedTask(db, 'vscode-ext/progress-harness/src/webview renders the column');
+  it('refuses a "userEffect" in neither form, and leaves the task in progress', async () => {
+    const task = await seedTask(db, 'src/webview renders the column');
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
-    const { code, out } = await step(db, complete(sid));
+    const { code, out } = await step(db, complete(sid, { userEffect: 'done, all good' }));
     expect(code).toBe(1);
     expect(out).toContain('"userEffect"');
     expect((await rowOf(db, task))?.state).toBe('in_progress');
   });
 
   it('stamps a reload ask into the verification record', async () => {
-    const task = await seedTask(db, 'vscode-ext/progress-harness/src/webview renders the column');
+    const task = await seedTask(db, 'src/webview renders the column');
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
     const { out } = await step(
@@ -120,7 +115,7 @@ describe('complete on harness-tree work', () => {
   });
 
   it('accepts an explicit no-user-effect declaration', async () => {
-    const task = await seedTask(db, 'vscode-ext/progress-harness/src/tracker test only');
+    const task = await seedTask(db, 'src/tracker test only');
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
     await step(db, complete(sid, { userEffect: 'none: a test was renamed' }));
@@ -128,8 +123,8 @@ describe('complete on harness-tree work', () => {
     expect(notes).toContain('User effect: none expected — a test was renamed');
   });
 
-  it('asks nothing of work outside the harness tree', async () => {
-    const task = await seedTask(db, 'apps/client renders the column');
+  it('never requires one, whatever the task names', async () => {
+    const task = await seedTask(db, 'src/extension renders the column');
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
     await step(db, complete(sid));

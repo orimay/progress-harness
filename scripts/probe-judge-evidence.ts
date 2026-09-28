@@ -1,7 +1,7 @@
 // Live probe for the judge's evidence: given a real task id, does a judge spawned exactly as the
 // host spawns one (`judgeRunner`, account `work`) read the task's page and its worker's transcript?
 // Expected last line: `judge: PAGE=<task title> TRANSCRIPT=<session id>`.
-// Run: cd vscode-ext/progress-harness && vpx bun scripts/probe-judge-evidence.ts <task-id> [root]
+// Run from this package's root: vpx bun scripts/probe-judge-evidence.ts <task-id> [root]
 import { homedir } from 'os';
 import { join, resolve } from 'path';
 import { blindReason, judgeRunner, transcriptHints, transcriptStore } from '../src/extension/supervisor.ts';

@@ -124,7 +124,7 @@ describe('runCheckSomewhere', () => {
   });
 
   it('links a package’s node_modules however deep the workspace puts it', () => {
-    // The search used to stop at `-maxdepth 4`, so apps/web-app/apps/client/node_modules —
+    // The search used to stop at `-maxdepth 4`, so a client app's node_modules —
     // five down, and the package whose suites the copy exists to run — was never linked
     // (task 8478l00j0c2c7snz7xxh). This package sits at the same depth.
     const root = tree();
@@ -191,7 +191,7 @@ describe('runCheckSomewhere', () => {
     // The hole this closes: `tree()` builds a root with no `.guide/`, and the copy pool creates
     // one on the way to `checkspace/`. Without the stamp the folder is plain, so the rsynced copy
     // of every tracked file below it is offered to the repo as new — thousands of them, which is
-    // exactly what happened in apps/web-app (task yr6lagahaxf3ejmzinq4).
+    // exactly what happened in one app (task yr6lagahaxf3ejmzinq4).
     const root = tree();
     expect(existsSync(join(root, '.guide'))).toBe(false);
     runCheckSomewhere('true', root, 30_000);

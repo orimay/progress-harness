@@ -56,7 +56,7 @@ describe('isActionable', () => {
 
   // guide-cli's `counts()` derives `blocked` from EFFECTIVE state (a parent with any non-terminal
   // child, or a non-empty blocked_by) and buckets an unanswered-question task under `parked`
-  // (never `open`/`active`) — see packages/guide-cli/src/db/tasks.ts's `effectiveState` /
+  // (never `open`/`active`) — see db/tasks.ts's `effectiveState` /
   // `EFFECTIVE_COUNT_KEY`. `isActionable` must not re-count either bucket, or a board where every
   // remaining task is children-blocked or question-parked would still read as actionable and the
   // ask-guard below would never unlock — the exact incident this task was filed to close.
@@ -650,8 +650,8 @@ describe('onAskGuard', () => {
   // The exact incident this task closes: the parent needed to ask about ~48 open tasks, but every
   // one of them was either blocked by unfinished children or parked on an unrelated question —
   // nothing was actually actionable, yet the old literal-open-count check kept the guard shut.
-  // `open`/`active` here are guide-cli's EFFECTIVE tallies (children-blocked and question-parked
-  // tasks already excluded, see counts()/effectiveState in packages/guide-cli/src/db/tasks.ts),
+  // `open`/`active` here are the tracker's EFFECTIVE tallies (children-blocked and question-parked
+  // tasks already excluded, see counts()/effectiveState in db/tasks.ts),
   // so once both read zero the guard must unlock even with a non-trivial blocked/parked pool.
   it('unlocks once every remaining task is blocked-by-children or parked on a question', () => {
     expect(

@@ -5,7 +5,7 @@
 //      → opencode again: continues the ORIGINAL opencode session and answers OTTER-3
 //   A: Claude told KESTREL-4, killed → opencode answers KESTREL-4 and is told HERON-9
 //      → Claude again: resumes the ORIGINAL Claude session and answers HERON-9
-// Run: cd vscode-ext/progress-harness && node --experimental-strip-types scripts/probe-cross-family.ts
+// Run from this package's root: node --experimental-strip-types scripts/probe-cross-family.ts
 // Needs `.claude-accounts/personal` signed in, and a free opencode model that answers (2026-09-25:
 // `nemotron-3.5-lightning-free` printed nothing for minutes, `nemotron-3-ultra-free` answered).
 import { spawn, spawnSync } from 'child_process';

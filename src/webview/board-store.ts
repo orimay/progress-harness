@@ -17,8 +17,8 @@ import { type Optimistic, confirmedMove, optimisticFor } from './optimistic.ts';
  * always converges on what the host says.
  *
  * A plain module rather than Pinia: this is one snapshot and a short list, and Pinia Colada — the
- * thing actually worth adopting for it — earns its keep only once reads are split per domain
- * (phase 4.2 of TODO-responsiveness.md), where its mutation/rollback API would replace this fold.
+ * thing actually worth adopting for it — earns its keep only once reads are split per domain,
+ * where its mutation/rollback API would replace this fold.
  */
 let nextOpId = 1;
 

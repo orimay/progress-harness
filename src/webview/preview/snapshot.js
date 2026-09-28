@@ -16,16 +16,16 @@
   // that hold a .guide (nearest first), then children that hold one (nearest first).
   const noroot = q.get('noroot') === '1';
   const repo = '/work/project';
-  const here = noroot ? `${repo}/vscode-ext/progress-harness/src` : repo;
+  const here = noroot ? `${repo}/tools/board/src` : repo;
   const roots = noroot
     ? [
         { dir: here, kind: 'current', distance: 0, hasTracker: false, label: 'src', rel: '.' },
         {
-          dir: `${repo}/vscode-ext/progress-harness`,
+          dir: `${repo}/tools/board`,
           kind: 'parent',
           distance: 1,
           hasTracker: true,
-          label: 'progress-harness',
+          label: 'board',
           rel: '..',
         },
         {
@@ -33,7 +33,7 @@
           kind: 'parent',
           distance: 3,
           hasTracker: true,
-          label: 'private',
+          label: 'project',
           rel: '../../..',
         },
         {
@@ -46,30 +46,30 @@
         },
       ]
     : [
-        { dir: repo, kind: 'current', distance: 0, hasTracker: true, label: 'private', rel: '.' },
+        { dir: repo, kind: 'current', distance: 0, hasTracker: true, label: 'project', rel: '.' },
         {
-          dir: `${repo}/plugins/progress-guide`,
+          dir: `${repo}/apps/mobile`,
           kind: 'child',
           distance: 2,
           hasTracker: true,
-          label: 'progress-guide',
-          rel: 'plugins/progress-guide',
+          label: 'mobile',
+          rel: 'apps/mobile',
         },
         {
-          dir: `${repo}/packages/guide-cli`,
+          dir: `${repo}/packages/core`,
           kind: 'child',
           distance: 2,
           hasTracker: true,
-          label: 'guide-cli',
-          rel: 'packages/guide-cli',
+          label: 'core',
+          rel: 'packages/core',
         },
         {
-          dir: `${repo}/packages/search-api`,
+          dir: `${repo}/packages/api`,
           kind: 'child',
           distance: 2,
           hasTracker: true,
-          label: 'search-api',
-          rel: 'packages/search-api',
+          label: 'api',
+          rel: 'packages/api',
         },
       ];
   const claudeModels = [
@@ -123,7 +123,7 @@
     tabs: [
       { root: here, name: here.split('/').pop(), renamed: false, preview: false, active: true, working: running, questions: 2 },
       {
-        root: `${repo}/apps/web-app`,
+        root: `${repo}/apps/web`,
         name: 'Client App',
         renamed: true,
         preview: false,
@@ -131,7 +131,7 @@
         working: true,
         questions: null,
       },
-      { root: `${repo}/packages/guide-cli`, name: 'guide-cli', renamed: false, preview: true, active: false, working: false, questions: 1 },
+      { root: `${repo}/packages/core`, name: 'core', renamed: false, preview: true, active: false, working: false, questions: 1 },
     ],
     error: null,
     counts: noroot
@@ -587,7 +587,7 @@
       validate: paused ? 'paused' : 'idle',
       validatePending: 0,
       waitingAgent: running ? 'guide-worker' : null,
-      elsewhere: elsewhere ? [{ dir: `${repo}/apps/client`, workers: 1 }] : [],
+      elsewhere: elsewhere ? [{ dir: `${repo}/apps/admin`, workers: 1 }] : [],
       // A root with no tracker has nothing to continue: the board must not offer a task it
       // cannot have read.
       nextUp: noroot

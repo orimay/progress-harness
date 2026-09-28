@@ -2,14 +2,8 @@
 # test-strict: run this package's vitest suite, and exit 0 ONLY when the run provably
 # finished green. Also judges an ALREADY-CAPTURED log, which is the whole point of it.
 #
-# WRITTEN HERE, NOT COPIED. `packages/guide-cli/scripts/bun-test-strict.sh` is the same
-# idea for `bun test`, and the tracker's `complete` help used to send every worker there.
-# That package is frozen and expected to be deleted (root `CLAUDE.md` section 5), so the
-# live tracker may not depend on it. A byte copy would not have worked anyway: that one
-# judges Bun's `Ran N tests across M files.` summary and Bun's teardown panic, and THIS
-# package runs vitest (`vitest.config.ts`, `npm test` -> `scripts/run-tests.mjs`), whose
-# output carries neither. Everything below is the vitest reading of the same contract;
-# the exit codes are kept identical so the two scripts stay one vocabulary.
+# Vitest-specific: it reads the summary of `npm test` (`scripts/run-tests.mjs`,
+# `vitest.config.ts`).
 #
 # Usage:
 #   scripts/test-strict.sh <vitest args...>              # run, then judge the output

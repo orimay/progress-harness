@@ -34,10 +34,10 @@ const fakeIo = (tree: Record<string, string[]>, trackers: string[]): RootScanIo 
 describe('enumerateRoots', () => {
   const tree: Record<string, string[]> = {
     '/w': ['apps', 'packages', 'node_modules', '.git'],
-    '/w/apps': ['focus'],
-    '/w/apps/focus': ['app'],
-    '/w/packages': ['guide-cli', 'search-api'],
-    '/w/packages/guide-cli': ['src'],
+    '/w/apps': ['web'],
+    '/w/apps/web': ['app'],
+    '/w/packages': ['core', 'server'],
+    '/w/packages/core': ['src'],
   };
 
   it('offers the current folder first even when it holds no tracker', () => {
@@ -53,36 +53,36 @@ describe('enumerateRoots', () => {
 
   it('lists parents that hold a tracker, nearest first, and skips those that do not', () => {
     const io = fakeIo(tree, ['/w', '/a']);
-    // `/a` is not an ancestor of `/w/apps/focus/app`; `/w` is, three levels up.
-    const roots = enumerateRoots('/w/apps/focus/app', io);
+    // `/a` is not an ancestor of `/w/apps/web/app`; `/w` is, three levels up.
+    const roots = enumerateRoots('/w/apps/web/app', io);
     const parents = roots.filter(r => r.kind === TrackerRootKind.parent);
     expect(parents.map(p => [p.dir, p.distance])).toEqual([['/w', 3]]);
     expect(roots.some(r => r.dir === '/a')).toBe(false);
   });
 
   it('orders several tracker-holding parents by ascending distance', () => {
-    const io = fakeIo(tree, ['/w', '/w/apps', '/w/apps/focus']);
-    const roots = enumerateRoots('/w/apps/focus/app', io);
+    const io = fakeIo(tree, ['/w', '/w/apps', '/w/apps/web']);
+    const roots = enumerateRoots('/w/apps/web/app', io);
     expect(roots.filter(r => r.kind === TrackerRootKind.parent).map(p => p.dir)).toEqual([
-      '/w/apps/focus',
+      '/w/apps/web',
       '/w/apps',
       '/w',
     ]);
   });
 
   it('lists children that hold a tracker by ascending depth, alphabetically within a depth', () => {
-    const io = fakeIo(tree, ['/w/packages/search-api', '/w/packages/guide-cli', '/w/apps']);
+    const io = fakeIo(tree, ['/w/packages/server', '/w/packages/core', '/w/apps']);
     const roots = enumerateRoots('/w', io);
     const children = roots.filter(r => r.kind === TrackerRootKind.child);
     expect(children.map(c => [c.dir, c.distance])).toEqual([
       ['/w/apps', 1],
-      ['/w/packages/guide-cli', 2],
-      ['/w/packages/search-api', 2],
+      ['/w/packages/core', 2],
+      ['/w/packages/server', 2],
     ]);
   });
 
   it('puts the three groups in picker order: current, then parents, then children', () => {
-    const io = fakeIo(tree, ['/w', '/w/apps/focus']);
+    const io = fakeIo(tree, ['/w', '/w/apps/web']);
     const roots = enumerateRoots('/w/apps', io);
     expect(roots.map(r => r.kind)).toEqual([
       TrackerRootKind.current,
@@ -125,10 +125,10 @@ describe('enumerateRoots', () => {
   });
 
   it('carries a relative path per row so two same-named folders are distinguishable', () => {
-    const io = fakeIo(tree, ['/w/packages/guide-cli', '/w/apps/focus']);
+    const io = fakeIo(tree, ['/w/packages/core', '/w/apps/web']);
     const rows = enumerateRoots('/w', io);
-    expect(rows.find(r => r.dir === '/w/packages/guide-cli')?.rel).toBe('packages/guide-cli');
-    expect(rows.find(r => r.dir === '/w/packages/guide-cli')?.label).toBe('guide-cli');
+    expect(rows.find(r => r.dir === '/w/packages/core')?.rel).toBe('packages/core');
+    expect(rows.find(r => r.dir === '/w/packages/core')?.label).toBe('core');
   });
 });
 
