@@ -249,9 +249,9 @@ describe('the case file and the judge’s own command line', () => {
   it('routes a build/test check to the worker lane, and says why', () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
-      expect(prompt).toContain('Do not run builds or tests');
-      expect(prompt).toContain('write their output into the tree the worker is using');
-      expect(prompt).toContain('rule "release" with the exact command');
+      expect(prompt).toContain('No builds, no tests');
+      expect(prompt).toContain('write output into the tree the worker uses');
+      expect(prompt).toContain('Rule "release" with the exact command');
       expect(prompt).not.toContain('run the check it was supposed to make pass');
     }
   });
@@ -260,10 +260,10 @@ describe('the case file and the judge’s own command line', () => {
   // still finds a change worth it (the task's outcome no longer matters) decides knowing the cost.
   it('tells both judges why they change nothing, and how to read the tracker', () => {
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
-      expect(prompt).toContain('still holds its task and is still working in this tree');
+      expect(prompt).toContain('still holds its task, still works in this tree');
       expect(prompt).toContain('its commit carries your change as its own');
       expect(prompt).toContain('evicts the worker from its task');
-      expect(prompt).toContain('If you still judge a change worth that cost');
+      expect(prompt).toContain('Change still worth that cost');
       expect(prompt).not.toMatch(/\bgit\b/);
       expect(prompt).toContain('guide-show <task-id>');
     }

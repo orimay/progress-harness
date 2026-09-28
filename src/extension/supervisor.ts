@@ -583,10 +583,10 @@ export const JUDGE_TRACKER_COMMAND = 'guide-show';
  * decide a change is worth it, and says so (user ruling, 2026-09-28).
  */
 const JUDGE_COMMAND_RULES = [
-  `- You are already in the workspace.`,
-  `- Read any task from the tracker with \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`): its page, criteria and work log. It only reads.`,
-  '- You read; you change nothing. Write and Edit are not loaded and `guide` is denied, and the shell is yours only to read with. Why: the worker you are judging still holds its task and is still working in this tree. A file you change lands under it unannounced — its next check runs on a tree it did not make, its commit carries your change as its own, and nothing ever verifies what you wrote. A tracker write evicts the worker from its task mid-run; the host writes the tracker, after the worker is gone. If you still judge a change worth that cost (the task\'s outcome no longer matters, say), make it and name exactly what you changed, and why, in your "note".',
-  '- Do not run builds or tests (`tsc`, `npm test`, `vitest` and the like): they outlast your time budget and write their output into the tree the worker is using. The task\'s worker has the time and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you did not run it.',
+  `- Already in the workspace.`,
+  `- Tracker read: \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`) — page, criteria, work log. Read-only.`,
+  '- You READ. You change nothing. Write/Edit not loaded, `guide` denied, shell is for reading. Why: the worker still holds its task, still works in this tree. Your edit lands under it unannounced — its next check runs on a tree it did not make, its commit carries your change as its own, nobody verifies it. A tracker write evicts the worker from its task mid-run; the host writes the tracker once the worker is gone. Change still worth that cost (task outcome no longer matters, say)? Make it. Name what you changed, and why, in "note".',
+  '- No builds, no tests (`tsc`, `npm test`, `vitest`…). They outlast your time budget and write output into the tree the worker uses. The worker has the time — it runs them. Criterion needs one? Rule "release" with the exact command in "note". Never "stop" only because you did not run it.',
 ];
 
 /**
