@@ -13710,7 +13710,7 @@ const HELP_TOPICS: Record<string, string> = {
     'HYPOTHESIS — causal story ("X happens because Y"). Label it, and instruct executor to\n' +
     'RE-DERIVE it from fresh run. Carry that instruction on EVERY brief: wrong hypothesis with\n' +
     're-measure instruction costs nothing and comes back as finding; without it, it costs\n' +
-    'task (OBSERVED 2026-08-31, control pair on ejp6o9gt9qaouojsehls).\n' +
+    'task.\n' +
     'RECEIVED CLAIM — precedent found in repo. That pattern EXISTS is observation;\n' +
     'that it is CORRECT is not, and marking it OBSERVED is category error. Write "pattern X\n' +
     'exists at <path>, correctness UNVERIFIED" and say what would FALSIFY it. Keep that marker\n' +
@@ -13754,20 +13754,13 @@ const HELP_TOPICS: Record<string, string> = {
     'and validator read exactly those words.',
 
   'traps':
-    'NAMED TRAPS behind {"help":"evidence"} — cite by name. Every count below is DATED and is\n' +
-    'LOWER BOUND; re-run sweep rather than trusting number.\n' +
+    'NAMED TRAPS behind {"help":"evidence"} — cite by name.\n' +
     'TESTS-ENCODE-THE-BUG — green spec is not evidence behaviour is correct; it may be\n' +
     'artefact HOLDING defect in place, because its author recorded output seen rather than\n' +
     'output owed. MEASUREMENT ASSERTION (contrast, colour, computed style, geometry) is\n' +
     'highest-risk shape: it returns plausible number even when subject never rendered,\n' +
-    'whereas text or role assertion usually goes red. FOUR instances as of sweep that closed\n' +
-    '2026-09-04 (sweep write-up, with\n' +
-    '.check.sh that re-derives every count): (1) spec asserting wrong `3/3 items` count —\n' +
-    'HISTORICAL, already fixed, code is gone; (2) spec asserting stale review verdict\n' +
-    'outranked note — HISTORICAL, moot, that rung no longer exists; (3) reactor fixture\n' +
-    'declaring blockersDone: 1 on task whose only blocker is undone, self-inconsistent with\n' +
-    'invariant production maintains; (4) five contrast specs measuring empty placeholder\n' +
-    'instead of their subject. REQUIRED: any task whose AC is "make failing test pass", or\n' +
+    'whereas text or role assertion usually goes red. Fixture that contradicts invariant\n' +
+    'production maintains is same trap. REQUIRED: any task whose AC is "make failing test pass", or\n' +
     'that cites passing spec as evidence area is safe, carries explicit AC asking whether\n' +
     'SPEC ITSELF IS RIGHT, and its completion note says whether assertion was changed and\n' +
     'why. When change makes unrelated-looking test fail, do not assume your change broke it.\n' +
@@ -13780,7 +13773,6 @@ const HELP_TOPICS: Record<string, string> = {
     'MISSING ROW — when fixture puts id in edge set, ask what deriving code does when\n' +
     'that id resolves to NOTHING, and state which FLAVOUR of nothing mock produces: dangling\n' +
     'id and throw answer OPPOSITELY (one reads as cleared, other as still blocking).\n' +
-    'Dominant cause in 2026-09-04 sweep, not carelessness about invariant.\n' +
     'INVISIBLE WRITER — schema default, computed/VALUE column, DEFINE FIELD default or\n' +
     'ORM hook writes with NO assignment statement, so statement-shaped search misses it BY\n' +
     'CONSTRUCTION. Enumeration of writers must state which KINDS of writer it looked for.\n' +
@@ -14318,12 +14310,7 @@ const HELP_TOPICS: Record<string, string> = {
     'extra context (dx_notes, ACs) rather than dropping parts that do not overlap —\n' +
     'then split that merged group into properly grouped and sequenced subtasks, one AC\n' +
     'each. This is default move for overlapping-but-not-identical asks, not special\n' +
-    'case reserved for when user explicitly asks for it. Worked example: task\n' +
-    'mlo4uxbqg2p6r41grcij ("Redesign task enrichment & completion-integrity model")\n' +
-    'grouped several overlapping enrichment-related asks under one umbrella, then split\n' +
-    'into sequenced subtasks including 1azztzm80e853sm6clvz, qevow83rj1d1070d6jxb and\n' +
-    '7nhd2fbssoqwb8y74nty — each keeping its own AC/context instead of being collapsed\n' +
-    'into single vague task.',
+    'case reserved for when user explicitly asks for it.',
 
   'contract-context':
     'YOU, THE WORKER, CALL IT to add context, never criterion. Copy this:\n' +

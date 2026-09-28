@@ -356,12 +356,10 @@ export function surrealVersionReport(
   if (found === SURREAL_VERSION) return undefined;
   const what = found === undefined ? 'did not report a readable version' : `reports ${found}`;
   return (
-    `SurrealDB version mismatch: guide-cli pins ${SURREAL_VERSION}, but ${binPath} ${what}.\n` +
-    '  That path is the binary guide-cli SPAWNS. Two-binary trap: whatever `surreal` resolves to ' +
-    'on your PATH may be a DIFFERENT build — measured 2026-09-07 on this machine, ' +
-    '~/.surrealdb/surreal was 3.0.0 while /usr/local/bin/surreal was 2.3.10, a different MAJOR — ' +
-    'so `surreal version` answers the wrong question and a hand-run recovery command can open the ' +
-    'tracker store with an engine that did not write it.\n' +
+    `SurrealDB version mismatch: tracker pins ${SURREAL_VERSION}, but ${binPath} ${what}.\n` +
+    '  That path is the binary tracker SPAWNS. `surreal` on PATH may be a different build, so ' +
+    '`surreal version` answers the wrong question; run recovery commands with that path, never ' +
+    'bare `surreal`, or the store opens under an engine that did not write it.\n' +
     '  To install the pinned build: curl -sSf https://install.surrealdb.com | sh -s -- --version ' +
     `v${SURREAL_VERSION}`
   );
@@ -423,8 +421,8 @@ function ensureBinary(): string {
   if (!existsSync(surrealBin)) {
     throw new Error(
       `SurrealDB installed but binary not found at ${surrealBin}. The installer prefers ` +
-        '/usr/local/bin and only falls back to ~/.surrealdb when that is not writable (read ' +
-        '2026-09-07), so check whether it landed on your PATH instead.',
+        '/usr/local/bin and falls back to ~/.surrealdb only when that is not writable, so check ' +
+        'whether it landed on your PATH instead.',
     );
   }
   const report = surrealVersionReport(readSurrealVersion(surrealBin), surrealBin);
@@ -1037,8 +1035,8 @@ export function storeHolderRefusal(
   const store = `${root}/.guide/db`;
   const inspect = `  ps -axo pid=,command= | grep 'surrealkv:${store}'`;
   const neverTwo =
-    'Not starting a second writer on a surrealkv store that is already held — that is how the ' +
-    '2026-08-19 store corruption happened.';
+    'Not starting a second writer on a surrealkv store that is already held — two writers ' +
+    'corrupt it.';
   const wedged = holders.filter(holder => holder.ports?.length === 0).map(holder => holder.pid);
   const others = holders.filter(holder => holder.ports?.length !== 0).map(holder => holder.pid);
 
@@ -1057,10 +1055,8 @@ export function storeHolderRefusal(
   return (
     `SurrealDB process(es) ${wedged.join(', ')} hold this project's store (${store}) with NO ` +
     'listening socket at all: their shutdown already tore the listener down and then wedged ' +
-    'inside surrealkv, so they will never answer and SIGTERM will NOT clear them (measured on ' +
-    'pid 31952: three SIGTERMs, alive 29h+, main thread parked in `_pthread_join` on the ' +
-    `surrealkv commit coordinator). ${neverTwo} And never SIGKILL a surreal — a kill mid-write ` +
-    'is what corrupted the store on 2026-08-19.\n' +
+    'inside surrealkv, so they will never answer and SIGTERM will NOT clear them. ' +
+    `${neverTwo} And never SIGKILL a surreal — a kill mid-write corrupts the store.\n` +
     'The store cannot be released without ending that process, so the options are: work against ' +
     'a different project root, or reboot.\n' +
     `${inspect}${tail}`

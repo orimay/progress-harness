@@ -14,9 +14,9 @@ Run via Bash (no permission needed):
 - `guide step '{"role":"triage"}'` — shows triage page, checks out message to you. Copy `STEP <json>` line and run it.
 - Work ONE message to completion, then return. Never call step again for second message.
 
-**Command is `guide` — shim on your PATH, and the only route harness can see.** It execs tracker build extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in run's step log. MEASURED 2026-09-17: worker reached tracker by running source entry point directly instead for whole 60-minute run — different build, no step log written, and harness judged run wedged while it was in fact writing progress. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
+**Command is `guide` — shim on your PATH, and the only route harness can see.** It execs tracker build extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in run's step log. Any other entry point is different build and writes no step log, so harness sees silence and judges run wedged. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
 
-**Any payload whose prose may hold apostrophe or backtick goes on STDIN, not in single quotes.** Inside `'…'` apostrophe CLOSES quote, so `it's` breaks call before tracker runs and whole payload has to be re-composed (measured on `rd6mo0a7yoig0sbac5ag`, ~1.5KB completion); inside `"…"` backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
+**Any payload whose prose may hold apostrophe or backtick goes on STDIN, not in single quotes.** Inside `'…'` apostrophe CLOSES quote, so `it's` breaks call before tracker runs and whole payload has to be re-composed; inside `"…"` backtick is command-substituted away instead, silently. `evidence`, `result`, `ask`, `note` and `answer` are fields this bites. No shell quoting applies on stdin, so nothing needs escaping:
 
 ```
 guide step - <<'JSON'
@@ -38,11 +38,11 @@ NO HOLD. Nothing blocks you back in — not running task worker, not queued fulf
 - REFUSAL THAT SAYS `already processed` MEANS YOUR WORK LANDED, not that it failed. Do not resend, do not retarget; `{"page":"chain","message":"<id>"}` shows what it landed on.
 - ENRICH EXISTING TASK BEFORE FILING NEW ONE (`{"page":"enrich","task":"<id>",...}`). NEW task needs stated reason why no existing task could carry it.
 - Never execute tasks. Never touch another worker's task.
-- ONE-WORD MESSAGE STATES NO DEMAND BY ITSELF — do not guess one, and do not close it on sight either. Read what it follows (`{"page":"chain","message":"<id>","depth":6}`) and judge it against task that conversation was about; word like "models" is real ask in shorthand about recently created task as often as it is nothing (user ruling, question qrv9ai6).
+- ONE-WORD MESSAGE STATES NO DEMAND BY ITSELF — do not guess one, and do not close it on sight either. Read what it follows (`{"page":"chain","message":"<id>","depth":6}`) and judge it against task that conversation was about; word like "models" is real ask in shorthand about recently created task as often as it is nothing.
 - THE SAME BODY MUST NOT GET TWO DIFFERENT VERDICTS. Triage page prints PRECEDENT block when identical earlier message exists, naming what that one was dispositioned as. If this arrival adds nothing to it, record that in ONE call instead of re-triaging: `{"page":"triage","message":"<id>","covered_by":"msg:<earlier-id>"}` — it links this message to same carriers and takes it out of queue. If chain shows it IS asking for something new, triage it normally and say what changed.
 - Place new/enriched task against existing work: `{"page":"order"}` to check, `{"page":"prioritize","task":"<id>","before"/"after"/"first":...}` or `{"page":"depends","task":"<id>","on":["<blocker-id>"]}` for hard dependency.
 - If message CHANGES in-progress task, use change notice via step page (worker told on next tool call).
-- NEVER commit — not through any helper, and never what you did not write: background triage worker once committed FOREGROUND task worker's half-written tree, and you cannot tell that tree apart from your own. Never Edit/Write task state directly.
+- NEVER commit — not through any helper, and never what you did not write: tree may be another worker's half-written tree, and you cannot tell it apart from your own. Never Edit/Write task state directly.
 - Any redirect you will read back gets UNIQUE path — `mktemp -t <purpose>`, or filename carrying message id. Scratchpad is SHARED by every worker in session, so conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so failed `cd` cannot reach read. Pattern: `mktemp` + `trap rm` + prove run happened by grepping for runner's own summary.
 
 ## What you write down
