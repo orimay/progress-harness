@@ -578,15 +578,15 @@ export const JUDGE_BRIEF_MARKER = '[progress-guide harness brief] JUDGE lane —
 export const JUDGE_TRACKER_COMMAND = 'guide-show';
 
 /**
- * How to run a command the judge is allowed. The allow-list matches a command by how it STARTS, so
- * `cd <root> && tail …` is denied where `tail …` runs — which is how a judge reported "every read
- * was auto-denied" (supervisor finding, 2026-09-26). It already runs in the workspace; saying so is
- * the fix. No VCS is named: the project may use git, jj, svn or none (user ruling, 2026-09-28).
+ * What the judge is told about its shell. It has the whole of it (`JUDGE_TOOLS`), so the rule that
+ * it changes nothing is carried here, WITH the reasons: a judge that knows the cost can still
+ * decide a change is worth it, and says so (user ruling, 2026-09-28).
  */
 const JUDGE_COMMAND_RULES = [
-  `- You are already in the workspace. Run commands bare: \`tail -50 <file>\`. Never \`cd … &&\`: that is denied.`,
+  `- You are already in the workspace.`,
   `- Read any task from the tracker with \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`): its page, criteria and work log. It only reads.`,
-  '- You cannot run builds or tests: `tsc`, `npm test`, `vitest` and the like are denied to you. The task\'s worker has a shell and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you could not run it.',
+  '- You read; you change nothing. Write and Edit are not loaded and `guide` is denied, and the shell is yours only to read with. Why: the worker you are judging still holds its task and is still working in this tree. A file you change lands under it unannounced — its next check runs on a tree it did not make, its commit carries your change as its own, and nothing ever verifies what you wrote. A tracker write evicts the worker from its task mid-run; the host writes the tracker, after the worker is gone. If you still judge a change worth that cost (the task\'s outcome no longer matters, say), make it and name exactly what you changed, and why, in your "note".',
+  '- Do not run builds or tests (`tsc`, `npm test`, `vitest` and the like): they outlast your time budget and write their output into the tree the worker is using. The task\'s worker has the time and can. A criterion that needs one is checked by the worker, not by you: rule "release" with the exact command in your "note". Never "stop" only because you did not run it.',
 ];
 
 /**
@@ -1032,33 +1032,23 @@ function signalJudge(child: ChildProcess, sig: NodeJS.Signals): void {
 }
 
 /**
- * What the judge is allowed to do in the repository: READ, and nothing else.
- *
- * It needs this to rule at all — "is the change it describes already on disk", "what is the test it
- * is trying to pass", "what does its transcript say it is blocked on" are all file reads, and
- * without them the judge is guessing from a stdout tail. Every entry is a read: no Write, no Edit,
- * no `guide` (the tracker is written by the HOST, after the worker is gone — a judge writing to a
- * task its worker still holds would evict it), and no bare `Bash`, which would be all of the above
- * through the back door. Anything not listed is denied outright in non-interactive mode, so a judge
- * that tries is refused rather than left hanging on a prompt.
+ * What the judge may do: read the workspace any way it needs. It needs this to rule at all — "is
+ * the change it describes already on disk", "what does its transcript say it is blocked on" — and
+ * an allow-list of readers cannot guess what a project needs (its own VCS, a direct read of the
+ * tracker's database); what it missed stayed missing unnoticed (user ruling, 2026-09-28). So the
+ * shell is whole, and the rule against writing lives in the prompt with its reasons
+ * (`JUDGE_COMMAND_RULES`). Anything not listed is denied outright in non-interactive mode, so a
+ * judge is never left hanging on a prompt.
  */
-const JUDGE_TOOLS = [
-  'Read',
-  'Grep',
-  'Glob',
-  'Bash(tail:*)',
-  'Bash(head:*)',
-  'Bash(wc:*)',
-  'Bash(ls:*)',
-  // An opencode worker's transcript lives in its sqlite database (`transcriptPointer`).
-  'Bash(sqlite3:*)',
-].join(',');
+const JUDGE_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'].join(',');
+
+/**
+ * What is walled off for certain, because it is cheap to: the editing tools, and `guide`, whose
+ * writes would evict the worker (the CLI matches the whole first word, so `guide-show` still runs).
+ */
+const JUDGE_DENIED_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash(guide:*)'].join(',');
 
 /** Where the tracker CLI lives — the same bundle a worker's `guide` shim execs. */
-/** The tools behind `JUDGE_TOOLS`, by name — what the judge's `--tools` loads. */
-const JUDGE_TOOL_NAMES = [...new Set(JUDGE_TOOLS.split(',').map(t => t.replace(/\(.*$/, '')))].join(
-  ',',
-);
 
 export interface JudgeTracker {
   guideCliBin: string;
@@ -1107,7 +1097,7 @@ export function judgeRunner(
         cmd,
         args,
         env: accountEnv,
-      } = judgeCommand(profile, model, { cwd: opts?.cwd, tracker: opts?.tracker });
+      } = judgeCommand(profile, model, { cwd: opts?.cwd });
       // Drop an inherited CLAUDE_CONFIG_DIR first: the profile decides the account, not whatever
       // the extension host happened to be launched with.
       const env = { ...process.env, ...accountEnv };
@@ -1235,12 +1225,12 @@ export function judgeRunner(
     });
 }
 
-/** The judge's command line: the one-shot form of each CLI, with READ access to the workspace and
- *  no way to write to it. */
+/** The judge's command line: the one-shot form of each CLI, with the whole shell and no editing
+ *  tool. */
 export function judgeCommand(
   profile: Profile,
   model: string,
-  opts?: { cwd?: string; tracker?: JudgeTracker },
+  opts?: { cwd?: string },
 ): { args: string[]; cmd: string; env: Record<string, string> } {
   if (profile.backend === 'opencode') {
     // Same lookup the workers get: an extension host often inherits a PATH without `opencode` in
@@ -1265,13 +1255,15 @@ export function judgeCommand(
     '--output-format',
     'text',
     '--allowedTools',
-    opts?.tracker ? `${JUDGE_TOOLS},Bash(${JUDGE_TRACKER_COMMAND}:*)` : JUDGE_TOOLS,
+    JUDGE_TOOLS,
+    '--disallowedTools',
+    JUDGE_DENIED_TOOLS,
     // `--allowedTools` only gates permission; every tool's schema is still loaded on every turn.
     // MEASURED 2026-09-26: `claude -p` first-turn context 28.7K by default, 17.1K with the tool set
     // narrowed and slash commands off — and 1,796 judge turns ran on the work account since the
     // Friday reset. So the judge is handed only the tools its allow-list names.
     '--tools',
-    JUDGE_TOOL_NAMES,
+    JUDGE_TOOLS,
     '--disable-slash-commands',
   ];
   // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`) sends

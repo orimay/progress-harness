@@ -224,16 +224,13 @@ describe('the case file and the judge’s own command line', () => {
     expect(args[args.indexOf('--model') + 1]).toBe('claude-opus-5');
   });
 
-  it('lets the judge read the tracker through `guide-show`, and through nothing that writes', () => {
-    const tracker = { guideCliBin: '/x/guide-cli.cjs', nodeBin: '/x/node' };
-    const allowed = (t?: typeof tracker) => {
-      const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm', { tracker: t });
-      return args[args.indexOf('--allowedTools') + 1].split(',');
-    };
-    expect(allowed(tracker)).toContain('Bash(guide-show:*)');
-    expect(allowed(tracker)).toContain('Bash(tail:*)');
-    expect(allowed(tracker).some(t => t.includes('guide-cli') || t.startsWith('Bash(node'))).toBe(false);
-    expect(allowed()).not.toContain('Bash(guide-show:*)');
+  it('lets the judge read the tracker through `guide-show`, and write it through nothing', () => {
+    const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm');
+    const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
+    // The CLI matches `Bash(guide:*)` on the whole first word (probed 2026-09-28: `foo` denied,
+    // `foo-bar` ran), so the read-only shim stays reachable.
+    expect(denied).toContain('Bash(guide:*)');
+    expect(denied.some(t => t.includes('guide-show'))).toBe(false);
   });
 
   it('`guide-show` only ever builds a show page, and refuses an id that could smuggle another', () => {
@@ -249,21 +246,24 @@ describe('the case file and the judge’s own command line', () => {
     }
   });
 
-  it('routes a build/test check to the worker lane: the judge cannot run it, the validator can', () => {
-    const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm');
-    const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
-    expect(allowed.some(t => t === 'Bash' || /^Bash\((npm|npx|vitest|node)/.test(t))).toBe(false);
+  it('routes a build/test check to the worker lane, and says why', () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
-      expect(prompt).toContain('You cannot run builds or tests');
+      expect(prompt).toContain('Do not run builds or tests');
+      expect(prompt).toContain('write their output into the tree the worker is using');
       expect(prompt).toContain('rule "release" with the exact command');
       expect(prompt).not.toContain('run the check it was supposed to make pass');
     }
   });
 
-  it('tells both judges to run commands bare and how to read the tracker', () => {
+  // USER RULING, 2026-09-28: the judge is told WHY it must not change anything, so a judge that
+  // still finds a change worth it (the task's outcome no longer matters) decides knowing the cost.
+  it('tells both judges why they change nothing, and how to read the tracker', () => {
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
-      expect(prompt).toContain('Never `cd … &&`');
+      expect(prompt).toContain('still holds its task and is still working in this tree');
+      expect(prompt).toContain('its commit carries your change as its own');
+      expect(prompt).toContain('evicts the worker from its task');
+      expect(prompt).toContain('If you still judge a change worth that cost');
       expect(prompt).not.toMatch(/\bgit\b/);
       expect(prompt).toContain('guide-show <task-id>');
     }
@@ -714,23 +714,21 @@ describe('finding the run’s own transcript', () => {
 });
 
 describe('what the judge may touch', () => {
-  it('can read the repo, assumes no VCS, and can write nothing', () => {
+  // USER RULING, 2026-09-28: an allow-list cannot guess what a judge will need (a direct read of
+  // the tracker's database, the project's own VCS), and what it missed stayed missing unnoticed.
+  // So the judge gets the whole shell; what is cheap to wall off for certain is walled off, and
+  // the rest is a rule it is told the reasons for.
+  it('has the whole shell, and no editing tool and no tracker writes', () => {
     const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'claude-opus-5');
-    const allowed = args[args.indexOf('--allowedTools') + 1];
-    for (const tool of [
-      'Read',
-      'Grep',
-      'Bash(tail:*)',
-      'Bash(sqlite3:*)',
-    ])
+    const allowed = args[args.indexOf('--allowedTools') + 1].split(',');
+    const loaded = args[args.indexOf('--tools') + 1].split(',');
+    const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
+    for (const tool of ['Read', 'Grep', 'Glob', 'Bash']) {
       expect(allowed).toContain(tool);
-    // Not one of these, and not a bare Bash that would be all of them.
-    // No VCS and no optional CLI: another machine may run jj, svn or nothing, and may lack jq
-    // (user ruling, 2026-09-28). A project that wants its judge to read history allows that
-    // command in its own Claude settings, which the CLI adds to this list.
-    for (const forbidden of ['Write', 'Edit', 'Bash(guide', 'Bash(jj', 'Bash(git', 'Bash(jq'])
-      expect(allowed).not.toContain(forbidden);
-    expect(allowed.split(',')).not.toContain('Bash');
+      expect(loaded).toContain(tool);
+    }
+    for (const tool of ['Write', 'Edit', 'NotebookEdit']) expect(loaded).not.toContain(tool);
+    expect(denied).toEqual(expect.arrayContaining(['Write', 'Edit', 'NotebookEdit', 'Bash(guide:*)']));
     expect(args).not.toContain('--dangerously-skip-permissions');
   });
 });
@@ -995,12 +993,8 @@ describe('a judge with no task page and no transcript is not asked', () => {
 // every tool's schema although the allow-list lets it use four. `--tools` loads only those.
 describe('the judge is handed only the tools its allow-list lets it use', () => {
   it('loads Read, Grep, Glob and Bash, and no slash commands', () => {
-    for (const tracker of [undefined, { guideCliBin: '/x/guide-cli.cjs', nodeBin: '/x/node' }]) {
-      const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm', {
-        tracker,
-      });
-      expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob,Bash');
-      expect(args).toContain('--disable-slash-commands');
-    }
+    const { args } = judgeCommand({ name: 'p', backend: 'claude', models: [] }, 'm');
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Grep,Glob,Bash');
+    expect(args).toContain('--disable-slash-commands');
   });
 });
