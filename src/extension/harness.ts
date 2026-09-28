@@ -554,10 +554,10 @@ async function continuationBrief(root: string, taskId?: string): Promise<string>
   const work = await readWorkPage(root, taskId);
   return [
     '[progress-guide harness brief]',
-    `CONTINUE task ${taskId ?? '(the in-progress one)'}: your previous run in this conversation was cut off (window reload, usage limit, or a stop) before it returned. Everything above is still yours — the rules, the task and what you already read and found. The same rules apply.`,
-    `The task as the tracker holds it now (the work log may hold entries written after your last turn):\n${work || '{"page":"work","role":"task"}'}`,
-    'FIRST ACTION: log where this continuation starts — {"page":"progress","task":"<id>","text":"resumed here — next: <the step you were on>"}. Then carry on from where you were. Do NOT restart the task, and never send {"page":"start"} on it.',
-    'Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks.',
+    `CONTINUE task ${taskId ?? '(the in-progress one)'}: previous run in this conversation cut off (window reload, usage limit, stop) before return. Everything above still yours — rules, task, what you read and found. Same rules apply.`,
+    `Task as tracker holds it now (work log may have entries newer than your last turn):\n${work || '{"page":"work","role":"task"}'}`,
+    'FIRST ACTION: log where continuation starts — {"page":"progress","task":"<id>","text":"resumed here — next: <step you were on>"}. Then carry on. NO restart, never {"page":"start"} on it.',
+    'Return when task DONE, genuinely BLOCKED, or split into child tasks.',
   ].join('\n');
 }
 
@@ -596,52 +596,35 @@ async function briefText(
   const fullLog = handedOff ? await readFullLog(root, taskId) : '';
   const roleLine =
     role === 'triage'
-      ? `TRIAGE worker: turn ONE unprocessed message into tasks. Never execute tasks.${messageId ? ` You were spawned for ${messageId} — work that message only.` : ''} One message per wake, then return.`
+      ? `TRIAGE worker: ONE unprocessed message → tasks. Never execute tasks.${messageId ? ` Spawned for ${messageId} — that message only.` : ''} One message per wake, then return.`
       : role === 'validate'
-        ? `VALIDATE worker: task ${taskId ?? '(see the dispatch page)'} is in state "validating" — its own worker called it finished and NOTHING has checked that yet. It is not done, and it does not become done unless you say so. Independently verify it. You are a READER: read the work, run the check, file the verdict. The editing tools are not yours — they are denied on your command line — and you must not reach around that with shell writes either. If something is wrong, that is a "reject" with the gap named, NOT a fix: a pass you repaired yourself is a pass you reviewed yourself, and the receipt would be worthless.`
+        ? `VALIDATE worker: task ${taskId ?? '(see dispatch page)'} is "validating" — its worker called it finished, NOTHING checked yet. Not done until you say so. Verify independently. You are READER: read work, run check, file verdict. Editing tools denied on your command line; no shell writes around that either. Something wrong = "reject" with gap named, NOT fix: pass you repaired yourself = pass you reviewed yourself, worthless receipt.`
         : resume
-          ? `TASK worker: RESUME task ${taskId ?? '(the in-progress one)'} where the previous worker left off, then return.`
+          ? `TASK worker: RESUME task ${taskId ?? '(the in-progress one)'} where previous worker stopped, then return.`
           : `TASK worker: execute exactly ONE task${taskId ? ` (${taskId})` : ''}, then return.`;
   /** The progress-log mandate — the ONLY record a later resume or the validator has of this run. */
   const progressRule =
-    'AFTER EACH REAL CHUNK OF WORK, record progress so a later resume picks up from there instead of restarting: ' +
-    '{"page":"progress","task":"<id>","text":"<what was actually accomplished>"}. Purely additive; append, never rewrite. ' +
-    'Keep entries concrete ("built X, wired Y, verified Z"), one per real step. ' +
-    // The cadence is what makes the board's quiet warning mean something. Without it, "no tracker
-    // call in 10 minutes" reads the same for a worker deep in a build and one that has stopped
-    // being anything — and the user gets the "working, nothing happening" board this fixes.
-    'There is NO time limit on your run — take as long as the task genuinely needs — and nothing stops you for being slow. ' +
-    // WORDED AROUND A PROVIDER FILTER, 2026-09-21. This paragraph used to name the worker's own
-    // transcript among what the supervisor reads, and to ask it to log its reasoning by that name
-    // (the exact wording is in this file's history, and it is deliberately not quoted here — the
-    // test in `supervisor-wiring.test.ts` greps this file for it). Both were ordinary English to a
-    // person, and both read, to Anthropic's safeguard classifier, as a request to
-    // capture and export a model's own reasoning: 12 of 52 runs of this exact brief on 09-19/20
-    // were rejected outright with `reasoning_extraction` ("restrictions on reverse engineering or
-    // duplicating model outputs") before the worker got a single turn, against 0 of 24 runs of the
-    // SAME text two days earlier — the classifier moved, not this file. The facts a worker needs
-    // are unchanged: going quiet gets the run inspected, and findings/decisions must be logged.
-    // Only the phrasing that tripped the filter is gone. See `model-refusal.ts` for the measurement
-    // and for what the harness does when a refusal happens anyway.
-    'But going quiet is expensive: after ~10 minutes with no tracker call a SUPERVISOR starts looking into your run — ' +
-    'the pages you have called, the processes running under it, the output it printed and the task itself — and it ' +
-    'decides whether you are working or wedged. ' +
-    'It leaves a working run alone. What it cannot see, it may stop, and a stopped run loses everything it has not logged: ' +
-    'the supervisor then decides what happens to the task — it may split it into subtasks, hand it back, or freeze it with ' +
-    'a question until the user answers. ' +
-    'BEFORE any step that can take minutes (a build, a big read, a long test run), log on the task page what you are about ' +
-    'to do, and log again as soon as it returns — that one line is the difference between a supervisor that sees a test ' +
-    'run and one that sees nothing at all. This is a hard rule, not a suggestion: the supervisor cannot tell slow from ' +
-    'stuck, and you are the only one who can. ' +
+    'LOG PROGRESS AFTER EACH REAL CHUNK — resume starts from it, not zero: ' +
+    '{"page":"progress","task":"<id>","text":"<what got done>"}. Append-only. Concrete ("built X, wired Y, verified Z"), one per real step. ' +
+    // The cadence is what makes the board's quiet warning mean something.
+    'NO time limit. Slow fine; nothing stops you for it. ' +
+    // WORDED AROUND A PROVIDER FILTER, 2026-09-21: an earlier wording that named the worker's own
+    // transcript read, to Anthropic's safeguard classifier, as a request to export a model's
+    // reasoning, and 12 of 52 runs were refused before their first turn (`model-refusal.ts`). The
+    // facts stay; that phrasing must not come back (`supervisor-wiring.test.ts` guards it).
+    'Quiet is not: ~10 min without tracker call and a SUPERVISOR starts looking into your run — ' +
+    'the pages you have called, processes under it, its output, task. ' +
+    'Working run: left alone. Unreadable run: may be stopped, all unlogged lost; then supervisor decides task — ' +
+    'it may split it into subtasks, hand it back, or freeze it with question for user. ' +
+    'BEFORE any step taking minutes (build, big read, long test run): log what comes; log again when it returns. ' +
+    'Hard rule. Supervisor cannot tell slow from stuck; only you can. ' +
     // Supervisor handoff on ye8x7481nq38h42621lt, 2026-09-25: a worker spent its whole turn on a
     // progress note describing what it was about to do, then returned without touching a file.
-    'WORK BEFORE YOU WRITE ABOUT WORK: skip re-planning — the ask, the criteria and the log are the plan. Open the ' +
-    "task's target files immediately and make the real change in the first few minutes. A progress entry describes " +
-    'work already done; it never stands in for it, and a turn that ends on a note of what you WOULD do counts as no ' +
-    'progress at all. ' +
-    'ALSO record WHY in the same log, prefixed inside "text": "[finding] <what you learned that was not obvious>" ' +
-    'when you discover something, and "[decision] <what you chose and why>" when you discard an approach or pick one. ' +
-    'A later resume and the validator read exactly these words, so write them for an engineer who was not in the room.';
+    'WORK BEFORE YOU WRITE ABOUT WORK. No re-planning — ask, criteria, log = plan. Open target files now; ' +
+    'real change in first few minutes. Progress entry reports work done, never replaces it. ' +
+    'Turn ending on what you WOULD do = no progress. ' +
+    'Log WHY too, in "text": "[finding] <non-obvious thing learned>", "[decision] <choice, and why>". ' +
+    'Resume and validator read exactly these words — write for engineer who was not there.';
   /**
    * How every piece of prose this worker writes must READ — stated as a POINTER, not a copy.
    *
@@ -654,8 +637,8 @@ async function briefText(
    * that a human reads this and that markdown is the display format.
    */
   const writingRule =
-    'EVERY prose field you send (ask, verify, summary, acceptance criteria, evidence, progress/finding/decision text) is rendered as MARKDOWN in a UI a HUMAN reads, and a question is read by the USER, not by an agent. ' +
-    'Read {"help":"writing"} before you write the first one — it is the one place the format and plain-language rules live.';
+    'EVERY prose field (ask, verify, summary, criteria, evidence, progress/finding/decision text) renders as MARKDOWN for HUMAN; question is read by USER, not agent. ' +
+    'Read {"help":"writing"} before first one — format and plain-language rules there.';
   /**
    * WHAT A FINISHED CRITERION HAS TO SAY, and why the worker is ASKED for the truth rather than
    * policed into it.
@@ -677,14 +660,14 @@ async function briefText(
    * comes back as a rejection recorded against this worker's own log.
    */
   const acHonestyRule =
-    'CLAIM ONLY WHAT YOU SAW. Each acChecks entry read by the validator and by a human: ' +
-    '"checked" = the command you RAN or the file+lines you READ, written so the next reader can repeat it exactly; ' +
-    '"result" = what CAME BACK — the exit code, the counts, the line itself — not your conclusion about it ' +
-    '("47 passed, 0 failed" and "exit 0, prints the new footer", not "tests pass" or "works as expected"). ' +
-    'Could NOT verify a criterion? Do NOT dress it as a pass: leave it unclaimed, log why ' +
-    '({"page":"progress","task":"<id>","text":"[finding] AC<N> not verified — <why>"}), finish the run or hand the task back. ' +
-    'Cheap move, nobody penalised: a VALIDATOR re-runs the commands you named, so a pass you did not see ' +
-    'fails there and returns as a rejection on this task with your log beside it, while a criterion you flagged tells it exactly where to look.';
+    'CLAIM ONLY WHAT YOU SAW. Validator and human read each acChecks entry. ' +
+    '"checked" = command you RAN or file+lines you READ, repeatable exactly; ' +
+    '"result" = what CAME BACK — exit code, counts, line — not your conclusion about it ' +
+    '("47 passed, 0 failed", "exit 0, prints new footer"; not "tests pass" or "works as expected"). ' +
+    'Could NOT verify one? Do NOT dress it as a pass: leave unclaimed, log why ' +
+    '({"page":"progress","task":"<id>","text":"[finding] AC<N> not verified — <why>"}), finish or hand back. ' +
+    'Cheap, nobody penalised: VALIDATOR re-runs what you named. Unseen pass fails there, returns as rejection beside your log; ' +
+    'flagged one tells it where to look.';
   /**
    * CRITERIA FIRST, AND CRITERIA ADDED AS THEY ARE FOUND — a POINTER into the tracker topic that
    * holds the whole doctrine (`criteria` in `HELP_TOPICS`, `src/tracker/step.ts`).
@@ -705,13 +688,13 @@ async function briefText(
    * criteria in the first place.
    */
   const criteriaRule =
-    'THE ACCEPTANCE CRITERIA ARE THE SPEC, AND THEY COME FIRST — test-first, not a form filled in at the end: ' +
-    'FILE work (triage, capture, extend): write criteria before anyone executes it, each naming what would prove it. ' +
-    'DO work: making them true IS the work. ' +
-    'Work reveals a demand they do not cover (edge case, another caller, second surface)? ' +
-    'ADD it, do not carry it: {"page":"revise","task":"<id>","acs":["<the new criterion>"]} appends and dedupes, ' +
-    'so nothing already agreed is lost. Log why it appeared, then satisfy it in this run or file that piece as a child task. ' +
-    'From then on it is part of the contract, checked like any other. NEVER drop a criterion to make a completion pass. ' +
+    'THE ACCEPTANCE CRITERIA ARE THE SPEC, AND THEY COME FIRST — test-first, not form at end. ' +
+    'FILING work (triage, capture, extend): criteria before anyone executes, each naming its proof. ' +
+    'DOING work: making them true IS work. ' +
+    'Work reveals demand they miss (edge case, other caller, second surface)? ' +
+    'ADD it: {"page":"revise","task":"<id>","acs":["<new criterion>"]} — appends, dedupes, loses nothing agreed. ' +
+    'Log why it appeared; satisfy now or file that piece as child task. From then on: contract. ' +
+    'NEVER drop criterion to make completion pass. ' +
     'Full rule, including what "acDrops" is actually for: {"help":"criteria"}.';
   /**
    * No nested agents, in the brief as well as on the pages.
@@ -725,11 +708,11 @@ async function briefText(
    * because the Agent tool is reached for before the first page is ever read.
    */
   const noSubagentsRule =
-    'Do NOT spawn subagents (the Agent/Task tool) for any part of this. You are the fresh agent for this unit of work. ' +
-    'Where you would have briefed subagents, file those briefs as CHILD TASKS instead — one call each: ' +
+    'NO subagents (Agent/Task tool). You are fresh agent for this unit. ' +
+    'Would-be subagent briefs become CHILD TASKS, one call each: ' +
     '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
-    'That hands your task back to the pool and ENDS YOUR RUN: the children are worked one at a time before it, ' +
-    'and the task itself comes back around once they are all done — to gather their results, file another round if it needs one, or finish.';
+    'Returns your task to pool, ENDS YOUR RUN. Children run first, one at a time; ' +
+    'then task comes back — gather results, file another round, or finish.';
   /** The agent-initiated handoff: the one way a worker trades a context grown too large for a fresh one. */
   // USER, 2026-09-26: restart every time a finding is logged and the agent is done elaborating on
   // it — the log is the whole context a successor needs. The context caps are the backstop.
@@ -738,10 +721,11 @@ async function briefText(
   // anything, so a forced restart at 60K cost twice the tokens it saved, and one at 100-120K saved
   // 1-3%. Logging each finding as it lands is what makes a restart cheap; the cap decides when.
   const handoffRule =
-    'LOG EACH [finding] AND [decision] THE MOMENT YOU HAVE IT — the work log is ALL a successor gets. ' +
-    'HAND OFF ONLY AT THE CONTEXT CAP: the harness measures your session, and past the cap it adds a "⚠ CONTEXT CAP" note after each tool result — that note is the harness, it is expected, act on it. Then finish only the thought you are on, log it, then ONE call {"page":"handoff","task":"<id>","text":"<the exact next step>"} and return. ' +
-    'The task stays in progress and a fresh worker continues from your log. Below the cap, keep going: a restart re-reads the brief and the code, which costs more than it saves. ' +
-    'Past the hard cap the harness stops the run itself, and whatever is not logged is lost.';
+    'LOG EACH [finding] AND [decision] THE MOMENT YOU HAVE IT — log is ALL successor gets. ' +
+    'HAND OFF ONLY AT CONTEXT CAP. Past it harness adds "⚠ CONTEXT CAP" note after each tool result — expected, act on it: ' +
+    'finish current thought, log it, then ONE call {"page":"handoff","task":"<id>","text":"<exact next step>"} and return. ' +
+    'Task stays in progress; fresh worker continues from your log. Below cap keep going — restart re-reads brief and code, costs more than it saves. ' +
+    'Past hard cap harness stops run itself; unlogged = lost.';
   /**
    * PARK WHAT IS NOT YOURS. User message, 2026-09-25: agents find bugs, failing tests, leftovers
    * and improvements unrelated to their task, and those must become Claude messages the user
@@ -749,9 +733,9 @@ async function briefText(
    * notes lost with the transcript. `park` is that door (`runPark`, `src/tracker/step.ts`).
    */
   const parkRule =
-    'FOUND SOMETHING THAT IS NOT THIS TASK\'S WORK (a bug, a failing test, uncommitted leftovers, an improvement)? ' +
-    'Do not fix it here and do not drop it: park it, then carry on — {"page":"park","task":"<id>","kind":"bug|failing-test|leftover|improvement|other","text":"<what, where, how to see it>"}. ' +
-    'The user approves it into triage; send it without "text" first to read the user\'s policy on what to keep.';
+    'NOT THIS TASK\'S WORK (bug, failing test, uncommitted leftovers, improvement)? ' +
+    'No fix here, no drop: park it, carry on — {"page":"park","task":"<id>","kind":"bug|failing-test|leftover|improvement|other","text":"<what, where, how to see it>"}. ' +
+    'The user approves it into triage. Send without "text" first to read user\'s policy on what to keep.';
   /**
    * READ THE PAGE AS TEXT, NOT AS A PICTURE. Measured on the work account's transcripts, Sep 20-26:
    * 215 image Reads cost 206.8M context tokens (7.4% of the spend), ~28.3K per PNG and retained
@@ -762,24 +746,24 @@ async function briefText(
    * visual question still gets its one look, and the log carries it from then on.
    */
   const imageRule =
-    'READ PAGES AS TEXT, NEVER AS SCREENSHOTS. A PNG costs ~28K tokens and stays in your context for the rest of the run. ' +
-    'Do NOT Read a .png/.jpg you or a tool just produced (a screenshot of the board or an app) to check what a page shows. ' +
-    'Dump it as text instead: the accessibility tree or DOM text, attributes and computed styles you need, from whatever browser tool the project provides. ' +
-    'Only a genuinely visual question (layout, overlap, colour) justifies an image: look at it ONCE, and in that same turn log EVERY detail the task needs from it (text, values, layout, colours, what is wrong) as a [finding] that starts with the image path — that text stands in for the image from then on. ' +
-    'BEFORE you Read any image, search the work log for its path: if a [finding] describes it, work from that text. Re-read it only for a question that text cannot answer, and append what the second look added to the log. ' +
-    'A file attached to the task is read through its recorded description (`guide attachment list <task-id>`); open it only when that does not answer you, then `guide attachment describe` it.';
+    'READ PAGES AS TEXT, NEVER AS SCREENSHOTS. PNG = ~28K tokens, kept rest of run. ' +
+    'Do NOT Read a .png/.jpg you or tool just produced (screenshot of board or app) to check what page shows. ' +
+    'Dump as text: the accessibility tree or DOM text, attributes, computed styles — via whatever browser tool project provides. ' +
+    'Only truly visual question (layout, overlap, colour) earns image: look at it ONCE, same turn log EVERY detail the task needs from it (text, values, layout, colours, what is wrong) as a [finding] that starts with the image path — that text replaces image from then on. ' +
+    'BEFORE you Read any image, search the work log for its path. [finding] describes it? Work from that. Re-read it only for a question that text cannot answer; log what second look added. ' +
+    'Task attachment: read recorded description (`guide attachment list <task-id>`); open only if it falls short, then `guide attachment describe` it.';
   const tail =
     role === 'validate'
       ? [
-          'You have ONE job and ONE task: the verdict on the task named above. You have no backlog. Do not start, pick up, or work any other task, and do not spawn subagents — if a page names another task, that is not an instruction to you.',
-          'Read the task with {"page":"start","task":"<id>"} — it opens read-only and prints the done-when, the criteria, the work log and the worker\'s completion receipt; {"page":"show","task":"<id>"} and {"page":"work","task":"<id>"} print the same receipt. Verify its done-when ("verify") and every acceptance criterion against the REAL artifact (files, commands, logs).',
+          'ONE job, ONE task: verdict on task above. No backlog. No other task, no subagents — page naming another task is not instruction to you.',
+          'Read task: {"page":"start","task":"<id>"} — read-only; prints done-when, criteria, work log, worker\'s completion receipt ({"page":"show"} / {"page":"work"} print same receipt). Verify done-when ("verify") and every criterion against REAL artifact (files, commands, logs).',
           // The other half of the AC-spec-first ruling (2026-09-21). A worker is briefed to APPEND
           // a criterion the work reveals, and that only holds if the lane that judges it treats an
           // appended criterion as binding: a validator calling the extra one scope creep would
           // teach every worker to keep its discoveries out of the tracker, which is the behaviour
           // the ruling exists to get rid of.
-          'Judge the criteria the task carries NOW, including any APPENDED while the work ran — one the worker discovered and added is part of the contract, not a moved goalpost, and it is checked exactly like the ones filed up front. ' +
-            'The reverse is a finding: a criterion that was on the task and is no longer there was dropped to make this completion pass, and it belongs in your reject.',
+          'Judge the criteria the task carries NOW, including any APPENDED during work — worker-discovered one is contract, not a moved goalpost; checked like up-front ones. ' +
+            'Reverse is finding: criterion once on task, now gone = dropped to make this completion pass; goes in your reject.',
           // USER RULING, 2026-09-21: stop the two lanes doing the same work twice. This line used
           // to end "Do NOT trust the task worker", which read as "start from nothing" — so the
           // validator re-invented a way to check every criterion the worker had already named a
@@ -787,32 +771,32 @@ async function briefText(
           // skipped. The worker is now briefed to write a `checked` that can be repeated and a
           // `result` that quotes what came back (`acHonestyRule`), which is what makes this
           // division possible: re-run what it named, think about what it could not name.
-          "The worker's completion already says, per criterion, what it ran and what came back. Use that as a MAP, not as proof: RE-RUN the command it named — the same one, which costs seconds — and compare what you get with what it wrote. " +
-            'Spend your own thinking on the criteria whose check cannot be repeated (a screen it looked at, a judgement call) and on the ones its log says it could NOT verify. ' +
-            'Do not invent a second way to check a criterion whose named command still passes — that is the double work this lane kept doing. ' +
-            'A "result" that does not match what the command prints now is a gap, and the most important one you can find.',
-          'The work log on that page holds progress AND the worker\'s recorded findings/decisions ("[finding] ..." / "[decision] ...") — read them before judging an apparent gap; a recorded decision may be exactly why a change that looks missing is not.',
-          'AFTER EACH REAL CHUNK OF WORK, record what you established so a killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"} — purely additive; append, never rewrite.',
-          'If every criterion is genuinely met: send the completion check ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — that second completion is what moves the task from "validating" to done, and it is recorded as a separate, independent claim beside the worker\'s. Nothing else marks it done.',
+          "Worker's completion says, per criterion, what it ran, what came back. Use that as a MAP, not as proof: RE-RUN the command it named — same one, seconds — compare with what it wrote. " +
+            'Own thinking goes to criteria whose check cannot be repeated (screen it looked at, judgement call) and ones its log says it could NOT verify. ' +
+            'No second way to check criterion whose named command still passes — double work. ' +
+            '"result" not matching what command prints now = gap, most important one.',
+          'Work log holds progress AND worker\'s findings/decisions ("[finding] ..." / "[decision] ...") — read before judging apparent gap; recorded decision may explain why missing-looking change is not.',
+          'AFTER EACH REAL CHUNK, record what you established — killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"}. Append-only.',
+          'Every criterion genuinely met: send completion ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — this second completion moves task "validating" → done, recorded as independent claim beside worker\'s. Nothing else marks it done.',
           // USER RULING, 2026-09-17: unfinished work is not a question. A validator that finds a
           // gap and asks the user about it parks the task on a human for something no human has to
           // decide — and if the finding is WRONG (one of the three that produced this ruling was:
           // it claimed a prompt change was never made, and both copies carried it), the question
           // hides the error behind a wait, where sending the task back would have had the next
           // worker check. `reject` is the one call that records the gaps and reopens.
-          'If ANY criterion is not met: send the task BACK to a worker, do not ask the user. ONE call: {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}],"reason":"<one line>"} — it records each gap against its criterion and returns the task to "open". One entry per distinct gap; several may name the same "ac".',
-          'Write each "gap" as the missing THING, not as a failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): the next worker acts on those words, reads them under that criterion on its dispatch brief, and cannot re-run a check you did not describe.',
-          'A QUESTION is ONLY for a decision the USER genuinely has to make — a preference, a priority, a trade-off you cannot settle from the repo, the task and its log. "The work is not finished" is never that. If you are about to ask whether the task should stay open, you already have the answer: reject it.',
+          'ANY criterion unmet: task BACK to worker, not question to user. ONE call: {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}],"reason":"<one line>"} — records each gap on its criterion, returns task to "open". One entry per distinct gap; several may share "ac".',
+          'Each "gap" = missing THING, not failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): next worker acts on those words under that criterion, cannot re-run check you did not describe.',
+          'QUESTION ONLY for decision USER must make — preference, priority, trade-off not settled by repo, task, log. "Work not finished" never is. About to ask whether task stays open? Answer known: reject.',
           writingRule,
           imageRule,
-          "Never edit the task's prose. Never ask the user directly. Return when you have a verdict.",
+          "Never edit task prose. Never ask user directly. Return with verdict.",
         ].join('\n')
       : resume
         ? [
-            `RESUME — the task is already in_progress. Read its full current brief (body, ACs, and the work log of what was already done):\n${work || '{"page":"work","role":"task"}'}`,
+            `RESUME — task already in_progress. Full current brief (body, ACs, work log of what is done):\n${work || '{"page":"work","role":"task"}'}`,
             ...(handedOff
               ? [
-                  `FRESH SESSION — you take over from the previous worker; its conversation is gone, and this is the task's ENTIRE work log. What it records as found, decided or done is settled — build on it, do not investigate it again:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
+                  `FRESH SESSION — you take over; previous worker's conversation gone, this is task's ENTIRE work log. Recorded found/decided/done = settled — build on it, no re-investigation:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
                 ]
               : []),
             // This line used to end "...logging is what proves this attempt ran", which was true of
@@ -821,9 +805,9 @@ async function briefText(
             // reads the pages a worker asked for (`WorkerFootprint`), so a session that only logs
             // is a session that made no progress, and the brief says so where the worker reads it.
             handedOff
-              ? 'FIRST ACTION: start on the next step the log already names (the last "[handoff]" entry, when there is one). Do not log a "resumed here" line — it would only repeat it.'
-              : 'FIRST ACTION, before doing anything else: log where this resume starts from — {"page":"progress","task":"<id>","text":"resumed here — next: <the NEXT STEP line from the work page>"}. That entry is for the NEXT worker to pick up from, NOT a report to the supervisor: a session that logs its plan and returns without doing it counts as no progress at all, and three of those in a row stop the lane serving this task.',
-            'THEN do exactly what the ▶ NEXT STEP line on the work page says. If it needs several steps, they are the outline of this run.',
+              ? 'FIRST ACTION: start next step log already names (last "[handoff]" entry, if any). No "resumed here" line — only repeats it.'
+              : 'FIRST ACTION: log where resume starts — {"page":"progress","task":"<id>","text":"resumed here — next: <NEXT STEP line from work page>"}. Entry is for NEXT worker, NOT report to supervisor: session logging plan and returning without doing it = no progress; three in row stop lane serving this task.',
+            'THEN do exactly what ▶ NEXT STEP line on work page says. Several steps = outline of this run.',
             progressRule,
             acHonestyRule,
             criteriaRule,
@@ -832,8 +816,8 @@ async function briefText(
             handoffRule,
             parkRule,
             imageRule,
-            'Continue the work where the log leaves off. Do NOT restart the task or re-read it as a fresh start. Return when the task is DONE, genuinely BLOCKED, or decomposed into child tasks — never merely because you have written down what you would do next.',
-            'Park decisions as questions. Never ask the user directly.',
+            'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
+            'Park decisions as questions. Never ask user directly.',
           ].join('\n')
         : [
             `Start from this page:\n${next}`,
@@ -845,37 +829,37 @@ async function briefText(
             handoffRule,
             parkRule,
             imageRule,
-            'Do the ONE unit of work, then return when done or blocked. Park decisions as questions.',
-            'Never ask the user directly.',
+            'Do ONE unit of work, return when done or blocked. Park decisions as questions.',
+            'Never ask user directly.',
           ].join('\n');
   return [
     '[progress-guide harness brief]',
     roleLine,
-    'Drive the tracker with the `guide` shell command (step/watch/counts), each JSON payload as ONE single-quoted argument, e.g. {"page":"start","task":"<id>"} -> guide step \'{"page":"start","task":"<id>"}\'.',
+    'Tracker = `guide` shell command (step/watch/counts), each JSON payload ONE single-quoted argument, e.g. {"page":"start","task":"<id>"} -> guide step \'{"page":"start","task":"<id>"}\'.',
     // The single-quoted form is unusable the moment prose holds an apostrophe: `'` closes the
     // shell quote, the call dies with `unmatched '` before guide-cli runs, and the payload has to
     // be re-composed from scratch (measured on rd6mo0a7yoig0sbac5ag, a ~1.5KB completion). So
     // prose-carrying pages are taught the stdin form HERE, where the worker reads the rule before
     // it writes its first evidence field — not only in the refusal it gets after losing one.
-    'ANY payload whose prose (evidence/result/ask/note/answer) may contain an apostrophe or a backtick goes on STDIN instead — no shell quoting applies there, and nothing needs escaping:\n' +
+    'Payload whose prose (evidence/result/ask/note/answer) may hold apostrophe or backtick → STDIN instead; no shell quoting, no escaping:\n' +
       "  guide step - <<'JSON'\n" +
       '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met"}\n' +
       '  JSON\n' +
-      "  The quoted <<'JSON' is required (it stops the shell expanding $ and backticks), and the payload is still ONE JSON object.",
+      "  Quoted <<'JSON' required (stops shell expanding $ and backticks); payload still ONE JSON object.",
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
     // `cd <root>` calls (33.3M context tokens). The worker is spawned in the root, so it only has
     // to be told so.
-    `You are already in ${root}. Run commands bare — never prefix one with \`cd ${root} &&\`.`,
+    `Already in ${root}. Run commands bare — never prefix \`cd ${root} &&\`.`,
     resume
-      ? 'Resume with the BARE {"page":"work","role":"task"} — it re-renders the in-progress task; never {"page":"start"} on a task already in_progress.'
-      : 'Send {"page":"start","task":"<id>"} first to read the task.',
+      ? 'Resume with BARE {"page":"work","role":"task"} — re-renders in-progress task; never {"page":"start"} on task already in_progress.'
+      : 'Send {"page":"start","task":"<id>"} first to read task.',
     tail,
     // The full page index, rendered in-process ONCE, so the worker never spends its own tokens on
     // {"help":"all"} — that is the loop this replaces (each navigation round trip is a full agent
     // call plus the echo). The index is load-bearing, not decoration: it is how a fresh worker
     // knows {"page":"progress"}, {"page":"work"}, {"page":"complete"}, etc. exist AT ALL.
     role === 'task' || role === 'triage'
-      ? `— TRACKER PAGES (this is the whole index — do NOT call {"help":"all"}) —\n${index}`
+      ? `— TRACKER PAGES (whole index — do NOT call {"help":"all"}) —\n${index}`
       : '',
   ]
     .filter((line): line is string => line !== '')
