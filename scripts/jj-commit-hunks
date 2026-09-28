@@ -1,0 +1,180 @@
+#!/bin/sh
+# Commit only YOUR hunks of a file that another lane is also editing, without a TTY and without
+# destroying what the other lane has not committed yet.
+#
+# WHY THIS EXISTS. Several lanes share ONE working copy per package. `jj-commit <path>` is the
+# right tool while the lanes touch different files, but it commits a WHOLE file, so the moment two
+# lanes land in the same file it would commit the peer's half-written tree — which the standing
+# rule forbids, so the finished fix just never gets committed at all. Measured 2026-09-17 in
+# packages/guide-cli: 18 modified files, 2352 insertions, three unrelated efforts interleaved, and
+# `src/db/tasks.ts` alone carried 1377 changed lines against roughly 90 belonging to the lane that
+# was trying to finish. jj has no non-interactive per-hunk commit of its own (`jj split` and
+# `jj diffedit` want a diff editor), so this fills that one gap.
+#
+# WHAT IT DOES, in order:
+#   1. snapshots the current, MIXED content of every named path to a temp directory;
+#   2. `jj restore`s those paths, so the file goes back to its committed state;
+#   3. applies YOUR patch with `patch -p1` — only your hunks are now on disk;
+#   4. `jj-commit`s exactly those paths (so the bracket-fileset drop is still checked for);
+#   5. checks nobody wrote the file during the window, then restores the mixed snapshot, which
+#      leaves precisely the peer's hunks pending in `@`.
+# Step 2 is the destructive one: between it and step 5 the peer's bytes are not on disk. An EXIT
+# trap restores the mixed snapshot on every path out of this script — error, signal or success —
+# so the worst case is "nothing was committed", never "the peer's work is gone".
+#
+# USAGE — by ABSOLUTE PATH. The plugin's bin/ is NOT on an agent's PATH, so a bare `jj-commit-hunks`
+# dies with "command not found":
+#   /Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit-hunks \
+#       -m <message> --patch <file> <path>...
+#     <file>   a unified diff holding ONLY your hunks, at -p1 (`a/<path>` / `b/<path>` headers),
+#              for exactly the paths named. Produce the full diff with
+#                  jj diff --git 'file:"src/db/tasks.ts"' > /tmp/lane/all.patch
+#              and delete the hunks that are not yours. That edit is the one judgement call here
+#              and it is an ordinary file edit — no diff editor, no TTY.
+#     <path>   plain paths, spelled the way the patch headers spell them. RUN FROM THE REPO ROOT:
+#              `patch -p1` resolves `b/<path>` against the CWD, and `jj diff` prints those headers
+#              relative to the repo root, so anywhere else the patch silently misses.
+#
+# Exit codes: 64 usage · 65 the patch did not apply · 66 nothing pending for a named path ·
+#   67 a peer wrote one of the paths during the window, so nothing was committed · otherwise jj's
+#   own code (including jj-commit's 65 PARTIAL / 66 NOTHING TO DO, which reach you unchanged).
+#
+# Use `jj-commit` instead whenever no peer is in the same file — it is the common case and this
+# script buys you nothing there. Spec: bin/jj-commit-hunks.test.sh.
+set -u
+
+# `jj-commit` is this script's sibling, resolved BY PATH-INDEPENDENT location on purpose: the
+# plugin's bin/ directory is NOT on an agent's PATH (`progress-guide@focus-tools` is false in
+# ~/.claude/settings.json, so nothing injects it), and a bare `jj-commit` here would die with
+# "command not found" in exactly the situation this script exists for.
+JJ_COMMIT="$(cd "$(dirname "$0")" && pwd)/jj-commit"
+[ -x "$JJ_COMMIT" ] || { echo "jj-commit-hunks: cannot find jj-commit beside me at $JJ_COMMIT" >&2; exit 64; }
+
+usage() {
+  cat >&2 <<'MSG'
+usage: jj-commit-hunks -m <message> --patch <patch-file> <path>...
+  Commits ONLY the hunks in <patch-file>, leaving every other lane's pending edits to those
+  paths still pending. Use plain jj-commit when no peer is editing the same file.
+MSG
+}
+
+message=''
+patch_file=''
+have_m=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -m)
+      [ "$#" -ge 2 ] || { usage; exit 64; }
+      message="$2"
+      have_m=1
+      shift 2
+      ;;
+    --patch)
+      [ "$#" -ge 2 ] || { usage; exit 64; }
+      patch_file="$2"
+      shift 2
+      ;;
+    --) shift; break ;;
+    -*) usage; exit 64 ;;
+    *) break ;;
+  esac
+done
+
+[ "$#" -gt 0 ] || { usage; exit 64; }
+[ "$have_m" -eq 1 ] || { echo 'jj-commit-hunks: -m <message> is required.' >&2; usage; exit 64; }
+[ -n "$patch_file" ] || { echo 'jj-commit-hunks: --patch <file> is required.' >&2; usage; exit 64; }
+[ -r "$patch_file" ] || { echo "jj-commit-hunks: cannot read patch file: $patch_file" >&2; exit 64; }
+
+# Fail on the CWD before touching anything, so "no pending change" cannot really mean "wrong repo".
+jj root > /dev/null || exit $?
+
+# Every named path must actually have a pending change, checked BEFORE the destructive restore.
+# Same probe as jj-commit: one path at a time, through jj's own path resolution, reading emptiness.
+missing=''
+for path in "$@"; do
+  [ -n "$(jj diff -r @ --name-only "file:\"$path\"" 2> /dev/null)" ] || missing="$missing  $path
+"
+done
+if [ -n "$missing" ]; then
+  cat >&2 <<MSG
+jj-commit-hunks: NOTHING TO DO — no pending change in @ for:
+$missing
+Nothing was restored and nothing was committed.
+MSG
+  exit 66
+fi
+
+snap=$(mktemp -d "${TMPDIR:-/tmp}/jj-commit-hunks-XXXXXX") || exit 1
+restored=0
+
+# The peer's bytes are only absent from disk between the restore and this trap. It runs on every
+# exit path, including a signal, which is the whole reason the snapshot is taken first.
+restore_mixed() {
+  [ "$restored" -eq 1 ] && return 0
+  restored=1
+  i=0
+  for p in "$@"; do
+    i=$((i + 1))
+    [ -f "$snap/$i" ] && cp "$snap/$i" "$p"
+  done
+}
+# Single-quoted on purpose: "$@" is evaluated when the trap FIRES, and this script never calls
+# `set --`, so it still holds the same path list then.
+trap 'restore_mixed "$@"; rm -rf "$snap"' EXIT INT TERM
+
+i=0
+for path in "$@"; do
+  i=$((i + 1))
+  cp "$path" "$snap/$i" || exit 1
+done
+
+# Wrapped in the bracket-safe fileset for the same reason jj-commit does it: every jj path
+# argument is a GLOB, so an unwrapped `[taskId]` path would restore nothing and say nothing.
+# `set --` inside a function touches only that function's arguments, so the trap's "$@" survives.
+jj_restore_all() {
+  n=$#
+  for p in "$@"; do set -- "$@" "file:\"$p\""; done
+  shift "$n"
+  jj restore "$@"
+}
+jj_restore_all "$@" > /dev/null || exit $?
+
+if ! patch -p1 --no-backup-if-mismatch < "$patch_file"; then
+  cat >&2 <<MSG
+jj-commit-hunks: the patch did NOT apply cleanly to the committed version of these paths.
+Nothing was committed, and the mixed working-copy content is being put back.
+Usually the patch was cut at the wrong -p level, or it holds context lines that belong to the
+other lane's hunks — re-cut it from `jj diff --git 'file:"<path>"'` and delete only whole hunks.
+MSG
+  exit 65
+fi
+
+# What WE left on disk. Anything else here after the commit means a peer wrote in the window.
+i=0
+for path in "$@"; do
+  i=$((i + 1))
+  shasum "$path" > "$snap/$i.sum" || exit 1
+done
+
+"$JJ_COMMIT" -m "$message" "$@"
+rc=$?
+
+i=0
+for path in "$@"; do
+  i=$((i + 1))
+  if ! shasum -c "$snap/$i.sum" > /dev/null 2>&1; then
+    cat >&2 <<MSG
+jj-commit-hunks: A PEER WROTE $path WHILE THIS RAN.
+Its content is no longer the one this script put there, so restoring the snapshot would throw
+that write away. The snapshot of the mixed content taken at the start is kept at:
+  $snap/$i
+Nothing further is being restored. Reconcile the two by hand, then delete that directory.
+MSG
+    restored=1 # disarm the trap: the copy-back is exactly what must NOT happen now
+    trap - EXIT INT TERM
+    exit 67
+  fi
+done
+
+exit "$rc"

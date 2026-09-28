@@ -13,10 +13,7 @@
     "resolveJsonModule": true,
     "verbatimModuleSyntax": true,
     "useDefineForClassFields": true,
-    "allowImportingTsExtensions": true,
-    "paths": {
-      "@progress/*": ["../../plugins/progress-guide/shared/*"]
-    }
+    "allowImportingTsExtensions": true
   },
   "include": ["src", "vite.*.ts"]
 }

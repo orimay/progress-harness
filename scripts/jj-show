@@ -1,0 +1,95 @@
+#!/bin/sh
+# `jj file show`, run so that a path jj could not find cannot come back as an empty file.
+#
+# Two facts this exists for:
+#   1. EVERY path argument to EVERY jj subcommand is a FILESET PATTERN, matched as a glob. A path
+#      containing `[...]` — every Nuxt dynamic route in this monorepo: `app/pages/task/[taskId]/`,
+#      `app/pages/note/[noteId]/` — is read as a CHARACTER CLASS and matches nothing. Quoting in
+#      the shell does not help; the glob is jj's, not the shell's. Measured 2026-09-05 on jj 0.44.0
+#      from `apps/focus-assistant`:
+#        jj file show -r @- 'apps/pwa/app/pages/task/[taskId]/relations.tpl.vue'  → exit 0, 0 bytes
+#        jj file show -r @- 'file:"apps/pwa/app/pages/task/[taskId]/relations.tpl.vue"' → 17172 bytes
+#   2. An exit-0-with-no-output read as "this file did not exist in that revision" is how a
+#      PRE-EXISTING typecheck error got reported as newly introduced on 2026-09-04. The empty read
+#      and the honest answer are indistinguishable by exit code, which is what makes it expensive.
+#
+# So: wrap every path in the `file:"…"` fileset here, once, and let jj's own `Error: No such path`
+# surface as a distinct exit code instead of an empty stdout.
+#
+# Use it where you would have typed `jj file show`:   jj-show -r @- apps/pwa/app/pages/task/[taskId]/relations.tpl.vue
+# No quoting ritual — pass the plain path (shell-quote it only if YOUR shell would glob it).
+# It is on PATH as `jj-show` (this plugin's bin/ directory). Paths are relative to your CWD, and
+# your CWD must be inside the jj repo that owns them — the repos here are per-package.
+#
+# `-r` is REQUIRED on purpose: bare `jj file show` defaults to `@`, the working copy INCLUDING the
+# edits jj already auto-snapshotted, so a before/after comparison silently compares a tree with
+# itself. Say `-r @-` for the parent, `-r @` if you really do mean the working copy.
+#
+# Exit codes: whatever `jj file show` returned, except 66 = a path does not exist in that revision.
+# Spec: bin/jj-show.test.sh.
+#
+# COMMIT/SQUASH path arguments carry the same trap in a worse form — a bare bracketed path there is
+# silently DROPPED and you get a partial commit that reads as complete. This helper does not cover
+# that position; `jj-commit` beside it does: `jj-commit -m <msg> <path>...` and
+# `jj-commit --into <rev> <path>...` wrap the paths the same way and then VERIFY the landed set,
+# exiting 65 with the recovery command if anything did not make it. Do not do it by hand.
+set -u
+
+usage() {
+  cat >&2 <<'MSG'
+usage: jj-show -r <revision> <path>...
+  Reads paths out of a jj revision with bracket-safe filesets. `-r` is required.
+MSG
+}
+
+rev=''
+case "${1-}" in
+  -r)
+    rev="${2-}"
+    [ -n "$rev" ] || {
+      usage
+      exit 64
+    }
+    shift 2
+    ;;
+  -r*) rev="${1#-r}" && shift ;;
+  *)
+    usage
+    exit 64
+    ;;
+esac
+
+[ "$#" -gt 0 ] || {
+  usage
+  exit 64
+}
+
+out=$(mktemp -t jj-show-out) || exit 70
+err=$(mktemp -t jj-show-err) || exit 70
+trap 'rm -f "$out" "$err"' EXIT INT TERM
+
+status=0
+for path in "$@"; do
+  # The inner double quotes are what force jj to read the path LITERALLY.
+  jj file show -r "$rev" "file:\"$path\"" > "$out" 2> "$err"
+  rc=$?
+  cat "$out"
+  if [ "$rc" -ne 0 ]; then
+    cat "$err" >&2
+    if LC_ALL=C grep -q 'No such path' "$err"; then
+      cat >&2 <<MSG
+jj-show: NOT FOUND — $path does not exist in revision $rev.
+That is the honest answer, not the silent empty read: given the same path BARE, jj would have
+exited 0 printing nothing, which reads exactly like an empty file.
+MSG
+      status=66
+    elif [ "$status" -eq 0 ]; then
+      status="$rc"
+    fi
+  elif [ ! -s "$out" ]; then
+    # jj found it, so this really is a zero-byte file — say so, because the one thing an empty
+    # stdout must never mean again is "absent".
+    echo "jj-show: note — $path EXISTS in $rev and is empty (0 bytes)." >&2
+  fi
+done
+exit "$status"
