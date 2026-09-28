@@ -1036,11 +1036,11 @@ describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {
 describe('the commit protocol lives in the doc the task worker reads, not in spawn prose', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('names bin/jj-commit and its absolute-path invocation', () => {
+  it('names scripts/jj-commit and its absolute-path invocation', () => {
     const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('bin/jj-commit');
+    expect(text).toContain('scripts/jj-commit');
     expect(text).toContain(
-      '/Users/dmitriibaranov/Projects/private/plugins/progress-guide/bin/jj-commit',
+      '/Users/dmitriibaranov/Projects/private/vscode-ext/progress-harness/scripts/jj-commit',
     );
   });
 
@@ -1072,24 +1072,19 @@ describe('the commit protocol lives in the doc the task worker reads, not in spa
   });
 });
 
-// The tracker is the harness tree — USER RULING 2026-09-21: `packages/guide-cli` and
-// `plugins/progress-guide` are frozen, and the older q7obqk8 ruling (a change LANDS IN BOTH) is
-// retired with them. What the worker runs is the BUNDLE: its `guide` shim execs
-// `dist/guide-cli.cjs`, so an edit under `src/**` is inert until `npm run build`. The old trap
-// this describe guarded against — five tasks landing verified, tsc-clean fixes in a copy the
-// running CLI never loaded (task 6hbnlaush4oqseke1tqu) — has the same shape in the new rule: work
-// that looks green and changes nothing anyone executes. Asserted by PRESENCE in the task-lane doc,
-// which is the file Claude Code loads as the worker's own system prompt.
+// The tracker is the harness tree. What the worker runs is the BUNDLE: its `guide` shim execs
+// `dist/guide-cli.cjs`, so an edit under `src/**` is inert until `npm run build`. USER RULING,
+// 2026-09-28: the retired standalone tracker is unmaintained and agents must not know it exists, so
+// neither lane doc names its paths any more — a worker told "this tree is frozen" went and read it.
+// Asserted on the task-lane doc, the file Claude Code loads as the worker's own system prompt.
 describe('the tracker-tree landing rule lives in the doc the task worker reads', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('names the harness tree as the tracker and the frozen one as frozen', () => {
+  it('names the harness tree as the tracker', () => {
     const text = laneDoc('../agents/guide-worker.md');
     expect(text).toContain(
       'vscode-ext/progress-harness/src/{tracker,agents,engine}` is the tracker',
     );
-    expect(text).toContain('packages/guide-cli` and `plugins/progress-guide` are FROZEN');
-    expect(text).toContain('do not run their tests');
   });
 
   it('says a source-only fix is not done work, and names the rebuild', () => {
@@ -1098,16 +1093,23 @@ describe('the tracker-tree landing rule lives in the doc the task worker reads',
     expect(text).toContain('npm run build');
   });
 
-  it('says what to do when the behaviour exists only in the frozen tree', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('write it into the harness tree');
-    expect(text).toContain('never `cp`');
-  });
+  for (const rel of ['../agents/guide-worker.md', '../agents/guide-triage-worker.md']) {
+    it(`keeps the retired standalone tracker out of ${rel}`, () => {
+      const text = laneDoc(rel);
+      expect(text).not.toContain('packages/guide-cli');
+      expect(text).not.toContain('plugins/progress-guide');
+      expect(text).not.toMatch(/\bguide-cli (runs|src)\b/);
+    });
+  }
+});
 
-  it('warns the frozen copy is a drifted fork, so neither side is a superset', () => {
-    const text = laneDoc('../agents/guide-worker.md');
-    expect(text).toContain('DRIFTED FORK');
-    expect(text).toContain('neither side is a superset');
+// USER RULING, 2026-09-28: the user is right by default. A worker with a real counter-argument
+// puts EVERY reason into one question; the user explains or says to proceed, and the worker obeys.
+describe('the dispute rule lives in the doc the task worker reads', () => {
+  it('tells the worker to lay out all its reasons in one question, then obey', () => {
+    const text = readFileSync(new URL('../agents/guide-worker.md', import.meta.url), 'utf8');
+    expect(text).toContain('The user is right by default');
+    expect(text).toContain('EVERY reason in ONE question');
   });
 });
 

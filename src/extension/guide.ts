@@ -1,13 +1,9 @@
 /**
- * Bridge to the vendored `guide-cli` tracker, running IN-PROCESS. guide-cli is the tracker the
- * Claude/OpenCode hooks *also* drive — invoked through the same dispatch, so reads and writes are
- * byte-for-byte compatible with the harnesses being replaced.
+ * Bridge to the tracker, running IN-PROCESS.
  *
  * The tracker now lives at `src/tracker/` and answers through `TrackerRuntime.call()`: the same
  * vendored `main()` with `process.argv`/`stdin`/`exit` injected (see runtime.ts). No subprocess,
  * no bundled CLI, no `node_modules` move — the extension host IS the CLI process.
- *
- * `packages/guide-cli` in the monorepo stays untouched as a separate product.
  */
 import type { RecordId, Surreal } from 'surrealdb';
 import type { GuideCounts } from '../engine/core.ts';
