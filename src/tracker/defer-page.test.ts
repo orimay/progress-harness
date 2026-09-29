@@ -1,0 +1,102 @@
+// oxlint-disable typescript/require-await -- same reason as ac-page.test.ts: the port is async.
+import type { Surreal } from 'surrealdb';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ArgvKind } from './argv.ts';
+import { createMemDb } from './db/engine.ts';
+import { getTask, insertTask, listDeferred, nextLeaf, resumeTask, setTaskState } from './db/tasks.ts';
+import { shortId } from './display.ts';
+import { runStep } from './step.ts';
+
+/**
+ * `defer` — a worker waits by leaving: the task goes back to open, is not served until its time
+ * passes or its condition is cleared, and the worker returns instead of sleeping.
+ */
+
+const ZERO_EMBEDDING = new Array<number>(384).fill(0);
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-defer-root-'));
+
+async function step(db: Surreal, payload: unknown): Promise<{ code: number; out: string }> {
+  const out: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.map(a => String(a)).join(' '));
+  });
+  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  log.mockRestore();
+  return { code, out: out.join('\n') };
+}
+
+describe('defer page', () => {
+  let db: Surreal;
+
+  beforeEach(async () => {
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+  });
+
+  const seed = async () => {
+    const task = await insertTask(db, { title: 'Needs jira', summary: 'Needs jira' }, { embedding: ZERO_EMBEDDING });
+    await setTaskState(db, task.id, 'in_progress');
+    return task;
+  };
+
+  it('puts the task back to open, out of selection until its time, and says to return', async () => {
+    const task = await seed();
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const { code, out } = await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'needs jira' });
+    expect(out).toContain('RETURN NOW');
+    expect(code).toBe(0);
+    const row = await getTask(db, task.id);
+    expect(row?.state).toBe('open');
+    expect(row?.started_at).toBeUndefined();
+    expect(row?.work_log?.at(-1)).toMatch(/deferred until .+: needs jira$/);
+    expect(await nextLeaf(db)).toBeNull();
+    expect(await listDeferred(db)).toHaveLength(1);
+  });
+
+  it('serves the task again once its time has passed', async () => {
+    const task = await seed();
+    const until = new Date(Date.now() - 1_000).toISOString();
+    await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'x' });
+    expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
+  });
+
+  it('holds a task deferred on a condition until it is cleared', async () => {
+    const task = await seed();
+    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'sign in' });
+    expect(await nextLeaf(db)).toBeNull();
+    await resumeTask(db, task.id, 'jira is back');
+    expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
+  });
+
+  it('ends the deferral when the task is started or moved', async () => {
+    const task = await seed();
+    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'x' });
+    await setTaskState(db, task.id, 'in_progress');
+    const row = await getTask(db, task.id);
+    expect(row?.deferred_on).toBeUndefined();
+    expect(row?.deferred_reason).toBeUndefined();
+  });
+
+  it('refuses without a time or condition, or without a reason, and writes nothing', async () => {
+    const task = await seed();
+    expect((await step(db, { page: 'defer', task: shortId(task.id), reason: 'x' })).code).toBe(1);
+    expect((await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:x' })).code).toBe(1);
+    expect((await step(db, { page: 'defer', task: shortId(task.id), until: 'soon', reason: 'x' })).code).toBe(1);
+    expect((await getTask(db, task.id))?.state).toBe('in_progress');
+  });
+
+  it('clears a deferral on "clear"', async () => {
+    const task = await seed();
+    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'x' });
+    expect((await step(db, { page: 'defer', task: shortId(task.id), clear: true })).code).toBe(0);
+    expect(await listDeferred(db)).toHaveLength(0);
+  });
+});

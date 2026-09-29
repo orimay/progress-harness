@@ -689,6 +689,23 @@
         spoken: `waiting on ${blockers.map(b => b.summary).join(', ')}`,
         title: blockedByTitle(blockers),
       });
+    const deferred = props.task.deferred;
+    if (deferred) {
+      const until = deferred.until
+        ? new Date(deferred.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : undefined;
+      const when = [until ? `until ${until}` : '', deferred.on ? `on ${deferred.on}` : '']
+        .filter(Boolean)
+        .join(' and ');
+      out.push({
+        key: 'deferred',
+        // Not served until then, like a blocker: the same stall colour.
+        tone: 'blocked',
+        label: `deferred ${when}`,
+        spoken: `deferred ${when}${deferred.reason ? `: ${deferred.reason}` : ''}`,
+        title: deferred.reason ? `Deferred: ${deferred.reason}` : 'Deferred',
+      });
+    }
     return out;
   });
 

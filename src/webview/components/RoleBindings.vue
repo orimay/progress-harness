@@ -182,14 +182,17 @@
             :class="ui.sourceRow()"
           >
             <span
-              :class="ui.pill({ tone: a.heldUntil ? 'warn' : 'ok' })"
+              :class="ui.pill({ tone: a.heldUntil || a.signedOut ? 'warn' : 'ok' })"
               :title="
-                a.heldUntil
-                  ? `Out of tokens until ${clock(a.heldUntil)} — requests go to the next row that has the service.`
-                  : 'Services this account reported connected, as workers are told.'
+                a.signedOut
+                  ? 'Signed out — sign it in from the Profiles tab. Tasks that need only it wait until then.'
+                  : a.heldUntil
+                    ? `Out of tokens until ${clock(a.heldUntil)} — requests go to the next row that has the service.`
+                    : 'Services this account reported connected, as workers are told.'
               "
             >
-              {{ a.profile }}{{ a.heldUntil ? ` · out until ${clock(a.heldUntil)}` : '' }}
+              {{ a.profile
+              }}{{ a.signedOut ? ' · signed out' : a.heldUntil ? ` · out until ${clock(a.heldUntil)}` : '' }}
             </span>
             <span :class="ui.sourceText()">{{
               a.services === undefined
@@ -197,7 +200,7 @@
                 : a.services.length
                   ? a.services.join(', ')
                   : 'no services connected'
-            }}</span>
+            }}{{ a.needsAuth?.length ? ` · needs sign-in: ${a.needsAuth.join(', ')}` : '' }}</span>
           </div>
           <button
             :class="ui.button()"

@@ -697,13 +697,15 @@ async function main(): Promise<void> {
         return 1;
       }
       let reply: BrokerReply;
+      // The hub writes the task into the `defer` call it hands back.
+      req.task ??= process.env.GUIDE_TASK_ID;
       try {
         reply = await askSocket(sock, req);
       } catch (err) {
         reply = { ok: false, text: `FAILED: ${err instanceof Error ? err.message : String(err)}` };
       }
       console.log(reply.text || '(empty answer)');
-      const task = req.task ?? process.env.GUIDE_TASK_ID;
+      const task = req.task;
       if (req.ask && task) await logMcpAnswer(task, req, reply).catch(() => undefined);
       return reply.ok ? 0 : 1;
     });

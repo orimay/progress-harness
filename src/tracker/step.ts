@@ -147,6 +147,7 @@ import {
   counts,
   countUnprioritizedOpen,
   CycleError,
+  deferTask,
   deleteTaskDeep,
   dependencyChain,
   effectiveState,
@@ -195,6 +196,7 @@ import {
   type RecursiveContext,
   removeBlockers,
   reorderSiblings,
+  resumeTask,
   retractAnswer,
   reviseQuestion,
   type ScopedSelectionView,
@@ -561,6 +563,8 @@ interface StepState {
    * keeps the next reader from re-ranking over a decision that was argued. */
   why?: string;
   on?: string | string[];
+  /** `defer` only: the ISO time the task is served again. */
+  until?: string;
   position?: number;
   /** `move-folder` only: the folder (a tracker root) the task or message moves to. */
   folder?: string;
@@ -765,6 +769,7 @@ const StepSchema = Type.Object(
     first: Type.Optional(Type.Boolean()),
     why: Type.Optional(Type.String()),
     on: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    until: Type.Optional(Type.String()),
     position: Type.Optional(Type.Integer()),
     folder: Type.Optional(Type.String()),
     parent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -1210,6 +1215,7 @@ const PAGE_FIELDS = {
   'writes': ['actor'],
   'progress': ['task', 'text'],
   'handoff': ['task', 'text'],
+  'defer': ['task', 'until', 'on', 'reason', 'clear'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
   'inbox': ['edit', 'text', 'takeover', 'release', 'delete', 'confirm', 'fromUser'],
@@ -9828,6 +9834,45 @@ async function runHandoff(db: Surreal, state: StepState): Promise<number> {
 }
 
 /**
+ * `defer` — the worker's way to wait: the task leaves the queue until a time or a condition, and
+ * the worker returns. See `deferTask`.
+ */
+async function runDefer(db: Surreal, state: StepState): Promise<number> {
+  const usage =
+    'Send: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits for>"} ' +
+    '(or "on":"<condition>" instead of / beside "until")';
+  const { task, error } = await resolveTask(db, state.task);
+  if (!task) return promptError({ page: 'defer' }, error ?? 'task not found.', usage, '{"help":"defer"}');
+  const sid = shortId(task.id);
+  if (state.clear) {
+    await resumeTask(db, task.id, state.reason?.trim() || 'resumed');
+    console.log(`✓ ${sid} is no longer deferred; it is served again.`);
+    return 0;
+  }
+  const on = typeof state.on === 'string' && state.on.trim() ? state.on.trim() : undefined;
+  const until = state.until ? new Date(state.until) : undefined;
+  if (until && Number.isNaN(until.getTime())) {
+    return promptError({ page: 'defer', task: sid }, `"until" is not a time: ${state.until}.`, usage);
+  }
+  if (!until && !on) return promptError({ page: 'defer', task: sid }, 'nothing to wait for.', usage);
+  if (!state.reason?.trim()) return promptError({ page: 'defer', task: sid }, '"reason" is missing.', usage);
+  if (task.state !== 'open' && task.state !== 'in_progress') {
+    return promptError(
+      { page: 'defer', task: sid },
+      `${sid} is ${task.state}; only an open or in-progress task is deferred.`,
+      usage,
+    );
+  }
+  await deferTask(db, task.id, { until, on, reason: state.reason.trim() });
+  const when = [until ? `until ${until.toISOString()}` : '', on ? `until "${on}" is cleared` : '']
+    .filter(Boolean)
+    .join(' and ');
+  console.log(`✓ ${sid} deferred ${when}.`);
+  console.log('RETURN NOW. Do not wait: the task comes back to the queue by itself.');
+  return 0;
+}
+
+/**
  * `ac` — record or VOID per-criterion verification DURING work. "complete"'s gate used to be the
  * only place a criterion could be verified, all-or-nothing at the end, so a worker that satisfied
  * AC 1+2 and was then interrupted left nothing behind but work_log prose and the resume re-verified
@@ -13181,9 +13226,11 @@ const HELP_TOPICS: Record<string, string> = {
     'thing, what to return (ids, links, fields). It reads only request. Answer = result only, or\n' +
     '"FAILED: <reason>" (exit 1).\n' +
     'Brief lists accounts and their services. "service":"<name>" sends it only to accounts that\n' +
-    'have it; "via":"<account>" picks one. Out-of-tokens account is skipped, next one tried; if\n' +
-    'only out accounts have it, answer says until when — task cannot go on without it: progress\n' +
-    '"blocked: needs <service> until <time>", then return.\n' +
+    'have it; "via":"<account>" picks one; which account has what is harness\'s business. Out-of-tokens\n' +
+    'account is skipped, next one tried. When none can answer, the FAILED line says when soonest one\n' +
+    'is back (or that user must sign something in, and they are told) and gives exact defer call.\n' +
+    'Task cannot go on without it: log progress, send that call, return. Never sleep or retry in a\n' +
+    'loop: {"help":"defer"}.\n' +
     'READ-ONLY by default. Change something (send, create, edit) = add "write":true, and only when\n' +
     'task asks for that change. {"list":true} = accounts, services, holds now.\n' +
     'Request and answer go to your task\'s work log.',
@@ -13888,6 +13935,19 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z."}\n' +
     'JSON',
 
+  'defer':
+    'WAIT WITHOUT WAITING. When task cannot go on until a time (a service out of tokens until\n' +
+    'its reset) or until user acts (an account signed out), defer it and return. Never sleep,\n' +
+    'poll or loop: your run holds the lane, and nothing else is served while you wait.\n' +
+    '"task": "<id>", "until": "<ISO time>" and/or "on": "<condition, e.g. mcp:jira>",\n' +
+    '"reason": "<what it waits for>". Task goes back to open and is not served until the time\n' +
+    'passes and the condition is cleared; the harness wakes it. `guide mcp` prints the exact\n' +
+    'call when a service is out. Log progress first, then:\n' +
+    "guide step - <<'JSON'\n" +
+    '{"page":"defer","task":"<id>","until":"2026-01-01T15:00:00Z","reason":"needs jira"}\n' +
+    'JSON\n' +
+    '"clear": true resumes a deferred task at once (the user\'s or the host\'s call).',
+
   'park':
     'File something you found that is NOT your task\'s work — bug, failing test, uncommitted\n' +
     'leftovers, improvement — as Claude message, instead of fixing it inside wrong task\n' +
@@ -14504,6 +14564,7 @@ function runHelp(state: StepState): number {
       ['show', 'Read-only: one task by id — body, ACs, and every note in append order'],
       ['progress', 'Log real work-done, for handoff'],
       ['handoff', 'Context too large: log your last steps, end this session, continue in fresh one'],
+      ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
       ['context', 'Read shared context table (find finding by its words)'],
@@ -15145,6 +15206,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'findings': runFindings,
   'inbox': runInbox,
   'handoff': runHandoff,
+  'defer': runDefer,
   'ac': runAc,
   'revise': runRevise,
   'delete': runDelete,

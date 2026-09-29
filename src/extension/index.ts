@@ -41,6 +41,7 @@ import {
 } from '../tracker/db/attachments.ts';
 import { captureGuidance } from '../tracker/db/messages.ts';
 import {
+  msOf,
   shortId,
   type AttachmentRecord,
   type MessageRecord,
@@ -59,9 +60,12 @@ import {
 import {
   completeTask,
   findQuestionById,
+  appendWorkLog,
   findTaskByShortId,
+  listDeferred,
   listTasksAwaitingValidation,
   readWorkLogHistory,
+  updateTaskFields,
 } from '../tracker/db/tasks.ts';
 import { registerModelEmbedder } from '../tracker/embed-model.ts';
 import { exclusiveHold } from '../tracker/exclusive.ts';
@@ -1596,10 +1600,12 @@ async function refreshAuthStatuses(): Promise<void> {
       .map(a => a.claudeConfigDir ?? ''),
   );
   let moved = false;
+  let cameBack = false;
   for (const dir of dirs) {
     const before = authStatus.peek(dir)?.state;
     const after = await authStatus.get(dir);
     if (after.state !== before) moved = true;
+    if (before === 'out' && after.state === 'in') cameBack = true;
     // A logged-out account is worth a line in the log the first time it is seen that way: it is
     // the reason every run under it will fail, and the log is where that is looked for afterwards.
     if (after.state === 'out' && before !== 'out') {
@@ -1614,6 +1620,8 @@ async function refreshAuthStatuses(): Promise<void> {
     invalidateConfigSection();
     await queueSnapshotPush();
   }
+  // A signed-in account may serve what deferred tasks wait for: the hub re-asks, then releases them.
+  if (cameBack) void mcpHub?.refresh();
 }
 
 /**
@@ -3601,6 +3609,8 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
       if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'task', text: detail });
+      // Nothing to serve may mean everything left is deferred: arm the wake for the soonest.
+      if (state === 'idle') void tendDeferred(s);
       void queueSnapshotPush();
     },
   });
@@ -5354,6 +5364,8 @@ export async function deactivate(): Promise<void> {
     }),
   );
   sessions.clear();
+  for (const wake of deferWakes.values()) clearTimeout(wake);
+  deferWakes.clear();
   resetActivityHistory();
   resetAgents();
   stopJudges();
@@ -5394,10 +5406,17 @@ function startMcpHub(): void {
     },
     cachePath: join(dir, 'services.json'),
     cwd: dir,
+    signedOut: profile => {
+      const p = loadProfiles().find(x => x.name === profile);
+      return p?.backend === 'claude' && authStatus.peek(p.claudeConfigDir ?? '')?.state === 'out';
+    },
+    onNeedsUser: actions => void tellUserMcpNeeds(actions),
     log,
     onChange: () => {
       invalidateConfigSection();
       void queueSnapshotPush();
+      // An account came back or a service connected: tasks waiting on it may go.
+      for (const s of sessions.values()) void tendDeferred(s);
     },
   });
   // Short, and per host: a unix socket path is capped at ~104 bytes.
@@ -5413,6 +5432,98 @@ function startMcpHub(): void {
   );
   mcpHub = hub;
   mcpServer = server;
+}
+
+/** When each action was last told to the user: a burst of requests repeats one warning, not many. */
+const mcpNeedsTold = new Map<string, number>();
+const MCP_NEEDS_RETELL_MS = 10 * 60_000;
+
+/**
+ * SOMETHING ONLY THE USER CAN FIX blocks an external service: an account signed out, or a connector
+ * that needs signing in. The worker defers its task on it; the user is told what to do, with the
+ * button that does it where there is one.
+ */
+async function tellUserMcpNeeds(actions: string[]): Promise<void> {
+  const now = Date.now();
+  const fresh = actions.filter(a => now - (mcpNeedsTold.get(a) ?? 0) > MCP_NEEDS_RETELL_MS);
+  if (fresh.length === 0) return;
+  for (const a of fresh) mcpNeedsTold.set(a, now);
+  log(`mcp: needs the user: ${fresh.join('; ')}`);
+  // "sign in to account "<profile>"" — the one action this panel can start itself.
+  const profiles = loadProfiles();
+  const signIn = fresh
+    .map(a => /^sign in to account "(.+)"$/.exec(a)?.[1])
+    .map(name => profiles.find(p => p.name === name))
+    .map(p =>
+      p?.backend === 'claude'
+        ? discoverAccounts().find(
+            a => a.backend === 'claude' && (a.claudeConfigDir ?? '') === (p.claudeConfigDir ?? ''),
+          )
+        : undefined,
+    )
+    .find(a => a !== undefined);
+  const signInLabel = signIn ? `Sign in “${signIn.label}”` : undefined;
+  const reload = 'Reload MCP list';
+  const picked = await vscode.window.showWarningMessage(
+    `Progress harness: a task is waiting on an external service. Action needed: ${fresh.join('; ')}. ` +
+      'Tasks that need it are deferred until then.',
+    ...(signInLabel ? [signInLabel] : []),
+    reload,
+  );
+  if (picked === signInLabel && signIn) await signInAccount(signIn.id);
+  else if (picked === reload) await mcpHub?.refresh();
+}
+
+const deferWakes = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * DEFERRED TASKS COME BACK BY THEMSELVES. A task waiting on `mcp:<service>` is released once an
+ * account can serve it again, and the lanes are woken when the soonest `deferred_until` passes —
+ * without this a deferred task would wait for some unrelated nudge to be looked at again.
+ */
+async function tendDeferred(s: FolderSession): Promise<void> {
+  let rows: TaskRecord[];
+  let db;
+  try {
+    db = await connectToRoot(s);
+    rows = await listDeferred(db);
+  } catch (err) {
+    log(`deferred tasks [${s.root}]: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  const now = Date.now();
+  let released = false;
+  let next: number | undefined;
+  for (const task of rows) {
+    const on = task.deferred_on;
+    if (on?.startsWith('mcp:') && mcpHub?.usable(on === 'mcp:*' ? undefined : on.slice(4))) {
+      await updateTaskFields(db, task.id, { deferred_on: undefined });
+      await appendWorkLog(db, task.id, `[${new Date().toISOString()}] ${on} is available again`);
+      released = true;
+    } else if (on) continue;
+    const until = task.deferred_until ? msOf(task.deferred_until) : undefined;
+    if (until !== undefined && until > now) next = Math.min(next ?? until, until);
+  }
+  const prior = deferWakes.get(s.root);
+  if (prior !== undefined) clearTimeout(prior);
+  deferWakes.delete(s.root);
+  if (next !== undefined) {
+    // +1s so the time has passed when the lane re-reads it; capped, since setTimeout overflows.
+    const wait = Math.min(next - now + 1_000, 2 ** 31 - 1);
+    deferWakes.set(
+      s.root,
+      setTimeout(() => {
+        deferWakes.delete(s.root);
+        if (s.closed) return;
+        retryLanes(s);
+        void tendDeferred(s);
+      }, wait),
+    );
+  }
+  if (released) {
+    retryLanes(s);
+    void queueSnapshotPush();
+  }
 }
 
 function stopMcpHub(): void {

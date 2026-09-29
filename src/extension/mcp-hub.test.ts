@@ -9,20 +9,24 @@ const LIMIT = "You've hit your limit";
 
 interface Account {
   services: string[];
+  needsAuth?: string[];
   answer?: (prompt: string) => string;
   started?: number;
 }
 
 /** A hub over fake accounts: each step's spec carries its account name in `cmd`. */
-function hub(accounts: Record<string, Account>, order = Object.keys(accounts)) {
+function hub(accounts: Record<string, Account>, order = Object.keys(accounts), models = ['m']) {
   const dir = mkdtempSync(join(tmpdir(), 'mcp-hub-'));
   const holds = new Map<string, number>();
   const asked: string[] = [];
-  const steps: HubStep[] = order.map(profile => ({
-    profile,
-    model: 'm',
-    spec: { backend: 'claude', model: 'm', cmd: profile, args: [], env: {} },
-  }));
+  const told: string[][] = [];
+  const steps: HubStep[] = order.flatMap(profile =>
+    models.map(model => ({
+      profile,
+      model,
+      spec: { backend: 'claude' as const, model, cmd: profile, args: [], env: {} },
+    })),
+  );
   const session = (spec: BrokerSpec): AgentSession => {
     const account = accounts[spec.cmd];
     account.started = (account.started ?? 0) + 1;
@@ -34,22 +38,24 @@ function hub(accounts: Record<string, Account>, order = Object.keys(accounts)) {
         return out;
       },
       services: () => account.services,
+      needsAuth: () => account.needsAuth ?? [],
       close: () => undefined,
     };
   };
   const h = new McpHub({
     steps: () => steps,
-    heldUntil: profile => holds.get(profile),
+    heldUntil: (profile, model) => holds.get(`${profile}/${model}`) ?? holds.get(profile),
     noteLimit: (profile, _model, text) => {
       if (!text.includes(LIMIT)) return undefined;
       holds.set(profile, Date.now() + 3_600_000);
       return holds.get(profile);
     },
+    onNeedsUser: actions => told.push(actions),
     cachePath: join(dir, 'services.json'),
     cwd: dir,
     session,
   });
-  return { h, holds, asked, steps, cachePath: join(dir, 'services.json') };
+  return { h, holds, asked, steps, told, cachePath: join(dir, 'services.json') };
 }
 
 describe('MCP hub routing', () => {
@@ -82,14 +88,67 @@ describe('MCP hub routing', () => {
     expect(asked).toEqual(['home']);
   });
 
-  it('says when only a held account has the service, and until when', async () => {
+  it('says when only a held account has the service, and hands over the defer call', async () => {
     const { h, holds } = hub({ work: { services: ['Jira'] }, home: { services: ['Notion'] } });
     await h.refresh();
-    holds.set('work', Date.now() + 60_000);
-    const reply = await h.route({ ask: 'x', service: 'jira' });
-    expect(reply.ok).toBe(false);
+    const until = Date.now() + 60_000;
+    holds.set('work', until);
+    const reply = await h.route({ ask: 'x', service: 'jira', task: 'abc123' });
+    expect(reply).toMatchObject({ ok: false, retryAt: until });
     expect(reply.text).toMatch(/^FAILED: "jira" accounts out of tokens: work until \d/);
-    expect(reply.text).toContain('blocked: needs');
+    expect(reply.text).toContain(
+      `guide step '{"page":"defer","task":"abc123","until":"${new Date(until).toISOString()}","reason":"needs jira"}'`,
+    );
+    expect(reply.text).toContain('never sleep');
+  });
+
+  it('defers until the soonest account or model that has the service is back', async () => {
+    const { h, holds } = hub(
+      { work: { services: ['Jira'] }, home: { services: ['Jira'] } },
+      ['work', 'home'],
+      ['big', 'small'],
+    );
+    await h.refresh();
+    const now = Date.now();
+    holds.set('work/big', now + 90_000);
+    holds.set('work/small', now + 50_000);
+    holds.set('home/big', now + 30_000);
+    holds.set('home/small', now + 70_000);
+    expect((await h.route({ ask: 'x', service: 'jira' })).retryAt).toBe(now + 30_000);
+  });
+
+  it('parks on the user when every account with the service is signed out, and tells them', async () => {
+    const { h, told } = hub({
+      work: { services: ['Jira'], answer: () => 'throw:Not logged in · Please run /login' },
+    });
+    const reply = await h.route({ ask: 'x', service: 'jira', task: 't1' });
+    expect(reply).toMatchObject({ ok: false, needsUser: ['sign in to account "work"'] });
+    expect(reply.text).toContain('"on":"mcp:jira"');
+    expect(told).toEqual([['sign in to account "work"']]);
+    expect(h.accounts()[0]).toMatchObject({ signedOut: true });
+    expect(h.usable('jira')).toBe(false);
+  });
+
+  it('comes back from signed out once the account answers again', async () => {
+    let out = true;
+    const { h } = hub({
+      work: { services: ['Jira'], answer: () => (out ? 'throw:Not logged in' : 'ok') },
+    });
+    await h.route({ ask: 'x' });
+    expect(h.usable()).toBe(false);
+    out = false;
+    await h.refresh();
+    expect(h.usable('jira')).toBe(true);
+    expect(h.accounts()[0].signedOut).toBeUndefined();
+  });
+
+  it('asks the user to connect a service an account sees but cannot use', async () => {
+    const { h, told } = hub({ work: { services: ['Gmail'], needsAuth: ['claude.ai Atlassian'] } });
+    await h.refresh();
+    const reply = await h.route({ ask: 'x', service: 'atlassian' });
+    expect(reply.needsUser).toEqual(['connect "claude.ai Atlassian" on account "work"']);
+    expect(told).toHaveLength(1);
+    expect(h.accounts()[0].needsAuth).toEqual(['claude.ai Atlassian']);
   });
 
   it('says no account has a service, and lists what they do have', async () => {

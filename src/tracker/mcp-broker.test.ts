@@ -198,15 +198,17 @@ describe('broker spec and brief', () => {
     expect(s.args[0]).toBe('serve');
   });
 
-  it('names each account, its services and its hold in the brief', () => {
+  it('names services, not accounts, with when each is usable', () => {
     const line = mcpLine([
       { profile: 'work', services: ['Gmail', 'Calendar'] },
-      { profile: 'home', services: ['Notion'], heldUntil: Date.now() + 3_600_000 },
+      { profile: 'home', services: ['Notion', 'Gmail'], heldUntil: Date.now() + 3_600_000 },
+      { profile: 'lost', services: ['Drive'], signedOut: true },
       { profile: 'opencode' },
     ]);
-    expect(line).toContain('work: Gmail, Calendar');
-    expect(line).toMatch(/home: Notion \[out of tokens until .+\]/);
-    expect(line).toContain('opencode: not listed yet');
+    expect(line).toContain('Gmail, Calendar, Notion (back ');
+    expect(line).toContain('Drive (waits for user sign-in)');
+    expect(line).toContain('more not listed yet');
+    expect(line).not.toContain('work');
     expect(line).toContain('guide mcp');
   });
 

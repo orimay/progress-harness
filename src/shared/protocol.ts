@@ -42,6 +42,10 @@ export interface McpAccount {
   services?: string[];
   /** Epoch ms its hold ends, when every step on it is out of tokens. */
   heldUntil?: number;
+  /** Services that need the user to reconnect them on this account. */
+  needsAuth?: string[];
+  /** The account itself answered as signed out. */
+  signedOut?: boolean;
 }
 
 /**
@@ -1244,6 +1248,8 @@ export interface BoardTask {
   linked?: number;
   files?: number;
   createdAt?: string;
+  /** Deferred by a worker (`defer` page): not served until `until` (ISO) and while `on` stands. */
+  deferred?: { until?: string; on?: string; reason?: string };
   /**
    * The CONTEXT accumulated on this task since it was filed — the `dx_notes` blocks, oldest first,
    * exactly the list and the order the tracker's own `show` prints. Absent when the task carries

@@ -66,6 +66,10 @@ export interface BrokerReply {
   text: string;
   /** The account that answered. */
   via?: string;
+  /** Nothing could answer now; the soonest time an account that has it frees up. */
+  retryAt?: number;
+  /** Nothing could answer until the user acts; what they must do. */
+  needsUser?: string[];
 }
 
 /** What the broker agent reads before every request. */
@@ -90,6 +94,8 @@ export function brokerPrompt(req: BrokerRequest): string {
 export interface AgentSession {
   ask(prompt: string): Promise<string>;
   services(): string[];
+  /** Services the agent sees but cannot use until the user signs them in. */
+  needsAuth?(): string[];
   close(): void;
 }
 
@@ -105,6 +111,7 @@ export class ClaudeSession implements AgentSession {
   private buffer = '';
   private sessionId = '';
   private connected: string[] = [];
+  private unauthed: string[] = [];
   private waiter: ((event: Record<string, unknown>) => void) | undefined;
   private dead: Error | undefined;
 
@@ -117,6 +124,10 @@ export class ClaudeSession implements AgentSession {
 
   services(): string[] {
     return this.connected;
+  }
+
+  needsAuth(): string[] {
+    return this.unauthed;
   }
 
   private start(): void {
@@ -160,6 +171,7 @@ export class ClaudeSession implements AgentSession {
     if (event.type === 'system' && event.subtype === 'init') {
       const servers = (event.mcp_servers ?? []) as { name: string; status: string }[];
       this.connected = servers.filter(s => s.status === 'connected').map(s => s.name);
+      this.unauthed = servers.filter(s => s.status === 'needs-auth').map(s => s.name);
     }
     this.waiter?.(event);
   }
@@ -231,6 +243,7 @@ export class OpencodeSession implements AgentSession {
   private child: ChildProcess | undefined;
   private base: Promise<string> | undefined;
   private connected: string[] = [];
+  private unauthed: string[] = [];
 
   constructor(
     private readonly spec: BrokerSpec,
@@ -241,6 +254,10 @@ export class OpencodeSession implements AgentSession {
 
   services(): string[] {
     return this.connected;
+  }
+
+  needsAuth(): string[] {
+    return this.unauthed;
   }
 
   private start(): Promise<string> {
@@ -290,6 +307,9 @@ export class OpencodeSession implements AgentSession {
       this.connected = Object.entries(status ?? {})
         .filter(([, s]) => s.status === 'connected')
         .map(([name]) => name);
+      this.unauthed = Object.entries(status ?? {})
+        .filter(([, s]) => s.status?.startsWith('needs_') ?? false)
+        .map(([name]) => name);
       const session = (await this.call(base, '/session', 'POST', {})) as { id: string };
       try {
         const slash = this.spec.model.indexOf('/');
@@ -336,6 +356,10 @@ export class Broker {
 
   services(): string[] {
     return this.session.services();
+  }
+
+  needsAuth(): string[] {
+    return this.session.needsAuth?.() ?? [];
   }
 
   close(): void {

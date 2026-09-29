@@ -471,6 +471,19 @@ export interface TaskRecord {
    */
   started_at?: Timestamp;
   /**
+   * DEFERRED: the task waits, `open` but never served, until this time passes. Set by the `defer`
+   * page when the work needs something that comes back at a known time (an MCP account out of
+   * tokens until its reset). The worker returns instead of sleeping; the host wakes the lanes then.
+   */
+  deferred_until?: Timestamp;
+  /**
+   * DEFERRED ON A CONDITION with no known time, e.g. `mcp:jira` while every account that has it
+   * needs the user to sign in. The host clears it once the condition holds.
+   */
+  deferred_on?: string;
+  /** Why it is deferred, as the worker said it. */
+  deferred_reason?: string;
+  /**
    * When the task last ENTERED `done` — stamped by the `task_completed_at` event, kept through
    * `archived`, cleared when the task goes back to a live state. NONE on rows finished before the
    * field existed: readers fall back to `updated_at` for those (see `completionOf`).
@@ -1012,6 +1025,9 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS updated_at  ON task TYPE datetime VALUE time::now();
   DEFINE FIELD IF NOT EXISTS creator     ON task TYPE option<string>;         -- project root path owning this task (see TaskRecord.creator)
   DEFINE FIELD IF NOT EXISTS started_at  ON task TYPE option<datetime>;       -- start of the current in-progress run (liveness AX)
+  DEFINE FIELD IF NOT EXISTS deferred_until ON task TYPE option<datetime>;    -- not served before this time (see TaskRecord.deferred_until)
+  DEFINE FIELD IF NOT EXISTS deferred_on    ON task TYPE option<string>;      -- not served until the host clears this condition
+  DEFINE FIELD IF NOT EXISTS deferred_reason ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS completed_at ON task TYPE option<datetime>;      -- when it last entered done (see TaskRecord.completed_at)
   DEFINE FIELD IF NOT EXISTS change_notice ON task TYPE option<string>;       -- one-shot "changed while you worked it" notice (see TaskRecord.change_notice)
   DEFINE FIELD IF NOT EXISTS pending_review ON task TYPE option<bool>;        -- sticky reconcile-before-done flag (see TaskRecord.pending_review)

@@ -7,8 +7,12 @@
  * - Each account's connected services are cached on disk, refreshed from every answer and by the
  *   board's reload button, so a worker's brief can name them before any broker has run.
  * - A request goes to the first step that is not held (out of tokens) and has the service asked
- *   for. A cap met on the way is recorded like any lane's, and the next step is tried. A service
- *   only held accounts have is answered with the reset time, so the worker can wait for it.
+ *   for. A cap met on the way is recorded like any lane's, and the next step is tried.
+ * - When nothing can answer, the reply says when the soonest account that has the service frees
+ *   up, over every account and model, and hands the worker the `defer` call for that time: the
+ *   task waits in the tracker, never in a sleeping worker. A signed-out account or a connector
+ *   that needs signing in is the user's to fix: they are told, and the task defers on the
+ *   condition `mcp:<service>`, which the host clears once an account can serve it again.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -43,6 +47,10 @@ export interface HubDeps {
   cachePath: string;
   /** The brokers' working directory. */
   cwd: string;
+  /** The account is known to be signed out (the host's own sign-in probe). */
+  signedOut?: (profile: string) => boolean;
+  /** Something only the user can fix blocks a request: each line is one action for them. */
+  onNeedsUser?: (actions: string[]) => void;
   log?: (line: string) => void;
   /** Anything the board shows changed: a services list, a broker started or failed. */
   onChange?: () => void;
@@ -52,7 +60,10 @@ export interface HubDeps {
 /** One account as the brief and the board show it. */
 export type HubAccount = McpAccount;
 
-type Cache = Record<string, { services: string[]; at: number }>;
+type Cache = Record<string, { services: string[]; needsAuth?: string[]; at: number }>;
+
+/** A failure that says the account itself is signed out, in either CLI's words. */
+const SIGNED_OUT = /not logged in|please run \/login|invalid api key|oauth token (?:has )?expired|authentication_error/i;
 
 const stepKey = (s: { profile: string; model: string }) => `${s.profile}\0${s.model}`;
 
@@ -64,6 +75,8 @@ function hasService(services: string[], wanted: string): boolean {
 
 export class McpHub {
   private readonly brokers = new Map<string, Broker>();
+  /** Accounts whose last answer said they are signed out, until one answers again. */
+  private readonly out = new Set<string>();
   private cache: Cache;
 
   constructor(private readonly deps: HubDeps) {
@@ -79,16 +92,22 @@ export class McpHub {
     }
   }
 
-  private remember(profile: string, services: string[]): void {
-    const prior = this.cache[profile]?.services;
-    this.cache[profile] = { services, at: Date.now() };
+  private remember(profile: string, broker: Broker): void {
+    const services = broker.services();
+    const needsAuth = broker.needsAuth();
+    const prior = this.cache[profile];
+    const wasOut = this.out.delete(profile);
+    this.cache[profile] = { services, ...(needsAuth.length > 0 ? { needsAuth } : {}), at: Date.now() };
     try {
       mkdirSync(dirname(this.deps.cachePath), { recursive: true });
       writeFileSync(this.deps.cachePath, JSON.stringify(this.cache, null, 2));
     } catch {
       /* the cache is advisory */
     }
-    if (prior?.join('\0') !== services.join('\0')) this.deps.onChange?.();
+    const same = (a: string[] | undefined, b: string[]) => (a ?? []).join('\0') === b.join('\0');
+    if (wasOut || !prior || !same(prior.services, services) || !same(prior.needsAuth, needsAuth)) {
+      this.deps.onChange?.();
+    }
   }
 
   /** The chain's steps, with a broker for each and none for a step that left the chain. */
@@ -131,11 +150,40 @@ export class McpHub {
     }
     return [...holds].map(([profile, list]) => {
       const heldUntil = list.every(u => u !== undefined) ? Math.min(...(list as number[])) : undefined;
+      const needsAuth = this.cache[profile]?.needsAuth;
       return {
         profile,
         services: this.cache[profile]?.services,
         ...(heldUntil !== undefined ? { heldUntil } : {}),
+        ...(needsAuth?.length ? { needsAuth } : {}),
+        ...(this.isOut(profile) ? { signedOut: true } : {}),
       };
+    });
+  }
+
+  private isOut(profile: string): boolean {
+    return this.out.has(profile) || (this.deps.signedOut?.(profile) ?? false);
+  }
+
+  /** A failure read for the account being signed out; true when it was. */
+  private noteSignedOut(profile: string, text: string): boolean {
+    if (!SIGNED_OUT.test(text)) return false;
+    if (!this.out.has(profile)) {
+      this.out.add(profile);
+      this.deps.onChange?.();
+    }
+    return true;
+  }
+
+  /**
+   * Can some account serve this service now, or once its tokens reset — nothing the user must do
+   * first? The host asks it to release tasks deferred on `mcp:<service>`.
+   */
+  usable(service?: string): boolean {
+    return this.reconcile().some(step => {
+      if (this.isOut(step.profile)) return false;
+      const known = this.cache[step.profile]?.services;
+      return !service || !known || hasService(known, service);
     });
   }
 
@@ -159,10 +207,10 @@ export class McpHub {
           const cold = broker.asked === 0;
           await ping();
           if (cold) await ping();
-          this.remember(step.profile, broker.services());
+          this.remember(step.profile, broker);
         } catch (err) {
           const text = err instanceof Error ? err.message : String(err);
-          this.deps.noteLimit(step.profile, step.model, text);
+          if (!this.noteSignedOut(step.profile, text)) this.deps.noteLimit(step.profile, step.model, text);
           this.deps.log?.(`mcp ${step.profile}: list failed: ${text}`);
         }
       }),
@@ -186,48 +234,57 @@ export class McpHub {
     if (candidates.length === 0) {
       return { ok: false, text: `FAILED: no mcp account "${req.via}".\n${this.listing(now)}` };
     }
+    const needsUser = new Set<string>();
     if (req.service) {
       const wanted = req.service;
       // An account never listed may have it: it is tried rather than ruled out on no evidence.
       candidates = candidates.filter(s => {
         const known = this.cache[s.profile]?.services;
-        return !known || hasService(known, wanted);
+        if (!known || hasService(known, wanted)) return true;
+        const unauthed = this.cache[s.profile]?.needsAuth?.filter(n => hasService([n], wanted));
+        for (const name of unauthed ?? []) needsUser.add(reconnectAction(s.profile, name));
+        return false;
       });
-      if (candidates.length === 0) {
+      if (candidates.length === 0 && needsUser.size === 0) {
         return { ok: false, text: `FAILED: no account has "${wanted}".\n${this.listing(now)}` };
       }
     }
-    const held: string[] = [];
+    const held: { profile: string; until: number }[] = [];
     const failed: string[] = [];
     for (const step of candidates) {
+      if (this.isOut(step.profile)) {
+        needsUser.add(signInAction(step.profile));
+        continue;
+      }
       const until = this.deps.heldUntil(step.profile, step.model);
       if (until !== undefined && until > now) {
-        held.push(`${step.profile} until ${clockAt(until, now)}`);
+        held.push({ profile: step.profile, until });
         continue;
       }
       const broker = this.broker(step);
       try {
         const text = await broker.ask(brokerPrompt(req));
-        this.remember(step.profile, broker.services());
+        this.remember(step.profile, broker);
         return { ok: !/^FAILED:/.test(text.trim()), text: text.trim(), via: step.profile };
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err);
-        const capped = this.deps.noteLimit(step.profile, step.model, text);
-        if (capped !== undefined) held.push(`${step.profile} until ${clockAt(capped, now)}`);
-        else failed.push(`${step.profile}: ${text}`);
         this.deps.log?.(`mcp ${step.profile} (${step.model}) failed: ${text}`);
+        if (this.noteSignedOut(step.profile, text)) {
+          needsUser.add(signInAction(step.profile));
+          continue;
+        }
+        const capped = this.deps.noteLimit(step.profile, step.model, text);
+        if (capped !== undefined) held.push({ profile: step.profile, until: capped });
+        else failed.push(`${step.profile}: ${text}`);
       }
     }
-    const what = req.service ? `"${req.service}"` : 'MCP';
-    if (held.length > 0 && failed.length === 0) {
-      return {
-        ok: false,
-        text:
-          `FAILED: ${what} accounts out of tokens: ${held.join(', ')}. ` +
-          'If the task cannot go on without it, log progress "blocked: needs <service> until <time>" and return.',
-      };
+    const actions = [...needsUser];
+    if (actions.length > 0) this.deps.onNeedsUser?.(actions);
+    if (failed.length > 0) {
+      const heldText = held.map(h => `${h.profile} until ${clockAt(h.until, now)} (out of tokens)`);
+      return { ok: false, text: `FAILED: ${[...failed, ...heldText, ...actions].join('; ')}` };
     }
-    return { ok: false, text: `FAILED: ${[...failed, ...held.map(h => `${h} (out of tokens)`)].join('; ')}` };
+    return unavailable(req, held, actions, now);
   }
 
   close(): void {
@@ -241,5 +298,84 @@ export function accountLine(a: HubAccount, now = Date.now()): string {
   const services =
     a.services === undefined ? 'not listed yet' : a.services.length > 0 ? a.services.join(', ') : 'none';
   const held = a.heldUntil !== undefined ? ` [out of tokens until ${clockAt(a.heldUntil, now)}]` : '';
-  return `${a.profile}: ${services}${held}`;
+  const out = a.signedOut ? ' [signed out]' : '';
+  const reconnect = a.needsAuth?.length ? ` [needs sign-in: ${a.needsAuth.join(', ')}]` : '';
+  return `${a.profile}: ${services}${held}${out}${reconnect}`;
+}
+
+/**
+ * The services as a worker needs them: which one it can ask for now, which is back at a time, and
+ * which waits on the user. Which account holds which is the hub's to route, so it is not said.
+ */
+export function servicesLine(accounts: HubAccount[], now = Date.now()): string {
+  const state = new Map<string, number | 'now' | 'user'>();
+  const soonest = (a: number | 'now' | 'user' | undefined, b: number | 'now' | 'user') => {
+    if (a === 'now' || b === 'now') return 'now';
+    if (typeof a === 'number' && typeof b === 'number') return Math.min(a, b);
+    return typeof a === 'number' ? a : b;
+  };
+  for (const a of accounts) {
+    const held = a.heldUntil !== undefined && a.heldUntil > now ? a.heldUntil : undefined;
+    const at = a.signedOut ? 'user' : (held ?? 'now');
+    for (const name of a.services ?? []) state.set(name, soonest(state.get(name), at));
+    for (const name of a.needsAuth ?? []) state.set(name, soonest(state.get(name), 'user'));
+  }
+  const parts = [...state].map(([name, at]) =>
+    at === 'now' ? name : at === 'user' ? `${name} (waits for user sign-in)` : `${name} (back ${clockAt(at, now)})`,
+  );
+  if (accounts.some(a => a.services === undefined)) parts.push('more not listed yet');
+  return parts.length > 0 ? parts.join(', ') : 'none connected';
+}
+
+export function signInAction(profile: string): string {
+  return `sign in to account "${profile}"`;
+}
+
+export function reconnectAction(profile: string, service: string): string {
+  return `connect "${service}" on account "${profile}"`;
+}
+
+/** The condition a task defers on while the user must act for this service. */
+export function mcpCondition(service: string | undefined): string {
+  return `mcp:${(service ?? '*').toLowerCase()}`;
+}
+
+/**
+ * NOTHING COULD ANSWER — say until when, and hand over the `defer` call that waits for it. The
+ * time is the soonest any account with the service frees up, over every account and model, so a
+ * task waits no longer than the first of them.
+ */
+function unavailable(
+  req: BrokerRequest,
+  held: { profile: string; until: number }[],
+  actions: string[],
+  now: number,
+): BrokerReply {
+  const what = req.service ? `"${req.service}"` : 'MCP';
+  const task = req.task ?? '<task id>';
+  // Single-quoted in the shell line below, so a quote in the service name would end it.
+  const reason = `needs ${req.service ?? 'MCP'}`.replace(/['"\\]/g, '');
+  const parts: string[] = [];
+  let defer: Record<string, string>;
+  let retryAt: number | undefined;
+  if (held.length > 0) {
+    retryAt = Math.min(...held.map(h => h.until));
+    const list = held.map(h => `${h.profile} until ${clockAt(h.until, now)}`).join(', ');
+    parts.push(`${what} accounts out of tokens: ${list}; soonest back ${clockAt(retryAt, now)}.`);
+    defer = { page: 'defer', task, until: new Date(retryAt).toISOString(), reason };
+  } else {
+    defer = { page: 'defer', task, on: mcpCondition(req.service), reason };
+  }
+  if (actions.length > 0) {
+    parts.push(`Waiting on the user, who has been told: ${actions.join('; ')}.`);
+  }
+  parts.push(
+    `If the task cannot go on without it, log progress, then defer and return; never sleep or poll: guide step '${JSON.stringify(defer)}'`,
+  );
+  return {
+    ok: false,
+    text: `FAILED: ${parts.join(' ')}`,
+    ...(retryAt !== undefined ? { retryAt } : {}),
+    ...(actions.length > 0 ? { needsUser: actions } : {}),
+  };
 }

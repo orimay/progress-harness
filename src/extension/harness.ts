@@ -3,7 +3,7 @@ import type { EffortLevel, LaneRole, Profile, WorkerRole } from '../shared/proto
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
-import { accountLine, type HubAccount } from './mcp-hub.ts';
+import { type HubAccount, servicesLine } from './mcp-hub.ts';
 import {
   adoptWorker,
   planWorker,
@@ -601,15 +601,15 @@ async function readFullLog(root: string, taskId?: string): Promise<string> {
 
 /**
  * How a worker learns external services exist. It has no MCP tools of its own (`NO_MCP_ARGS`); the
- * host's brokers hold them, one account per step of the `mcp` lane. Each account's services are the
- * ones it last reported, with its hold when it is out of tokens, so a worker knows whether to ask
- * now, name the account that has the service, or wait. No `mcp` lane, no line.
+ * host's brokers hold them, one account per step of the `mcp` lane, and route each request to an
+ * account that has the service. So the worker is told services, not accounts: which it can ask for
+ * now, and which are back later or wait for the user. No `mcp` lane, no line.
  */
 export function mcpLine(accounts: HubAccount[]): string {
   if (accounts.length === 0) return '';
   return [
     `EXTERNAL SERVICES — ask: \`guide mcp '{"ask":"<what you need>","service":"<name>"}'\`; separate agent answers, read-only unless "write":true. {"help":"mcp"}.`,
-    ...accounts.map(a => `  ${accountLine(a)}`),
+    `  ${servicesLine(accounts)}`,
   ].join('\n');
 }
 

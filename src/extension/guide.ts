@@ -24,7 +24,7 @@ import { inboxState, type ParkedFindingRow } from '../tracker/db/messages.ts';
 import { shortId } from '../tracker/db/schema.ts';
 import { type FinishedTaskRow, readFinishedTasks } from '../tracker/db/finished-tasks.ts';
 import { readTask } from '../tracker/db/task-read.ts';
-import { hasOpenQuestion, openBlockers } from '../tracker/db/tasks.ts';
+import { hasOpenQuestion, isDeferred, openBlockers } from '../tracker/db/tasks.ts';
 import { taskNotes } from '../tracker/dx-notes.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
@@ -460,6 +460,13 @@ function boardTaskOf(
     linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
     files: t.files?.length ?? 0,
     createdAt: t.created_at?.toString(),
+    deferred: isDeferred(t)
+      ? {
+          until: t.deferred_until?.toString(),
+          on: t.deferred_on,
+          reason: t.deferred_reason,
+        }
+      : undefined,
     // The context added since the task was filed. It costs no extra read — `dx_notes` comes
     // back with the row (`SELECT * OMIT embedding`) — and it is parsed by the TRACKER's fold,
     // so the board shows the same notes, in the same order, with the same retired and

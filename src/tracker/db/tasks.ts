@@ -39,6 +39,9 @@ export const OPTIONAL_KEYS = [
   'work_log',
   'change_notice',
   'started_at',
+  'deferred_until',
+  'deferred_on',
+  'deferred_reason',
   'completed_at',
   'priority',
 ] as const satisfies readonly (keyof TaskRecord)[];
@@ -570,6 +573,46 @@ export async function appendWorkLog(
   entry: string,
 ): Promise<void> {
   await db.query('UPDATE $id SET work_log = array::append(work_log ?? [], $entry)', { id, entry });
+}
+
+/** What a task waits for: a time, a condition the host clears, or both. */
+export interface Deferral {
+  until?: Date;
+  on?: string;
+  reason: string;
+}
+
+/**
+ * DEFER A TASK: back to `open`, never served until `until` passes and `on` is cleared, with a line
+ * in its work log. This is how a worker waits — it returns, and the lanes pick the task up again —
+ * because a worker that sleeps holds its lane and serves nothing else meanwhile.
+ */
+export async function deferTask(db: Surreal, id: RecordId<'task'>, d: Deferral): Promise<TaskRecord> {
+  const row = await updateTaskFields(db, id, {
+    state: 'open',
+    deferred_until: d.until ? new DateTime(d.until) : undefined,
+    deferred_on: d.on,
+    deferred_reason: d.reason,
+  });
+  const when = [d.until ? `until ${d.until.toISOString()}` : '', d.on ? `on ${d.on}` : '']
+    .filter(Boolean)
+    .join(' and ');
+  await appendWorkLog(db, id, `[${new Date().toISOString()}] deferred ${when}: ${d.reason}`);
+  return row;
+}
+
+/** Undo a deferral: the task is served again at once. */
+export async function resumeTask(db: Surreal, id: RecordId<'task'>, why: string): Promise<void> {
+  await updateTaskFields(db, id, { deferred_until: undefined, deferred_on: undefined, deferred_reason: undefined });
+  await appendWorkLog(db, id, `[${new Date().toISOString()}] resumed: ${why}`);
+}
+
+/** Every live task that carries a deferral, due or not. */
+export async function listDeferred(db: Surreal): Promise<TaskRecord[]> {
+  const [rows] = await db.query<[TaskRecord[]]>(
+    `SELECT * OMIT embedding FROM task WHERE state = 'open' AND (deferred_until != NONE OR deferred_on != NONE)`,
+  );
+  return rows ?? [];
 }
 
 /**
@@ -1464,14 +1507,20 @@ function subtreePriorities(byParent: Map<string, TaskRecord[]>): Map<string, num
 }
 
 /**
- * The prune the router performs on the way DOWN: a task that is dependency-blocked or parked on an
+ * The prune the router performs on the way DOWN: a task that is dependency-blocked, deferred, or parked on an
  * unanswered question takes its WHOLE subtree out of selection until that resolves. Named once so
  * the two callers cannot drift — `dfsLeaf` applies it while walking, `selectionView` reports it to
  * pages that scan the table flat. NOT `pendingChildren`: an umbrella that is merely waiting on its
  * own open children is `blocked` itself, yet those children are precisely the work to serve.
  */
 function prunesSubtree(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
-  return isBlocked(task, byId) || hasOpenQuestion(task);
+  return isBlocked(task, byId) || hasOpenQuestion(task) || isDeferred(task);
+}
+
+/** Deferred by the `defer` page and not yet due: a condition still standing, or a time not reached. */
+export function isDeferred(task: TaskRecord, now = Date.now()): boolean {
+  if (task.deferred_on) return true;
+  return task.deferred_until !== undefined && msOf(task.deferred_until) > now;
 }
 
 /**
@@ -4276,6 +4325,10 @@ export async function setTaskState(
   if (state === 'done' && before.priority !== undefined) {
     // Lift the mark on completion — see the doc comment above.
     setClauses.push('priority = NONE');
+  }
+  if (before.deferred_until !== undefined || before.deferred_on !== undefined) {
+    // Any state set ends a deferral: a start is the wait over, a user's move overrides it.
+    setClauses.push('deferred_until = NONE', 'deferred_on = NONE', 'deferred_reason = NONE');
   }
 
   const [rows] = await db.query<[TaskRecord[]]>(`UPDATE $id SET ${setClauses.join(', ')}`, params);
