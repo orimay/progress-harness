@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  parseClaudeEffortLevels,
-  parseOpencodeVerbose,
-  withEffortLevels,
-} from './model-catalog.ts';
+import { parseClaudeEffortLevels } from './backends/claude-models.ts';
+import { parseOpencodeVerbose } from './backends/opencode-models.ts';
+import { withEffortLevels } from './model-catalog.ts';
 
 /**
  * Which models have an effort setting is DISCOVERED, never guessed: opencode reports each model's

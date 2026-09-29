@@ -715,11 +715,6 @@ const CONTEXT_CAP_HOOKS = {
   ],
 };
 
-/** The opencode binary a worker is spawned as. */
-export function opencodeWorkerBin(): string {
-  return backendBin(backendOf('opencode'));
-}
-
 /** How the host starts an MCP broker (`src/tracker/mcp-broker.ts`, `mcp-hub.ts`) on one account and
  *  model. */
 export function brokerSpec(profile: Profile, model: string): BrokerSpec {

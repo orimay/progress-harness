@@ -5,7 +5,16 @@ import { homedir } from 'os';
 import { join } from 'path';
 import { ClaudeSession } from '../../tracker/mcp-broker.ts';
 import { scanPlugins } from '../agent-extras.ts';
+import { probeAuthStatus } from '../auth-status.ts';
+import { startClaudeLogin } from '../claude-login.ts';
 import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS } from '../plugins.ts';
+import {
+  claudeAccounts,
+  claudeAccountsRoot,
+  claudeLegacyAccountId,
+  fsClaudeAccountIo,
+} from './claude-accounts.ts';
+import { CLAUDE_FALLBACK_MODELS, discoverClaudeModels } from './claude-models.ts';
 import type { AgentBackend, StoreQuery } from './types.ts';
 
 /**
@@ -17,7 +26,7 @@ import type { AgentBackend, StoreQuery } from './types.ts';
  * out from under it (its json lives at `~/.claude.json`, outside `~/.claude`), which is exactly the
  * breakage this flag-free mechanism avoids.
  */
-const configDirOf = (profile: { claudeConfigDir?: string }): string => profile.claudeConfigDir ?? '';
+const configDirOf = (profile: { configDir?: string }): string => profile.configDir ?? '';
 
 function transcriptStore(q: StoreQuery): string {
   const home = q.home ?? homedir();
@@ -88,7 +97,7 @@ export function contextOfTranscript(jsonl: string): number | undefined {
 
 export const claudeBackend: AgentBackend = {
   id: 'claude',
-  label: 'Claude',
+  label: 'Claude Code',
   binName: 'claude',
 
   command(run, bin) {
@@ -239,7 +248,7 @@ export const claudeBackend: AgentBackend = {
 
   /** User skills, each account's own, and the project's. */
   skillDirs(root, profiles) {
-    const configDirs = profiles.flatMap(p => (p.backend === 'claude' && p.claudeConfigDir ? [p.claudeConfigDir] : []));
+    const configDirs = profiles.flatMap(p => (p.backend === 'claude' && p.configDir ? [p.configDir] : []));
     return [
       ...new Set([join(homedir(), '.claude'), ...configDirs].map(d => join(d, 'skills'))),
       ...(root ? [join(root, '.claude', 'skills')] : []),
@@ -247,4 +256,18 @@ export const claudeBackend: AgentBackend = {
   },
 
   plugins: root => scanPlugins(root),
+
+  fallbackModels: CLAUDE_FALLBACK_MODELS,
+  discoverModels: discoverClaudeModels,
+
+  accounts: () => claudeAccounts(fsClaudeAccountIo),
+  legacyAccountId: p => claudeLegacyAccountId(p.configDir),
+
+  // Claude Code prints its reset in the cap sentence itself, so it needs no `capReset`.
+  auth: {
+    probe: probeAuthStatus,
+    login: ({ bin, configDir, email, onUrl }) =>
+      startClaudeLogin({ exe: bin, configDir, email, onUrl }),
+    accountsRoot: claudeAccountsRoot,
+  },
 };

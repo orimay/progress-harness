@@ -87,9 +87,9 @@
       @use="(accountId: string) => send({ type: 'useAccount', accountId })"
       @set-active="(name: string) => send({ type: 'setActiveProfile', name })"
       @remove="(name: string) => send({ type: 'deleteProfile', name })"
-      @add-claude-account="send({ type: 'addClaudeAccount' })"
+      @add-account="(backend: string) => send({ type: 'addAccount', backend })"
       @delete-account="
-        (accountId: string) => send({ type: 'removeClaudeAccount', accountId })
+        (accountId: string) => send({ type: 'removeAccount', accountId })
       "
       @sign-in="
         (accountId: string) => send({ type: 'signInAccount', accountId })

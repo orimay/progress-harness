@@ -18,6 +18,8 @@
     row: AccountRow;
     backendLabel: string;
     backendOk: boolean;
+    /** The CLI's place in the registry, which picks its avatar tint. */
+    tint: number;
   }>();
 
   defineEmits<{
@@ -54,10 +56,10 @@
   // Only an account the panel ADDED can be deleted: the CLI's own sign-in carries no config
   // directory of ours, and deleting it is the CLI's business, not this panel's.
   const deletable = computed(
-    () => (props.row.account.claudeConfigDir ?? '') !== '',
+    () => (props.row.account.configDir ?? '') !== '',
   );
   const deleteBusy = computed(() =>
-    isBusy(controlKey('removeClaudeAccount', props.row.account.id)),
+    isBusy(controlKey('removeAccount', props.row.account.id)),
   );
 
   /**
@@ -111,14 +113,12 @@
           card: 'border-zinc-800/70 bg-zinc-900/40 hover:border-zinc-700',
         },
       },
-      backend: {
-        claude: {
-          avatar:
-            'bg-violet-500/15 text-violet-300 border border-violet-500/25',
-        },
-        opencode: {
-          avatar: 'bg-sky-500/15 text-sky-300 border border-sky-500/25',
-        },
+      // One tint per CLI, by its place in the registry.
+      tint: {
+        0: { avatar: 'bg-violet-500/15 text-violet-300 border border-violet-500/25' },
+        1: { avatar: 'bg-sky-500/15 text-sky-300 border border-sky-500/25' },
+        2: { avatar: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25' },
+        3: { avatar: 'bg-amber-500/15 text-amber-300 border border-amber-500/25' },
       },
       tone: {
         ok: { pill: STATUS_PILL.active },
@@ -146,7 +146,7 @@
 
   const ui = uiFn({
     inUse: props.row.inUse,
-    backend: props.row.account.backend,
+    tint: (props.tint % 4) as 0 | 1 | 2 | 3,
   });
 </script>
 
@@ -321,7 +321,7 @@
             :title="
               deleteBusy
                 ? BUSY_TITLE
-                : `Delete this account: its config directory (${row.account.claudeConfigDir}) is removed, which signs it out on this machine. Asks first. Signing it back in means going through the browser again.`
+                : `Delete this account: its config directory (${row.account.configDir}) is removed, which signs it out on this machine. Asks first. Signing it back in means going through the browser again.`
             "
             :aria-label="
               deleteBusy

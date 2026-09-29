@@ -158,7 +158,10 @@ describe('the key a component builds and the key the store builds', () => {
     { built: controlKey('stopOtherSessions'), intent: { type: 'stopOtherSessions' } },
     { built: controlKey('createTask'), intent: { type: 'createTask', ask: 'anything' } },
     { built: controlKey('refreshAccounts'), intent: { type: 'refreshAccounts' } },
-    { built: controlKey('pickOpencode'), intent: { type: 'pickOpencode' } },
+    {
+      built: controlKey('pickBin', 'opencode'),
+      intent: { type: 'pickBin', backend: 'opencode' },
+    },
     { built: controlKey('resubscribe'), intent: { type: 'resubscribe' } },
     { built: controlKey('addFolderTab'), intent: { type: 'addFolderTab' } },
     {

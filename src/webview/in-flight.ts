@@ -62,6 +62,9 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
       return intent.name;
     case 'lookAgain':
       return intent.role;
+    case 'addAccount':
+    case 'pickBin':
+      return intent.backend;
     case 'parkAnswer':
       return intent.questionId;
     // Every finding move keys on the finding: deciding one card leaves the others live.
@@ -79,7 +82,7 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
     case 'releaseMessage':
     case 'takeOverMessage':
       return intent.messageId;
-    case 'removeClaudeAccount':
+    case 'removeAccount':
     case 'signInAccount':
     case 'useAccount':
       return intent.accountId;

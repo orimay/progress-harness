@@ -5,7 +5,7 @@
  * they print (and, for Claude Code, of what the installed CLI carries on disk — it has no model
  * listing command at all, see `claudeHelpListsModels`).
  */
-import type { EffortLevel, ModelInfo, ProfileBackend } from '../shared/protocol.ts';
+import type { EffortLevel, ModelInfo } from '../shared/protocol.ts';
 
 /** Curated known specs for the models our user-base hits most — used to annotate CLI rows that
  *  report only an id, and to enrich the fallback roster. Confidence matters: only specs we're
@@ -109,31 +109,6 @@ const KNOWN: Record<
   },
 };
 
-/** Effort levels Claude Code reports for every model that supports them (Haiku carries none).
- *  Stamped on the FALLBACK claude roster too, so the annotated sample shows the real effort story
- *  even when the CLI was never reachable — never a roster that hides support the models have. */
-const CLAUDE_FALLBACK_EFFORT: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-
-/** Fallback roster used only when a CLI can't be profiled; clearly labelled `source: 'fallback'`. */
-export const FALLBACK_MODELS: Record<ProfileBackend, ModelInfo[]> = {
-  claude: [
-    { id: 'claude-fable-5', effortLevels: CLAUDE_FALLBACK_EFFORT },
-    { id: 'claude-opus-5', effortLevels: CLAUDE_FALLBACK_EFFORT },
-    { id: 'claude-sonnet-5', effortLevels: CLAUDE_FALLBACK_EFFORT },
-    { id: 'claude-haiku-4-5-20251001' },
-    { id: 'claude-opus-4-6', effortLevels: CLAUDE_FALLBACK_EFFORT },
-    { id: 'claude-sonnet-4-6', effortLevels: CLAUDE_FALLBACK_EFFORT },
-  ].map(m => enrich(m, 'claude')),
-  opencode: [
-    'claude-sonnet-4-6',
-    'claude-sonnet-4-5',
-    'claude-opus-4-6',
-    'grok-code-fast',
-    'gpt-5.2',
-    'gpt-5.1',
-  ].map(id => enrich({ id }, 'opencode')),
-};
-
 const HEADER_WORDS = /^(Model|Id|id|Name|Provider|Price|Pricing|Context|Cost|Token)\b/;
 const SEPARATOR_CELL = /^:?-{3,}:?$/;
 
@@ -142,7 +117,7 @@ const SEPARATOR_CELL = /^:?-{3,}:?$/;
  *  here prints one; `claude models list` is not a command), and bare id lists. Prose is never a model: a row only counts when it actually carries a model id
  *  (backticked or `looksLikeModelId`), so "I'm", "Ready", "Custom…" sentences can't pollute the
  *  roster. */
-export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[] {
+export function parseModels(stdout: string, provider: string): ModelInfo[] {
   const out: ModelInfo[] = [];
   const seen = new Set<string>();
   const push = (m: ModelInfo | null) => {
@@ -155,7 +130,7 @@ export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[
   // 1) Whole document as JSON (single-line or multi-line `{ "models": [...] }`).
   const doc = parseModelsDocument(stdout);
   if (doc.length) {
-    for (const rec of doc) push(recordToModel(rec, backend));
+    for (const rec of doc) push(recordToModel(rec, provider));
     return out;
   }
 
@@ -177,19 +152,19 @@ export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[
     if (!rec && line.startsWith('[')) {
       try {
         for (const item of JSON.parse(line) as unknown[])
-          push(recordToModel(item as Record<string, unknown>, backend));
+          push(recordToModel(item as Record<string, unknown>, provider));
         continue;
       } catch {
         /* fallback to text */
       }
     }
     if (rec) {
-      push(recordToModel(rec, backend));
+      push(recordToModel(rec, provider));
       continue;
     }
     // Markdown table: `| Fable 5 | `claude-fable-5` |` — pull the backticked id + label cell.
     if (line.includes('|')) {
-      push(markdownRowToModel(line, backend));
+      push(markdownRowToModel(line, provider));
       continue;
     }
     // Bare list: the whole line (or its leading token) is the id.
@@ -201,7 +176,7 @@ export function parseModels(stdout: string, backend: ProfileBackend): ModelInfo[
     const rest = w.slice(w.indexOf(tokens[0]) + tokens[0].length);
     const ctx = firstNumberLike(rest);
     const maxOut = secondNumberLike(rest);
-    push(enrich({ id, contextWindow: ctx, maxOutput: maxOut }, backend));
+    push(enrich({ id, contextWindow: ctx, maxOutput: maxOut }, provider));
   }
   return out;
 }
@@ -227,7 +202,7 @@ function parseModelsDocument(stdout: string): Record<string, unknown>[] {
 }
 
 /** Pull a model row out of a markdown table row: backticked id + human label cell. */
-function markdownRowToModel(line: string, backend: ProfileBackend): ModelInfo | null {
+function markdownRowToModel(line: string, provider: string): ModelInfo | null {
   const cells = line
     .split('|')
     .map(c => c.trim())
@@ -250,14 +225,14 @@ function markdownRowToModel(line: string, backend: ProfileBackend): ModelInfo | 
     else if (label === undefined && token && !HEADER_WORDS.test(token)) label = cell;
   }
   if (!id || !looksLikeModelId(id)) return null;
-  return enrich({ id, label }, backend);
+  return enrich({ id, label }, provider);
 }
 
 function unwrap(v: string): string {
   return v.replace(/^`(.*)`$/, '$1').trim();
 }
 
-function recordToModel(rec: Record<string, unknown>, backend: ProfileBackend): ModelInfo | null {
+function recordToModel(rec: Record<string, unknown>, provider: string): ModelInfo | null {
   if (!rec || typeof rec !== 'object') return null;
   const id = firstString(rec, ['id', 'model', 'name', 'model_id']);
   if (!id || !looksLikeModelId(id)) return null;
@@ -283,7 +258,7 @@ function recordToModel(rec: Record<string, unknown>, backend: ProfileBackend): M
       ]),
       pricing: pricingOf(rec),
     },
-    backend,
+    provider,
   );
 }
 
@@ -297,7 +272,8 @@ export function catalogCapabilities(id: string): string[] | undefined {
   return KNOWN[id]?.capabilities;
 }
 
-export function enrich(info: ModelInfo, backend: ProfileBackend): ModelInfo {
+/** `provider`: who serves a model whose id names no vendor. */
+export function enrich(info: ModelInfo, provider: string): ModelInfo {
   const known = KNOWN[info.id];
   info.label ??= known?.label ?? derivedLabel(info.id);
   info.provider ??= info.id.toLowerCase().includes('claude')
@@ -306,21 +282,21 @@ export function enrich(info: ModelInfo, backend: ProfileBackend): ModelInfo {
       ? 'xAI'
       : info.id.toLowerCase().startsWith('gpt') || info.id.startsWith('o')
         ? 'OpenAI'
-        : backend;
+        : provider;
   // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   if (!info.contextWindow) info.contextWindow = known?.contextWindow;
   // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
   if (!info.maxOutput) info.maxOutput = known?.maxOutput;
   if (info.pricing?.input == null && info.pricing?.output == null && known?.pricing)
     info.pricing = known.pricing;
-  const caps = known?.capabilities ?? heuristicCaps(info.id, backend);
+  const caps = known?.capabilities ?? heuristicCaps(info.id, provider);
   info.capabilities = Array.from(new Set([...(info.capabilities ?? []), ...caps]));
   return info;
 }
 
-function heuristicCaps(id: string, backend: ProfileBackend): string[] {
+function heuristicCaps(id: string, provider: string): string[] {
   const s = id.toLowerCase();
-  if (backend === 'claude' || s.includes('claude')) {
+  if (provider === 'Anthropic' || s.includes('claude')) {
     const caps = ['tool use', 'vision', 'extended thinking'];
     if (!s.includes('haiku')) caps.push('computer use');
     return caps;
@@ -406,10 +382,10 @@ function pricingOf(rec: Record<string, unknown>): undefined | { input?: number; 
 }
 /** A price in USD per 1M tokens, including 0 (free models report 0/0, which the dashboard shows as
  *  "free" rather than hiding — a free model with no price reads as an unknown, not as $0). */
-function optPriceNum(v: unknown): number | undefined {
+export function optPriceNum(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
 }
-function num(v: unknown): number | undefined {
+export function num(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
 }
 
@@ -436,7 +412,7 @@ function tokensToNumber(digits: string, unit: string): number {
 
 /** A human name for an id the CLI reported bare (`claude-opus-4-8` -> "Claude Opus 4.8"). Derived,
  *  never a lookup table, so a model that shipped after this file still reads like a name. */
-function derivedLabel(id: string): string | undefined {
+export function derivedLabel(id: string): string | undefined {
   const bare = id.slice(id.indexOf('/') + 1);
   const wide = /\[1m\]$/.test(bare);
   const m = /^claude-([a-z][a-z0-9]*)-(\d+(?:-\d+)*)/.exec(bare.replace(/\[1m\]$/, ''));
@@ -452,120 +428,13 @@ function derivedLabel(id: string): string | undefined {
   return wide ? `${label} (1M context)` : label;
 }
 
-/** Parse `opencode models --verbose`: each model is an id line followed by a top-level JSON object
- *  carrying its real name, limits, cost and capabilities. Parsed as records rather than run through
- *  `parseModels` so the capabilities are the ones opencode reports, not guessed from the id. */
-export function parseOpencodeVerbose(stdout: string): ModelInfo[] {
-  const out: ModelInfo[] = [];
-  const seen = new Set<string>();
-  const lines = stdout.split(/\r?\n/);
-  let buf: null | string[] = null;
-  for (const line of lines) {
-    if (buf === null) {
-      if (line === '{') buf = [line];
-      continue;
-    }
-    buf.push(line);
-    if (line !== '}') continue;
-    const rec = tryJson(buf.join('\n'));
-    buf = null;
-    const model = rec ? verboseRecordToModel(rec) : null;
-    if (model && !seen.has(model.id)) {
-      seen.add(model.id);
-      out.push(model);
-    }
-  }
-  return out;
-}
-
-function tryJson(text: string): null | Record<string, unknown> {
+export function tryJson(text: string): null | Record<string, unknown> {
   try {
     const v = JSON.parse(text) as unknown;
     return v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
   } catch {
     return null;
   }
-}
-
-function verboseRecordToModel(rec: Record<string, unknown>): ModelInfo | null {
-  const id = typeof rec.id === 'string' ? rec.id : '';
-  const providerID = typeof rec.providerID === 'string' ? rec.providerID : '';
-  if (!id) return null;
-  const full = providerID ? `${providerID}/${id}` : id;
-  if (!looksLikeModelId(full)) return null;
-  const limit = (rec.limit ?? {}) as Record<string, unknown>;
-  const cost = (rec.cost ?? {}) as Record<string, unknown>;
-  const caps = (rec.capabilities ?? {}) as Record<string, unknown>;
-  const capIn = (caps.input ?? {}) as Record<string, unknown>;
-  const capabilities = [
-    caps.toolcall === true ? 'tool use' : '',
-    capIn.image === true ? 'vision' : '',
-    caps.reasoning === true ? 'extended thinking' : '',
-    caps.attachment === true ? 'attachments' : '',
-  ].filter(Boolean);
-  const input = optPriceNum(cost.input);
-  const output = optPriceNum(cost.output);
-  // opencode's per-model `variants` ARE its effort levels (`--variant <name>`, "provider-specific
-  // reasoning effort"): each model reports its own names, and `{}` means the model has none.
-  const variants =
-    rec.variants && typeof rec.variants === 'object'
-      ? Object.keys(rec.variants as Record<string, unknown>)
-      : [];
-  return {
-    id: full,
-    label: typeof rec.name === 'string' && rec.name ? rec.name : derivedLabel(full),
-    provider: providerID || undefined,
-    capabilities: capabilities.length ? capabilities : undefined,
-    contextWindow: num(limit.context),
-    maxOutput: num(limit.output),
-    pricing: input != null || output != null ? { input, output } : undefined,
-    available: rec.status === undefined || rec.status === 'active',
-    ...(variants.length ? { effortLevels: variants } : {}),
-  };
-}
-
-/**
- * Effort levels Claude Code reports PER MODEL. Claude Code has no models command, but its
- * control protocol does answer an `initialize` request with a `models` array whose rows carry
- * `supportsEffort` / `supportedEffortLevels` (Haiku, for instance, carries neither). The keys are
- * both the row's `value` and its `resolvedModel`, each also normalised, so a roster id like
- * `claude-fable-5` matches the `claude-fable-5[1m]` row and a dated id matches its alias.
- */
-export function parseClaudeEffortLevels(stdout: string): Map<string, EffortLevel[]> {
-  const out = new Map<string, EffortLevel[]>();
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line.includes('supportedEffortLevels')) continue;
-    const frame = tryJson(line);
-    const rows = findModelRows(frame);
-    for (const row of rows) {
-      const levels = Array.isArray(row.supportedEffortLevels)
-        ? row.supportedEffortLevels.filter((l): l is string => typeof l === 'string' && !!l)
-        : [];
-      if (!levels.length || row.supportsEffort !== true) continue;
-      for (const key of [row.value, row.resolvedModel]) {
-        if (typeof key !== 'string' || !key || key === 'default') continue;
-        out.set(key, levels);
-        out.set(normalizeModelId(key), levels);
-      }
-    }
-  }
-  return out;
-}
-
-/** Depth-first hunt for the `models` array in a control-protocol frame (its nesting is the CLI's). */
-function findModelRows(frame: unknown): Record<string, unknown>[] {
-  if (!frame || typeof frame !== 'object') return [];
-  const rec = frame as Record<string, unknown>;
-  const models = rec.models;
-  if (Array.isArray(models)) {
-    const rows = models.filter((m): m is Record<string, unknown> => !!m && typeof m === 'object');
-    if (rows.length) return rows;
-  }
-  for (const v of Object.values(rec)) {
-    const found = findModelRows(v);
-    if (found.length) return found;
-  }
-  return [];
 }
 
 /** `claude-fable-5[1m]` / `claude-haiku-4-5-20251001` -> the plain model id they are the same model as. */
@@ -586,83 +455,3 @@ export function withEffortLevels(
   });
 }
 
-/** Does the installed Claude Code actually HAVE a model-listing command? Claude Code 2.1.x does
- *  NOT: `claude models list` is read as a PROMPT and starts a real session (it hangs past any
- *  probe timeout and bills tokens), so the roster must never be probed without checking `--help`
- *  first. Kept as a check rather than a constant so a CLI that grows the command starts winning. */
-export function claudeHelpListsModels(help: string): boolean {
-  const commands = help.slice(help.search(/^Commands:/m));
-  return /^\s{2,}models\b/m.test(commands);
-}
-
-const NON_MODEL_CLAUDE_FAMILIES = new Set(['code', 'desktop', 'instant']);
-
-/** Model ids the installed Claude Code binary itself carries. Claude Code has no listing command,
- *  so this IS reading the installed CLI: the ids move when the CLI is updated, which is the whole
- *  point (a hand-typed roster is what went stale and lost Fable 5.1). */
-export function extractClaudeModelIds(blob: string): string[] {
-  const found = new Set<string>();
-  for (const m of blob.matchAll(/claude-[a-z][a-z0-9]*-\d+(?:-\d+)*/g)) {
-    const id = m[0];
-    const family = id.split('-')[1];
-    if (!NON_MODEL_CLAUDE_FAMILIES.has(family)) found.add(id);
-  }
-  // A dated id (`claude-opus-4-1-20250805`) is the same model as its undated alias; keep one row.
-  const ids = [...found].filter(id => {
-    const undated = id.replace(/-\d{8}$/, '');
-    return undated === id || !found.has(undated);
-  });
-  return ids.sort((a, b) => compareVersionsDesc(a, b) || a.localeCompare(b));
-}
-
-function versionTuple(id: string): number[] {
-  return (id.match(/\d+/g) ?? []).map(Number);
-}
-
-function compareVersionsDesc(a: string, b: string): number {
-  const va = versionTuple(a);
-  const vb = versionTuple(b);
-  for (let i = 0; i < Math.max(va.length, vb.length); i++) {
-    const d = (vb[i] ?? -1) - (va[i] ?? -1);
-    if (d) return d;
-  }
-  return 0;
-}
-
-/** Model options Claude Code cached for THIS account (`~/.claude.json`). This is where the Fable
- *  family lives — including entries the CLI marks unusable, e.g. Fable 5.1 on a build too old for
- *  it, which we surface disabled with the CLI's own reason instead of hiding or faking it. */
-export function parseClaudeAccountOptions(configJson: string): ModelInfo[] {
-  const cfg = tryJson(configJson);
-  const raw = cfg?.additionalModelOptionsCache;
-  if (!Array.isArray(raw)) return [];
-  const out: ModelInfo[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') continue;
-    const rec = item as Record<string, unknown>;
-    const id = typeof rec.value === 'string' ? rec.value.trim() : '';
-    if (!id) continue;
-    const label = typeof rec.label === 'string' ? rec.label.trim() : undefined;
-    const note = typeof rec.description === 'string' ? rec.description.trim() : undefined;
-    out.push({ ...enrich({ id, label }, 'claude'), note, available: rec.disabled !== true });
-  }
-  return out;
-}
-
-/** The Claude roster: the account's own options first, then every model id the installed CLI
- *  carries, with anything the CLI reports as unusable sorted last (so it is visible but never the
- *  default pick). Rows are deduplicated on the NORMALIZED id, because the account options carry
- *  context-window markers the binary's ids do not (`claude-fable-5[1m]` is the account's own entry
- *  for the same model the binary calls `claude-fable-5`) — listing both would read as two models.
- *  The account's row wins, since it is the one carrying the CLI's label and description. */
-export function claudeRoster(accountOptions: ModelInfo[], binaryIds: string[]): ModelInfo[] {
-  const out: ModelInfo[] = [];
-  const seen = new Set<string>();
-  for (const m of [...accountOptions, ...binaryIds.map(id => enrich({ id }, 'claude'))]) {
-    const key = normalizeModelId(m.id);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(m);
-  }
-  return [...out.filter(m => m.available !== false), ...out.filter(m => m.available === false)];
-}

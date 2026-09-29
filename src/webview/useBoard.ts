@@ -16,7 +16,7 @@ import {
   type LaneStep,
   type ModelInfo,
   type Profile,
-  type ProfileBackend,
+
   TrackerRootKind,
   type TrackerRootOption,
   type WebviewIntent,
@@ -48,7 +48,7 @@ export function backendOk(
 ): boolean {
   const p = dev?.profiles.find(x => x.name === profile);
   if (!p) return false;
-  return p.backend === 'claude' || (dev?.opencodeAvailable ?? false);
+  return dev?.backends.find(b => b.id === p.backend)?.path != null;
 }
 
 /**
@@ -672,8 +672,8 @@ export function runningStep(
   return at === -1 ? undefined : at;
 }
 
-export function backendLabel(backend: ProfileBackend): string {
-  return backend === 'claude' ? 'Claude Code CLI' : 'opencode CLI';
+export function backendLabel(dev: BoardSnapshot['dev'] | undefined, backend: string): string {
+  return `${dev?.backends.find(b => b.id === backend)?.label ?? backend} CLI`;
 }
 
 /** What a profile is called ON SCREEN. Never its stored key: a profile IS an account, so it reads
@@ -689,9 +689,9 @@ export function profileLabel(p: Profile | undefined): string {
  * account. Pure so the rendering has no decisions left in it — the panel only paints these rows.
  *
  * Grouping is derived from the wire, never re-discovered: `dev.accounts` already holds only the
- * CLIs that are installed (see `enumerateAccounts`), so an absent group means an absent tool rather
+ * CLIs that are installed (see `discoverAccounts`), so an absent group means an absent tool rather
  * than a UI branch. A row is `inUse` when a stored profile resolves to that account, matched BOTH
- * by the stored key and by (backend, claudeConfigDir) — the second clause is what makes a profile
+ * by the stored key and by (backend, configDir) — the second clause is what makes a profile
  * from the tool-first era (a typed name, no account) show up on the row of the account it has
  * always actually run as, instead of appearing to have vanished.
  */
@@ -715,7 +715,7 @@ export interface AccountRow {
 }
 
 export interface AccountGroup {
-  backend: ProfileBackend;
+  backend: string;
   /** The CLI's name, e.g. "Claude Code CLI". */
   label: string;
   rows: AccountRow[];
@@ -733,7 +733,7 @@ export function accountGroups(
       p =>
         p.name === account.id ||
         (p.backend === account.backend &&
-          (p.claudeConfigDir ?? '') === (account.claudeConfigDir ?? '')),
+          (p.configDir ?? '') === (account.configDir ?? '')),
     );
     const row: AccountRow = {
       account,
@@ -749,7 +749,7 @@ export function accountGroups(
     else
       groups.push({
         backend: account.backend,
-        label: backendLabel(account.backend),
+        label: backendLabel(dev, account.backend),
         rows: [row],
       });
   }
@@ -787,7 +787,7 @@ export function priceLabel(m: ModelInfo | undefined): string {
 /** Models a backend's CLI actually offers (with specs); falls back to stored profile models. */
 export function modelChoicesFor(
   dev: BoardSnapshot['dev'] | undefined,
-  backend: ProfileBackend,
+  backend: string,
 ): ModelInfo[] {
   return dev?.modelChoices.find(m => m.backend === backend)?.models ?? [];
 }
@@ -879,7 +879,7 @@ export function modelBadges(
 /** True when a backend's roster came from the fallback (CLI unreachable) rather than the live CLI. */
 export function fallbackChoice(
   dev: BoardSnapshot['dev'] | undefined,
-  backend: ProfileBackend,
+  backend: string,
 ): boolean {
   return (
     dev?.modelChoices.find(m => m.backend === backend)?.source === 'fallback'

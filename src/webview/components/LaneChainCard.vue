@@ -135,6 +135,7 @@
       <LaneStepRow
         v-for="r in rows"
         :key="r.index"
+        :dev="dev"
         :role="role"
         :lane="lane"
         :index="r.index"

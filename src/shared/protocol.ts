@@ -83,18 +83,27 @@ export interface McpAccount {
  */
 export type EffortLevel = string;
 
-/** What engine the profile's workers run through. */
-export type ProfileBackend = 'claude' | 'opencode';
+/** What engine the profile's workers run through: an agent backend's id (`backends/`). */
+export type ProfileBackend = string;
+
+/** One agent CLI the extension knows, as the panel needs it. */
+export interface BackendView {
+  id: ProfileBackend;
+  /** How the panel names the CLI. */
+  label: string;
+  /** Where its binary resolved; null when it is not on this machine. */
+  path: null | string;
+  /** Whether the panel can add accounts to it (and sign them in). */
+  addsAccounts: boolean;
+}
 
 /**
- * A provider account this extension may run workers as. No secrets are stored by the extension:
- * `claude` runs through the official CLI with a signed-in Claude Code credential profile
- * (`claude -p --profile <name>`); `opencode` runs through the installed opencode CLI and its own
- * auth (`opencode run`).
+ * A provider account this extension may run workers as, through its backend's installed CLI and
+ * that CLI's own sign-in. No secrets are stored by the extension.
  */
 export interface Profile {
   /**
-   * The account's stable id (`claude:default`, `claude:<credential-profile>`, `opencode`), DERIVED
+   * The account's stable id (`claude:default`, `claude:<config-dir-name>`, `opencode`), DERIVED
    * from the account — never typed by the user. It stays the join key for `RoleBinding.profile` and
    * `progressHarness.activeProfile`, which is exactly why it is the id and not the email: an email
    * is a label that can change, and a binding pointing at a renamed key would stop resolving.
@@ -103,16 +112,15 @@ export interface Profile {
    */
   name: string;
   backend: ProfileBackend;
-  /** Claude config directory this profile runs as — the value of `CLAUDE_CONFIG_DIR` for its
-   *  workers (`''` = the CLI's own default config, i.e. the account it is signed in as right now).
-   *  Only for `claude`. This is the ONLY mechanism the installed CLI has for a second account:
-   *  there is no `--profile` flag (running one prints `unknown option '--profile'`). */
-  claudeConfigDir?: string;
+  /** The config directory holding this account's sign-in, for a CLI that keeps one account per
+   *  directory (`''` = the CLI's own default config). Stored as `claudeConfigDir` before it was
+   *  backend-neutral; `loadProfiles` reads either. */
+  configDir?: string;
   /** Model ids this profile offers to the per-role pickers. Empty = the CLI's live roster, which is
    *  the normal case now: model and effort are per-lane settings, not part of profile identity. */
   models: string[];
-  /** The account identity this profile runs as, as the CLI reports it (email, or the opencode
-   *  sign-in's label). Display only — `name`/`claudeProfile` are what resolve and run. */
+  /** The account identity this profile runs as, as the CLI reports it. Display only — `name` and
+   *  `configDir` are what resolve and run. */
   account?: string;
 }
 
@@ -120,9 +128,8 @@ export interface Profile {
  * One account this machine can run workers as, discovered — not configured. The Profiles surface is
  * built entirely out of these: one group per DETECTED CLI, one row per account inside it.
  *
- * The two backends report different things and this type does not flatten the difference: `claude`
- * rows carry a real user identity (email) and a `claudeProfile` to run with, while `opencode` has
- * exactly one row because its auth store holds provider credentials and no user account at all.
+ * Backends report different things and this type does not flatten the difference: one may carry
+ * a real user identity (email) per config directory, another a single sign-in with no user at all.
  * `detail` is where the row came from, in plain words, and it is what the row's tooltip says.
  */
 export interface DiscoveredAccount {
@@ -133,9 +140,9 @@ export interface DiscoveredAccount {
   label: string;
   /** Where this account came from, in the user's words — shown as the row's tooltip. */
   detail: string;
-  /** Claude config directory to run as — the `CLAUDE_CONFIG_DIR` value (`''` = the CLI's own
-   *  default config). claude only. */
-  claudeConfigDir?: string;
+  /** The config directory to run as (`''` = the CLI's own default), for a CLI that keeps one
+   *  account per directory. */
+  configDir?: string;
   /**
    * WHETHER THE ACCOUNT IS ACTUALLY SIGNED IN, as its CLI answers it (`claude auth status`), not as
    * its config file implies. `undefined` = not asked yet; `unknown` = asked and could not be told.
@@ -434,7 +441,7 @@ export type WebviewIntentBody =
    * executing gets the note pushed into the running worker (see `StepState.fromUser` in the
    * tracker's `step.ts`, which is what makes the notice fire for a caller that is not a lane).
    */
-  | { type: 'addClaudeAccount' }
+  | { type: 'addAccount'; backend: ProfileBackend }
   | ({ type: 'addTaskContext'; taskId: string; note: string } & SelectionFlag)
   /**
    * The USER rewrites or removes one context note on a task, addressed by the `dx……` handle
@@ -611,11 +618,11 @@ export type WebviewIntentBody =
    * work log stays, and Reopen puts it back in the queue.
    */
   | { type: 'stopTask'; taskId: string }
-  | { type: 'pickOpencode' }
+  | { type: 'pickBin'; backend: ProfileBackend }
   /** Re-read which services each `mcp` lane account has connected. */
   | { type: 'reloadMcp' }
   | { type: 'refreshAccounts' }
-  | { type: 'removeClaudeAccount'; accountId: string }
+  | { type: 'removeAccount'; accountId: string }
   /**
    * THE USER BRINGS A TASK BACK — off `done`, off `archive`, off `feedback` and into `open`, where
    * the router can serve it again.
@@ -991,10 +998,8 @@ export interface BoardSnapshot {
     /** True until discovery has landed — the model pickers are disabled (and show a placeholder)
      *  rather than inviting clicks against the not-yet-profiled sample. */
     modelsLoading: boolean;
-    /** Whether the opencode binary resolves on this machine. */
-    opencodeAvailable: boolean;
-    /** Resolved path to the opencode binary (automatic lookup or the user-picked one); null when missing. */
-    opencodePath: null | string;
+    /** Every agent CLI the extension can run, found on this machine or not. */
+    backends: BackendView[];
     /** Whether the dedicated validate pass is enabled (a `validate` role is bound). */
     validateEnabled: boolean;
     /** Automatic gate watcher on (work spawns without pressing buttons). */

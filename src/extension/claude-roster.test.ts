@@ -4,7 +4,7 @@ import {
   claudeRoster,
   extractClaudeModelIds,
   parseClaudeAccountOptions,
-} from './model-catalog.ts';
+} from './backends/claude-models.ts';
 
 /**
  * The Claude roster path, against output captured from THIS machine on 2026-09-15.

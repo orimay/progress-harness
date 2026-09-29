@@ -169,14 +169,14 @@ describe('where the probe is called from', () => {
   const host = readFileSync(join(__dirname, 'index.ts'), 'utf8');
 
   it('refines a hold that is already taken', () => {
-    expect(host).toContain('void timeOpencodeCap(opts.assignment, opts.limit);');
+    expect(host).toContain('void timeCap(opts.assignment, opts.limit);');
     expect(host.indexOf('const hold = noteSessionLimit({ profile')).toBeLessThan(
-      host.indexOf('void timeOpencodeCap('),
+      host.indexOf('void timeCap('),
     );
   });
 
-  it('asks only for opencode, and only when the CLI named no reset', () => {
-    expect(host).toContain("if (assignment.profile.backend !== 'opencode') return;");
+  it('asks only a backend that has a reset probe, and only when the CLI named no reset', () => {
+    expect(host).toContain('backendFor(assignment.profile).capReset?.(assignment.model)');
     expect(host).toContain('if (limit.resetsAt !== undefined) return;');
   });
 

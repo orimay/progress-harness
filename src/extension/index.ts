@@ -6,7 +6,15 @@ import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
 import { brokerSpec } from './agent-runtime.ts';
 import { scanExtras } from './agent-extras.ts';
-import { BACKENDS, setConfiguredBins } from './backends/index.ts';
+import {
+  type AgentBackend,
+  BACKENDS,
+  backendBin,
+  backendFor,
+  backendOf,
+  findBin,
+  setConfiguredBins,
+} from './backends/index.ts';
 import { type AgentChoice, setAgentChoice } from './plugins.ts';
 import { McpHub, type HubStep } from './mcp-hub.ts';
 import { MCP_SOCKET_ENV, serveRequests } from '../tracker/mcp-broker.ts';
@@ -74,7 +82,7 @@ import {
 } from '../tracker/db/tasks.ts';
 import { registerModelEmbedder } from '../tracker/embed-model.ts';
 import { exclusiveHold } from '../tracker/exclusive.ts';
-import { addedAccountDir } from './accounts.ts';
+import { accountDirName, addedAccountDir } from './accounts.ts';
 import { type ActivityFeed, createActivityFeed } from './activity.ts';
 import {
   activityHistoryPage,
@@ -94,7 +102,7 @@ import {
   shortTaskId,
 } from './agents.ts';
 import { resolveAssignments } from './assignments.ts';
-import { AuthStatusCache } from './auth-status.ts';
+import { type AuthStatus, AuthStatusCache } from './auth-status.ts';
 import { boardReadDelta, type BoardReadFacts, frameDelta } from './board-diagnostics.ts';
 import { createFrameSender, type FrameSender } from './board-frames.ts';
 import {
@@ -104,9 +112,7 @@ import {
   followUpWords,
   taskFromNoteWords,
 } from './capture-intent.ts';
-import { startClaudeLogin } from './claude-login.ts';
 import { cachedFor } from './config-cache.ts';
-import { resolveExecutable } from './exec.ts';
 import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
 import {
@@ -174,11 +180,10 @@ import {
 import { type NotificationFacts, noticesFor, notificationFacts } from './notifications.ts';
 import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
 import {
-  accountDirName,
   activeProfile,
   ALL_ROLES,
-  claudeAccountsRoot,
-  createClaudeAccountDir,
+  configuredBins,
+  createAccountDir,
   DEFAULT_MODELS,
   deleteProfile,
   discoverAccounts,
@@ -192,14 +197,13 @@ import {
   modelsFor,
   modelsLoading,
   moveLaneStep,
-  opencodeCmd,
   pruneExpiredOffSwitches,
   removeLaneStep,
   setActiveProfile,
   saveObservedIncapable,
   setLaneStep,
   setProfileEnabled,
-  setOpencodeBin,
+  setBackendBin,
   useAccount,
 } from './profiles.ts';
 import { stepsFor } from './lane-chains.ts';
@@ -219,7 +223,6 @@ import {
   sessionLimitAdvice,
   sessionLimitLine,
 } from './session-limit.ts';
-import { probeOpencodeReset } from './opencode-reset.ts';
 import {
   classifyJudgeRefusal,
   judgeRunError,
@@ -1254,8 +1257,8 @@ async function runIntent(
   switch (msg.type) {
     case 'acknowledgeNote':
       return acknowledgeNote(msg.noteId).then(queueSnapshotPush);
-    case 'addClaudeAccount':
-      return addClaudeAccount();
+    case 'addAccount':
+      return addAccount(msg.backend);
     case 'addTaskContext':
       return addTaskContext(msg.taskId, msg.note).then(queueSnapshotPush);
     case 'correctTaskNote':
@@ -1384,21 +1387,23 @@ async function runIntent(
       await mcpHub?.refresh();
       break;
     }
-    case 'pickOpencode': {
-      // Let the user hand us the opencode binary when automatic lookup can't find it.
+    case 'pickBin': {
+      // Let the user hand us a CLI's binary when automatic lookup can't find it.
+      const b = backendOf(msg.backend);
       const picked = await vscode.window.showOpenDialog({
         canSelectMany: false,
         canSelectFolders: false,
         canSelectFiles: true,
-        openLabel: 'Use this binary for opencode',
-        title: 'Locate the opencode CLI binary',
+        openLabel: `Use this binary for ${b.label}`,
+        title: `Locate the ${b.label} CLI binary`,
         filters: { Executables: ['*'] },
       });
       if (picked?.[0]) {
-        await setOpencodeBin(picked[0].fsPath);
+        await setBackendBin(b.id, picked[0].fsPath);
+        setConfiguredBins(configuredBins());
         invalidateConfigSection();
         vscode.window.showInformationMessage(
-          `progress-harness: opencode set to ${picked[0].fsPath}`,
+          `progress-harness: ${b.label} set to ${picked[0].fsPath}`,
         );
       }
       return queueSnapshotPush();
@@ -1410,8 +1415,8 @@ async function runIntent(
       return queueSnapshotPush();
     case 'reopenTask':
       return reopenTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
-    case 'removeClaudeAccount':
-      return removeClaudeAccount(msg.accountId);
+    case 'removeAccount':
+      return removeAccount(msg.accountId);
     case 'setActiveProfile':
       await setActiveProfile(msg.name);
       invalidateConfigSection();
@@ -1593,40 +1598,57 @@ async function editGuidanceEntry(entryId: string, tags: string[], text: string):
  * Read through `peek` when a snapshot is built (painting must never spawn a process) and refreshed
  * in the background, so the answer arrives in the NEXT frame rather than holding this one up.
  */
-const authStatus = new AuthStatusCache({ exe: () => resolveExecutable('claude') ?? 'claude' });
+const authCaches = new Map<string, AuthStatusCache>();
+
+/** The sign-in cache for one CLI; none for a CLI whose accounts cannot be signed out. */
+function authFor(backend: string): AuthStatusCache | undefined {
+  const b = backendOf(backend);
+  if (!b.auth) return undefined;
+  let cache = authCaches.get(b.id);
+  if (!cache) {
+    cache = new AuthStatusCache({ exe: () => backendBin(b), probe: b.auth.probe });
+    authCaches.set(b.id, cache);
+  }
+  return cache;
+}
+
+/** The last probe's answer for the account a profile or account row runs as. */
+function peekAuth(a: { backend: string; configDir?: string }): AuthStatus | undefined {
+  return authFor(a.backend)?.peek(a.configDir ?? '');
+}
 
 /** The accounts as discovered, each carrying the last probe's answer. */
 function accountsWithAuth(): DiscoveredAccount[] {
   return discoverAccounts().map(acc => {
-    if (acc.backend !== 'claude') return acc;
-    const status = authStatus.peek(acc.claudeConfigDir ?? '');
+    const status = peekAuth(acc);
     return status ? { ...acc, auth: status.state, authWhy: status.why } : acc;
   });
 }
 
 /**
- * Ask about every claude account, and repaint only if an ANSWER CHANGED. Called from the snapshot
- * path, so the first frame after the panel opens carries whatever was already known and the next
- * one carries the truth; a probe that says the same thing as last time repaints nothing.
+ * Ask about every account that can be signed out, and repaint only if an ANSWER CHANGED. Called
+ * from the snapshot path, so the first frame after the panel opens carries whatever was already
+ * known and the next one carries the truth; a probe that says the same thing as last time repaints
+ * nothing.
  */
 async function refreshAuthStatuses(): Promise<void> {
-  const dirs = new Set(
-    discoverAccounts()
-      .filter(a => a.backend === 'claude')
-      .map(a => a.claudeConfigDir ?? ''),
-  );
+  const seen = new Set<string>();
   let moved = false;
   let cameBack = false;
-  for (const dir of dirs) {
-    const before = authStatus.peek(dir)?.state;
-    const after = await authStatus.get(dir);
+  for (const acc of discoverAccounts()) {
+    const auth = authFor(acc.backend);
+    const dir = acc.configDir ?? '';
+    if (!auth || seen.has(`${acc.backend}\0${dir}`)) continue;
+    seen.add(`${acc.backend}\0${dir}`);
+    const before = auth.peek(dir)?.state;
+    const after = await auth.get(dir);
     if (after.state !== before) moved = true;
     if (before === 'out' && after.state === 'in') cameBack = true;
     // A logged-out account is worth a line in the log the first time it is seen that way: it is
     // the reason every run under it will fail, and the log is where that is looked for afterwards.
     if (after.state === 'out' && before !== 'out') {
       log(
-        `the claude account in ${dir || "the CLI's own config"} is signed OUT — workers and judges running as it will answer "Not logged in". Sign it in from the Profiles panel.`,
+        `the ${backendOf(acc.backend).label} account in ${dir || "the CLI's own config"} is signed OUT — workers and judges running as it will answer "Not logged in". Sign it in from the Profiles panel.`,
       );
     }
   }
@@ -1643,59 +1665,35 @@ async function refreshAuthStatuses(): Promise<void> {
 /**
  * IS THE ACCOUNT BEHIND THIS LANE SIGNED IN? — asked BEFORE a run is started, because a run under a
  * signed-out account is not a run: the CLI answers `Not logged in · Please run /login` and the lane
- * burns a dispatch, a work-log line and a supervisor ruling on it. Measured 2026-09-21 on a judge:
- * 26 calls in two minutes, every one of them that sentence.
+ * burns a dispatch, a work-log line and a supervisor ruling on it.
  *
  * Returns the reason to REFUSE, or `undefined` to go ahead. Only a probe that actually says "out"
  * refuses — `unknown` starts the run, because guessing here would stop working lanes dead.
  */
 async function signedOutReason(assignment: WorkerAssignment<LaneRole>): Promise<string | undefined> {
-  if (assignment.profile.backend !== 'claude') return undefined;
-  const dir = assignment.profile.claudeConfigDir ?? '';
-  const status = await authStatus.get(dir);
+  const auth = authFor(assignment.profile.backend);
+  if (!auth) return undefined;
+  const dir = assignment.profile.configDir ?? '';
+  const status = await auth.get(dir);
   if (status.state !== 'out') return undefined;
-  return `the account it runs as (${assignment.profile.name}${dir ? `, ${dir}` : ''}) is signed out of the Claude CLI — sign it in from the Profiles tab`;
+  return `the account it runs as (${assignment.profile.name}${dir ? `, ${dir}` : ''}) is signed out of the ${backendFor(assignment.profile).label} CLI — sign it in from the Profiles tab`;
 }
 
 /**
- * SIGN AN EXISTING ACCOUNT BACK IN. The same browser round trip as adding one, on a directory that
- * is already there — the half that was missing, and the reason a logged-out account could only be
- * fixed in a terminal (or by adding a second account with the same name).
+ * THE BROWSER SIGN-IN for one account directory, under a cancellable notification. The panel opens
+ * the browser only through here, and every launch names its account in the log that outlives the
+ * window (`log-file.ts`): a sign-in page with no line beside it came from somewhere else.
  */
-async function signInAccount(accountId: string): Promise<void> {
-  const account = discoverAccounts().find(a => a.id === accountId);
-  if (!account || account.backend !== 'claude') {
-    vscode.window.showWarningMessage(
-      `progress-harness: ${accountId} is not a Claude account this panel can sign in.`,
-    );
-    return;
-  }
-  const exe = resolveExecutable('claude');
-  if (!exe) {
-    vscode.window.showErrorMessage(
-      'progress-harness: no claude CLI is on PATH, so there is nothing to sign in with.',
-    );
-    return;
-  }
-  // WHO ASKED FOR THIS BROWSER. USER REPORT, 2026-09-20: a sign-in page appeared and there was no
-  // way to tell whose it was — "I don't even know which profile tries to do it, so i may sign into
-  // a wrong one". The panel opens the browser at exactly two places, this one and
-  // `addClaudeAccount`, and neither left a trace, so a sign-in the panel did NOT open could not be
-  // told apart from one it did. Both now name their account in the log that outlives the window
-  // (`log-file.ts`): a browser with no line beside it came from somewhere else.
-  log(
-    `sign-in requested for the account “${account.label}” (${account.claudeConfigDir || "the CLI's own config"}) — opening the browser`,
-  );
-  const outcome = await vscode.window.withProgress(
-    {
-      cancellable: true,
-      location: vscode.ProgressLocation.Notification,
-      title: `Signing in “${account.label}” — approve it in your browser`,
-    },
+async function browserSignIn(b: AgentBackend, configDir: string, title: string) {
+  const auth = b.auth;
+  const bin = findBin(b);
+  if (!auth || !bin) return undefined;
+  return vscode.window.withProgress(
+    { cancellable: true, location: vscode.ProgressLocation.Notification, title },
     async (progress, token) => {
-      const run = startClaudeLogin({
-        configDir: account.claudeConfigDir ?? '',
-        exe,
+      const run = auth.login({
+        bin,
+        configDir,
         onUrl: () => {
           progress.report({ message: 'Waiting for the browser…' });
         },
@@ -1706,11 +1704,41 @@ async function signInAccount(accountId: string): Promise<void> {
       return run.done;
     },
   );
+}
+
+/**
+ * SIGN AN EXISTING ACCOUNT BACK IN. The same browser round trip as adding one, on a directory that
+ * is already there.
+ */
+async function signInAccount(accountId: string): Promise<void> {
+  const account = discoverAccounts().find(a => a.id === accountId);
+  const b = account && backendOf(account.backend);
+  if (!account || !b?.auth) {
+    vscode.window.showWarningMessage(
+      `progress-harness: ${accountId} is not an account this panel can sign in.`,
+    );
+    return;
+  }
+  if (!findBin(b)) {
+    vscode.window.showErrorMessage(
+      `progress-harness: no ${b.binName} CLI is on PATH, so there is nothing to sign in with.`,
+    );
+    return;
+  }
+  log(
+    `sign-in requested for the account “${account.label}” (${account.configDir || "the CLI's own config"}) — opening the browser`,
+  );
+  const outcome = await browserSignIn(
+    b,
+    account.configDir ?? '',
+    `Signing in “${account.label}” — approve it in your browser`,
+  );
   // Whatever happened, what we knew about this account is now out of date.
-  authStatus.refresh(account.claudeConfigDir ?? '');
+  authFor(b.id)?.refresh(account.configDir ?? '');
   invalidateConfigSection();
   await refreshAuthStatuses();
   await queueSnapshotPush();
+  if (!outcome) return;
   if (outcome.ok) {
     vscode.window.showInformationMessage(
       `progress-harness: “${account.label}” is signed in${outcome.email ? ` as ${outcome.email}` : ''}. Its lanes can run again.`,
@@ -1726,14 +1754,11 @@ async function signInAccount(accountId: string): Promise<void> {
 }
 
 /**
- * ADD A SECOND CLAUDE ACCOUNT — name it, and the browser does the rest.
+ * ADD AN ACCOUNT — name it, and the browser does the rest.
  *
- * Claude Code holds exactly ONE account per config directory and has no flag to pick another
- * (measured on 2.1.275: `claude --profile foo` answers `error: unknown option '--profile'`). So an
- * extra account is an extra config directory, selected at spawn time with `CLAUDE_CONFIG_DIR`.
- * This makes that directory and then runs the sign-in for it: `claude auth login` opens the user's
- * browser, takes the approval back over its own loopback callback and writes the account into the
- * directory — no terminal, no `/login`, nothing to paste (see `startClaudeLogin`).
+ * An extra account is an extra config directory under the CLI's accounts root, selected at spawn
+ * time by the backend. This makes that directory and then runs the CLI's browser sign-in for it:
+ * no terminal, nothing to paste.
  *
  * What the host does NOT do is sign in as anybody. The approval happens in the user's browser as
  * their browser session; this waits for the CLI to exit and then reads one field, the new
@@ -1743,61 +1768,47 @@ async function signInAccount(accountId: string): Promise<void> {
  * leaves a usable account-in-waiting rather than nothing — and the notification hands back the
  * sign-in URL to open by hand when the browser never came up.
  */
-async function addClaudeAccount(): Promise<void> {
+async function addAccount(backend: string): Promise<void> {
+  const b = backendOf(backend);
+  const root = b.auth?.accountsRoot?.();
+  if (!root) return;
   const typed = await vscode.window.showInputBox({
-    title: 'Add a Claude account',
-    prompt: `A name for this account's config directory under ${claudeAccountsRoot()}. It becomes the account's key, so keep it short — "work" is the usual one. Your browser opens next to sign it in.`,
+    title: `Add a ${b.label} account`,
+    prompt: `A name for this account's config directory under ${root}. It becomes the account's key, so keep it short — "work" is the usual one. Your browser opens next to sign it in.`,
     value: 'work',
     validateInput: v =>
       v.trim() === '' ? 'Give the account a name — it is the directory it lives in.' : null,
   });
   if (typed === undefined) return; // dismissed — nothing made, nothing to repaint
   const name = accountDirName(typed);
-  const dir = createClaudeAccountDir(typed);
+  const dir = createAccountDir(b.id, typed);
+  if (!dir) return;
   // The directory exists NOW, so the panel shows its row while the sign-in is still running rather
   // than only after it lands.
   invalidateConfigSection();
   await queueSnapshotPush();
 
-  const exe = resolveExecutable('claude');
-  if (!exe) {
+  if (!findBin(b)) {
     vscode.window.showErrorMessage(
-      `progress-harness: made the config directory ${dir}, but no claude CLI is on PATH to sign it in with.`,
+      `progress-harness: made the config directory ${dir}, but no ${b.binName} CLI is on PATH to sign it in with.`,
     );
     return;
   }
-
-  // The other half of the trace described in `signInAccount`: this launch names its account too.
-  log(`sign-in requested for the new Claude account "${name}" (${dir}) — opening the browser`);
-
-  const outcome = await vscode.window.withProgress(
-    {
-      cancellable: true,
-      location: vscode.ProgressLocation.Notification,
-      title: `Signing in the Claude account "${name}" — approve it in your browser`,
-    },
-    async (progress, token) => {
-      const run = startClaudeLogin({
-        configDir: dir,
-        exe,
-        onUrl: () => {
-          progress.report({ message: 'Waiting for the browser…' });
-        },
-      });
-      token.onCancellationRequested(() => {
-        run.cancel();
-      });
-      return run.done;
-    },
+  log(`sign-in requested for the new ${b.label} account "${name}" (${dir}) — opening the browser`);
+  const outcome = await browserSignIn(
+    b,
+    dir,
+    `Signing in the ${b.label} account "${name}" — approve it in your browser`,
   );
 
   // Whatever happened, the directory may now carry an account — repaint before saying anything.
   invalidateConfigSection();
   await queueSnapshotPush();
+  if (!outcome) return;
 
   if (outcome.ok) {
     vscode.window.showInformationMessage(
-      `progress-harness: Claude account "${name}" is signed in${outcome.email ? ` as ${outcome.email}` : ''}${outcome.org ? ` (${outcome.org})` : ''}. Workers can run as it now — it is in the Profiles panel.`,
+      `progress-harness: ${b.label} account "${name}" is signed in${outcome.email ? ` as ${outcome.email}` : ''}${outcome.org ? ` (${outcome.org})` : ''}. Workers can run as it now — it is in the Profiles panel.`,
     );
     return;
   }
@@ -1810,30 +1821,31 @@ async function addClaudeAccount(): Promise<void> {
 }
 
 /**
- * DELETE AN ADDED CLAUDE ACCOUNT — the profile that runs as it AND the config directory that holds
- * its sign-in, which is the account itself.
+ * DELETE AN ADDED ACCOUNT — the profile that runs as it AND the config directory that holds its
+ * sign-in, which is the account itself.
  *
  * "Stop using" next to it is the reversible one: it drops the profile and leaves the account
- * signed in, one click from being used again. This is the other half the panel was missing —
- * there was no way to get rid of an account added by mistake, or one signed in as the wrong
- * person, short of deleting a directory by hand.
+ * signed in, one click from being used again.
  *
  * It only ever deletes directories the extension made: the path is DERIVED from the account id by
- * `addedAccountDir`, which answers null for the CLI's own sign-in, for opencode and for any name
- * that could climb out of `~/.claude-accounts`. The confirmation is modal and names the account,
- * because the sign-in inside really is destroyed — signing it back in means the browser again.
+ * `addedAccountDir`, which answers null for the CLI's own sign-in and for any name that could climb
+ * out of the accounts root. The confirmation is modal and names the account, because the sign-in
+ * inside really is destroyed — signing it back in means the browser again.
  */
-async function removeClaudeAccount(accountId: string): Promise<void> {
-  const dir = addedAccountDir(claudeAccountsRoot(), accountId);
+async function removeAccount(accountId: string): Promise<void> {
+  const account = discoverAccounts().find(a => a.id === accountId);
+  const b = backendOf(account?.backend ?? accountId.split(':')[0]);
+  const root = b.auth?.accountsRoot?.();
+  const dir = root ? addedAccountDir(root, b.id, accountId) : null;
   if (!dir) {
     vscode.window.showWarningMessage(
-      `progress-harness: ${accountId} is not an account this panel added, so it cannot delete it. The CLI's own sign-in is managed with the CLI (claude auth logout).`,
+      `progress-harness: ${accountId} is not an account this panel added, so it cannot delete it. The CLI's own sign-in is managed with the CLI.`,
     );
     return;
   }
-  const label = discoverAccounts().find(a => a.id === accountId)?.label ?? accountId;
+  const label = account?.label ?? accountId;
   const confirmed = await vscode.window.showWarningMessage(
-    `Delete the Claude account “${label}”?`,
+    `Delete the ${b.label} account “${label}”?`,
     {
       modal: true,
       detail: `Its config directory ${dir} is removed, which signs that account out on this machine. Any role running as it falls back to the default account. Signing it in again means going through the browser again.`,
@@ -1842,13 +1854,13 @@ async function removeClaudeAccount(accountId: string): Promise<void> {
   );
   if (confirmed !== 'Delete account') return; // dismissed — nothing deleted
 
-  const profile = loadProfiles().find(p => p.claudeConfigDir === dir);
+  const profile = loadProfiles().find(p => p.backend === b.id && p.configDir === dir);
   if (profile) await deleteProfile(profile.name);
   rmSync(dir, { force: true, recursive: true });
   invalidateConfigSection();
   await queueSnapshotPush();
   vscode.window.showInformationMessage(
-    `progress-harness: deleted the Claude account “${label}” and its config directory.`,
+    `progress-harness: deleted the ${b.label} account “${label}” and its config directory.`,
   );
 }
 
@@ -2552,22 +2564,20 @@ function holdAccount(
   }
   scheduleLimitWake();
   void queueSnapshotPush();
-  void timeOpencodeCap(opts.assignment, opts.limit);
+  void timeCap(opts.assignment, opts.limit);
   return { hold, standIn: stand.assignment !== undefined };
 }
 
 /**
- * OPENCODE NAMES NO RESET, SO THE GATEWAY IS ASKED FOR ONE — see `opencode-reset.ts` for the wire
- * capture. Runs AFTER the hold is taken and changes only its clock: a cap the CLI stated is a cap
- * whether or not anyone can time it, so every failure here is silent and leaves the 15-minute
- * re-ask in place. Only for opencode, and only when the CLI gave no instant of its own — claude
- * prints its reset in the sentence itself, and a measured header must not overwrite it.
+ * THE CLI NAMED NO RESET, SO ITS BACKEND IS ASKED FOR ONE (`AgentBackend.capReset`). Runs AFTER the
+ * hold is taken and changes only its clock: a cap the CLI stated is a cap whether or not anyone can
+ * time it, so every failure here is silent and leaves the 15-minute re-ask in place. Only when the
+ * CLI gave no instant of its own — a stated reset must not be overwritten by a measured one.
  */
-async function timeOpencodeCap(assignment: WorkerAssignment<LaneRole>, limit: SessionLimit): Promise<void> {
-  if (assignment.profile.backend !== 'opencode') return;
+async function timeCap(assignment: WorkerAssignment<LaneRole>, limit: SessionLimit): Promise<void> {
   if (limit.resetsAt !== undefined) return;
-  const resetsAt = await probeOpencodeReset({ model: assignment.model });
-  if (resetsAt === undefined) return;
+  const reset = await backendFor(assignment.profile).capReset?.(assignment.model);
+  if (!reset) return;
   const profile = assignment.profile.name;
   // Nothing may be resurrected: if the hold has already gone (the reset passed, or the user cleared
   // it), re-noting the cap here would hold an account nobody has seen fail since.
@@ -2577,11 +2587,11 @@ async function timeOpencodeCap(assignment: WorkerAssignment<LaneRole>, limit: Se
     model: assignment.model,
     // The label is what the ROW prints beside the live countdown, so it says where the time came
     // from rather than restating a number that is already ticking two words to its left.
-    limit: { ...limit, resetsAt, resetLabel: "when opencode's gateway says it retries" },
+    limit: { ...limit, resetsAt: reset.at, resetLabel: reset.label },
   });
   log(
-    `session limit [${profile}] opencode gave no reset time, its gateway did: ` +
-      `retry-after puts ${assignment.model} back at ${new Date(hold.until).toISOString()}`,
+    `session limit [${profile}] the CLI gave no reset time, its backend did: ` +
+      `${assignment.model} is back at ${new Date(hold.until).toISOString()}`,
   );
   scheduleLimitWake();
   void queueSnapshotPush();
@@ -2597,8 +2607,8 @@ async function timeOpencodeCap(assignment: WorkerAssignment<LaneRole>, limit: Se
  * configured stand-in instead of spawning into the same wall. The entry ages out like any other
  * probe, so a sign-in the user does in the meantime is picked up without anything being pressed.
  *
- * Claude only, because that is the only backend whose sign-in state this harness can hold. An
- * opencode run that prints an auth error still reaches the judge, exactly as it did before.
+ * Only for a backend whose sign-in state this harness can hold (`AgentBackend.auth`). Any other
+ * run that prints an auth error still reaches the judge.
  */
 function reportSignedOut(
   s: FolderSession,
@@ -2610,12 +2620,13 @@ function reportSignedOut(
     taskId?: string;
   },
 ): boolean {
-  if (opts.assignment.profile.backend !== 'claude') return false;
+  const auth = authFor(opts.assignment.profile.backend);
+  if (!auth) return false;
   const refusal = lockedOutReply(opts.text);
   if (!refusal) return false;
   const profile = opts.assignment.profile.name;
-  const dir = opts.assignment.profile.claudeConfigDir ?? '';
-  authStatus.note(dir, { state: 'out' });
+  const dir = opts.assignment.profile.configDir ?? '';
+  auth.note(dir, { state: 'out' });
   invalidateConfigSection();
   const line =
     `the ${opts.lane} lane's account ${profile} is signed out — it answered "${refusal}"` +
@@ -2647,8 +2658,8 @@ function reportSignedOut(
 }
 
 /**
- * WHICH CLAUDE ACCOUNTS ARE SIGNED OUT RIGHT NOW, as a predicate `pickFor` can ask of any profile
- * in a chain. Every claude profile is probed in one round rather than one at a time, because the
+ * WHICH ACCOUNTS ARE SIGNED OUT RIGHT NOW, as a predicate `pickFor` can ask of any profile
+ * in a chain. Every profile that can be signed out is probed in one round rather than one at a time, because the
  * walk may reach any of them and the probes share a 60-second cache (`auth-status.ts`).
  *
  * ONLY A PROBE THAT SAYS "out" COUNTS. `unknown` — a CLI that could not be run, an answer this
@@ -2658,11 +2669,10 @@ function reportSignedOut(
 async function signedOutSet(profiles: Profile[]): Promise<(profile: Profile) => boolean> {
   const out = new Set<string>();
   await Promise.all(
-    profiles
-      .filter(p => p.backend === 'claude')
-      .map(async p => {
-        if ((await authStatus.get(p.claudeConfigDir ?? '')).state === 'out') out.add(p.name);
-      }),
+    profiles.map(async p => {
+      const auth = authFor(p.backend);
+      if (auth && (await auth.get(p.configDir ?? '')).state === 'out') out.add(p.name);
+    }),
   );
   return profile => out.has(profile.name);
 }
@@ -3714,7 +3724,7 @@ async function readTaskRun(
       taskId: worked.workedTaskId ?? taskId,
       result: worked,
       backend: runnable.profile.backend,
-      configDir: runnable.profile.claudeConfigDir,
+      configDir: runnable.profile.configDir,
       judge: judgeFor(s, harness.assignments, harness, {
         lane: 'task',
         taskId: worked.workedTaskId ?? taskId,
@@ -3891,7 +3901,7 @@ async function readValidateRun(
       taskId,
       result: ran,
       backend: runnable.profile.backend,
-      configDir: runnable.profile.claudeConfigDir,
+      configDir: runnable.profile.configDir,
       judge: judgeFor(s, harness.assignments, harness, { lane: 'validate', taskId }),
       judgeAssignment: judgeAssignment(harness.assignments),
       held: 'validating',
@@ -4770,8 +4780,12 @@ function readConfigSection(): {
       observedIncapable: loadObservedIncapable(),
       activeProfile: activeProfile(),
       accounts: accountsWithAuth(),
-      opencodeAvailable: opencodeCmd() !== null,
-      opencodePath: opencodeCmd(),
+      backends: BACKENDS.map(b => ({
+        id: b.id,
+        label: b.label,
+        path: findBin(b),
+        addsAccounts: !!b.auth?.accountsRoot,
+      })),
       validateEnabled: !!assignments.validate,
       watchEnabled: vscode.workspace
         .getConfiguration('progressHarness')
@@ -4795,11 +4809,7 @@ function loadAgentChoice(): AgentChoice {
 
 function applyAgentChoice(): void {
   setAgentChoice(loadAgentChoice());
-  // `progressHarness.<id>Bin`: the binary the user picked for each CLI.
-  const config = vscode.workspace.getConfiguration('progressHarness');
-  setConfiguredBins(
-    Object.fromEntries(BACKENDS.map(b => [b.id, config.get<string>(`${b.id}Bin`)?.trim() ?? ''])),
-  );
+  setConfiguredBins(configuredBins());
 }
 
 /** Add `name` to, or drop it from, one of the two switch lists. */
@@ -5474,7 +5484,7 @@ function startMcpHub(): void {
     cwd: dir,
     signedOut: profile => {
       const p = loadProfiles().find(x => x.name === profile);
-      return p?.backend === 'claude' && authStatus.peek(p.claudeConfigDir ?? '')?.state === 'out';
+      return !!p && peekAuth(p)?.state === 'out';
     },
     onNeedsUser: actions => void tellUserMcpNeeds(actions),
     log,
@@ -5521,9 +5531,9 @@ async function tellUserMcpNeeds(actions: string[]): Promise<void> {
     .map(a => /^sign in to account "(.+)"$/.exec(a)?.[1])
     .map(name => profiles.find(p => p.name === name))
     .map(p =>
-      p?.backend === 'claude'
+      p && authFor(p.backend)
         ? discoverAccounts().find(
-            a => a.backend === 'claude' && (a.claudeConfigDir ?? '') === (p.claudeConfigDir ?? ''),
+            a => a.backend === p.backend && (a.configDir ?? '') === (p.configDir ?? ''),
           )
         : undefined,
     )

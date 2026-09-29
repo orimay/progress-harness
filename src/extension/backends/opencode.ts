@@ -1,12 +1,18 @@
 /** opencode (`opencode run`). No per-run tool flags: a run's tool policy is held by its prompt alone. */
 import { randomUUID } from 'crypto';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import type { DiscoveredAccount } from '../../shared/protocol.ts';
 import { OpencodeSession } from '../../tracker/mcp-broker.ts';
 import { opencodeSkills } from '../agent-extras.ts';
+import { probeOpencodeReset } from '../opencode-reset.ts';
 import { opencodeSpawnEnv } from '../plugins.ts';
+import { discoverOpencodeModels, OPENCODE_FALLBACK_MODELS } from './opencode-models.ts';
 import type { AgentBackend, StoreQuery } from './types.ts';
+
+/** The id given to the single opencode CLI sign-in. */
+export const OPENCODE_ID = 'opencode';
 
 // opencode keeps every session in ONE sqlite database (tables: session, session_message, message,
 // part, project, project_directory) rather than a file per run — MEASURED 2026-09-17 by reading
@@ -14,9 +20,39 @@ import type { AgentBackend, StoreQuery } from './types.ts';
 const transcriptStore = (q: StoreQuery): string =>
   join(q.home ?? homedir(), '.local', 'share', 'opencode', 'opencode.db');
 
+/**
+ * The providers opencode holds credentials for — the KEYS of its `auth.json`, never the values
+ * (each value is a live API key). This is as close to an "account" as opencode gets: its auth store
+ * has no user identity in it at all.
+ */
+export function opencodeProviders(home = homedir()): string[] {
+  try {
+    const auth = JSON.parse(
+      readFileSync(join(home, '.local', 'share', 'opencode', 'auth.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    return Object.keys(auth);
+  } catch {
+    return [];
+  }
+}
+
+/** opencode reports NO user account: its `auth.json` is `{ <provider>: { type, key } }`. So it gets
+ *  exactly ONE row, labelled with the providers it is signed in to, and the row says so in words
+ *  rather than inventing a person-shaped account. */
+export function opencodeAccount(providers: string[]): DiscoveredAccount {
+  return {
+    backend: 'opencode',
+    id: OPENCODE_ID,
+    label: 'opencode CLI sign-in',
+    detail: providers.length
+      ? `opencode reports no user account, only the providers it is signed in to: ${providers.join(', ')}`
+      : 'opencode reports no user account, and it is not signed in to any provider yet',
+  };
+}
+
 export const opencodeBackend: AgentBackend = {
   id: 'opencode',
-  label: 'OpenCode',
+  label: 'opencode',
   binName: 'opencode',
   binEnv: 'OPENCODE_BIN',
 
@@ -74,4 +110,16 @@ export const opencodeBackend: AgentBackend = {
 
   // opencode also reads claude's skill folders; its own list names everything it would offer.
   listSkills: bin => opencodeSkills(bin),
+
+  fallbackModels: OPENCODE_FALLBACK_MODELS,
+  discoverModels: discoverOpencodeModels,
+
+  accounts: () => [opencodeAccount(opencodeProviders())],
+  legacyAccountId: () => OPENCODE_ID,
+
+  // The CLI prints only `Rate limit exceeded`; the gateway's `retry-after` has the time.
+  async capReset(model) {
+    const at = await probeOpencodeReset({ model });
+    return at === undefined ? undefined : { at, label: "when opencode's gateway says it retries" };
+  },
 };

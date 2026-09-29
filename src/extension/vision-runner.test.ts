@@ -12,7 +12,7 @@ describe('visionCommand', () => {
     name: 'claude:work',
     backend: 'claude',
     models: ['claude-opus-5'],
-    ...(dir ? { claudeConfigDir: dir } : {}),
+    ...(dir ? { configDir: dir } : {}),
   });
 
   it('allows reading a file and the two attachment commands, and nothing else', () => {

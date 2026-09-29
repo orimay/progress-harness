@@ -229,6 +229,11 @@
           "markdownDescription": "Folder the tracker data lives in. Empty = the first workspace folder. The extension manages a local data daemon there on first use.",
           "default": ""
         },
+        "progressHarness.claudeBin": {
+          "type": "string",
+          "markdownDescription": "Explicit path to the Claude Code CLI binary. Leave empty for automatic lookup (PATH plus conventional install dirs). Set from the dashboard's Profiles tab via **Locate Claude Code…**.",
+          "default": ""
+        },
         "progressHarness.opencodeBin": {
           "type": "string",
           "markdownDescription": "Explicit path to the opencode CLI binary. Leave empty for automatic lookup (PATH plus conventional install dirs). Set from the dashboard's Profiles tab via **Locate opencode…**.",

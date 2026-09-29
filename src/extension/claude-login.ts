@@ -20,7 +20,7 @@
  * directly — `claude-login.test.ts` drives it against a stub CLI.
  */
 import { spawn as nodeSpawn } from 'node:child_process';
-import { claudeDirIdentity } from './accounts.ts';
+import { claudeDirIdentity } from './backends/claude-accounts.ts';
 
 /** How long a sign-in may sit unfinished before the child is killed. The browser round trip is
  *  seconds when the user is already signed in there, and minutes when they have to pick an

@@ -97,8 +97,10 @@ describe('a profile switch leaves the model unset', () => {
       observedIncapable: [],
       modelChoices: [],
       modelsLoading: false,
-      opencodeAvailable: false,
-      opencodePath: null,
+      backends: [
+        { id: 'claude', label: 'Claude Code', path: '/usr/local/bin/claude', addsAccounts: true },
+        { id: 'opencode', label: 'opencode', path: null, addsAccounts: false },
+      ],
       validateEnabled: false,
       watchEnabled: true,
       notifications: { allTasksDone: true, responses: true, questions: true },

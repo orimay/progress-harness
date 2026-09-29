@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { STATUS_PILL } from '../status-palette';
   import { computed } from 'vue';
-  import type { LaneRole, LaneStep, ModelInfo, Profile } from '../../shared/protocol.ts';
+  import type { BoardSnapshot, LaneRole, LaneStep, ModelInfo, Profile } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import {
     backendLabel,
@@ -15,6 +15,7 @@
   import ModelEffortPicker from './ModelEffortPicker.vue';
 
   const props = defineProps<{
+    dev: BoardSnapshot['dev'] | undefined;
     role: LaneRole;
     /** Which lane this row belongs to, in the words the screen uses ("task worker"). */
     lane: string;
@@ -76,8 +77,8 @@
       value: p.name,
       label: profileLabel(p),
       detail: props.switchedOff.includes(p.name)
-        ? `${backendLabel(p.backend)} — switched off, so this lane runs its fallback`
-        : backendLabel(p.backend),
+        ? `${backendLabel(props.dev, p.backend)} — switched off, so this lane runs its fallback`
+        : backendLabel(props.dev, p.backend),
     })),
   );
 

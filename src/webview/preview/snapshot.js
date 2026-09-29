@@ -609,7 +609,7 @@
         {
           name: 'default',
           backend: 'claude',
-          claudeConfigDir: '',
+          configDir: '',
           models: [],
           account: 'personal@example.com',
         },
@@ -628,7 +628,7 @@
           id: 'claude:default',
           label: 'personal@example.com',
           detail: 'the account Claude Code is signed in as right now',
-          claudeConfigDir: '',
+          configDir: '',
         },
         {
           backend: 'claude',
@@ -636,7 +636,7 @@
           label: 'work@example-team.com',
           detail:
             'a second Claude account, signed in under its own config directory ~/.claude-accounts/work — workers run as it with CLAUDE_CONFIG_DIR set to that directory',
-          claudeConfigDir: '/Users/you/.claude-accounts/work',
+          configDir: '/Users/you/.claude-accounts/work',
         },
         {
           backend: 'opencode',
@@ -655,8 +655,10 @@
         },
       ],
       modelsLoading: false,
-      opencodeAvailable: true,
-      opencodePath: '/opt/homebrew/bin/opencode',
+      backends: [
+        { id: 'claude', label: 'Claude Code', path: '/usr/local/bin/claude', addsAccounts: true },
+        { id: 'opencode', label: 'opencode', path: '/opt/homebrew/bin/opencode', addsAccounts: false },
+      ],
       validateEnabled: false,
       watchEnabled: true,
       notifications: { allTasksDone: true, responses: true, questions: false },

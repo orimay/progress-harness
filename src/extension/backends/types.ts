@@ -5,7 +5,15 @@
  *
  * Adding a CLI: write one file implementing this, add it to `BACKENDS`.
  */
-import type { EffortLevel, PluginEntry, Profile } from '../../shared/protocol.ts';
+import type {
+  DiscoveredAccount,
+  EffortLevel,
+  ModelInfo,
+  PluginEntry,
+  Profile,
+} from '../../shared/protocol.ts';
+import type { AuthStatus } from '../auth-status.ts';
+import type { LoginRun } from '../claude-login.ts';
 import type { AgentSession, BrokerSpec } from '../../tracker/mcp-broker.ts';
 
 /** A command line to spawn: binary, argv, and env added to the host's. */
@@ -84,6 +92,30 @@ export interface SkillInfo {
   name: string;
 }
 
+/** A roster read off the installed CLI, and where it came from in the user's words. */
+export interface Roster {
+  models: ModelInfo[];
+  note: string;
+}
+
+/** Sign-in state and browser sign-in, for a CLI whose accounts can be signed out. An account is
+ *  named by its config directory (`Profile.configDir`, `''` = the CLI's own default). */
+export interface BackendAuth {
+  /** Ask the CLI who is signed in. Never rejects: what cannot be told is `unknown`. */
+  probe(bin: string, configDir: string): Promise<AuthStatus>;
+  /** The browser sign-in, into `configDir`. */
+  login(opts: { bin: string; configDir: string; email?: string; onUrl?: (url: string) => void }): LoginRun;
+  /** Where the panel adds accounts: one config directory each. Unset = it adds none. */
+  accountsRoot?(): string;
+}
+
+/** A cap's reset, asked of the provider when the CLI named none. */
+export interface CapReset {
+  at: number;
+  /** Where the time came from, printed beside the countdown. */
+  label: string;
+}
+
 export interface AgentBackend {
   /** Stored on every profile (`Profile.backend`). Never renamed: stored settings join on it. */
   readonly id: string;
@@ -113,4 +145,15 @@ export interface AgentBackend {
   listSkills?(bin: string): Promise<SkillInfo[]>;
   /** Plugins this CLI can load, when it has any. */
   plugins?(root: string | undefined): PluginEntry[];
+  /** The roster shown until, or instead of, the live one. */
+  readonly fallbackModels: ModelInfo[];
+  /** The models the installed CLI offers; none when it cannot say. */
+  discoverModels(bin: string): Promise<Roster>;
+  /** Every account this CLI can run as on this machine, in panel order. */
+  accounts(): DiscoveredAccount[];
+  /** The account a profile stored before profiles were account-bound always ran as. */
+  legacyAccountId(profile: Profile): string;
+  auth?: BackendAuth;
+  /** When a capped model is back, when the CLI's own message named no time. */
+  capReset?(model: string): Promise<CapReset | undefined>;
 }

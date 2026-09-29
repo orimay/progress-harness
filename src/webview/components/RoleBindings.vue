@@ -58,11 +58,11 @@
     })),
   );
 
-  const locateOpencode = () => props.send({ type: 'pickOpencode' });
+  const locate = (backend: string) => props.send({ type: 'pickBin', backend });
 
   /** The host opens a native file picker for this and answers only once it closes, so the wait is
    *  as long as the user takes — exactly the case where a second press must not open a second. */
-  const locateBusy = computed(() => isBusy(controlKey('pickOpencode')));
+  const locateBusy = (backend: string) => isBusy(controlKey('pickBin', backend));
 
   const uiFn = tv({
     slots: {
@@ -108,41 +108,46 @@
         title="Each lane runs the first row of its list that it can. A row below is a stand-in, reached when everything above it is capped, signed out, switched off, or cannot do what the work needs."
         >Who does each kind of work</span
       >
-      <span
-        v-if="dev?.opencodePath"
-        :class="ui.locatePath()"
-        :title="dev.opencodePath"
-        >{{ dev.opencodePath }}</span
-      >
-      <div
-        v-else
-        :class="ui.locate()"
+      <template
+        v-for="b in dev?.backends ?? []"
+        :key="b.id"
       >
         <span
-          :class="ui.pill({ tone: 'warn' })"
-          title="The opencode CLI binary could not be found automatically — you can run opencode-based profiles after pointing to the binary manually"
-          >opencode not found</span
+          v-if="b.path"
+          :class="ui.locatePath()"
+          :title="b.path"
+          >{{ b.path }}</span
         >
-        <span :class="ui.locateText()">auto-lookup missed it — point us at the binary:</span>
-        <button
-          :class="ui.button()"
-          :disabled="locateBusy"
-          :aria-busy="locateBusy"
-          :aria-label="
-            locateBusy
-              ? 'Waiting for the file picker to close'
-              : 'Locate opencode — choose the CLI binary yourself'
-          "
-          :title="
-            locateBusy
-              ? BUSY_TITLE
-              : `Open a file picker to choose the opencode binary on this machine. The path is remembered in this workspace's settings, and opencode accounts become usable once it is set.`
-          "
-          @click="locateOpencode"
+        <div
+          v-else
+          :class="ui.locate()"
         >
-          {{ locateBusy ? 'Waiting for the picker…' : 'Locate opencode…' }}
-        </button>
-      </div>
+          <span
+            :class="ui.pill({ tone: 'warn' })"
+            :title="`The ${b.label} CLI binary could not be found automatically — you can run ${b.label} profiles after pointing to the binary manually`"
+            >{{ b.label }} not found</span
+          >
+          <span :class="ui.locateText()">auto-lookup missed it — point us at the binary:</span>
+          <button
+            :class="ui.button()"
+            :disabled="locateBusy(b.id)"
+            :aria-busy="locateBusy(b.id)"
+            :aria-label="
+              locateBusy(b.id)
+                ? 'Waiting for the file picker to close'
+                : `Locate ${b.label} — choose the CLI binary yourself`
+            "
+            :title="
+              locateBusy(b.id)
+                ? BUSY_TITLE
+                : `Open a file picker to choose the ${b.label} binary on this machine. The path is remembered in your settings, and ${b.label} accounts become usable once it is set.`
+            "
+            @click="locate(b.id)"
+          >
+            {{ locateBusy(b.id) ? 'Waiting for the picker…' : `Locate ${b.label}…` }}
+          </button>
+        </div>
+      </template>
     </div>
 
     <div :class="ui.body()">
@@ -227,11 +232,11 @@
             :class="ui.pill({ tone: s.live ? 'ok' : 'warn' })"
             :title="
               s.live
-                ? `The ${backendLabel(s.backend)} models listed above were read from that CLI on this machine just now — this is its live roster.`
-                : `The ${backendLabel(s.backend)} CLI could not be profiled, so the models listed above are a built-in SAMPLE, not this machine's live roster.`
+                ? `The ${backendLabel(dev, s.backend)} models listed above were read from that CLI on this machine just now — this is its live roster.`
+                : `The ${backendLabel(dev, s.backend)} could not be profiled, so the models listed above are a built-in SAMPLE, not this machine's live roster.`
             "
           >
-            {{ backendLabel(s.backend) }}:
+            {{ backendLabel(dev, s.backend) }}:
             {{ s.live ? 'live roster' : 'fallback sample — not your real list' }}
           </span>
           <span :class="ui.sourceText()">{{ s.count }} models · {{ s.note }}</span>

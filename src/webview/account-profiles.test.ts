@@ -25,7 +25,7 @@ const ACCOUNTS: DiscoveredAccount[] = [
     id: 'claude:default',
     label: PERSONAL,
     detail: 'the account Claude Code is signed in as right now',
-    claudeConfigDir: '',
+    configDir: '',
   },
   {
     backend: 'claude',
@@ -33,7 +33,7 @@ const ACCOUNTS: DiscoveredAccount[] = [
     label: WORK,
     detail:
       'a second Claude account, signed in under its own config directory /Users/x/.claude-accounts/work — workers run as it with CLAUDE_CONFIG_DIR set to that directory',
-    claudeConfigDir: '/Users/x/.claude-accounts/work',
+    configDir: '/Users/x/.claude-accounts/work',
   },
   {
     backend: 'opencode',
@@ -58,8 +58,10 @@ const dev = (
   observedIncapable: [],
   modelChoices: [],
   modelsLoading: false,
-  opencodeAvailable: true,
-  opencodePath: '/opt/homebrew/bin/opencode',
+  backends: [
+    { id: 'claude', label: 'Claude Code', path: '/usr/local/bin/claude', addsAccounts: true },
+    { id: 'opencode', label: 'opencode', path: '/opt/homebrew/bin/opencode', addsAccounts: false },
+  ],
   validateEnabled: false,
   watchEnabled: false,
   notifications: { allTasksDone: true, responses: true, questions: true },
@@ -98,7 +100,7 @@ describe('accountGroups', () => {
       {
         name: 'claude:work',
         backend: 'claude',
-        claudeConfigDir: '/Users/x/.claude-accounts/work',
+        configDir: '/Users/x/.claude-accounts/work',
         account: WORK,
         models: [],
       },
@@ -115,7 +117,7 @@ describe('accountGroups', () => {
       {
         name: 'default',
         backend: 'claude',
-        claudeConfigDir: '',
+        configDir: '',
         account: PERSONAL,
         models: [],
       },

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { Profile } from '../shared/protocol.ts';
-import { scanClaudeAccountDirs } from './accounts.ts';
+import { scanClaudeAccountDirs } from './backends/claude-accounts.ts';
 import { planWorker, type WorkerBrief, workerCommand } from './agent-runtime.ts';
 import { judgeCommand } from './supervisor.ts';
 
@@ -26,7 +26,7 @@ const WORK_DIR = '/Users/x/.claude-accounts/work';
 const workAccount: Profile = {
   name: 'claude:work',
   backend: 'claude',
-  claudeConfigDir: WORK_DIR,
+  configDir: WORK_DIR,
   account: 'work@example-team.com',
   models: [],
 };
@@ -34,7 +34,7 @@ const workAccount: Profile = {
 const defaultAccount: Profile = {
   name: 'claude:default',
   backend: 'claude',
-  claudeConfigDir: '',
+  configDir: '',
   account: 'personal@example.com',
   models: [],
 };

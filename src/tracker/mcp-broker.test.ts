@@ -190,7 +190,7 @@ describe('broker spec and brief', () => {
   });
 
   it('runs a claude account under its own config dir', () => {
-    expect(brokerSpec({ ...profile, claudeConfigDir: '/x' }, 'a').env).toEqual({ CLAUDE_CONFIG_DIR: '/x' });
+    expect(brokerSpec({ ...profile, configDir: '/x' }, 'a').env).toEqual({ CLAUDE_CONFIG_DIR: '/x' });
   });
 
   it('runs opencode as a server', () => {

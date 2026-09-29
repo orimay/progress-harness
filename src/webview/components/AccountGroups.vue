@@ -5,14 +5,13 @@
    * per account that CLI has signed in.
    *
    * There is deliberately no "add a tool/backend" control anywhere in here. The CLIs are already
-   * discovered (`resolveExecutable`) and so are their accounts (`enumerateAccounts`), so making the
+   * discovered (`resolveExecutable`) and so are their accounts (`AgentBackend.accounts`), so making the
    * user declare either was asking them to re-type what the machine already knows. A group that is
    * missing means that CLI is not installed — which is the honest rendering, and the reason this
    * component never invents a row for a tool it was not handed.
    *
-   * The two CLIs are not symmetric and this does not pretend otherwise: claude reports a real user
-   * identity per account, opencode reports none, so opencode has exactly one row whose own words
-   * say that its auth holds providers rather than a user.
+   * The CLIs are not symmetric and this does not pretend otherwise: one may report a real user per
+   * account, another none at all, and then its single row says so in its own words.
    */
   import { computed } from 'vue';
   import type { BoardSnapshot } from '../../shared/protocol.ts';
@@ -27,7 +26,7 @@
     use: [accountId: string];
     setActive: [name: string];
     remove: [name: string];
-    addClaudeAccount: [];
+    addAccount: [backend: string];
     deleteAccount: [accountId: string];
     signIn: [accountId: string];
     setEnabled: [{ name: string; enabled: boolean }];
@@ -35,12 +34,11 @@
 
   /** Making the account directory and opening its terminal is a host round-trip, so the button
    *  disables itself while its own write is in flight rather than making a second directory. */
-  const addBusy = computed(() => isBusy(controlKey('addClaudeAccount')));
+  const addBusy = (backend: string) => isBusy(controlKey('addAccount', backend));
 
   const groups = computed(() => accountGroups(props.dev));
 
-  const backendOk = (backend: string) =>
-    backend === 'claude' || (props.dev?.opencodeAvailable ?? false);
+  const backendOf = (backend: string) => props.dev?.backends.find(b => b.id === backend);
 
   const uiFn = tv({
     slots: {
@@ -75,7 +73,7 @@
       :class="ui.empty()"
     >
       No agent CLI was found on this machine, so there is no account to run
-      workers as. Install Claude Code or opencode and sign in with it — this
+      workers as. Install {{ (dev?.backends ?? []).map(b => b.label).join(' or ') }} and sign in with it — this
       panel then lists its accounts by itself; there is nothing to add here by
       hand.
     </div>
@@ -101,27 +99,27 @@
           :title="`${g.label} reports ${g.rows.length} signed-in account${g.rows.length === 1 ? '' : 's'}. Each one below can run workers.`"
           >{{ g.rows.length }} account{{ g.rows.length === 1 ? '' : 's' }}</span
         >
-        <!-- Claude Code has no way to hold two accounts in one config, so a second account IS a
-             second config directory. This makes that directory and runs `claude auth login` for
-             it, which opens the browser; the approval happens there, as the user. -->
+        <!-- A second account of a CLI is a second config directory. This makes that directory
+             and runs the CLI's own sign-in for it, which opens the browser; the approval happens
+             there, as the user. -->
         <button
-          v-if="g.backend === 'claude'"
+          v-if="backendOf(g.backend)?.addsAccounts"
           :class="ui.add()"
-          :disabled="addBusy"
-          :aria-busy="addBusy"
+          :disabled="addBusy(g.backend)"
+          :aria-busy="addBusy(g.backend)"
           :title="
-            addBusy
+            addBusy(g.backend)
               ? BUSY_TITLE
-              : 'Add another Claude account: name it, and your browser opens to sign that account in. It then appears in this list with its own email, and workers bound to it run with CLAUDE_CONFIG_DIR pointing at its own config directory under ~/.claude-accounts.'
+              : `Add another ${g.label} account: name it, and your browser opens to sign that account in. It then appears in this list with its own email, and workers bound to it run with its own config directory.`
           "
           :aria-label="
-            addBusy
-              ? 'Adding a Claude account — waiting for the board'
-              : 'Add a Claude account'
+            addBusy(g.backend)
+              ? `Adding a ${g.label} account — waiting for the board`
+              : `Add a ${g.label} account`
           "
-          @click="$emit('addClaudeAccount')"
+          @click="$emit('addAccount', g.backend)"
         >
-          {{ addBusy ? 'Adding…' : 'Add an account' }}
+          {{ addBusy(g.backend) ? 'Adding…' : 'Add an account' }}
         </button>
       </div>
 
@@ -131,7 +129,8 @@
           :key="row.account.id"
           :row="row"
           :backend-label="g.label"
-          :backend-ok="backendOk(g.backend)"
+          :backend-ok="backendOf(g.backend)?.path != null"
+          :tint="Math.max(0, dev?.backends.findIndex(b => b.id === g.backend) ?? 0)"
           @use="$emit('use', row.account.id)"
           @set-active="$emit('setActive', row.profile?.name ?? row.account.id)"
           @remove="$emit('remove', row.profile?.name ?? row.account.id)"
