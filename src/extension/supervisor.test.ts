@@ -608,8 +608,8 @@ describe('finding the run’s own transcript', () => {
     writeFileSync(
       sessionsPath(root),
       JSON.stringify({
-        'task:task:a': { sessionId: 'task-run', transcript: task },
-        'validate:task:b': { sessionId: 'validate-run', transcript: validate },
+        'task:task:a': { backend: 'claude', sessionId: 'task-run', transcript: task },
+        'validate:task:b': { backend: 'claude', sessionId: 'validate-run', transcript: validate },
       }),
     );
     const hintsFor = (lane: string, subject: string) =>
@@ -640,7 +640,7 @@ describe('finding the run’s own transcript', () => {
       cwd: '/repo',
       startedAt: Date.now(),
       home,
-      recorded: { title: 'guide task:task:a 123' },
+      recorded: { backend: 'opencode', title: 'guide task:task:a 123' },
     }).join('\n');
     expect(hints).toContain("WHERE title = 'guide task:task:a 123'");
     expect(hints).not.toContain('ORDER BY created_at DESC');

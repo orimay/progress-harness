@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { contextCapBanner } from '../tracker/context-cap.ts';
 import { planWorker, type WorkerBrief } from './agent-runtime.ts';
-import { CONTEXT_HARD_CAP, CONTEXT_SOFT_CAP, contextOfTranscript } from './context-cap.ts';
+import { contextOfTranscript } from './backends/claude.ts';
+import { CONTEXT_HARD_CAP, CONTEXT_SOFT_CAP } from './context-cap.ts';
 import { setLogFileRoot } from './log-file.ts';
 
 /** One assistant turn as the claude CLI writes it into its transcript. */

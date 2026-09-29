@@ -37,7 +37,6 @@ import {
   CONTEXT_HOOK_FILE,
   type ContextReading,
   contextHookReply,
-  contextOfTranscript,
 } from './context-cap.ts';
 import { appendLogLine } from './log-file.ts';
 import {
@@ -60,8 +59,8 @@ export interface WorkerBrief {
   /** Claude: `--session-id <uuid>` or `--resume <uuid>`; opencode: `--title <t>` or `--session <id>`
    *  — see `worker-sessions.ts`. */
   sessionArgs?: string[];
-  /** The Claude transcript this run writes (`worker-sessions.ts`), read for its context size —
-   *  see `context-cap.ts`. Unset (opencode, triage) = the run is not metered. */
+  /** The transcript this run writes (`worker-sessions.ts`), read for its context size by the
+   *  backend's `contextOf` — see `context-cap.ts`. Unset = the run is not metered. */
   transcript?: string;
   guideCliBin: string;
   nodeBin: string;
@@ -575,7 +574,8 @@ function watchRun(
   const outputTimer = setInterval(pump, OUTPUT_POLL_MS);
   // THE CONTEXT METER — see `context-cap.ts`. The transcript is tailed like the output files; a
   // resumed session's history is read once, on the first tick, and gives its size at once.
-  const transcript = run.transcript ? tailFile(run.transcript) : undefined;
+  const contextOf = backendOf(run.backend).contextOf;
+  const transcript = run.transcript && contextOf ? tailFile(run.transcript) : undefined;
   let transcriptCarry = '';
   let contextTokens: number | undefined;
   let contextCapped = false;
@@ -585,7 +585,7 @@ function watchRun(
     const text = transcriptCarry + transcript();
     const cut = text.lastIndexOf('\n') + 1;
     transcriptCarry = text.slice(cut);
-    const tokens = contextOfTranscript(text.slice(0, cut));
+    const tokens = contextOf?.(text.slice(0, cut));
     if (tokens === undefined || tokens === contextTokens) return;
     contextTokens = tokens;
     const reading: ContextReading = { tokens, soft: CONTEXT_SOFT_CAP, hard: CONTEXT_HARD_CAP };

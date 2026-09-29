@@ -7,7 +7,6 @@
  */
 import type { EffortLevel, PluginEntry, Profile } from '../../shared/protocol.ts';
 import type { AgentSession, BrokerSpec } from '../../tracker/mcp-broker.ts';
-import type { OpencodeSession, WorkerSession } from '../worker-sessions.ts';
 
 /** A command line to spawn: binary, argv, and env added to the host's. */
 export interface SpawnCommand {
@@ -42,6 +41,22 @@ export interface RunSpec {
   sessionArgs?: string[];
 }
 
+/** A worker conversation as recorded (`worker-sessions.ts`): which backend, and what that backend
+ *  needs to find it again (a session id and file, a title). */
+export interface SessionRecord {
+  backend: string;
+  [field: string]: string;
+}
+
+/** A new conversation for one worker run. */
+export interface NewSession {
+  /** Flags that start it under the name the harness chose. */
+  args: string[];
+  record: SessionRecord;
+  /** The file the CLI will write it to, when it keeps one per session. */
+  transcript?: string;
+}
+
 /** Where to look for one run's transcript, and what the host knows about it. */
 export interface TranscriptQuery {
   cwd: string;
@@ -53,7 +68,7 @@ export interface TranscriptQuery {
   configDir?: string;
   /** The session the harness recorded when it spawned this run (`recordedSession`). A record that
    *  names the run's transcript exactly means nothing is guessed from the directory. */
-  recorded?: OpencodeSession | WorkerSession;
+  recorded?: SessionRecord;
   /** Test seam: the home directory the CLIs store under. */
   home?: string;
   /** Test seam: when a transcript was last written and when it was CREATED. Birth time is what
@@ -90,6 +105,10 @@ export interface AgentBackend {
   transcriptHints(q: TranscriptQuery): string[];
   /** Folders of `<skill>/SKILL.md` this CLI reads for agents run in `root` as any of `profiles`. */
   skillDirs?(root: string | undefined, profiles: Profile[]): string[];
+  /** Start a conversation the harness names, so the judge and the context meter find it exactly. */
+  newSession?(ctx: { root: string; key: string; profile: Profile; home?: string }): NewSession;
+  /** The context size of the latest turn in a chunk of this CLI's transcript (for the context cap). */
+  contextOf?(chunk: string): number | undefined;
   /** Skills only the CLI itself can list (its own built-ins and sources). */
   listSkills?(bin: string): Promise<SkillInfo[]>;
   /** Plugins this CLI can load, when it has any. */

@@ -1,4 +1,5 @@
 /** opencode (`opencode run`). No per-run tool flags: a run's tool policy is held by its prompt alone. */
+import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
@@ -51,10 +52,17 @@ export const opencodeBackend: AgentBackend = {
 
   transcriptStore,
 
+  // `opencode run` cannot be handed an id to create a session under, but it takes a `--title`: one
+  // unique to the run is what finds the session in the store afterwards.
+  newSession({ key }) {
+    const title = `guide ${key} ${randomUUID()}`;
+    return { args: ['--title', title], record: { backend: 'opencode', title } };
+  },
+
   transcriptHints(q) {
     const db = transcriptStore(q);
     if (!existsSync(db)) return [];
-    const title = q.recorded && 'title' in q.recorded ? q.recorded.title : undefined;
+    const title = q.recorded?.title;
     return [
       `opencode stores every session in sqlite at ${db}.`,
       title

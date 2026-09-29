@@ -6,7 +6,15 @@ import { claudeBackend } from './claude.ts';
 import { opencodeBackend } from './opencode.ts';
 import type { AgentBackend, RunSpec, SpawnCommand } from './types.ts';
 
-export type { AgentBackend, RunSpec, SpawnCommand, StoreQuery, TranscriptQuery } from './types.ts';
+export type {
+  AgentBackend,
+  NewSession,
+  RunSpec,
+  SessionRecord,
+  SpawnCommand,
+  StoreQuery,
+  TranscriptQuery,
+} from './types.ts';
 
 /** Adding a CLI: one file implementing `AgentBackend`, one entry here. The first is the default. */
 export const BACKENDS: readonly AgentBackend[] = [claudeBackend, opencodeBackend];

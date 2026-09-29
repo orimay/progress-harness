@@ -1,5 +1,6 @@
 /** Claude Code (`claude -p`). */
-import { existsSync, readdirSync, statSync } from 'fs';
+import { randomUUID } from 'crypto';
+import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import { ClaudeSession } from '../../tracker/mcp-broker.ts';
@@ -25,6 +26,64 @@ function transcriptStore(q: StoreQuery): string {
   const slug = q.cwd.replace(/[^a-zA-Z0-9]/g, '-');
   // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- an EMPTY CLAUDE_CONFIG_DIR means the default, which `??` would keep.
   return join(q.configDir || join(home, '.claude'), 'projects', slug);
+}
+
+/** `cwd` as the CLI records it: symlinks resolved (`/tmp` is `/private/tmp` on macOS). */
+function realCwd(cwd: string): string {
+  try {
+    return realpathSync(cwd);
+  } catch {
+    /* a cwd that does not exist yet is spelled as given */
+    return cwd;
+  }
+}
+
+/**
+ * The file the claude CLI keeps a session in: one JSONL per session, under a directory named
+ * after the REAL working directory with every non-alphanumeric character replaced by a dash
+ * (`/tmp/x` is recorded as `-private-tmp-x` on macOS). `configDir` empty = the CLI's own default.
+ */
+export function claudeTranscriptPath(
+  configDir: string,
+  cwd: string,
+  sessionId: string,
+  home = homedir(),
+): string {
+  const slug = realCwd(cwd).replace(/[^a-zA-Z0-9]/g, '-');
+  return join(configDir || join(home, '.claude'), 'projects', slug, `${sessionId}.jsonl`);
+}
+
+/**
+ * The context size of the LATEST assistant turn in a chunk of transcript JSONL: everything the
+ * model was sent for it — fresh input, cache reads and cache writes. Undefined when the chunk holds
+ * no assistant turn with usage. Lines that do not parse (a partial last line) are skipped.
+ */
+export function contextOfTranscript(jsonl: string): number | undefined {
+  let latest: number | undefined;
+  for (const line of jsonl.split('\n')) {
+    if (!line.includes('"usage"')) continue;
+    try {
+      const entry = JSON.parse(line) as {
+        type?: string;
+        message?: {
+          usage?: {
+            input_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+          };
+        };
+      };
+      const usage = entry.type === 'assistant' ? entry.message?.usage : undefined;
+      if (!usage) continue;
+      latest =
+        (usage.input_tokens ?? 0) +
+        (usage.cache_read_input_tokens ?? 0) +
+        (usage.cache_creation_input_tokens ?? 0);
+    } catch {
+      /* a line still being written */
+    }
+  }
+  return latest;
 }
 
 export const claudeBackend: AgentBackend = {
@@ -98,14 +157,28 @@ export const claudeBackend: AgentBackend = {
 
   transcriptStore,
 
+  // A session id the harness chose, so the file is known before the CLI writes it.
+  newSession({ root, profile, home }) {
+    const sessionId = randomUUID();
+    const transcript = claudeTranscriptPath(configDirOf(profile), root, sessionId, home);
+    return {
+      args: ['--session-id', sessionId],
+      record: { backend: 'claude', sessionId, transcript },
+      transcript,
+    };
+  },
+
+  contextOf: contextOfTranscript,
+
   transcriptHints(q) {
     // THE HARNESS KNOWS THE FILE. It chose the session id at spawn and recorded where the CLI
     // writes it, so the directory guess below is only for a run with no record (triage, or one
     // from before the record existed). Other runs write into the same directory at the same time,
     // and the guess has handed a judge the wrong one before (2026-09-17, below).
-    if (q.recorded && 'transcript' in q.recorded && existsSync(q.recorded.transcript)) {
+    const recorded = q.recorded?.transcript;
+    if (recorded && existsSync(recorded)) {
       return [
-        `claude writes this run's transcript as JSONL. Harness recorded its exact file when it spawned worker: ${q.recorded.transcript}`,
+        `claude writes this run's transcript as JSONL. Harness recorded its exact file when it spawned worker: ${recorded}`,
         'Read that file and no other: every other file in its directory belongs to another session.',
         'Read end of it with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
       ];

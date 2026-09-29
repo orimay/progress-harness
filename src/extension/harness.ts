@@ -39,12 +39,7 @@ import type { SessionLimit } from './session-limit.ts';
  * spawn/hold/release across lanes. Residency caps and budgets all live in the shared gate.
  */
 import { runGuide } from './guide.ts';
-import {
-  markContext,
-  markHandoff,
-  planOpencodeSession,
-  planSession,
-} from './worker-sessions.ts';
+import { planSession } from './worker-sessions.ts';
 
 /** Live progress callback the extension host uses to push snapshots to the webview. */
 export type WorkerReporter = (update: WorkerUpdate) => void;
@@ -378,37 +373,22 @@ export async function runWorker(
     message: `spawning ${role} worker via ${asg.profile.backend} (${asg.model})${taskId ? ` on ${taskId}` : ''}${resume ? ' (resume)' : ''}`,
   });
 
-  // A worker on a task runs in a conversation the harness names, so the next one — of either
-  // family — can continue it after an interruption — see `worker-sessions.ts`.
-  const session =
-    !taskId || role === 'triage'
-      ? undefined
-      : asg.profile.backend === 'claude'
-        ? await planSession({
-            root: ctx.projectRoot,
-            role,
-            task: taskId,
-            configDir: asg.profile.claudeConfigDir ?? '',
-            resume: resume === true,
-          })
-        : await planOpencodeSession({
-            root: ctx.projectRoot,
-            role,
-            task: taskId,
-            resume: resume === true,
-            model: asg.model,
-          });
-  const brief = session?.resumed
-    ? await continuationBrief(ctx.projectRoot, taskId, ctx.mcpAccounts?.() ?? [])
-    : await briefText(
-        ctx,
-        role,
-        taskId,
-        messageId,
-        resume,
-        session?.handedOff,
-        ctx.mcpAccounts?.() ?? [],
-      );
+  // A worker on a task runs in a conversation the harness names, so the judge and the context
+  // meter find its transcript exactly — see `worker-sessions.ts`.
+  const onTask = taskId !== undefined && role !== 'triage';
+  const session = onTask
+    ? planSession({ root: ctx.projectRoot, role, task: taskId, profile: asg.profile })
+    : undefined;
+  // A resume is always a fresh session: the successor is briefed with the task's whole work log.
+  const brief = await briefText(
+    ctx,
+    role,
+    taskId,
+    messageId,
+    resume,
+    onTask && resume === true,
+    ctx.mcpAccounts?.() ?? [],
+  );
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
   let run: () => Promise<WorkerOutcome>;
   try {
@@ -428,8 +408,6 @@ export async function runWorker(
     idleMs,
     onSilence: ctx.onSilence,
     onStep: step => {
-      // The worker ended its own session: its successor starts a fresh one, not this conversation.
-      if (step.page === 'handoff' && session && taskId) markHandoff(ctx.projectRoot, role, taskId);
       ctx.onUpdate?.({
         agent: `worker-${role}`,
         lane: role,
@@ -461,10 +439,6 @@ export async function runWorker(
   });
 
   const out = await run();
-  if (session && taskId && out.contextTokens !== undefined)
-    markContext(ctx.projectRoot, role, taskId, out.contextTokens);
-  // Stopped at the hard cap: its successor starts fresh, exactly as after a `handoff`.
-  if (session && taskId && out.contextCapped) markHandoff(ctx.projectRoot, role, taskId);
   return reportedResult(ctx, role, taskId, out);
 }
 
@@ -553,31 +527,6 @@ async function reportedResult(
     ...(out.limit ? { limit: out.limit } : {}),
     durationMs: out.durationMs,
   };
-}
-
-/**
- * The brief for a worker that CONTINUES the interrupted worker's own conversation. Everything the
- * standing brief says — the rules, the page index, the task — is already in that conversation, so
- * this carries only what changed: that the run was cut off, and the task's work page as the
- * tracker holds it now.
- */
-async function continuationBrief(
-  root: string,
-  taskId: string | undefined,
-  accounts: HubAccount[],
-): Promise<string> {
-  const work = await readWorkPage(root, taskId);
-  return [
-    '[progress-guide harness brief]',
-    `CONTINUE task ${taskId ?? '(the in-progress one)'}: previous run in this conversation cut off (window reload, usage limit, stop) before return. Everything above still yours — rules, task, what you read and found. Same rules apply.`,
-    `Task as tracker holds it now (work log may have entries newer than your last turn):\n${work || '{"page":"work","role":"task"}'}`,
-    'FIRST ACTION: log where continuation starts — {"page":"progress","task":"<id>","text":"resumed here — next: <step you were on>"}. Then carry on. NO restart, never {"page":"start"} on it.',
-    'Return when task DONE, genuinely BLOCKED, or split into child tasks.',
-    // Accounts may have run out or reconnected since the first brief: this line replaces that one.
-    mcpLine(accounts),
-  ]
-    .filter(line => line !== '')
-    .join('\n');
 }
 
 /**

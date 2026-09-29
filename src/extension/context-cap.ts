@@ -10,12 +10,11 @@ import { capBannerText } from '../tracker/context-cap.ts';
  * what its window never shows. The `handoff` page already ends a session into a fresh one briefed
  * from the work log — but only when the model decides to, and it never did.
  *
- * So the harness reads the size itself, from the Claude transcript the CLI writes for the run
- * (each assistant turn carries its `usage`), and acts on two lines:
+ * So the harness reads the size itself, from the transcript the CLI writes for the run (the
+ * backend's `contextOf` reads it), and acts on two lines:
  *  - SOFT: every tool result starts telling the worker to log what it has and hand off at its
  *    next natural break (`contextHookReply`, printed by the worker's PostToolUse hook).
- *  - HARD: the harness stops the run and marks the session handed off; the next spawn starts
- *    fresh from the task and its work log.
+ *  - HARD: the harness stops the run; the next spawn starts fresh from the task and its work log.
  * USER, 2026-09-26: "We want task context and progress, that's properly recorded to be the full
  * context for takeover."
  */
@@ -48,37 +47,4 @@ export interface ContextReading {
   tokens: number;
   soft: number;
   hard: number;
-}
-
-/**
- * The context size of the LATEST assistant turn in a chunk of Claude transcript JSONL: everything
- * the model was sent for it — fresh input, cache reads and cache writes. Undefined when the chunk
- * holds no assistant turn with usage. Lines that do not parse (a partial last line) are skipped.
- */
-export function contextOfTranscript(jsonl: string): number | undefined {
-  let latest: number | undefined;
-  for (const line of jsonl.split('\n')) {
-    if (!line.includes('"usage"')) continue;
-    try {
-      const entry = JSON.parse(line) as {
-        type?: string;
-        message?: {
-          usage?: {
-            input_tokens?: number;
-            cache_read_input_tokens?: number;
-            cache_creation_input_tokens?: number;
-          };
-        };
-      };
-      const usage = entry.type === 'assistant' ? entry.message?.usage : undefined;
-      if (!usage) continue;
-      latest =
-        (usage.input_tokens ?? 0) +
-        (usage.cache_read_input_tokens ?? 0) +
-        (usage.cache_creation_input_tokens ?? 0);
-    } catch {
-      /* a line still being written */
-    }
-  }
-  return latest;
 }
