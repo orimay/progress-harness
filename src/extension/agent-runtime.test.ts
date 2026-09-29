@@ -572,6 +572,12 @@ describe('a worker reaches the tracker through the guide shell command', () => {
     expect(args).not.toContain('--mcp-config');
   });
 
+  it("keeps settings MCP servers and the account's claude.ai connectors out of a claude worker", () => {
+    const { args, env } = workerCommand(briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }));
+    expect(args).toContain('--strict-mcp-config');
+    expect(env).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
+  });
+
   it('adds no OPENCODE_CONFIG_CONTENT to an opencode worker', () => {
     const { env } = workerCommand(
       briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs', profile: { name: 'oc', backend: 'opencode', models: [] } }),

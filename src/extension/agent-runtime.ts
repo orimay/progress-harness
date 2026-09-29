@@ -39,7 +39,7 @@ import {
   contextOfTranscript,
 } from './context-cap.ts';
 import { appendLogLine } from './log-file.ts';
-import { disablePluginsArgs } from './plugins.ts';
+import { claudeSpawnEnv, disablePluginsArgs, NO_MCP_ARGS } from './plugins.ts';
 import {
   DESCENDANT_POLL_MS,
   readProcessTable,
@@ -758,6 +758,7 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     '200',
     '--exclude-dynamic-system-prompt-sections',
     '--disable-slash-commands',
+    ...NO_MCP_ARGS,
     '--tools',
     WORKER_TOOLS.join(','),
   );
@@ -792,7 +793,7 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
   // PATH, and an extension host that inherited a sandbox-thinned one (no ~/.local/bin) would fail
   // every claude worker with an async ENOENT. The bare name stays as the fallback.
   const base = resolveExecutable('claude') ?? 'claude';
-  return { cmd: base, args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+  return { cmd: base, args, env: claudeSpawnEnv(configDir) };
 }
 
 /**

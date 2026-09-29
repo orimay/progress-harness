@@ -77,7 +77,7 @@ import type {
   WorkerFootprint,
 } from './agent-runtime.ts';
 import { resolveExecutable } from './exec.ts';
-import { disablePluginsArgs } from './plugins.ts';
+import { claudeSpawnEnv, disablePluginsArgs, NO_MCP_ARGS } from './plugins.ts';
 import type { OpencodeSession, WorkerSession } from './worker-sessions.ts';
 import {
   claimWorker,
@@ -1265,6 +1265,7 @@ export function judgeCommand(
     '--tools',
     JUDGE_TOOLS,
     '--disable-slash-commands',
+    ...NO_MCP_ARGS,
   ];
   // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`) sends
   // anything outside the allow-list above to an SDK host that this spawn does not have, and the
@@ -1289,11 +1290,7 @@ export function judgeCommand(
   // a sandbox-thinned one (no ~/.local/bin) would fail every claude judge with an async ENOENT —
   // a judge that cannot start is a silence nobody rules on. The bare name stays as the fallback.
   const base = resolveExecutable('claude') ?? 'claude';
-  return {
-    cmd: base,
-    args,
-    env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {},
-  };
+  return { cmd: base, args, env: claudeSpawnEnv(configDir) };
 }
 
 /**

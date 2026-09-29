@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Profile } from '../shared/protocol.ts';
 import { resolveExecutable } from './exec.ts';
+import { claudeSpawnEnv, NO_MCP_ARGS } from './plugins.ts';
 
 /**
  * NOTHING HERE KILLS A RUN — the rule the worker command states ("a worker is stopped because its
@@ -87,10 +88,11 @@ export function visionCommand(
     // prompt outside the allow-list would wait for an answer that cannot arrive, until the timeout.
     '--permission-prompts',
     'none',
+    ...NO_MCP_ARGS,
   ];
   const configDir = profile.claudeConfigDir ?? '';
   const base = resolveExecutable('claude') ?? 'claude';
-  return { cmd: base, args, env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {} };
+  return { cmd: base, args, env: claudeSpawnEnv(configDir) };
 }
 
 /**

@@ -27,10 +27,11 @@ describe('visionCommand', () => {
   });
 
   it('runs as the profile account, and only when the profile names one', () => {
-    expect(visionCommand(claude('/cfg/work'), 'claude-opus-5').env).toEqual({
+    expect(visionCommand(claude('/cfg/work'), 'claude-opus-5').env).toMatchObject({
       CLAUDE_CONFIG_DIR: '/cfg/work',
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
     });
-    expect(visionCommand(claude(), 'claude-opus-5').env).toEqual({});
+    expect(visionCommand(claude(), 'claude-opus-5').env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
   });
 
   it('runs an opencode model through its own CLI, on the named model', () => {

@@ -35,3 +35,19 @@ export function disablePluginsArgs(cwd?: string, extra?: Record<string, unknown>
   const settings = { ...extra, ...(names.size > 0 ? { enabledPlugins: off } : {}) };
   return Object.keys(settings).length === 0 ? [] : ['--settings', JSON.stringify(settings)];
 }
+
+/**
+ * NO MCP SERVERS in anything the harness spawns. `--strict-mcp-config` with no `--mcp-config` loads
+ * none from settings; the env keeps the account's claude.ai connectors out. Their tool schemas
+ * alone put ~180-240K tokens into a run's second turn, past the context cap, so every worker died
+ * before doing anything.
+ */
+export const NO_MCP_ARGS = ['--strict-mcp-config'];
+
+/** Env for a spawned claude: no claude.ai connectors, and the account's config dir when set. */
+export function claudeSpawnEnv(configDir: string): Record<string, string> {
+  return {
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+    ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
+  };
+}

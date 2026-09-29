@@ -124,9 +124,15 @@ describe('a worker runs as the account its profile names', () => {
 
   it('runs the judge as the same account, also without a flag', () => {
     const judge = judgeCommand(workAccount, 'claude-sonnet-5');
-    expect(judge.env).toEqual({ CLAUDE_CONFIG_DIR: WORK_DIR });
+    expect(judge.env).toMatchObject({
+      CLAUDE_CONFIG_DIR: WORK_DIR,
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+    });
+    expect(judge.args).toContain('--strict-mcp-config');
     expect(judge.args).not.toContain('--profile');
-    expect(judgeCommand(defaultAccount, 'claude-sonnet-5').env).toEqual({});
+    expect(judgeCommand(defaultAccount, 'claude-sonnet-5').env).not.toHaveProperty(
+      'CLAUDE_CONFIG_DIR',
+    );
   });
 });
 
