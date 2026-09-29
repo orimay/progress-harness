@@ -197,6 +197,18 @@
           "markdownDescription": "Notify when a new question waits for you on the Questions tab. Also on the Board's Profiles tab.",
           "default": true
         },
+        "progressHarness.skillsOff": {
+          "type": "array",
+          "items": { "type": "string" },
+          "markdownDescription": "Skills hidden from every agent the harness spawns (workers, judges, MCP). Also on the Board's Profiles tab.",
+          "default": []
+        },
+        "progressHarness.pluginsOn": {
+          "type": "array",
+          "items": { "type": "string" },
+          "markdownDescription": "Claude plugins (`name@marketplace`) switched on for every agent the harness spawns. All others are off. Also on the Board's Profiles tab.",
+          "default": []
+        },
         "progressHarness.workerIdleMs": {
           "type": "number",
           "markdownDescription": "How long a worker may stay SILENT — no `guide step` call, no output — before it is stopped, in milliseconds. This is not a run limit: a worker that keeps working keeps running, because a run cut off mid-task loses everything it has not logged. Replaces the old `workerTimeoutMs` ceiling, which killed workers for being slow.",

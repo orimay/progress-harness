@@ -77,7 +77,7 @@ import type {
   WorkerFootprint,
 } from './agent-runtime.ts';
 import { resolveExecutable } from './exec.ts';
-import { claudeSpawnEnv, disablePluginsArgs, NO_MCP_ARGS } from './plugins.ts';
+import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS, opencodeSpawnEnv } from './plugins.ts';
 import type { OpencodeSession, WorkerSession } from './worker-sessions.ts';
 import {
   claimWorker,
@@ -1245,7 +1245,7 @@ export function judgeCommand(
     return {
       cmd: base,
       args: ['run', '--print-logs', '--model', model],
-      env: {},
+      env: opencodeSpawnEnv(),
     };
   }
   const args = [
@@ -1272,15 +1272,14 @@ export function judgeCommand(
   // judge then waits on an answer that can never arrive — until the timeout kills it. `none` denies
   // it instead, which is the whole intent of an allow-list.
   args.push('--permission-prompts', 'none');
-  // AND NO PLUGINS, which is why judges were timing out (MEASURED 2026-09-17, both lanes: "the
+  // AND ONLY THE CHOSEN PLUGINS (none by default), which is why judges were timing out (MEASURED 2026-09-17, both lanes: "the
   // judge did not answer within 420s"). The judge runs in the tracker's own root, so it inherited
   // the progress-guide plugin — whose Stop hook exists to refuse to let a turn end while the
   // tracker has open work. That is right for a worker and fatal for a judge: it has open work by
   // definition (the very task it is judging), so its ruling was blocked and it was pushed to keep
-  // going until it was killed. Measured with the plugin off: 7 seconds. Every plugin is disabled
-  // rather than that one, because a judge needs none of them — it reads and rules, and anything
-  // that hooks its turn can only stop it from doing that.
-  for (const flag of disablePluginsArgs(opts?.cwd)) args.push(flag);
+  // going until it was killed. Measured with the plugin off: 7 seconds. Every plugin is off
+  // unless the user switched it on for all agents, and that one never comes back (`pluginAllowed`).
+  for (const flag of agentSettingsArgs(opts?.cwd)) args.push(flag);
   // The judge runs as the SAME account as the profile it was handed, and an account is a config
   // directory — the CLI has no account flag (claude 2.1.275: `unknown option '--profile'`). Empty
   // means the CLI's own default config, which is selected by NOT setting the variable.

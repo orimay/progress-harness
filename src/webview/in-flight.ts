@@ -87,6 +87,10 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
       return intent.profile;
     case 'setNotification':
       return intent.kind;
+    case 'setSkillOn':
+      return intent.name;
+    case 'setPluginOn':
+      return intent.id;
     case 'forgetIncapability':
       return `${intent.profile}:${intent.model}`;
     // ONE KEY PER ROW OF ONE LANE. A lane's steps sit under each other and each saves on its own,

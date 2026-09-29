@@ -1,10 +1,12 @@
 import { mkdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'path';
 import { RecordId } from 'surrealdb';
 import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
 import { brokerSpec } from './agent-runtime.ts';
+import { scanExtras } from './agent-extras.ts';
+import { type AgentChoice, setAgentChoice } from './plugins.ts';
 import { McpHub, type HubStep } from './mcp-hub.ts';
 import { MCP_SOCKET_ENV, serveRequests } from '../tracker/mcp-broker.ts';
 import { UNREAD_COUNTS } from '../shared/empty-board.ts';
@@ -24,6 +26,8 @@ import {
   type ModelChoice,
   NotificationKind,
   type NotificationSettings,
+  type PluginEntry,
+  type SkillEntry,
   Ownership,
   type Profile,
   type TrackerRootOption,
@@ -862,6 +866,8 @@ export function activate(context: vscode.ExtensionContext): void {
   // for the soonest, so a capped model stays capped and the lanes still resume at its reset.
   persistSessionLimits(context.workspaceState);
   scheduleLimitWake();
+  applyAgentChoice();
+  void reloadExtras();
   chosenRoot = context.workspaceState.get<string>(ACTIVE_TAB_KEY);
   log(
     chosenRoot
@@ -923,6 +929,7 @@ export function activate(context: vscode.ExtensionContext): void {
       // Rebuild snapshots when settings change (e.g. profiles/roles edited in Settings UI).
       vscode.workspace.onDidChangeConfiguration(e => {
         if (!e.affectsConfiguration('progressHarness')) return;
+        applyAgentChoice();
         invalidateConfigSection();
         void queueSnapshotPush();
         // A lane that was held because no worker could be started deserves another look the moment
@@ -1447,6 +1454,14 @@ async function runIntent(
         .update(`notifications.${msg.kind}`, msg.enabled, vscode.ConfigurationTarget.Global);
       invalidateConfigSection();
       return queueSnapshotPush();
+    case 'setSkillOn':
+      await switchListed('skillsOff', msg.name, !msg.on);
+      return queueSnapshotPush();
+    case 'setPluginOn':
+      await switchListed('pluginsOn', msg.id, msg.on);
+      return queueSnapshotPush();
+    case 'reloadExtras':
+      return reloadExtras();
     case 'setTrackerRoot':
       return selectTrackerRoot(context, msg.dir, msg.preview);
     case 'addFolderTab':
@@ -4761,10 +4776,60 @@ function readConfigSection(): {
         .getConfiguration('progressHarness')
         .get<boolean>('watchEnabled', false),
       notifications: loadNotificationSettings(),
+      agentExtras: { ...extras, ...loadAgentChoice(), scanning: extrasScanning },
       modelChoices,
       modelsLoading: modelsLoading(),
     },
   };
+}
+
+/** The skill and plugin switches every spawned agent follows (`plugins.ts`). */
+function loadAgentChoice(): AgentChoice {
+  const config = vscode.workspace.getConfiguration('progressHarness');
+  return {
+    skillsOff: config.get<string[]>('skillsOff', []),
+    pluginsOn: config.get<string[]>('pluginsOn', []),
+  };
+}
+
+function applyAgentChoice(): void {
+  setAgentChoice(loadAgentChoice());
+}
+
+/** Add `name` to, or drop it from, one of the two switch lists. */
+async function switchListed(key: 'pluginsOn' | 'skillsOff', name: string, listed: boolean): Promise<void> {
+  const list = loadAgentChoice()[key].filter(n => n !== name);
+  if (listed) list.push(name);
+  await vscode.workspace
+    .getConfiguration('progressHarness')
+    .update(key, list.sort(), vscode.ConfigurationTarget.Global);
+  applyAgentChoice();
+  invalidateConfigSection();
+}
+
+/** What the machine offers agents, read on start and on the Profiles tab's Reload button. */
+let extras: { plugins: PluginEntry[]; skills: SkillEntry[] } = { plugins: [], skills: [] };
+let extrasScanning = false;
+
+async function reloadExtras(): Promise<void> {
+  if (extrasScanning) return;
+  extrasScanning = true;
+  invalidateConfigSection();
+  void queueSnapshotPush();
+  try {
+    const configDirs = loadProfiles().flatMap(p => (p.claudeConfigDir ? [p.claudeConfigDir] : []));
+    extras = await scanExtras({
+      claudeDirs: [...new Set([join(homedir(), '.claude'), ...configDirs])],
+      opencodeBin: opencodeCmd(),
+      root: projectRootDir(),
+    });
+  } catch (err) {
+    log(`could not read skills and plugins: ${String(err)}`);
+  } finally {
+    extrasScanning = false;
+    invalidateConfigSection();
+    void queueSnapshotPush();
+  }
 }
 
 /** The user's notification switches; every one defaults on, as `package.json` declares. */

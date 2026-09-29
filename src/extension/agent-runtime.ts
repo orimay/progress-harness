@@ -40,7 +40,7 @@ import {
   contextOfTranscript,
 } from './context-cap.ts';
 import { appendLogLine } from './log-file.ts';
-import { claudeSpawnEnv, disablePluginsArgs, NO_MCP_ARGS } from './plugins.ts';
+import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS, opencodeSpawnEnv } from './plugins.ts';
 import {
   DESCENDANT_POLL_MS,
   readProcessTable,
@@ -735,7 +735,7 @@ export function brokerSpec(profile: Profile, model: string): BrokerSpec {
       model,
       cmd: opencodeWorkerBin(),
       args: ['serve', '--port', '0'],
-      env: {},
+      env: opencodeSpawnEnv(),
     };
   }
   const configDir = profile.claudeConfigDir ?? '';
@@ -756,7 +756,7 @@ export function brokerSpec(profile: Profile, model: string): BrokerSpec {
       '--permission-mode',
       'bypassPermissions',
       '--exclude-dynamic-system-prompt-sections',
-      ...disablePluginsArgs(),
+      ...agentSettingsArgs(),
     ],
     env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {},
   };
@@ -782,7 +782,7 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     // `worker-sessions.ts` could not find the session it had just recorded.
     args.push('--dir', brief.projectRoot);
     if (brief.sessionArgs) args.push(...brief.sessionArgs);
-    return { cmd: opencodeWorkerBin(), args, env: {} };
+    return { cmd: opencodeWorkerBin(), args, env: opencodeSpawnEnv() };
   }
   const args = ['-p', '--model', brief.model];
   if (brief.effort) args.push('--effort', brief.effort);
@@ -818,14 +818,14 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
   if (brief.role === 'validate') args.push('--disallowedTools', ...VALIDATOR_DENIED_TOOLS);
   if (brief.sessionArgs) args.push(...brief.sessionArgs);
 
-  // AND NO PLUGINS. A worker runs in the tracker's own root, so it inherits whatever that project
+  // AND ONLY THE CHOSEN PLUGINS (none by default). A worker runs in the tracker's own root, so it inherits whatever that project
   // enables — and the project settings file WINS over `~/.claude`, so switching a plugin off for
   // the user does nothing here. MEASURED 2026-09-18: every recent worker transcript shows the
   // progress-guide Stop hook firing and BLOCKING the turn end ("SESSION NOT COMPLETE — open work
   // (43 open …)"), the same wedge that was timing judges out at 420s. The tracker always has open
   // work, so that hook can only push a finished worker to keep burning turns against the 200-turn
   // ceiling. The LANE decides what a worker runs next, not a hook inside it.
-  for (const flag of disablePluginsArgs(brief.projectRoot, { hooks: CONTEXT_CAP_HOOKS }))
+  for (const flag of agentSettingsArgs(brief.projectRoot, { hooks: CONTEXT_CAP_HOOKS }))
     args.push(flag);
   // WHICH CLAUDE ACCOUNT this worker runs as. There is no flag for it: claude 2.1.275 has no
   // `--profile` (it answers `error: unknown option '--profile'`), and the account is selected

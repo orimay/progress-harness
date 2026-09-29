@@ -16,6 +16,7 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { profileLabel } from '../useBoard';
   import AccountGroups from './AccountGroups.vue';
+  import AgentExtras from './AgentExtras.vue';
   import NotificationSettings from './NotificationSettings.vue';
   import RoleBindings from './RoleBindings.vue';
 
@@ -133,6 +134,12 @@
   <NotificationSettings
     v-if="dev"
     :settings="dev.notifications"
+    :send="send"
+  />
+
+  <AgentExtras
+    v-if="dev?.agentExtras"
+    :extras="dev.agentExtras"
     :send="send"
   />
 </template>

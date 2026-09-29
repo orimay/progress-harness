@@ -23,6 +23,31 @@ export type NotificationKind = (typeof NotificationKind)[keyof typeof Notificati
 /** One switch per kind; `true` = notify. */
 export type NotificationSettings = Record<NotificationKind, boolean>;
 
+/** A skill agents can be given; `from` says who offers it (`claude`, `opencode`). */
+export interface SkillEntry {
+  description: string;
+  from: string[];
+  name: string;
+}
+
+/** An installed claude plugin; `hooks` warns that switching it on hooks every agent's turns. */
+export interface PluginEntry {
+  description: string;
+  hooks: boolean;
+  id: string;
+  skills: string[];
+}
+
+/** What every spawned agent may use, and what the user switched. */
+export interface AgentExtras {
+  plugins: PluginEntry[];
+  pluginsOn: string[];
+  /** True while a reload is reading the machine. */
+  scanning: boolean;
+  skills: SkillEntry[];
+  skillsOff: string[];
+}
+
 /** Worker roles a profile can be bound to, and the lanes the dashboard can spawn. */
 export type WorkerRole = 'task' | 'triage' | 'validate';
 
@@ -659,6 +684,9 @@ export type WebviewIntentBody =
   | { type: 'setProfileEnabled'; profile: string; enabled: boolean; until?: number }
   /** Switch one notification on or off — `progressHarness.notifications.<kind>`. */
   | { type: 'setNotification'; kind: NotificationKind; enabled: boolean }
+  | { type: 'setSkillOn'; name: string; on: boolean }
+  | { type: 'setPluginOn'; id: string; on: boolean }
+  | { type: 'reloadExtras' }
   /** Forget a capability this model once denied having — the one way out for a model that gains
    *  sight in a later release. The roster re-claiming it does NOT clear it by itself. */
   | { type: 'forgetIncapability'; profile: string; model: string; capability: 'vision' }
@@ -973,6 +1001,8 @@ export interface BoardSnapshot {
     watchEnabled: boolean;
     /** Which events raise a VS Code notification (`progressHarness.notifications.*`). */
     notifications: NotificationSettings;
+    /** Skills and plugins every spawned agent gets (`progressHarness.skillsOff` / `pluginsOn`). */
+    agentExtras?: AgentExtras;
   };
 }
 

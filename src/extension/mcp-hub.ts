@@ -90,7 +90,10 @@ export function parseAbout(text: string, services: string[]): Record<string, str
 /** A failure that says the account itself is signed out, in either CLI's words. */
 const SIGNED_OUT = /not logged in|please run \/login|invalid api key|oauth token (?:has )?expired|authentication_error/i;
 
-const stepKey = (s: { profile: string; model: string }) => `${s.profile}\0${s.model}`;
+/** A step's broker is keyed by its whole spec too: switching a skill or plugin changes the spec, and
+ *  the next request then starts a broker that has the new set. */
+const stepKey = (s: HubStep) =>
+  `${s.profile}\0${s.model}\0${JSON.stringify([s.spec.args, s.spec.env])}`;
 
 /** Case-insensitive, either way round: "jira" finds "claude.ai Atlassian Jira". */
 function hasService(services: string[], wanted: string): boolean {
