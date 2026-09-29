@@ -156,7 +156,7 @@
         tone: 'disabled',
         title: snapshot.value.lane.finishing
           ? 'No new worker will start; the one already running is finishing first.'
-          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab. The pause lasts until this window closes — every window opens running.',
+          : 'Nothing is running. No worker starts until you press the Continue work button on the board tab. The pause stays on across window reloads until you press Continue work or run `guide resume`.',
       });
     if (dev.value?.validateEnabled)
       out.push({

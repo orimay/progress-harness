@@ -46,6 +46,8 @@ const OUTCOME: WorkerOutcome = {
   footprint: 'ended',
   steps: [],
   stdoutTail: '',
+  stderrTail: '',
+  ended: 'exited, exit code unknown; nothing on stderr and nothing on stdout',
   code: null,
   canceled: false,
   durationMs: 1_000,

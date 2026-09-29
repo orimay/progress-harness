@@ -2,7 +2,7 @@ import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TaskRecord } from './schema.ts';
 import { createMemDb } from './engine.ts';
-import { readFinishedTasks } from './finished-tasks.ts';
+import { FINISHED_PAGE, readFinishedTasks } from './finished-tasks.ts';
 import { insertMessage } from './messages.ts';
 import { insertTask } from './tasks.ts';
 
@@ -61,5 +61,23 @@ describe('readFinishedTasks', () => {
 
   it('reads an empty tracker as no done tasks', async () => {
     expect((await readFinishedTasks(db)).tasks).toEqual([]);
+  });
+
+  it('pages 500 done tasks: first block, total, then the next block with no overlap', async () => {
+    // One shared `completed_at`: only the `id` tiebreak keeps the pages apart.
+    await db.query(
+      "LET $at = time::now(); FOR $i IN 0..500 { CREATE task SET title = 'done-' + <string>$i, summary = 'done', state = 'done', completed_at = $at, embedding = $embedding }",
+      NO_EMBED,
+    );
+    const first = await readFinishedTasks(db);
+    expect(first.total).toBe(500);
+    expect(first.tasks.length).toBe(FINISHED_PAGE);
+    const second = await readFinishedTasks(db, { offset: first.tasks.length });
+    expect(second.total).toBe(500);
+    expect(second.tasks.length).toBe(FINISHED_PAGE);
+    const firstIds = new Set(first.tasks.map(t => t.id.toString()));
+    expect(second.tasks.filter(t => firstIds.has(t.id.toString()))).toEqual([]);
+    const third = await readFinishedTasks(db, { offset: 2 * FINISHED_PAGE });
+    expect(third.tasks.length).toBe(500 - 2 * FINISHED_PAGE);
   });
 });

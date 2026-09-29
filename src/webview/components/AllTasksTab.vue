@@ -1,6 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { computed, onMounted, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { HEADING, BTN, SURFACE } from '../hierarchy';
   import { boardReady, NOT_READ_TITLE } from '../boot';
@@ -49,6 +49,40 @@
 
   const all = computed(() => listTasks(props.snapshot.tasks, finishedTasks.value));
   const shown = computed(() => filterListed(all.value, filter.value));
+
+  /**
+   * ONE BLOCK OF ROWS AT A TIME. A few thousand tasks as a few thousand `<li>` made the tab slow to
+   * open, so only the first `limit` matches are rendered, and the list grows by a block each time
+   * its end scrolls into view. The document is what scrolls here (the tab has no box of its own),
+   * so the end is watched with an `IntersectionObserver` on the viewport, not a scroll handler.
+   */
+  const BLOCK = 100;
+  const limit = ref(BLOCK);
+  const visible = computed(() => shown.value.slice(0, limit.value));
+  // A new filter is a new list: a tail appended under the old one would be stale.
+  watch([filter, includeArchived], () => {
+    limit.value = BLOCK;
+  });
+
+  const listEnd = ref<HTMLElement | null>(null);
+  let observer: IntersectionObserver | null = null;
+  const observe = (el: HTMLElement | null): void => {
+    observer?.disconnect();
+    if (el) observer?.observe(el);
+  };
+  onMounted(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    observer = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting) || limit.value >= shown.value.length) return;
+      limit.value += BLOCK;
+      // An observer only reports changes: a block too short to push the end out of view would
+      // leave it "still intersecting" with nothing to say. Observing afresh reports it again.
+      observe(listEnd.value);
+    });
+    observe(listEnd.value);
+  });
+  watch(listEnd, observe);
+  onBeforeUnmount(() => observer?.disconnect());
 
   const clearFilter = () => {
     searchQuery.value = '';
@@ -247,9 +281,11 @@
         :class="ui.mark()"
         aria-live="polite"
       >
-        Showing <span :class="ui.markCount()">{{ shown.length }}</span> of
+        Showing <span :class="ui.markCount()">{{ visible.length }}</span> of
         <span :class="ui.markCount()">{{ all.length }}</span> tasks — unfinished first, then by
-        completion date, newest first.{{ includeArchived ? ' Archived tasks included.' : ' Archived tasks are not listed.' }}
+        completion date, newest first.{{ includeArchived ? ' Archived tasks included.' : ' Archived tasks are not listed.' }}{{
+          visible.length < shown.length ? ' Scroll down for more.' : ''
+        }}
       </div>
     </div>
 
@@ -274,7 +310,7 @@
       aria-label="All tasks"
     >
       <li
-        v-for="t in shown"
+        v-for="t in visible"
         :key="t.id"
         :class="ui.row()"
         :data-task-id="t.id"
@@ -305,5 +341,10 @@
         </div>
       </li>
     </ul>
+    <div
+      v-if="visible.length < shown.length"
+      ref="listEnd"
+      aria-hidden="true"
+    />
   </template>
 </template>

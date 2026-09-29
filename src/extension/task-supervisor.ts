@@ -72,14 +72,16 @@ import type { WorkerFootprint } from './agent-runtime.ts';
 import type { AdoptedRun, WorkerClaim } from './worker-registry.ts';
 import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
 import {
-  activeTask,
   getTask,
   hasOpenQuestion,
+  IN_PROGRESS_QUERY,
   isBlocked,
   listActiveTasks,
   nextLeaf,
+  pickActiveTask,
   setTaskState,
 } from '../tracker/db/tasks.ts';
+import { justCloseNote } from '../tracker/dx-notes.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
@@ -455,6 +457,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * that can plainly show the task sitting in progress.
    */
   let passedOver: null | { id: string; claim: WorkerClaim } = null;
+  /** Tasks already named in a pass-over lane line — one line per task, not one per pass. */
+  const declaredDone = new Set<string>();
 
   const heldByLiveWorker = (id: string, claim: WorkerClaim): string =>
     `${id} already has a live task worker on it (pid ${claim.pid}` +
@@ -632,7 +636,24 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    */
   const pickServable = async (db: Surreal): Promise<null | TaskRecord> => {
     passedOver = null;
-    const active = await activeTask(db);
+    const [inProgress] = await db.query<[TaskRecord[]]>(IN_PROGRESS_QUERY);
+    // A TASK ITS OWN NOTE DECLARES DONE IS LEFT FOR A HUMAN TO CLOSE. Served again, it is read by a
+    // worker that dies before the close (ix7bruuphc52lsdbp2gb: 4 runs, 0 progress), and served
+    // first it holds the whole lane. Filtered out of the resume pick rather than returned-and-
+    // skipped, so a second in-progress task behind it is still the one resumed.
+    const rows: TaskRecord[] = [];
+    for (const task of inProgress ?? []) {
+      const note = justCloseNote(task.dx_notes);
+      if (!note) rows.push(task);
+      else if (!declaredDone.has(String(task.id))) {
+        declaredDone.add(String(task.id));
+        setState(
+          TaskState.held,
+          `passing over ${String(task.id)}: its note [${note.id}] says the work is done — it needs a human to close it, not another worker`,
+        );
+      }
+    }
+    const active = pickActiveTask(rows);
     if (active && !hasOpenQuestion(active) && !deps.heldOut?.(String(active.id))) {
       const claim = liveWorkerOn(active);
       // PASS OVER IT, do not hold on it. The resume half is the ONE place a task another window is

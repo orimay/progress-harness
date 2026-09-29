@@ -132,6 +132,8 @@ export interface WorkerResult {
    */
   steps: StepObservation[];
   stdoutTail: string;
+  /** How the session ended and what its stderr said last — see `WorkerOutcome.ended`. */
+  ended: string;
   /** The cap the run's stderr named while it ran, when that is what ended it (`WorkerOutcome`). */
   limit?: SessionLimit;
   durationMs: number;
@@ -524,6 +526,7 @@ async function reportedResult(
     footprint: out.footprint,
     steps: out.steps,
     stdoutTail: out.stdoutTail,
+    ended: out.ended,
     ...(out.limit ? { limit: out.limit } : {}),
     durationMs: out.durationMs,
   };

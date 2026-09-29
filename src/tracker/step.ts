@@ -228,6 +228,7 @@ import {
   shortId,
 } from './display.ts';
 import {
+  justCloseNote,
   NOTE_HANDLE_SHAPE,
   noteBlock,
   noteBlocks,
@@ -1447,6 +1448,16 @@ const TO_STATE: Record<string, TaskState> = {
  * check), and a page that flips the state word instead walks around all of it. */
 const SETTABLE_STATES = Object.keys(TO_STATE).filter(word => word !== 'done');
 const STATE_HELP = `{"help":"state"} = settable states: ${SETTABLE_STATES.join(', ')}. "done" is set by {"page":"complete"} (it runs check); questions are embedded — use {"page":"question"}.`;
+
+/**
+ * The line printed ABOVE the `STEP {` line of `work` and `show` when a live note declares the work
+ * done (see `noteDeclaresJustClose`). Below the preamble it was always read second: on
+ * ix7bruuphc52lsdbp2gb every worker obeyed the page before reaching the note that forbade reading it.
+ */
+function justCloseLines(notes: string | undefined): string[] {
+  const note = justCloseNote(notes);
+  return note ? [`CLOSE ONLY — note [${note.id}] says the work is done; act on it first: ${note.text}`] : [];
+}
 
 /** The `STEP {...}` line every response leads with — the next request's exact template. */
 function stepLine(state: Record<string, unknown>): string {
@@ -5403,7 +5414,7 @@ function answeredDecisions(task: TaskRecord): string[] {
 function fullBodyReadLine(sid: string, task: TaskRecord, indent = '    '): string[] {
   if (orderText(task) === task.title) return [];
   return [
-    `${indent}read ask IN FULL: {"page":"show","task":"${sid}"} — quoted line above is one clamped line of longer filing; show prints whole body and changes nothing.`,
+    `${indent}read ask IN FULL: {"page":"show","task":"${sid}"} — task title quoted above is one clamped line of longer filing; show prints whole body and changes nothing.`,
   ];
 }
 
@@ -5923,7 +5934,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       // surface that showed it.
       console.log('Prior work found:');
       for (const line of notePrecedenceLines(task.dx_notes)) console.log(line);
-      for (const line of noteLines(task.dx_notes)) console.log(line);
+      for (const line of briefNoteLines(task.dx_notes, sid)) console.log(line);
       for (const line of retiredNotesLine(task.dx_notes, sid)) console.log(line);
       for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
       console.log('');
@@ -8912,8 +8923,12 @@ function appendNote(
  * Notes as EVERY surface prints them: numbered, each carrying the handle a caller quotes back,
  * and a retired one marked so plainly it cannot be read as a live instruction.
  */
-function noteLines(notes: string | undefined, { retired = false } = {}): string[] {
+function noteLines(
+  notes: string | undefined,
+  { retired = false, newestFirst = false } = {},
+): string[] {
   const shown = taskNotes(notes).filter(note => retired || !note.supersededBy);
+  if (newestFirst) shown.reverse();
   return shown.map((note, i) => {
     // The author says whose word it is; USER in capitals because it is the one that outranks.
     const by = note.author ? `${note.author === 'user' ? 'USER' : note.author} ${note.at}: ` : '';
@@ -8925,6 +8940,43 @@ function noteLines(notes: string | undefined, { retired = false } = {}): string[
     const mark = note.measuredThen ? 'MEASURED-THEN ' : '';
     return `  ${i + 1}. [${note.id}] ${by}${mark}${note.text}`;
   });
+}
+
+/**
+ * Live notes as the BRIEF pages (`start`, `work`) print them: NEWEST FIRST, bounded the way
+ * `workLogLines` bounds the log, and printed where a worker reads before it acts.
+ *
+ * Measured on `task:ix7bruuphc52lsdbp2gb`: eight long notes, the current one — "the work is done,
+ * just close it" — the 8th of 8, below ~4000 words of superseded ones, and the `work` page printed
+ * no notes at all. Four worker runs obeyed the read-the-page hint above them and never reached it.
+ *
+ * So the newest note always prints whole, older ones follow while they fit the budget, and the
+ * rest are WITHHELD with a count and the one call that prints them all. Nothing is clamped: a
+ * half-printed ruling reads as a whole one.
+ */
+const BRIEF_NOTE_WINDOW = 3;
+const BRIEF_NOTE_BUDGET = 2_000;
+
+function briefNoteLines(notes: string | undefined, sid: string): string[] {
+  const live = noteLines(notes, { newestFirst: true });
+  if (live.length === 0) return [];
+  const shown: string[] = [];
+  let budget = BRIEF_NOTE_BUDGET;
+  for (const line of live.slice(0, BRIEF_NOTE_WINDOW)) {
+    if (shown.length > 0 && line.length > budget) break;
+    budget -= line.length;
+    shown.push(line);
+  }
+  const withheld = live.length - shown.length;
+  return [
+    `Notes (${live.length} live) — NEWEST FIRST, first = current` +
+      (withheld === 0
+        ? ':'
+        : ` — showing ${shown.length}. Other ${withheld} older ` +
+          `${withheld === 1 ? 'is' : 'are'} NOT on this page: read them all with ` +
+          `{"page":"show","task":"${sid}"} (it prints and changes nothing):`),
+    ...shown,
+  ];
 }
 
 /**
@@ -9505,12 +9557,13 @@ async function runDeleteNote(db: Surreal, state: StepState): Promise<number> {
  * corrected by accident) and a done task could be silently mutated by an agent that only wanted
  * to look.
  *
- * Notes print OLDEST FIRST and the ordering is STATED, not implied: `dx_notes` carries no
+ * Notes print NEWEST FIRST (the current ruling leads instead of sitting under every superseded
+ * one) and the ordering is STATED, not implied: `dx_notes` carries no
  * timestamps, so append order is the only IMPLICIT supersession signal there is — and reading two
  * stacked rulings in the wrong order is exactly how the recorded contradiction would have been
  * resolved backwards. Each note also prints the `[dx……]` handle that `correct-note` and
  * `supersede-note` take, so a wrong one can be said to be wrong ON THE RECORD rather than only
- * by being lower in the list.
+ * by being further down the list.
  *
  * Not `{"page":"context","task":X}`, which does resolve an arbitrary id and prints the body: it
  * prints only the shared-context ROWS behind that body and never `dx_notes`, and its name says
@@ -9557,6 +9610,7 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
   const sid = shortId(task.id);
   const children = await getChildren(db, task.id);
   const states = await effectiveStatesFor(db, [task, ...children]);
+  for (const line of justCloseLines(task.dx_notes)) console.log(line);
   console.log(stepLine({ page: 'show', task: sid }));
   console.log('');
   const meta = [
@@ -9580,7 +9634,7 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
     `Criteria (${criteria.length}) — {"page":"complete"} takes one acChecks entry per criterion, "ac": 1..${criteria.length}:`,
   );
   for (const [i, c] of criteria.entries()) console.log(`  ${i + 1}. ${c}`);
-  const notes = noteLines(task.dx_notes, { retired: retiredNotes });
+  const notes = noteLines(task.dx_notes, { retired: retiredNotes, newestFirst: true });
   const hidden = retiredNotes ? [] : retiredNotesLine(task.dx_notes, sid);
   if (notes.length === 0 && hidden.length === 0) {
     console.log('Notes: none yet — {"page":"enrich"} appends one.');
@@ -9592,7 +9646,7 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
     // take: positions drift, handles do not.
     console.log(
       `Notes — ${notes.length} newline-delimited block(s) (multi-paragraph note shows as ` +
-        "several), OLDEST FIRST, last = current. Quote note's [id] to correct or retire it:",
+        "several), NEWEST FIRST, first = current. Quote note's [id] to correct or retire it:",
     );
     for (const line of notePrecedenceLines(task.dx_notes)) console.log(line);
     for (const line of notes) console.log(line);
@@ -12888,11 +12942,14 @@ async function renderWorkPage(
   // task whose ask is empty reaches a worker through this door too, and silence here reads exactly
   // as it does on `start`. See `unreadableAskRefusal`.
   if (isUnreadableAsk(task)) return unreadableAskRefusal(sid, { page: 'work', task: sid, ...lane });
+  for (const line of justCloseLines(task.dx_notes)) console.log(line);
   console.log(stepLine({ page: 'work', task: sid, ...lane }));
   console.log('');
   await flushChangeNotice(db, task.id);
   pendingReviewLine(task, sid);
   console.log(`Work: ${sid} "${orderText(task)}" [${task.state}]${progressSince(task)}`);
+  // ABOVE the read-the-whole-page hint: the current note may be the one saying not to.
+  for (const line of briefNoteLines(task.dx_notes, sid)) console.log(line);
   for (const line of fullBodyReadLine(sid, task, '')) console.log(line);
   if (task.verify) console.log(`Verify: ${task.verify}`);
   // A worker re-entering with a bare `{"role":"task"}` lands HERE, not on `start` — the parent

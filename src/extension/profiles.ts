@@ -116,23 +116,15 @@ export async function useAccount(accountId: string): Promise<void> {
 }
 
 /**
- * Delete an account, and take it out of every chain that named it.
- *
- * The old graph REFUSED this while a rule pointed at the account, because a rule naming a profile
- * that no longer exists froze the chain the first time it was walked. A chain does not have that
- * failure mode: a step is a row in a list, so removing the account removes its rows and the lane
- * simply has a shorter list. The user loses exactly what they deleted and nothing else.
+ * Delete an account. The chain steps naming it STAY: a lane whose first step names it then runs as
+ * the default account (`resolveAssignments`, `pickFor`), which is what the delete confirmation
+ * promises. Dropping the steps would leave such a lane `steps: []` — indistinguishable from a lane
+ * the user emptied, which stays unrun. A later step naming it is stepped over by the walk.
  */
 export async function deleteProfile(name: string): Promise<void> {
   const cfg = vscode.workspace.getConfiguration('progressHarness');
   const next = loadProfiles().filter(p => p.name !== name);
   await cfg.update('profiles', next, vscode.ConfigurationTarget.Global);
-  const chains = loadLaneChains();
-  if (chains.some(c => c.steps.some(st => st.profile === name))) {
-    await saveLaneChains(
-      chains.map(c => ({ role: c.role, steps: c.steps.filter(st => st.profile !== name) })),
-    );
-  }
   const disabled = loadDisabledSetting();
   if (disabled.includes(name)) {
     const rest = disabled.filter(n => n !== name);

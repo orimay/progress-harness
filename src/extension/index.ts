@@ -69,6 +69,7 @@ import {
   hasGuideDir,
   requestStop,
   setGuideDirCreation,
+  stopRequested,
 } from '../tracker/db/guide-dir.ts';
 import {
   completeTask,
@@ -474,8 +475,9 @@ function reportBoardIssue(message: string, s?: FolderSession): void {
  * The user's start/pause switch for automatic spawning (`FolderSession.paused`).
  *
  * SCOPE: one folder in this window, and nothing wider. Pausing the folder being reviewed cannot
- * stop the lanes of another folder open beside it, or of another window working another project. It is NOT persisted: coming back to a project always opens running — see
- * `paused-default.ts` for the user's decision behind that.
+ * stop the lanes of another folder open beside it, or of another window working another project. It persists as the
+ * tracker's `.guide/stop-requested` sentinel: a folder paused before a reload opens paused, any
+ * other opens running — see `paused-default.ts` for the user's decisions behind that.
  *
  * WHAT PAUSE DOES: it stops the NEXT worker, never the one already running. Pause is
  * `supervisor.stop()`, which detaches the live subscription and clears the recheck timer; a worker
@@ -484,8 +486,8 @@ function reportBoardIssue(message: string, s?: FolderSession): void {
  * (`lane.finishing`), because a worker row still visible after pressing pause otherwise reads as a
  * button that did nothing.
  *
- * WHAT EVERY WINDOW OPENS AS: running. See `paused-default.ts` for the reasoning and for why no
- * choice is remembered.
+ * WHAT EVERY WINDOW OPENS AS: running, unless the folder was paused when the last one closed. See
+ * `paused-default.ts` for the reasoning.
  */
 
 /** How long the stop waits for a signalled worker to actually exit, and how often it looks. A
@@ -582,7 +584,8 @@ async function takeOverFolder(s: FolderSession): Promise<void> {
   await queueSnapshotPush();
 }
 
-/** Apply the switch: stop or restart this folder's lanes, repaint every board. Not persisted. */
+/** Apply the switch: stop or restart this folder's lanes, repaint every board. Persisted through
+ *  the stop sentinel it writes. */
 async function applyPaused(s: FolderSession, next: boolean): Promise<void> {
   // A WINDOW THAT DOES NOT OWN THE FOLDER CANNOT START WORK IN IT. The blocked board offers no
   // Continue control at all, so this is not a path the user can reach — it is the guard for every
@@ -592,7 +595,7 @@ async function applyPaused(s: FolderSession, next: boolean): Promise<void> {
     return;
   }
   s.paused = next;
-  log(`spawning in ${s.root} ${next ? 'paused' : 'resumed'} by the user — for this session only`);
+  log(`spawning in ${s.root} ${next ? 'paused' : 'resumed'} by the user — kept across window reloads`);
   s.activity.record({
     kind: 'system',
     text: next
@@ -1031,9 +1034,9 @@ export function activate(context: vscode.ExtensionContext): void {
   }
   for (const line of orphans)
     sessions.get(projectRootDir())?.activity.record({ kind: 'system', text: line });
-  // Nothing is read here on purpose: no stored preference is honoured. Every folder open at
-  // activation starts running — see `pausedAtActivation` — and so does one opened from here on (a
-  // new tab, a root picked on the board), from `openSession`.
+  // Every folder open at activation starts running unless its stop sentinel says it was paused —
+  // see `pausedAtActivation` — and so does one opened from here on (a new tab, a root picked on
+  // the board), from `openSession`.
   opensRunning = true;
   for (const s of sessions.values()) applyOpeningSwitch(s, adoptedWorkers);
 
@@ -1050,7 +1053,7 @@ export function activate(context: vscode.ExtensionContext): void {
 /**
  * OPEN A TRACKER FOLDER in this window — or hand back the one already open. Every folder decides
  * whether this window may work it BEFORE any lane exists, then starts running (`paused-default.ts`)
- * unless another window owns it, and runs on its own until the window goes: switching the board to
+ * unless it was paused or another window owns it, and runs on its own until the window goes: switching the board to
  * another folder leaves it exactly as it was.
  */
 function openSession(context: vscode.ExtensionContext, root: string): FolderSession {
@@ -1130,24 +1133,18 @@ function openSession(context: vscode.ExtensionContext, root: string): FolderSess
 
 /** The switch a newly opened folder starts with (`pausedAtActivation`), logged and applied. */
 function applyOpeningSwitch(s: FolderSession, adopted: AdoptedWorkers): void {
-  const opening = pausedAtActivation(adopted.pending(s.root).length);
+  const opening = pausedAtActivation(adopted.pending(s.root).length, stopRequested(s.root));
   log(
     `automatic spawning in ${s.root} is ${opening.paused ? 'PAUSED' : 'RUNNING'} — ${opening.reason}`,
   );
   if (!opening.paused) resumeOpened(s);
 }
 
-/** A newly opened folder runs (`pausedAtActivation`), unless another window owns it. */
+/** A newly opened folder that was not paused runs (`pausedAtActivation`), unless another window
+ *  owns it. */
 function resumeOpened(s: FolderSession): void {
   if (s.ownership.state !== Ownership.owner) return;
   s.paused = false;
-  // Running, so a stop sentinel a previous pause left behind must not keep holding the guide
-  // sessions on this tracker — the same write `applyPaused` makes on Continue.
-  try {
-    clearStopRequest(s.root);
-  } catch (err) {
-    log(`could not clear the stop request: ${err instanceof Error ? err.message : String(err)}`);
-  }
   attachSession(s);
 }
 
@@ -1362,7 +1359,8 @@ async function runIntent(
       return sendAttachment(sender, msg.attachmentId);
     case 'loadFinishedTasks': {
       const archived = msg.archived === true;
-      return post(sender, { type: 'finishedTasks', archived, tasks: await getFinishedTasks(archived) });
+      const offset = msg.offset ?? 0;
+      return post(sender, { type: 'finishedTasks', archived, offset, ...(await getFinishedTasks(archived, offset)) });
     }
     case 'loadTask':
       return sendTask(sender, msg.taskId);
@@ -1880,6 +1878,8 @@ export function buildAssignments(): Partial<Record<WorkerRole, WorkerAssignment>
     profiles: loadProfiles(),
     chains: loadLaneChains(),
     allRoles: ALL_ROLES,
+    fallback: activeProfile(),
+    offers: rosterOffers,
   });
 }
 
@@ -2183,6 +2183,8 @@ function judgeAssignment(
     profiles: loadProfiles(),
     chains: loadLaneChains(),
     allRoles: ['judge'],
+    fallback: activeProfile(),
+    offers: rosterOffers,
   }).judge;
   return own ?? assignments.validate ?? assignments.task;
 }
@@ -2240,6 +2242,8 @@ function judgeFor(
         role: asg.role,
         steps,
         profiles,
+        fallback: activeProfile(),
+        offers: rosterOffers,
         disabledProfiles: loadDisabledProfiles(),
         signedOut,
         // A pair this ask already watched refuse to run — or that an earlier ruling watched refuse
@@ -2521,6 +2525,8 @@ function holdAccount(
     role: opts.lane,
     steps: stepsFor(loadLaneChains(), opts.lane),
     profiles: loadProfiles(),
+    fallback: activeProfile(),
+    offers: rosterOffers,
     disabledProfiles: loadDisabledProfiles(),
   });
   const fallbackTo = stand.assignment
@@ -2704,6 +2710,8 @@ async function runnableFor(
     role: lane,
     steps: stepsFor(loadLaneChains(), lane),
     profiles,
+    fallback: activeProfile(),
+    offers: rosterOffers,
     disabledProfiles: loadDisabledProfiles(),
     signedOut: await signedOutSet(profiles),
   };
@@ -2928,6 +2936,8 @@ async function ruleOnStalledExit(
       : `the ${lane} worker returned having done nothing${attempt > 1 ? ` (${attempt} in a row)` : ''} — the supervisor is reading the run to decide what the next one gets`,
   });
   void queueSnapshotPush();
+  // On disk before the judge is asked: the run dir, and the stderr.log in it, is already gone.
+  log(`supervisor [${lane}] the run on ${shortTaskId(opts.subject)} ${result.ended}`);
 
   // UNDER SUPERVISION, AND SAID SO. Asking the judge takes as long as it takes (up to seven
   // minutes), and until 2026-09-21 the board painted the lane exactly as it had been painted while
@@ -2950,6 +2960,7 @@ async function ruleOnStalledExit(
       footprint: result.footprint,
       steps: result.steps,
       stdoutTail: result.stdoutTail,
+      ended: result.ended,
       runningMs: result.durationMs,
       attempt,
       backend: opts.backend,
@@ -5268,6 +5279,11 @@ function stopBoardWatch(s: FolderSession): void {
 
 /** After a snapshot paints from cached/fallback rosters, refresh once discovery settles if it changed. */
 let refreshScheduled = false;
+/** Whether a CLI's live roster lists a model — the gate on a default account standing in. */
+function rosterOffers(backend: string, model: string): boolean {
+  return modelsFor(backend).models.some(m => m.id === model);
+}
+
 function maybeRefreshModels(): Promise<void> {
   if (refreshScheduled) return Promise.resolve();
   refreshScheduled = true;
@@ -5769,6 +5785,8 @@ function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): 
         role: assignment.role,
         steps: stepsFor(loadLaneChains(), assignment.role),
         profiles: loadProfiles(),
+        fallback: activeProfile(),
+        offers: rosterOffers,
         disabledProfiles: loadDisabledProfiles(),
         need: 'vision',
         capable: (profile, model) =>

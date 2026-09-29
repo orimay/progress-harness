@@ -24,6 +24,11 @@ export interface AssignmentInputs<R extends LaneRole = WorkerRole> {
   chains: LaneChain[];
   /** Roles to resolve, in the host's order. */
   allRoles: R[];
+  /** `progressHarness.activeProfile` — the account a step naming a deleted one runs as. */
+  fallback?: string;
+  /** Whether a CLI's live roster offers a model. The stand-in for a deleted account is only
+   *  taken when it does; absent = never. */
+  offers?: (backend: string, model: string) => boolean;
 }
 
 export function resolveAssignments<R extends LaneRole = WorkerRole>(
@@ -32,14 +37,16 @@ export function resolveAssignments<R extends LaneRole = WorkerRole>(
   const byName = new Map(input.profiles.map(p => [p.name, p]));
   const resolved: Partial<Record<R, WorkerAssignment<R>>> = {};
   for (const role of input.allRoles) {
-    // AN EMPTY CHAIN IS A LANE LEFT UNRUN, and so is one whose first step names an account that is
-    // no longer configured. Both used to be spelled `profile: 'off'`; neither is filled in from
-    // anywhere here — user ruling, 2026-09-24: "Must be no preselected model on account, user must
-    // always pick manually, then it is saved." A step with no model never reaches this function at
-    // all: `readLaneChains` drops it as it reads it.
+    // AN EMPTY CHAIN IS A LANE LEFT UNRUN, and nothing fills it in from anywhere here — user ruling,
+    // 2026-09-24: "Must be no preselected model on account, user must always pick manually, then it
+    // is saved." A step with no model never reaches this function at all: `readLaneChains` drops it
+    // as it reads it.
     const step = stepsFor(input.chains, role)[0];
     if (!step) continue;
-    const profile = byName.get(step.profile);
+    // A STEP NAMING A DELETED ACCOUNT RUNS AS THE DEFAULT ONE, with the model the user picked for
+    // it — what the delete confirmation promises. `deleteProfile` leaves the step in the chain so
+    // this case stays distinct from a lane the user emptied.
+    const profile = byName.get(step.profile) ?? standIn(byName, input, step.model);
     if (!profile) continue;
     resolved[role] = {
       role,
@@ -49,6 +56,23 @@ export function resolveAssignments<R extends LaneRole = WorkerRole>(
     };
   }
   return resolved;
+}
+
+/**
+ * THE DEFAULT ACCOUNT STANDING IN FOR A DELETED ONE — only when its own CLI offers the step's model.
+ *
+ * The deleted account's backend is gone with it, and the two CLIs share no model ids: a claude
+ * model handed to an opencode account is a run that cannot work (`OC (claude-fable-5) could not be
+ * run`, user ruling 2026-09-24). So the model decides: the default account's live roster must list
+ * it. An empty roster (CLI not read yet) is no, and the lane says its step names a missing account.
+ */
+export function standIn(
+  byName: Map<string, Profile>,
+  opts: Pick<AssignmentInputs, 'fallback' | 'offers'>,
+  model: string,
+): Profile | undefined {
+  const profile = opts.fallback ? byName.get(opts.fallback) : undefined;
+  return profile && opts.offers?.(profile.backend, model) ? profile : undefined;
 }
 
 /**

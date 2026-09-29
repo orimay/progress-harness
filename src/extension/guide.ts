@@ -340,10 +340,15 @@ export function completionOf(task: Pick<FinishedTaskRow, 'completed_at' | 'updat
   return (task.completed_at ?? task.updated_at)?.toString();
 }
 
-/** Every done task in the folder's tracker, as the All tasks tab paints them. */
-export async function getFinishedTasks(archived: boolean, root?: string): Promise<BoardFinishedTask[]> {
-  const { tasks, origins } = await readFinishedTasks(await connectGuide(root), { archived });
-  return tasks.map(t => finishedTaskOf(t, origins));
+/** One page of the done tasks in the folder's tracker, from `offset`, as the All tasks tab paints
+ *  them — plus how many there are in all. */
+export async function getFinishedTasks(
+  archived: boolean,
+  offset = 0,
+  root?: string,
+): Promise<{ tasks: BoardFinishedTask[]; total: number }> {
+  const { tasks, total, origins } = await readFinishedTasks(await connectGuide(root), { archived, offset });
+  return { tasks: tasks.map(t => finishedTaskOf(t, origins)), total };
 }
 
 function finishedTaskOf(task: FinishedTaskRow, origins: Map<string, 'claude' | 'user'>): BoardFinishedTask {

@@ -8,6 +8,31 @@ import { EMPTY_BOARD } from '../shared/empty-board.ts';
 const posted: { type: string }[] = [];
 vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: (msg: { type: string }) => posted.push(msg) }));
 
+/** The list's end scrolling into view, on demand: `scrollToEnd()` reports every observed element. */
+const observers = new Set<{ cb: IntersectionObserverCallback; els: Set<Element> }>();
+vi.stubGlobal(
+  'IntersectionObserver',
+  class {
+    private readonly entry: { cb: IntersectionObserverCallback; els: Set<Element> };
+    constructor(cb: IntersectionObserverCallback) {
+      this.entry = { cb, els: new Set() };
+      observers.add(this.entry);
+    }
+    observe(el: Element) {
+      this.entry.els.add(el);
+    }
+    disconnect() {
+      this.entry.els.clear();
+    }
+  },
+);
+const scrollToEnd = async () => {
+  for (const o of [...observers])
+    for (const el of [...o.els])
+      o.cb([{ isIntersecting: true, target: el } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+  await nextTick();
+};
+
 const { boardReady } = await import('./boot');
 const { acceptFinishedTasks, finishedTasksStatus, resetFinishedTasks } = await import('./finished-tasks');
 const { default: AllTasksTab } = await import('./components/AllTasksTab.vue');
@@ -51,11 +76,12 @@ beforeEach(async () => {
   // The tab asked for the done tasks on mount; this is the host's answer.
   expect(posted.at(-1)?.type).toBe('loadFinishedTasks');
   expect(finishedTasksStatus.value).toBe('loading');
-  acceptFinishedTasks({ type: 'finishedTasks', archived: false, tasks: finished });
+  acceptFinishedTasks({ type: 'finishedTasks', archived: false, offset: 0, total: finished.length, tasks: finished });
   await nextTick();
 });
 afterEach(() => {
   cleanup();
+  observers.clear();
   boardReady.value = false;
   resetFinishedTasks();
 });
@@ -92,9 +118,70 @@ describe('the All tasks tab', () => {
     acceptFinishedTasks({
       type: 'finishedTasks',
       archived: true,
+      offset: 0,
+      total: finished.length + 1,
       tasks: [...finished, { id: 'gone', ask: 'Archived work', origin: 'claude', completedAt: '2026-07-01T00:00:00Z', archived: true }],
     });
     await nextTick();
     expect(rows()).toEqual(['live1', 'live2', 'new', 'old', 'gone']);
+  });
+});
+
+describe('the All tasks tab with thousands of tasks', () => {
+  const many = (n: number, prefix: string): BoardFinishedTask[] =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `${prefix}${i}`,
+      ask: i % 2 ? 'Odd task' : 'Even task',
+      origin: 'claude',
+      completedAt: new Date(Date.UTC(2026, 0, 1) + (n - i) * 60_000).toISOString(),
+    }));
+  const liRows = () => document.querySelectorAll('ul[aria-label="All tasks"] > li');
+  const shownCount = () => screen.getByText(/^Showing/).querySelector('span')?.textContent;
+
+  beforeEach(async () => {
+    acceptFinishedTasks({ type: 'finishedTasks', archived: false, offset: 0, total: 5000, tasks: many(5000, 't') });
+    await nextTick();
+  });
+
+  it('puts one block of rows in the DOM, not one per task', () => {
+    expect(liRows().length).toBeLessThanOrEqual(200);
+    expect(liRows().length).toBeGreaterThan(0);
+    expect(shownCount()).toBe(String(liRows().length));
+  });
+
+  it('appends the next block when the end of the list scrolls into view, and keeps it', async () => {
+    const first = liRows().length;
+    await scrollToEnd();
+    const grown = liRows().length;
+    expect(grown).toBeGreaterThan(first);
+    expect(grown).toBeLessThanOrEqual(first * 2);
+    // Back at the top nothing is dropped: the count still matches the rows in the list.
+    window.scrollTo(0, 0);
+    await nextTick();
+    expect(liRows().length).toBe(grown);
+    expect(shownCount()).toBe(String(grown));
+  });
+
+  it('goes back to the first block when a filter changes', async () => {
+    const first = liRows().length;
+    await scrollToEnd();
+    await scrollToEnd();
+    expect(liRows().length).toBeGreaterThan(first);
+    await fireEvent.update(screen.getByRole('searchbox'), 'odd');
+    expect(liRows().length).toBeLessThanOrEqual(first);
+    expect([...liRows()].every(li => li.textContent?.includes('Odd task'))).toBe(true);
+    await press('Started by', 'You');
+    await press('Started by', 'Anyone');
+    expect(liRows().length).toBeLessThanOrEqual(first);
+  });
+
+  it('shows a task that arrives after the tab opened, without a reload', async () => {
+    cleanup();
+    const view = render(AllTasksTab, { props: { snapshot, send: () => undefined } });
+    await nextTick();
+    const arrived = { id: 'fresh', ask: 'Brand new task', state: 'open', origin: 'user', createdAt: '2026-09-29T00:00:00Z' } as const;
+    await view.rerender({ snapshot: { ...snapshot, tasks: [arrived, ...snapshot.tasks] }, send: () => undefined });
+    expect(liRows()[0]?.getAttribute('data-task-id')).toBe('fresh');
+    expect(liRows().length).toBeLessThanOrEqual(200);
   });
 });

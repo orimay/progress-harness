@@ -752,6 +752,14 @@ const exitOf = (over: Partial<ExitFacts> = {}): ExitFacts => ({
   ...over,
 });
 
+describe('the exit judge is told how the session ended', () => {
+  it('prints the recorded ending, and says when there is none', () => {
+    const ended = 'exited with code 1; stderr ended with:\nAPI Error: 529 Overloaded';
+    expect(exitPrompt(exitOf({ ended }))).toContain(ended);
+    expect(exitPrompt(exitOf())).toContain('(not recorded)');
+  });
+});
+
 describe('ruling on a worker that already exited', () => {
   it('asks for the handoff in the case file, and says it is required', () => {
     const prompt = exitPrompt(exitOf({ taskView: 'title: flip the four sites' }));

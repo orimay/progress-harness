@@ -583,3 +583,42 @@ describe('a worker reaches the tracker through the guide shell command', () => {
     expect(env).not.toHaveProperty('OPENCODE_CONFIG_CONTENT');
   });
 });
+
+describe('a finished run keeps how it ended after its run dir is gone', () => {
+  /** A stub `claude` that notes its run dir, says `err` on stderr and exits with `code`. */
+  const endingStub = (dir: string, err: string, code: number): void => {
+    writeFileSync(
+      join(dir, 'claude'),
+      `#!/bin/sh\ncat > /dev/null\ndirname "$GUIDE_STEP_LOG" > "${join(dir, 'rundir')}"\n${err ? `echo '${err}' >&2\n` : ''}exit ${code}\n`,
+    );
+    chmodSync(join(dir, 'claude'), 0o755);
+  };
+
+  const runStub = async (err: string, code: number) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-ended-'));
+    endingStub(dir, err, code);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    try {
+      const out = await planWorker(briefOf({}))();
+      return { out, runDir: readFileSync(join(dir, 'rundir'), 'utf8').trim() };
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  };
+
+  it('a session that died says so, and a session that did nothing says that', async () => {
+    // MEASURED 2026-09-28, session e142e80a: no stdout, no tracker write, run dir deleted before
+    // the judge looked — the stderr that would have said why was gone with it.
+    const died = await runStub('API Error: 529 Overloaded', 1);
+    const idle = await runStub('', 0);
+    for (const { out, runDir } of [died, idle]) {
+      expect(existsSync(runDir)).toBe(false);
+      expect(out.footprint).toBe('silent');
+      expect(out.stdoutTail).toBe('');
+    }
+    expect(died.out.stderrTail).toContain('API Error: 529 Overloaded');
+    expect(died.out.ended).toBe('exited with code 1; stderr ended with:\nAPI Error: 529 Overloaded');
+    expect(idle.out.ended).toBe('exited with code 0; nothing on stderr and nothing on stdout');
+  }, 20_000);
+});

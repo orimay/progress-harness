@@ -7,9 +7,11 @@
  * press "Continue work" each session. That ruling is retired — a window now opens with automatic
  * spawning on, and "Pause" on the board is how the user stops it.
  *
- * WHY NOTHING IS REMEMBERED (the user's answer to question 49izvw2ae79j5s64wg6t / qn5ddje, still
- * in force): a press of Pause is valid for THIS session only, and `applyPaused` keeps the switch
- * in memory. There is no stored preference to resolve: every activation opens running.
+ * WHY A PAUSE THAT WAS ON STAYS ON (the user's message 3gnly2mbiq9wcgcp9mnb, 2026-09-28: "pause is
+ * default if before window reload it was on pause already"): the remembered state is the
+ * tracker's `.guide/stop-requested` sentinel, which the board's Pause and the terminal's
+ * `guide pause` both write and Continue work / `guide resume` both delete. No separate preference
+ * is stored — a folder whose sentinel is gone opens running.
  */
 
 /**
@@ -27,10 +29,18 @@ export interface PausedAtActivation {
 }
 
 /**
- * The switch a window opens with, given how many live workers it took over from the previous
- * window (`adoptForeignWorkers`). Always running; the count only changes what the log says.
+ * The switch a window opens with, given whether the folder's stop sentinel is on disk and how
+ * many live workers it took over from the previous window (`adoptForeignWorkers`). A standing
+ * pause wins; otherwise running, and the count only changes what the log says.
  */
-export function pausedAtActivation(tookOver: number): PausedAtActivation {
+export function pausedAtActivation(tookOver: number, stopRequested: boolean): PausedAtActivation {
+  if (stopRequested) {
+    return {
+      paused: true,
+      reason:
+        'the folder was paused before this window opened (.guide/stop-requested is on disk), so it stays paused — press Continue work on the board or run `guide resume` to start it',
+    };
+  }
   if (tookOver > 0) {
     return {
       paused: false,
@@ -39,6 +49,6 @@ export function pausedAtActivation(tookOver: number): PausedAtActivation {
   }
   return {
     paused: false,
-    reason: 'every window opens running and nothing is remembered — press Pause on the board to stop this session',
+    reason: 'the folder was not paused before this window opened, so it opens running — press Pause on the board to stop it',
   };
 }

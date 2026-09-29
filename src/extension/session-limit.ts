@@ -56,7 +56,7 @@ import type {
 } from '../shared/protocol.ts';
 import type { ModelCapability } from './model-capability.ts';
 import type { WorkerAssignment } from './harness.ts';
-import { modelFor } from './assignments.ts';
+import { modelFor, standIn } from './assignments.ts';
 import { stepsFor } from './lane-chains.ts';
 
 /** Which budget ran out, as the CLI names it. Display only — every kind is handled the same way. */
@@ -563,6 +563,10 @@ export function pickFor<R extends LaneRole = WorkerRole>(opts: {
   /** The lane's chain in the user's order. Step 0 is what it wants to run; the rest stand in. */
   steps: LaneStep[];
   profiles: Profile[];
+  /** `progressHarness.activeProfile` — the account step 0 runs as when it names a deleted one. */
+  fallback?: string;
+  /** Whether a CLI's live roster offers a model (`standIn`). */
+  offers?: (backend: string, model: string) => boolean;
   /** `progressHarness.disabledProfiles` — whole accounts to step over wherever they appear. */
   disabledProfiles?: string[];
   /** The capability this piece of work NEEDS. Absent = only a cap can move the assignment. */
@@ -606,7 +610,8 @@ export function pickFor<R extends LaneRole = WorkerRole>(opts: {
   // announce and nothing to wait for. The caller never reaches here with one (`resolveAssignments`
   // gives it no assignment either), and if it does, silence is the honest answer.
   if (!head) return {};
-  const headProfile = byName.get(head.profile);
+  // Step 0 naming a deleted account runs as the default one, exactly as `resolveAssignments` says.
+  const headProfile = byName.get(head.profile) ?? standIn(byName, opts, head.model);
   if (!headProfile) {
     return {
       why: 'capability',

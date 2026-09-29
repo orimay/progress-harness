@@ -576,10 +576,10 @@ export type WebviewIntentBody =
    */
   | { type: 'loadActivityHistory'; before?: string; limit?: number }
   | { type: 'loadAttachment'; attachmentId: string }
-  /** The All tasks tab opened, or the live set changed under it: every done task — and every
-   *  archived one when `archived` is set, which only the user's opt-in does — answered by the
-   *  `finishedTasks` frame below. */
-  | { type: 'loadFinishedTasks'; archived?: boolean }
+  /** The All tasks tab opened, or the live set changed under it: one page of done tasks from
+   *  `offset` (default 0) — archived ones too when `archived` is set, which only the user's opt-in
+   *  does — answered by the `finishedTasks` frame below. */
+  | { type: 'loadFinishedTasks'; archived?: boolean; offset?: number }
   /** A link landed on a task the snapshot does not carry (done or archived): that ONE task, in
    *  full, answered by the `task` frame below. */
   | { type: 'loadTask'; taskId: string }
@@ -797,7 +797,9 @@ export type HostMessage =
   | { type: 'activityHistory'; before?: string; events: ActivityEvent[]; more: boolean }
   | { type: 'attachment'; id: string; mime: string; data: string }
   | { type: 'error'; message: string }
-  | { type: 'finishedTasks'; archived: boolean; tasks: BoardFinishedTask[] }
+  /** One page of done tasks starting at `offset`; `total` counts them all. The next page starts
+   *  at `offset + tasks.length`. */
+  | { type: 'finishedTasks'; archived: boolean; offset: number; total: number; tasks: BoardFinishedTask[] }
   /** One task, answering one `loadTask`. A missing task fails the intent instead. */
   | { type: 'task'; task: BoardTask }
   /** Every entry of the topic index, oldest first, answering `loadGuidance` or `removeGuidance`. */

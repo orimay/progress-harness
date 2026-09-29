@@ -757,8 +757,8 @@
       v-else-if="props.lane.paused"
       :class="ui.hint()"
     >
-      Nothing is running. Work resumes when you press the button above. The pause lasts only until
-      this window closes — every window opens running.
+      Nothing is running. Work resumes when you press the button above. The pause stays on across
+      window reloads until you press it.
     </div>
     <div
       v-else

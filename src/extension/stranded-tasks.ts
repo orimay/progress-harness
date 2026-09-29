@@ -30,6 +30,7 @@
  */
 import type { Surreal } from 'surrealdb';
 import { shortId } from '../tracker/db/schema.ts';
+import { justCloseNote } from '../tracker/dx-notes.ts';
 import { appendWorkLog, findTaskByShortId } from '../tracker/db/tasks.ts';
 
 /** One released task, for the log line and the activity feed. */
@@ -55,6 +56,9 @@ export async function releaseStrandedTasks(
     // or finished is not stranded — it is in a state some other lane owns, and taking it back to
     // `open` would undo that lane's work rather than unstick anything.
     if (!task || task.state !== 'in_progress') continue;
+    // A task a live note has declared done needs a human close, not another worker: each release
+    // re-dispatched ix7bruuphc52lsdbp2gb into a run that read the page and died before closing.
+    if (justCloseNote(task.dx_notes)) continue;
     await appendWorkLog(
       db,
       task.id,

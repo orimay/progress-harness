@@ -16,6 +16,7 @@ import {
   withSteps,
 } from './lane-chains.ts';
 import { resolveAssignments } from './assignments.ts';
+import { pickFor } from './session-limit.ts';
 
 /**
  * ONE ORDERED CHAIN PER LANE — user ruling, 2026-09-24: "each lane should have its own set of
@@ -49,6 +50,9 @@ const oc: Profile = {
   models: ['opencode/big-pickle', 'opencode/muse-spark-1.3'],
 };
 const profiles = [work, personal, oc];
+/** A claude roster that lists the model the chains below name; opencode's lists none of it. */
+const claudeOffers = (backend: string, model: string) =>
+  backend === 'claude' && model === 'claude-sonnet-5';
 
 const migrate = (roles: RoleBinding[], fallbacks: FallbackRule[] = []) =>
   migrateLaneChains({
@@ -164,6 +168,61 @@ describe('what a stored chain means', () => {
         allRoles: ['judge'],
       }).judge,
     ).toMatchObject({ role: 'judge', model: 'opencode/big-pickle' });
+  });
+
+  /** "Any role running as it falls back to the default account" — the delete confirmation. The
+   *  chain keeps the deleted account's step (`deleteProfile` does not touch it), so this is the
+   *  data a real deletion leaves behind: the same chains, one profile fewer. */
+  it('runs a lane whose step names a deleted account as the default account', () => {
+    const chains = readLaneChains([
+      { role: 'task', steps: [{ profile: 'claude:personal', model: 'claude-sonnet-5' }] },
+    ]);
+    const before = resolveAssignments({
+      profiles,
+      chains,
+      allRoles: ALL_ROLES,
+      fallback: 'claude:work',
+      offers: claudeOffers,
+    });
+    expect(before.task?.profile.name).toBe('claude:personal');
+
+    const left = profiles.filter(p => p.name !== 'claude:personal');
+    const after = resolveAssignments({
+      profiles: left,
+      chains,
+      allRoles: ALL_ROLES,
+      fallback: 'claude:work',
+      offers: claudeOffers,
+    });
+    expect(after.task).toMatchObject({ role: 'task', profile: work, model: 'claude-sonnet-5' });
+    // The spawn walk agrees, so the board does not show a lane the spawn then refuses.
+    expect(
+      pickFor({
+        role: 'task',
+        steps: stepsFor(chains, 'task'),
+        profiles: left,
+        fallback: 'claude:work',
+        offers: claudeOffers,
+      }).assignment,
+    ).toEqual(after.task);
+    // A lane the user left empty stays unrun: the fallback is for a deleted step, not for no step.
+    expect(after.triage).toBeUndefined();
+  });
+
+  it('never hands a deleted account\'s model to a default account on another CLI', () => {
+    const chains = readLaneChains([
+      { role: 'task', steps: [{ profile: 'claude:personal', model: 'claude-sonnet-5' }] },
+    ]);
+    const left = profiles.filter(p => p.name !== 'claude:personal');
+    const input = { profiles: left, chains, allRoles: ALL_ROLES, fallback: oc.name, offers: claudeOffers };
+    // The opencode roster does not list the claude model, so nothing stands in and the lane is unrun.
+    expect(resolveAssignments(input).task).toBeUndefined();
+    const pick = pickFor({ role: 'task', steps: stepsFor(chains, 'task'), ...input });
+    expect(pick.assignment).toBeUndefined();
+    // Nor does a roster that has not been read yet.
+    expect(
+      resolveAssignments({ ...input, fallback: 'claude:work', offers: () => false }).task,
+    ).toBeUndefined();
   });
 
   it('reads a value that is not a list at all as no chains', () => {
@@ -393,6 +452,13 @@ describe('the host migrates once and destroys nothing', () => {
     expect(body).toContain(
       'if (stored === undefined) return migratedChains();',
     );
+  });
+
+  it('keeps a deleted account’s chain steps, so its lane falls back instead of emptying', () => {
+    const fn = src.slice(src.indexOf('export async function deleteProfile'));
+    const body = fn.slice(0, fn.indexOf('\n}\n'));
+    expect(body).not.toContain('saveLaneChains');
+    expect(host.match(/fallback: activeProfile\(\)/g)).toHaveLength(6);
   });
 
   it('leaves the old keys exactly where they are', () => {

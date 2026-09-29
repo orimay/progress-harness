@@ -191,6 +191,11 @@ export interface WorkerOutcome {
   steps: StepObservation[];
   /** The tail of its stdout, for the same judge. */
   stdoutTail: string;
+  /** The tail of its stderr — where a crash, an API error or a rate limit is said. */
+  stderrTail: string;
+  /** HOW THE SESSION ENDED, in one sentence, taken before the run dir is removed — see `endedHow`.
+   *  The run dir (and its `stderr.log`) is gone by the time anyone judges the run; this is not. */
+  ended: string;
   code: null | number;
   canceled: boolean;
   /** Set when the SUPERVISOR ended this run: its sentence, and whether the task goes back to the
@@ -345,7 +350,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       });
       // A worker we stopped for silence exits like any other; `finish` tells this exit apart from a
       // worker that finished and said so.
-      child.on('close', code => finish({ code }));
+      child.on('close', (code, signal) => finish({ code, signal }));
     });
 }
 
@@ -433,10 +438,14 @@ interface RunWatch extends WorkerWatch {
 function watchRun(
   run: RunWatch,
   resolve: (outcome: WorkerOutcome) => void,
-): (patch: Pick<WorkerOutcome, 'code'> & { canceled?: boolean }, note?: string) => void {
+): (
+  patch: Pick<WorkerOutcome, 'code'> & { canceled?: boolean; signal?: NodeJS.Signals | null },
+  note?: string,
+) => void {
   const stepLog = join(run.dir, 'steps.log');
   const log: string[] = [];
   let stdoutBuf = '';
+  let stderrBuf = '';
   // Liveness, not a stopwatch, and not a verdict either. A wall-clock limit stops the
   // productive runs — the ones deep enough in a task to be slow — and everything the worker has
   // not written down goes with it. Silence alone is no better a signal: a full test suite is
@@ -567,6 +576,7 @@ function watchRun(
     const err = stderr();
     if (err) {
       beat();
+      stderrBuf = (stderrBuf + err).slice(-STDOUT_TAIL);
       log.push('stderr: ' + err.split('\n').slice(0, 4).join('\n'));
       readCap(err);
     }
@@ -649,12 +659,24 @@ function watchRun(
     if (pid) void reapLeftovers(pid, descendants);
     const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
     cleanup(run.dir);
+    const stderrTail = stderrBuf.slice(-STDOUT_TAIL);
     resolve({
       stepOut,
       workedTaskId,
       footprint,
       steps: [...steps],
       stdoutTail: stdoutBuf.slice(-STDOUT_TAIL),
+      stderrTail,
+      ended: endedHow({
+        code: patch.code,
+        signal: patch.signal ?? null,
+        note,
+        stopped,
+        limit,
+        contextCapped,
+        stderrTail,
+        stdoutTail: stdoutBuf,
+      }),
       code: patch.code,
       // A worker we stopped for silence exits like any other; `silenced` is the only thing that
       // tells this exit apart from a worker that finished and said so.
@@ -667,6 +689,43 @@ function watchRun(
       log,
     });
   };
+}
+
+/**
+ * HOW A SESSION ENDED, in one sentence the exit judge and the host log can read after the run dir
+ * is gone. MEASURED 2026-09-28, session e142e80a: a run ended with no error, no stdout and no
+ * tracker write, its run dir was deleted before the judge looked, and `stderr.log` — the only
+ * place a rate limit or an API error would have been — went with it. The run was recorded exactly
+ * like a worker that ran and did nothing. The stderr tail is what tells the two apart.
+ */
+export function endedHow(end: {
+  code: null | number;
+  signal: NodeJS.Signals | null;
+  note?: string;
+  stopped?: { reason: string };
+  limit?: SessionLimit;
+  contextCapped?: boolean;
+  stderrTail: string;
+  stdoutTail: string;
+}): string {
+  const how = end.stopped
+    ? `stopped by the supervisor (${end.stopped.reason})`
+    : end.limit
+      ? `stopped because the account is out of budget (${end.limit.raw})`
+      : end.contextCapped
+        ? 'stopped at the context hard cap'
+        : end.note
+          ? end.note
+          : end.signal
+            ? `killed by ${end.signal}`
+            : end.code === null
+              ? 'exited, exit code unknown'
+              : `exited with code ${end.code}`;
+  const err = end.stderrTail.trim().split('\n').slice(-6).join('\n').slice(-1_000);
+  const said = err
+    ? `; stderr ended with:\n${err}`
+    : `; nothing on stderr${end.stdoutTail.trim() ? '' : ' and nothing on stdout'}`;
+  return how + said;
 }
 
 /** Stop what the finished run left behind. Logged to the host log only: the run is already over. */

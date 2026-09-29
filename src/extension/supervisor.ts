@@ -1189,6 +1189,9 @@ export interface ExitFacts {
   steps: StepObservation[];
   /** The tail of its stdout — what it was saying when it gave up. */
   stdoutTail: string;
+  /** How the session ended — exit code or signal, and the last of its stderr (`WorkerOutcome.ended`).
+   *  The only account of a crash or an API error left once the run dir is removed. */
+  ended?: string;
   /** How long the run lasted. Thirty seconds and forty minutes are different failures. */
   runningMs: number;
   /**
@@ -1329,6 +1332,11 @@ export function exitPrompt(facts: ExitFacts): string {
     'Tail of its output:',
     '---',
     facts.stdoutTail.slice(-6_000) || '(nothing)',
+    '---',
+    '',
+    'How its session ended (exit code, and the last of its stderr — where a crash, an API error or a rate limit shows):',
+    '---',
+    facts.ended ?? '(not recorded)',
     '---',
     '',
     'You have read-only access to repository this run worked in. USE IT: open files task',

@@ -49,8 +49,26 @@ describe('the tracker says so once the session is past the soft cap', () => {
 
   it('prints nothing under the cap, or with no reading at all', () => {
     expect(contextCapBanner(file(99_999))).toBeUndefined();
-    expect(contextCapBanner(undefined)).toBeUndefined();
     expect(contextCapBanner('/nonexistent/context.json')).toBeUndefined();
+    // A harness worker exports its own GUIDE_CONTEXT_FILE; the no-argument default must not read it.
+    const saved = process.env.GUIDE_CONTEXT_FILE;
+    delete process.env.GUIDE_CONTEXT_FILE;
+    try {
+      expect(contextCapBanner()).toBeUndefined();
+    } finally {
+      if (saved !== undefined) process.env.GUIDE_CONTEXT_FILE = saved;
+    }
+  });
+
+  it('reads $GUIDE_CONTEXT_FILE when called with no argument', () => {
+    const saved = process.env.GUIDE_CONTEXT_FILE;
+    process.env.GUIDE_CONTEXT_FILE = file(112_400);
+    try {
+      expect(contextCapBanner()).toContain('this session is at 112K tokens, past its 100K cap.');
+    } finally {
+      if (saved === undefined) delete process.env.GUIDE_CONTEXT_FILE;
+      else process.env.GUIDE_CONTEXT_FILE = saved;
+    }
   });
 
   it('tells the worker to log and hand off, naming the size and both caps', () => {

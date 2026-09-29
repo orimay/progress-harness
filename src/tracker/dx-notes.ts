@@ -99,6 +99,31 @@ export function noteMeasuredThen(text: string): boolean {
   return NOTE_MEASUREMENT_ASSERTION.test(text) && !NOTE_REMEASURE_RECIPE.test(text);
 }
 
+/** The phrasings of a note that has already done the checking and leaves the reader nothing but
+ * the close: "do not investigate", "just close it", "first and only tool call", "do not read the
+ * page". Measured on ix7bruuphc52lsdbp2gb, whose notes dx509f52, dx3f9427 and dx704e26 each carry
+ * one — and whose dx052bb3, which orders checks first and a close only if they hold, carries none. */
+const NOTE_JUST_CLOSE =
+  /\bdo not investigate\b|\bnothing (?:left|more) to investigate\b|\bjust close (?:it|this|the task)\b|\bfirst and only tool call\b|\b(?:do )?not (?:to )?read the (?:task )?page\b/i;
+
+/**
+ * Does this note DECLARE THE WORK DONE, leaving only a bookkeeping close? Such a task cannot be
+ * finished by another worker reading its page: four runs on ix7bruuphc52lsdbp2gb each read the page
+ * the note forbade and died before closing, and the crash release served it again every reload.
+ *
+ * Takes the stored BLOCK, so a note retired with `RETIRED_MARK` is never read as a live ruling.
+ */
+export function noteDeclaresJustClose(block: string): boolean {
+  if (RETIRED_MARK.test(block)) return false;
+  return NOTE_JUST_CLOSE.test(parseNote(block).text);
+}
+
+/** The newest live note on a task that declares its work done — see `noteDeclaresJustClose`. */
+export function justCloseNote(notes: string | undefined): ParsedNote | undefined {
+  const block = noteBlocks(notes).reverse().find(noteDeclaresJustClose);
+  return block === undefined ? undefined : parseNote(block);
+}
+
 /**
  * The stored marker that retires one note into another. It lives INLINE, at the head of the note
  * itself, so a surface that dumps `dx_notes` raw renders the retirement without having to know

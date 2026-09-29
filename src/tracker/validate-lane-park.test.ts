@@ -73,13 +73,15 @@ describe('a question parked in the validate lane’s name', () => {
 
   it('lands on the task the lane was validating', async () => {
     const sid = await seed(db);
-    await step(db, {
+    const completed = await step(db, {
       page: 'complete',
       task: sid,
       evidence: 'built it and ran the check',
       check: 'node -e "process.exit(0)"',
-      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0' }],
+      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, printed nothing' }],
     });
+    expect(completed.code).toBe(0);
+    expect((await findTaskByShortId(db, sid))?.state).toBe('validating');
     const parked = await step(db, park(sid, 'validate'));
     expect(parked.code).toBe(0);
     expect(parked.out.some(l => l.includes('parked on'))).toBe(true);
