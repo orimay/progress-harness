@@ -11,7 +11,8 @@ import { execFile } from 'child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';
-import type { PluginEntry, SkillEntry } from '../shared/protocol.ts';
+import type { PluginEntry, Profile, SkillEntry } from '../shared/protocol.ts';
+import { BACKENDS, findBin } from './backends/index.ts';
 import { pluginAllowed } from './plugins.ts';
 
 /** `name:` and `description:` from a SKILL.md's frontmatter; the folder name when it has none. */
@@ -102,7 +103,7 @@ export function scanPlugins(root: string | undefined, claudeDir = join(homedir()
 }
 
 /** opencode's own skill list, or none when it cannot be run. */
-export function opencodeSkills(bin: string | null): Promise<{ description: string; name: string }[]> {
+export function opencodeSkills(bin: null | string): Promise<{ description: string; name: string }[]> {
   if (!bin) return Promise.resolve([]);
   return new Promise(done => {
     execFile(bin, ['debug', 'skill'], { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
@@ -131,20 +132,20 @@ export function mergeSkills(sources: [string, { description: string; name: strin
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Everything the Profiles tab lists: skills not owned by a plugin, and the plugins. */
+/** Everything the Profiles tab lists: skills not owned by a plugin, and the plugins, from every
+ *  backend that has a CLI here. */
 export async function scanExtras(opts: {
-  claudeDirs: string[];
-  opencodeBin: string | null;
   root: string | undefined;
+  profiles: Profile[];
 }): Promise<{ plugins: PluginEntry[]; skills: SkillEntry[] }> {
-  const plugins = scanPlugins(opts.root);
-  const claude = [
-    ...opts.claudeDirs.flatMap(d => skillsIn(join(d, 'skills'))),
-    ...(opts.root ? skillsIn(join(opts.root, '.claude', 'skills')) : []),
-  ];
-  const skills = mergeSkills([
-    ['claude', claude],
-    ['opencode', await opencodeSkills(opts.opencodeBin)],
-  ]);
-  return { plugins, skills };
+  const plugins: PluginEntry[] = [];
+  const sources: [string, { description: string; name: string }[]][] = [];
+  for (const b of BACKENDS) {
+    const bin = findBin(b);
+    if (!bin) continue;
+    plugins.push(...(b.plugins?.(opts.root) ?? []));
+    const listed = await (b.listSkills?.(bin) ?? Promise.resolve([]));
+    sources.push([b.id, [...(b.skillDirs?.(opts.root, opts.profiles) ?? []).flatMap(d => skillsIn(d)), ...listed]]);
+  }
+  return { plugins, skills: mergeSkills(sources) };
 }

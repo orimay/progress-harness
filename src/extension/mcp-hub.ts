@@ -23,9 +23,8 @@ import {
   type BrokerRequest,
   brokerPrompt,
   type BrokerSpec,
-  ClaudeSession,
-  OpencodeSession,
 } from '../tracker/mcp-broker.ts';
+import { backendOf } from './backends/index.ts';
 import type { McpAccount } from '../shared/protocol.ts';
 import { clockAt } from './session-limit.ts';
 
@@ -164,9 +163,7 @@ export class McpHub {
       const log = (line: string) => this.deps.log?.(`mcp ${step.profile} (${step.model}): ${line}`);
       const session =
         this.deps.session?.(step.spec) ??
-        (step.spec.backend === 'opencode'
-          ? new OpencodeSession(step.spec, this.deps.cwd, undefined, log)
-          : new ClaudeSession(step.spec, this.deps.cwd, undefined, log));
+        backendOf(step.spec.backend).brokerSession(step.spec, this.deps.cwd, log);
       broker = new Broker(session);
       this.brokers.set(key, broker);
     }

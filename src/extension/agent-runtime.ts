@@ -26,11 +26,11 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { basename, isAbsolute, join } from 'path';
+import { isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
 import type { EffortLevel, Profile } from '../shared/protocol.ts';
 import type { BrokerSpec } from '../tracker/mcp-broker.ts';
-import { resolveExecutable } from './exec.ts';
+import { backendBin, backendFor, backendOf, backendOfCommand, runCommand } from './backends/index.ts';
 import {
   CONTEXT_HARD_CAP,
   CONTEXT_SOFT_CAP,
@@ -40,7 +40,6 @@ import {
   contextOfTranscript,
 } from './context-cap.ts';
 import { appendLogLine } from './log-file.ts';
-import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS, opencodeSpawnEnv } from './plugins.ts';
 import {
   DESCENDANT_POLL_MS,
   readProcessTable,
@@ -132,9 +131,9 @@ export interface SilenceReport {
   stdoutTail: string;
   /** The host's own log for this run (spawn errors, stderr lines, earlier rulings). */
   log: string[];
-  /** Which CLI is running, so the supervisor can find the transcript THAT one writes — the two
-   *  keep them in entirely different places (see `transcriptHints`). */
-  backend: Profile['backend'];
+  /** Which CLI is running (`AgentBackend.id`), so the supervisor can find the transcript THAT one
+   *  writes — each keeps them in its own place (see `transcriptHints`). */
+  backend: string;
   /** The directory the worker is working in: where the judge reads, and half of what locates the
    *  transcript. */
   cwd: string;
@@ -377,7 +376,7 @@ export function adoptWorker(
           role: claim.role as WorkerBrief['role'],
           subject: claim.subject,
           dir: claim.runDir,
-          backend: basename(claim.command) === 'opencode' ? 'opencode' : 'claude',
+          backend: backendOfCommand(claim.command).id,
           cwd: claim.root ?? process.cwd(),
           configDir: claim.configDir,
           started: Date.parse(claim.startedAt),
@@ -414,7 +413,7 @@ interface RunWatch extends WorkerWatch {
   subject?: string;
   /** The run dir: `steps.log`, `stdout.log`, `stderr.log`. Removed when the run is finished. */
   dir: string;
-  backend: Profile['backend'];
+  backend: string;
   cwd: string;
   configDir?: string;
   /** When the worker started, for `runningMs` and `durationMs`. */
@@ -693,11 +692,11 @@ export interface WorkerCommand {
 }
 
 /** The tools a VALIDATE worker is denied — every one of them a way to change the tree it was sent
- *  to judge. Names as the CLI spells them (`--disallowedTools Edit Write …`). */
+ *  to judge. */
 export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 
 /**
- * THE ONLY TOOLS A CLAUDE WORKER IS GIVEN. Every tool's schema is re-read on every turn. MEASURED
+ * THE ONLY TOOLS A WORKER IS GIVEN. Every tool's schema is re-read on every turn. MEASURED
  * 2026-09-26, `claude -p` on sonnet, first-turn context: 28.7K by default, 17.1K with this list and
  * `--disable-slash-commands` — a floor under each of ~12K worker turns a week. Chosen from what
  * workers called since 09-24: Bash 9998, Read 268, Grep 259, Edit 89, Glob 74, Write 73; the rest
@@ -718,128 +717,52 @@ const CONTEXT_CAP_HOOKS = {
 
 /** The opencode binary a worker is spawned as. */
 export function opencodeWorkerBin(): string {
-  return resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
+  return backendBin(backendOf('opencode'));
 }
 
-/**
- * How the host starts an MCP broker (`src/tracker/mcp-broker.ts`, `mcp-hub.ts`) on one account and
- * model. The broker is the one process on the account that DOES load MCP servers, so it gets none
- * of `NO_MCP_ARGS` and none of `claudeSpawnEnv`'s connector switch.
- * `--disable-slash-commands` is left off on purpose: it disables `/clear`, which is how every
- * request gets a fresh context. No built-in tools — the broker answers from its MCP tools alone.
- */
+/** How the host starts an MCP broker (`src/tracker/mcp-broker.ts`, `mcp-hub.ts`) on one account and
+ *  model. */
 export function brokerSpec(profile: Profile, model: string): BrokerSpec {
-  if (profile.backend === 'opencode') {
-    return {
-      backend: 'opencode',
-      model,
-      cmd: opencodeWorkerBin(),
-      args: ['serve', '--port', '0'],
-      env: opencodeSpawnEnv(),
-    };
-  }
-  const configDir = profile.claudeConfigDir ?? '';
-  return {
-    backend: 'claude',
-    model,
-    cmd: resolveExecutable('claude') ?? 'claude',
-    args: [
-      '-p',
-      '--model',
-      model,
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      '--verbose',
-      '--tools=',
-      '--permission-mode',
-      'bypassPermissions',
-      '--exclude-dynamic-system-prompt-sections',
-      ...agentSettingsArgs(),
-    ],
-    env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {},
-  };
+  const b = backendFor(profile);
+  return b.broker(profile, model, backendBin(b));
 }
 
 /** The exact command line one worker runs as. Exported so the assembled argv (and the account
  *  environment with it) can be inspected rather than re-derived by a copy of this function. */
 export function workerCommand(brief: WorkerBrief): WorkerCommand {
-  if (brief.profile.backend === 'opencode') {
-    // `--print-logs` IS NOT DEBUG NOISE, IT IS THE ONLY CHANNEL. MEASURED 2026-09-24: `opencode run`
-    // against a CAPPED model printed `build · <model>` and NOTHING ELSE, then exited 0 — the cap
-    // (`AI_APICallError: Rate limit exceeded`) is written to the log stream, which is off unless
-    // this flag is set. So a capped account looked exactly like a worker that did nothing: no hold
-    // was ever taken, nothing waited for the reset, and the same account was spawned again on the
-    // next dispatch. USER, 2026-09-24: "I know for sure it is out of limits, so it must stop."
-    const args = ['run', '--print-logs', '--model', brief.model];
-    // opencode's name for an effort level is a model `variant` ("provider-specific reasoning
-    // effort"), so the same per-stage setting rides that flag there.
-    if (brief.effort) args.push('--variant', brief.effort);
-    // `--dir` IS WHERE THE SESSION IS FILED. MEASURED 2026-09-25 with opencode 1.18.30: `run` files
-    // its session under the inherited `$PWD`, not the spawn's cwd — the VS Code host's, often `/` —
-    // while `session list` lists the project of the real cwd. Without it the resume lookup in
-    // `worker-sessions.ts` could not find the session it had just recorded.
-    args.push('--dir', brief.projectRoot);
-    if (brief.sessionArgs) args.push(...brief.sessionArgs);
-    return { cmd: opencodeWorkerBin(), args, env: opencodeSpawnEnv() };
-  }
-  const args = ['-p', '--model', brief.model];
-  if (brief.effort) args.push('--effort', brief.effort);
-  // --max-turns is now the ONLY ceiling on a run: the subprocess timeout this comment used to point
-  // at (`DEFAULT_WORKER_TIMEOUT_MS`) is gone, along with every other wall clock on a working agent
-  // — a worker is stopped because its task left the lane's state, or because the judge ruled, never
-  // because a number ran out. The ceiling that is left is generous for the same reason the 3-minute
-  // wall had to go: a task worker spends turns reading the tracker, the code and its checks long
-  // before it writes anything, so 40 cut real work off mid-flight.
-  // --exclude-dynamic-system-prompt-sections keeps the system prompt byte-identical across
-  // workers so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/git)
-  // move to the first user message instead. Only applies with the DEFAULT system prompt — so
-  // never add --system-prompt/--append-system-prompt to this command line, or the caching
-  // benefit (and the flag) silently stop applying.
-  args.push(
-    '--dangerously-skip-permissions',
-    '--output-format',
-    'text',
-    '--max-turns',
-    '200',
-    '--exclude-dynamic-system-prompt-sections',
-    ...NO_MCP_ARGS,
-    '--tools',
-    WORKER_TOOLS.join(','),
-  );
-  // THE VALIDATOR DOES NOT EDIT. It reads the work, runs the check and files a verdict — and the
-  // only thing that made it a VERIFIER rather than a second worker was the wording of its prompt,
-  // which is not a mechanism. A validator that "just fixes the small thing it found" has reviewed
-  // its own work, and the receipt it writes is then a receipt for nothing. The editing tools are
-  // taken away at the command line, so the rule holds whatever the model decides. Bash stays —
-  // it is how the check runs — so this is a wall, not a vacuum: `sed -i` is still reachable, and
-  // the prompt still carries the rule. What it buys is that the easy, thoughtless edit is gone.
-  if (brief.role === 'validate') args.push('--disallowedTools', ...VALIDATOR_DENIED_TOOLS);
-  if (brief.sessionArgs) args.push(...brief.sessionArgs);
-
-  // AND ONLY THE CHOSEN PLUGINS (none by default). A worker runs in the tracker's own root, so it inherits whatever that project
-  // enables — and the project settings file WINS over `~/.claude`, so switching a plugin off for
-  // the user does nothing here. MEASURED 2026-09-18: every recent worker transcript shows the
-  // progress-guide Stop hook firing and BLOCKING the turn end ("SESSION NOT COMPLETE — open work
-  // (43 open …)"), the same wedge that was timing judges out at 420s. The tracker always has open
-  // work, so that hook can only push a finished worker to keep burning turns against the 200-turn
-  // ceiling. The LANE decides what a worker runs next, not a hook inside it.
-  for (const flag of agentSettingsArgs(brief.projectRoot, { hooks: CONTEXT_CAP_HOOKS }))
-    args.push(flag);
-  // WHICH CLAUDE ACCOUNT this worker runs as. There is no flag for it: claude 2.1.275 has no
-  // `--profile` (it answers `error: unknown option '--profile'`), and the account is selected
-  // entirely by CLAUDE_CONFIG_DIR — the config directory carrying that account's own sign-in.
-  // Empty/absent means the CLI's own default config, i.e. the account it is signed in as, and
-  // then the variable is NOT set at all rather than set to a default path: setting it would move
-  // the default account's config out from under it (its json lives at `~/.claude.json`, outside
-  // `~/.claude`), which is exactly the breakage this flag-free mechanism avoids.
-  const configDir = brief.profile.claudeConfigDir ?? '';
-  // Resolved the same way `opencode` is above: a bare name is looked up in the spawn's inherited
-  // PATH, and an extension host that inherited a sandbox-thinned one (no ~/.local/bin) would fail
-  // every claude worker with an async ENOENT. The bare name stays as the fallback.
-  const base = resolveExecutable('claude') ?? 'claude';
-  return { cmd: base, args, env: claudeSpawnEnv(configDir) };
+  return runCommand({
+    profile: brief.profile,
+    model: brief.model,
+    effort: brief.effort,
+    cwd: brief.projectRoot,
+    tools: WORKER_TOOLS,
+    // --max-turns is now the ONLY ceiling on a run: the subprocess timeout this comment used to
+    // point at (`DEFAULT_WORKER_TIMEOUT_MS`) is gone, along with every other wall clock on a working
+    // agent — a worker is stopped because its task left the lane's state, or because the judge
+    // ruled, never because a number ran out. The ceiling that is left is generous for the same
+    // reason the 3-minute wall had to go: a task worker spends turns reading the tracker, the code
+    // and its checks long before it writes anything, so 40 cut real work off mid-flight.
+    maxTurns: 200,
+    // THE VALIDATOR DOES NOT EDIT. It reads the work, runs the check and files a verdict — and the
+    // only thing that made it a VERIFIER rather than a second worker was the wording of its prompt,
+    // which is not a mechanism. A validator that "just fixes the small thing it found" has reviewed
+    // its own work, and the receipt it writes is then a receipt for nothing. The editing tools are
+    // taken away at the command line, so the rule holds whatever the model decides. Bash stays —
+    // it is how the check runs — so this is a wall, not a vacuum: `sed -i` is still reachable, and
+    // the prompt still carries the rule. What it buys is that the easy, thoughtless edit is gone.
+    denied: brief.role === 'validate' ? VALIDATOR_DENIED_TOOLS : undefined,
+    slashCommands: true,
+    // Plugins: only the chosen ones (none by default). A worker runs in the tracker's own root, so
+    // it inherits whatever that project enables — and the project settings file WINS over
+    // `~/.claude`, so switching a plugin off for the user does nothing here. MEASURED 2026-09-18:
+    // every recent worker transcript shows the progress-guide Stop hook firing and BLOCKING the turn
+    // end ("SESSION NOT COMPLETE — open work (43 open …)"), the same wedge that was timing judges
+    // out at 420s. The tracker always has open work, so that hook can only push a finished worker
+    // to keep burning turns against the 200-turn ceiling. The LANE decides what a worker runs next,
+    // not a hook inside it.
+    hooks: CONTEXT_CAP_HOOKS,
+    sessionArgs: brief.sessionArgs,
+  });
 }
 
 /**

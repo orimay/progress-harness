@@ -23,7 +23,8 @@ import { connect, createServer, type Socket } from 'node:net';
 
 /** How the host starts one broker: the account and model of one `mcp` chain step. */
 export interface BrokerSpec {
-  backend: 'claude' | 'opencode';
+  /** The `AgentBackend.id` that made this spec and runs its session. */
+  backend: string;
   model: string;
   cmd: string;
   args: string[];
@@ -118,12 +119,17 @@ export class ClaudeSession implements AgentSession {
   private waiter: ((event: Record<string, unknown>) => void) | undefined;
   private dead: Error | undefined;
 
-  constructor(
-    private readonly spec: BrokerSpec,
-    private readonly cwd: string,
-    private readonly quietMs = BROKER_QUIET_MS,
-    private readonly log: (line: string) => void = () => {},
-  ) {}
+  private readonly spec: BrokerSpec;
+  private readonly cwd: string;
+  private readonly quietMs: number;
+  private readonly log: (line: string) => void;
+
+  constructor(spec: BrokerSpec, cwd: string, quietMs = BROKER_QUIET_MS, log: (line: string) => void = () => {}) {
+    this.spec = spec;
+    this.cwd = cwd;
+    this.quietMs = quietMs;
+    this.log = log;
+  }
 
   services(): string[] {
     return this.connected;
@@ -248,12 +254,17 @@ export class OpencodeSession implements AgentSession {
   private connected: string[] = [];
   private unauthed: string[] = [];
 
-  constructor(
-    private readonly spec: BrokerSpec,
-    private readonly cwd: string,
-    private readonly quietMs = BROKER_QUIET_MS,
-    private readonly log: (line: string) => void = () => {},
-  ) {}
+  private readonly spec: BrokerSpec;
+  private readonly cwd: string;
+  private readonly quietMs: number;
+  private readonly log: (line: string) => void;
+
+  constructor(spec: BrokerSpec, cwd: string, quietMs = BROKER_QUIET_MS, log: (line: string) => void = () => {}) {
+    this.spec = spec;
+    this.cwd = cwd;
+    this.quietMs = quietMs;
+    this.log = log;
+  }
 
   services(): string[] {
     return this.connected;
@@ -349,7 +360,11 @@ export class Broker {
   /** Requests it has answered or failed — 0 is a broker whose agent has never run. */
   asked = 0;
 
-  constructor(readonly session: AgentSession) {}
+  readonly session: AgentSession;
+
+  constructor(session: AgentSession) {
+    this.session = session;
+  }
 
   ask(prompt: string): Promise<string> {
     const turn = this.queue.then(() => this.session.ask(prompt));

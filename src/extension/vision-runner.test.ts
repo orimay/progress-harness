@@ -16,9 +16,9 @@ describe('visionCommand', () => {
   });
 
   it('allows reading a file and the two attachment commands, and nothing else', () => {
-    expect(VISION_TOOLS).toBe('Read,Bash(guide attachment open:*),Bash(guide attachment describe:*)');
+    expect(VISION_TOOLS).toEqual(['Read', 'Bash(guide attachment open:*)', 'Bash(guide attachment describe:*)']);
     const { args } = visionCommand(claude(), 'claude-opus-5');
-    expect(args).toContain(VISION_TOOLS);
+    expect(args).toContain(VISION_TOOLS.join(','));
   });
 
   it('answers no permission prompt, because nobody is there to answer one', () => {

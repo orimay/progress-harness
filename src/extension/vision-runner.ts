@@ -15,8 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Profile } from '../shared/protocol.ts';
-import { resolveExecutable } from './exec.ts';
-import { claudeSpawnEnv, NO_MCP_ARGS } from './plugins.ts';
+import { runCommand, type SpawnCommand } from './backends/index.ts';
 
 /**
  * NOTHING HERE KILLS A RUN — the rule the worker command states ("a worker is stopped because its
@@ -37,16 +36,15 @@ export const VISION_QUIET_MS = 300_000;
 
 /** The other ceiling, the one a worker keeps too: turns, not seconds. It opens N files and writes N
  *  descriptions, so this is generous by a wide margin and only catches a loop. */
-export const VISION_MAX_TURNS = '40';
+export const VISION_MAX_TURNS = 40;
 
 /** Everything this child may do: read the file it wrote out, and talk to the tracker about
- *  attachments. No edits, no other tracker page — claude honours this list, opencode has no
- *  per-invocation equivalent and is held by the prompt alone. */
+ *  attachments. No edits, no other tracker page. */
 export const VISION_TOOLS = [
   'Read',
   'Bash(guide attachment open:*)',
   'Bash(guide attachment describe:*)',
-].join(',');
+];
 
 export interface VisionSpawn {
   profile: Profile;
@@ -64,35 +62,15 @@ export interface VisionSpawn {
 }
 
 /** The command line, split out so it can be asserted without spawning anything. */
-export function visionCommand(
-  profile: Profile,
-  model: string,
-): { cmd: string; args: string[]; env: Record<string, string> } {
-  if (profile.backend === 'opencode') {
-    const base = resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
-    // `--print-logs` so a cap, or any other provider error, is said out loud rather than
-    // leaving an empty answer and a 0 exit — see `workerCommand` for what that cost.
-    return { cmd: base, args: ['run', '--print-logs', '--model', model], env: {} };
-  }
-  const args = [
-    '-p',
-    '--model',
+export function visionCommand(profile: Profile, model: string): SpawnCommand {
+  return runCommand({
+    profile,
     model,
-    '--output-format',
-    'text',
-    '--allowedTools',
-    VISION_TOOLS,
-    '--max-turns',
-    VISION_MAX_TURNS,
-    // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT — the same reason the judge denies them: a
-    // prompt outside the allow-list would wait for an answer that cannot arrive, until the timeout.
-    '--permission-prompts',
-    'none',
-    ...NO_MCP_ARGS,
-  ];
-  const configDir = profile.claudeConfigDir ?? '';
-  const base = resolveExecutable('claude') ?? 'claude';
-  return { cmd: base, args, env: claudeSpawnEnv(configDir) };
+    tools: ['Read', 'Bash'],
+    allowed: VISION_TOOLS,
+    maxTurns: VISION_MAX_TURNS,
+    slashCommands: true,
+  });
 }
 
 /**

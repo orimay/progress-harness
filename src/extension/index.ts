@@ -1,11 +1,12 @@
 import { mkdirSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'path';
 import { RecordId } from 'surrealdb';
 import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
 import { brokerSpec } from './agent-runtime.ts';
 import { scanExtras } from './agent-extras.ts';
+import { BACKENDS, setConfiguredBins } from './backends/index.ts';
 import { type AgentChoice, setAgentChoice } from './plugins.ts';
 import { McpHub, type HubStep } from './mcp-hub.ts';
 import { MCP_SOCKET_ENV, serveRequests } from '../tracker/mcp-broker.ts';
@@ -4794,6 +4795,11 @@ function loadAgentChoice(): AgentChoice {
 
 function applyAgentChoice(): void {
   setAgentChoice(loadAgentChoice());
+  // `progressHarness.<id>Bin`: the binary the user picked for each CLI.
+  const config = vscode.workspace.getConfiguration('progressHarness');
+  setConfiguredBins(
+    Object.fromEntries(BACKENDS.map(b => [b.id, config.get<string>(`${b.id}Bin`)?.trim() ?? ''])),
+  );
 }
 
 /** Add `name` to, or drop it from, one of the two switch lists. */
@@ -4817,12 +4823,7 @@ async function reloadExtras(): Promise<void> {
   invalidateConfigSection();
   void queueSnapshotPush();
   try {
-    const configDirs = loadProfiles().flatMap(p => (p.claudeConfigDir ? [p.claudeConfigDir] : []));
-    extras = await scanExtras({
-      claudeDirs: [...new Set([join(homedir(), '.claude'), ...configDirs])],
-      opencodeBin: opencodeCmd(),
-      root: projectRootDir(),
-    });
+    extras = await scanExtras({ root: projectRootDir(), profiles: loadProfiles() });
   } catch (err) {
     log(`could not read skills and plugins: ${String(err)}`);
   } finally {

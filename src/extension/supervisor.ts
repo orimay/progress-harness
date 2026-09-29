@@ -59,15 +59,12 @@
 import { type ChildProcess, execFileSync, spawn } from 'child_process';
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'fs';
-import { homedir, tmpdir } from 'os';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { setTimeout as sleep } from 'timers/promises';
 import type { Profile } from '../shared/protocol.ts';
@@ -76,9 +73,7 @@ import type {
   StepObservation,
   WorkerFootprint,
 } from './agent-runtime.ts';
-import { resolveExecutable } from './exec.ts';
-import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS, opencodeSpawnEnv } from './plugins.ts';
-import type { OpencodeSession, WorkerSession } from './worker-sessions.ts';
+import { backendOf, runCommand, type SpawnCommand, type StoreQuery, type TranscriptQuery } from './backends/index.ts';
 import {
   claimWorker,
   judgeRegistryPath,
@@ -453,120 +448,19 @@ export function heuristicVerdict(
  * which has the read access to open it.
  *
  * The user's ruling, 2026-09-17, answering the very question this replaces: "it must have checked
- * transcripts and decide by itself". Both backends, hence the two branches.
+ * transcripts and decide by itself". Each backend knows its own store (`backends/`).
  */
 /**
- * The place `transcriptHints` looks: opencode's sqlite file, or claude's per-project directory.
- * Named to the judge when nothing is found there, so "could not be located" says WHERE it looked —
- * the difference between a wrong account directory and a run that never wrote one.
+ * The place `transcriptHints` looks, named to the judge when nothing is found there, so "could not
+ * be located" says WHERE it looked — the difference between a wrong account directory and a run that
+ * never wrote one.
  */
-export function transcriptStore(
-  opts: Pick<Parameters<typeof transcriptHints>[0], 'backend' | 'configDir' | 'cwd' | 'home'>,
-): string {
-  const home = opts.home ?? homedir();
-  if (opts.backend === 'opencode') return join(home, '.local', 'share', 'opencode', 'opencode.db');
-  // claude writes one JSONL per session under a directory named after the working directory, with
-  // every non-alphanumeric character replaced by a dash.
-  const slug = opts.cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- an EMPTY CLAUDE_CONFIG_DIR means the default, which `??` would keep.
-  return join(opts.configDir || join(home, '.claude'), 'projects', slug);
+export function transcriptStore(opts: StoreQuery & { backend: string }): string {
+  return backendOf(opts.backend).transcriptStore(opts);
 }
 
-export function transcriptHints(opts: {
-  backend: Profile['backend'];
-  cwd: string;
-  /** Epoch ms the run started. A file untouched since well before that belongs to another run. */
-  startedAt: number;
-  /** The run's `CLAUDE_CONFIG_DIR`. A worker on a non-default account writes its transcripts under
-   *  that directory, and looking in `~/.claude` instead is how every such run reached its judge
-   *  with "(its transcript could not be located)" (2026-09-26). */
-  configDir?: string;
-  /** The session the harness recorded when it spawned this run (`recordedSession`). A Claude
-   *  record names the run's transcript exactly, so nothing is guessed from the directory. */
-  recorded?: OpencodeSession | WorkerSession;
-  /** Test seam: the home directory the CLIs store under. */
-  home?: string;
-  /** Test seam: when a transcript was last written and when it was CREATED. Birth time is what
-   *  tells this run's session from a stranger's, and no test can backdate a real file's. */
-  statFile?: (path: string) => null | { at: number; born: number };
-}): string[] {
-  if (opts.backend === 'opencode') {
-    // opencode keeps every session in ONE sqlite database (tables: session, session_message,
-    // message, part, project, project_directory) rather than a file per run — MEASURED 2026-09-17
-    // by reading `.tables` on the file below. So the pointer is a query, not a path.
-    const db = transcriptStore(opts);
-    if (!existsSync(db)) return [];
-    const title = opts.recorded && 'title' in opts.recorded ? opts.recorded.title : undefined;
-    return [
-      `opencode stores every session in sqlite at ${db}.`,
-      title
-        ? `Find this run: sqlite3 "${db}" "SELECT id FROM session WHERE title = '${title}'" — harness spawned this worker under that title.`
-        : `Find this run: sqlite3 "${db}" "SELECT id, created_at FROM session ORDER BY created_at DESC LIMIT 5" — the newest session working in ${opts.cwd} is this worker.`,
-      `Read it: sqlite3 "${db}" "SELECT m.role, p.type, substr(p.text,1,2000) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id = '<id>' ORDER BY p.id DESC LIMIT 40"`,
-    ];
-  }
-  // THE HARNESS KNOWS THE FILE. It chose the session id at spawn and recorded where the CLI writes
-  // it, so the directory guess below is only for a run with no record (triage, or one from before
-  // the record existed). Other runs write into the same directory at the same time, and the guess
-  // has handed a judge the wrong one before (2026-09-17, below).
-  if (opts.recorded && 'transcript' in opts.recorded && existsSync(opts.recorded.transcript)) {
-    return [
-      `claude writes this run's transcript as JSONL. Harness recorded its exact file when it spawned worker: ${opts.recorded.transcript}`,
-      'Read that file and no other: every other file in its directory belongs to another session.',
-      'Read end of it with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
-    ];
-  }
-  const dir = transcriptStore(opts);
-  let names: string[];
-  try {
-    names = readdirSync(dir).filter(n => n.endsWith('.jsonl'));
-  } catch {
-    return [];
-  }
-  // The five minutes of slack cover a clock skew, not a different session.
-  const floor = opts.startedAt - 300_000;
-  const files = names
-    .map(name => {
-      try {
-        const st = opts.statFile
-          ? opts.statFile(join(dir, name))
-          : (({ mtimeMs, birthtimeMs, ctimeMs }) => ({
-              at: mtimeMs,
-              born: birthtimeMs || ctimeMs,
-            }))(statSync(join(dir, name)));
-        return st ? { name, at: st.at, born: st.born } : null;
-      } catch {
-        return null;
-      }
-    })
-    .filter(
-      (f): f is { name: string; at: number; born: number } =>
-        f !== null && f.at >= floor,
-    )
-    .sort((a, b) => b.at - a.at);
-  if (files.length === 0) return [];
-  // THE RUN'S OWN FILE WAS BORN WHEN THE RUN WAS. A `claude -p` worker opens a new session, so a
-  // transcript created before this worker started belongs to somebody else — another lane, another
-  // window, a person working in the same repo. They all write to this one directory, and offering
-  // the newest three by mtime is how a judge came to read a STRANGER'S dead session and rule the
-  // live worker a "crashed/orphaned session" (2026-09-17, task aqb4t6 — it was stopped mid-work).
-  const own = files.filter(f => f.born >= floor);
-  const listed = (own.length > 0 ? own : files).slice(0, 3);
-  return [
-    `claude writes this run's transcript as JSONL under ${dir}. Most recently written first:`,
-    ...listed.map(
-      f =>
-        `  ${join(dir, f.name)} (started ${new Date(f.born).toISOString()}, last written ${new Date(f.at).toISOString()})`,
-    ),
-    own.length > 0
-      ? 'Those were created after this run started, so one of them is its own.'
-      : 'NONE of these was created after this run started — every one of them may belong to another session sharing this directory. Confirm before you trust it (see below), and if you cannot, rule on tracker and process list alone.',
-    "CONFIRM FILE IS THIS RUN'S before you read anything into it: `head -c 4000 <path>` and check first user message is harness brief for task named above. Transcript that ends in completed tool call and goes quiet is FINISHED session — somebody else's. This worker is still running (see pid above), so its transcript cannot have ended.",
-    // Worded to stay clear of the provider's `reasoning_extraction` safeguard, same as the worker
-    // brief (see `model-refusal.ts`): "what it was thinking" reads as asking for a model's own
-    // reasoning, "the last entries it wrote" describes exactly the same lines in the same file.
-    'Read end of one with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
-  ];
+export function transcriptHints(opts: TranscriptQuery & { backend: string }): string[] {
+  return backendOf(opts.backend).transcriptHints(opts);
 }
 
 /** The judge's one tracker command, on its PATH when the host hands it the tracker CLI. */
@@ -1040,13 +934,13 @@ function signalJudge(child: ChildProcess, sig: NodeJS.Signals): void {
  * (`JUDGE_COMMAND_RULES`). Anything not listed is denied outright in non-interactive mode, so a
  * judge is never left hanging on a prompt.
  */
-const JUDGE_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'].join(',');
+const JUDGE_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
 
 /**
  * What is walled off for certain, because it is cheap to: the editing tools, and `guide`, whose
  * writes would evict the worker (the CLI matches the whole first word, so `guide-show` still runs).
  */
-const JUDGE_DENIED_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash(guide:*)'].join(',');
+const JUDGE_DENIED_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash(guide:*)'];
 
 /** Where the tracker CLI lives — the same bundle a worker's `guide` shim execs. */
 
@@ -1231,65 +1125,27 @@ export function judgeCommand(
   profile: Profile,
   model: string,
   opts?: { cwd?: string },
-): { args: string[]; cmd: string; env: Record<string, string> } {
-  if (profile.backend === 'opencode') {
-    // Same lookup the workers get: an extension host often inherits a PATH without `opencode` in
-    // it, and a judge that cannot be spawned is a judge that never rules. opencode has no
-    // per-invocation allow-list flag, so its tool access is whatever that install permits — the
-    // prompt asks it to read, and the tracker is not reachable from it either way (no `guide` shim
-    // on this child's PATH, unlike a worker's).
-    const base =
-      resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
-    // `--print-logs` so a cap, or any other provider error, is said out loud rather than
-    // leaving an empty answer and a 0 exit — see `workerCommand` for what that cost.
-    return {
-      cmd: base,
-      args: ['run', '--print-logs', '--model', model],
-      env: opencodeSpawnEnv(),
-    };
-  }
-  const args = [
-    '-p',
-    '--model',
+): SpawnCommand {
+  // opencode has no per-invocation tool flags, so there the prompt asks it to read, and the tracker
+  // is not reachable from it either way (no `guide` shim on this child's PATH, unlike a worker's).
+  return runCommand({
+    profile,
     model,
-    '--output-format',
-    'text',
-    '--allowedTools',
-    JUDGE_TOOLS,
-    '--disallowedTools',
-    JUDGE_DENIED_TOOLS,
-    // `--allowedTools` only gates permission; every tool's schema is still loaded on every turn.
-    // MEASURED 2026-09-26: `claude -p` first-turn context 28.7K by default, 17.1K with the tool set
-    // narrowed and slash commands off — and 1,796 judge turns ran on the work account since the
-    // Friday reset. So the judge is handed only the tools its allow-list names.
-    '--tools',
-    JUDGE_TOOLS,
-    '--disable-slash-commands',
-    ...NO_MCP_ARGS,
-  ];
-  // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`) sends
-  // anything outside the allow-list above to an SDK host that this spawn does not have, and the
-  // judge then waits on an answer that can never arrive — until the timeout kills it. `none` denies
-  // it instead, which is the whole intent of an allow-list.
-  args.push('--permission-prompts', 'none');
-  // AND ONLY THE CHOSEN PLUGINS (none by default), which is why judges were timing out (MEASURED 2026-09-17, both lanes: "the
-  // judge did not answer within 420s"). The judge runs in the tracker's own root, so it inherited
-  // the progress-guide plugin — whose Stop hook exists to refuse to let a turn end while the
-  // tracker has open work. That is right for a worker and fatal for a judge: it has open work by
-  // definition (the very task it is judging), so its ruling was blocked and it was pushed to keep
-  // going until it was killed. Measured with the plugin off: 7 seconds. Every plugin is off
-  // unless the user switched it on for all agents, and that one never comes back (`pluginAllowed`).
-  for (const flag of agentSettingsArgs(opts?.cwd)) args.push(flag);
-  // The judge runs as the SAME account as the profile it was handed, and an account is a config
-  // directory — the CLI has no account flag (claude 2.1.275: `unknown option '--profile'`). Empty
-  // means the CLI's own default config, which is selected by NOT setting the variable.
-  const configDir = profile.claudeConfigDir ?? '';
-  // Resolved the same way the opencode branch above is, and for the same reason workers were:
-  // a bare name is looked up in the spawn's inherited PATH, and an extension host that inherited
-  // a sandbox-thinned one (no ~/.local/bin) would fail every claude judge with an async ENOENT —
-  // a judge that cannot start is a silence nobody rules on. The bare name stays as the fallback.
-  const base = resolveExecutable('claude') ?? 'claude';
-  return { cmd: base, args, env: claudeSpawnEnv(configDir) };
+    cwd: opts?.cwd,
+    tools: JUDGE_TOOLS,
+    allowed: JUDGE_TOOLS,
+    denied: JUDGE_DENIED_TOOLS,
+    // No skills: a judge rules on the case file, and every loaded name is context on every turn.
+    slashCommands: false,
+    // Plugins: only the chosen ones (none by default), which is why judges were timing out
+    // (MEASURED 2026-09-17, both lanes: "the judge did not answer within 420s"). The judge runs in
+    // the tracker's own root, so it inherited the progress-guide plugin — whose Stop hook exists to
+    // refuse to let a turn end while the tracker has open work. That is right for a worker and
+    // fatal for a judge: it has open work by definition (the very task it is judging), so its
+    // ruling was blocked and it was pushed to keep going until it was killed. Measured with the
+    // plugin off: 7 seconds. Every plugin is off unless the user switched it on for all agents, and
+    // that one never comes back (`pluginAllowed`).
+  });
 }
 
 /**

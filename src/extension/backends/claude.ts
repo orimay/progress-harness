@@ -1,0 +1,177 @@
+/** Claude Code (`claude -p`). */
+import { existsSync, readdirSync, statSync } from 'fs';
+import { homedir } from 'os';
+import { join } from 'path';
+import { ClaudeSession } from '../../tracker/mcp-broker.ts';
+import { scanPlugins } from '../agent-extras.ts';
+import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS } from '../plugins.ts';
+import type { AgentBackend, StoreQuery } from './types.ts';
+
+/**
+ * WHICH CLAUDE ACCOUNT a run is. There is no flag for it: claude 2.1.275 has no `--profile` (it
+ * answers `error: unknown option '--profile'`), and the account is selected entirely by
+ * CLAUDE_CONFIG_DIR — the config directory carrying that account's own sign-in. Empty/absent means
+ * the CLI's own default config, i.e. the account it is signed in as, and then the variable is NOT
+ * set at all rather than set to a default path: setting it would move the default account's config
+ * out from under it (its json lives at `~/.claude.json`, outside `~/.claude`), which is exactly the
+ * breakage this flag-free mechanism avoids.
+ */
+const configDirOf = (profile: { claudeConfigDir?: string }): string => profile.claudeConfigDir ?? '';
+
+function transcriptStore(q: StoreQuery): string {
+  const home = q.home ?? homedir();
+  // claude writes one JSONL per session under a directory named after the working directory, with
+  // every non-alphanumeric character replaced by a dash.
+  const slug = q.cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- an EMPTY CLAUDE_CONFIG_DIR means the default, which `??` would keep.
+  return join(q.configDir || join(home, '.claude'), 'projects', slug);
+}
+
+export const claudeBackend: AgentBackend = {
+  id: 'claude',
+  label: 'Claude',
+  binName: 'claude',
+
+  command(run, bin) {
+    const args = ['-p', '--model', run.model];
+    if (run.effort) args.push('--effort', run.effort);
+    if (run.allowed) {
+      // NOBODY IS THERE TO ANSWER A PERMISSION PROMPT. The default (`--permission-prompts host`)
+      // sends anything outside the allow-list to an SDK host that this spawn does not have, and the
+      // run then waits on an answer that can never arrive — until the timeout kills it. `none`
+      // denies it instead, which is the whole intent of an allow-list.
+      args.push('--allowedTools', run.allowed.join(','), '--permission-prompts', 'none');
+    } else {
+      args.push('--dangerously-skip-permissions');
+    }
+    args.push('--output-format', 'text');
+    if (run.denied?.length) args.push('--disallowedTools', run.denied.join(','));
+    if (run.maxTurns !== undefined) args.push('--max-turns', String(run.maxTurns));
+    // --exclude-dynamic-system-prompt-sections keeps the system prompt byte-identical across
+    // runs so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/git)
+    // move to the first user message instead. Only applies with the DEFAULT system prompt — so
+    // never add --system-prompt/--append-system-prompt to this command line, or the caching
+    // benefit (and the flag) silently stop applying.
+    args.push('--exclude-dynamic-system-prompt-sections', ...NO_MCP_ARGS);
+    // `--allowedTools` only gates permission; every tool's schema is still loaded on every turn.
+    // MEASURED 2026-09-26: `claude -p` first-turn context 28.7K by default, 17.1K with the tool set
+    // narrowed and slash commands off. So a run is handed only the tools it is meant to use.
+    args.push('--tools', run.tools.join(','));
+    if (!run.slashCommands) args.push('--disable-slash-commands');
+    if (run.sessionArgs) args.push(...run.sessionArgs);
+    args.push(...agentSettingsArgs(run.cwd, run.hooks ? { hooks: run.hooks } : undefined));
+    return { cmd: bin, args, env: claudeSpawnEnv(configDirOf(run.profile)) };
+  },
+
+  /**
+   * The broker is the one process on the account that DOES load MCP servers, so it gets none of
+   * `NO_MCP_ARGS` and none of `claudeSpawnEnv`'s connector switch. `--disable-slash-commands` is
+   * left off on purpose: it disables `/clear`, which is how every request gets a fresh context.
+   * No built-in tools — the broker answers from its MCP tools alone.
+   */
+  broker(profile, model, bin) {
+    const configDir = configDirOf(profile);
+    return {
+      backend: 'claude',
+      model,
+      cmd: bin,
+      args: [
+        '-p',
+        '--model',
+        model,
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--tools=',
+        '--permission-mode',
+        'bypassPermissions',
+        '--exclude-dynamic-system-prompt-sections',
+        ...agentSettingsArgs(),
+      ],
+      env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : ({} as Record<string, string>),
+    };
+  },
+
+  brokerSession: (spec, cwd, log) => new ClaudeSession(spec, cwd, undefined, log),
+
+  transcriptStore,
+
+  transcriptHints(q) {
+    // THE HARNESS KNOWS THE FILE. It chose the session id at spawn and recorded where the CLI
+    // writes it, so the directory guess below is only for a run with no record (triage, or one
+    // from before the record existed). Other runs write into the same directory at the same time,
+    // and the guess has handed a judge the wrong one before (2026-09-17, below).
+    if (q.recorded && 'transcript' in q.recorded && existsSync(q.recorded.transcript)) {
+      return [
+        `claude writes this run's transcript as JSONL. Harness recorded its exact file when it spawned worker: ${q.recorded.transcript}`,
+        'Read that file and no other: every other file in its directory belongs to another session.',
+        'Read end of it with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
+      ];
+    }
+    const dir = transcriptStore(q);
+    let names: string[];
+    try {
+      names = readdirSync(dir).filter(n => n.endsWith('.jsonl'));
+    } catch {
+      return [];
+    }
+    // The five minutes of slack cover a clock skew, not a different session.
+    const floor = q.startedAt - 300_000;
+    const files = names
+      .map(name => {
+        try {
+          const st = q.statFile
+            ? q.statFile(join(dir, name))
+            : (({ mtimeMs, birthtimeMs, ctimeMs }) => ({
+                at: mtimeMs,
+                born: birthtimeMs || ctimeMs,
+              }))(statSync(join(dir, name)));
+          return st ? { name, at: st.at, born: st.born } : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter(
+        (f): f is { name: string; at: number; born: number } =>
+          f !== null && f.at >= floor,
+      )
+      .sort((a, b) => b.at - a.at);
+    if (files.length === 0) return [];
+    // THE RUN'S OWN FILE WAS BORN WHEN THE RUN WAS. A `claude -p` worker opens a new session, so a
+    // transcript created before this worker started belongs to somebody else — another lane,
+    // another window, a person working in the same repo. They all write to this one directory, and
+    // offering the newest three by mtime is how a judge came to read a STRANGER'S dead session and
+    // rule the live worker a "crashed/orphaned session" (2026-09-17, task aqb4t6 — it was stopped
+    // mid-work).
+    const own = files.filter(f => f.born >= floor);
+    const listed = (own.length > 0 ? own : files).slice(0, 3);
+    return [
+      `claude writes this run's transcript as JSONL under ${dir}. Most recently written first:`,
+      ...listed.map(
+        f =>
+          `  ${join(dir, f.name)} (started ${new Date(f.born).toISOString()}, last written ${new Date(f.at).toISOString()})`,
+      ),
+      own.length > 0
+        ? 'Those were created after this run started, so one of them is its own.'
+        : 'NONE of these was created after this run started — every one of them may belong to another session sharing this directory. Confirm before you trust it (see below), and if you cannot, rule on tracker and process list alone.',
+      "CONFIRM FILE IS THIS RUN'S before you read anything into it: `head -c 4000 <path>` and check first user message is harness brief for task named above. Transcript that ends in completed tool call and goes quiet is FINISHED session — somebody else's. This worker is still running (see pid above), so its transcript cannot have ended.",
+      // Worded to stay clear of the provider's `reasoning_extraction` safeguard, same as the worker
+      // brief (see `model-refusal.ts`): "what it was thinking" reads as asking for a model's own
+      // reasoning, "the last entries it wrote" describes exactly the same lines in the same file.
+      'Read end of one with: tail -c 60000 <path> — each line is one event; last entries it wrote are what it was doing, and a `tool_use` with no `tool_result` after it is what it is BLOCKED ON.',
+    ];
+  },
+
+  /** User skills, each account's own, and the project's. */
+  skillDirs(root, profiles) {
+    const configDirs = profiles.flatMap(p => (p.backend === 'claude' && p.claudeConfigDir ? [p.claudeConfigDir] : []));
+    return [
+      ...new Set([join(homedir(), '.claude'), ...configDirs].map(d => join(d, 'skills'))),
+      ...(root ? [join(root, '.claude', 'skills')] : []),
+    ];
+  },
+
+  plugins: root => scanPlugins(root),
+};

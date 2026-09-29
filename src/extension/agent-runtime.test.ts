@@ -40,9 +40,7 @@ describe('the validate lane cannot edit the tree it judges', () => {
     const { args } = workerCommand(briefOf({ role: 'validate' }));
     const i = args.indexOf('--disallowedTools');
     expect(i).toBeGreaterThan(-1);
-    expect(args.slice(i + 1, i + 1 + VALIDATOR_DENIED_TOOLS.length)).toEqual(
-      VALIDATOR_DENIED_TOOLS,
-    );
+    expect(args[i + 1]).toBe(VALIDATOR_DENIED_TOOLS.join(','));
     for (const role of ['task', 'triage'] as const)
       expect(workerCommand(briefOf({ role })).args).not.toContain('--disallowedTools');
   });
