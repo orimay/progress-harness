@@ -96,7 +96,20 @@ export interface AgentSession {
   services(): string[];
   /** Services the agent sees but cannot use until the user signs them in. */
   needsAuth?(): string[];
+  /** Each connected service's tool names, where the agent reports them. */
+  tools?(): Record<string, string[]>;
   close(): void;
+}
+
+/** claude names an MCP tool `mcp__<server>__<tool>`, the server name with other characters as `_`. */
+export function toolsByServer(servers: string[], tools: string[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const server of servers) {
+    const prefix = `mcp__${server.replace(/[^\w-]/g, '_')}__`;
+    const own = tools.filter(t => t.startsWith(prefix)).map(t => t.slice(prefix.length));
+    if (own.length > 0) out[server] = own;
+  }
+  return out;
 }
 
 function brokerEnv(spec: BrokerSpec): NodeJS.ProcessEnv {
@@ -112,6 +125,7 @@ export class ClaudeSession implements AgentSession {
   private sessionId = '';
   private connected: string[] = [];
   private unauthed: string[] = [];
+  private toolNames: Record<string, string[]> = {};
   private waiter: ((event: Record<string, unknown>) => void) | undefined;
   private dead: Error | undefined;
 
@@ -128,6 +142,10 @@ export class ClaudeSession implements AgentSession {
 
   needsAuth(): string[] {
     return this.unauthed;
+  }
+
+  tools(): Record<string, string[]> {
+    return this.toolNames;
   }
 
   private start(): void {
@@ -172,6 +190,7 @@ export class ClaudeSession implements AgentSession {
       const servers = (event.mcp_servers ?? []) as { name: string; status: string }[];
       this.connected = servers.filter(s => s.status === 'connected').map(s => s.name);
       this.unauthed = servers.filter(s => s.status === 'needs-auth').map(s => s.name);
+      this.toolNames = toolsByServer(this.connected, (event.tools ?? []) as string[]);
     }
     this.waiter?.(event);
   }
@@ -360,6 +379,10 @@ export class Broker {
 
   needsAuth(): string[] {
     return this.session.needsAuth?.() ?? [];
+  }
+
+  tools(): Record<string, string[]> {
+    return this.session.tools?.() ?? {};
   }
 
   close(): void {

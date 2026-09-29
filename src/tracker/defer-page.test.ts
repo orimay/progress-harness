@@ -50,13 +50,13 @@ describe('defer page', () => {
   it('puts the task back to open, out of selection until its time, and says to return', async () => {
     const task = await seed();
     const until = new Date(Date.now() + 3_600_000).toISOString();
-    const { code, out } = await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'needs jira' });
+    const { code, out } = await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'needs jira', next: 'redo' });
     expect(out).toContain('RETURN NOW');
     expect(code).toBe(0);
     const row = await getTask(db, task.id);
     expect(row?.state).toBe('open');
     expect(row?.started_at).toBeUndefined();
-    expect(row?.work_log?.at(-1)).toMatch(/deferred until .+: needs jira$/);
+    expect(row?.work_log?.at(-1)).toMatch(/\[deferred\] until .+: needs jira\. Next: redo$/);
     expect(await nextLeaf(db)).toBeNull();
     expect(await listDeferred(db)).toHaveLength(1);
   });
@@ -64,13 +64,13 @@ describe('defer page', () => {
   it('serves the task again once its time has passed', async () => {
     const task = await seed();
     const until = new Date(Date.now() - 1_000).toISOString();
-    await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'x' });
+    await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'x', next: 'n' });
     expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
   });
 
   it('holds a task deferred on a condition until it is cleared', async () => {
     const task = await seed();
-    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'sign in' });
+    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'sign in', next: 'n' });
     expect(await nextLeaf(db)).toBeNull();
     await resumeTask(db, task.id, 'jira is back');
     expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
@@ -78,24 +78,25 @@ describe('defer page', () => {
 
   it('ends the deferral when the task is started or moved', async () => {
     const task = await seed();
-    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'x' });
+    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'x', next: 'n' });
     await setTaskState(db, task.id, 'in_progress');
     const row = await getTask(db, task.id);
     expect(row?.deferred_on).toBeUndefined();
     expect(row?.deferred_reason).toBeUndefined();
   });
 
-  it('refuses without a time or condition, or without a reason, and writes nothing', async () => {
+  it('refuses without a time or condition, a reason or a next step, and writes nothing', async () => {
     const task = await seed();
-    expect((await step(db, { page: 'defer', task: shortId(task.id), reason: 'x' })).code).toBe(1);
+    expect((await step(db, { page: 'defer', task: shortId(task.id), reason: 'x', next: 'n' })).code).toBe(1);
     expect((await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:x' })).code).toBe(1);
-    expect((await step(db, { page: 'defer', task: shortId(task.id), until: 'soon', reason: 'x' })).code).toBe(1);
+    expect((await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:x', reason: 'x' })).code).toBe(1);
+    expect((await step(db, { page: 'defer', task: shortId(task.id), until: 'soon', reason: 'x', next: 'n' })).code).toBe(1);
     expect((await getTask(db, task.id))?.state).toBe('in_progress');
   });
 
   it('clears a deferral on "clear"', async () => {
     const task = await seed();
-    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'x' });
+    await step(db, { page: 'defer', task: shortId(task.id), on: 'mcp:jira', reason: 'x', next: 'n' });
     expect((await step(db, { page: 'defer', task: shortId(task.id), clear: true })).code).toBe(0);
     expect(await listDeferred(db)).toHaveLength(0);
   });

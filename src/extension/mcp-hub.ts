@@ -60,7 +60,7 @@ export interface HubDeps {
 /** One account as the brief and the board show it. */
 export type HubAccount = McpAccount;
 
-type Cache = Record<string, { services: string[]; needsAuth?: string[]; at: number }>;
+type Cache = Record<string, { services: string[]; needsAuth?: string[]; tools?: Record<string, string[]>; at: number }>;
 
 /** A failure that says the account itself is signed out, in either CLI's words. */
 const SIGNED_OUT = /not logged in|please run \/login|invalid api key|oauth token (?:has )?expired|authentication_error/i;
@@ -95,9 +95,15 @@ export class McpHub {
   private remember(profile: string, broker: Broker): void {
     const services = broker.services();
     const needsAuth = broker.needsAuth();
+    const tools = broker.tools();
     const prior = this.cache[profile];
     const wasOut = this.out.delete(profile);
-    this.cache[profile] = { services, ...(needsAuth.length > 0 ? { needsAuth } : {}), at: Date.now() };
+    this.cache[profile] = {
+      services,
+      ...(needsAuth.length > 0 ? { needsAuth } : {}),
+      ...(Object.keys(tools).length > 0 ? { tools } : {}),
+      at: Date.now(),
+    };
     try {
       mkdirSync(dirname(this.deps.cachePath), { recursive: true });
       writeFileSync(this.deps.cachePath, JSON.stringify(this.cache, null, 2));
@@ -218,11 +224,25 @@ export class McpHub {
     this.deps.onChange?.();
   }
 
-  /** What `{"list":true}` prints: every account, its services, and whether it is out. */
+  /** What `{"list":true}` prints: every account, its services, whether it is out, and what each
+   *  service can do. */
   listing(now = Date.now()): string {
     const accounts = this.accounts(now);
     if (accounts.length === 0) return 'No MCP accounts: the mcp lane has no usable step.';
-    return accounts.map(a => accountLine(a, now)).join('\n');
+    const lines = accounts.map(a => accountLine(a, now));
+    const tools = new Map<string, Set<string>>();
+    for (const a of accounts) {
+      for (const [service, names] of Object.entries(this.cache[a.profile]?.tools ?? {})) {
+        const set = tools.get(service) ?? new Set<string>();
+        for (const n of names) set.add(n);
+        tools.set(service, set);
+      }
+    }
+    if (tools.size > 0) {
+      lines.push('What each service can do (its tools; ask in plain words, the agent picks):');
+      for (const [service, names] of tools) lines.push(`  ${service}: ${[...names].join(', ')}`);
+    }
+    return lines.join('\n');
   }
 
   async route(req: BrokerRequest, now = Date.now()): Promise<BrokerReply> {
@@ -355,6 +375,7 @@ function unavailable(
   const task = req.task ?? '<task id>';
   // Single-quoted in the shell line below, so a quote in the service name would end it.
   const reason = `needs ${req.service ?? 'MCP'}`.replace(/['"\\]/g, '');
+  const next = '<redo this mcp ask; then what follows>';
   const parts: string[] = [];
   let defer: Record<string, string>;
   let retryAt: number | undefined;
@@ -362,15 +383,15 @@ function unavailable(
     retryAt = Math.min(...held.map(h => h.until));
     const list = held.map(h => `${h.profile} until ${clockAt(h.until, now)}`).join(', ');
     parts.push(`${what} accounts out of tokens: ${list}; soonest back ${clockAt(retryAt, now)}.`);
-    defer = { page: 'defer', task, until: new Date(retryAt).toISOString(), reason };
+    defer = { page: 'defer', task, until: new Date(retryAt).toISOString(), reason, next };
   } else {
-    defer = { page: 'defer', task, on: mcpCondition(req.service), reason };
+    defer = { page: 'defer', task, on: mcpCondition(req.service), reason, next };
   }
   if (actions.length > 0) {
     parts.push(`Waiting on the user, who has been told: ${actions.join('; ')}.`);
   }
   parts.push(
-    `If the task cannot go on without it, log progress, then defer and return; never sleep or poll: guide step '${JSON.stringify(defer)}'`,
+    `If the task cannot go on without it, defer and return; never sleep or poll: guide step '${JSON.stringify(defer)}'`,
   );
   return {
     ok: false,

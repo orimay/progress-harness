@@ -10,6 +10,7 @@ const LIMIT = "You've hit your limit";
 interface Account {
   services: string[];
   needsAuth?: string[];
+  tools?: Record<string, string[]>;
   answer?: (prompt: string) => string;
   started?: number;
 }
@@ -39,6 +40,7 @@ function hub(accounts: Record<string, Account>, order = Object.keys(accounts), m
       },
       services: () => account.services,
       needsAuth: () => account.needsAuth ?? [],
+      tools: () => account.tools ?? {},
       close: () => undefined,
     };
   };
@@ -97,7 +99,7 @@ describe('MCP hub routing', () => {
     expect(reply).toMatchObject({ ok: false, retryAt: until });
     expect(reply.text).toMatch(/^FAILED: "jira" accounts out of tokens: work until \d/);
     expect(reply.text).toContain(
-      `guide step '{"page":"defer","task":"abc123","until":"${new Date(until).toISOString()}","reason":"needs jira"}'`,
+      `guide step '{"page":"defer","task":"abc123","until":"${new Date(until).toISOString()}","reason":"needs jira","next":"<redo this mcp ask; then what follows>"}'`,
     );
     expect(reply.text).toContain('never sleep');
   });
@@ -192,6 +194,15 @@ describe('MCP hub services', () => {
     asked.length = 0;
     await h.refresh();
     expect(asked.sort()).toEqual(['home', 'work']);
+  });
+
+  it('lists what each service can do, across accounts', async () => {
+    const { h } = hub({
+      work: { services: ['Jira'], tools: { Jira: ['get_issue', 'search'] } },
+      home: { services: ['Jira'], tools: { Jira: ['search', 'add_comment'] } },
+    });
+    await h.refresh();
+    expect(h.listing()).toContain('  Jira: get_issue, search, add_comment');
   });
 
   it('shows an account held when all its steps are', async () => {

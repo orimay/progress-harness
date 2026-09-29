@@ -565,6 +565,8 @@ interface StepState {
   on?: string | string[];
   /** `defer` only: the ISO time the task is served again. */
   until?: string;
+  /** `defer` only: what to redo when the task comes back, and what follows. */
+  next?: string;
   position?: number;
   /** `move-folder` only: the folder (a tracker root) the task or message moves to. */
   folder?: string;
@@ -770,6 +772,7 @@ const StepSchema = Type.Object(
     why: Type.Optional(Type.String()),
     on: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     until: Type.Optional(Type.String()),
+    next: Type.Optional(Type.String()),
     position: Type.Optional(Type.Integer()),
     folder: Type.Optional(Type.String()),
     parent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -1215,7 +1218,7 @@ const PAGE_FIELDS = {
   'writes': ['actor'],
   'progress': ['task', 'text'],
   'handoff': ['task', 'text'],
-  'defer': ['task', 'until', 'on', 'reason', 'clear'],
+  'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
   'inbox': ['edit', 'text', 'takeover', 'release', 'delete', 'confirm', 'fromUser'],
@@ -9839,7 +9842,7 @@ async function runHandoff(db: Surreal, state: StepState): Promise<number> {
  */
 async function runDefer(db: Surreal, state: StepState): Promise<number> {
   const usage =
-    'Send: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits for>"} ' +
+    'Send: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits for>","next":"<what to redo, then what>"} ' +
     '(or "on":"<condition>" instead of / beside "until")';
   const { task, error } = await resolveTask(db, state.task);
   if (!task) return promptError({ page: 'defer' }, error ?? 'task not found.', usage, '{"help":"defer"}');
@@ -9856,6 +9859,13 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
   }
   if (!until && !on) return promptError({ page: 'defer', task: sid }, 'nothing to wait for.', usage);
   if (!state.reason?.trim()) return promptError({ page: 'defer', task: sid }, '"reason" is missing.', usage);
+  if (!state.next?.trim()) {
+    return promptError(
+      { page: 'defer', task: sid },
+      '"next" is missing: what to redo when the task comes back, and what follows. The next worker has only the work log.',
+      usage,
+    );
+  }
   if (task.state !== 'open' && task.state !== 'in_progress') {
     return promptError(
       { page: 'defer', task: sid },
@@ -9863,7 +9873,7 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
       usage,
     );
   }
-  await deferTask(db, task.id, { until, on, reason: state.reason.trim() });
+  await deferTask(db, task.id, { until, on, reason: state.reason.trim(), next: state.next.trim() });
   const when = [until ? `until ${until.toISOString()}` : '', on ? `until "${on}" is cleared` : '']
     .filter(Boolean)
     .join(' and ');
@@ -13938,13 +13948,24 @@ const HELP_TOPICS: Record<string, string> = {
   'defer':
     'WAIT WITHOUT WAITING. When task cannot go on until a time (a service out of tokens until\n' +
     'its reset) or until user acts (an account signed out), defer it and return. Never sleep,\n' +
-    'poll or loop: your run holds the lane, and nothing else is served while you wait.\n' +
+    'poll or loop: your run holds the lane, and nothing else is served while you wait. Other\n' +
+    'tasks are served meanwhile, in the same working tree.\n' +
+    'WHAT MAY BE WAITED FOR: only things outside this tree that come back by themselves or by\n' +
+    'the user — an external service, a person, a remote CI run or deploy you can re-query.\n' +
+    'NEVER anything running here (tests, builds, servers): your run ends at defer, what it\n' +
+    'started ends with it, and the next task may change the tree meanwhile. Run those to the\n' +
+    'end inside your run.\n' +
+    'Ask external services BEFORE editing, so a deferral leaves no half-done edits in the shared\n' +
+    'tree. Edits already made: name their files in "next".\n' +
     '"task": "<id>", "until": "<ISO time>" and/or "on": "<condition, e.g. mcp:jira>",\n' +
-    '"reason": "<what it waits for>". Task goes back to open and is not served until the time\n' +
-    'passes and the condition is cleared; the harness wakes it. `guide mcp` prints the exact\n' +
-    'call when a service is out. Log progress first, then:\n' +
+    '"reason": "<what it waits for>", "next": "<what to redo when it comes back — the exact call\n' +
+    'that failed — and what follows>". Next worker starts from work log alone, so "next" is what\n' +
+    'saves it re-doing research. Task goes back to open and is not served until the time passes\n' +
+    'and the condition is cleared; the harness wakes it. `guide mcp` prints the call when a\n' +
+    'service is out; fill its "next". Then:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"defer","task":"<id>","until":"2026-01-01T15:00:00Z","reason":"needs jira"}\n' +
+    '{"page":"defer","task":"<id>","until":"2026-01-01T15:00:00Z","reason":"needs jira",\n' +
+    ' "next":"re-ask jira for PROJ-12 fields; then fill config from them and run tests"}\n' +
     'JSON\n' +
     '"clear": true resumes a deferred task at once (the user\'s or the host\'s call).',
 

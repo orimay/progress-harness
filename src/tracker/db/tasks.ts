@@ -580,6 +580,8 @@ export interface Deferral {
   until?: Date;
   on?: string;
   reason: string;
+  /** What to redo when it comes back, and what follows — the resuming worker has only the log. */
+  next?: string;
 }
 
 /**
@@ -597,7 +599,8 @@ export async function deferTask(db: Surreal, id: RecordId<'task'>, d: Deferral):
   const when = [d.until ? `until ${d.until.toISOString()}` : '', d.on ? `on ${d.on}` : '']
     .filter(Boolean)
     .join(' and ');
-  await appendWorkLog(db, id, `[${new Date().toISOString()}] deferred ${when}: ${d.reason}`);
+  const next = d.next ? ` Next: ${d.next}` : '';
+  await appendWorkLog(db, id, `[${new Date().toISOString()}] [deferred] ${when}: ${d.reason}.${next}`);
   return row;
 }
 

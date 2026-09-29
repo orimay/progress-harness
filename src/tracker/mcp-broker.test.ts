@@ -11,6 +11,7 @@ import {
   brokerPrompt,
   ClaudeSession,
   serveRequests,
+  toolsByServer,
 } from './mcp-broker.ts';
 
 const stops: (() => void)[] = [];
@@ -63,6 +64,15 @@ describe('MCP broker', () => {
     expect(brokerPrompt({ ask: 'x', write: true })).toContain('WRITE ALLOWED');
     expect(brokerPrompt({ ask: 'x', write: true })).not.toContain('READ ONLY');
     expect(brokerPrompt({ ask: 'x' })).toContain('FAILED: <reason>');
+  });
+
+  it('groups claude tool names by server, as claude normalizes the server name', () => {
+    expect(
+      toolsByServer(
+        ['claude.ai Atlassian MCP', 'claude-in-chrome'],
+        ['Bash', 'mcp__claude_ai_Atlassian_MCP__getJiraIssue', 'mcp__claude-in-chrome__navigate'],
+      ),
+    ).toEqual({ 'claude.ai Atlassian MCP': ['getJiraIssue'], 'claude-in-chrome': ['navigate'] });
   });
 
   it('carries a request and its reply over the socket', async () => {
@@ -210,6 +220,7 @@ describe('broker spec and brief', () => {
     expect(line).toContain('more not listed yet');
     expect(line).not.toContain('work');
     expect(line).toContain('guide mcp');
+    expect(line).toContain('{"list":true}');
   });
 
   it('says nothing when the mcp lane has no account', () => {
