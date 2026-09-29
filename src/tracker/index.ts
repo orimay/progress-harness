@@ -11,7 +11,13 @@ import type {
   TaskState,
 } from './db/schema.ts';
 import type { WatchResult } from './watch.ts';
-import { ArgvKind, emptyStdinPrompt, resolveArgvRequests, shellDamagePrompt } from './argv.ts';
+import {
+  ArgvKind,
+  echoReceived,
+  emptyStdinPrompt,
+  resolveArgvRequests,
+  shellDamagePrompt,
+} from './argv.ts';
 import { CLI, ExitSignal } from './cli-env.ts';
 import {
   attachmentBySid,
@@ -63,6 +69,7 @@ import {
 } from './db/transcript.ts';
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
+import { askBroker, readBrokerSpec, serveBroker } from './mcp-broker.ts';
 import { withStepLog } from './step-log.ts';
 import { printObstaclePrompt, routedAllClear, runStep } from './step.ts';
 import { watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
@@ -643,6 +650,48 @@ const STOP_REQUESTED_LINE =
 
 async function main(): Promise<void> {
   const cmd = CLI.argv[2];
+
+  // EXTERNAL SERVICES through the account's MCP broker (mcp-broker.ts). No database: the broker is
+  // not the tracker, and a wedged tracker must not take the connectors down with it. Logged to the
+  // run's step log as page `mcp`, like any other call the run made.
+  if (cmd === 'mcp') {
+    const payload =
+      CLI.argv[3] === '-' || CLI.argv[3] === undefined ? await readStdin() : CLI.argv[3];
+    let req: { ask?: string; write?: boolean; list?: boolean };
+    try {
+      req = JSON.parse(payload) as typeof req;
+    } catch {
+      console.log(`mcp takes ONE JSON object: guide mcp '{"ask":"<what you need>"}' — got ${echoReceived(payload)}`);
+      throw new ExitSignal(1);
+    }
+    const spec = readBrokerSpec();
+    const code = await withStepLog(JSON.stringify({ page: 'mcp', ...req }), async () => {
+      if (!spec) {
+        console.log('No MCP broker here: only harness workers get one (GUIDE_MCP_BROKER unset).');
+        return 1;
+      }
+      try {
+        const reply = await askBroker(spec, req);
+        console.log(reply.ok ? reply.text || '(empty answer)' : `mcp failed: ${reply.text}`);
+        return reply.ok ? 0 : 1;
+      } catch (err) {
+        console.log(`mcp failed: ${err instanceof Error ? err.message : String(err)}`);
+        return 1;
+      }
+    });
+    throw new ExitSignal(code);
+  }
+
+  // The broker process itself, started detached by `mcp` when none is listening.
+  if (cmd === 'mcp-broker') {
+    const spec = readBrokerSpec();
+    if (!spec) {
+      console.error('mcp-broker needs GUIDE_MCP_BROKER');
+      throw new ExitSignal(1);
+    }
+    await serveBroker(spec);
+    throw new ExitSignal(0);
+  }
 
   // THE GRACEFUL STOP (db/guide-dir.ts). Both lanes quiesce at their next safe boundary: nothing
   // running is interrupted, nothing new is spawned. No database is touched on purpose — the switch

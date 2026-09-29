@@ -29,6 +29,7 @@ import { tmpdir } from 'os';
 import { basename, isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
 import type { EffortLevel, Profile } from '../shared/protocol.ts';
+import type { BrokerSpec } from '../tracker/mcp-broker.ts';
 import { resolveExecutable } from './exec.ts';
 import {
   CONTEXT_HARD_CAP,
@@ -262,6 +263,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     GUIDE_CONTEXT_FILE: contextFile,
     GUIDE_CONTEXT_HOOK: join(dir, CONTEXT_HOOK_FILE),
     HARNESS_WORKER: brief.role,
+    GUIDE_MCP_BROKER: JSON.stringify(brokerSpec(brief.profile, brief.model)),
   };
 
   // WHICH CLAUDE ACCOUNT, and only from the profile. The host's own CLAUDE_CONFIG_DIR is dropped
@@ -715,6 +717,49 @@ export function opencodeWorkerBin(): string {
   return resolveExecutable('opencode') ?? process.env.OPENCODE_BIN ?? 'opencode';
 }
 
+/**
+ * How this worker's account starts its MCP broker (`src/tracker/mcp-broker.ts`), handed over in
+ * `GUIDE_MCP_BROKER`. The broker is the one process on the account that DOES load MCP servers, so
+ * it gets none of `NO_MCP_ARGS` and none of `claudeSpawnEnv`'s connector switch.
+ * `--disable-slash-commands` is left off on purpose: it disables `/clear`, which is how every
+ * request gets a fresh context. No built-in tools — the broker answers from its MCP tools alone.
+ */
+export function brokerSpec(profile: Profile, model: string): BrokerSpec {
+  if (profile.backend === 'opencode') {
+    return {
+      backend: 'opencode',
+      key: 'opencode',
+      model,
+      cmd: opencodeWorkerBin(),
+      args: ['serve', '--port', '0'],
+      env: {},
+    };
+  }
+  const configDir = profile.claudeConfigDir ?? '';
+  return {
+    backend: 'claude',
+    key: `claude:${configDir}`,
+    model,
+    cmd: resolveExecutable('claude') ?? 'claude',
+    args: [
+      '-p',
+      '--model',
+      model,
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--tools=',
+      '--permission-mode',
+      'bypassPermissions',
+      '--exclude-dynamic-system-prompt-sections',
+      ...disablePluginsArgs(),
+    ],
+    env: configDir ? { CLAUDE_CONFIG_DIR: configDir } : {},
+  };
+}
+
 /** The exact command line one worker runs as. Exported so the assembled argv (and the account
  *  environment with it) can be inspected rather than re-derived by a copy of this function. */
 export function workerCommand(brief: WorkerBrief): WorkerCommand {
@@ -915,6 +960,7 @@ const READING_PAGES = new Set([
   'discovery',
   'entry',
   'expiring',
+  'mcp',
   'next',
   'search',
   'show',

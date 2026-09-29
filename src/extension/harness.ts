@@ -3,8 +3,10 @@ import type { EffortLevel, LaneRole, Profile, WorkerRole } from '../shared/proto
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
+import { knownServices } from '../tracker/mcp-broker.ts';
 import {
   adoptWorker,
+  brokerSpec,
   planWorker,
   type SilenceReport,
   type SilenceRuling,
@@ -397,7 +399,15 @@ export async function runWorker(
           });
   const brief = session?.resumed
     ? await continuationBrief(ctx.projectRoot, taskId)
-    : await briefText(ctx, role, taskId, messageId, resume, session?.handedOff);
+    : await briefText(
+        ctx,
+        role,
+        taskId,
+        messageId,
+        resume,
+        session?.handedOff,
+        knownServices(brokerSpec(asg.profile, asg.model).key),
+      );
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
   let run: () => Promise<WorkerOutcome>;
   try {
@@ -580,6 +590,18 @@ async function readFullLog(root: string, taskId?: string): Promise<string> {
   }
 }
 
+/**
+ * How a worker learns external services exist. It has no MCP tools of its own (`NO_MCP_ARGS`); the
+ * account's broker holds them. The names are the ones the broker last reported connected; before it
+ * has ever run there are none to name, and the worker is told how to list them.
+ */
+export function mcpLine(services: string[]): string {
+  const ask = `\`guide mcp '{"ask":"<what you need>"}'\``;
+  return services.length > 0
+    ? `EXTERNAL SERVICES (${services.join(', ')}): ask through ${ask} — separate agent holding them answers. Read-only unless "write":true. {"help":"mcp"}.`
+    : `EXTERNAL SERVICES (MCP connectors, if account has any): ${ask}; \`guide mcp '{"list":true}'\` names them. {"help":"mcp"}.`;
+}
+
 /** The standing brief any worker starts from. */
 async function briefText(
   ctx: HarnessContext,
@@ -588,6 +610,7 @@ async function briefText(
   messageId?: string,
   resume?: boolean,
   handedOff?: boolean,
+  services: string[] = [],
 ): Promise<string> {
   const root = ctx.projectRoot;
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
@@ -849,6 +872,7 @@ async function briefText(
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
     // `cd <root>` calls (33.3M context tokens). The worker is spawned in the root, so it only has
     // to be told so.
+    mcpLine(services),
     `Already in ${root}. Run commands bare — never prefix \`cd ${root} &&\`.`,
     resume
       ? 'Resume with BARE {"page":"work","role":"task"} — re-renders in-progress task; never {"page":"start"} on task already in_progress.'
@@ -875,6 +899,7 @@ async function briefText(
 export function stepMessage(step: { page?: string; task?: string }): string {
   const PAGES: Record<string, string> = {
     ac: 'checking off acceptance criteria',
+    mcp: 'asking an external service',
     complete: 'submitting the task as finished',
     extend: 'filing child tasks',
     next: 'looking for the next task',

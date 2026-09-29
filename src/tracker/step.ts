@@ -13173,6 +13173,16 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
 // ─── help (agent self-service) ────────────────────────────────────────────────
 
 const HELP_TOPICS: Record<string, string> = {
+  'mcp':
+    'EXTERNAL SERVICES (mail, calendar, docs, trackers — whatever MCP servers account connects).\n' +
+    'You have no MCP tools: separate broker agent holds them, answers in fresh context each time.\n' +
+    "Not tracker page — own command: guide mcp '{\"ask\":\"<what you need>\"}' (or guide mcp - <<'JSON'\n" +
+    'for prose with apostrophes). Ask like to colleague who knows nothing of your task: name\n' +
+    'service, exact thing, what to return (ids, links, fields). Answer is text; it reads only request.\n' +
+    'READ-ONLY by default. Change something (send, create, edit) = add "write":true, and only when\n' +
+    'task asks for that change. {"list":true} names services connected now. One request at time\n' +
+    'per account — others queue. Every call lands in your run log.',
+
   'entry':
     "ROUTER — what bare `step '{}'` reaches, and page every response's STEP line\n" +
     'falls back to. It picks lane for you: unprocessed message routes to triage, otherwise\n' +
@@ -14534,6 +14544,7 @@ function runHelp(state: StepState): number {
       ['criteria', 'Acceptance criteria as spec: written first, appended when discovered'],
       ['contract', 'Task management rules'],
       ['session-status', 'Read-only: is it safe to end session?'],
+      ['mcp', "External services via broker agent: guide mcp '{\"ask\":\"...\"}' (not step page)"],
     ];
     const nameColumn = Math.max(...pages.map(([name]) => name.length)) + 2;
     for (const [name, desc] of pages) {
