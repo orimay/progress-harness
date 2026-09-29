@@ -53,12 +53,12 @@ describe('a Claude worker command line', () => {
   });
 
   // MEASURED 2026-09-26, `claude -p` on sonnet, first-turn context: 28.7K by default, 17.1K with
-  // both flags. WebFetch+WebSearch add 1.4K back, and no worker called them.
-  it('carries only the tools workers use, and no slash commands', () => {
+  // the tool set narrowed. WebFetch+WebSearch add 1.4K back, and no worker called them.
+  it('carries only the tools workers use, and every skill', () => {
     const { args } = workerCommand(briefOf({}));
-    expect(args).toContain('--disable-slash-commands');
+    expect(args).not.toContain('--disable-slash-commands');
     expect(args[args.indexOf('--tools') + 1]).toBe(WORKER_TOOLS.join(','));
-    expect(WORKER_TOOLS).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob']);
+    expect(WORKER_TOOLS).toEqual(['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Skill']);
   });
 
   it('is left alone for an opencode worker', () => {

@@ -703,8 +703,11 @@ export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEd
  * workers called since 09-24: Bash 9998, Read 268, Grep 259, Edit 89, Glob 74, Write 73; the rest
  * were ToolSearch lookups for tools a worker has no use for. WebFetch+WebSearch would add 1.4K, and
  * no worker called them.
+ * `Skill` is here, and slash commands are on, so a worker sees every skill by name and description
+ * and loads one when it needs it. USER RULING, 2026-09-29: all skills available. MEASURED the same
+ * day on haiku: 16.1K -> 18.7K per turn, read from the prompt cache at a tenth of the price.
  */
-export const WORKER_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob'];
+export const WORKER_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Skill'];
 
 /** Prints what the context meter wrote for the hook (`contextHookReply`), after every tool call. */
 const CONTEXT_CAP_HOOKS = {
@@ -801,7 +804,6 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     '--max-turns',
     '200',
     '--exclude-dynamic-system-prompt-sections',
-    '--disable-slash-commands',
     ...NO_MCP_ARGS,
     '--tools',
     WORKER_TOOLS.join(','),

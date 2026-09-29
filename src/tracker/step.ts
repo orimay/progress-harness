@@ -13823,7 +13823,11 @@ const HELP_TOPICS: Record<string, string> = {
     'with tradeoff of each in clause. No task ids, page names, file paths or jargon as\n' +
     'only context. "summary" is ~10 plain words; "verify" says what answer unblocks work.\n' +
     'PROGRESS LINES: concrete and self-contained ("built X, wired Y, verified Z") — later resume\n' +
-    'and validator read exactly those words.',
+    'and validator read exactly those words.\n' +
+    'NEW SITUATIONS: task and log already give context, so routine line needs none of it. But\n' +
+    'line about something not yet explained there — failure, wait, surprise, change of plan,\n' +
+    'deferral — must give full picture on its own, in plain words: what happened, where, why it\n' +
+    'matters, what comes next. Independent reader must understand it without asking.',
 
   'traps':
     'NAMED TRAPS behind {"help":"evidence"} — cite by name.\n' +
