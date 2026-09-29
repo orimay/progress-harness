@@ -18,20 +18,6 @@ const execFileAsync = promisify(execFile);
 
 const MODEL_TIMEOUT_MS = 8_000;
 
-/** Effort levels Claude Code reports for every model that supports them (Haiku carries none).
- *  Stamped on the fallback roster too, so the sample shows the real effort story even when the CLI
- *  was never reachable. */
-const FALLBACK_EFFORT: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-
-export const CLAUDE_FALLBACK_MODELS: ModelInfo[] = [
-  { id: 'claude-fable-5', effortLevels: FALLBACK_EFFORT },
-  { id: 'claude-opus-5', effortLevels: FALLBACK_EFFORT },
-  { id: 'claude-sonnet-5', effortLevels: FALLBACK_EFFORT },
-  { id: 'claude-haiku-4-5-20251001' },
-  { id: 'claude-opus-4-6', effortLevels: FALLBACK_EFFORT },
-  { id: 'claude-sonnet-4-6', effortLevels: FALLBACK_EFFORT },
-].map(m => enrich(m, 'Anthropic'));
-
 /** The roster, with the effort levels the CLI reports stamped on. Effort support comes from a
  *  separate probe, so both run at once. */
 export async function discoverClaudeModels(exe: string): Promise<Roster> {
@@ -48,7 +34,7 @@ export async function discoverClaudeModels(exe: string): Promise<Roster> {
  * Claude Code has NO model listing command (2.1.220 here): `claude models list` is not a command,
  * it is read as a PROMPT and starts a real session — measured on this machine 2026-09-15 it ran
  * 21.3s and exited 1 with `Prompt is too long`, i.e. it blew past MODEL_TIMEOUT_MS and dropped the
- * picker into the hardcoded fallback every single time. So the listing commands are only attempted
+ * picker into an empty roster every single time. So the listing commands are only attempted
  * when `--help` actually advertises them, and the roster otherwise comes off the installed CLI
  * itself: the model options this account has cached in `~/.claude.json` (labels, descriptions and
  * the CLI's own disabled reasons) plus every model id the binary carries. Both move when the CLI

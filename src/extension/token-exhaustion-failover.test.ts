@@ -139,7 +139,7 @@ describe('the judge is not left sitting on an exhausted model', () => {
       model: 'opencode/big-pickle',
       limit: limitInLog(OPENCODE_CAP_LINE)!,
     });
-    const choice = pickFor({ role: 'validate', steps, profiles: [OC], defaultModel: 'x' });
+    const choice = pickFor({ role: 'validate', steps, profiles: [OC] });
     expect(choice.assignment?.model).toBe('opencode/muse-spark');
   });
 
@@ -179,7 +179,7 @@ const CHAIN: LaneStep[] = [
 function lane(clock: { now: number }, exhausts: Set<string>, finish: (t: TaskRecord) => Promise<void>) {
   const served: { task: string; model: string; at: number }[] = [];
   const pick = () =>
-    pickFor({ role: 'task', steps: CHAIN, profiles: [CLAUDE, OC], defaultModel: 'x', now: clock.now });
+    pickFor({ role: 'task', steps: CHAIN, profiles: [CLAUDE, OC], now: clock.now });
   return {
     served,
     spawn: async (task: TaskRecord): Promise<TaskSpawn> => {

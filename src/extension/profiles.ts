@@ -7,11 +7,10 @@ import { join } from 'node:path';
  *
  * Models are profiled from the installed CLIs (`AgentBackend.discoverModels`) so the dashboard
  * shows EVERY model the CLI offers together with its capabilities and limits — never a hand-typed
- * id. When a CLI is missing/unreachable we surface its annotated fallback roster
- * (`source: 'fallback'`) instead of silently showing nothing. Profiling results are cached for a
- * minute and shared across concurrent snapshot builds.
+ * id (`model-roster.ts`).
  */
 import * as vscode from 'vscode';
+import { invalidateModelCache } from './model-roster.ts';
 import type {
   DiscoveredAccount,
   EffortLevel,
@@ -19,13 +18,12 @@ import type {
   LaneChain,
   LaneRole,
   LaneStep,
-  ModelChoice,
   Profile,
   RoleBinding,
   WorkerRole,
 } from '../shared/protocol.ts';
 import { accountDirName, adoptStoredProfile, storedProfile } from './accounts.ts';
-import { type AgentBackend, BACKENDS, backendOf, findBin } from './backends/index.ts';
+import { BACKENDS, backendOf, findBin } from './backends/index.ts';
 import { switchedOffAt } from './session-limit.ts';
 import type { ObservedIncapability } from './model-capability.ts';
 import {
@@ -37,19 +35,6 @@ import {
 } from './lane-chains.ts';
 
 export const ALL_ROLES: WorkerRole[] = ['triage', 'task', 'validate'];
-
-/** Back-compat default model ids (claude backend). */
-export const DEFAULT_MODELS: string[] = BACKENDS[0]!.fallbackModels.map(m => m.id);
-
-const MODEL_CACHE_MS = 60_000;
-type Discovered = Pick<ModelChoice, 'models' | 'source' | 'sourceNote'>;
-let modelCache: null | { at: number; byBackend: Record<string, Discovered> } = null;
-let modelPromise: null | Promise<void> = null;
-
-/** Drop the model roster cache (after a binary changes, so discovery re-probes). */
-export function invalidateModelCache(): void {
-  modelCache = null;
-}
 
 /** Persist a user-picked binary for one CLI; pass `null` to clear back to automatic lookup. */
 export async function setBackendBin(backend: string, path: null | string): Promise<void> {
@@ -68,60 +53,6 @@ export function configuredBins(): Record<string, string> {
     if (path) bins[b.id] = path;
   }
   return bins;
-}
-
-function fallbackOf(b: AgentBackend): Discovered {
-  return {
-    source: 'fallback',
-    models: b.fallbackModels,
-    sourceNote: `Sample roster — ${b.label} CLI not reachable yet. Allow the CLI to see the live list.`,
-  };
-}
-
-/** Non-blocking read: the cached roster right now (or the fallback before discovery has landed). */
-export function modelsFor(backend: string): Discovered {
-  return modelCache?.byBackend[backend] ?? fallbackOf(backendOf(backend));
-}
-
-/** True until the FIRST discovery has landed — the pickers would still be showing the sample, so
- *  the dashboard hides them behind a disabled placeholder instead of inviting clicks on a roster
- *  that has not been profiled yet. Once any roster (live or fallback) settles this is false, and a
- *  cached roster can keep serving pickers through later background refreshes. */
-export function modelsLoading(): boolean {
-  return modelCache === null;
-}
-
-/** The moment the cached roster went stale, when a fresh discovery should run. */
-function cacheStale(): boolean {
-  return !modelCache || Date.now() - modelCache.at > MODEL_CACHE_MS;
-}
-
-/** Run (or join) one shared background discovery; resolves when the roster is settled. */
-export function ensureModelsDiscovery(): Promise<void> {
-  if (!cacheStale()) return Promise.resolve();
-  // oxlint-disable-next-line typescript/prefer-nullish-coalescing -- `||` is the point here: an EMPTY string (or 0) falls back too, which `??` would keep.
-  if (!modelPromise)
-    modelPromise = discoverAll().finally(() => {
-      modelPromise = null;
-    });
-  return modelPromise;
-}
-
-/** Probe every backend in parallel and record the settled roster in the shared cache. */
-async function discoverAll(): Promise<void> {
-  const settled = await Promise.all(
-    BACKENDS.map(async (b): Promise<[string, Discovered]> => {
-      const bin = findBin(b);
-      const roster = bin ? await b.discoverModels(bin).catch(() => undefined) : undefined;
-      return [
-        b.id,
-        roster?.models.length
-          ? { source: 'cli', models: roster.models, sourceNote: roster.note }
-          : fallbackOf(b),
-      ];
-    }),
-  );
-  modelCache = { at: Date.now(), byBackend: Object.fromEntries(settled) };
 }
 
 export function loadProfiles(): Profile[] {
@@ -262,7 +193,6 @@ function migratedChains(): LaneChain[] {
     fallbacks: legacyFallbacks(),
     profiles: loadProfiles(),
     allRoles: ALL_ROLES,
-    defaultModel: DEFAULT_MODELS[0],
   });
 }
 

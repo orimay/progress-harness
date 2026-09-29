@@ -38,7 +38,6 @@ const pickArgs = (now: number) => ({
   role: 'task' as const,
   steps: CHAIN,
   profiles: PROFILES,
-  defaultModel: 'x',
   now,
 });
 const capOpus = (now: number) =>

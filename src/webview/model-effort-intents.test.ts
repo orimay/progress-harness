@@ -18,7 +18,6 @@ import { effortIntent, modelIntent } from './useBoard.ts';
 
 const dev = (): NonNullable<BoardSnapshot['dev']> => ({
   guideCmd: 'in-process tracker',
-  model: 'claude-sonnet-4-5',
   profiles: [{ name: 'default', backend: 'claude', models: [] }],
   laneChains: [
     {

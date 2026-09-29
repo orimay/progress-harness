@@ -29,7 +29,6 @@ function resolve(chains: LaneChain[]) {
     profiles: [PROFILE],
     chains,
     allRoles: ALL_ROLES,
-    defaultModel: 'claude-fable-5',
   });
 }
 
@@ -85,7 +84,6 @@ describe('a profile switch leaves the model unset', () => {
     // nothing starts.
     const dev = (steps: unknown[]): NonNullable<Parameters<typeof isReady>[0]> => ({
       guideCmd: 'in-process tracker',
-      model: 'claude-opus-5',
       profiles: [PROFILE],
       laneChains: readLaneChains([
         { role: 'task', steps },

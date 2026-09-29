@@ -184,18 +184,14 @@ import {
   ALL_ROLES,
   configuredBins,
   createAccountDir,
-  DEFAULT_MODELS,
   deleteProfile,
   discoverAccounts,
-  ensureModelsDiscovery,
   loadDisabledProfiles,
   loadLaneChains,
   loadObservedIncapable,
   loadProfileOffUntil,
   loadProfiles,
   migrateLaneChainsOnce,
-  modelsFor,
-  modelsLoading,
   moveLaneStep,
   pruneExpiredOffSwitches,
   removeLaneStep,
@@ -206,6 +202,12 @@ import {
   setBackendBin,
   useAccount,
 } from './profiles.ts';
+import {
+  ensureModelsDiscovery,
+  modelsFor,
+  modelsLoading,
+  restoreModelCache,
+} from './model-roster.ts';
 import { stepsFor } from './lane-chains.ts';
 import {
   chainTrace,
@@ -823,6 +825,9 @@ export function activate(context: vscode.ExtensionContext): void {
   // Lazy inside: nothing is loaded until a code path actually embeds.
   registerModelEmbedder();
   log(`log file: ${logFilePath() ?? 'none'}`);
+  // Last session's model rosters paint the pickers at once, and are re-read from the CLIs now.
+  restoreModelCache(context.globalState);
+  void maybeRefreshModels();
   // THE AGENTS' LIVE QUERY. The board's live subscription covers the tracker tables, and can never
   // fire for a worker starting, changing lane or dying — that state is in-process. This is the
   // matching push side: the registry announces its own change and the repaint follows it, so a
@@ -1875,7 +1880,6 @@ export function buildAssignments(): Partial<Record<WorkerRole, WorkerAssignment>
     profiles: loadProfiles(),
     chains: loadLaneChains(),
     allRoles: ALL_ROLES,
-    defaultModel: DEFAULT_MODELS[0],
   });
 }
 
@@ -2179,7 +2183,6 @@ function judgeAssignment(
     profiles: loadProfiles(),
     chains: loadLaneChains(),
     allRoles: ['judge'],
-    defaultModel: DEFAULT_MODELS[0],
   }).judge;
   return own ?? assignments.validate ?? assignments.task;
 }
@@ -2239,7 +2242,6 @@ function judgeFor(
         profiles,
         disabledProfiles: loadDisabledProfiles(),
         signedOut,
-        defaultModel: DEFAULT_MODELS[0],
         // A pair this ask already watched refuse to run — or that an earlier ruling watched refuse
         // and the audit still remembers — is stepped over like any other unusable account, and the
         // walk continues from its own rules.
@@ -2388,7 +2390,6 @@ async function preemptStandIn(s: FolderSession): Promise<void> {
     profiles,
     disabledProfiles: loadDisabledProfiles(),
     signedOut: await signedOutSet(profiles),
-    defaultModel: DEFAULT_MODELS[0],
     running: { profile: run.assignment.profile.name, model: run.assignment.model },
   });
   // Re-read after the await: the run may have ended, or another one started, meanwhile.
@@ -2521,7 +2522,6 @@ function holdAccount(
     steps: stepsFor(loadLaneChains(), opts.lane),
     profiles: loadProfiles(),
     disabledProfiles: loadDisabledProfiles(),
-    defaultModel: DEFAULT_MODELS[0],
   });
   const fallbackTo = stand.assignment
     ? `${stand.assignment.profile.name} (${stand.assignment.model})`
@@ -2706,7 +2706,6 @@ async function runnableFor(
     profiles,
     disabledProfiles: loadDisabledProfiles(),
     signedOut: await signedOutSet(profiles),
-    defaultModel: DEFAULT_MODELS[0],
   };
   const choice = pickFor(walk);
   // The same walk with a state per step, from the same inputs at the same instant — what the lane
@@ -4772,7 +4771,6 @@ function readConfigSection(): {
     rootHasTracker: hasGuideDir(projectRootDir()),
     dev: {
       guideCmd: 'in-process tracker',
-      model: assignments.task?.model ?? DEFAULT_MODELS[0],
       profiles,
       laneChains: loadLaneChains(),
       mcpAccounts: mcpHub?.accounts() ?? [],
@@ -5162,7 +5160,6 @@ function laneState(
       profiles: loadProfiles(),
       chains: loadLaneChains(),
       disabledProfiles: loadDisabledProfiles(),
-      defaultModel: DEFAULT_MODELS[0],
     }),
     // EACH LANE'S CHAIN AS WALKED, so the lane's row can show what it tried before what it runs.
     // The walk its latest worker was spawned from, so a switch flipped mid-run does not repaint the
@@ -5197,7 +5194,6 @@ function laneChainTraces(
       steps,
       profiles,
       disabledProfiles,
-      defaultModel: DEFAULT_MODELS[0],
     });
   }
   return out;
@@ -5280,16 +5276,17 @@ function maybeRefreshModels(): Promise<void> {
       refreshScheduled = false;
       const lastSnapshot = sessions.get(projectRootDir())?.lastSnapshot;
       if (lastSnapshot) {
-        // Re-push when any backend's roster source has changed (fallback ↔ cli).
+        // Re-push when any backend's roster changed: its source, its note or its models.
         const profiles = lastSnapshot.dev?.profiles ?? [];
         const backends = new Set(profiles.map(p => p.backend));
-        const currentSources = new Map([...backends].map(b => [b, modelsFor(b).source]));
-        const previousSources = new Map(
-          (lastSnapshot.dev?.modelChoices ?? []).map(mc => [mc.backend, mc.source]),
+        const shown = (c: Pick<ModelChoice, 'models' | 'source' | 'sourceNote'>): string =>
+          JSON.stringify([c.source, c.sourceNote, c.models]);
+        const previous = new Map(
+          (lastSnapshot.dev?.modelChoices ?? []).map(mc => [mc.backend, shown(mc)]),
         );
         const loaded = modelsLoading() !== (lastSnapshot.dev?.modelsLoading ?? false);
         const changed =
-          loaded || [...backends].some(b => currentSources.get(b) !== previousSources.get(b));
+          loaded || [...backends].some(b => shown(modelsFor(b)) !== previous.get(b));
         if (changed) {
           invalidateConfigSection();
           void queueSnapshotPush();
@@ -5776,7 +5773,6 @@ function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): 
         need: 'vision',
         capable: (profile, model) =>
           !visionSpent(profile.name, model, unseen) && seeable(profile, model, 'vision'),
-        defaultModel: DEFAULT_MODELS[0],
       }).assignment,
   });
 }

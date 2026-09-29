@@ -602,7 +602,6 @@
     },
     dev: {
       guideCmd: 'in-process tracker',
-      model: 'claude-sonnet-4-5',
       // A profile from the tool-first era: a typed slot name, no account of its own, adopted by the
       // host onto the account it was already running as (the current claude sign-in).
       profiles: [

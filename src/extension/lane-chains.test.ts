@@ -56,7 +56,6 @@ const migrate = (roles: RoleBinding[], fallbacks: FallbackRule[] = []) =>
     fallbacks,
     profiles,
     allRoles: ALL_ROLES,
-    defaultModel: 'claude-opus-5',
   });
 
 describe('what a stored chain means', () => {
@@ -163,7 +162,6 @@ describe('what a stored chain means', () => {
         profiles,
         chains,
         allRoles: ['judge'],
-        defaultModel: 'claude-sonnet-5',
       }).judge,
     ).toMatchObject({ role: 'judge', model: 'opencode/big-pickle' });
   });
@@ -315,7 +313,6 @@ describe('bringing the old roles and fallback graph forward', () => {
         .map((p, i) => ({ from: p.name, to: `p${i + 1}` })),
       profiles: many,
       allRoles: ALL_ROLES,
-      defaultModel: 'claude-opus-5',
     });
     expect(stepsFor(chains, 'task')).toHaveLength(MAX_MIGRATED_STEPS + 1);
   });

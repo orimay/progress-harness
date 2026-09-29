@@ -265,7 +265,6 @@ describe('pickFor', () => {
       steps,
       profiles,
       disabledProfiles,
-      defaultModel: 'claude-opus-5',
       now,
     });
 
@@ -389,7 +388,6 @@ describe('pickFor', () => {
         role: 'task',
         steps: [head, toPersonal, toOc],
         profiles,
-        defaultModel: 'claude-opus-5',
         now: at,
       });
 
@@ -435,7 +433,6 @@ describe('pickFor', () => {
       role: 'task',
       steps: [head, toPersonal, toOc],
       profiles,
-      defaultModel: 'claude-opus-5',
       now: now + 90_000 + RESET_MARGIN_MS + 1,
     });
     expect(home.assignment?.profile.name).toBe('claude:work');
@@ -461,7 +458,6 @@ describe('pickFor', () => {
       profiles,
       need: 'vision',
       capable: () => false,
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.assignment).toBeUndefined();
@@ -500,7 +496,6 @@ describe('pickFor', () => {
       profiles: [work, personal, eyes],
       need: 'vision',
       capable: (_p, m) => m === sighted,
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.why).toBe('capability');
@@ -516,7 +511,6 @@ describe('pickFor', () => {
       profiles,
       need: 'vision',
       capable: () => true,
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.why).toBeUndefined();
@@ -536,7 +530,6 @@ describe('pickFor', () => {
       profiles: [work, personal, eyes],
       need: 'vision',
       capable: (_p, m) => m === 'sees',
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.assignment?.model).toBe('sees');
@@ -551,7 +544,6 @@ describe('pickFor', () => {
       profiles: [work, personal, eyes],
       need: 'vision',
       capable: () => false,
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.assignment).toBeUndefined();
@@ -584,7 +576,6 @@ describe('pickFor', () => {
       disabledProfiles: ['opencode-off'],
       need: 'vision',
       capable: (_p, m) => m !== 'blind',
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.assignment?.model).toBe('both');
@@ -607,7 +598,6 @@ describe('pickFor', () => {
       profiles: [chain],
       need: 'vision',
       capable: (_p, m) => m !== 'blind',
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(choice.assignment).toBeUndefined();
@@ -658,7 +648,6 @@ describe('pickFor', () => {
       role: 'task',
       steps: [head, toPersonal],
       profiles,
-      defaultModel: 'claude-opus-5',
       now,
       broken: p => p.name === 'claude:work',
     });
@@ -674,7 +663,6 @@ describe('pickFor', () => {
       role: 'task',
       steps: [head],
       profiles,
-      defaultModel: 'claude-opus-5',
       now,
       broken: p => p.name === 'claude:work',
     });
@@ -690,7 +678,6 @@ describe('pickFor', () => {
       role: 'task',
       steps: [head, toPersonal, toOc],
       profiles,
-      defaultModel: 'claude-opus-5',
       now,
       broken: p => p.name === 'claude:personal',
     });
@@ -704,7 +691,6 @@ describe('pickFor', () => {
       role: 'task',
       steps: [head, toPersonal, toOc],
       profiles,
-      defaultModel: 'claude-opus-5',
       now,
       broken: p => p.name === 'claude:personal' || p.name === 'opencode',
     });
@@ -732,7 +718,6 @@ describe('limitViews', () => {
       assignments: { task: asg(work), triage: asg(work), validate: asg(personal) },
       profiles: [work, personal],
       chains: taskChain(head, toPersonal),
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(view.lanes.sort()).toEqual(['task', 'triage']);
@@ -750,7 +735,6 @@ describe('limitViews', () => {
       assignments: { task: asg(work) },
       profiles: [work, personal],
       chains: taskChain(head),
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(view.fallbackTo).toBeUndefined();
@@ -775,7 +759,6 @@ describe('limitViews', () => {
       assignments: { task: asg(work) },
       profiles: [work, personal, oc],
       chains: taskChain(head, toPersonal, toOc),
-      defaultModel: 'claude-opus-5',
       now,
     });
     // Personal's cap lifts first, so its card (sorted first) is a plain hold; the WORK card carries
@@ -799,7 +782,6 @@ describe('limitViews', () => {
       assignments: { task: asg(work) },
       profiles: [work, personal],
       chains: taskChain(head, toPersonal),
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(view.fallbackTo).toBe('claude:personal (claude-sonnet-5)');
@@ -821,7 +803,6 @@ describe('limitViews', () => {
       assignments: { task: { ...asg(oc), model: 'gpt-5-codex' } },
       profiles: [work, personal, oc],
       chains: taskChain(toPersonal, toOc),
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(view.fallbackTo).toBe('opencode (gpt-5-codex)');
@@ -841,7 +822,6 @@ describe('limitViews', () => {
         { role: 'triage', steps: [head] },
         { role: 'task', steps: [head, toPersonal] },
       ],
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(view.stopped).toEqual(['triage']);
@@ -872,7 +852,6 @@ describe('limitViews', () => {
       assignments: { task: asg(work) },
       profiles: [work, personal],
       chains: taskChain(head, toPersonal),
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(views).toHaveLength(1);
@@ -901,7 +880,6 @@ describe('limitViews', () => {
       assignments: { task: asg(work) },
       profiles: [work, personal],
       chains: taskChain(head, toPersonal),
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(views).toHaveLength(1);
@@ -919,7 +897,6 @@ describe('limitViews', () => {
         { role: 'task', steps: [head, toPersonal] },
         { role: 'triage', steps: [head, toOc] },
       ],
-      defaultModel: 'claude-opus-5',
       now,
     });
     expect(view.fallbackTo).toBe('opencode (gpt-5-codex)');
@@ -1063,7 +1040,6 @@ describe('chainTrace', () => {
       steps,
       profiles,
       disabledProfiles,
-      defaultModel: 'claude-opus-5',
       now,
     });
 
@@ -1136,7 +1112,6 @@ describe('time-boxed off switch', () => {
       steps,
       profiles: [work, oc],
       disabledProfiles,
-      defaultModel: 'claude-opus-5',
       now,
     });
 

@@ -32,7 +32,6 @@ const walk = (disabledProfiles: string[]) => ({
   profiles,
   disabledProfiles,
   signedOut: () => false,
-  defaultModel: 'claude-sonnet-5',
 });
 
 const running = (trace: ReturnType<typeof chainTrace>) =>

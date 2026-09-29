@@ -14,7 +14,7 @@ import {
   claudeLegacyAccountId,
   fsClaudeAccountIo,
 } from './claude-accounts.ts';
-import { CLAUDE_FALLBACK_MODELS, discoverClaudeModels } from './claude-models.ts';
+import { discoverClaudeModels } from './claude-models.ts';
 import type { AgentBackend, StoreQuery } from './types.ts';
 
 /**
@@ -257,7 +257,6 @@ export const claudeBackend: AgentBackend = {
 
   plugins: root => scanPlugins(root),
 
-  fallbackModels: CLAUDE_FALLBACK_MODELS,
   discoverModels: discoverClaudeModels,
 
   accounts: () => claudeAccounts(fsClaudeAccountIo),

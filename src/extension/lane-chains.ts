@@ -144,7 +144,6 @@ export function migrateLaneChains(opts: {
   fallbacks: readonly FallbackRule[];
   profiles: readonly Profile[];
   allRoles: readonly WorkerRole[];
-  defaultModel: string;
 }): LaneChain[] {
   const byName = new Map(opts.profiles.map(p => [p.name, p]));
   // Most specific first, the order `ruleFor` looks a rule up in.
@@ -164,7 +163,7 @@ export function migrateLaneChains(opts: {
     const head = byName.get(binding.profile);
     if (!head) return { role, steps };
     let from = head;
-    let model = modelFor(head, binding.model, opts.defaultModel);
+    let model = modelFor(head, binding.model);
     const seen = new Set([`${from.name}\u0000${model}`]);
     steps.push({
       profile: from.name,
@@ -179,7 +178,7 @@ export function migrateLaneChains(opts: {
       // rule the old walk refused to follow. It becomes no step rather than a step that cannot run.
       if (!target) break;
       if (!rule.toModel && target.backend !== from.backend) break;
-      const targetModel = modelFor(target, rule.toModel, opts.defaultModel);
+      const targetModel = modelFor(target, rule.toModel ?? model);
       const pair = `${target.name}\u0000${targetModel}`;
       if (seen.has(pair)) break;
       seen.add(pair);

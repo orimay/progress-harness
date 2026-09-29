@@ -34,7 +34,6 @@ const resolve = (chains: LaneChain[]) =>
     profiles: [OC, PERSONAL],
     chains,
     allRoles: ALL_ROLES,
-    defaultModel: 'claude-fable-5',
   });
 
 describe('a lane with no chain runs nothing at all', () => {

@@ -50,7 +50,6 @@ const pick = (opts: { steps?: LaneStep[]; out: string[]; disabled?: string[] }) 
     profiles,
     disabledProfiles: opts.disabled ?? [],
     signedOut: p => opts.out.includes(p.name),
-    defaultModel: 'claude-opus-5',
   });
 
 const exitOf = (over: Partial<ExitFacts> = {}): ExitFacts => ({

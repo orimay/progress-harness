@@ -24,8 +24,6 @@ export interface AssignmentInputs<R extends LaneRole = WorkerRole> {
   chains: LaneChain[];
   /** Roles to resolve, in the host's order. */
   allRoles: R[];
-  /** Model used when the step's own model is not one this profile offers. */
-  defaultModel: string;
 }
 
 export function resolveAssignments<R extends LaneRole = WorkerRole>(
@@ -46,7 +44,7 @@ export function resolveAssignments<R extends LaneRole = WorkerRole>(
     resolved[role] = {
       role,
       profile,
-      model: modelFor(profile, step.model, input.defaultModel),
+      model: modelFor(profile, step.model),
       ...(step.effort ? { effort: step.effort } : {}),
     };
   }
@@ -58,15 +56,11 @@ export function resolveAssignments<R extends LaneRole = WorkerRole>(
  *
  * A wanted model is honoured when the profile offers it, or offers no list at all: the CLI's live
  * roster is the real gate and it is wider than the stored one. Anything else falls to the profile's
- * own first model, then to the caller's default. Exported because the session-limit stand-in
+ * own first model. Exported because the session-limit stand-in
  * (`session-limit.ts`) resolves a model for a DIFFERENT profile than the one the lane is bound to,
  * and a second copy of this rule is a second rule that drifts.
  */
-export function modelFor(
-  profile: Profile,
-  wanted: string | undefined,
-  defaultModel: string,
-): string {
-  if (wanted && (profile.models.includes(wanted) || !profile.models.length)) return wanted;
-  return profile.models[0] ?? defaultModel;
+export function modelFor(profile: Profile, wanted: string): string {
+  if (profile.models.includes(wanted) || !profile.models.length) return wanted;
+  return profile.models[0] ?? wanted;
 }

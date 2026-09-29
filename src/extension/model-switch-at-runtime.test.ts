@@ -71,7 +71,6 @@ function laneSpawner(steps: LaneStep[], gate?: Promise<void>) {
       profiles: [PROFILE],
       chains: [{ role: 'task', steps }],
       allRoles: ALL_ROLES,
-      defaultModel: 'claude-sonnet-4-5',
     });
     const asg = assignments.task;
     if (!asg) return TaskSpawn.skipped;
@@ -200,7 +199,6 @@ describe('model + effort changed while a worker runs', () => {
         profiles: [PROFILE],
         chains: [{ role: 'task', steps }],
         allRoles: ALL_ROLES,
-        defaultModel: 'claude-sonnet-4-5',
       }).task;
 
     expect(read()?.model).toBe('claude-sonnet-4-5');

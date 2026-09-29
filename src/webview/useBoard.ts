@@ -793,7 +793,7 @@ export function modelChoicesFor(
 }
 
 /** True until the first roster discovery has landed (see `dev.modelsLoading`). While true, the
- *  model pickers are disabled so nobody can pick against the not-yet-profiled sample. */
+ *  model pickers are disabled so nobody picks from a list that is not there yet. */
 export function modelsLoading(dev: BoardSnapshot['dev'] | undefined): boolean {
   return !!dev?.modelsLoading;
 }

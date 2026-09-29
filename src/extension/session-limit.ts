@@ -583,7 +583,6 @@ export function pickFor<R extends LaneRole = WorkerRole>(opts: {
    * state a probe can see now also covers the account state only a refused run reveals.
    */
   broken?: (profile: Profile, model: string) => boolean;
-  defaultModel: string;
   now?: number;
 }): RunnableChoice<R> {
   const now = opts.now ?? Date.now();
@@ -616,7 +615,7 @@ export function pickFor<R extends LaneRole = WorkerRole>(opts: {
         '— pick one for it on the Profiles tab, or remove the step.',
     };
   }
-  const headModel = modelFor(headProfile, head.model, opts.defaultModel);
+  const headModel = modelFor(headProfile, head.model);
   const headWhy = obstacle(headProfile, headModel, head);
   const boundHold = limitHold(headProfile.name, headModel, now);
   // Nothing in the way: the ordinary case, and it says nothing at all.
@@ -643,7 +642,7 @@ export function pickFor<R extends LaneRole = WorkerRole>(opts: {
       refusal = `its next step names an account that is not in use ("${step.profile}")`;
       continue;
     }
-    const model = modelFor(target, step.model, opts.defaultModel);
+    const model = modelFor(target, step.model);
     const blocked = obstacle(target, model, step);
     if (!blocked) {
       return withResume({
@@ -717,7 +716,7 @@ export function outrankingPick(
   const rank = (profile: string, model: string) => {
     const at = opts.steps.findIndex(s => {
       const p = byName.get(s.profile);
-      return s.profile === profile && p && modelFor(p, s.model, opts.defaultModel) === model;
+      return s.profile === profile && p && modelFor(p, s.model) === model;
     });
     return at < 0 ? Infinity : at;
   };
@@ -883,7 +882,6 @@ export function chainTrace(opts: {
   capable?: (profile: Profile, model: string) => boolean;
   signedOut?: (profile: Profile) => boolean;
   broken?: (profile: Profile, model: string) => boolean;
-  defaultModel: string;
   now?: number;
 }): ChainStepView[] {
   const now = opts.now ?? Date.now();
@@ -898,7 +896,7 @@ export function chainTrace(opts: {
       out.push({ profile: step.profile, model: step.model, state: 'missing' });
       continue;
     }
-    const model = modelFor(profile, step.model, opts.defaultModel);
+    const model = modelFor(profile, step.model);
     const why = obstacle(profile, model, step);
     if (!why) {
       out.push({ profile: profile.name, model, state: 'running' });
@@ -932,7 +930,6 @@ export function limitViews(opts: {
   /** Every lane's chain — the stand-in is resolved per LANE now, because each has its own order. */
   chains: LaneChain[];
   disabledProfiles?: string[];
-  defaultModel: string;
   now?: number;
 }): LimitView[] {
   const now = opts.now ?? Date.now();
@@ -992,7 +989,6 @@ export function limitViews(opts: {
           steps: stepsFor(opts.chains, lane),
           profiles: opts.profiles,
           disabledProfiles: opts.disabledProfiles,
-          defaultModel: opts.defaultModel,
           now,
         })
       : undefined;

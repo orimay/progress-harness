@@ -142,9 +142,9 @@
       <span
         v-if="offline && profileName"
         :class="ui.pill({ tone: 'warn' })"
-        title="The CLI for this account's backend is unreachable — the model list below is a built-in sample, not this machine's live roster."
+        title="The CLI for this account's backend is unreachable — the model list below is the last one it gave, or empty if it never answered."
       >
-        sample roster
+        CLI unreachable
       </span>
       <!-- The visible half of the wait. The controls below go quiet at the same moment, and without
            this the row would simply stop responding with nothing saying why. -->

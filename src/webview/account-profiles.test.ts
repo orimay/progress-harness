@@ -49,7 +49,6 @@ const dev = (
   activeProfile = '',
 ): NonNullable<BoardSnapshot['dev']> => ({
   guideCmd: 'in-process tracker',
-  model: 'claude-sonnet-4-5',
   profiles,
   laneChains: [],
   activeProfile,

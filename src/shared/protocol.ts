@@ -304,10 +304,10 @@ export interface ObservedIncapability {
 /** Models offered by one backend we actually profiled, plus where they came from. */
 export interface ModelChoice {
   backend: ProfileBackend;
-  /** `cli` = read from the installed CLI (claude/opencode); `fallback` = CLI unreachable, annotated sample. */
+  /** `cli` = read from the installed CLI just now; `fallback` = CLI unreachable, showing its last list or none. */
   source: 'cli' | 'fallback';
   /** Exactly where this roster came from, in the user's words — shown on the dashboard so nobody
-   *  has to guess whether they are looking at live models or the built-in sample. */
+   *  has to guess whether they are looking at live models or an old list. */
   sourceNote: string;
   models: ModelInfo[];
 }
@@ -972,7 +972,6 @@ export interface BoardSnapshot {
   lane: LaneState;
   dev?: {
     guideCmd: string;
-    model: string;
     /** Configured worker profiles (selected model ids, account labels — never credentials). */
     profiles: Profile[];
     /**

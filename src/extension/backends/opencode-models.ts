@@ -4,7 +4,6 @@ import { promisify } from 'node:util';
 import type { ModelInfo } from '../../shared/protocol.ts';
 import {
   derivedLabel,
-  enrich,
   looksLikeModelId,
   num,
   optPriceNum,
@@ -18,15 +17,6 @@ const execFileAsync = promisify(execFile);
 /** opencode's model listing spins up its auth/config on first run and is slow to answer on a cold
  *  cache, so its probes get a generous budget. */
 const OPENCODE_PROBE_TIMEOUT_MS = 30_000;
-
-export const OPENCODE_FALLBACK_MODELS: ModelInfo[] = [
-  'claude-sonnet-4-6',
-  'claude-sonnet-4-5',
-  'claude-opus-4-6',
-  'grok-code-fast',
-  'gpt-5.2',
-  'gpt-5.1',
-].map(id => enrich({ id }, 'opencode'));
 
 export async function discoverOpencodeModels(exe: string): Promise<Roster> {
   // `--verbose` first: it is the only shape that reports each model's own `variants` (its effort

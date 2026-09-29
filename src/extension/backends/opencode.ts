@@ -8,7 +8,7 @@ import { OpencodeSession } from '../../tracker/mcp-broker.ts';
 import { opencodeSkills } from '../agent-extras.ts';
 import { probeOpencodeReset } from '../opencode-reset.ts';
 import { opencodeSpawnEnv } from '../plugins.ts';
-import { discoverOpencodeModels, OPENCODE_FALLBACK_MODELS } from './opencode-models.ts';
+import { discoverOpencodeModels } from './opencode-models.ts';
 import type { AgentBackend, StoreQuery } from './types.ts';
 
 /** The id given to the single opencode CLI sign-in. */
@@ -111,7 +111,6 @@ export const opencodeBackend: AgentBackend = {
   // opencode also reads claude's skill folders; its own list names everything it would offer.
   listSkills: bin => opencodeSkills(bin),
 
-  fallbackModels: OPENCODE_FALLBACK_MODELS,
   discoverModels: discoverOpencodeModels,
 
   accounts: () => [opencodeAccount(opencodeProviders())],

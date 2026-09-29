@@ -47,8 +47,8 @@
   const profiles = computed(() => props.dev?.profiles ?? []);
 
   /** Where each picker's roster came from, said on screen: a list read from the CLI just now, or
-   *  the built-in sample shown because the CLI could not be profiled. Without this the two look
-   *  identical and a stale sample reads as this machine's real roster. */
+   *  the last one it gave, kept because the CLI could not be read now. Without this the two look
+   *  identical and an old list reads as the CLI's current one. */
   const rosterSources = computed(() =>
     (props.dev?.modelChoices ?? []).map(c => ({
       backend: c.backend,
@@ -233,11 +233,11 @@
             :title="
               s.live
                 ? `The ${backendLabel(dev, s.backend)} models listed above were read from that CLI on this machine just now — this is its live roster.`
-                : `The ${backendLabel(dev, s.backend)} could not be profiled, so the models listed above are a built-in SAMPLE, not this machine's live roster.`
+                : `The ${backendLabel(dev, s.backend)} could not be read, so the models listed above are the last list it gave — or none, if it never answered.`
             "
           >
             {{ backendLabel(dev, s.backend) }}:
-            {{ s.live ? 'live roster' : 'fallback sample — not your real list' }}
+            {{ s.live ? 'live roster' : 'not reachable' }}
           </span>
           <span :class="ui.sourceText()">{{ s.count }} models · {{ s.note }}</span>
         </div>
@@ -245,7 +245,7 @@
 
       <div :class="ui.footer()">
         Model options come straight from your installed CLIs — the badges just above say, per CLI,
-        whether you are looking at its live roster or at the built-in sample. Every entry lists its
+        whether you are looking at its live roster or at the last list it gave. Every entry lists its
         capabilities (tool use, vision, extended thinking…) and limits (context, max output, pricing
         per 1M tokens), so you pick on facts, not typed ids. The effort picker appears only for
         models whose CLI reports effort levels, and offers exactly the ones it reported — passed

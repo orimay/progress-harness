@@ -145,8 +145,6 @@ export interface AgentBackend {
   listSkills?(bin: string): Promise<SkillInfo[]>;
   /** Plugins this CLI can load, when it has any. */
   plugins?(root: string | undefined): PluginEntry[];
-  /** The roster shown until, or instead of, the live one. */
-  readonly fallbackModels: ModelInfo[];
   /** The models the installed CLI offers; none when it cannot say. */
   discoverModels(bin: string): Promise<Roster>;
   /** Every account this CLI can run as on this machine, in panel order. */
