@@ -608,8 +608,8 @@ async function readFullLog(root: string, taskId?: string): Promise<string> {
 export function mcpLine(accounts: HubAccount[]): string {
   if (accounts.length === 0) return '';
   return [
-    `EXTERNAL SERVICES — facts outside the repo: tickets, docs, mail, calendar, chats. A task naming a ticket, a link or a doc → ask before guessing or editing. Ask: \`guide mcp '{"ask":"<what you need>","service":"<name>"}'\`; separate agent answers, read-only unless "write":true. What each can do: \`guide mcp '{"list":true}'\`. {"help":"mcp"}.`,
-    `  ${servicesLine(accounts)}`,
+    `EXTERNAL SERVICES — facts outside repo: tickets, docs, mail, calendar, chats. Task names ticket, link or doc → ask before guessing or editing. Ask: \`guide mcp '{"ask":"<what you need>","service":"<name>"}'\`; separate agent answers, read-only unless "write":true. One service's tools in detail: \`guide mcp '{"about":"<name>"}'\`. {"help":"mcp"}.`,
+    servicesLine(accounts),
   ].join('\n');
 }
 

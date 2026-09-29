@@ -9862,7 +9862,7 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
   if (!state.next?.trim()) {
     return promptError(
       { page: 'defer', task: sid },
-      '"next" is missing: what to redo when the task comes back, and what follows. The next worker has only the work log.',
+      '"next" missing: what to redo on return, then what follows. Next worker has only work log.',
       usage,
     );
   }
@@ -9878,7 +9878,7 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
     .filter(Boolean)
     .join(' and ');
   console.log(`✓ ${sid} deferred ${when}.`);
-  console.log('RETURN NOW. Do not wait: the task comes back to the queue by itself.');
+  console.log('RETURN NOW. Do not wait: task returns to queue by itself.');
   return 0;
 }
 
@@ -13235,11 +13235,12 @@ const HELP_TOPICS: Record<string, string> = {
     'for prose with apostrophes). Ask like to colleague who knows nothing of your task: exact\n' +
     'thing, what to return (ids, links, fields). It reads only request. Answer = result only, or\n' +
     '"FAILED: <reason>" (exit 1).\n' +
-    'Brief lists accounts and their services. "service":"<name>" sends it only to accounts that\n' +
+    'Brief lists services, each with purpose. {"about":"<name>"} = its tools, each with what it\n' +
+    'does — when brief is not enough. "service":"<name>" sends it only to accounts that\n' +
     'have it; "via":"<account>" picks one; which account has what is harness\'s business. Out-of-tokens\n' +
-    'account is skipped, next one tried. When none can answer, the FAILED line says when soonest one\n' +
-    'is back (or that user must sign something in, and they are told) and gives exact defer call.\n' +
-    'Task cannot go on without it: log progress, send that call, return. Never sleep or retry in a\n' +
+    'account skipped, next tried. None can answer → FAILED line says when soonest is back (or\n' +
+    'that user must sign in; user is told) and gives exact defer call.\n' +
+    'Task blocked without it: fill that call\'s "next", send it, return. Never sleep or retry in\n' +
     'loop: {"help":"defer"}.\n' +
     'READ-ONLY by default. Change something (send, create, edit) = add "write":true, and only when\n' +
     'task asks for that change. {"list":true} = accounts, services, holds now.\n' +
@@ -13817,17 +13818,21 @@ const HELP_TOPICS: Record<string, string> = {
     'first use, and enough context for thing being described — not whole history around it.\n' +
     'ACCEPTANCE CRITERIA: one checkable statement each ("`guide step` rejects payload with no\n' +
     'task id"), never paragraph holding several.\n' +
-    'QUESTIONS have different reader — USER, who has not seen this code and is being\n' +
-    'interrupted. Write "ask" to be understandable at glance: short paragraph of\n' +
-    'background THIS decision needs and nothing beyond it, then real options as "- " list\n' +
-    'with tradeoff of each in clause. No task ids, page names, file paths or jargon as\n' +
-    'only context. "summary" is ~10 plain words; "verify" says what answer unblocks work.\n' +
+    'TASKS ("ask", "verify", criteria): what is wanted and why, plain words — reader seeing only\n' +
+    'this task knows what done looks like.\n' +
+    'QUESTIONS have different reader — USER, who has not seen code, task or log, and is\n' +
+    'interrupted. "ask" carries FULL context of decision: what task is for, what happened, why\n' +
+    'it needs user, plain words; then real options as "- " list, tradeoff of each in clause.\n' +
+    'No task ids, page names, file paths or jargon as only context.\n' +
+    '"summary" ~10 plain words; "verify" says what answer unblocks work.\n' +
+    'ANSWERS (settled questions, evidence, results, final report): same plain words, readable\n' +
+    'markdown — what found or done, where to see it.\n' +
     'PROGRESS LINES: concrete and self-contained ("built X, wired Y, verified Z") — later resume\n' +
     'and validator read exactly those words.\n' +
-    'NEW SITUATIONS: task and log already give context, so routine line needs none of it. But\n' +
-    'line about something not yet explained there — failure, wait, surprise, change of plan,\n' +
-    'deferral — must give full picture on its own, in plain words: what happened, where, why it\n' +
-    'matters, what comes next. Independent reader must understand it without asking.',
+    'NEW SITUATIONS: task and log give context → routine line needs none. Line about something\n' +
+    'not yet explained there (failure, wait, surprise, plan change, deferral) gives full picture\n' +
+    'alone, plain words: what happened, where, why it matters, what next. Independent reader\n' +
+    'understands without asking.',
 
   'traps':
     'NAMED TRAPS behind {"help":"evidence"} — cite by name.\n' +
@@ -13950,28 +13955,25 @@ const HELP_TOPICS: Record<string, string> = {
     'JSON',
 
   'defer':
-    'WAIT WITHOUT WAITING. When task cannot go on until a time (a service out of tokens until\n' +
-    'its reset) or until user acts (an account signed out), defer it and return. Never sleep,\n' +
-    'poll or loop: your run holds the lane, and nothing else is served while you wait. Other\n' +
-    'tasks are served meanwhile, in the same working tree.\n' +
-    'WHAT MAY BE WAITED FOR: only things outside this tree that come back by themselves or by\n' +
-    'the user — an external service, a person, a remote CI run or deploy you can re-query.\n' +
-    'NEVER anything running here (tests, builds, servers): your run ends at defer, what it\n' +
-    'started ends with it, and the next task may change the tree meanwhile. Run those to the\n' +
-    'end inside your run.\n' +
-    'Ask external services BEFORE editing, so a deferral leaves no half-done edits in the shared\n' +
-    'tree. Edits already made: name their files in "next".\n' +
+    'WAIT WITHOUT WAITING. Task blocked until time (service out of tokens until reset) or until\n' +
+    'user acts (account signed out) → defer, return. Never sleep, poll or loop: run holds lane,\n' +
+    'nothing else served while you wait. Other tasks run meanwhile, same working tree.\n' +
+    'MAY WAIT FOR: only things outside this tree that come back by themselves or via user —\n' +
+    'external service, person, remote CI run or deploy you can re-query.\n' +
+    'NEVER anything running here (tests, builds, servers): run ends at defer, what it started\n' +
+    'dies with it, next task may change tree meanwhile. Run those to end inside your run.\n' +
+    'Ask external services BEFORE editing → deferral leaves no half-done edits in shared tree.\n' +
+    'Edits already made: name their files in "next".\n' +
     '"task": "<id>", "until": "<ISO time>" and/or "on": "<condition, e.g. mcp:jira>",\n' +
-    '"reason": "<what it waits for>", "next": "<what to redo when it comes back — the exact call\n' +
-    'that failed — and what follows>". Next worker starts from work log alone, so "next" is what\n' +
-    'saves it re-doing research. Task goes back to open and is not served until the time passes\n' +
-    'and the condition is cleared; the harness wakes it. `guide mcp` prints the call when a\n' +
-    'service is out; fill its "next". Then:\n' +
+    '"reason": "<what it waits for>", "next": "<what to redo on return — exact call that\n' +
+    'failed — then what follows>". Next worker starts from work log alone; "next" saves it\n' +
+    're-doing research. Task back to open, not served until time passes and condition clears;\n' +
+    'harness wakes it. `guide mcp` prints call when service out; fill its "next". Then:\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"defer","task":"<id>","until":"2026-01-01T15:00:00Z","reason":"needs jira",\n' +
     ' "next":"re-ask jira for PROJ-12 fields; then fill config from them and run tests"}\n' +
     'JSON\n' +
-    '"clear": true resumes a deferred task at once (the user\'s or the host\'s call).',
+    '"clear": true resumes deferred task at once (user\'s or host\'s call).',
 
   'park':
     'File something you found that is NOT your task\'s work — bug, failing test, uncommitted\n' +

@@ -60,7 +60,32 @@ export interface HubDeps {
 /** One account as the brief and the board show it. */
 export type HubAccount = McpAccount;
 
-type Cache = Record<string, { services: string[]; needsAuth?: string[]; tools?: Record<string, string[]>; at: number }>;
+type Cache = Record<string, { services: string[]; needsAuth?: string[]; about?: Record<string, string>; at: number }>;
+
+/** What a refresh asks: the services, each with its purpose — the brief's one line per service. */
+export const DESCRIBE_PROMPT =
+  'Call no tool. Each MCP server you have, one line: <exact server name> — <purpose, max 12 ' +
+  'words>. Nothing else.';
+
+/** What `{"about":"<service>"}` asks: the detail the brief leaves out. */
+export function aboutAsk(service: string): string {
+  return (
+    `Call no tool. Every tool of MCP server matching "${service}", one per line: ` +
+    '<tool> — <what it does; key inputs>. Nothing else.'
+  );
+}
+
+/** "Gmail — mail search and send" lines, kept for the services the agent really has. */
+export function parseAbout(text: string, services: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split('\n')) {
+    const m = /^[\s*`-]*(.+?)[`*]*\s+[—–-]+\s+(.+)$/.exec(raw.trim());
+    if (!m) continue;
+    const name = services.find(s => s.toLowerCase() === m[1].trim().toLowerCase());
+    if (name) out[name] = m[2].trim();
+  }
+  return out;
+}
 
 /** A failure that says the account itself is signed out, in either CLI's words. */
 const SIGNED_OUT = /not logged in|please run \/login|invalid api key|oauth token (?:has )?expired|authentication_error/i;
@@ -92,16 +117,16 @@ export class McpHub {
     }
   }
 
-  private remember(profile: string, broker: Broker): void {
+  private remember(profile: string, broker: Broker, described?: string): void {
     const services = broker.services();
     const needsAuth = broker.needsAuth();
-    const tools = broker.tools();
     const prior = this.cache[profile];
     const wasOut = this.out.delete(profile);
+    const about = { ...prior?.about, ...(described ? parseAbout(described, services) : {}) };
     this.cache[profile] = {
       services,
       ...(needsAuth.length > 0 ? { needsAuth } : {}),
-      ...(Object.keys(tools).length > 0 ? { tools } : {}),
+      ...(Object.keys(about).length > 0 ? { about } : {}),
       at: Date.now(),
     };
     try {
@@ -111,7 +136,8 @@ export class McpHub {
       /* the cache is advisory */
     }
     const same = (a: string[] | undefined, b: string[]) => (a ?? []).join('\0') === b.join('\0');
-    if (wasOut || !prior || !same(prior.services, services) || !same(prior.needsAuth, needsAuth)) {
+    const sameAbout = JSON.stringify(prior?.about ?? {}) === JSON.stringify(about);
+    if (wasOut || !prior || !same(prior.services, services) || !same(prior.needsAuth, needsAuth) || !sameAbout) {
       this.deps.onChange?.();
     }
   }
@@ -157,11 +183,13 @@ export class McpHub {
     return [...holds].map(([profile, list]) => {
       const heldUntil = list.every(u => u !== undefined) ? Math.min(...(list as number[])) : undefined;
       const needsAuth = this.cache[profile]?.needsAuth;
+      const about = this.cache[profile]?.about;
       return {
         profile,
         services: this.cache[profile]?.services,
         ...(heldUntil !== undefined ? { heldUntil } : {}),
         ...(needsAuth?.length ? { needsAuth } : {}),
+        ...(about ? { about } : {}),
         ...(this.isOut(profile) ? { signedOut: true } : {}),
       };
     });
@@ -194,8 +222,8 @@ export class McpHub {
   }
 
   /**
-   * Re-read every account's services: one trivial request per account, on its first usable step.
-   * A broker that never ran asks twice — claude.ai connectors connect after the agent starts, so
+   * Re-read every account's services and what each is for: one request per account, on its first
+   * usable step. A broker that never ran asks twice — claude.ai connectors connect after the agent starts, so
    * its first turn names only the ones that were quick.
    */
   async refresh(): Promise<void> {
@@ -208,12 +236,12 @@ export class McpHub {
     await Promise.all(
       [...first.values()].map(async step => {
         const broker = this.broker(step);
-        const ping = () => broker.ask('Reply with just: ok');
+        const ping = () => broker.ask(DESCRIBE_PROMPT);
         try {
           const cold = broker.asked === 0;
-          await ping();
-          if (cold) await ping();
-          this.remember(step.profile, broker);
+          let described = await ping();
+          if (cold) described = await ping();
+          this.remember(step.profile, broker, described);
         } catch (err) {
           const text = err instanceof Error ? err.message : String(err);
           if (!this.noteSignedOut(step.profile, text)) this.deps.noteLimit(step.profile, step.model, text);
@@ -224,29 +252,16 @@ export class McpHub {
     this.deps.onChange?.();
   }
 
-  /** What `{"list":true}` prints: every account, its services, whether it is out, and what each
-   *  service can do. */
+  /** What `{"list":true}` prints: every account, its services, and whether it is out. */
   listing(now = Date.now()): string {
     const accounts = this.accounts(now);
     if (accounts.length === 0) return 'No MCP accounts: the mcp lane has no usable step.';
-    const lines = accounts.map(a => accountLine(a, now));
-    const tools = new Map<string, Set<string>>();
-    for (const a of accounts) {
-      for (const [service, names] of Object.entries(this.cache[a.profile]?.tools ?? {})) {
-        const set = tools.get(service) ?? new Set<string>();
-        for (const n of names) set.add(n);
-        tools.set(service, set);
-      }
-    }
-    if (tools.size > 0) {
-      lines.push('What each service can do (its tools; ask in plain words, the agent picks):');
-      for (const [service, names] of tools) lines.push(`  ${service}: ${[...names].join(', ')}`);
-    }
-    return lines.join('\n');
+    return accounts.map(a => accountLine(a, now)).join('\n');
   }
 
   async route(req: BrokerRequest, now = Date.now()): Promise<BrokerReply> {
     if (req.list) return { ok: true, text: this.listing(now) };
+    if (req.about) req = { ...req, ask: aboutAsk(req.about), service: req.service ?? req.about };
     if (!req.ask?.trim()) return { ok: false, text: 'FAILED: nothing asked; send {"ask":"<what you need>"}' };
     const steps = this.reconcile();
     if (steps.length === 0) return { ok: false, text: 'FAILED: the mcp lane has no usable step.' };
@@ -324,10 +339,15 @@ export function accountLine(a: HubAccount, now = Date.now()): string {
 }
 
 /**
- * The services as a worker needs them: which one it can ask for now, which is back at a time, and
- * which waits on the user. Which account holds which is the hub's to route, so it is not said.
+ * The services as a worker needs them, one "- " line each: what it is for, and whether it can be
+ * asked now, is back at a time, or waits on the user. Which account holds which is the hub's to
+ * route, so it is not said.
  */
 export function servicesLine(accounts: HubAccount[], now = Date.now()): string {
+  const about = new Map<string, string>();
+  for (const a of accounts) {
+    for (const [name, text] of Object.entries(a.about ?? {})) if (!about.has(name)) about.set(name, text);
+  }
   const state = new Map<string, number | 'now' | 'user'>();
   const soonest = (a: number | 'now' | 'user' | undefined, b: number | 'now' | 'user') => {
     if (a === 'now' || b === 'now') return 'now';
@@ -340,11 +360,14 @@ export function servicesLine(accounts: HubAccount[], now = Date.now()): string {
     for (const name of a.services ?? []) state.set(name, soonest(state.get(name), at));
     for (const name of a.needsAuth ?? []) state.set(name, soonest(state.get(name), 'user'));
   }
-  const parts = [...state].map(([name, at]) =>
-    at === 'now' ? name : at === 'user' ? `${name} (waits for user sign-in)` : `${name} (back ${clockAt(at, now)})`,
-  );
-  if (accounts.some(a => a.services === undefined)) parts.push('more not listed yet');
-  return parts.length > 0 ? parts.join(', ') : 'none connected';
+  const lines = [...state].map(([name, at]) => {
+    const what = about.has(name) ? ` — ${about.get(name)}` : '';
+    const when =
+      at === 'now' ? '' : at === 'user' ? ' (waits for user sign-in)' : ` (back ${clockAt(at, now)})`;
+    return `- ${name}${what}${when}`;
+  });
+  if (accounts.some(a => a.services === undefined)) lines.push('- more not listed yet');
+  return lines.length > 0 ? lines.join('\n') : '- none connected';
 }
 
 export function signInAction(profile: string): string {
@@ -388,10 +411,10 @@ function unavailable(
     defer = { page: 'defer', task, on: mcpCondition(req.service), reason, next };
   }
   if (actions.length > 0) {
-    parts.push(`Waiting on the user, who has been told: ${actions.join('; ')}.`);
+    parts.push(`Waits on user (told): ${actions.join('; ')}.`);
   }
   parts.push(
-    `If the task cannot go on without it, defer and return; never sleep or poll: guide step '${JSON.stringify(defer)}'`,
+    `Task blocked without it → defer, return; never sleep or poll: guide step '${JSON.stringify(defer)}'`,
   );
   return {
     ok: false,

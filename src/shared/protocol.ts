@@ -44,6 +44,8 @@ export interface McpAccount {
   heldUntil?: number;
   /** Services that need the user to reconnect them on this account. */
   needsAuth?: string[];
+  /** What each service is for, in the MCP agent's words. */
+  about?: Record<string, string>;
   /** The account itself answered as signed out. */
   signedOut?: boolean;
 }

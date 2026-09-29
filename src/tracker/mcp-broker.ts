@@ -57,6 +57,8 @@ export interface BrokerRequest {
   /** Only this account (profile name). */
   via?: string;
   list?: boolean;
+  /** One service's tools, each with what it does. */
+  about?: string;
   /** The task the answer is logged on. */
   task?: string;
 }
@@ -82,7 +84,8 @@ export function brokerPrompt(req: BrokerRequest): string {
     "You answer another agent's request with your MCP tools. It sees only your reply.",
     mode,
     'Reply with the result only: the data asked for (values, ids, links), or what you changed. ' +
-      'No preamble, no method, no offers, no recap.',
+      'No preamble, no method, no offers, no recap. Person may read it: plain words, markdown ' +
+      '("- " lists, `code` for ids and paths), no wall of text.',
     'Cannot do it: one line, FAILED: <reason>. No fitting tool: FAILED: no tool for this; have <your services>.',
     '',
     'REQUEST:',
@@ -96,20 +99,7 @@ export interface AgentSession {
   services(): string[];
   /** Services the agent sees but cannot use until the user signs them in. */
   needsAuth?(): string[];
-  /** Each connected service's tool names, where the agent reports them. */
-  tools?(): Record<string, string[]>;
   close(): void;
-}
-
-/** claude names an MCP tool `mcp__<server>__<tool>`, the server name with other characters as `_`. */
-export function toolsByServer(servers: string[], tools: string[]): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const server of servers) {
-    const prefix = `mcp__${server.replace(/[^\w-]/g, '_')}__`;
-    const own = tools.filter(t => t.startsWith(prefix)).map(t => t.slice(prefix.length));
-    if (own.length > 0) out[server] = own;
-  }
-  return out;
 }
 
 function brokerEnv(spec: BrokerSpec): NodeJS.ProcessEnv {
@@ -125,7 +115,6 @@ export class ClaudeSession implements AgentSession {
   private sessionId = '';
   private connected: string[] = [];
   private unauthed: string[] = [];
-  private toolNames: Record<string, string[]> = {};
   private waiter: ((event: Record<string, unknown>) => void) | undefined;
   private dead: Error | undefined;
 
@@ -142,10 +131,6 @@ export class ClaudeSession implements AgentSession {
 
   needsAuth(): string[] {
     return this.unauthed;
-  }
-
-  tools(): Record<string, string[]> {
-    return this.toolNames;
   }
 
   private start(): void {
@@ -190,7 +175,6 @@ export class ClaudeSession implements AgentSession {
       const servers = (event.mcp_servers ?? []) as { name: string; status: string }[];
       this.connected = servers.filter(s => s.status === 'connected').map(s => s.name);
       this.unauthed = servers.filter(s => s.status === 'needs-auth').map(s => s.name);
-      this.toolNames = toolsByServer(this.connected, (event.tools ?? []) as string[]);
     }
     this.waiter?.(event);
   }
@@ -379,10 +363,6 @@ export class Broker {
 
   needsAuth(): string[] {
     return this.session.needsAuth?.() ?? [];
-  }
-
-  tools(): Record<string, string[]> {
-    return this.session.tools?.() ?? {};
   }
 
   close(): void {

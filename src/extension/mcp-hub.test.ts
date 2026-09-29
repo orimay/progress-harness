@@ -3,14 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { AgentSession, BrokerSpec } from '../tracker/mcp-broker.ts';
-import { type HubStep, McpHub } from './mcp-hub.ts';
+import { DESCRIBE_PROMPT, type HubStep, McpHub } from './mcp-hub.ts';
 
 const LIMIT = "You've hit your limit";
 
 interface Account {
   services: string[];
   needsAuth?: string[];
-  tools?: Record<string, string[]>;
   answer?: (prompt: string) => string;
   started?: number;
 }
@@ -40,7 +39,6 @@ function hub(accounts: Record<string, Account>, order = Object.keys(accounts), m
       },
       services: () => account.services,
       needsAuth: () => account.needsAuth ?? [],
-      tools: () => account.tools ?? {},
       close: () => undefined,
     };
   };
@@ -196,13 +194,25 @@ describe('MCP hub services', () => {
     expect(asked.sort()).toEqual(['home', 'work']);
   });
 
-  it('lists what each service can do, across accounts', async () => {
-    const { h } = hub({
-      work: { services: ['Jira'], tools: { Jira: ['get_issue', 'search'] } },
-      home: { services: ['Jira'], tools: { Jira: ['search', 'add_comment'] } },
+  it('learns what each service is for on refresh, and keeps it', async () => {
+    const answer = (p: string) =>
+      p === DESCRIBE_PROMPT ? '- `Jira` — tickets: read and update\nNotion — not this account' : 'x';
+    const { h } = hub({ work: { services: ['Jira'], answer } });
+    await h.refresh();
+    expect(h.accounts()[0].about).toEqual({ Jira: 'tickets: read and update' });
+    await h.route({ ask: 'y' });
+    expect(h.accounts()[0].about).toEqual({ Jira: 'tickets: read and update' });
+  });
+
+  it('answers about with one service\'s tools, from an account that has it', async () => {
+    const { h, asked } = hub({
+      work: { services: ['Notion'] },
+      home: { services: ['Jira'], answer: p => (p.includes('matching "jira"') ? 'get_issue — one ticket' : 'x') },
     });
     await h.refresh();
-    expect(h.listing()).toContain('  Jira: get_issue, search, add_comment');
+    asked.length = 0;
+    expect(await h.route({ about: 'jira' })).toMatchObject({ ok: true, text: 'get_issue — one ticket', via: 'home' });
+    expect(asked).toEqual(['home']);
   });
 
   it('shows an account held when all its steps are', async () => {
