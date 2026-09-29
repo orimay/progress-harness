@@ -55,7 +55,7 @@ SETTLE — evidence already decides: `step '{"page":"question","task":"<id>","qu
 
 REVISE — premises disproved/stale: `{"page":"question","task":"<id>","question":"<qid>","ask":"...","verify":"...","summary":"..."}` — superseded wording stays readable.
 
-Write asks standalone: decision, options, context in plain user language.
+Write asks standalone: decision, options, full context in plain user language, markdown. Same for every text you write — user and later agents read it: `{"help":"writing"}`.
 
 ## Return
 
@@ -70,7 +70,7 @@ Follow-up work user's request still needs is not obstacle: file it with `"follow
 
 Naming obstacle in final message does NOT discharge it. File first, THEN mention.
 
-Report concisely: which task, what verified, what filed, what parked/discovered.
+Report in markdown, plain words: which task, what verified, what filed, what parked/discovered.
 
 ## If briefed for TRIAGE lane
 

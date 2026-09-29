@@ -70,7 +70,7 @@ Three verbs:
 - SETTLE — evidence already decides. Name evidence: `step '{"page":"question","task":"<id>","question":"<qid>","settled":"<what>","evidence":"<where>","role":"triage"}'`. REFUSED without evidence. Never settle genuine preference.
 - REVISE — premises disproved/stale. `{"page":"question","task":"<id>","question":"<qid>","ask":"...","verify":"...","summary":"..."}` — superseded wording stays readable.
 
-Write asks standalone: decision, options, context in plain user language.
+Write asks standalone: decision, options, full context in plain user language, markdown. Same for every text you write — user and later agents read it: `{"help":"writing"}`.
 
 ## Return
 
@@ -83,4 +83,4 @@ BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky
 
 Naming obstacle in final message does NOT discharge it. File first, THEN mention.
 
-Report concisely: one message converted (or empty timeout), what filed, what parked. Never check for second message.
+Report in markdown, plain words: one message converted (or empty timeout), what filed, what parked. Never check for second message.

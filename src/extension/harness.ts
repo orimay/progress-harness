@@ -671,8 +671,8 @@ async function briefText(
    * that a human reads this and that markdown is the display format.
    */
   const writingRule =
-    'EVERY prose field (ask, verify, summary, criteria, evidence, progress/finding/decision text) renders as MARKDOWN for HUMAN; question is read by USER, not agent. ' +
-    'Read {"help":"writing"} before first one — format and plain-language rules there.';
+    'EVERY text you write (task fields, evidence, notes, log lines, questions, answers, defer reason/next, MCP asks, final report) is read by USER and later agents: MARKDOWN, plain words, context. ' +
+    'Read {"help":"writing"} before first one — rules there.';
   /**
    * WHAT A FINISHED CRITERION HAS TO SAY, and why the worker is ASKED for the truth rather than
    * policed into it.

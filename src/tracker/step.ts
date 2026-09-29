@@ -13802,10 +13802,12 @@ const HELP_TOPICS: Record<string, string> = {
   // which is how a rule drifts: six copies, five of them stale. Every such page now carries a
   // one-line pointer here instead, and this is the page that actually states the rule.
   'writing':
-    'HOW EVERY PROSE FIELD MUST READ — because human reads it. "ask", "verify", "summary",\n' +
-    'acceptance criteria, "constraints", "evidence", enrich/discovery notes and progress lines are\n' +
-    'all rendered as MARKDOWN in UI person looks at, so markdown is display format, not\n' +
-    'nicety: 400-word paragraph is painted as 400-word paragraph.\n' +
+    'HOW EVERY TEXT YOU WRITE MUST READ — user reads it, so do agents after you. ALL of it:\n' +
+    'task fields ("ask", "verify", "summary", criteria, "constraints"), "evidence", notes,\n' +
+    'progress/finding/decision lines, questions and answers, defer "reason"/"next", MCP asks,\n' +
+    'final report. Rule same everywhere: MARKDOWN, plain words, context. UI renders it as\n' +
+    'markdown, so markdown is display format, not nicety: 400-word paragraph is painted as\n' +
+    '400-word paragraph.\n' +
     'WRITE IT FOR READER WHO WAS NOT THERE: every field is read LATER, in isolation — by\n' +
     'fresh worker, by validator, by user inspecting board — so it must name what, whom\n' +
     'and where in plain words. Never leave situation reader has to guess from context you did\n' +
