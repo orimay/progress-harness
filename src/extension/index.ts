@@ -1,8 +1,12 @@
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'path';
 import { RecordId } from 'surrealdb';
 import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
+import { brokerSpec } from './agent-runtime.ts';
+import { McpHub, type HubStep } from './mcp-hub.ts';
+import { MCP_SOCKET_ENV, serveRequests } from '../tracker/mcp-broker.ts';
 import { UNREAD_COUNTS } from '../shared/empty-board.ts';
 import {
   type BoardAgent,
@@ -252,6 +256,7 @@ import {
   adoptForeignWorkers,
   aliveClaims,
   inRoot,
+  hostStateDir,
   INSTANCE_ID,
   reapForeignWorkers,
   stopAllWorkers,
@@ -957,6 +962,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   });
 
+  // Before any worker spawns: every worker's env and brief read the hub.
+  startMcpHub();
+
   // Now (and only now) reopen this workspace's folder tabs, each as its own session, the board on
   // the active one; failures here are fatal for DATA but still leave the board open so it can
   // report them.
@@ -1360,6 +1368,10 @@ async function runIntent(
       return parkTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
     case 'stopTask':
       return stopTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
+    case 'reloadMcp': {
+      await mcpHub?.refresh();
+      break;
+    }
     case 'pickOpencode': {
       // Let the user hand us the opencode binary when automatic lookup can't find it.
       const picked = await vscode.window.showOpenDialog({
@@ -1850,6 +1862,7 @@ function buildHarnessContext(
     assignments,
     ...trackerCli,
     projectRoot,
+    mcpAccounts: () => mcpHub?.accounts() ?? [],
     workerIdleMs: cfg.get<number>('workerIdleMs', 600_000),
     // The judge runs its own lane's chain, else the VALIDATE lane's, else the task lane's
     // (`judgeAssignment`). With none bound there is no judge, and `superviseSilence` falls back to
@@ -4726,6 +4739,7 @@ function readConfigSection(): {
       model: assignments.task?.model ?? DEFAULT_MODELS[0],
       profiles,
       laneChains: loadLaneChains(),
+      mcpAccounts: mcpHub?.accounts() ?? [],
       disabledProfiles: loadDisabledProfiles(),
       observedIncapable: loadObservedIncapable(),
       activeProfile: activeProfile(),
@@ -5343,7 +5357,70 @@ export async function deactivate(): Promise<void> {
   resetActivityHistory();
   resetAgents();
   stopJudges();
+  stopMcpHub();
   disposeGuide();
+}
+
+/**
+ * ── THE MCP HUB ─────────────────────────────────────────────────────────────────────────────────
+ *
+ * The `mcp` lane's brokers (`mcp-hub.ts`), owned by this host for its whole life, and the socket
+ * workers reach them on. The socket rides to every worker in `GUIDE_MCP_SOCKET` through the env
+ * they inherit.
+ */
+let mcpHub: McpHub | undefined;
+let mcpServer: ReturnType<typeof serveRequests> | undefined;
+
+/** The `mcp` chain's steps the hub may use: switched on, on an enabled account that still exists. */
+function mcpSteps(): HubStep[] {
+  const profiles = loadProfiles();
+  const disabled = new Set(loadDisabledProfiles());
+  return stepsFor(loadLaneChains(), 'mcp').flatMap(step => {
+    const profile = profiles.find(p => p.name === step.profile);
+    if (!profile || step.off || disabled.has(step.profile)) return [];
+    return [{ profile: step.profile, model: step.model, spec: brokerSpec(profile, step.model) }];
+  });
+}
+
+function startMcpHub(): void {
+  const dir = join(hostStateDir(), 'mcp');
+  mkdirSync(dir, { recursive: true });
+  const hub = new McpHub({
+    steps: mcpSteps,
+    heldUntil: (profile, model) => limitHold(profile, model)?.until,
+    noteLimit: (profile, model, text) => {
+      const limit = detectSessionLimit(text);
+      return limit ? noteSessionLimit({ profile, model, limit }).until : undefined;
+    },
+    cachePath: join(dir, 'services.json'),
+    cwd: dir,
+    log,
+    onChange: () => {
+      invalidateConfigSection();
+      void queueSnapshotPush();
+    },
+  });
+  // Short, and per host: a unix socket path is capped at ~104 bytes.
+  const sock = join(tmpdir(), `guide-mcp-${process.pid}.sock`);
+  const server = serveRequests(sock, req => hub.route(req));
+  server.ready.then(
+    () => {
+      process.env[MCP_SOCKET_ENV] = sock;
+      // An account never listed has nothing to show a worker: ask it now, not at the first request.
+      if (hub.accounts().some(a => a.services === undefined)) void hub.refresh();
+    },
+    (err: unknown) => log(`mcp hub: socket failed: ${err instanceof Error ? err.message : String(err)}`),
+  );
+  mcpHub = hub;
+  mcpServer = server;
+}
+
+function stopMcpHub(): void {
+  mcpServer?.close();
+  mcpHub?.close();
+  mcpServer = undefined;
+  mcpHub = undefined;
+  delete process.env[MCP_SOCKET_ENV];
 }
 
 /**

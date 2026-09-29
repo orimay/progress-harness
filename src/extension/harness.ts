@@ -3,10 +3,9 @@ import type { EffortLevel, LaneRole, Profile, WorkerRole } from '../shared/proto
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
-import { knownServices } from '../tracker/mcp-broker.ts';
+import { accountLine, type HubAccount } from './mcp-hub.ts';
 import {
   adoptWorker,
-  brokerSpec,
   planWorker,
   type SilenceReport,
   type SilenceRuling,
@@ -94,6 +93,8 @@ export interface HarnessContext {
   nodeBin: string;
   /** Project root the tracker data lives in (also the agents' working directory). */
   projectRoot: string;
+  /** The MCP accounts a worker can ask through `guide mcp`, as of its spawn (`mcp-hub.ts`). */
+  mcpAccounts?: () => HubAccount[];
   /** How often a QUIET worker is looked at — not a ceiling and not a deadline. See
    *  `WorkerBrief.idleMs` and `supervisor.ts`: nothing is stopped when it elapses. */
   workerIdleMs?: number;
@@ -398,7 +399,7 @@ export async function runWorker(
             model: asg.model,
           });
   const brief = session?.resumed
-    ? await continuationBrief(ctx.projectRoot, taskId)
+    ? await continuationBrief(ctx.projectRoot, taskId, ctx.mcpAccounts?.() ?? [])
     : await briefText(
         ctx,
         role,
@@ -406,7 +407,7 @@ export async function runWorker(
         messageId,
         resume,
         session?.handedOff,
-        knownServices(brokerSpec(asg.profile, asg.model).key),
+        ctx.mcpAccounts?.() ?? [],
       );
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
   let run: () => Promise<WorkerOutcome>;
@@ -560,7 +561,11 @@ async function reportedResult(
  * this carries only what changed: that the run was cut off, and the task's work page as the
  * tracker holds it now.
  */
-async function continuationBrief(root: string, taskId?: string): Promise<string> {
+async function continuationBrief(
+  root: string,
+  taskId: string | undefined,
+  accounts: HubAccount[],
+): Promise<string> {
   const work = await readWorkPage(root, taskId);
   return [
     '[progress-guide harness brief]',
@@ -568,7 +573,11 @@ async function continuationBrief(root: string, taskId?: string): Promise<string>
     `Task as tracker holds it now (work log may have entries newer than your last turn):\n${work || '{"page":"work","role":"task"}'}`,
     'FIRST ACTION: log where continuation starts — {"page":"progress","task":"<id>","text":"resumed here — next: <step you were on>"}. Then carry on. NO restart, never {"page":"start"} on it.',
     'Return when task DONE, genuinely BLOCKED, or split into child tasks.',
-  ].join('\n');
+    // Accounts may have run out or reconnected since the first brief: this line replaces that one.
+    mcpLine(accounts),
+  ]
+    .filter(line => line !== '')
+    .join('\n');
 }
 
 /**
@@ -592,14 +601,16 @@ async function readFullLog(root: string, taskId?: string): Promise<string> {
 
 /**
  * How a worker learns external services exist. It has no MCP tools of its own (`NO_MCP_ARGS`); the
- * account's broker holds them. The names are the ones the broker last reported connected; before it
- * has ever run there are none to name, and the worker is told how to list them.
+ * host's brokers hold them, one account per step of the `mcp` lane. Each account's services are the
+ * ones it last reported, with its hold when it is out of tokens, so a worker knows whether to ask
+ * now, name the account that has the service, or wait. No `mcp` lane, no line.
  */
-export function mcpLine(services: string[]): string {
-  const ask = `\`guide mcp '{"ask":"<what you need>"}'\``;
-  return services.length > 0
-    ? `EXTERNAL SERVICES (${services.join(', ')}): ask through ${ask} — separate agent holding them answers. Read-only unless "write":true. {"help":"mcp"}.`
-    : `EXTERNAL SERVICES (MCP connectors, if account has any): ${ask}; \`guide mcp '{"list":true}'\` names them. {"help":"mcp"}.`;
+export function mcpLine(accounts: HubAccount[]): string {
+  if (accounts.length === 0) return '';
+  return [
+    `EXTERNAL SERVICES — ask: \`guide mcp '{"ask":"<what you need>","service":"<name>"}'\`; separate agent answers, read-only unless "write":true. {"help":"mcp"}.`,
+    ...accounts.map(a => `  ${accountLine(a)}`),
+  ].join('\n');
 }
 
 /** The standing brief any worker starts from. */
@@ -610,7 +621,7 @@ async function briefText(
   messageId?: string,
   resume?: boolean,
   handedOff?: boolean,
-  services: string[] = [],
+  accounts: HubAccount[] = [],
 ): Promise<string> {
   const root = ctx.projectRoot;
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
@@ -872,7 +883,7 @@ async function briefText(
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
     // `cd <root>` calls (33.3M context tokens). The worker is spawned in the root, so it only has
     // to be told so.
-    mcpLine(services),
+    mcpLine(accounts),
     `Already in ${root}. Run commands bare — never prefix \`cd ${root} &&\`.`,
     resume
       ? 'Resume with BARE {"page":"work","role":"task"} — re-renders in-progress task; never {"page":"start"} on task already in_progress.'

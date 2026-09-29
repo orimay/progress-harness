@@ -29,10 +29,20 @@ export type WorkerRole = 'task' | 'triage' | 'validate';
 /**
  * Every lane that owns a chain of accounts: the worker lanes plus the JUDGE — the model call the
  * supervisor makes to rule on a silent or exited worker (`judgeFor` in `index.ts`). User ask,
- * 2026-09-26: "Judge should have own lane … so that we could assign cheap agent". It spawns no
- * worker, so it is not a `WorkerRole` and never appears where worker lanes are iterated.
+ * 2026-09-26: "Judge should have own lane … so that we could assign cheap agent". And the MCP
+ * brokers (`mcp-hub.ts`), which answer workers' requests to external services. Neither spawns a
+ * worker, so neither is a `WorkerRole` and neither appears where worker lanes are iterated.
  */
-export type LaneRole = WorkerRole | 'judge';
+export type LaneRole = WorkerRole | 'judge' | 'mcp';
+
+/** One account of the `mcp` lane as workers and the board see it (`extension/mcp-hub.ts`). */
+export interface McpAccount {
+  profile: string;
+  /** Connected services, last seen; `undefined` = never listed. */
+  services?: string[];
+  /** Epoch ms its hold ends, when every step on it is out of tokens. */
+  heldUntil?: number;
+}
 
 /**
  * How hard a model should think, in the level names the BACKEND itself reports — never a fixed
@@ -571,6 +581,8 @@ export type WebviewIntentBody =
    */
   | { type: 'stopTask'; taskId: string }
   | { type: 'pickOpencode' }
+  /** Re-read which services each `mcp` lane account has connected. */
+  | { type: 'reloadMcp' }
   | { type: 'refreshAccounts' }
   | { type: 'removeClaudeAccount'; accountId: string }
   /**
@@ -931,6 +943,8 @@ export interface BoardSnapshot {
      * about a model.
      */
     laneChains: LaneChain[];
+    /** The `mcp` lane's accounts and their services, for the reload row. */
+    mcpAccounts?: McpAccount[];
     disabledProfiles: string[];
     observedIncapable: ObservedIncapability[];
     activeProfile: string;

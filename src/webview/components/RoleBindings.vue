@@ -31,7 +31,18 @@
       label: 'Judge',
       hint: 'rules on a silent or ended worker — empty borrows the validate chain',
     },
+    {
+      role: 'mcp',
+      label: 'External services',
+      hint: 'answers workers’ requests to MCP services — each row runs its own agent, next row takes over when one is out',
+    },
   ];
+
+  const mcpAccounts = computed(() => props.dev?.mcpAccounts ?? []);
+  const reloadMcp = () => props.send({ type: 'reloadMcp' });
+  const reloadBusy = computed(() => isBusy(controlKey('reloadMcp')));
+  const clock = (at: number) =>
+    new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
   const profiles = computed(() => props.dev?.profiles ?? []);
 
@@ -150,15 +161,55 @@
         triage and task lanes.
       </div>
 
-      <LaneChainCard
+      <template
         v-for="m in ROLE_META"
         :key="m.role"
-        :dev="dev"
-        :role="m.role"
-        :label="m.label"
-        :hint="m.hint"
-        :send="send"
-      />
+      >
+        <LaneChainCard
+          :dev="dev"
+          :role="m.role"
+          :label="m.label"
+          :hint="m.hint"
+          :send="send"
+        />
+        <div
+          v-if="m.role === 'mcp' && mcpAccounts.length"
+          :class="ui.sources()"
+        >
+          <div
+            v-for="a in mcpAccounts"
+            :key="a.profile"
+            :class="ui.sourceRow()"
+          >
+            <span
+              :class="ui.pill({ tone: a.heldUntil ? 'warn' : 'ok' })"
+              :title="
+                a.heldUntil
+                  ? `Out of tokens until ${clock(a.heldUntil)} — requests go to the next row that has the service.`
+                  : 'Services this account reported connected, as workers are told.'
+              "
+            >
+              {{ a.profile }}{{ a.heldUntil ? ` · out until ${clock(a.heldUntil)}` : '' }}
+            </span>
+            <span :class="ui.sourceText()">{{
+              a.services === undefined
+                ? 'not listed yet'
+                : a.services.length
+                  ? a.services.join(', ')
+                  : 'no services connected'
+            }}</span>
+          </div>
+          <button
+            :class="ui.button()"
+            :disabled="reloadBusy"
+            :aria-busy="reloadBusy"
+            title="Ask every account which MCP services it has connected now. New workers are told the new list."
+            @click="reloadMcp"
+          >
+            {{ reloadBusy ? 'Reloading…' : 'Reload MCP list' }}
+          </button>
+        </div>
+      </template>
 
       <div
         v-if="rosterSources.length"

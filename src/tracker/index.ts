@@ -54,7 +54,9 @@ import { printChildTakeovers, stampPresence } from './db/takeover.ts';
 import {
   activeRunAgeSeconds,
   activeTask,
+  appendWorkLog,
   counts,
+  findTaskByShortId,
   insertTask,
   listOpenQuestions,
   OPTIONAL_KEYS,
@@ -69,7 +71,7 @@ import {
 } from './db/transcript.ts';
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
-import { askBroker, readBrokerSpec, serveBroker } from './mcp-broker.ts';
+import { askSocket, type BrokerReply, type BrokerRequest, MCP_SOCKET_ENV } from './mcp-broker.ts';
 import { withStepLog } from './step-log.ts';
 import { printObstaclePrompt, routedAllClear, runStep } from './step.ts';
 import { watchFailure, watchLane, WatchOutcome, WatchRole } from './watch.ts';
@@ -601,6 +603,29 @@ function memProjectRoot(): string {
   return join(tmpdir(), 'guide-cli-mem-root');
 }
 
+/** Clip a work-log field to one line of at most `max` characters. */
+function clip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** `[mcp via work] <ask> → <answer>` on the task the request was made for. */
+async function logMcpAnswer(task: string, req: BrokerRequest, reply: BrokerReply): Promise<void> {
+  const db = await connectForCli();
+  try {
+    const row = await findTaskByShortId(db, task);
+    if (!row) return;
+    const via = reply.via ? ` via ${reply.via}` : '';
+    await appendWorkLog(
+      db,
+      row.id,
+      `[${new Date().toISOString()}] [mcp${via}${req.write ? ' write' : ''}] ${clip(req.ask ?? '', 160)} → ${clip(reply.text, 400)}`,
+    );
+  } finally {
+    await db.close();
+  }
+}
+
 async function connectForCli(): Promise<Surreal> {
   if (process.env.GUIDE_ENGINE === 'mem') {
     // Only when unset: the suites pass their own isolated root and must keep winning.
@@ -651,46 +676,38 @@ const STOP_REQUESTED_LINE =
 async function main(): Promise<void> {
   const cmd = CLI.argv[2];
 
-  // EXTERNAL SERVICES through the account's MCP broker (mcp-broker.ts). No database: the broker is
-  // not the tracker, and a wedged tracker must not take the connectors down with it. Logged to the
-  // run's step log as page `mcp`, like any other call the run made.
+  // EXTERNAL SERVICES through the host's MCP hub (extension/mcp-hub.ts). The request and its answer
+  // go to the run's step log as page `mcp`, and to the task's work log, so the answer outlives the
+  // run that asked. The tracker is written after the answer and only best-effort: a wedged tracker
+  // must not take the connectors down with it.
   if (cmd === 'mcp') {
     const payload =
       CLI.argv[3] === '-' || CLI.argv[3] === undefined ? await readStdin() : CLI.argv[3];
-    let req: { ask?: string; write?: boolean; list?: boolean };
+    let req: BrokerRequest;
     try {
-      req = JSON.parse(payload) as typeof req;
+      req = JSON.parse(payload) as BrokerRequest;
     } catch {
       console.log(`mcp takes ONE JSON object: guide mcp '{"ask":"<what you need>"}' — got ${echoReceived(payload)}`);
       throw new ExitSignal(1);
     }
-    const spec = readBrokerSpec();
+    const sock = process.env[MCP_SOCKET_ENV];
     const code = await withStepLog(JSON.stringify({ page: 'mcp', ...req }), async () => {
-      if (!spec) {
-        console.log('No MCP broker here: only harness workers get one (GUIDE_MCP_BROKER unset).');
+      if (!sock) {
+        console.log(`No MCP hub here: only harness workers reach one (${MCP_SOCKET_ENV} unset).`);
         return 1;
       }
+      let reply: BrokerReply;
       try {
-        const reply = await askBroker(spec, req);
-        console.log(reply.ok ? reply.text || '(empty answer)' : `mcp failed: ${reply.text}`);
-        return reply.ok ? 0 : 1;
+        reply = await askSocket(sock, req);
       } catch (err) {
-        console.log(`mcp failed: ${err instanceof Error ? err.message : String(err)}`);
-        return 1;
+        reply = { ok: false, text: `FAILED: ${err instanceof Error ? err.message : String(err)}` };
       }
+      console.log(reply.text || '(empty answer)');
+      const task = req.task ?? process.env.GUIDE_TASK_ID;
+      if (req.ask && task) await logMcpAnswer(task, req, reply).catch(() => undefined);
+      return reply.ok ? 0 : 1;
     });
     throw new ExitSignal(code);
-  }
-
-  // The broker process itself, started detached by `mcp` when none is listening.
-  if (cmd === 'mcp-broker') {
-    const spec = readBrokerSpec();
-    if (!spec) {
-      console.error('mcp-broker needs GUIDE_MCP_BROKER');
-      throw new ExitSignal(1);
-    }
-    await serveBroker(spec);
-    throw new ExitSignal(0);
   }
 
   // THE GRACEFUL STOP (db/guide-dir.ts). Both lanes quiesce at their next safe boundary: nothing

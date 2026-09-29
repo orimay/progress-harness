@@ -263,7 +263,8 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     GUIDE_CONTEXT_FILE: contextFile,
     GUIDE_CONTEXT_HOOK: join(dir, CONTEXT_HOOK_FILE),
     HARNESS_WORKER: brief.role,
-    GUIDE_MCP_BROKER: JSON.stringify(brokerSpec(brief.profile, brief.model)),
+    // What `guide mcp` logs its answers on: a task or validate run's subject is its task.
+    ...(brief.role !== 'triage' && brief.subject ? { GUIDE_TASK_ID: brief.subject } : {}),
   };
 
   // WHICH CLAUDE ACCOUNT, and only from the profile. The host's own CLAUDE_CONFIG_DIR is dropped
@@ -718,9 +719,9 @@ export function opencodeWorkerBin(): string {
 }
 
 /**
- * How this worker's account starts its MCP broker (`src/tracker/mcp-broker.ts`), handed over in
- * `GUIDE_MCP_BROKER`. The broker is the one process on the account that DOES load MCP servers, so
- * it gets none of `NO_MCP_ARGS` and none of `claudeSpawnEnv`'s connector switch.
+ * How the host starts an MCP broker (`src/tracker/mcp-broker.ts`, `mcp-hub.ts`) on one account and
+ * model. The broker is the one process on the account that DOES load MCP servers, so it gets none
+ * of `NO_MCP_ARGS` and none of `claudeSpawnEnv`'s connector switch.
  * `--disable-slash-commands` is left off on purpose: it disables `/clear`, which is how every
  * request gets a fresh context. No built-in tools — the broker answers from its MCP tools alone.
  */
@@ -728,7 +729,6 @@ export function brokerSpec(profile: Profile, model: string): BrokerSpec {
   if (profile.backend === 'opencode') {
     return {
       backend: 'opencode',
-      key: 'opencode',
       model,
       cmd: opencodeWorkerBin(),
       args: ['serve', '--port', '0'],
@@ -738,7 +738,6 @@ export function brokerSpec(profile: Profile, model: string): BrokerSpec {
   const configDir = profile.claudeConfigDir ?? '';
   return {
     backend: 'claude',
-    key: `claude:${configDir}`,
     model,
     cmd: resolveExecutable('claude') ?? 'claude',
     args: [

@@ -1,17 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { brokerSpec } from '../extension/agent-runtime.ts';
 import { mcpLine } from '../extension/harness.ts';
 import {
-  askBroker,
-  brokerDir,
+  askSocket,
+  Broker,
   type BrokerSpec,
   brokerPrompt,
   ClaudeSession,
-  knownServices,
-  serveBroker,
+  serveRequests,
 } from './mcp-broker.ts';
 
 const stops: (() => void)[] = [];
@@ -20,91 +19,70 @@ afterEach(() => {
 });
 
 function spec(over: Partial<BrokerSpec> = {}): BrokerSpec {
-  const key = `test:${Math.random()}`;
-  stops.push(() => rmSync(brokerDir(key), { recursive: true, force: true }));
-  return {
-    backend: 'claude',
-    key,
-    model: 'm',
-    cmd: 'claude',
-    args: [],
-    env: {},
-    ...over,
-  };
+  return { backend: 'claude', model: 'm', cmd: 'claude', args: [], env: {}, ...over };
 }
 
-/** A broker in this process, over a fake session, stopped after the test. */
-function startBroker(s: BrokerSpec, answer: (prompt: string) => Promise<string>) {
-  const asked: string[] = [];
-  let closed = false;
-  const session = {
-    ask: async (prompt: string) => {
-      asked.push(prompt);
-      return answer(prompt);
-    },
-    services: () => ['Gmail', 'Calendar'],
-    close: () => {
-      closed = true;
-    },
-  };
-  const served = serveBroker(s, { session, idleMs: 200 });
-  return { asked, served, closed: () => closed };
+function fakeSession(answer: (prompt: string) => Promise<string>) {
+  return { ask: answer, services: () => ['Gmail'], close: () => undefined };
 }
 
 describe('MCP broker', () => {
   it('answers one request at a time, in arrival order', async () => {
-    const s = spec();
     let running = 0;
     let overlap = false;
-    const { asked } = startBroker(s, async prompt => {
-      running++;
-      if (running > 1) overlap = true;
-      await new Promise(r => setTimeout(r, 30));
-      running--;
-      return prompt.split('REQUEST:\n')[1];
-    });
-    const launch = () => {
-      /* already serving */
-    };
-    const replies = await Promise.all(
-      ['first', 'second', 'third'].map(ask => askBroker(s, { ask }, launch)),
+    const broker = new Broker(
+      fakeSession(async prompt => {
+        running++;
+        if (running > 1) overlap = true;
+        await new Promise(r => setTimeout(r, 30));
+        running--;
+        return prompt;
+      }),
     );
-    expect(replies.map(r => r.text)).toEqual(['first', 'second', 'third']);
+    const replies = await Promise.all(['first', 'second', 'third'].map(p => broker.ask(p)));
+    expect(replies).toEqual(['first', 'second', 'third']);
     expect(overlap).toBe(false);
-    expect(asked).toHaveLength(3);
+    expect(broker.asked).toBe(3);
   });
 
-  it('is read-only unless the request says write', () => {
+  it('keeps serving after a request fails', async () => {
+    let n = 0;
+    const broker = new Broker(
+      fakeSession(async () => {
+        if (n++ === 0) throw new Error('boom');
+        return 'ok';
+      }),
+    );
+    await expect(broker.ask('a')).rejects.toThrow('boom');
+    expect(await broker.ask('b')).toBe('ok');
+  });
+
+  it('is read-only unless the request says write, and asks for the result only', () => {
     expect(brokerPrompt({ ask: 'x' })).toContain('READ ONLY');
     expect(brokerPrompt({ ask: 'x' })).toContain('"write":true');
     expect(brokerPrompt({ ask: 'x', write: true })).toContain('WRITE ALLOWED');
     expect(brokerPrompt({ ask: 'x', write: true })).not.toContain('READ ONLY');
+    expect(brokerPrompt({ ask: 'x' })).toContain('FAILED: <reason>');
   });
 
-  it('starts a broker when none listens, and records the services it reports', async () => {
-    const s = spec();
-    const reply = await askBroker(s, { ask: 'hello' }, () => {
-      startBroker(s, async () => 'hi');
-    });
-    expect(reply).toMatchObject({ ok: true, text: 'hi' });
-    expect(knownServices(s.key)).toEqual(['Gmail', 'Calendar']);
+  it('carries a request and its reply over the socket', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-sock-'));
+    const sock = join(dir, 's');
+    const server = serveRequests(sock, async req => ({ ok: true, text: `got ${req.ask}`, via: 'work' }));
+    stops.push(server.close);
+    await server.ready;
+    expect(await askSocket(sock, { ask: 'hi' })).toEqual({ ok: true, text: 'got hi', via: 'work' });
   });
 
-  it('says what failed instead of hanging when the agent fails', async () => {
-    const s = spec();
-    startBroker(s, async () => {
+  it('answers a handler that throws with the failure', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-sock-'));
+    const sock = join(dir, 's');
+    const server = serveRequests(sock, async () => {
       throw new Error('auth expired');
     });
-    const reply = await askBroker(s, { ask: 'x' }, () => undefined);
-    expect(reply).toEqual({ ok: false, text: 'auth expired' });
-  });
-
-  it('exits when idle and closes its agent', async () => {
-    const s = spec();
-    const broker = startBroker(s, async () => 'ok');
-    await askBroker(s, { ask: 'x' }, () => undefined);
-    await broker.served;
-    expect(broker.closed()).toBe(true);
+    stops.push(server.close);
+    await server.ready;
+    expect(await askSocket(sock, { ask: 'x' })).toEqual({ ok: false, text: 'auth expired' });
   });
 });
 
@@ -207,14 +185,12 @@ describe('broker spec and brief', () => {
     expect(s.args).not.toContain('--strict-mcp-config');
     expect(s.args).not.toContain('--disable-slash-commands');
     expect(s.args).toContain('--exclude-dynamic-system-prompt-sections');
+    expect(s.args).toContain('haiku');
     expect(s.env).not.toHaveProperty('ENABLE_CLAUDEAI_MCP_SERVERS');
-    expect(s.key).toBe('claude:');
   });
 
-  it('is one broker per account, whatever the model', () => {
-    const other = { ...profile, claudeConfigDir: '/x' };
-    expect(brokerSpec(profile, 'a').key).toBe(brokerSpec(profile, 'b').key);
-    expect(brokerSpec(other, 'a').key).not.toBe(brokerSpec(profile, 'a').key);
+  it('runs a claude account under its own config dir', () => {
+    expect(brokerSpec({ ...profile, claudeConfigDir: '/x' }, 'a').env).toEqual({ CLAUDE_CONFIG_DIR: '/x' });
   });
 
   it('runs opencode as a server', () => {
@@ -222,9 +198,19 @@ describe('broker spec and brief', () => {
     expect(s.args[0]).toBe('serve');
   });
 
-  it('names the services in the brief once known', () => {
-    expect(mcpLine(['Gmail', 'Calendar'])).toContain('(Gmail, Calendar)');
-    expect(mcpLine([])).toContain('{"list":true}');
-    expect(mcpLine([])).toContain('guide mcp');
+  it('names each account, its services and its hold in the brief', () => {
+    const line = mcpLine([
+      { profile: 'work', services: ['Gmail', 'Calendar'] },
+      { profile: 'home', services: ['Notion'], heldUntil: Date.now() + 3_600_000 },
+      { profile: 'opencode' },
+    ]);
+    expect(line).toContain('work: Gmail, Calendar');
+    expect(line).toMatch(/home: Notion \[out of tokens until .+\]/);
+    expect(line).toContain('opencode: not listed yet');
+    expect(line).toContain('guide mcp');
+  });
+
+  it('says nothing when the mcp lane has no account', () => {
+    expect(mcpLine([])).toBe('');
   });
 });

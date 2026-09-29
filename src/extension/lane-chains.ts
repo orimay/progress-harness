@@ -54,7 +54,7 @@ function isStep(v: unknown): v is LaneStep {
   );
 }
 
-const ROLES: LaneRole[] = ['triage', 'task', 'validate', 'judge'];
+const ROLES: LaneRole[] = ['triage', 'task', 'validate', 'judge', 'mcp'];
 
 function isRole(v: unknown): v is LaneRole {
   return ROLES.includes(v as LaneRole);

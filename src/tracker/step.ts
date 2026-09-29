@@ -13174,14 +13174,19 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
 
 const HELP_TOPICS: Record<string, string> = {
   'mcp':
-    'EXTERNAL SERVICES (mail, calendar, docs, trackers — whatever MCP servers account connects).\n' +
-    'You have no MCP tools: separate broker agent holds them, answers in fresh context each time.\n' +
+    'EXTERNAL SERVICES (mail, calendar, docs, trackers — whatever MCP servers accounts connect).\n' +
+    'You have no MCP tools: separate agents hold them, each answers in fresh context.\n' +
     "Not tracker page — own command: guide mcp '{\"ask\":\"<what you need>\"}' (or guide mcp - <<'JSON'\n" +
-    'for prose with apostrophes). Ask like to colleague who knows nothing of your task: name\n' +
-    'service, exact thing, what to return (ids, links, fields). Answer is text; it reads only request.\n' +
+    'for prose with apostrophes). Ask like to colleague who knows nothing of your task: exact\n' +
+    'thing, what to return (ids, links, fields). It reads only request. Answer = result only, or\n' +
+    '"FAILED: <reason>" (exit 1).\n' +
+    'Brief lists accounts and their services. "service":"<name>" sends it only to accounts that\n' +
+    'have it; "via":"<account>" picks one. Out-of-tokens account is skipped, next one tried; if\n' +
+    'only out accounts have it, answer says until when — task cannot go on without it: progress\n' +
+    '"blocked: needs <service> until <time>", then return.\n' +
     'READ-ONLY by default. Change something (send, create, edit) = add "write":true, and only when\n' +
-    'task asks for that change. {"list":true} names services connected now. One request at time\n' +
-    'per account — others queue. Every call lands in your run log.',
+    'task asks for that change. {"list":true} = accounts, services, holds now.\n' +
+    'Request and answer go to your task\'s work log.',
 
   'entry':
     "ROUTER — what bare `step '{}'` reaches, and page every response's STEP line\n" +
@@ -14544,7 +14549,7 @@ function runHelp(state: StepState): number {
       ['criteria', 'Acceptance criteria as spec: written first, appended when discovered'],
       ['contract', 'Task management rules'],
       ['session-status', 'Read-only: is it safe to end session?'],
-      ['mcp', "External services via broker agent: guide mcp '{\"ask\":\"...\"}' (not step page)"],
+      ['mcp', "External services via MCP agents: guide mcp '{\"ask\":\"...\",\"service\":\"...\"}' (not step page)"],
     ];
     const nameColumn = Math.max(...pages.map(([name]) => name.length)) + 2;
     for (const [name, desc] of pages) {
