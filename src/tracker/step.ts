@@ -241,6 +241,7 @@ import {
   taskNotes,
 } from './dx-notes.ts';
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
+import { normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
 import { changedFiles, skipValidation } from './skip-validation.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
@@ -593,6 +594,12 @@ interface StepState {
   fromUser?: boolean;
   /** `show` only: also print the retired notes, which every other surface hides. */
   retiredNotes?: boolean;
+  /** `enrich` only: `holds` = the worker checked the task's premise against the current code and
+   *  the problem is still there, so the task is re-stamped (see tracker/premise.ts). */
+  premise?: 'holds';
+  /** `triage`, `capture`, `revise`, `enrich`: files read to understand the task's problem, added to
+   *  its `files` — what the premise check watches (see tracker/premise.ts). */
+  files?: string[];
   /** `park` only: what the finding reports — one of `FINDING_KINDS`. */
   kind?: string;
   /** `findings` only: parked findings the user approves into triage / dismisses, takes an
@@ -812,6 +819,8 @@ const StepSchema = Type.Object(
      */
     fromUser: Type.Optional(Type.Boolean()),
     retiredNotes: Type.Optional(Type.Boolean()),
+    premise: Type.Optional(Type.Literal('holds')),
+    files: Type.Optional(Type.Array(Type.String())),
     kind: Type.Optional(Type.String()),
     approve: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     dismiss: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
@@ -1158,6 +1167,7 @@ const PAGE_FIELDS = {
     'probe',
     'duplicateAction',
     'duplicateTarget',
+    'files',
   ],
   'entry': ['allMessages', 'probe'],
   'chain': ['message', 'depth'],
@@ -1176,6 +1186,7 @@ const PAGE_FIELDS = {
     'duplicateAction',
     'duplicateTarget',
     'followUpOf',
+    'files',
   ],
   'start': ['task', 'verify', 'qualityReview', 'allMessages'],
   'work': ['task'],
@@ -1214,7 +1225,7 @@ const PAGE_FIELDS = {
   'session-status': [],
   'next': [],
   'extend': ['task', 'ask', 'summary', 'verify', 'acs'],
-  'enrich': ['task', 'note', 'fromUser'],
+  'enrich': ['task', 'note', 'fromUser', 'premise', 'files'],
   'show': ['task', 'retiredNotes'],
   'writes': ['actor'],
   'progress': ['task', 'text'],
@@ -1224,7 +1235,7 @@ const PAGE_FIELDS = {
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
   'inbox': ['edit', 'text', 'takeover', 'release', 'delete', 'confirm', 'fromUser'],
   'ac': ['task', 'acChecks'],
-  'revise': ['task', 'body', 'title', 'summary', 'verify', 'tags', 'acs', 'acDrops', 'confirm'],
+  'revise': ['task', 'body', 'title', 'summary', 'verify', 'tags', 'acs', 'acDrops', 'files', 'confirm'],
   'delete': ['task', 'confirm'],
   'delete-context': ['context', 'confirm'],
   'supersede-context': ['context', 'to', 'clear'],
@@ -3305,6 +3316,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     acs: [acs[state.ac - 1]],
     state: TYPE_TO_STATE[type],
     tags,
+    files: normalizeFiles(stepProjectRoot(), state.files ?? []),
     ...(state.constraints ? { dx_notes: `Constraints: ${state.constraints}` } : {}),
   });
   // markProcessed: false — same as the link path: only the "done" verdict processes the message.
@@ -5094,6 +5106,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     verify: state.verify,
     state: TYPE_TO_STATE[state.type ?? 'task'],
     tags: capTags,
+    files: normalizeFiles(stepProjectRoot(), state.files ?? []),
     ...(state.constraints ? { dx_notes: `Constraints: ${state.constraints}` } : {}),
   });
   if (state.duplicateAction === 'link' && state.duplicateTarget) {
@@ -5892,6 +5905,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // read them. One place, all four. See `topicContextLines`.
   const topicContext = await topicContextLines(db, task);
   for (const line of topicContext) console.log(line);
+
+  // Whether the code this task names moved since its premise was last confirmed — see
+  // tracker/premise.ts. Not for the validator: it checks the artifact, not the ask.
+  if (!readOnly) for (const line of premiseLines(sid, premiseMoved(stepProjectRoot(), task))) console.log(line);
 
   // Load and display recursive context
   const context = await loadRecursiveContext(db, task.id);
@@ -8755,6 +8772,14 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
     dropsInput === undefined ? [] : storedAcs.filter((_, i) => dropIndices.has(i + 1));
   const kept = storedAcs.filter((_, i) => !dropIndices.has(i + 1));
   if (dropped.length > 0) await updateTaskFields(db, task.id, { acs: kept });
+  // A rewritten ask is written against the code as it is now, so its premise is confirmed now, and
+  // the files read for it join the list the premise check watches.
+  const files = normalizeFiles(stepProjectRoot(), [...task.files, ...(state.files ?? [])]);
+  if (changed.length > 0 || newAcs.length > 0 || dropped.length > 0 || files.length > task.files.length)
+    await updateTaskFields(db, task.id, {
+      premise_at: Date.now(),
+      ...(files.length > task.files.length ? { files } : {}),
+    });
   const touched = [
     ...changed.map(reviseFieldLabel),
     ...(newAcs.length > 0 || dropped.length > 0 ? ['acs'] : []),
@@ -8848,7 +8873,14 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
           })
           .join('\n')
       : appended.notes;
-  await updateTaskFields(db, task.id, { dx_notes: notes });
+  // A confirmed premise re-stamps the task: the next start asks again only if a file it is about
+  // moves after this check. Files read for the check join the list it watches.
+  const files = normalizeFiles(stepProjectRoot(), [...task.files, ...(state.files ?? [])]);
+  await updateTaskFields(db, task.id, {
+    dx_notes: notes,
+    ...(files.length > task.files.length ? { files } : {}),
+    ...(state.premise === 'holds' ? { premise_at: Date.now() } : {}),
+  });
   await notifyRunningAgent(
     db,
     task,
@@ -13366,7 +13398,10 @@ const HELP_TOPICS: Record<string, string> = {
     "Create new task for ONE AC. Fields: \"ask\" (one sentence, user's words), \"verify\"\n" +
     '(done-when: NAME exact target artifact + evidence — story id/URL/file+command),\n' +
     '"summary" (~10 words). Optional: "type" ("task"|"feedback"), "tags" (["tag-a"]),\n' +
-    '"constraints". Then "confirm": true. No work implied? Skip task, claim zero-work at triage\n' +
+    '"constraints". Then "confirm": true.\n' +
+    '"files": EVERY file you read in code to understand problem, root-relative. Later start asks\n' +
+    'worker to re-check premise when one of them changed after triage — list them all.\n' +
+    'No work implied? Skip task, claim zero-work at triage\n' +
     '({"acs":[],"no_work":true}).\n' +
     'Every prose field renders as MARKDOWN for human reader — format, plain language, one\n' +
     'checkable statement per AC: {"help":"writing"}.\n' +
@@ -13804,6 +13839,9 @@ const HELP_TOPICS: Record<string, string> = {
   'enrich':
     "Append freeform CONTEXT to task's dx_notes — background, nuance, findings; never something\n" +
     'task is verified against. "task": "<short-id>", "note": "<text>".\n' +
+    'Add "premise": "holds" when note records that you checked task\'s problem against current\n' +
+    'code and it is still there — it stamps task, so start stops asking until one of its files\n' +
+    'moves. "files": [...] adds files you read for it to that watched list.\n' +
     'Context is NOT AC: AC (acs[], set via triage/capture/extend) is demand task must\n' +
     'satisfy and is what "complete" is checked against; enrich never changes acs and adding AC\n' +
     "is never done through enrich. If new context also means task's TITLE/SUMMARY/TAGS no\n" +

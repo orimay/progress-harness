@@ -582,7 +582,7 @@ async function briefText(
   const fullLog = handedOff ? await readFullLog(root, taskId) : '';
   const roleLine =
     role === 'triage'
-      ? `TRIAGE worker: ONE unprocessed message → tasks. Never execute tasks.${messageId ? ` Spawned for ${messageId} — that message only.` : ''} One message per wake, then return.`
+      ? `TRIAGE worker: ONE unprocessed message → tasks. Never execute tasks.${messageId ? ` Spawned for ${messageId} — that message only.` : ''} Every file you read in code for a task goes in its "files": later workers re-check the task when one changes. One message per wake, then return.`
       : role === 'validate'
         ? `VALIDATE worker: task ${taskId ?? '(see dispatch page)'} is "validating" — its worker called it finished, NOTHING checked yet. Not done until you say so. Verify independently. You are READER: read work, run check, file verdict. Editing tools denied on your command line; no shell writes around that either. Something wrong = "reject" with gap named, NOT fix: pass you repaired yourself = pass you reviewed yourself, worthless receipt.`
         : resume

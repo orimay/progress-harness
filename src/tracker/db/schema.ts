@@ -408,6 +408,11 @@ export interface TaskRecord {
    * reported as "not established", never as "unchanged".
    */
   footprint?: string;
+  /**
+   * When a worker last confirmed the task's premise (epoch ms) — see tracker/premise.ts. ABSENT
+   * until the first confirmation: the premise then dates from triage, `created_at`.
+   */
+  premise_at?: number;
   answer?: string; // resolved [<] feedback answer only — questions live in `questions[]`
   template?: string; // JSON array of {title, verify, summary}
   targets?: string[]; // discovered target names
@@ -939,6 +944,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS files       ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS dx_notes    ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS footprint   ON task TYPE option<string>;  -- tree digest at the builder's completion (see TaskRecord.footprint)
+  DEFINE FIELD IF NOT EXISTS premise_at  ON task TYPE option<number>;  -- when a worker last confirmed the task's premise (see TaskRecord.premise_at)
   DEFINE FIELD IF NOT EXISTS answer      ON task TYPE option<string>;         -- resolved [<] feedback answer only
   DEFINE FIELD IF NOT EXISTS priority_why ON task TYPE option<string>;  -- why this rank was given (see TaskRecord.priority_why); NONE on every row marked before the field existed — DEFINE FIELD does not backfill
   DEFINE FIELD OVERWRITE     priority    ON task TYPE option<float>;          -- precedence rank, lowest first; NONE = unprioritized (see TaskRecord.priority)
