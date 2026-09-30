@@ -16,7 +16,7 @@
     flowSummary,
     layoutFor,
   } from '../flow-graph';
-  import { type Box, hoverIntent, hoverPlacement, type HoverPlacement } from '../flow-hover';
+  import { hoverIntent } from '../flow-hover';
   import FlowStopPanel from './FlowStopPanel.vue';
 
   /**
@@ -36,7 +36,16 @@
    */
   // `send` is passed to every tab by the shell; this one writes nothing, and naming the prop is
   // how it stays off the root element as a stray DOM attribute.
-  const props = defineProps<{ snapshot: BoardSnapshot; send?: (i: WebviewIntent) => void }>();
+  //
+  // `embedded`: mounted on the Board in place of the old count tiles (USER, 2026-10-02: "Flow
+  // could move there and replace that section? Takes the same space"). There the graph shares the
+  // tab with `Right now` and the feed, so it does not claim the rest of the window — it takes the
+  // canvas the pipeline needs at a readable size and no more.
+  const props = defineProps<{
+    snapshot: BoardSnapshot;
+    send?: (i: WebviewIntent) => void;
+    embedded?: boolean;
+  }>();
 
   /**
    * The shape the panel can hold READABLY — card width, how many columns, how much room the dashed
@@ -60,33 +69,32 @@
 
   /**
    * THE STOP UNDER THE POINTER, and where its card floats. The card is the pinned panel's list
-   * brought to the stop, so a reader sees what is standing there without clicking — and it waits
-   * out the trip from the stop to itself (`hoverIntent`), so its task links can be clicked.
+   * brought to the stop, so a reader who pauses on a stop sees what is standing there without
+   * clicking — and it waits out the trip from the stop to itself (`hoverIntent`), so its task links
+   * can be clicked.
    *
-   * Teleported to `body` and placed in window coordinates: the canvas clips its overflow, and a
-   * card inside it was cut off at the edge exactly where the pipeline ends.
+   * Teleported to `body`: the canvas clips its overflow, and a card inside it was cut off at the
+   * edge exactly where the pipeline ends. CSS places it (`.flow-hover-card`), anchored to a fixed
+   * box laid over the stop's on-screen rect — not to the stop itself, which sits inside Vue Flow's
+   * scaled viewport, and measured in Chrome the card then missed the stop's visual box.
    */
-  const HOVER_CARD = { width: 288, maxHeight: 420 };
-  const hovered = ref<null | { id: string; at: HoverPlacement }>(null);
-  const hover = hoverIntent<{ id: string; at: HoverPlacement }>(v => (hovered.value = v));
+  const hovered = ref<null | { id: string; rect: DOMRect }>(null);
+  const hover = hoverIntent<{ id: string; rect: DOMRect }>(v => (hovered.value = v));
   // The pinned panel already shows the pinned stop; a second copy floating beside it says nothing.
   const hoverStop = computed(() => {
     const h = hovered.value;
     if (!h || h.id === selected.value) return null;
     const data = nodes.value.find(n => n.id === h.id)?.data;
-    return data ? { data, at: h.at } : null;
+    return data ? { data, rect: h.rect } : null;
   });
   const onCardEnter = (id: string, e: MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const anchor: Box = { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
-    const viewport = { width: window.innerWidth, height: window.innerHeight };
-    hover.enter({ id, at: hoverPlacement(anchor, viewport, HOVER_CARD) });
+    hover.enter({ id, rect: (e.currentTarget as HTMLElement).getBoundingClientRect() });
   };
-  const hoverStyle = (at: HoverPlacement) => ({
-    left: `${at.left}px`,
-    top: at.top === undefined ? undefined : `${at.top}px`,
-    bottom: at.bottom === undefined ? undefined : `${at.bottom}px`,
-    maxHeight: `${at.maxHeight}px`,
+  const anchorStyle = (r: DOMRect) => ({
+    left: `${r.left}px`,
+    top: `${r.top}px`,
+    width: `${r.width}px`,
+    height: `${r.height}px`,
   });
   // Placed in window coordinates, so anything that moves the stop out from under it closes it.
   const onKey = (e: KeyboardEvent) => e.key === 'Escape' && hover.close();
@@ -279,7 +287,7 @@
     <div
       ref="body"
       :class="ui.body()"
-      :style="{ minHeight: bodyHeight }"
+      :style="embedded ? undefined : { minHeight: bodyHeight }"
     >
       <div
         ref="frame"
@@ -340,7 +348,11 @@
                 @mouseenter="onCardEnter(id, $event)"
                 @mouseleave="hover.leave"
                 :title="nodeTitle(data)"
-                :aria-label="`${data.stop.label}: ${data.count ?? 'not read'}${data.live ? ', a worker is running here' : ''} — ${nodeTitle(data)}`"
+                :aria-label="
+                  !boardReady
+                    ? `${data.stop.label}: not read yet`
+                    : `${data.stop.label}: ${data.count ?? 'not read'}${data.live ? ', a worker is running here' : ''} — ${nodeTitle(data)}`
+                "
               >
                 <div
                   :class="
@@ -388,16 +400,20 @@
     </div>
 
     <Teleport to="body">
-      <FlowStopPanel
-        v-if="hoverStop"
-        :data="hoverStop.data"
-        :agents="snapshot.agents ?? []"
-        floating
-        class="fixed z-50"
-        :style="hoverStyle(hoverStop.at)"
-        @mouseenter="hover.keep"
-        @mouseleave="hover.leave"
-      />
+      <template v-if="hoverStop">
+        <div
+          class="flow-hover-anchor"
+          :style="anchorStyle(hoverStop.rect)"
+        />
+        <FlowStopPanel
+          :data="hoverStop.data"
+          :agents="snapshot.agents ?? []"
+          floating
+          class="z-50"
+          @mouseenter="hover.keep"
+          @mouseleave="hover.leave"
+        />
+      </template>
     </Teleport>
   </div>
 </template>

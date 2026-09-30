@@ -8,6 +8,7 @@
   import ActivityDialog from './ActivityDialog.vue';
   import ActivityPanel from './ActivityPanel.vue';
   import CountsGrid from './CountsGrid.vue';
+  import FlowTab from './FlowTab.vue';
   import RightNowPanel from './RightNowPanel.vue';
   import WindowBlocked from './WindowBlocked.vue';
 
@@ -16,10 +17,11 @@
    *
    *   1. WHERE am I?        — the active folder tab (`FolderTabStrip`, above every section in
    *                            `App.vue`); every number below is read in it
-   *   2. HOW MUCH is there? — the tracker's counts, each one saying what it counts, starting with
-   *                            the task split. It sits above the lanes because it is the state the
-   *                            lanes are working ON: how big the pool is, and how much of it this
-   *                            window has finished, is the question a glance at the board asks.
+   *   2. HOW MUCH is there? — the Flow graph: every task count standing at its stop along the
+   *                            pipeline. USER, 2026-10-02: Flow "does all 'Tasks in this folder'
+   *                            does, but better", so it took that tile group's place. Under it, the
+   *                            queues that are not tasks (`Waiting for attention`). It sits above the
+   *                            lanes because it is the state the lanes are working ON.
    *   3. WHAT is happening? — is a worker running, and the one control that starts or stops it
    *   4. WHAT has been done?— THE FEED, open, at the foot of the tab. USER, 2026-09-24: it belongs
    *                            "always open on the board". This reverses the 2026-09-22 reading of
@@ -81,6 +83,11 @@
         The triage and task lanes are not ready to run. Open the <b>Profiles</b> tab, add a Claude
         Code / opencode account, and give each of those lanes an account <b>and a model</b>.
       </section>
+
+      <FlowTab
+        :snapshot="snapshot"
+        embedded
+      />
 
       <CountsGrid :counts="snapshot.counts" />
 

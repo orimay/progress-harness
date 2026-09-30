@@ -83,4 +83,15 @@ describe('the board asks "how much is there" before "what is running"', () => {
     expect(tab.indexOf('<CountsGrid')).toBeGreaterThan(-1);
     expect(tab.indexOf('<CountsGrid')).toBeLessThan(tab.indexOf('<RightNowPanel'));
   });
+
+  // USER, 2026-10-02: Flow replaces the `Tasks in this folder` tiles, in their place.
+  it('paints the Flow graph first, and no task-split tiles', () => {
+    expect(tab.indexOf('<FlowTab')).toBeGreaterThan(-1);
+    expect(tab.indexOf('<FlowTab')).toBeLessThan(tab.indexOf('<CountsGrid'));
+    const grid = readFileSync(
+      join(import.meta.dirname, '..', 'webview', 'components', 'CountsGrid.vue'),
+      'utf8',
+    );
+    expect(grid).toContain("COUNT_GROUPS.filter(g => g.key !== 'work')");
+  });
 });

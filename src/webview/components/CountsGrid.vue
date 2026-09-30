@@ -1,5 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
+  import { boardReady, NOT_READ_TITLE } from '../boot';
   import { STATUS_TEXT } from '../status-palette';
   import { HEADING, SURFACE } from '../hierarchy';
   import type { BoardCounts } from '../../shared/protocol.ts';
@@ -22,6 +23,10 @@
    */
   defineProps<{ counts: BoardCounts }>();
 
+  /** The task split (`work`) is painted by the Flow graph above this on the Board, so only the
+   *  queues that are not tasks are tiles here. */
+  const groups = COUNT_GROUPS.filter(g => g.key !== 'work');
+
   /**
    * A tile with no number. USER REPORT, 2026-09-17: the board read 0 ready / 0 being worked /
    * 0 questions over a tracker holding 46 open tasks, because a failed read arrived as zeros and
@@ -42,6 +47,9 @@
       grid: 'grid grid-cols-2 lg:grid-cols-4 gap-2',
       card: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-3 py-2 min-w-0',
       value: 'text-xl font-semibold tabular-nums leading-none',
+      // Where the number will be, while this folder is still being read (first load, or a folder
+      // switch the host has not painted yet): no number at all, so no wrong one.
+      loading: 'h-5 w-8 rounded bg-zinc-800 animate-pulse motion-reduce:animate-none',
       label: 'text-[12px] font-medium text-zinc-200 mt-1',
       hint: 'text-[11px] text-zinc-400',
     },
@@ -72,9 +80,10 @@
   <section
     :class="ui.panel()"
     aria-label="What is in this folder's tracker right now"
+    :aria-busy="!boardReady"
   >
     <div
-      v-for="group in COUNT_GROUPS"
+      v-for="group in groups"
       :key="group.key"
       :class="ui.group()"
     >
@@ -89,10 +98,20 @@
           v-for="item in group.items"
           :key="item.key"
           :class="ui.card({ zero: counts[item.key] === null || counts[item.key] === 0 })"
-          :title="counts[item.key] === null ? UNREAD_TITLE : item.title"
-          :aria-label="`${item.label}: ${counts[item.key] ?? 'not read'} — ${counts[item.key] === null ? UNREAD_TITLE : item.title}`"
+          :title="!boardReady ? NOT_READ_TITLE : counts[item.key] === null ? UNREAD_TITLE : item.title"
+          :aria-label="
+            !boardReady
+              ? `${item.label}: not read yet`
+              : `${item.label}: ${counts[item.key] ?? 'not read'} — ${counts[item.key] === null ? UNREAD_TITLE : item.title}`
+          "
         >
           <div
+            v-if="!boardReady"
+            :class="ui.loading()"
+            aria-hidden="true"
+          />
+          <div
+            v-else
             :class="
               ui.value({
                 tone: item.tone,
