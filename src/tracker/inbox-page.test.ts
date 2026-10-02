@@ -106,15 +106,20 @@ describe('inbox page', () => {
   );
 
   it(
-    'refuses to edit a message a triage run holds',
+    'edits a message a triage run holds in one request, and queues it again with the new words',
     () => {
+      // The user was told "Take it over first" — a step the page can take itself (2026-10-02).
       const result = step(
         ['{"page":"inbox"}', '{"page":"inbox","edit":"user01","text":"changed","fromUser":true}'],
         TRIAGING,
       );
       expect(result.stdout).toContain('msg:user01  [user · triaging]');
-      expect(result.stdout).toContain('is being triaged or already triaged — nothing written');
-      expect(message(result.stdout, 'user01')?.text).toBe('add a dark mode');
+      expect(result.stdout).toContain('✓ edited msg:user01 — took it from triage run');
+      expect(result.stdout).not.toContain('Take it over first');
+      const row = message(result.stdout, 'user01');
+      expect(row?.text).toBe('changed');
+      expect(row?.user_hold_at).toBeUndefined();
+      expect(row?.triage_started_at).toBeUndefined();
     },
     TEST_TIMEOUT_MS,
   );
@@ -196,14 +201,15 @@ describe('inbox page', () => {
   );
 
   it(
-    'refuses to delete a message a triage run holds, until it is taken over',
+    'deletes a message a triage run holds in one request, with or without an explicit take over',
     () => {
-      const refused = step(
+      const direct = step(
         ['{"page":"inbox","delete":"user01","confirm":true,"fromUser":true}'],
         TRIAGING,
       );
-      expect(refused.stdout).toContain('is being triaged or already triaged — nothing removed');
-      expect(message(refused.stdout, 'user01')?.text).toBe('add a dark mode');
+      expect(direct.stdout).toContain('✓ deleted msg:user01.');
+      expect(direct.stdout).not.toContain('Take it over first');
+      expect(message(direct.stdout, 'user01')).toBeUndefined();
 
       const taken = step(
         [

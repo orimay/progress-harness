@@ -35,9 +35,9 @@ describe('the delete control on an inbox message', () => {
     expect(screen.getByRole('button', { name: 'Delete…' })).toBeTruthy();
   });
 
-  it('is not offered while a triage run is reading the message', () => {
+  it('is offered while a triage run is reading the message — the page takes it off that run', () => {
     render(InboxMessageCard, { props: { message: message({ state: 'triaging' }) } });
-    expect(screen.queryByRole('button', { name: 'Delete…' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Delete…' })).toBeTruthy();
   });
 
   it('is wired to the deleteMessage intent by the Tasks tab', () => {

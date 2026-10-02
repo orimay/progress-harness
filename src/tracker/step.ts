@@ -3864,15 +3864,26 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
         '{"help":"inbox"} = user\'s side of untriaged messages.',
       );
     }
+    // A triage run holding it is taken off it here, not by a second request from the user: the
+    // hold only guards the write, so it is lifted again unless this request takes the message over.
+    let took = false;
     if (!(await editMessageText(db, m.id, text))) {
-      return promptError(
-        { page: 'inbox', edit: sid },
-        `msg:${sid} is being triaged or already triaged — nothing written.`,
-        `Take it over first: {"page":"inbox","takeover":"${sid}","fromUser":true}.`,
-        '{"help":"inbox"} = user\'s side of untriaged messages.',
-      );
+      took = await takeOverMessage(db, m.id);
+      if (!took || !(await editMessageText(db, m.id, text))) {
+        return promptError(
+          { page: 'inbox', edit: sid },
+          `msg:${sid} is already triaged — nothing written.`,
+          'Change task triage made from it instead.',
+          '{"help":"inbox"} = user\'s side of untriaged messages.',
+        );
+      }
+      if (state.takeover === undefined && state.release === undefined) await releaseMessage(db, m.id);
     }
-    console.log(`✓ edited msg:${sid}.`);
+    console.log(
+      took
+        ? `✓ edited msg:${sid} — took it from triage run that held it; queued again with new words.`
+        : `✓ edited msg:${sid}.`,
+    );
   }
   if (state.takeover !== undefined) {
     const m = await resolve(state.takeover);
@@ -3915,11 +3926,15 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
       console.log(resendLine({ page: 'inbox', delete: sid, confirm: true, fromUser: true }));
       return 0;
     }
-    if (!(await deleteMessage(db, m.id))) {
+    // Held by a triage run: taken off it here, so the user's one delete is enough.
+    if (
+      !(await deleteMessage(db, m.id)) &&
+      !((await takeOverMessage(db, m.id)) && (await deleteMessage(db, m.id)))
+    ) {
       return promptError(
         { page: 'inbox', delete: sid },
-        `msg:${sid} is being triaged or already triaged — nothing removed.`,
-        `Take it over first: {"page":"inbox","takeover":"${sid}","fromUser":true}.`,
+        `msg:${sid} is already triaged — nothing removed.`,
+        'Change or discard task triage made from it instead.',
         '{"help":"inbox"} = user\'s side of untriaged messages.',
       );
     }
@@ -14521,10 +14536,10 @@ const HELP_TOPICS: Record<string, string> = {
   'inbox':
     'USER\'s side of untriaged messages (theirs and parked findings). Bare, it lists them with\n' +
     'where each stands: waiting (editable), being triaged, or taken over. Writes come only from\n' +
-    'user\'s dashboard: "edit": "<msg id>" + "text" rewrites one (refused while triage run holds it),\n' +
-    '"takeover": "<msg id>" takes it from triage and holds it out of queue, "release":\n' +
-    '"<msg id>" sends it back, "delete": "<msg id>" removes it for good — first call is\n' +
-    'preview that writes nothing, "confirm": true deletes (refused while triage run holds it).\n' +
+    'user\'s dashboard: "edit": "<msg id>" + "text" rewrites one (taken off triage run holding\n' +
+    'it, then queued again), "takeover": "<msg id>" takes it from triage and holds it out of\n' +
+    'queue, "release": "<msg id>" sends it back, "delete": "<msg id>" removes it for good —\n' +
+    'first call is preview that writes nothing, "confirm": true deletes (taken off triage run too).\n' +
     'Not agent\'s page.',
 
   'progress':

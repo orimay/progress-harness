@@ -12,12 +12,13 @@
   /**
    * ONE UNTRIAGED MESSAGE, editable until triage picks it up.
    *
-   * `waiting`: the words are the user's to change. `triaging`: a triage run is reading them, so the
-   * box is read-only and the one move is Take over, which stops that run. `held`: taken over —
-   * editable, and triage leaves it alone until it is sent back.
+   * `waiting`: the words are the user's to change. `triaging`: a triage run is reading them — Save
+   * and Delete still work in one click (the page takes the message off that run itself), and Take
+   * over holds it for the user. `held`: taken over — editable, and triage leaves it alone until it
+   * is sent back.
    *
    * The draft is local and survives a flip to `triaging`: words typed a moment before triage
-   * claimed the row are still in the box when the user takes it over.
+   * claimed the row are still in the box, and still savable.
    *
    * The words read as rendered markdown; `Edit` opens the box. The box stays open while the draft
    * differs from the saved text, so an unsaved draft is never hidden behind the rendered view.
@@ -116,22 +117,16 @@
       ref="box"
       v-model="draft"
       :class="ui.box()"
-      :readonly="triaging"
-      :aria-readonly="triaging"
       rows="1"
-      :aria-label="triaging ? 'Message — read-only while it is being triaged' : 'Message — edit the words before triage reads them'"
-      :title="
-        triaging
-          ? 'A triage run is reading this message. Take it over to edit it.'
-          : 'Change the words before triage turns them into a task.'
-      "
+      aria-label="Message — edit the words before triage reads them"
+      title="Change the words before triage turns them into a task."
       @input="autoGrow(box)"
     />
     <div :class="ui.actions()">
       <button
         v-if="triaging"
         type="button"
-        :class="ui.primary()"
+        :class="ui.secondary()"
         :disabled="busy"
         :aria-busy="takeOverBusy"
         :title="
@@ -143,76 +138,74 @@
       >
         {{ takeOverBusy ? 'Taking over…' : 'Take over' }}
       </button>
-      <template v-else>
-        <button
-          v-if="!boxOpen"
-          type="button"
-          :class="ui.secondary()"
-          :disabled="busy"
-          title="Change the words before triage turns them into a task."
-          @click="editing = true"
-        >
-          Edit
-        </button>
-        <button
-          v-else
-          type="button"
-          :class="ui.primary()"
-          :disabled="busy || !dirty || draft.trim() === ''"
-          :aria-busy="saveBusy"
-          :title="
-            saveBusy
-              ? BUSY_TITLE
-              : held
-                ? 'Save the new words and hand the message back to triage.'
-                : 'Save the new words. Triage reads them when it picks this message up.'
-          "
-          @click="save"
-        >
-          {{ saveBusy ? 'Saving…' : held ? 'Save and send back' : 'Save' }}
-        </button>
-        <button
-          v-if="held"
-          type="button"
-          :class="ui.secondary()"
-          :disabled="busy"
-          :aria-busy="releaseBusy"
-          :title="releaseBusy ? BUSY_TITLE : 'Hand the message back to triage as it is now saved.'"
-          @click="emit('release', message.id)"
-        >
-          {{ releaseBusy ? 'Sending back…' : 'Send back unchanged' }}
-        </button>
-        <!-- Refused while triaging (the v-else above): a triage run is reading it in THIS folder. -->
-        <button
-          type="button"
-          :class="ui.secondary()"
-          :disabled="busy"
-          :aria-busy="moveBusy"
-          :title="
-            moveBusy
-              ? BUSY_TITLE
-              : 'Move this message to another folder. Any task filed from it moves too. You pick the folder and confirm first.'
-          "
-          @click="emit('move', message.id)"
-        >
-          {{ moveBusy ? 'Moving…' : 'Move to folder…' }}
-        </button>
-        <!-- Refused while triaging too: the page will not delete a message triage is reading. -->
-        <button
-          type="button"
-          :class="ui.secondary()"
-          :disabled="busy"
-          :aria-busy="deleteBusy"
-          :title="
-            deleteBusy
-              ? BUSY_TITLE
-              : 'Remove this message from the triage queue for good. Any task linking it loses the link. You confirm first.'
-          "
-          @click="emit('delete', message.id)"
-        >
-          {{ deleteBusy ? 'Deleting…' : 'Delete…' }}
-        </button>
-      </template>
+      <button
+        v-if="!boxOpen"
+        type="button"
+        :class="ui.secondary()"
+        :disabled="busy"
+        title="Change the words before triage turns them into a task."
+        @click="editing = true"
+      >
+        Edit
+      </button>
+      <button
+        v-else
+        type="button"
+        :class="ui.primary()"
+        :disabled="busy || !dirty || draft.trim() === ''"
+        :aria-busy="saveBusy"
+        :title="
+          saveBusy
+            ? BUSY_TITLE
+            : held
+              ? 'Save the new words and hand the message back to triage.'
+              : 'Save the new words. Triage reads them when it picks this message up.'
+        "
+        @click="save"
+      >
+        {{ saveBusy ? 'Saving…' : held ? 'Save and send back' : 'Save' }}
+      </button>
+      <button
+        v-if="held"
+        type="button"
+        :class="ui.secondary()"
+        :disabled="busy"
+        :aria-busy="releaseBusy"
+        :title="releaseBusy ? BUSY_TITLE : 'Hand the message back to triage as it is now saved.'"
+        @click="emit('release', message.id)"
+      >
+        {{ releaseBusy ? 'Sending back…' : 'Send back unchanged' }}
+      </button>
+      <!-- Refused while triaging: a triage run is reading it in THIS folder. -->
+      <button
+        v-if="!triaging"
+        type="button"
+        :class="ui.secondary()"
+        :disabled="busy"
+        :aria-busy="moveBusy"
+        :title="
+          moveBusy
+            ? BUSY_TITLE
+            : 'Move this message to another folder. Any task filed from it moves too. You pick the folder and confirm first.'
+        "
+        @click="emit('move', message.id)"
+      >
+        {{ moveBusy ? 'Moving…' : 'Move to folder…' }}
+      </button>
+      <button
+        type="button"
+        :class="ui.secondary()"
+        :disabled="busy"
+        :aria-busy="deleteBusy"
+        :title="
+          deleteBusy
+            ? BUSY_TITLE
+            : 'Remove this message from the triage queue for good. Any task linking it loses the link. You confirm first.'
+        "
+        @click="emit('delete', message.id)"
+      >
+        {{ deleteBusy ? 'Deleting…' : 'Delete…' }}
+      </button>
     </div>
   </article>
 </template>

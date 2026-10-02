@@ -4218,16 +4218,16 @@ async function runFindingsIntent(intent: FindingsIntent): Promise<void> {
 
 /**
  * THE USER'S HANDS ON AN UNTRIAGED MESSAGE — through the tracker's `inbox` page, so its refusal
- * (triage holds it) reaches the board as an error. A take over also SIGTERMs the triage worker on
- * that message: the hold already keeps any lane from claiming it back, and the worker's run is
- * now against words the user is rewriting.
+ * (already triaged) reaches the board as an error. A take over, edit or delete also SIGTERMs the
+ * triage worker on that message: the page took the message off it, and the worker's run is now
+ * against words the user rewrote or removed.
  */
 async function runInboxIntent(intent: InboxIntent): Promise<void> {
   await runGuide(['step', inboxPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
-  if (intent.type === 'takeOverMessage') {
+  if (intent.type !== 'releaseMessage') {
     for (const worker of stopWorkersFor(`message:${intent.messageId}`, 'triage')) {
       log(
-        `stopped the triage worker (pid ${worker.pid}) on msg:${intent.messageId} — you took it over`,
+        `stopped the triage worker (pid ${worker.pid}) on msg:${intent.messageId} — you changed it`,
       );
     }
   }

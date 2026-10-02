@@ -75,15 +75,16 @@ describe('the Tasks view, through the inbox page', () => {
     expect(await row(id)).toEqual({ text: 'add a light mode too', author: 'user', state: 'waiting' });
   });
 
-  it('a message triage holds reads triaging and refuses the edit', async () => {
+  it('a message triage holds reads triaging, and one edit lands and queues it again', async () => {
     const m = await insertMessage(db, 'add a dark mode');
     const id = shortId(m.id);
     expect((await claimMessageForTriage(db, m.id, 'lane-a')).held).toBe(true);
     expect((await row(id))?.state).toBe('triaging');
 
     const { out } = await send({ type: 'editMessage', messageId: id, text: 'changed' });
-    expect(out).toContain('nothing written');
-    expect((await row(id))?.text).toBe('add a dark mode');
+    expect(out).not.toContain('Take it over first');
+    expect((await row(id))?.text).toBe('changed');
+    expect((await row(id))?.state).toBe('waiting');
   });
 
   it('take over unblocks the edit and keeps triage off it; release gives it back', async () => {
@@ -130,12 +131,12 @@ describe('the Tasks view, through the inbox page', () => {
     expect(inboxActivity(intent)).toBe(`you deleted message msg:${id}`);
   });
 
-  it('delete is refused while triage holds the message', async () => {
+  it('one delete removes a message triage holds', async () => {
     const m = await insertMessage(db, 'add a dark mode');
     const id = shortId(m.id);
     await claimMessageForTriage(db, m.id, 'lane-a');
     const { out } = await send({ type: 'deleteMessage', messageId: id });
-    expect(out).toContain('nothing removed');
-    expect((await row(id))?.state).toBe('triaging');
+    expect(out).toContain(`✓ deleted msg:${id}`);
+    expect(await row(id)).toBeUndefined();
   });
 });

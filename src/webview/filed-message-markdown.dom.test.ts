@@ -67,15 +67,25 @@ describe('a message waiting for triage', () => {
     expect(view.emitted('edit')).toEqual([['m1', 'Fix the logout bug', true]]);
   });
 
-  it('keeps an unsaved draft in view when triage claims the row, and Take over fires', async () => {
+  it('keeps an unsaved draft savable when triage claims the row, and Take over fires', async () => {
     const view = render(InboxMessageCard, { props: { message: message() } });
     await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     await fireEvent.update(box(), 'half typed');
     await view.rerender({ message: message({ state: 'triaging' }) });
     expect(box().value).toBe('half typed');
-    expect(box().readOnly).toBe(true);
+    expect(box().readOnly).toBe(false);
     await fireEvent.click(screen.getByRole('button', { name: 'Take over' }));
     expect(view.emitted('takeOver')).toEqual([['m1']]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(view.emitted('edit')).toEqual([['m1', 'half typed', false]]);
+  });
+
+  it('deletes a message being triaged in one click, without taking it over first', async () => {
+    // "Take it over first" was a step the tracker can take itself (2026-10-02).
+    const view = render(InboxMessageCard, { props: { message: message({ state: 'triaging' }) } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete…' }));
+    expect(view.emitted('delete')).toEqual([['m1']]);
+    expect(view.emitted('takeOver')).toBeUndefined();
   });
 
   it('fires Send back unchanged, Move to folder… and Delete…', async () => {
