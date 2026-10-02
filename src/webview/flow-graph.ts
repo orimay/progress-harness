@@ -641,19 +641,18 @@ export function flowRemaining(counts: BoardCounts): null | number {
 }
 
 /**
- * The one sentence beside the total: how that total splits, said in words. The total itself is
- * `flowRemaining`, shown as a number of its own, so the sentence does not repeat it.
+ * The sentence beside the total, said only when the total needs explaining: unread, or zero. How
+ * a non-zero total splits is not said — the stops below already count it (USER, 2026-10-02: the
+ * ready/in-worker split "duplicates what we have in flow").
  */
-export function flowSummary(counts: BoardCounts): string {
+export function flowSummary(counts: BoardCounts): null | string {
   // `countAt`, not `=== null`: a host older than this bundle sends a snapshot with the field
   // ABSENT, which is the same fact ("not read") wearing a different value — and the difference is
   // one the reader saw as the word "undefined" in the sentence.
   const remaining = countAt(counts, 'remaining');
   if (remaining === null) return 'The tracker did not answer for this snapshot.';
   if (remaining === 0) return 'Nothing left: every task in this folder is finished.';
-  const ready = countAt(counts, 'open') ?? 0;
-  const held = (countAt(counts, 'active') ?? 0) + (countAt(counts, 'validating') ?? 0);
-  return `${ready} ready to pick up, ${held} in a worker's hands.`;
+  return null;
 }
 
 /**

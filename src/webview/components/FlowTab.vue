@@ -283,7 +283,7 @@
       >
         <span :class="ui.totalValue()">{{ remaining === null ? '—' : remaining }}</span>
         <span :class="ui.totalLabel()">not finished</span>
-        <span :class="ui.summary()">· {{ summary }}</span>
+        <span v-if="summary" :class="ui.summary()">· {{ summary }}</span>
       </p>
       <p :class="ui.legend()">
         Hover a stop to see what is standing there, click to keep it open · dashed arrows are the

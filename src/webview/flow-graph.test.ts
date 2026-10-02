@@ -420,10 +420,10 @@ describe('the arrows', () => {
 });
 
 describe('the sentence under the graph', () => {
-  it('counts what is left, not what a lane happens to hold', () => {
+  it('says nothing about a non-zero total, which the stops already break down', () => {
     expect(
       flowSummary({ ...EMPTY_BOARD.counts, remaining: 12, open: 9, active: 1, validating: 2 }),
-    ).toBe("9 ready to pick up, 3 in a worker's hands.");
+    ).toBeNull();
   });
 
   it('gives the unfinished total as a number of its own, null when unread', () => {
