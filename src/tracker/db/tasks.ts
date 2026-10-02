@@ -2147,6 +2147,25 @@ export async function activeTask(db: Surreal): Promise<null | TaskRecord> {
   return pickActiveTask(rows ?? []);
 }
 
+/**
+ * `tasks` without the ones still waiting on an unfinished `blocked_by` — the dependency half of the
+ * prune `nextLeaf` applies, for the pool that walk never looks at: the `in_progress` rows a lane
+ * RESUMES. Left out, a task claimed and then made to wait was resumed into the same wait over and
+ * over (5y177wy0vk6un9dl8dh1, 2026-10-01: 59 dispatches on 7 open dependencies).
+ */
+export async function withoutBlocked(db: Surreal, tasks: TaskRecord[]): Promise<TaskRecord[]> {
+  if (!tasks.some(t => (t.blocked_by ?? []).length > 0)) return tasks;
+  const byId = indexById(await withBlockers(db, tasks));
+  return tasks.filter(t => !isBlocked(t, byId));
+}
+
+/** `activeTask` as the router RESUMES it: an in-progress task still waiting on its dependencies is
+ * not work, whatever its state says. */
+export async function resumableTask(db: Surreal): Promise<null | TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>(IN_PROGRESS_QUERY);
+  return pickActiveTask(await withoutBlocked(db, rows ?? []));
+}
+
 /** The JS half of `activeTask`, over rows somebody else read (see `foldCounts` for why). */
 export function pickActiveTask(inProgress: TaskRecord[]): null | TaskRecord {
   if (inProgress.length === 0) return null;

@@ -80,11 +80,11 @@ import {
   nextLeaf,
   pickActiveTask,
   setTaskState,
+  withoutBlocked,
 } from '../tracker/db/tasks.ts';
 import { justCloseNote } from '../tracker/dx-notes.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
-import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -193,13 +193,6 @@ export interface TaskSupervisorDeps {
    *  this is the only thing that ends the hold. */
   exclusiveRecheckMs?: number;
   /**
-   * Why this extension host must not spawn anyone, or null — see `stale-host.ts`. A host whose
-   * bundle was rebuilt under it assembles worker command lines from code that is no longer on disk,
-   * so the lane holds its NEXT spawn until the window is reloaded; nothing running is interrupted.
-   * Absent means "never stale".
-   */
-  staleHost?: () => null | string;
-  /**
    * EVERY WORKER PROCESS RUNNING ON THIS MACHINE RIGHT NOW, whichever window started it — the
    * worker registry's live view (`aliveClaims`), which is the only store that can tell a task
    * somebody is working from a task somebody left behind.
@@ -220,6 +213,8 @@ export interface TaskSupervisorDeps {
    * back into the same ruling (task:aaajausn95c0kcauaa2e, 2026-09-26: ~100 times).
    */
   heldOut?: (taskId: string) => boolean;
+  /** How many dispatches one task may get inside `windowMs` — `DISPATCH_CAP` unless a test sets it. */
+  dispatchCap?: { max: number; windowMs: number };
 }
 
 export interface TaskSupervisor {
@@ -239,7 +234,8 @@ export interface TaskSupervisor {
   /**
    * Count `id` as this lane's own claim. The board's Take over sets a task `in_progress` from this
    * window; without this the lane would read that seconds-old claim as another lane's worker coming
-   * up (`foreignFreshClaim`) and hold it for the grace window. Call before the page runs.
+   * up (`foreignFreshClaim`) and hold it for the grace window. Call before the page runs. Takes the
+   * short id the board carries as well as the full `task:` one.
    */
   claimed: (id: string) => void;
 }
@@ -267,6 +263,14 @@ const DEFAULT_EXCLUSIVE_RECHECK_MS = 2_000;
  * it is waiting for is an operating-system process exiting and there is no event for it.
  */
 export const LIVE_CLAIM_RECHECK_MS = 30_000;
+
+/**
+ * At most this many dispatches of ONE task per hour. A task that keeps coming back — handed off,
+ * stalled, resumed — is passed over until its oldest dispatch leaves the window, and the rest of the
+ * pool is served meanwhile. Measured 2026-10-01: 465 task sessions covered 188 tasks, one of them
+ * dispatched 59 times. Waited on, never given up on: the cap releases by itself.
+ */
+export const DISPATCH_CAP = { max: 6, windowMs: 3_600_000 };
 
 export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
@@ -307,6 +311,16 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * run, and the set is bounded by the number of tasks one window works.
    */
   const dispatched = new Set<string>();
+  /** When each task was dispatched inside the cap window, oldest first. See `DISPATCH_CAP`. */
+  const dispatchTimes = new Map<string, number[]>();
+  const cap = deps.dispatchCap ?? DISPATCH_CAP;
+  /** The moment `id` may be dispatched again, or null when it is under the cap now. */
+  const cappedUntil = (id: string): null | number => {
+    const now = Date.now();
+    const recent = (dispatchTimes.get(id) ?? []).filter(t => now - t < cap.windowMs);
+    dispatchTimes.set(id, recent);
+    return recent.length >= cap.max ? recent[0] + cap.windowMs : null;
+  };
   /**
    * The task this lane is waiting on because NO RULING COULD BE MADE about the last run on it, and
    * the moment it may be served again. The last remnant of the attempt cap and the backoff that
@@ -440,10 +454,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * own claim on its own state word (see `stopWorkersFor`). Unscoped, this lane would refuse to
    * resume a task its own validate pass is finishing with.
    *
-   * What it does NOT see: a worker that has been signalled and is winding down. `reapForeignWorkers`
-   * drops a reaped entry from the registry the moment it delivers the SIGTERM, so the shutdown race
-   * in the task body is still open — closing it means keeping the entry until the pid is gone, which
-   * is the separate "wait for the stop to finish" change and not this one.
+   * It also sees a worker that has been signalled and is winding down: every sweep in
+   * `worker-registry.ts` keeps a signalled entry, marked `stoppedAt`, until its pid is gone, so a
+   * task stopped under a still-running worker is not served again until that process exits.
    */
   const liveWorkerOn = (task: TaskRecord): null | WorkerClaim => {
     const id = String(task.id);
@@ -457,6 +470,16 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * that can plainly show the task sitting in progress.
    */
   let passedOver: null | { id: string; claim: WorkerClaim } = null;
+  /** The task the last `pickServable` passed over because it hit `DISPATCH_CAP`, and when it frees. */
+  let capped: null | { id: string; until: number } = null;
+  /** Pass `task` over when it is at the cap, remembering the one that frees first. */
+  const atCap = (task: TaskRecord): boolean => {
+    const id = String(task.id);
+    const until = cappedUntil(id);
+    if (until === null) return false;
+    if (!capped || until < capped.until) capped = { id, until };
+    return true;
+  };
   /** Tasks already named in a pass-over lane line — one line per task, not one per pass. */
   const declaredDone = new Set<string>();
 
@@ -636,6 +659,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    */
   const pickServable = async (db: Surreal): Promise<null | TaskRecord> => {
     passedOver = null;
+    capped = null;
     const [inProgress] = await db.query<[TaskRecord[]]>(IN_PROGRESS_QUERY);
     // A TASK ITS OWN NOTE DECLARES DONE IS LEFT FOR A HUMAN TO CLOSE. Served again, it is read by a
     // worker that dies before the close (ix7bruuphc52lsdbp2gb: 4 runs, 0 progress), and served
@@ -653,7 +677,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         );
       }
     }
-    const active = pickActiveTask(rows);
+    // A task still waiting on its dependencies is not work, whatever its state says: resumed, its
+    // worker only finds it blocked and hands it back.
+    const resumable = (await withoutBlocked(db, rows)).filter(t => !atCap(t));
+    const active = pickActiveTask(resumable);
     if (active && !hasOpenQuestion(active) && !deps.heldOut?.(String(active.id))) {
       const claim = liveWorkerOn(active);
       // PASS OVER IT, do not hold on it. The resume half is the ONE place a task another window is
@@ -664,9 +691,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       passedOver = { id: String(active.id), claim };
     }
     const leaf = await nextLeaf(db);
-    if (!leaf || deps.heldOut?.(String(leaf.id))) return null;
-    // An OPEN task can carry a live worker too: the reap hands a stranded task back to the pool
-    // without waiting for the process to go, and a hand-started `claude` is in no lane at all.
+    if (!leaf || deps.heldOut?.(String(leaf.id)) || atCap(leaf)) return null;
+    // An OPEN task can carry a live worker too: a task set back to open by hand while its worker
+    // winds down, and a hand-started `claude` is in no lane at all.
     const claim = liveWorkerOn(leaf);
     if (!claim) return leaf;
     passedOver = { id: String(leaf.id), claim };
@@ -700,12 +727,6 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         lookAgainIn(recheckMs);
         return;
       }
-      const stale = deps.staleHost?.() ?? null;
-      if (stale) {
-        setState(TaskState.held, `holding the next spawn: ${stale}`);
-        lookAgainIn(STALE_HOST_RECHECK_MS);
-        return;
-      }
 
       servable = await pickServable(db);
       const next = servable;
@@ -716,6 +737,15 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         if (passedOver) {
           setState(TaskState.held, heldByLiveWorker(passedOver.id, passedOver.claim));
           lookAgainIn(LIVE_CLAIM_RECHECK_MS);
+          return;
+        }
+        if (capped) {
+          setState(
+            TaskState.supervised,
+            `${capped.id} was dispatched ${cap.max} times within ${waitInWords(cap.windowMs)} — ` +
+              `leaving it alone, trying it again in ${waitInWords(capped.until - Date.now())}`,
+          );
+          lookAgainIn(capped.until - Date.now());
           return;
         }
         setState(TaskState.idle, await whyNothingServable(db));
@@ -753,6 +783,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       // crash read as "lane unconfigured?" on the board, an explanation for a cause that did not
       // happen. Each holds, and each says which one it was.
       dispatched.add(key);
+      dispatchTimes.set(key, [...(dispatchTimes.get(key) ?? []), Date.now()]);
       const claimed = await claimForDispatch(db, next);
       let outcome: TaskSpawn;
       inFlight = claimed;
@@ -850,7 +881,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     },
     state: () => state,
     claimed: id => {
-      dispatched.add(id);
+      dispatched.add(id.startsWith('task:') ? id : `task:${id}`);
     },
   };
 }

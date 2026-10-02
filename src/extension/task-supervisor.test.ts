@@ -4,9 +4,16 @@
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
 import type { Surreal } from 'surrealdb';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { WorkerClaim } from './worker-registry.ts';
+import {
+  aliveClaims,
+  claimWorker,
+  stopWorkersFor,
+  type WorkerClaim,
+} from './worker-registry.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
   answerTask,
@@ -14,10 +21,18 @@ import {
   getTask,
   insertTask,
   nextLeaf,
+  resumableTask,
   updateTaskFields,
 } from '../tracker/db/tasks.ts';
 import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
 import { spawnOfShape, WorkerShapes } from './worker-shapes.ts';
+import {
+  countSameWay,
+  endedWay,
+  SAME_WAY_EXITS_BEFORE_THE_USER,
+  sameWayQuestion,
+  type SameWayStreaks,
+} from './same-way-exits.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -1113,6 +1128,27 @@ describe('task supervisor — a fresh claim by another lane is not dispatched on
     await sup.stop();
   });
 
+  it('serves the play press, which names the task by the board’s short id', async () => {
+    // Board rows carry `shortId(t.id)` and the play button sends that id straight to `claimed`
+    // (task rrbusjv1k9ivy428g1st): the lane held the user's own press as another lane's claim.
+    const taken = await foreignClaim('played from the board', 4_000);
+    const seen: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async task => {
+        seen.push(String(task.id));
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+    });
+    sup.claimed(String(taken.id).replace(/^task:/, ''));
+    sup.start();
+    await until(() => seen.length === 1);
+
+    expect(seen).toEqual([String(taken.id)]);
+    await sup.stop();
+  });
+
   it('never refuses its OWN claim, so back-to-back sessions on one task still work', async () => {
     // The lane claims an open task itself (`claimForDispatch` stamps `started_at` at that moment),
     // and the first worker returns with the task still in progress. The row is now seconds old AND
@@ -1254,6 +1290,51 @@ describe('task supervisor — a task a live worker already holds is not dispatch
   });
 });
 
+describe('task supervisor — a task whose stopped worker is still winding down', () => {
+  it('holds the lane on it, naming the process, and dispatches nobody until the pid is gone', async () => {
+    // SIGTERM is a request: a worker keeps running while it winds down, still writing work-log
+    // lines and possibly still editing the checkout. Its registry entry used to leave the file the
+    // moment the signal landed, and the task was served again under it.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-winding-down-'));
+    const file = join(dir, 'workers.json');
+    try {
+      const task = await insertTask(db, { title: 'stopped mid-run', summary: 'stopped' }, NO_EMBED);
+      await updateTaskFields(
+        db,
+        task.id,
+        { state: 'in_progress', started_at: new Date(Date.now() - 10 * 60_000) } as never,
+        NO_EMBED,
+      );
+      const probe = { file, alive: () => true, commandOf: () => 'claude -p', terminate: () => true };
+      claimWorker({ pid: 7373, role: 'task', command: 'claude', subject: String(task.id) }, file);
+      expect(stopWorkersFor(String(task.id), 'task', probe)).toMatchObject([{ pid: 7373 }]);
+
+      const seen: string[] = [];
+      const states: { detail: string; state: TaskState }[] = [];
+      const sup = createTaskSupervisor({
+        connect: () => Promise.resolve(db),
+        spawn: async next => {
+          seen.push(String(next.id));
+          await updateTaskFields(db, next.id as never, { state: 'done' }, NO_EMBED);
+          return TaskSpawn.worked;
+        },
+        liveWorkers: () => aliveClaims(probe),
+        onState: (state, detail) => void states.push({ detail, state }),
+      });
+      sup.start();
+      await until(() => states.some(s => s.state === TaskState.held));
+
+      expect(seen, 'a second worker was dispatched onto a task its stopped worker still runs on').toEqual([]);
+      const line = states.find(s => s.state === TaskState.held)?.detail ?? '';
+      expect(line).toContain(String(task.id));
+      expect(line).toContain('already has a live task worker on it (pid 7373');
+      await sup.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('a task the host holds out is never served', () => {
   it('passes over a held-out in-progress task and serves the open backlog', async () => {
     // A supervisor `stop` the tracker would not park leaves the row `in_progress`, and resume-first
@@ -1275,5 +1356,151 @@ describe('a task the host holds out is never served', () => {
     await until(() => sup.state() === TaskState.idle);
     expect(rec.seen).toEqual([String(open.id)]);
     await sup.stop();
+  });
+});
+
+describe('a blocked in-progress task is never resumed', () => {
+  it('passes over an in-progress task with an open dependency and serves the open backlog', async () => {
+    // 5y177wy0vk6un9dl8dh1, 2026-10-01: in progress on 7 open dependencies, resumed 59 times.
+    const blocker = await insertTask(db, { title: 'still to do', summary: 'dep' }, NO_EMBED);
+    const blocked = await insertTask(
+      db,
+      { title: 'waits on it', summary: 'waits', state: 'in_progress', blocked_by: [blocker.id] },
+      NO_EMBED,
+    );
+    const rec = recorder();
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: rec.spawn });
+    sup.start();
+    await until(() => rec.seen.length >= 1);
+    expect(rec.seen[0]).toBe(String(blocker.id));
+    // Its dependency done, the waiting task is resumed after all.
+    await until(() => rec.seen.length === 2);
+    expect(rec.seen).toEqual([String(blocker.id), String(blocked.id)]);
+    await sup.stop();
+  });
+
+  it('is not resumed by the tracker router either', async () => {
+    const blocker = await insertTask(db, { title: 'still to do', summary: 'dep' }, NO_EMBED);
+    await insertTask(
+      db,
+      { title: 'waits on it', summary: 'waits', state: 'in_progress', blocked_by: [blocker.id] },
+      NO_EMBED,
+    );
+    expect(await resumableTask(db)).toBeNull();
+    await updateTaskFields(db, blocker.id, { state: 'done' }, NO_EMBED);
+    expect((await resumableTask(db))?.title).toBe('waits on it');
+  });
+});
+
+describe('one task is dispatched at most a set number of times per hour', () => {
+  it('stops re-dispatching a task that keeps coming back, and serves the rest', async () => {
+    const stuck = await insertTask(
+      db,
+      { title: 'keeps coming back', summary: 'stuck', state: 'in_progress' },
+      NO_EMBED,
+    );
+    const other = await insertTask(db, { title: 'other work', summary: 'other' }, NO_EMBED);
+    const seen: string[] = [];
+    const states: { detail: string; state: TaskState }[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      // The stuck task's worker hands it back untouched; the other one finishes.
+      spawn: async next => {
+        seen.push(String(next.id));
+        if (String(next.id) === String(other.id))
+          await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 3, windowMs: 3_600_000 },
+      onState: (state, detail) => void states.push({ detail, state }),
+    });
+    sup.start();
+    await until(() => states.some(s => s.state === TaskState.supervised));
+    await settle();
+    expect(seen.filter(id => id === String(stuck.id))).toHaveLength(3);
+    expect(seen).toContain(String(other.id));
+    const line = states.find(s => s.state === TaskState.supervised)?.detail ?? '';
+    expect(line).toContain(`${String(stuck.id)} was dispatched 3 times`);
+    // A write that would wake the lane does not bring the capped task back.
+    await updateTaskFields(db, stuck.id, { summary: 'touched' }, NO_EMBED);
+    await settle();
+    expect(seen.filter(id => id === String(stuck.id))).toHaveLength(3);
+    await sup.stop();
+  });
+
+  it('serves the task again once its oldest dispatch leaves the window', async () => {
+    const stuck = await insertTask(
+      db,
+      { title: 'keeps coming back', summary: 'stuck', state: 'in_progress' },
+      NO_EMBED,
+    );
+    const seen: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        seen.push(String(next.id));
+        if (seen.length === 3) await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 2, windowMs: 500 },
+    });
+    sup.start();
+    await until(() => seen.length === 3);
+    expect(seen).toEqual([String(stuck.id), String(stuck.id), String(stuck.id)]);
+    await sup.stop();
+  });
+});
+
+/**
+ * A task whose worker session ends the same way twice in a row comes to the user as a question
+ * instead of being released and dispatched a third time (task na2t2z5uthux11ecju7s). The count is
+ * pure (`same-way-exits.ts`); the wiring lives in the host's `ruleOnStalledExit`, read as source
+ * here because the host is not constructible in a test.
+ */
+describe('a worker session that ended the same way twice', () => {
+  const capped = 'stopped at the context hard cap; stderr ended with:\nrequest req_1';
+  const cappedAgain = 'stopped at the context hard cap; stderr ended with:\nrequest req_2';
+
+  it('counts the second identical ending as 2, whatever the stderr tail says', () => {
+    const streaks: SameWayStreaks = new Map();
+    expect(countSameWay(streaks, 'task:t1', capped)).toBe(1);
+    expect(countSameWay(streaks, 'task:t1', cappedAgain)).toBe(SAME_WAY_EXITS_BEFORE_THE_USER);
+  });
+
+  it('starts over at 1 when the second run ended a different way, so it is released normally', () => {
+    const streaks: SameWayStreaks = new Map();
+    expect(countSameWay(streaks, 'task:t1', capped)).toBe(1);
+    expect(countSameWay(streaks, 'task:t1', 'exited with code 1; nothing on stderr')).toBe(1);
+    expect(countSameWay(streaks, 'task:t1', capped)).toBe(1);
+  });
+
+  it('keeps each lane and subject apart', () => {
+    const streaks: SameWayStreaks = new Map();
+    countSameWay(streaks, 'task:t1', capped);
+    expect(countSameWay(streaks, 'task:t2', capped)).toBe(1);
+    expect(countSameWay(streaks, 'validate:t1', capped)).toBe(1);
+  });
+
+  it('asks the user with how the runs ended and what the task is', () => {
+    const q = sameWayQuestion({
+      title: 'Fix the meter',
+      way: endedWay(capped),
+      count: 2,
+      reason: 'a one-off',
+    });
+    expect(q.ask).toContain('The last 2 workers on the task "Fix the meter"');
+    expect(q.ask).toContain('stopped at the context hard cap');
+    expect(q.summary).toContain('stopped at the context hard cap');
+  });
+
+  it('turns the judge release into a parked question in the spawn path', () => {
+    const host = readFileSync(new URL('index.ts', import.meta.url), 'utf8');
+    const fn = host.slice(host.indexOf('async function ruleOnStalledExit('));
+    const body = fn.slice(0, fn.indexOf('\n}\n'));
+    expect(body).toContain('countSameWay(s.sameWayExits, key, result.ended)');
+    expect(body).toMatch(/s\.pendingFreeze\[lane\] = repeated\s*\?\s*sameWayQuestion\(/);
+    expect(body).toContain("release: verdict.action === 'release' && !repeated");
+    const clear = host.slice(host.indexOf('function clearExitStreak('));
+    expect(clear.slice(0, clear.indexOf('\n}\n'))).toContain('s.sameWayExits.delete(');
   });
 });
