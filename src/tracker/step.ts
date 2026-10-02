@@ -1271,7 +1271,7 @@ const PAGE_FIELDS = {
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
-  'move-folder': ['task', 'message', 'folder', 'confirm'],
+  'move-folder': ['task', 'message', 'folder', 'confirm', 'fromUser'],
   'merge': ['task', 'to', 'confirm', 'separate', 'why'],
   'group': ['parent', 'children', 'confirm', 'ask', 'summary'],
   'order': [],
@@ -11420,13 +11420,15 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     console.log('  Fix: stop that worker, or wait for it to finish, then move again. Nothing moved.');
     return 1;
   }
+  // The user's move takes a message off the triage run reading it, as `inbox` edit/delete do; the
+  // host stops that run. An agent's move still refuses — the run is another agent's work.
   const triaging = triagingMessages(bundle);
-  if (triaging.length > 0) {
+  if (triaging.length > 0 && state.fromUser !== true) {
     console.log(stepLine(echo));
     console.log('');
     console.log(`⚠ ${triaging.length} message(s) in this move are being triaged right now:`);
     for (const m of triaging) console.log(`  msg:${shortId(m.id)}  "${clampNotice(m.text)}"`);
-    console.log('  Fix: take message over on board (or wait for triage), then move again. Nothing moved.');
+    console.log('  Fix: wait for triage to finish, then move again. Nothing moved.');
     return 1;
   }
 
@@ -11435,10 +11437,25 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(`Step: move-folder — these move to ${folder} together:`);
     for (const line of bundleLines(bundle)) console.log(line);
+    if (triaging.length > 0)
+      console.log(`${triaging.length} message(s) are taken off the triage run here; triage there reads them.`);
     console.log('Ids stay same. Each moved row gets move time as its creation time.');
     console.log('Add "confirm":true and re-send to move. Nothing is moved yet.');
     console.log(resendLine({ ...echo, folder, confirm: true }));
     return 0;
+  }
+
+  // Held here first, so the run cannot file a task from it before the delete. The copy is written
+  // from the snapshot read before the hold, and with no checkout (`rowsForTarget`), so it arrives
+  // queued for the target's triage.
+  for (const m of triaging) {
+    if (!(await takeOverMessage(db, m.id)))
+      return promptError(
+        echo,
+        `msg:${shortId(m.id)} was triaged meanwhile — nothing moved.`,
+        'Send same move again: it now takes task triage filed along.',
+        help,
+      );
   }
 
   const target = process.env.GUIDE_ENGINE === 'mem' ? (await createMemDb()).db : await connectDb(folder);
@@ -14789,7 +14806,8 @@ const HELP_TOPICS: Record<string, string> = {
     'Task takes its subtree, messages it was filed from and its notes; message takes every\n' +
     'task filed from it. Repeated until nothing new joins. Attachments go with their message;\n' +
     'linked context entries are copied. Ids stay same. Without "confirm":true it lists what\n' +
-    'would move and writes nothing. Refused while worker holds any task in move.',
+    'would move and writes nothing. Refused while worker holds any task in move, or (for\n' +
+    'agent) while triage run reads any message in it; user\'s move takes message off that run.',
 
   'next':
     'Read-only: ONE task router would serve next, or none-line saying how many rows are\n' +

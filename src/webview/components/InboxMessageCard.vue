@@ -12,8 +12,8 @@
   /**
    * ONE UNTRIAGED MESSAGE, editable until triage picks it up.
    *
-   * `waiting`: the words are the user's to change. `triaging`: a triage run is reading them — Save
-   * and Delete still work in one click (the page takes the message off that run itself), and Take
+   * `waiting`: the words are the user's to change. `triaging`: a triage run is reading them — Save,
+   * Move and Delete still work in one click (the page takes the message off that run itself), and Take
    * over holds it for the user. `held`: taken over — editable, and triage leaves it alone until it
    * is sent back.
    *
@@ -176,9 +176,7 @@
       >
         {{ releaseBusy ? 'Sending back…' : 'Send back unchanged' }}
       </button>
-      <!-- Refused while triaging: a triage run is reading it in THIS folder. -->
       <button
-        v-if="!triaging"
         type="button"
         :class="ui.secondary()"
         :disabled="busy"

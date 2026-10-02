@@ -4432,7 +4432,7 @@ async function moveToFolder(subject: { task: string } | { message: string }): Pr
   }
 
   const payload = { page: 'move-folder', ...subject, folder };
-  const preview = await runGuide(['step', JSON.stringify(payload)], { timeoutMs: 30_000 });
+  const preview = await runGuide(['step', JSON.stringify(payload)], { timeoutMs: 30_000, caller: 'user' });
   const listing = preview
     .split('\n')
     .filter(line => line.startsWith('  '))
@@ -4450,7 +4450,16 @@ async function moveToFolder(subject: { task: string } | { message: string }): Pr
   );
   if (answer !== confirmLabel) return;
 
-  await runGuide(['step', JSON.stringify({ ...payload, confirm: true })], { timeoutMs: 60_000 });
+  const moved = await runGuide(['step', JSON.stringify({ ...payload, confirm: true })], {
+    timeoutMs: 60_000,
+    caller: 'user',
+  });
+  // The page took any message a triage run was reading off that run; its worker stops here.
+  for (const [, messageId] of moved.matchAll(/^ {2}msg:(\S+)/gm)) {
+    for (const worker of stopWorkersFor(`message:${messageId}`, 'triage')) {
+      log(`stopped the triage worker (pid ${worker.pid}) on msg:${messageId} — you moved it`);
+    }
+  }
   const what = 'task' in subject ? subject.task : `msg:${subject.message}`;
   activeSession().activity.record({
     kind: 'system',

@@ -234,6 +234,20 @@ describe('what a move refuses', () => {
     expect(triagingMessages(bundle).map(m => String(m.id))).toEqual([String(message.id)]);
   });
 
+  it('a message a triage run is reading arrives in the target with no checkout and no hold', async () => {
+    const message = await insertMessage(source, 'being triaged');
+    await claimMessageForTriage(source, message.id, 'test-lane');
+
+    await move({ message: message.id });
+    const [rows] = await target.query<[Record<string, unknown>[]]>('SELECT * FROM $id', {
+      id: message.id,
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.triage_started_at).toBeUndefined();
+    expect(rows[0]?.triage_lane).toBeUndefined();
+    expect(rows[0]?.user_hold_at).toBeUndefined();
+  });
+
   it('fails without touching the target when a moved id already exists there', async () => {
     const task = await mk(source, { title: 'moved twice' });
     const bundle = await collectMoveBundle(source, { task: task.id });

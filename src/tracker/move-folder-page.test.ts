@@ -42,6 +42,13 @@ const SEED = [
   },
   { fixedId: 'mvstays00001', title: 'stays here', summary: 'stays here', state: 'open' },
   {
+    fixedId: 'mvtria000001',
+    title: 'carries a message in triage',
+    summary: 'carries a message in triage',
+    state: 'done',
+    fixedMessages: [{ id: 'mvtrimsg0001', text: 'a message triage is reading', triaging: true }],
+  },
+  {
     fixedId: 'mvheld000001',
     title: 'being worked',
     summary: 'being worked',
@@ -49,10 +56,13 @@ const SEED = [
   },
 ];
 
-function step(requests: object[]) {
+/** A spawned CLI is the `agent` caller; `asUser` runs the requests as the user's own dashboard
+ *  through the mem-engine-only `@@AS_USER@@` token (index.ts). */
+function step(requests: object[], asUser = false) {
   const seedPath = join(mkdtempSync(join(tmpdir(), 'harness-move-folder-seed-')), 'seed.json');
   writeFileSync(seedPath, JSON.stringify(SEED));
-  const result = spawnSync('bun', [CLI, 'step', ...requests.map(r => JSON.stringify(r))], {
+  const argv = requests.map(r => `${asUser ? '@@AS_USER@@' : ''}${JSON.stringify(r)}`);
+  const result = spawnSync('bun', [CLI, 'step', ...argv], {
     encoding: 'utf8',
     timeout: SPAWN_TIMEOUT_MS,
     env: { ...PARENT_ENV, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: HERE, GUIDE_SEED: seedPath },
@@ -76,7 +86,7 @@ describe('the move-folder page', () => {
       expect(stdout).toContain('task mvtask000001');
       expect(stdout).toContain('please build the thing');
       expect(stdout).toContain('Nothing is moved yet.');
-      expect(dumped(stdout, 'MESSAGES_JSON')).toHaveLength(2);
+      expect(dumped(stdout, 'MESSAGES_JSON')).toHaveLength(3);
       expect(dumped(stdout, 'TASKS_JSON').map(t => t.id)).toContain('task:mvtask000001');
     },
     TEST_TIMEOUT_MS,
@@ -93,8 +103,11 @@ describe('the move-folder page', () => {
       const tasks = dumped(stdout, 'TASKS_JSON').map(t => t.id);
       expect(tasks).not.toContain('task:mvtask000001');
       expect(tasks).toContain('task:mvstays00001');
-      // Only the loose seeded message is left: the task's own message went with it.
-      expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).toEqual(['message:mvmsg0000001']);
+      // Only the loose seeded messages are left: the task's own message went with it.
+      expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).toEqual([
+        'message:mvmsg0000001',
+        'message:mvtrimsg0001',
+      ]);
     },
     TEST_TIMEOUT_MS,
   );
@@ -110,6 +123,34 @@ describe('the move-folder page', () => {
       expect(status).toBe(0);
       expect(stdout).toContain('✓ moved 0 task(s) and 1 message(s)');
       expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).not.toContain('message:mvmsg0000001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "the user's move takes a message off the triage run reading it, in one call",
+    () => {
+      const { status, stdout } = step(
+        [{ page: 'move-folder', message: 'mvtrimsg0001', folder: OTHER, confirm: true }],
+        true,
+      );
+      expect(status).toBe(0);
+      expect(stdout).toContain('✓ moved 0 task(s) and 1 message(s)');
+      expect(stdout).not.toMatch(/take message over/i);
+      expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).not.toContain('message:mvtrimsg0001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "an agent's move refuses a message a triage run is reading",
+    () => {
+      const { status, stdout } = step([
+        { page: 'move-folder', message: 'mvtrimsg0001', folder: OTHER, confirm: true },
+      ]);
+      expect(status).toBe(1);
+      expect(stdout).toContain('being triaged right now');
+      expect(dumped(stdout, 'MESSAGES_JSON').map(m => m.id)).toContain('message:mvtrimsg0001');
     },
     TEST_TIMEOUT_MS,
   );

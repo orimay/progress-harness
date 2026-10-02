@@ -144,8 +144,8 @@ export function heldTasks(bundle: MoveBundle): TaskRecord[] {
   return bundle.tasks.filter(t => HELD_STATES.has(t.state));
 }
 
-/** Untriaged messages in the bundle a live triage run is reading — the move refuses while there
- *  are any, for the same reason as `heldTasks`. */
+/** Untriaged messages in the bundle a live triage run is reading — an agent's move refuses while
+ *  there are any, for the same reason as `heldTasks`; the user's move takes them off that run. */
 export function triagingMessages(bundle: MoveBundle, now: number = Date.now()): MessageRecord[] {
   return bundle.messages.filter(m => !m.processed_at && inboxState(m, now) === 'triaging');
 }
@@ -173,10 +173,13 @@ function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, o
     creator: targetRoot,
   }));
 
-  // `prev` is set by THREAD_BY_TIME once the rows are in.
+  // `prev` is set by THREAD_BY_TIME once the rows are in. A triage checkout is a lane of THIS
+  // folder reading the row; it never travels, so the target's triage picks the message up.
   const messages = bundle.messages.map(m => ({
     ...withoutStamps(m),
     prev: undefined,
+    triage_started_at: undefined,
+    triage_lane: undefined,
     duplicate_of: m.duplicate_of && inMessages.has(key(m.duplicate_of)) ? m.duplicate_of : undefined,
     task_context: m.task_context && inTasks.has(key(m.task_context)) ? m.task_context : undefined,
     ac_met: m.ac_met?.filter(entry => inTasks.has(key(entry.task))),

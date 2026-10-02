@@ -32,9 +32,10 @@ describe('the move control on an inbox message', () => {
     expect(view.emitted('move')).toEqual([['m1']]);
   });
 
-  it('is not offered while a triage run is reading the message', () => {
-    render(InboxMessageCard, { props: { message: message({ state: 'triaging' }) } });
-    expect(screen.queryByRole('button', { name: 'Move to folder…' })).toBeNull();
+  it('is offered while a triage run is reading the message — the move takes it off that run', async () => {
+    const view = render(InboxMessageCard, { props: { message: message({ state: 'triaging' }) } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Move to folder…' }));
+    expect(view.emitted('move')).toEqual([['m1']]);
   });
 });
 
@@ -55,6 +56,12 @@ describe('the host', () => {
     expect(ask).toBeGreaterThan(preview);
     expect(write).toBeGreaterThan(ask);
     expect(host).toContain('if (answer !== confirmLabel) return;');
+  });
+
+  it("moves as the user, and stops the triage worker on each moved message", () => {
+    const body = host.slice(host.indexOf('async function moveToFolder('), host.indexOf('function taskLabel('));
+    expect(body.match(/caller: 'user'/g)).toHaveLength(2);
+    expect(body).toContain("stopWorkersFor(`message:${messageId}`, 'triage')");
   });
 
   it('routes both intents to it', () => {
