@@ -1,4 +1,5 @@
 import { intentFailureMessage, TaskNotFound } from './intent-failure.ts';
+import { ownTime } from './startup-timing.ts';
 
 /**
  * THE ONE `onDidReceiveMessage` LISTENER BOTH BOARDS USE.
@@ -18,7 +19,7 @@ export function intentListener<TIntent extends { type: string }>(
   report: (message: string) => void,
 ): (msg: TIntent) => void {
   return msg => {
-    void handle(msg).catch((err: unknown) => {
+    void ownTime(() => handle(msg)).catch((err: unknown) => {
       // Already answered to the sender as `intentFailed`, which shows it where the link was.
       if (err instanceof TaskNotFound) return;
       report(`intent ${msg.type} failed: ${intentFailureMessage(err)}`);

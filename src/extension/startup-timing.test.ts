@@ -1,0 +1,36 @@
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { describe, expect, it } from 'vitest';
+import { logFilePath, setLogFileRoot } from './log-file.ts';
+import { ownTime, startupBegin, startupEnd } from './startup-timing.ts';
+
+const busy = (ms: number) => {
+  const start = performance.now();
+  while (performance.now() - start < ms);
+};
+const tick = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * The startup line's event-loop delay is the whole host's, other extensions included; `own blocks`
+ * is the part of it this extension's code held. A foreign block must not show there.
+ */
+describe('own blocks on the startup line', () => {
+  it('counts callbacks descending from ownTime and leaves foreign ones out', async () => {
+    setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
+    startupBegin();
+    ownTime(() => {
+      busy(20);
+      setTimeout(() => busy(60), 5);
+    });
+    setTimeout(() => busy(300), 1);
+    await tick(450);
+    startupEnd('done');
+    const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
+    const max = Number(/own blocks max (\d+) ms/.exec(line)?.[1]);
+    expect(max).toBeGreaterThanOrEqual(60);
+    expect(max).toBeLessThan(300);
+    expect(line).toMatch(/event loop delay max \d+ ms/);
+  });
+});

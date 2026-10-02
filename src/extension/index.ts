@@ -250,7 +250,7 @@ import {
 } from './session-limit.ts';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
 import { staleSpawnEnvHold } from './stale-window.ts';
-import { startupBegin, startupEnd, startupMark } from './startup-timing.ts';
+import { ownTime, startupBegin, startupEnd, startupMark } from './startup-timing.ts';
 import { type ParkRepeat, releaseStrandedTasks } from './stranded-tasks.ts';
 import {
   descendantsOf,
@@ -826,6 +826,10 @@ async function stopOtherSessions(s: FolderSession): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  ownTime(() => activateOwn(context));
+}
+
+function activateOwn(context: vscode.ExtensionContext): void {
   hostContext = context;
   // The root's own log, before anything else: the first lines of a run are the ones that explain a
   // board that never filled, and `buildSnapshot` — which also points it at the picked root — may be
@@ -922,31 +926,33 @@ export function activate(context: vscode.ExtensionContext): void {
         'progressHarness.board',
         new (class implements vscode.WebviewViewProvider {
           resolveWebviewView(webviewView: vscode.WebviewView): void {
-            boardView = webviewView;
-            webviewView.webview.options = {
-              enableScripts: true,
-              localResourceRoots: [
-                vscode.Uri.joinPath(context.extensionUri, 'media'),
-                vscode.Uri.joinPath(context.extensionUri, 'dist', 'web'),
-              ],
-            };
-            webviewView.webview.onDidReceiveMessage(
-              intentListener<WebviewIntent>(
-                msg => handleIntent(context, webviewView.webview, msg),
-                reportBoardIssue,
-              ),
-            );
-            webviewView.onDidDispose(() => {
-              if (boardView === webviewView) boardView = undefined;
-            });
-            try {
-              webviewView.webview.html = webviewHtml(webviewView.webview, context);
-            } catch (err) {
-              reportBoardIssue(
-                `could not build the webview shell: ${err instanceof Error ? err.message : String(err)}`,
+            ownTime(() => {
+              boardView = webviewView;
+              webviewView.webview.options = {
+                enableScripts: true,
+                localResourceRoots: [
+                  vscode.Uri.joinPath(context.extensionUri, 'media'),
+                  vscode.Uri.joinPath(context.extensionUri, 'dist', 'web'),
+                ],
+              };
+              webviewView.webview.onDidReceiveMessage(
+                intentListener<WebviewIntent>(
+                  msg => handleIntent(context, webviewView.webview, msg),
+                  reportBoardIssue,
+                ),
               );
-            }
-            void queueSnapshotPush();
+              webviewView.onDidDispose(() => {
+                if (boardView === webviewView) boardView = undefined;
+              });
+              try {
+                webviewView.webview.html = webviewHtml(webviewView.webview, context);
+              } catch (err) {
+                reportBoardIssue(
+                  `could not build the webview shell: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+              void queueSnapshotPush();
+            });
           }
         })(),
         { webviewOptions: { retainContextWhenHidden: true } },
