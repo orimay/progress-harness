@@ -8,11 +8,11 @@
    *
    * A real button with `aria-expanded`, not a `<details>`: the heading carries the section's count
    * and title the way the plain labels beside it do, and folding is a view setting, so nothing is
-   * sent anywhere. Open unless `shut` says otherwise.
+   * sent anywhere. Folded when the card opens (user message msg:meucaia5glp8h11v15xz).
    */
-  const props = defineProps<{ label: string; title: string; shut?: boolean }>();
+  const props = defineProps<{ label: string; title: string }>();
 
-  const open = ref(!props.shut);
+  const open = ref(false);
 
   const ui = tv({
     slots: {

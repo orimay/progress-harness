@@ -1405,6 +1405,94 @@
         </div>
       </template>
 
+      <!-- WHAT THE USER ACTUALLY SAID. The title, the done-when and the criteria are an AGENT's
+           restatement of these sentences, and the only way to tell a
+           faithful restatement from a drifted one is to read the sentence it was made from. The
+           tracker has always carried it (`task.messages`) and always printed it at the top of a
+           worker's brief (`linkedMessages` in tracker/display.ts); the board showed it nowhere
+           (user report, 2026-09-21).
+
+           Above the criteria, so the sentence is read before its restatement (user message
+           msg:meucaia5glp8h11v15xz).
+
+           Each message carries its OWN lifecycle line, in words, exactly as the terminal says it:
+           linking IS triage in the usual case, but AC-first triage links with `markProcessed:
+           false` and leaves the message at the head of the queue, so neither state may be assumed
+           of the other. This block is provenance and never the triage queue — nothing here is for
+           the reader to process. -->
+      <template v-if="props.task.messages?.length">
+        <CollapsibleSection
+          :label="messagesLabel"
+          :title="TASK_MESSAGES_TITLE"
+        >
+          <ol :class="ui.messageList()">
+            <li
+              v-for="m in props.task.messages"
+              :key="m.id"
+              :class="ui.messageItem()"
+            >
+              <div :class="ui.messageHead()">
+                <span
+                  :class="ui.messageId()"
+                  :title="messageHandleTitle(m.id)"
+                  >msg:{{ m.id }}</span
+                >
+                <span
+                  v-if="m.createdAt"
+                  :class="ui.messageMeta()"
+                  :title="messageSaidAtTitle(m.createdAt)"
+                  >{{ createdAtLabel(m.createdAt) }}</span
+                >
+                <!-- Both states said out loud. A reader who sees no pill cannot tell "already
+                     turned into work" from "still waiting to be", and the second means more work
+                     may yet come out of this same sentence. -->
+                <span
+                  v-if="m.triaged"
+                  :class="ui.pill({ tone: 'neutral' })"
+                  :title="MESSAGE_TRIAGED_TITLE"
+                  >already triaged — context only</span
+                >
+                <span
+                  v-else
+                  :class="ui.pill({ tone: 'open' })"
+                  :title="MESSAGE_UNPROCESSED_TITLE"
+                  >still unprocessed</span
+                >
+                <span
+                  v-if="m.contextCount"
+                  :class="ui.pill({ tone: 'neutral' })"
+                  :title="messageContextTitle(m.contextCount)"
+                  >{{ m.contextCount }} shared context</span
+                >
+              </div>
+              <!-- Never clipped, either way: a task is judged against the ask, and half an ask is
+                   what somebody acts on the wrong half of. A long one is folded — same threshold
+                   as the body below — with its size on the summary. -->
+              <details
+                v-if="isLongMessage(m.text)"
+                :class="ui.disclosure()"
+              >
+                <summary
+                  :class="ui.summary()"
+                  title="The message in full, exactly as it was said. Folded because it is longer than the rest of this card; nothing is cut, opening it shows every word."
+                >
+                  {{ proseLabel('What was said', m.text) }}
+                </summary>
+                <div
+                  :class="ui.prose()"
+                  v-html="renderMarkdown(m.text)"
+                />
+              </details>
+              <div
+                v-else
+                :class="ui.prose()"
+                v-html="renderMarkdown(m.text)"
+              />
+            </li>
+          </ol>
+        </CollapsibleSection>
+      </template>
+
       <template v-if="props.task.acs?.length">
         <CollapsibleSection
           :label="acsHeading(props.task.acsTotal ?? props.task.acs.length, acChecks.size)"
@@ -1788,96 +1876,6 @@
         </CollapsibleSection>
       </template>
 
-      <!-- WHAT THE USER ACTUALLY SAID. Everything above this — the title, the done-when, the
-           criteria — is an AGENT's restatement of these sentences, and the only way to tell a
-           faithful restatement from a drifted one is to read the sentence it was made from. The
-           tracker has always carried it (`task.messages`) and always printed it at the top of a
-           worker's brief (`linkedMessages` in tracker/display.ts); the board showed it nowhere
-           (user report, 2026-09-21).
-
-           One provenance with the attachments below: a file arrived on one of these messages, and
-           neither is something that happened to the task afterwards — that is "Context added",
-           which is why it sits above both. The files themselves are painted last on the card, at
-           the input, on the user's own instruction — see the heading of that section.
-
-           Each message carries its OWN lifecycle line, in words, exactly as the terminal says it:
-           linking IS triage in the usual case, but AC-first triage links with `markProcessed:
-           false` and leaves the message at the head of the queue, so neither state may be assumed
-           of the other. This block is provenance and never the triage queue — nothing here is for
-           the reader to process. -->
-      <template v-if="props.task.messages?.length">
-        <CollapsibleSection
-          :label="messagesLabel"
-          :title="TASK_MESSAGES_TITLE"
-        >
-          <ol :class="ui.messageList()">
-            <li
-              v-for="m in props.task.messages"
-              :key="m.id"
-              :class="ui.messageItem()"
-            >
-              <div :class="ui.messageHead()">
-                <span
-                  :class="ui.messageId()"
-                  :title="messageHandleTitle(m.id)"
-                  >msg:{{ m.id }}</span
-                >
-                <span
-                  v-if="m.createdAt"
-                  :class="ui.messageMeta()"
-                  :title="messageSaidAtTitle(m.createdAt)"
-                  >{{ createdAtLabel(m.createdAt) }}</span
-                >
-                <!-- Both states said out loud. A reader who sees no pill cannot tell "already
-                     turned into work" from "still waiting to be", and the second means more work
-                     may yet come out of this same sentence. -->
-                <span
-                  v-if="m.triaged"
-                  :class="ui.pill({ tone: 'neutral' })"
-                  :title="MESSAGE_TRIAGED_TITLE"
-                  >already triaged — context only</span
-                >
-                <span
-                  v-else
-                  :class="ui.pill({ tone: 'open' })"
-                  :title="MESSAGE_UNPROCESSED_TITLE"
-                  >still unprocessed</span
-                >
-                <span
-                  v-if="m.contextCount"
-                  :class="ui.pill({ tone: 'neutral' })"
-                  :title="messageContextTitle(m.contextCount)"
-                  >{{ m.contextCount }} shared context</span
-                >
-              </div>
-              <!-- Never clipped, either way: a task is judged against the ask, and half an ask is
-                   what somebody acts on the wrong half of. A long one is folded — same threshold
-                   as the body below — with its size on the summary. -->
-              <details
-                v-if="isLongMessage(m.text)"
-                :class="ui.disclosure()"
-              >
-                <summary
-                  :class="ui.summary()"
-                  title="The message in full, exactly as it was said. Folded because it is longer than the rest of this card; nothing is cut, opening it shows every word."
-                >
-                  {{ proseLabel('What was said', m.text) }}
-                </summary>
-                <div
-                  :class="ui.prose()"
-                  v-html="renderMarkdown(m.text)"
-                />
-              </details>
-              <div
-                v-else
-                :class="ui.prose()"
-                v-html="renderMarkdown(m.text)"
-              />
-            </li>
-          </ol>
-        </CollapsibleSection>
-      </template>
-
       <!-- WHAT THE WORKERS LOGGED — every progress, finding and decision line, whole, oldest
            first: the log a resuming worker and the validator read. Folded because it grows with
            every run (user report, 2026-09-25: none of it was visible on the card). -->
@@ -1885,7 +1883,6 @@
         v-if="props.task.workLog?.length"
         :label="workLogLabel(props.task.workLog)"
         :title="WORK_LOG_TITLE"
-        shut
       >
         <ol :class="ui.logList()">
           <li

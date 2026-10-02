@@ -15,7 +15,8 @@ const { default: TasksTab } = await import('./components/TasksTab.vue');
 
 /**
  * THE OPEN TASK READS TOP DOWN (user message msg:l3gekf9z0qqu92ve9tml): the description comes right
- * after the summary, every list section folds from its heading, and the parent and subtasks are
+ * after the summary, every list section folds from its heading and starts folded (user message
+ * msg:meucaia5glp8h11v15xz), and the parent and subtasks are
  * listed by summary, each opening that task.
  */
 const full: BoardTask = {
@@ -56,17 +57,29 @@ describe('the open task card', () => {
 
   it('shows the description before done-when, the criteria, the notes and the attachments', () => {
     open();
-    const body = toggle(/^▾\s*Description/);
+    const body = toggle(/^▸\s*Description/);
     expect(body).toBeTruthy();
     for (const later of [
       screen.getByText('Done when'),
-      toggle(/^▾\s*Acceptance criteria/),
-      toggle(/^▾\s*Context added/),
-      toggle(/^▾\s*Attachments/),
+      toggle(/^▸\s*Acceptance criteria/),
+      toggle(/^▸\s*Context added/),
+      toggle(/^▸\s*Attachments/),
     ]) {
       expect(later).toBeTruthy();
       expect(before(body, later)).toBe(true);
     }
+  });
+
+  it('places the originating message above the acceptance criteria', () => {
+    open();
+    expect(before(toggle(/^▸\s*Originating message/), toggle(/^▸\s*Acceptance criteria/))).toBe(true);
+  });
+
+  it('starts every section folded', () => {
+    open();
+    const sections = screen.getAllByRole('button').filter(b => /^(Fold|Show) this section/.test(b.title));
+    expect(sections.length).toBeGreaterThanOrEqual(8);
+    for (const heading of sections) expect(heading.getAttribute('aria-expanded')).toBe('false');
   });
 
   it.each([
@@ -77,36 +90,25 @@ describe('the open task card', () => {
     [/Context added/, 'A note somebody added'],
     [/Originating message/, 'The message that filed it'],
     [/Attachments/, 'shot.txt'],
-  ])('folds and unfolds the %s section', async (label, content) => {
+    [/Work log/i, 'A line a worker logged'],
+  ])('unfolds and folds the %s section', async (label, content) => {
     open();
-    const heading = toggle(new RegExp(`^▾\\s*${label.source}`, label.flags));
-    expect(heading.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.queryAllByText(content).length).toBeGreaterThan(0);
-
-    await fireEvent.click(heading);
+    const heading = toggle(new RegExp(`^▸\\s*${label.source}`, label.flags));
     expect(heading.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryAllByText(content)).toHaveLength(0);
 
     await fireEvent.click(heading);
     expect(heading.getAttribute('aria-expanded')).toBe('true');
     expect(screen.queryAllByText(content).length).toBeGreaterThan(0);
-  });
 
-  it('starts the work log folded and unfolds it on press', async () => {
-    open();
-    const heading = toggle(/^▸\s*Work log/i);
+    await fireEvent.click(heading);
     expect(heading.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('A line a worker logged')).toBeNull();
-
-    await fireEvent.click(heading);
-    expect(screen.getByText('A line a worker logged')).toBeTruthy();
-
-    await fireEvent.click(heading);
-    expect(screen.queryByText('A line a worker logged')).toBeNull();
+    expect(screen.queryAllByText(content)).toHaveLength(0);
   });
 
-  it('lists the parent and each subtask by summary', () => {
+  it('lists the parent and each subtask by summary', async () => {
     open();
+    await fireEvent.click(toggle(/Parent and 2 subtasks/));
     expect(screen.getByRole('button', { name: 'Open part of task: The parent task' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open subtask task: The first subtask' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open subtask task: The second subtask' })).toBeTruthy();
@@ -126,7 +128,7 @@ describe('the linked tasks on the open card', () => {
 
   it('lists every task the linked pill counts, by summary and how it is linked', async () => {
     render(TaskRow, { props: { task: linkedCard, focused: true, send: () => {} } });
-    expect(toggle(/Linked tasks \(3\)/)).toBeTruthy();
+    await fireEvent.click(toggle(/Linked tasks \(3\)/));
     expect(screen.getByRole('button', { name: 'Open waits on task: The open blocker' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open waited on, done task: The finished blocker' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open related task: The related task' })).toBeTruthy();
@@ -134,6 +136,7 @@ describe('the linked tasks on the open card', () => {
 
   it('opens the pressed link in the task view, a finished one included', async () => {
     render(TaskRow, { props: { task: linkedCard, focused: true, send: () => {} } });
+    await fireEvent.click(toggle(/Linked tasks \(3\)/));
     await fireEvent.click(screen.getByRole('button', { name: 'Open waited on, done task: The finished blocker' }));
     expect(focusedTaskId.value).toBe('blk2');
   });
@@ -169,6 +172,7 @@ describe('a listed parent or subtask on the Tasks tab', () => {
     await nextTick();
     expect(header(target)?.getAttribute('aria-expanded')).toBe('false');
 
+    await fireEvent.click(toggle(/Parent|Subtask/));
     await fireEvent.click(screen.getByRole('button', { name: link }));
     await nextTick();
     await nextTick();

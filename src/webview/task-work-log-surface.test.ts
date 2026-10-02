@@ -42,7 +42,7 @@ describe('the task card folds it', () => {
 
   it('under a disclosure, rendered only when there is a log', () => {
     expect(row).toMatch(
-      /<CollapsibleSection\s+v-if="props\.task\.workLog\?\.length"\s+:label="workLogLabel\(props\.task\.workLog\)"\s+:title="WORK_LOG_TITLE"\s+shut\s*>/,
+      /<CollapsibleSection\s+v-if="props\.task\.workLog\?\.length"\s+:label="workLogLabel\(props\.task\.workLog\)"\s+:title="WORK_LOG_TITLE"\s*>/,
     );
   });
 
