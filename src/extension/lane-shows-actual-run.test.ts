@@ -86,8 +86,12 @@ describe('the host paints the walk its worker was started from', () => {
     }
   });
 
-  it('prefers the recorded walk on the board, and walks live only without one', () => {
-    expect(fn('laneChainTraces')).toContain('out[role] = s.runTraces[role] ?? chainTrace({');
+  it('prefers the recorded walk while its worker runs uncapped, and walks live otherwise', () => {
+    // User report, 2026-10-01: an idle lane kept painting a pre-cap walk — see `capped-lane.test.ts`.
+    const body = fn('laneChainTraces');
+    expect(body).toContain('agentsHere(s).filter(a => a.alive)');
+    expect(body).toContain('working.has(role) ? traceStillRunning(s.runTraces[role]) : undefined');
+    expect(body).toContain('out[role] = ran ?? chainTrace({');
     expect(host).toContain('chains: laneChainTraces(s),');
   });
 

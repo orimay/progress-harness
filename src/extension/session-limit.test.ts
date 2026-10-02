@@ -12,6 +12,8 @@ import {
   LIMIT_WAIT_UNKNOWN_MS,
   limitHold,
   limitHolds,
+  limitInLog,
+  limitInStdout,
   limitViews,
   limitWaitMs,
   nextSwitchBackOn,
@@ -121,6 +123,67 @@ describe('detectSessionLimit', () => {
       const limit = detectSessionLimit('session limit reached, resets at 3pm (Mars/Olympus)');
       expect(limit?.resetsAt).toBeTypeOf('number');
     });
+  });
+});
+
+/** The window the user was shown on 2026-10-01: a task's own text, cut mid-word by `quoteAround`. */
+const GARBLED_WINDOW =
+  'y that only quotes a limit phrase like `Rate limit exceeded` no longer holds the account or model in `noteLimit`, while a real limit signal still does. - **Test coverage:** a test covers both the quot';
+
+describe('a limit phrase in a code span is quoted, not said', () => {
+  it('the garbled task text from the report raises no cap', () => {
+    expect(detectSessionLimit(GARBLED_WINDOW)).toBeUndefined();
+    expect(limitInStdout(GARBLED_WINDOW, { backend: 'claude', code: 1 })).toBeUndefined();
+    expect(limitInLog(GARBLED_WINDOW)).toBeUndefined();
+  });
+
+  it('a real cap still reads, whatever is backticked around it', () => {
+    expect(detectSessionLimit('AI_APICallError: Rate limit exceeded. Please try again later.')?.kind).toBe(
+      'rate',
+    );
+    expect(detectSessionLimit(`ran \`npm test\`\n${MEASURED}`)?.kind).toBe('session');
+  });
+
+  /** As `noteLimit` in `startMcpHub` (index.ts) does: read the text, hold only on a cap. */
+  it('the garbled text holds nothing; a real cap holds the account and model', () => {
+    clearAllSessionLimits();
+    const noteLimit = (profile: string, model: string, text: string) => {
+      const limit = detectSessionLimit(text);
+      return limit ? noteSessionLimit({ profile, model, limit }).until : undefined;
+    };
+    expect(noteLimit('claude:personal', 'claude-sonnet-5', GARBLED_WINDOW)).toBeUndefined();
+    expect(limitHold('claude:personal', 'claude-sonnet-5')).toBeUndefined();
+    expect(noteLimit('claude:personal', 'claude-sonnet-5', 'AI_APICallError: Rate limit exceeded')).toBeDefined();
+    expect(limitHold('claude:personal', 'claude-sonnet-5')).toBeDefined();
+    clearAllSessionLimits();
+  });
+});
+
+describe('limitInStdout', () => {
+  // The answer that held `claude:work` / `claude-sonnet-5-5` on 2026-09-30, quoted raw.
+  const ANSWER =
+    'Fixed the lane freeze.\n\nThe case was a harness-spawned `opencode run` that hits `Rate limit exceeded` and then goes silent.';
+
+  it('reads no cap in a claude answer that quotes one, on a clean exit', () => {
+    expect(limitInStdout(ANSWER, { backend: 'claude', code: 0 })).toBeUndefined();
+  });
+
+  it('still reads the claude CLI cap sentence, which is the whole output', () => {
+    expect(limitInStdout(`${MEASURED}\n`, { backend: 'claude', code: 0 })?.kind).toBe('session');
+    expect(limitInStdout(`some prose\n${MEASURED}`, { backend: 'claude', code: 1 })?.kind).toBe(
+      'session',
+    );
+  });
+
+  it('still reads opencode output whole', () => {
+    expect(
+      limitInStdout('starting\nAI_APICallError: Rate limit exceeded', { backend: 'opencode', code: 0 })
+        ?.kind,
+    ).toBe('rate');
+    expect(
+      limitInStdout('starting\nAI_APICallError: Rate limit exceeded', { backend: 'opencode', code: 1 })
+        ?.kind,
+    ).toBe('rate');
   });
 });
 
@@ -906,7 +969,7 @@ describe('what the person is told', () => {
   const now = 1_700_000_000_000;
   const hold = noteSessionLimit.bind(null);
 
-  it('quotes the CLI and says what the harness is doing, never diagnosing the task', () => {
+  it('says what the harness is doing in its own words, never quoting the CLI or diagnosing the task', () => {
     const h = hold({
       profile: 'claude:work',
       limit: { kind: 'session', raw: MEASURED, resetsAt: now + 600_000, resetLabel: '1:20am' },
@@ -920,14 +983,30 @@ describe('what the person is told', () => {
       subject: 'df7orkyk',
     });
     expect(line).toContain('out of budget');
-    expect(line).toContain(MEASURED);
+    expect(line).not.toContain(MEASURED);
     expect(line).toContain('nothing about the task is in question');
     expect(line).not.toMatch(/too big|blocked on|keep trying/);
   });
 
+  it('the notice names the account, the reset and the way out, and quotes no worker output', () => {
+    const now = Date.now();
+    const h = hold({
+      profile: 'claude:personal',
+      model: 'claude-sonnet-5',
+      limit: { kind: 'rate', raw: GARBLED_WINDOW, resetsAt: now + 15 * 60_000 },
+      now,
+    });
+    const text = sessionLimitAdvice(h);
+    expect(text).toMatch(
+      /^claude:personal \(claude-sonnet-5\) is out of budget until \d{2}:\d{2} \(in 1[56]m\)\. Its lanes resume by themselves then\. To keep working until then, add a step below it in the lane's chain naming another account and model\.$/,
+    );
+    expect(text).not.toContain('only quotes');
+    expect(text).not.toContain('"');
+  });
+
   it('says a stand-in is running when one is, and how to get one when not', () => {
     const h = hold({ profile: 'p', limit: { kind: 'usage', raw: 'x' }, now });
-    expect(sessionLimitAdvice(h, 'q (m)')).toContain('you configured as its fallback');
+    expect(sessionLimitAdvice(h, 'q (m)')).toContain('they run q (m), the fallback you configured');
     expect(sessionLimitAdvice(h)).toContain("add a step below it in the lane's chain");
   });
 

@@ -147,3 +147,62 @@ describe('a worker whose session grows past the caps', () => {
     );
   }, 40_000);
 });
+
+describe('a worker whose session starts past the caps', () => {
+  afterEach(() => setLogFileRoot(tmpdir()));
+
+  /** Plays `turns` into a fresh transcript through a stub `claude`, then exits on its own. */
+  const play = async (turns: string[]) => {
+    const root = mkdtempSync(join(tmpdir(), 'ph-context-root-'));
+    mkdirSync(join(root, '.guide'));
+    setLogFileRoot(root);
+    const transcript = join(root, 'session.jsonl');
+    const bin = mkdtempSync(join(tmpdir(), 'ph-context-bin-'));
+    const stub = join(bin, 'claude');
+    writeFileSync(
+      stub,
+      ['#!/bin/sh', 'cat > /dev/null', ...turns.flatMap(t => [`echo '${t}' >> ${transcript}`, 'sleep 2'])].join(
+        '\n',
+      ),
+    );
+    chmodSync(stub, 0o755);
+    const brief: WorkerBrief = {
+      role: 'task',
+      model: 'claude-opus-5',
+      profile: { name: 'default', backend: 'claude', models: [] },
+      brief: 'b',
+      guideCliBin: process.execPath,
+      nodeBin: process.execPath,
+      projectRoot: root,
+      subject: 'task:big',
+      idleMs: 120_000,
+      transcript,
+    };
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}:${previousPath ?? ''}`;
+    try {
+      return await planWorker(brief)();
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  };
+
+  it('is not stopped when its only assistant turn is already past the hard cap', async () => {
+    const out = await play([turn(2, 5_000, CONTEXT_HARD_CAP + 95_000)]);
+    expect(out.contextTokens).toBe(CONTEXT_HARD_CAP + 100_002);
+    expect(out.contextCapped).toBeUndefined();
+  }, 30_000);
+
+  it('is not stopped for a context that stays level across many turns', async () => {
+    const level = CONTEXT_HARD_CAP + 100_000;
+    const out = await play(Array.from({ length: 6 }, (_, i) => turn(i + 1, level, 0)));
+    expect(out.contextTokens).toBe(level + 6);
+    expect(out.contextCapped).toBeUndefined();
+  }, 40_000);
+
+  it('is still stopped once it grows the hard cap past where it started', async () => {
+    const start = CONTEXT_HARD_CAP + 100_000;
+    const out = await play([turn(0, start, 0), turn(0, start + CONTEXT_HARD_CAP, 0), 'x', 'x', 'x', 'x', 'x', 'x']);
+    expect(out.contextCapped).toBe(true);
+  }, 40_000);
+});

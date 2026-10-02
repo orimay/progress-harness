@@ -136,7 +136,13 @@ export const LIMIT_WAIT_UNKNOWN_MS = 15 * 60_000;
  */
 export function detectSessionLimit(text: string, now = Date.now()): SessionLimit | undefined {
   if (!text) return undefined;
-  const flat = text.replace(/\s+/g, ' ').trim();
+  // A PHRASE IN A CODE SPAN IS QUOTED, NOT SAID. User report, 2026-10-01: a task's own text about
+  // `Rate limit exceeded` held claude:personal and the notice quoted it mid-sentence. No CLI wraps
+  // its cap line in backticks; prose and task text about caps do.
+  const flat = text
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const hit = LIMIT_PATTERNS.find(p => p.re.test(flat));
   if (!hit) return undefined;
   const { resetsAt, resetLabel } = readReset(flat, now);
@@ -163,6 +169,23 @@ export function limitInLog(chunk: string, now = Date.now()): SessionLimit | unde
     .filter(line => !/\blevel=(?:INFO|DEBUG)\b/.test(line))
     .join('\n');
   return detectSessionLimit(problems, now);
+}
+
+/**
+ * A CAP READ OFF A FINISHED RUN'S STDOUT. A claude worker runs with `--output-format text`, so when
+ * it exits 0 its stdout is the agent's final answer, and an answer can quote a cap: on 2026-09-30 a
+ * worker's answer quoting opencode's `Rate limit exceeded` held `claude:work` / `claude-sonnet-5-5`
+ * with no cap anywhere. A capped claude run never answers, so the CLI's cap sentence is its whole
+ * output: on a clean exit only a single-line stdout is read. Any other exit, and opencode (whose
+ * stdout is not the agent's prose), is read whole as before.
+ */
+export function limitInStdout(
+  text: string,
+  run: { backend: string; code?: null | number },
+  now = Date.now(),
+): SessionLimit | undefined {
+  if (run.backend === 'claude' && run.code === 0 && text.trim().includes('\n')) return undefined;
+  return detectSessionLimit(text, now);
 }
 
 /** The cap in the CLI's own words: the sentence around the match, not the whole 6KB tail. */
@@ -284,6 +307,20 @@ export interface LimitHold {
   until: number;
   /** When it was first noticed (epoch ms) — the board counts from here. */
   since: number;
+  /** When the cap was last read (epoch ms): a reply after this disproves it (`accountAnswered`). */
+  noted?: number;
+  /**
+   * The backend's caps span models (`AgentBackend.capsSpanModels`), so this hold is the account's
+   * budget and holds its other models too — except a weekly cap, which a model may have of its own.
+   * User report, 2026-10-01: opus was held on `claude:personal` while the triage and validate lanes
+   * ran sonnet on it, and Claude Opus 5.5 and Sonnet 5.5 share one limit.
+   */
+  spansModels?: boolean;
+}
+
+/** Whether this hold stops `model` on its profile. */
+export function holdStops(hold: LimitHold, model?: string): boolean {
+  return !hold.model || hold.model === model || (hold.spansModels === true && hold.limit.kind !== 'weekly');
 }
 
 /**
@@ -338,6 +375,7 @@ export function noteSessionLimit(opts: {
   profile: string;
   model?: string;
   limit: SessionLimit;
+  capsSpanModels?: boolean;
   now?: number;
 }): LimitHold {
   const now = opts.now ?? Date.now();
@@ -353,6 +391,8 @@ export function noteSessionLimit(opts: {
     limit: opts.limit,
     until: now + limitWaitMs(opts.limit, now),
     since: prior?.since ?? now,
+    noted: now,
+    ...(opts.capsSpanModels ? { spansModels: true } : {}),
   };
   holds.set(holdKey(opts.profile, opts.model), hold);
   save();
@@ -365,14 +405,17 @@ export function noteSessionLimit(opts: {
  * spawn.
  *
  * An ACCOUNT-WIDE hold (one recorded with no model) answers for every model, and is checked first:
- * a cap that never named a model is a fact about the budget, not about one id.
+ * a cap that never named a model is a fact about the budget, not about one id. A hold on another
+ * model answers too when it spans models (`holdStops`); the latest to lift is the one quoted.
  */
 export function limitHold(
   profile: string,
   model?: string,
   now = Date.now(),
 ): LimitHold | undefined {
-  return live(holdKey(profile, undefined), now) ?? (model ? live(holdKey(profile, model), now) : undefined);
+  const own = live(holdKey(profile, undefined), now) ?? (model ? live(holdKey(profile, model), now) : undefined);
+  if (own || !model) return own;
+  return limitHolds(now).filter(h => h.profile === profile && holdStops(h, model)).at(-1);
 }
 
 function live(key: string, now: number): LimitHold | undefined {
@@ -402,6 +445,40 @@ export function clearSessionLimit(profile: string, model?: string): void {
   }
   for (const [key, hold] of holds) if (hold.profile === profile) holds.delete(key);
   save();
+}
+
+/**
+ * A RUN ON THIS ACCOUNT JUST GOT A REPLY FROM ITS PROVIDER — the holds that reply disproves go.
+ *
+ * MEASURED 2026-10-01: the board said `claude:work` was out of budget ("back in 7m") and hopped
+ * three lanes off it while the task lane's opus worker ran on that same account, and Claude's own
+ * usage panel had it at 16% of its session. The hold was on sonnet, read off a finished worker's
+ * prose. A reply is the provider's own answer to "is this account capped", so it outranks any
+ * sentence read earlier: the account-wide hold and the hold on the run's own model go, and — when
+ * the backend's caps span models — so do the other models' holds, except weekly ones.
+ *
+ * Only holds last read BEFORE `repliedAt`: a reply that left the provider before the cap did
+ * proves nothing about it.
+ */
+export function accountAnswered(opts: {
+  profile: string;
+  model: string;
+  repliedAt: number;
+  capsSpanModels?: boolean;
+}): void {
+  let cleared = false;
+  for (const [key, hold] of holds) {
+    if (hold.profile !== opts.profile) continue;
+    if ((hold.noted ?? hold.since) >= opts.repliedAt) continue;
+    const disproved =
+      !hold.model ||
+      hold.model === opts.model ||
+      (opts.capsSpanModels === true && hold.limit.kind !== 'weekly');
+    if (!disproved) continue;
+    holds.delete(key);
+    cleared = true;
+  }
+  if (cleared) save();
 }
 
 /** Drop every hold — the test seam, and what a profile/root switch does. */
@@ -839,8 +916,9 @@ export function clockAt(at: number, now = Date.now()): string {
 }
 
 /**
- * The line the log, the feed and the lane's row all carry when a cap is first seen. One sentence,
- * the CLI's own words quoted, and what the harness is doing about it — never a diagnosis of the
+ * The line the log, the feed and the lane's row all carry when a cap is first seen. One sentence:
+ * which account, until when, and what the harness is doing about it. The CLI's own words are not
+ * in it — they are a window cut from a provider log (`AI_APICallError …`) — only the log adds them — never a diagnosis of the
  * task, which is the whole failure this module exists to end.
  */
 export function sessionLimitLine(opts: {
@@ -860,7 +938,7 @@ export function sessionLimitLine(opts: {
       } is in question`;
   return (
     `the ${opts.lane} lane's account ${opts.profile}${model} is out of budget${on} — ` +
-    `it answered "${opts.hold.limit.raw}", so the harness holds until ${resetWords(opts.hold)}; ${what}`
+    `the harness holds until ${resetWords(opts.hold)}; ${what}`
   );
 }
 
@@ -922,6 +1000,21 @@ export function chainTrace(opts: {
 }
 
 /**
+ * A LANE'S SPAWN-TIME WALK, FOR AS LONG AS IT IS STILL TRUE — `undefined` once the step it runs is
+ * out of budget. User report, 2026-10-01: the triage lane painted claude:work (claude-sonnet-5-5)
+ * "runs this" from the walk its last worker was spawned on, while the card above it said that very
+ * pair was capped for 14 minutes. The caller walks live instead, which is what the next spawn does.
+ */
+export function traceStillRunning(
+  trace: ChainStepView[] | undefined,
+  now = Date.now(),
+): ChainStepView[] | undefined {
+  const running = trace?.find(step => step.state === 'running');
+  if (!running || limitHold(running.profile, running.model, now)) return undefined;
+  return trace;
+}
+
+/**
  * EVERY LIVE HOLD AS THE BOARD PAINTS IT — the one place that answers "which accounts are capped,
  * which lanes that stops, and what is running instead", so the row and the log cannot disagree.
  *
@@ -958,13 +1051,12 @@ export function limitViews(opts: {
     // a countdown that ran out while one of its models was still capped would send the reader to
     // look for a lane that cannot start yet. Everything else quoted comes from that same hold.
     const hold = group.reduce((a, b) => (b.until > a.until ? b : a));
-    // A hold on ONE model stops only the lanes running that model; a hold with no model named is
-    // account-wide and stops them all.
-    const stops = (h: LimitHold, model?: string) => !h.model || h.model === model;
+    // A hold on ONE model stops only the lanes running that model; a hold with no model named, or
+    // one that spans models, is account-wide and stops them all.
     const lanes = (Object.keys(opts.assignments) as WorkerRole[]).filter(role => {
       const asg = opts.assignments[role];
       return (
-        asg?.profile.name === hold.profile && group.some(h => stops(h, asg?.model))
+        asg?.profile.name === hold.profile && group.some(h => holdStops(h, asg?.model))
       );
     });
     // LANES THAT HAVE A CAPPED PAIR IN THEIR CHAIN, whatever they are running right now.
@@ -980,7 +1072,7 @@ export function limitViews(opts: {
     // moved on.
     const chainLanes = opts.chains
       .filter(c =>
-        c.steps.some(s => s.profile === hold.profile && group.some(h => stops(h, s.model))),
+        c.steps.some(s => s.profile === hold.profile && group.some(h => holdStops(h, s.model))),
       )
       .map(c => c.role)
       .filter(role => !lanes.some(lane => lane === role));
@@ -1033,10 +1125,12 @@ export function limitViews(opts: {
   });
 }
 
-/** What the user is told, once per account, when a cap first bites. */
+/** What the user is told, once per account, when a cap first bites. The CLI's words are not
+ *  quoted: they are a window cut from worker output, and read mid-sentence on their own. */
 export function sessionLimitAdvice(hold: LimitHold, fallbackTo?: string): string {
-  const head = `${hold.profile} has hit its limit — "${hold.limit.raw}". The harness waits until ${resetWords(hold)} and then carries on by itself.`;
+  const who = hold.model ? `${hold.profile} (${hold.model})` : hold.profile;
+  const head = `${who} is out of budget until ${resetWords(hold)}. Its lanes resume by themselves then.`;
   return fallbackTo
-    ? `${head} Meanwhile it is running ${fallbackTo}, which you configured as its fallback.`
-    : `${head} To keep working through a cap, add a step below it in the lane's chain naming the account and model that should run instead.`;
+    ? `${head} Until then they run ${fallbackTo}, the fallback you configured.`
+    : `${head} To keep working until then, add a step below it in the lane's chain naming another account and model.`;
 }
