@@ -103,8 +103,8 @@ export const opencodeBackend: AgentBackend = {
       `opencode stores every session in sqlite at ${db}.`,
       title
         ? `Find this run: sqlite3 "${db}" "SELECT id FROM session WHERE title = '${title}'" — harness spawned this worker under that title.`
-        : `Find this run: sqlite3 "${db}" "SELECT id, created_at FROM session ORDER BY created_at DESC LIMIT 5" — the newest session working in ${q.cwd} is this worker.`,
-      `Read it: sqlite3 "${db}" "SELECT m.role, p.type, substr(p.text,1,2000) FROM part p JOIN message m ON m.id = p.message_id WHERE m.session_id = '<id>' ORDER BY p.id DESC LIMIT 40"`,
+        : `Find this run: sqlite3 "${db}" "SELECT id, time_created FROM session ORDER BY time_created DESC LIMIT 5" — the newest session working in ${q.cwd} is this worker.`,
+      `Read it: sqlite3 "${db}" "SELECT json_extract(m.data,'$.role'), json_extract(p.data,'$.type'), substr(coalesce(json_extract(p.data,'$.text'), json_extract(p.data,'$.state.input.command') || ' => ' || coalesce(json_extract(p.data,'$.state.error'), json_extract(p.data,'$.state.output'))),1,2000) FROM part p JOIN message m ON m.id = p.message_id WHERE p.session_id = '<id>' ORDER BY p.id DESC LIMIT 40"`,
     ];
   },
 
