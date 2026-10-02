@@ -2,7 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Progress Harness — webview preview</title>
+    <title>Progress — webview preview</title>
     <link
       rel="stylesheet"
       href="./progress-harness.css"
@@ -30,6 +30,17 @@
           // `loadFinishedTasks`: the All tasks tab asking for every done task, which the snapshot
           // does not carry.
           if (m.type === 'loadFinishedTasks') answerFinishedTasks(m);
+          // `loadGuidance`: the Guidance tab asking for the topic index, one entry per scope.
+          if (m.type === 'loadGuidance') answerGuidance(m);
+          // A tag renamed or a rule added from the Guidance tab: applied here, answered like a read.
+          if (m.type === 'renameGuidanceTag') {
+            for (const e of GUIDANCE) e.tags = [...new Set(e.tags.map(t => (t === m.from ? m.to : t)))];
+            answerGuidance(m);
+          }
+          if (m.type === 'addGuidanceRule') {
+            GUIDANCE.push({ id: `tadd${GUIDANCE.length}`, tags: [m.tag], text: m.text });
+            answerGuidance(m);
+          }
         },
       });
 
@@ -90,7 +101,26 @@
       function answerFinishedTasks(m) {
         const tasks = m.archived ? [...FINISHED, ...ARCHIVED] : FINISHED;
         setTimeout(() => {
-          window.postMessage({ type: 'finishedTasks', archived: !!m.archived, tasks }, '*');
+          window.postMessage({ type: 'finishedTasks', archived: !!m.archived, tasks, root: window.previewRoot }, '*');
+          if (m.id) window.postMessage({ type: 'intentSettled', id: m.id }, '*');
+        }, 0);
+      }
+
+      const GUIDANCE = [
+        { id: 'tevery1', tags: ['all-work'], text: 'Write plain words\nEvery word earns its place.' },
+        {
+          id: 'tquest1',
+          tags: ['question', 'lane/task'],
+          text: 'Never add a dependency without asking\nA new package is a question for the user.',
+        },
+        { id: 'tvalid1', tags: ['checks', 'lane/validate'], text: 'Rerun every check you are shown' },
+        { id: 'ttriag1', tags: ['lane/triage'], text: 'Criteria come before anything else' },
+        { id: 'tsubj01', tags: ['mobile-app/ui'], text: 'The mobile app uses the design system' },
+      ];
+
+      function answerGuidance(m) {
+        setTimeout(() => {
+          window.postMessage({ type: 'guidance', entries: GUIDANCE, root: window.previewRoot }, '*');
           if (m.id) window.postMessage({ type: 'intentSettled', id: m.id }, '*');
         }, 0);
       }

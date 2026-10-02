@@ -417,11 +417,11 @@
           {
             id: 'efdqt9dqt65l5vsxd9ot',
             ask:
-              'The Progress Harness UI needs a rethink — the board, the tabs and the way work is ' +
+              'The Progress UI needs a rethink — the board, the tabs and the way work is ' +
               'read off it. Which way that rethink goes is the open question below.',
             state: 'blocked',
             stateRaw: 'questions',
-            summary: 'Rethink the Progress Harness UI',
+            summary: 'Rethink the Progress UI',
             verify: 'The chosen approach is agreed and the redesign follows it.',
             tags: ['ui'],
             createdAt: '2026-09-15T09:30:00.000Z',
@@ -429,7 +429,7 @@
               {
                 id: 'qbyhb1i',
                 ask:
-                  'You asked for a rethink of the Progress Harness UI. Two ways to do it: (a) redesign the board ' +
+                  'You asked for a rethink of the Progress UI. Two ways to do it: (a) redesign the board ' +
                   'wholesale — new layout, new information hierarchy; or (b) fix the current layout in place, ' +
                   'control by control. Which do you want? It decides task:wgsyhjqw4cnguul50x51 too.',
                 verify: 'The user names (a) or (b), and the redesign follows it.',
@@ -478,7 +478,7 @@
             id: 'qbyhb1i',
             taskId: 'efdqt9dqt65l5vsxd9ot',
             ask:
-              'You asked for a rethink of the Progress Harness UI. Two ways to do it: (a) redesign the board ' +
+              'You asked for a rethink of the Progress UI. Two ways to do it: (a) redesign the board ' +
               'wholesale — new layout, new information hierarchy; or (b) fix the current layout in place, ' +
               'control by control. Which do you want? It decides task:wgsyhjqw4cnguul50x51 too.',
             verify: 'The user names (a) or (b), and the redesign follows it.',
@@ -663,5 +663,7 @@
       notifications: { allTasksDone: true, responses: true, questions: false },
     },
   };
+  // The folder the preview's done-list answers are read for (`preview.html`).
+  window.previewRoot = payload.root;
   window.postMessage({ type: 'snapshot', payload }, '*');
 })();
