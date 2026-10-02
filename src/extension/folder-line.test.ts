@@ -12,4 +12,10 @@ describe('folderLine', () => {
     expect(line).toContain('every task and message here is about code under /p/apps/notes-app');
     expect(line).toContain('parent CLAUDE.md files describe the tool you run, not the app you work on');
   });
+
+  it('scopes every user rule to the folder, a commit rule included', () => {
+    const line = folderLine('/p/apps/notes-app');
+    expect(line).toContain('USER RULES COVER THIS FOLDER ONLY');
+    expect(line).toContain('"commit" means commit files under /p/apps/notes-app, never files elsewhere');
+  });
 });

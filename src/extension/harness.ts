@@ -591,7 +591,8 @@ export function folderLine(root: string): string {
   return (
     `Already in ${root}. Run commands bare — never prefix \`cd ${root} &&\`.\n` +
     `This folder IS the subject: every task and message here is about code under ${root}. ` +
-    'Harness/tracker rules from parent CLAUDE.md files describe the tool you run, not the app you work on.'
+    'Harness/tracker rules from parent CLAUDE.md files describe the tool you run, not the app you work on.\n' +
+    `USER RULES COVER THIS FOLDER ONLY: every rule from the tracker (standing context, moment rules) is about ${root} and nothing outside it — "commit" means commit files under ${root}, never files elsewhere.`
   );
 }
 

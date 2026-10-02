@@ -126,6 +126,7 @@ import {
   isScopeTag,
   laneTag,
   LANE_TAGS,
+  MOMENT_TAGS,
   type GuidanceLane,
   type GuidanceMoment,
   rankTopicsFor,
@@ -2386,21 +2387,24 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
   const byTag = groupTopicEntriesByTag(await listAllTopicEntries(db));
   const tags = [...byTag.keys()].sort();
   return [
-    '  TAGS — reuse first. Test each candidate: would agent about to do this kind of work look',
-    '    under it, and does it keep unrelated rules out?',
-    '    Give rule SEVERAL tags when it governs several subjects agent would look under',
-    '    separately ("Touch targets are 44px or larger" is both "ui" and "a11y");',
-    '    task carrying any of them is briefed with it. One tag when one subject covers it.',
+    '  TAGS — reuse first. ONE subject tag per rule: the one agent about to do this work looks',
+    '    under. Test it: would that agent look there, and does it keep unrelated rules out?',
+    '    Second tag only when rule governs two subjects worked on separately ("Touch targets',
+    '    are 44px or larger" is "ui" and "a11y"). Never synonyms side by side: "ui"+"ux",',
+    '    "vcs"+"jujutsu", "test"+"tdd"+"testing" are ONE subject — use tag below, or one word.',
     '    New tag is lowercase-hyphenated, one subject, broad enough to gather more rules: "test",',
     '    not "blackbox-test-for-login", not "code". Flat: no "/" — rule about one area\'s UI',
     '    carries both tags ("mobile-app", "ui"). Never vague ("misc", "important",',
-    '    "general"), never about index ("rule", "topic", "guidance"), never plural',
-    '    twin of tag below.',
+    '    "general", "decision", "workflow"), never kind of task ("bug", "feature": rule for',
+    '    every one goes under "all-work"), never about index ("rule", "topic", "guidance"),',
+    '    never twin of tag below.',
+    '  SCOPE — rule covers only folder holding this .guide. Write it for that folder: "commit"',
+    '    = commit files under it.',
     '  TITLE — first line, 100 characters at most: rule itself as declarative statement',
     '    ("Tests are black-box only"), never heading ("Testing", "About tests").',
     '  RULE — lines under title: what to do and when it applies, with user\'s reason',
     '    when they gave one. Imperative and checkable, in user\'s terms; add nothing they did',
-    '    not say.',
+    '    not say. One rule once: same instruction split over two entries is one entry.',
     tags.length === 0
       ? '  Index has no tags yet — every tag you send is new.'
       : '  Tags in index — entries · first title:',
@@ -2414,6 +2418,9 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '    "all-work" — briefed to every worker before it starts any task, whatever its tags. Rule',
     '    for how to do ALL work ("write tests first for every feature or bug fix") goes here,',
     '    not subject tag such as "test": worker on task not tagged "test" never reads that.',
+    `  Moment tags limit rule to one point of task run: ${MOMENT_TAGS.map(t => `"${t}"`).join(', ')}.`,
+    '    Alone, read by every task at that moment — never add "all-work" or subject synonyms to',
+    '    reach more tasks ("commit your work before finishing" is "moment/end" alone).',
     `  Lane tags limit rule to one kind of worker: ${LANE_TAGS.map(t => `"${t}"`).join(', ')}.`,
     '    Alone, briefed to every worker of that lane ("lane/triage": "every AC names its proof");',
     '    beside subject tag, only to that lane\'s workers on tasks carrying subject.',
@@ -12807,7 +12814,7 @@ async function runMoment(db: Surreal, state: StepState): Promise<number> {
   console.log(stepLine({ ...base, tags, ...(ids.length > 0 ? { topicIds: ids } : {}) }));
   console.log('');
   if (ids.length > 0) {
-    console.log(`USER RULES, ${MOMENT_NAME[at]} — in full:`);
+    console.log(`USER RULES, ${MOMENT_NAME[at]} — in full. Each covers only folder holding this .guide ("commit" = files under it):`);
     for (const line of rules.filter(r => ids.includes(shortId(r.id))).flatMap(topicEntryLines)) console.log(line);
     console.log(`Do each. All addressed → ${doneCall}`);
     return 0;
@@ -12823,7 +12830,7 @@ async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLa
   const carried = await listTopicEntriesForTags(db, briefTopicTags(task.tags ?? [], lane), { lane });
   if (carried.length === 0) return [];
   return [
-    `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with (and "all-work", briefed on every task, and "${laneTag(lane)}", briefed to every ${lane} worker), and what index holds under them. These are rules, patterns and answers already given: act on them as part of ask, and do not ask to be told them again.`,
+    `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with (and "all-work", briefed on every task, and "${laneTag(lane)}", briefed to every ${lane} worker), and what index holds under them. These are rules, patterns and answers already given: act on them as part of ask, and do not ask to be told them again. Each covers only folder holding this .guide.`,
     ...carried.flatMap(({ tag, entries }) => [
       `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
       ...entries.flatMap(topicEntryLines),
@@ -13073,6 +13080,22 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
 
   // Authoring — append one entry under the tag(s).
   if (typeof state.text === 'string' && state.text.trim() !== '') {
+    // Refuses a twin of an existing tag (`testing` beside `test`), so this page cannot split one
+    // subject in two. Other shapes stay open: context here is filed under task tags verbatim,
+    // and those may carry a "/" (`tracker/prose`).
+    const existing = (await listTopicTags(db)).map(t => t.tag);
+    const known = [...existing];
+    for (const tag of tags) {
+      const picked = pickRuleTag(tag, known);
+      if ('refused' in picked && picked.twin)
+        return promptError(
+          { page: 'topic', ...tagArg, text: state.text },
+          `${picked.refused} Nothing was filed.`,
+          `Tags index carries: ${existing.map(t => `"${t}"`).join(', ')}.`,
+          '{"help":"topic"} = per-tag index of reusable context.',
+        );
+      if (!known.includes(tag)) known.push(tag);
+    }
     const { entry, created } = await addTopicEntry(db, { tags, text: state.text });
     console.log(
       created
@@ -14543,15 +14566,18 @@ const HELP_TOPICS: Record<string, string> = {
     'you judge skill by its description, and read tag\'s titles before you set it.\n' +
     'Writing APPENDS — second entry under tag never overwrites first, and re-sending\n' +
     'identical text writes nothing twice. Text comes back exactly as authored, never clamped.\n' +
-    'ONE ENTRY, SEVERAL TAGS: rule that governs several subjects carries each of them, and\n' +
-    'task carrying any of them is briefed with it once. Every title and entry is shown with\n' +
+    'ONE SUBJECT TAG PER ENTRY by default. Second tag only when rule governs two subjects\n' +
+    'worked on separately; task carrying either is briefed with it once. Never synonyms side\n' +
+    'by side ("ui"+"ux", "vcs"+"jujutsu", "test"+"tdd"): one subject, one tag. Every title and entry is shown with\n' +
     'ALL its tags: skip one found through tag whose other tags say it is not your subject.\n' +
     'Tag it way TASKS are tagged and spell it identically (e.g. "ui"):\n' +
     'tag is stored verbatim so it matches task\'s own tags.\n' +
     'PICK TAG: REUSE one index already carries ({"page":"topic"}) before coining one.\n' +
     'new tag is lowercase-hyphenated, one subject, broad enough to gather more rules ("test",\n' +
     'not "blackbox-test-for-login"), flat — no "/"; rule for one area carries area tag too.\nNever vague ' +
-    '("misc", "important") or about index itself ("rule", "topic").\n' +
+    '("misc", "important", "decision", "workflow"), kind of task ("bug", "feature" — rule for\n' +
+    'every one goes under "all-work"), or about index itself ("rule", "topic").\n' +
+    'SCOPE: entry covers only folder holding this .guide — "commit" = commit files under it.\n' +
     'WRITE TEXT: first line short declarative title ("Tests are black-box only") — it is\n' +
     'what reader scanning index sees — then full rule below it, unless title says it all.\n' +
     'NOT {"page":"discovery"}, which\n' +
@@ -14564,7 +14590,9 @@ const HELP_TOPICS: Record<string, string> = {
     'Set is fixed in code; nobody coins new one.\n' +
     `LANE TAGS (${LANE_TAGS.map(t => `"${t}"`).join(', ')}) limit entry to workers of one lane:\n` +
     'alone, every worker of that lane is briefed with it; beside subject tag, only that\n' +
-    'lane\'s workers on tasks carrying subject. No lane tag = any lane. Fixed in code too.',
+    'lane\'s workers on tasks carrying subject. No lane tag = any lane. Fixed in code too.\n' +
+    `MOMENT TAGS (${MOMENT_TAGS.map(t => `"${t}"`).join(', ')}) limit entry to one point of task run:\n` +
+    'alone, every task reads it at that moment — no "all-work" beside it. Fixed in code too.',
 
   'delete-context':
     'Remove ONE row from shared context table (what {"page":"discovery"} writes when it is\n' +
