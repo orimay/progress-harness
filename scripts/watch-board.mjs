@@ -89,7 +89,7 @@ const args = editorLaunchArgs({
   workspace: WORKSPACE,
 });
 
-// `open -g -n` starts a new instance without bringing it to the foreground, so the user's editor
+// `open -g -j -n` starts a new, hidden instance without bringing it to the foreground, so the user's editor
 // keeps focus for the whole run
 console.error('[watch-board] launching VS Code...');
 spawn('open', ['-g', '-j', '-n', '-a', CODE_APP, '--args', ...args], {

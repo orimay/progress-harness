@@ -65,7 +65,7 @@ describe('editor launch', () => {
 
     const watchBoard = readFileSync(join(scripts, 'watch-board.mjs'), 'utf8');
     expect(watchBoard).toContain('makeIsolatedProfile()');
-    expect(watchBoard).toMatch(/spawn\('open', \['-g', '-n', '-a', CODE_APP, '--args', \.\.\.args\]/);
+    expect(watchBoard).toMatch(/spawn\('open', \['-g', '-j', '-n', '-a', CODE_APP, '--args', \.\.\.args\]/);
     expect(watchBoard).not.toContain('bringToFront');
     expect(watchBoard).toMatch(/const args = editorLaunchArgs\(/);
   });
