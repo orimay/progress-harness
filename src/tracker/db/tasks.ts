@@ -1568,19 +1568,21 @@ export function isDeferred(task: TaskRecord, now = Date.now()): boolean {
  * itself once none of its children yielded a leaf. A task qualifies as the leaf iff its own
  * state is `open` AND none of its direct children are `open`/`in_progress`/`feedback` or
  * question-parked (a non-open parent never qualifies itself, but its open children are still
- * visited — DFS still recurses into a non-open parent's children).
+ * visited — DFS still recurses into a non-open parent's children). `skip` refuses a task that
+ * would otherwise qualify, so the walk goes on to the next one.
  */
 function dfsLeaf(
   task: TaskRecord,
   byParent: Map<string, TaskRecord[]>,
   priorities: Map<string, number>,
   byId: Map<string, TaskRecord>,
+  skip?: (task: TaskRecord) => boolean,
 ): null | TaskRecord {
   if (prunesSubtree(task, byId)) return null;
 
   const children = sortSiblings(byParent.get(task.id.toString()) ?? [], priorities);
   for (const child of children) {
-    const leaf = dfsLeaf(child, byParent, priorities, byId);
+    const leaf = dfsLeaf(child, byParent, priorities, byId, skip);
     if (leaf) return leaf;
   }
 
@@ -1589,7 +1591,7 @@ function dfsLeaf(
   // childless one — it must not be stranded `open` with no route back to it just because it once
   // had subtasks. Using the same predicate as completion keeps the two in lockstep: dfsLeaf never
   // hands out a task completion would immediately refuse for a still-pending child.
-  if (task.state === 'open' && pendingChildren(children).length === 0) return task;
+  if (task.state === 'open' && pendingChildren(children).length === 0 && !skip?.(task)) return task;
   return null;
 }
 
@@ -1599,23 +1601,30 @@ function dfsLeaf(
  * pruning any subtree whose root is blocked; the first `open` task with no open/in-progress
  * children is the next leaf. Only non-archived tasks are considered.
  */
-export async function nextLeaf(db: Surreal): Promise<null | TaskRecord> {
+export async function nextLeaf(
+  db: Surreal,
+  skip?: (task: TaskRecord) => boolean,
+): Promise<null | TaskRecord> {
   const tasks = await selectionForest(db);
   // An archived blocker still has to be RESOLVABLE, or its dependent reads as waiting on a missing
   // id forever — that is why the whole table used to be read and only then filtered. `withBlockers`
   // fetches exactly those blockers by key instead, so the archived rows nothing points at stay
   // where they are.
-  return foldNextLeaf(tasks, await withBlockers(db, tasks));
+  return foldNextLeaf(tasks, await withBlockers(db, tasks), skip);
 }
 
 /**
  * The JS half of `nextLeaf`, over a forest somebody else read (see `foldCounts` for why). `blockers`
  * is the forest plus whatever `blocked_by` points at outside it — rows in both are harmless.
  */
-export function foldNextLeaf(forest: TaskRecord[], blockers: TaskRecord[]): null | TaskRecord {
+export function foldNextLeaf(
+  forest: TaskRecord[],
+  blockers: TaskRecord[],
+  skip?: (task: TaskRecord) => boolean,
+): null | TaskRecord {
   const byId = indexById([...forest, ...blockers]);
   const byParent = groupByParent(forest);
-  return pickLeaf(byParent, subtreePriorities(byParent), byId);
+  return pickLeaf(byParent, subtreePriorities(byParent), byId, skip);
 }
 
 /** The whole-tree walk behind `nextLeaf`, split out so the start-side ban can ask the same
@@ -1624,9 +1633,10 @@ function pickLeaf(
   byParent: Map<string, TaskRecord[]>,
   priorities: Map<string, number>,
   byId: Map<string, TaskRecord>,
+  skip?: (task: TaskRecord) => boolean,
 ): null | TaskRecord {
   for (const root of sortSiblings(byParent.get(ROOT_KEY) ?? [], priorities)) {
-    const leaf = dfsLeaf(root, byParent, priorities, byId);
+    const leaf = dfsLeaf(root, byParent, priorities, byId, skip);
     if (leaf) return leaf;
   }
   return null;

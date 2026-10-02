@@ -529,11 +529,16 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * something that is — and an in-progress task is skipped when a question parks it too. The lane
    * says which, so the reader knows whether to answer a question or to wait.
    */
-  const whyNothingServable = async (db: Surreal): Promise<string> => {
-    const live = await listActiveTasks(db);
-    if (live.length === 0)
-      return 'the tracker holds no unfinished task — waiting on the live subscription';
-    const byId = new Map(live.map(t => [t.id.toString(), t]));
+  const whyNothingServable = async (db: Surreal, except?: string): Promise<string> => {
+    const all = await listActiveTasks(db);
+    // `except` is the capped task, already named in the line this one follows.
+    const live = all.filter(t => t.id.toString() !== except);
+    if (live.length === 0) {
+      return except === undefined
+        ? 'the tracker holds no unfinished task — waiting on the live subscription'
+        : 'no other unfinished task';
+    }
+    const byId = new Map(all.map(t => [t.id.toString(), t]));
     const of = (state: string): TaskRecord[] => live.filter(t => t.state === state);
     // `questions` is a STATE, not a flag: the schema event moves a task there the moment it carries
     // an unanswered question, so a parked task is never `open` and counting `open` alone found one
@@ -559,6 +564,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       why.push(`${of('validating').length} waiting on the validate lane`);
     if (of('feedback').length > 0) why.push(`${of('feedback').length} in feedback`);
     const counted = live.length === 1 ? '1 unfinished task' : `${live.length} unfinished tasks`;
+    if (except !== undefined) return `the other ${counted}, none servable: ${why.join(', ')}`;
     return `${counted}, none servable: ${why.join(', ')} — waiting on the live subscription`;
   };
 
@@ -692,8 +698,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       if (!claim) return active;
       passedOver = { id: String(active.id), claim };
     }
-    const leaf = await nextLeaf(db);
-    if (!leaf || deps.heldOut?.(String(leaf.id)) || atCap(leaf)) return null;
+    // The cap is a SKIP in the walk, not a stop: an open capped task first in order would
+    // otherwise hide every task behind it (msg:1zrw68x3krxof1bhk3ht, 103 waiting).
+    const leaf = await nextLeaf(db, atCap);
+    if (!leaf || deps.heldOut?.(String(leaf.id))) return null;
     // An OPEN task can carry a live worker too: a task set back to open by hand while its worker
     // winds down, and a hand-started `claude` is in no lane at all.
     const claim = liveWorkerOn(leaf);
@@ -745,7 +753,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
           setState(
             TaskState.supervised,
             `${capped.id} was dispatched ${cap.max} times within ${waitInWords(cap.windowMs)} — ` +
-              `leaving it alone, trying it again in ${waitInWords(capped.until - Date.now())}`,
+              `leaving it alone, trying it again in ${waitInWords(capped.until - Date.now())}; ` +
+              (await whyNothingServable(db, capped.id)),
           );
           lookAgainIn(capped.until - Date.now());
           return;

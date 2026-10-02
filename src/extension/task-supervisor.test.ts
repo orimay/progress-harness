@@ -1461,6 +1461,60 @@ describe('one task is dispatched at most a set number of times per hour', () => 
     await sup.stop();
   });
 
+  it('serves the open task behind an open capped one', async () => {
+    // msg:1zrw68x3krxof1bhk3ht, 2026-10-02: "says task done, yet supervision, and no next task
+    // gets picked" — the capped task was handed back open, first in walk order, 103 waiting.
+    const stuck = await insertTask(db, { title: 'keeps coming back', summary: 'stuck' }, NO_EMBED);
+    const other = await insertTask(db, { title: 'other work', summary: 'other' }, NO_EMBED);
+    const seen: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        seen.push(String(next.id));
+        if (String(next.id) === String(other.id))
+          await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        else await updateTaskFields(db, next.id, { state: 'open' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 2, windowMs: 3_600_000 },
+    });
+    sup.start();
+    await until(() => seen.includes(String(other.id)));
+    expect(seen).toEqual([String(stuck.id), String(stuck.id), String(other.id)]);
+    await sup.stop();
+  });
+
+  it('names why the other waiting tasks are not servable beside the capped one', async () => {
+    const stuck = await insertTask(db, { title: 'keeps coming back', summary: 'stuck' }, NO_EMBED);
+    const blocker = await insertTask(
+      db,
+      { title: 'parked blocker', summary: 'blocker', state: 'in_progress' },
+      NO_EMBED,
+    );
+    await insertTask(
+      db,
+      { title: 'waits on it', summary: 'waits', blocked_by: [blocker.id] },
+      NO_EMBED,
+    );
+    const states: { detail: string; state: TaskState }[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        await updateTaskFields(db, next.id, { state: 'open' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 1, windowMs: 3_600_000 },
+      heldOut: id => id === String(blocker.id),
+      onState: (state, detail) => void states.push({ detail, state }),
+    });
+    sup.start();
+    await until(() => states.some(s => s.state === TaskState.supervised));
+    const line = states.find(s => s.state === TaskState.supervised)?.detail ?? '';
+    expect(line).toContain(`${String(stuck.id)} was dispatched 1 times`);
+    expect(line).toContain('1 blocked by unfinished work');
+    await sup.stop();
+  });
+
   it('serves the task again once its oldest dispatch leaves the window', async () => {
     const stuck = await insertTask(
       db,
