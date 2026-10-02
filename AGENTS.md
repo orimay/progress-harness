@@ -14,7 +14,7 @@ A change here does nothing the user sees until the bundle is rebuilt and the win
 
 ## Committing here
 
-Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path. The VCS recipe (jj, the fileset trap, the path-verifying helpers, signing) is the workspace's, in the workspace root `AGENTS.md`, *Committing*.
+Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path. The VCS recipe (jj, the fileset trap, the path-verifying helpers, signing) is the workspace's, in the workspace root `AGENTS.md`, _Committing_.
 
 ## Watching the Board during development
 
@@ -156,6 +156,8 @@ The script `scripts/watch-board.mjs` automates the entire flow:
 ```sh
 ~/.vite-plus/bin/node scripts/watch-board.mjs [--workspace /tmp/ph-ws] [--port 9345]
 ```
+
+Run it without `--workspace` in acceptance checks: it then uses its own temporary workspace. A `--workspace` whose `.guide/port` daemon is listening (the live harness folder) is refused up front, since a dev host there runs a second extension against the live tracker.
 
 It needs Node 22 or newer (global `fetch` and `WebSocket`) and refuses older ones up front. Bare `node` on this machine may be `/usr/local/bin/node` v16; `~/.vite-plus/bin/node` is v22.
 

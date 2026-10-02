@@ -57,6 +57,32 @@ try {
   // Port is free, continue
 }
 
+// The tracker daemon of a passed-in workspace may already be running; cleanup leaves that one alone
+const portFile = resolve(WORKSPACE, '.guide', 'port');
+const readPort = () => (existsSync(portFile) ? readFileSync(portFile, 'utf8').trim() : undefined);
+const priorPort = OWN_WORKSPACE ? undefined : readPort();
+
+// A workspace whose daemon is listening is one a live harness serves: a dev host there runs a second
+// extension against that tracker, and a check doing so took the live harness down (2026-10-02 04:39).
+// Refuse it before launching or seeding anything.
+if (priorPort !== undefined) {
+  let listening = false;
+  try {
+    listening =
+      execFileSync('lsof', ['-ti', `tcp:${priorPort}`, '-sTCP:LISTEN'], {
+        encoding: 'utf8',
+      }).trim() !== '';
+  } catch {
+    // No daemon listening
+  }
+  if (listening) {
+    console.error(
+      `FAIL: ${WORKSPACE} is served by a live tracker daemon (port ${priorPort}); run without --workspace for a temporary one`,
+    );
+    process.exit(1);
+  }
+}
+
 // Trap 11+12: Seed workspace with fake profile to avoid real agent spawns
 // A passed-in workspace gets back exactly what it held before: the seeded file is removed, or the
 // user's own settings are restored, on every exit path.
@@ -74,11 +100,6 @@ const settings = {
   'progressHarness.opencodeBin': '/usr/bin/false',
 };
 writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
-
-// The tracker daemon of a passed-in workspace may already be running; cleanup leaves that one alone
-const portFile = resolve(WORKSPACE, '.guide', 'port');
-const readPort = () => (existsSync(portFile) ? readFileSync(portFile, 'utf8').trim() : undefined);
-const priorPort = OWN_WORKSPACE ? undefined : readPort();
 
 // Trap 2: Must unset ELECTRON_RUN_AS_NODE or VS Code complains about --user-data-dir
 const args = editorLaunchArgs({
