@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -209,7 +210,10 @@ function warmMarker(dir: string): string {
 
 /** The rsync arguments and stdin for this tree — one definition for the foreground sync and the
  *  background warmer alike. */
-function syncCommand(root: string, dir: string): { args: string[]; input?: string } {
+function syncCommand(
+  root: string,
+  dir: string,
+): { args: string[]; files: null | string[]; input?: string } {
   const files = trackedFiles(root);
   const args = [
     '-a',
@@ -218,7 +222,7 @@ function syncCommand(root: string, dir: string): { args: string[]; input?: strin
     `${root}/`,
     `${dir}/`,
   ];
-  return { args, input: files ? `${files.join('\n')}\n` : undefined };
+  return { args, files, input: files ? `${files.join('\n')}\n` : undefined };
 }
 
 /**
@@ -228,7 +232,7 @@ function syncCommand(root: string, dir: string): { args: string[]; input?: strin
  */
 function syncCopy(root: string, dir: string, budgetMs: number): boolean {
   mkdirSync(dir, { recursive: true });
-  const { args, input } = syncCommand(root, dir);
+  const { args, files, input } = syncCommand(root, dir);
   const r = spawnSync('rsync', args, {
     cwd: root,
     encoding: 'utf8',
@@ -237,9 +241,37 @@ function syncCopy(root: string, dir: string, budgetMs: number): boolean {
     maxBuffer: 32 * 1024 * 1024,
   });
   if (r.error || r.status !== 0) return false;
+  if (files) pruneUnlisted(dir, files);
   linkModules(root, dir);
   stampTreeBoundary(dir);
   return true;
+}
+
+/**
+ * A FILE DELETED FROM THE TREE IS DELETED FROM THE COPY.
+ *
+ * `--delete` cannot do it on the git path: with `--files-from` rsync does not recurse, and it only
+ * deletes inside directories it recurses into. So the copy kept every file ever removed from the
+ * tree, and a check ran a test file that no longer existed and failed on it (`stale-host.test.ts`,
+ * task 6f619b8uls737k5l0q0t). Anything the file list does not name goes, except the `.git`
+ * boundary stamp and the `node_modules` links, which are the copy's own and are made after this.
+ */
+function pruneUnlisted(dir: string, files: string[]): void {
+  const listed = new Set(files);
+  const dirs = new Set<string>();
+  for (const file of files)
+    for (let at = file.lastIndexOf('/'); at > 0; at = file.lastIndexOf('/', at - 1))
+      dirs.add(file.slice(0, at));
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      if (listed.has(path)) continue;
+      if (path === '.git' || (entry.name === 'node_modules' && entry.isSymbolicLink())) continue;
+      if (entry.isDirectory() && dirs.has(path)) walk(path);
+      else rmSync(join(dir, path), { recursive: true, force: true });
+    }
+  };
+  walk('');
 }
 
 /**

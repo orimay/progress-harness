@@ -187,6 +187,26 @@ describe('runCheckSomewhere', () => {
     expect(second.output).toBe('second');
   });
 
+  it('drops a file deleted from a git tree on the next sync, keeping its links and boundary', () => {
+    // A copy synced from git's file list kept every file ever deleted from the tree, so a check
+    // ran a test file that no longer existed and failed on it (stale-host.test.ts, 2026-10-02).
+    const root = tree();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+    mkdirSync(join(root, 'src', 'gone'), { recursive: true });
+    writeFileSync(join(root, 'src', 'gone', 'old.test.ts'), 'x');
+    writeFileSync(join(root, 'src', 'old.ts'), 'x');
+    const first = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    expect(existsSync(join(first.cwd, 'src', 'old.ts'))).toBe(true);
+    rmSync(join(root, 'src', 'old.ts'));
+    rmSync(join(root, 'src', 'gone'), { recursive: true });
+    const second = runCheckSomewhere('ls -A src && node -e "require(\'left-pad\')"', root, 30_000);
+    expect(second.cwd).toBe(first.cwd);
+    expect(second.ok).toBe(true);
+    expect(second.output).toBe('a.txt');
+    expect(existsSync(join(second.cwd, '.git'))).toBe(true);
+  });
+
   it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {
     // The hole this closes: `tree()` builds a root with no `.guide/`, and the copy pool creates
     // one on the way to `checkspace/`. Without the stamp the folder is plain, so the rsynced copy
