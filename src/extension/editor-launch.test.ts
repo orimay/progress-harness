@@ -11,8 +11,8 @@ import * as launch from '../../scripts/editor-launch.mjs';
  * stay out of it and nothing asks them to sign in. USER REPORT, 2026-10-02: "when you launch
  * editors, it interferes with my work, asks to sign in".
  */
-const { CODE_BIN, editorLaunchArgs, makeIsolatedProfile } = launch as {
-  CODE_BIN: string;
+const { CODE_APP, editorLaunchArgs, makeIsolatedProfile } = launch as {
+  CODE_APP: string;
   editorLaunchArgs: (o: Record<string, unknown>) => string[];
   makeIsolatedProfile: () => { userDataDir: string; extensionsDir: string };
 };
@@ -58,14 +58,15 @@ describe('editor launch', () => {
   it('is the only way a script here starts the editor binary', () => {
     const launchers = readdirSync(scripts).filter(name => {
       const path = join(scripts, name);
-      return existsSync(path) && name.includes('.') && readFileSync(path, 'utf8').includes('MacOS/Code');
+      return existsSync(path) && name.includes('.') && readFileSync(path, 'utf8').includes('Visual Studio Code.app');
     });
     expect(launchers).toEqual(['editor-launch.mjs']);
-    expect(CODE_BIN).toMatch(/MacOS\/Code$/);
+    expect(CODE_APP).toMatch(/Visual Studio Code\.app$/);
 
     const watchBoard = readFileSync(join(scripts, 'watch-board.mjs'), 'utf8');
     expect(watchBoard).toContain('makeIsolatedProfile()');
-    expect(watchBoard).toMatch(/spawn\(CODE_BIN, args/);
+    expect(watchBoard).toMatch(/spawn\('open', \['-g', '-n', '-a', CODE_APP, '--args', \.\.\.args\]/);
+    expect(watchBoard).not.toContain('bringToFront');
     expect(watchBoard).toMatch(/const args = editorLaunchArgs\(/);
   });
 });

@@ -11,9 +11,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
-// Trap 9: The binary is named `Code`, not `Electron`
-// Trap 3: Launch the binary directly, not via the `code` CLI
-export const CODE_BIN = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+// Trap 3: Launch the app itself (`open -a`), not via the `code` CLI
+export const CODE_APP = '/Applications/Visual Studio Code.app';
 
 /** User settings of the throwaway profile: nothing in it asks for an account, an update or a
  *  first-run walkthrough. */

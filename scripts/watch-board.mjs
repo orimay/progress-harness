@@ -21,7 +21,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CODE_BIN, editorLaunchArgs, makeIsolatedProfile } from './editor-launch.mjs';
+import { CODE_APP, editorLaunchArgs, makeIsolatedProfile } from './editor-launch.mjs';
 
 // Global `fetch` arrived in Node 18 and global `WebSocket` in Node 22. Without them the readiness
 // probe throws every second and the run only fails at the launch timeout, so refuse up front.
@@ -89,8 +89,10 @@ const args = editorLaunchArgs({
   workspace: WORKSPACE,
 });
 
+// `open -g -n` starts a new instance without bringing it to the foreground, so the user's editor
+// keeps focus for the whole run
 console.error('[watch-board] launching VS Code...');
-spawn(CODE_BIN, args, {
+spawn('open', ['-g', '-j', '-n', '-a', CODE_APP, '--args', ...args], {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
   stdio: 'ignore',
   detached: false,
@@ -222,7 +224,6 @@ async function waitForReady() {
 const targetList = await waitForReady();
 
 // Open the Board: activation is lazy, so manually click the activity bar item
-// Trap 6: Must call Page.bringToFront on the workbench target before clicks work
 const workbench = targetList.find(
   t => t.type === 'page' && t.title?.includes('[Extension Development Host]'),
 );
@@ -265,11 +266,8 @@ async function cdpEval(wsUrl, expression) {
         });
       };
 
-      // Trap 6: Page.bringToFront required before clicks work. Webview (iframe) targets reject
-      // it as not top-level; they need no focus, so that error is ignored.
-      send('Page.bringToFront')
-        .catch(() => {})
-        .then(() => send('Runtime.enable'))
+      // A JS `.click()` needs no window focus, so the dev host is never brought to the front
+      send('Runtime.enable')
         // Trap 13: Use `var` or IIFE to avoid global scope pollution across calls
         .then(() =>
           send('Runtime.evaluate', {
