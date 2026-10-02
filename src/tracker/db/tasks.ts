@@ -281,23 +281,14 @@ function sameParent(a: RecordId<'task'> | undefined, b: RecordId<'task'> | undef
 }
 
 /**
- * Tail slot for a new child of `parent` — the highest sibling `sort_order` plus one, read as ONE
- * row instead of scanning the table and filtering it in JS. `WHERE parent = $parent` hits the
- * `task_parent` index, and a BOUND `undefined` compares equal to `NONE` (measured), so the root
- * case needs no second query text.
- *
- * Deliberately `ORDER BY … DESC LIMIT 1` and NOT `math::max(sort_order) … GROUP ALL`: `GROUP ALL`
- * emits a row even when nothing matched, and `math::max` over that empty group is **-Infinity**,
- * which the next write then fails to coerce ("Expected `int` but found `-Infinity`") — i.e. every
- * FIRST child of any parent. The top-1 read returns no row at all in that case, which is the
- * honest shape, and `-1 + 1 = 0` reproduces the first slot the old `reduce` seed gave.
+ * Slot for a new task: its creation time in ms. Every sibling set then walks in creation order by
+ * default, so new work queues behind everything already filed — including work that is blocked,
+ * deferred or parked on a question when it lands — and a task moved under another parent keeps
+ * its creation slot there. The `reorder` page renumbers live siblings 0..n, which keeps an
+ * explicit order ahead of anything filed later.
  */
-async function nextSortOrder(db: Surreal, parent: RecordId<'task'> | undefined): Promise<number> {
-  const [rows] = await db.query<[number[]]>(
-    'SELECT VALUE sort_order FROM task WHERE parent = $parent ORDER BY sort_order DESC LIMIT 1',
-    { parent },
-  );
-  return (rows?.[0] ?? -1) + 1;
+function nextSortOrder(): number {
+  return Date.now();
 }
 
 /** `embedding`'s HNSW index (`schema.ts`'s `task_embedding`) enforces `DIMENSION 384` on every
@@ -382,8 +373,7 @@ export function taskCreateSet(
 }
 
 /**
- * Insert a task. `sort_order` is assigned as max(sibling sort_order)+1 — siblings share the
- * same `parent`, or are root tasks when `parent` is omitted; the first sibling gets 0.
+ * Insert a task. `sort_order` is its creation time in ms (see `nextSortOrder`).
  * The embedding is computed from `embeddingText()` over the SAME five fields the enrichment path
  * uses (title/summary/tags/acs/dx_notes) before the write, so a task created WITH an AC or a
  * constraints note (e.g. `extract`) is embedded from the same text it would have had if that AC
@@ -409,7 +399,7 @@ export async function insertTask(
       },
       options.embedFn,
     ));
-  const sortOrder = await nextSortOrder(db, fields.parent);
+  const sortOrder = nextSortOrder();
 
   const { setClauses, params } = taskCreateSet(fields, {
     sortOrder,

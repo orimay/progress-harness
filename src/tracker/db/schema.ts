@@ -928,7 +928,7 @@ const SCHEMA_DDL = `
     -- disagree. See TaskState in this file for the full rationale.
   DEFINE FIELD IF NOT EXISTS parent      ON task TYPE option<record<task>>
     REFERENCE ON DELETE UNSET;   -- safety net; in practice children are deleted recursively by the db.ts helper first
-  DEFINE FIELD IF NOT EXISTS sort_order  ON task TYPE int DEFAULT 0;          -- db.ts assigns max(sibling sort_order)+1 on insert
+  DEFINE FIELD IF NOT EXISTS sort_order  ON task TYPE int DEFAULT 0;          -- tasks.ts assigns creation time in ms on insert
   DEFINE FIELD IF NOT EXISTS summary     ON task TYPE string;                 -- ~10 words; display + embedding
   DEFINE FIELD IF NOT EXISTS tags        ON task TYPE array<string> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS original    ON task TYPE option<string>;         -- verbatim user message
