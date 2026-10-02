@@ -126,4 +126,39 @@ describe('the page the Discard button sends', () => {
     },
     TEST_TIMEOUT_MS,
   );
+
+  it(
+    'discards every subtask with it, at any depth, and leaves a done one done',
+    () => {
+      const result = step(
+        ['{"page":"state","task":"tskdtree001","to":"archive"}'],
+        [
+          { fixedId: 'tskdtree001', title: 'the umbrella', summary: 'umbrella' },
+          { fixedId: 'tskdtree002', title: 'a child', summary: 'child', parentIndex: 0 },
+          { fixedId: 'tskdtree003', title: 'a grandchild', summary: 'grandchild', parentIndex: 1 },
+          {
+            fixedId: 'tskdtree004',
+            title: 'a great-grandchild',
+            summary: 'great-grandchild',
+            parentIndex: 2,
+          },
+          {
+            fixedId: 'tskdtree005',
+            title: 'a finished child',
+            summary: 'finished',
+            parentIndex: 0,
+            state: 'done',
+          },
+        ],
+      );
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('3 subtask(s) discarded with it');
+      const stdout = result.stdout ?? '';
+      for (const sid of ['tskdtree001', 'tskdtree002', 'tskdtree003', 'tskdtree004'])
+        expect(task(stdout, sid).state).toBe('archived');
+      expect(task(stdout, 'tskdtree005').state).toBe('done');
+    },
+    TEST_TIMEOUT_MS,
+  );
 });

@@ -165,14 +165,15 @@ describe('the completion gate is not opened for anyone else', () => {
     );
   });
 
-  it('keeps the two gates that would lose something, and lands through `completeTask`', () => {
-    // An unanswered question is a decision waiting on the user; a standing subtask is work a
-    // parent must not be called finished over. `completeTask` is what strips the finished id out
-    // of every dependent's `blocked_by` — a bare `setTaskState` would leave them pointing at it.
+  it('keeps the gate that would lose something, and lands through `completeTask`', () => {
+    // An unanswered question, on the task or a subtask, is a decision waiting on the user; standing
+    // subtasks are finished with the parent (user-finish.test.ts). `completeTask` is what strips the
+    // finished id out of every dependent's `blocked_by` — a bare `setTaskState` would leave them
+    // pointing at it.
     expect(stepPage).toContain(
       '`${sid} has ${openQuestions} unanswered question(s) — closing it would lose the decision they are waiting on.`',
     );
-    expect(stepPage).toContain('`${sid} has ${unfinished.length} unfinished subtask(s): ` +');
+    expect(stepPage).toContain('`${sid} has ${asking.length} subtask(s) with unanswered questions: ` +');
     expect(stepPage).toContain(
       'await completeTask(db, task.id, { landDone: true });',
     );

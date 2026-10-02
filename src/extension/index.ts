@@ -4346,6 +4346,7 @@ async function discardTask(taskId: string): Promise<void> {
     'Discard',
     taskId,
     'It is archived: off the board, out of every lane, and no worker will be given it. ' +
+      'Its unfinished subtasks are discarded with it. ' +
       'Nothing is deleted — its work log and history are kept, and an agent can reopen it with ' +
       `{"page":"state","task":"${shortTaskId(taskId) ?? taskId}","to":"open"}.`,
     'Discard task',
@@ -4480,7 +4481,7 @@ function taskLabel(taskId: string): string {
  *
  * Which control a row is offered is decided in the webview (`TaskRow.vue`), off the same state the
  * pill is painted from. The page's own refusals still stand behind that — a task with an open
- * question cannot be finished, a parent cannot be finished over standing subtasks — and travel
+ * question, on it or a subtask, cannot be finished — and travel
  * back through `intentFailed` into the board's error banner.
  *
  * The press costs a confirm, and the confirm does not cost a wait: each handler posts the sender's
@@ -4502,7 +4503,8 @@ async function finishTask(
     'Mark done',
     taskId,
     'It is marked finished as YOUR ruling: no check is run and no criterion is verified, and the ' +
-      'task records it that way. A finished task is never given to a worker again.',
+      'task records it that way. Its unfinished subtasks are marked done with it. A finished ' +
+      'task is never given to a worker again.',
     'Mark done',
   );
   if (!confirmed) return;

@@ -8407,9 +8407,9 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
  * already-done refusal and every receipt that quotes a task's verification will print back.
  *
  * It lands on `done` and not `validating`: a validator exists to re-check a WORKER's claim, and
- * there is no claim here to re-check. The two gates it does keep are the two that would LOSE
- * something — an unanswered question is a decision the user was about to make, and an unfinished
- * subtask is work still standing under a parent about to be called finished.
+ * there is no claim here to re-check. The one gate it keeps is the one that would LOSE something:
+ * an unanswered question, on the task or any subtask, is a decision the user was about to make.
+ * Unfinished subtasks are finished with it (msg x294ur8hy8qk3do9dtji), each stamped the same way.
  *
  * `completeTask`, never a bare `setTaskState`: closing a blocker has to strip it out of every
  * dependent's `blocked_by` and tick the archive countdowns, exactly as a worker's completion does.
@@ -8458,19 +8458,35 @@ async function runUserFinish(db: Surreal, task: TaskRecord, sid: string): Promis
       `Answer them first: {"page":"answer","task":"${sid}","question":"<id>","answer":"<your words>"} — on the board, that is the Questions tab.`,
       STATE_HELP,
     );
-  const children = await getChildren(db, task.id);
-  const unfinished = children.filter(c => c.state !== 'done' && c.state !== 'archived');
-  if (unfinished.length > 0)
+  // USER RULING (msg x294ur8hy8qk3do9dtji): finishing a task finishes its whole subtree. Only a
+  // question still blocks it — anywhere below, it is a decision the close would lose.
+  const unfinished = (await getDescendants(db, task.id)).filter(
+    d => !(CLOSED_STATES as readonly TaskState[]).includes(d.state),
+  );
+  const asking = unfinished.filter(d => (d.questions ?? []).some(isUnresolved));
+  if (asking.length > 0)
     return promptError(
       { page: 'state', task: sid, to: 'done' },
-      `${sid} has ${unfinished.length} unfinished subtask(s): ` +
-        unfinished.map(c => `${shortId(c.id)} [${c.state}] "${orderText(c)}"`).join(', ') +
+      `${sid} has ${asking.length} subtask(s) with unanswered questions: ` +
+        asking.map(d => `${shortId(d.id)} "${orderText(d)}"`).join(', ') +
         '.',
-      'Finish or discard each of them first — a parent called finished over standing subtasks says the subtree is done when it is not.',
+      'Answer them first — on the board, that is the Questions tab. Finishing the parent finishes every subtask under it.',
       STATE_HELP,
     );
 
   const stamp = USER_FINISH_STAMP;
+  // Deepest first: `getDescendants` lists a node before its own subtree, so the reverse closes
+  // every child before its parent and `completeTask`'s children gate holds at each step.
+  for (const d of [...unfinished].reverse()) {
+    await completeTask(db, d.id, { landDone: true });
+    await updateTaskFields(db, d.id, {
+      dx_notes: d.dx_notes ? `${d.dx_notes}\n${stamp}` : stamp,
+      ...(d.pending_review ? { pending_review: undefined } : {}),
+    });
+    await appendWorkLog(db, d.id, `[user] marked done with its parent ${sid} — ${stamp}`);
+    if (d.state === 'in_progress')
+      emitTaskNotification(shortId(d.id), 'stopped', `The user marked task "${orderText(d)}" done`);
+  }
   const { unblocked, expiring } = await completeTask(db, task.id, { landDone: true });
   await updateTaskFields(db, task.id, {
     dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
@@ -8483,6 +8499,7 @@ async function runUserFinish(db: Surreal, task: TaskRecord, sid: string): Promis
   console.log(
     clampVerdict(`\u2713 ${sid} "${orderText(task)}" \u2192 done \u2014 the user's ruling, unchecked.`),
   );
+  if (unfinished.length > 0) console.log(`${unfinished.length} subtask(s) marked done with it.`);
   if (unblocked.length > 0) {
     console.log('');
     console.log(`${unblocked.length} task(s) unblocked — they waited only on ${sid}:`);
@@ -8584,6 +8601,23 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
   }
   await setTaskState(db, task.id, TO_STATE[state.to]);
   console.log(stepLine({ page: 'state', task: sid, to: state.to }));
+  // USER RULING (msg x294ur8hy8qk3do9dtji): discarding a task discards its whole subtree. A done
+  // subtask stays done — it is finished work, not part of what was thrown away.
+  const discarded: TaskRecord[] = [];
+  if (TO_STATE[state.to] === 'archived') {
+    for (const d of await getDescendants(db, task.id)) {
+      if ((CLOSED_STATES as readonly TaskState[]).includes(d.state)) continue;
+      await setTaskState(db, d.id, 'archived');
+      await appendWorkLog(db, d.id, `discarded with its parent ${sid}`);
+      if (d.state === 'in_progress')
+        emitTaskNotification(
+          shortId(d.id),
+          'stopped',
+          `Agent stopped on task "${orderText(d)}" (parent ${sid} discarded)`,
+        );
+      discarded.push(d);
+    }
+  }
   if (reopening) {
     const note = 'Reopened for rework — prior completion evidence is stale; re-verify via check.';
     await updateTaskFields(db, task.id, {
@@ -8607,6 +8641,10 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
     );
   }
   console.log(clampVerdict(`✓ ${sid} "${orderText(task)}" → ${state.to}.`));
+  if (discarded.length > 0) {
+    console.log(`${discarded.length} subtask(s) discarded with it:`);
+    for (const d of discarded) console.log(`  ${shortId(d.id)}  "${orderText(d)}"`);
+  }
   // No otherInProgress warning here: the guard above refuses that case outright, so a second
   // in-progress task can no longer be reached through this page.
   return 0;

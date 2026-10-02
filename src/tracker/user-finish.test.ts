@@ -153,21 +153,51 @@ describe('the page the Finish button sends', () => {
   );
 
   it(
-    'refuses a parent while a subtask of it is still standing',
+    'marks every subtask done with it, at any depth, each stamped as the user\'s ruling',
     () => {
       const result = step(['{"page":"state","task":"tskfinish003","to":"done","fromUser":true}'], [
         { fixedId: 'tskfinish003', title: 'the umbrella', summary: 'the umbrella' },
+        { fixedId: 'tskfinish004', title: 'a child', summary: 'a child', parentIndex: 0 },
+        { fixedId: 'tskfinish007', title: 'a grandchild', summary: 'a grandchild', parentIndex: 1 },
         {
-          fixedId: 'tskfinish004',
-          title: 'one piece of it, unfinished',
-          summary: 'one piece of it',
-          parentIndex: 0,
+          fixedId: 'tskfinish008',
+          title: 'a great-grandchild',
+          summary: 'a great-grandchild',
+          parentIndex: 2,
+        },
+      ]);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('3 subtask(s) marked done with it');
+      const stdout = result.stdout ?? '';
+      for (const sid of ['tskfinish003', 'tskfinish004', 'tskfinish007', 'tskfinish008']) {
+        const row = task(stdout, sid);
+        expect(row.state).toBe('done');
+        expect(row.dx_notes).toContain('Verified: NOT VERIFIED HERE');
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'refuses a parent while a subtask below it waits on an unanswered question',
+    () => {
+      const result = step(['{"page":"state","task":"tskfinish009","to":"done","fromUser":true}'], [
+        { fixedId: 'tskfinish009', title: 'the umbrella', summary: 'the umbrella' },
+        { fixedId: 'tskfinish010', title: 'a child', summary: 'a child', parentIndex: 0 },
+        {
+          fixedId: 'tskfinish011',
+          title: 'a grandchild waiting on a decision',
+          summary: 'waiting',
+          parentIndex: 1,
+          questions: [{ id: 'qdeep01', ask: 'which one?' }],
         },
       ]);
       expect(result.status).toBe(1);
-      expect(result.stdout).toContain('unfinished subtask(s)');
-      expect(result.stdout).toContain('tskfinish004');
-      expect(task(result.stdout ?? '', 'tskfinish003').state).not.toBe('done');
+      expect(result.stdout).toContain('subtask(s) with unanswered questions');
+      expect(result.stdout).toContain('tskfinish011');
+      const stdout = result.stdout ?? '';
+      for (const sid of ['tskfinish009', 'tskfinish010', 'tskfinish011'])
+        expect(task(stdout, sid).state).not.toBe('done');
     },
     TEST_TIMEOUT_MS,
   );
