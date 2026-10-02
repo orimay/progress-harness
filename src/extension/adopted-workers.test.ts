@@ -1,16 +1,19 @@
 // oxlint-disable typescript/require-await -- the spawn stand-in is `async` because the port is
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { WorkerOutcome } from './agent-runtime.ts';
 import type { AdoptedClaim } from './worker-registry.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
-import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
+import { getTask, insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { createAdoptedWorkers } from './adopted-workers.ts';
 import { applyWorkerUpdate, liveAgents, resetAgents } from './agents.ts';
 import { type HarnessContext, runAdoptedWorker, type WorkerResult } from './harness.ts';
+import { RELEASE_MARK, releaseStrandedTasks } from './stranded-tasks.ts';
 import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
+import { adoptForeignWorkers, reapOnReload } from './worker-registry.ts';
 
 /**
  * A reload on 2026-09-25 took over three live workers, and the window opened paused: the board
@@ -203,6 +206,77 @@ describe('a worker taken over in another folder', () => {
   });
 });
 
+describe('a worker a previous window already stopped', () => {
+  it('is not taken over: no lane gets it, and its end is never read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-adopt-stopped-'));
+    try {
+      const file = join(dir, 'workers.json');
+      const stopped = { ...CLAIM, instance: 'h-dead-window', host: 1111, stoppedAt: new Date().toISOString() };
+      writeFileSync(file, JSON.stringify([stopped]));
+      const read: AdoptedClaim[] = [];
+      const adopted = createAdoptedWorkers({
+        watch: () => new Promise<WorkerResult>(() => {}),
+        read: claim => read.push(claim),
+        alive: pid => pid === CLAIM.pid,
+      });
+      adopted.adopt(adoptForeignWorkers({ file, alive: pid => pid === CLAIM.pid, commandOf: () => 'claude -p' }));
+      expect(adopted.take('task', ROOT)).toBeUndefined();
+      expect(read).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a reload with a stopped worker still winding down', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ph-reload-reap-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** An `in_progress` task and a dead window's worker on it, with no run dir to take over. */
+  async function seed() {
+    const task = await insertTask(db, { title: 'held by a winding-down worker', summary: 'held' }, NO_EMBED);
+    await updateTaskFields(db, task.id as never, { state: 'in_progress' }, NO_EMBED);
+    const file = join(dir, 'workers.json');
+    const claim = {
+      instance: 'h-dead-window',
+      pid: 5151,
+      role: 'task',
+      command: 'claude',
+      subject: String(task.id),
+      startedAt: new Date().toISOString(),
+    };
+    writeFileSync(file, JSON.stringify([claim]));
+    return { task, file };
+  }
+
+  /** Whether a release was written on the task: a release keeps it `in_progress` and logs itself. */
+  async function releasedOn(id: unknown): Promise<boolean> {
+    const row = await getTask(db, id as never);
+    return (row?.work_log ?? []).some(line => line.includes(RELEASE_MARK));
+  }
+
+  it('leaves the task held while the signalled pid still runs', async () => {
+    const { task, file } = await seed();
+    const reload = reapOnReload({ file, alive: () => true, commandOf: () => 'claude -p', terminate: () => true });
+    expect(reload.signalled.map(c => c.pid)).toEqual([5151]);
+    expect(reload.stranded).toEqual([]);
+    expect(await releaseStrandedTasks(db, reload.stranded, async () => {})).toEqual([]);
+    expect(await releasedOn(task.id)).toBe(false);
+  });
+
+  it('releases the task once the pid is gone', async () => {
+    const { task, file } = await seed();
+    const reload = reapOnReload({ file, alive: () => false, commandOf: () => undefined, terminate: () => true });
+    expect(reload.stranded).toEqual([String(task.id)]);
+    const released = await releaseStrandedTasks(db, reload.stranded, async () => {});
+    expect(released).toHaveLength(1);
+    expect(await releasedOn(task.id)).toBe(true);
+  });
+});
+
 describe('the host wiring', () => {
   const host = readFileSync(join(__dirname, 'index.ts'), 'utf8');
   const body = (fn: string) => host.slice(host.indexOf(fn), host.indexOf('\n}\n', host.indexOf(fn)));
@@ -215,5 +289,10 @@ describe('the host wiring', () => {
 
   it('starts watching the taken-over workers at activation, whatever the pause switch says', () => {
     expect(body('export function activate')).toContain('adoptedWorkers.adopt(adopted);');
+  });
+
+  it('reaps at activation through reapOnReload, so a still-running stopped worker keeps its task', () => {
+    expect(body('export function activate')).toContain('const reload = reapOnReload();');
+    expect(body('export function activate')).toContain('strandedSubjects = reload.stranded;');
   });
 });

@@ -39,7 +39,8 @@ const claim = (pid: number, over: Partial<WorkerClaim> = {}): WorkerClaim => ({
 
 const probes = (killed: number[]) => ({
   file,
-  alive: () => true,
+  // A signalled worker exits on the signal, so its entry goes and only the other folder's is left.
+  alive: (pid: number) => !killed.includes(pid),
   commandOf: () => 'claude -p',
   terminate: (pid: number) => (killed.push(pid), true),
 });

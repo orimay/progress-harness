@@ -86,6 +86,14 @@ export interface WorkerClaim {
    *  something else must never be killed on the strength of a stale entry. */
   command: string;
   startedAt: string;
+  /**
+   * When a sweep here signalled it while it was still running. A signalled worker is winding down,
+   * not gone — still writing work-log lines, possibly still editing the checkout — so its entry is
+   * kept until its pid is gone, and `aliveClaims` (and through it the task lane's live-worker
+   * guard) keeps seeing it on its task. Also how `reapForeignWorkers` knows that an entry whose
+   * pid has gone was one it stopped, and hands its task back then.
+   */
+  stoppedAt?: string;
 }
 
 /**
@@ -272,6 +280,16 @@ export function signal(
   }
 }
 
+/** A claim just signalled: kept, marked `stoppedAt`, while its pid still runs — undefined once it
+ *  is gone. See `WorkerClaim.stoppedAt`. */
+function stillStopping(
+  claim: WorkerClaim,
+  alive: (pid: number) => boolean,
+): WorkerClaim | undefined {
+  if (!alive(claim.pid)) return undefined;
+  return { ...claim, stoppedAt: claim.stoppedAt ?? new Date().toISOString() };
+}
+
 /** Another LIVE extension host spawned this worker, so it has a parent watching it and is not this
  *  process's to reap, adopt or release. The same pid under a different instance is NOT elsewhere:
  *  this process reloaded in place, so the host that spawned it is gone even though its pid is not. */
@@ -292,22 +310,33 @@ export function strandedHolds(deps: ReapDeps = {}): string[] {
     .flatMap(claim => (claim.subject === undefined ? [] : [claim.subject]));
 }
 
+/** What one reap did: the workers it signalled, and the ones it stopped that are now gone. */
+export interface ReapResult {
+  /** Signalled on this sweep, so the caller can say so in the log and in the activity feed — a
+   *  worker disappearing from under a task is exactly the kind of thing that must not happen
+   *  silently. */
+  signalled: WorkerClaim[];
+  /** Stopped by a sweep here AND gone: the only workers whose tasks are free to hand back. A
+   *  signalled worker still running stays registered and is not in this list until a later sweep
+   *  finds its pid gone. */
+  released: WorkerClaim[];
+}
+
 /**
- * Shut down every worker some OTHER extension host left running, and forget them.
+ * Shut down every worker some OTHER extension host left running, and forget each once it is gone.
  *
- * Returns the ones actually signalled, so the caller can say so in the log and in the activity feed
- * — a worker disappearing from under a task is exactly the kind of thing that must not happen
- * silently. Entries whose process is already gone are dropped without a word: that is the normal
- * case, a clean exit the owner never got to record.
+ * Entries whose process is already gone and that no sweep here signalled are dropped without a
+ * word: that is the normal case, a clean exit the owner never got to record.
  */
-export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[] {
+export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): ReapResult {
   const path = deps.file ?? registryPath();
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
 
   const kept: WorkerClaim[] = [];
-  const reaped: WorkerClaim[] = [];
+  const signalled: WorkerClaim[] = [];
+  const released: WorkerClaim[] = [];
   for (const claim of read(path)) {
     // `root` narrows it to one folder: a worker running in another folder is that folder's to
     // stop, and the board offers to open it instead.
@@ -324,18 +353,43 @@ export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): WorkerCl
       kept.push(claim);
       continue;
     }
-    if (!alive(claim.pid)) continue; // already gone — nothing to kill, nothing to keep
     // PID REUSE GUARD. The recorded command must still be visible in the live process's command
     // line; otherwise this pid now belongs to something else and killing it would be a bug far
     // worse than the orphan it was meant to clean up.
-    const cmd = commandOf(claim.pid);
-    if (!cmd || !cmd.includes(baseName(claim.command))) continue;
-    if (terminate(claim.pid)) reaped.push(claim);
+    const cmd = alive(claim.pid) ? commandOf(claim.pid) : undefined;
+    if (!cmd || !cmd.includes(baseName(claim.command))) {
+      // Gone — nothing to kill, nothing to keep. One a sweep here signalled is handed back now.
+      if (claim.stoppedAt) released.push(claim);
+      continue;
+    }
+    if (terminate(claim.pid)) {
+      signalled.push(claim);
+      const stopping = stillStopping(claim, alive);
+      if (stopping) kept.push(stopping);
+      else released.push(claim);
+    }
     // A worker that refused the signal stays out of `kept` on purpose: the entry is foreign, and
     // the next activation re-reads the process table anyway. It is not this host's to own.
   }
   write(path, kept);
-  return reaped;
+  return { signalled, released };
+}
+
+/**
+ * THE RELOAD PATH'S REAP: the tasks a previous window's workers were holding, and the reap itself,
+ * in the order activation needs. The holds are read BEFORE the reap, because the reap drops the
+ * entries of workers that are gone and these are the only record of their tasks. A worker the reap
+ * signalled that is still winding down keeps its entry (`WorkerClaim.stoppedAt`), so its task is
+ * left out of `stranded`: it is not free until a later sweep finds its pid gone.
+ */
+export function reapOnReload(deps: ReapDeps = {}): {
+  signalled: WorkerClaim[];
+  stranded: string[];
+} {
+  const holds = strandedHolds(deps);
+  const { signalled } = reapForeignWorkers(deps);
+  const stillClaimed = new Set(read(deps.file ?? registryPath()).map(c => c.subject));
+  return { signalled, stranded: holds.filter(subject => !stillClaimed.has(subject)) };
 }
 
 /** A claim `adoptForeignWorkers` took over: it always has a run dir to follow. */
@@ -361,7 +415,9 @@ export interface AdoptedRun {
  * later `reapForeignWorkers` sweep in this host reads it as its own.
  *
  * Everything else is left exactly as it was, for the reap that follows: a claim with no `runDir`
- * (older builds) has nothing to follow, and a dead pid has nothing to adopt.
+ * (older builds) has nothing to follow, a dead pid has nothing to adopt, and a `stoppedAt` claim was
+ * already signalled — adopting it would hand a lane a run the harness decided to end, and its end
+ * would then be judged as a completed run.
  */
 export function adoptForeignWorkers(deps: ReapDeps = {}): AdoptedClaim[] {
   const path = deps.file ?? registryPath();
@@ -374,6 +430,8 @@ export function adoptForeignWorkers(deps: ReapDeps = {}): AdoptedClaim[] {
     if (claim.instance === INSTANCE_ID || runDir === undefined) return claim;
     // Another live host's worker has a parent watching it — see `reapForeignWorkers`.
     if (hostedElsewhere(claim, alive)) return claim;
+    // Already signalled and winding down: the reap keeps it until the pid is gone.
+    if (claim.stoppedAt !== undefined) return claim;
     if (!alive(claim.pid)) return claim;
     const cmd = commandOf(claim.pid);
     if (!cmd || !cmd.includes(baseName(claim.command))) return claim;
@@ -414,8 +472,14 @@ export function stopAllWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[
     if (!alive(claim.pid)) continue;
     const cmd = commandOf(claim.pid);
     if (!cmd || !cmd.includes(baseName(claim.command))) continue;
-    if (terminate(claim.pid)) stopped.push(claim);
-    else kept.push(claim); // refused the signal: still ours, still running, try again next time
+    if (!terminate(claim.pid)) {
+      kept.push(claim); // refused the signal: still ours, still running, try again next time
+      continue;
+    }
+    stopped.push(claim);
+    // Winding down is still running: kept until the pid is gone — see `WorkerClaim.stoppedAt`.
+    const stopping = stillStopping(claim, alive);
+    if (stopping) kept.push(stopping);
   }
   write(path, kept);
   return stopped;
@@ -466,18 +530,64 @@ export function stopWorkersFor(subject: string, role?: string, deps: ReapDeps = 
       kept.push(claim);
       continue;
     }
-    if (terminate(claim.pid)) stopped.push(claim);
-    else kept.push(claim); // refused the signal: still running, still ours to try again
+    if (!terminate(claim.pid)) {
+      kept.push(claim); // refused the signal: still running, still ours to try again
+      continue;
+    }
+    stopped.push(claim);
+    // Kept while it winds down, so the lane's live-worker guard holds the task until it is gone.
+    const stopping = stillStopping(claim, alive);
+    if (stopping) kept.push(stopping);
   }
   write(path, kept);
   return stopped;
 }
 
+const LIVE_COMMANDS_MS = 1000;
+let liveCommandsCache: { key: string; at: number; commands: Map<number, string> } | undefined;
+
+/**
+ * The command line of every pid still running, from ONE `ps` call. A frame asks "which workers are
+ * alive?" several times (once per folder tab, again for the lane), and the board repaints often, so
+ * one spawn per pid per ask added up to dozens of blocking `ps` runs per frame. The answer is kept
+ * for a second, keyed by the pid list, so the asks within one frame share it.
+ */
+function liveCommands(pids: number[]): Map<number, string> {
+  const key = pids.join(',');
+  const now = Date.now();
+  if (liveCommandsCache?.key === key && now - liveCommandsCache.at < LIVE_COMMANDS_MS) {
+    return liveCommandsCache.commands;
+  }
+  const commands = new Map<number, string>();
+  if (pids.length > 0) {
+    let out = '';
+    try {
+      out = execFileSync('ps', ['-o', 'pid=,command=', '-p', key], {
+        encoding: 'utf8',
+        timeout: 2000,
+      });
+    } catch (err) {
+      // `ps` exits non-zero when any listed pid is gone, yet still prints the live ones.
+      const stdout = (err as { stdout?: unknown }).stdout;
+      out = typeof stdout === 'string' ? stdout : '';
+    }
+    for (const line of out.split('\n')) {
+      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+      if (m) commands.set(Number(m[1]), m[2].trim());
+    }
+  }
+  liveCommandsCache = { key, at: now, commands };
+  return commands;
+}
+
 /** The workers the registry lists that are STILL running — what "are they gone yet?" reads. */
 export function aliveClaims(deps: ReapDeps = {}): WorkerClaim[] {
-  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
-  const commandOf = deps.commandOf ?? liveCommand;
-  return read(deps.file ?? registryPath()).filter(claim => {
+  const claims = read(deps.file ?? registryPath());
+  const live =
+    deps.alive && deps.commandOf ? new Map() : liveCommands(claims.map(claim => claim.pid));
+  const alive = deps.alive ?? ((pid: number) => live.has(pid));
+  const commandOf = deps.commandOf ?? ((pid: number) => live.get(pid));
+  return claims.filter(claim => {
     if (!alive(claim.pid)) return false;
     const cmd = commandOf(claim.pid);
     return Boolean(cmd && cmd.includes(baseName(claim.command)));

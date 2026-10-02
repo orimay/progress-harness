@@ -109,7 +109,7 @@ describe('reaping workers a previous window left running', () => {
       commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
       terminate: pid => (killed.push(pid), true),
     });
-    expect(reaped).toEqual([]);
+    expect(reaped.signalled).toEqual([]);
     expect(killed).toEqual([]);
     // And it is still ON THE REGISTER: the live host must not lose track of its own worker.
     expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveLength(1);
@@ -125,21 +125,49 @@ describe('reaping workers a previous window left running', () => {
       commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
       terminate: pid => (killed.push(pid), true),
     });
-    expect(reaped).toHaveLength(1);
+    expect(reaped.signalled).toHaveLength(1);
     expect(killed).toEqual([4242]);
   });
 
-  it('terminates a live foreign worker and forgets it', () => {
-    seed([foreign()]);
+  it('terminates a live foreign worker and forgets it once it has exited', () => {
+    seed([foreign({ subject: 'task:abc' })]);
     const killed: number[] = [];
-    const reaped = reapForeignWorkers({
+    const { signalled, released } = reapForeignWorkers({
       file,
-      alive: () => true,
+      alive: pid => !killed.includes(pid),
       commandOf: () => '/opt/homebrew/bin/claude -p --model opus',
       terminate: pid => (killed.push(pid), true),
     });
     expect(killed).toEqual([4242]);
-    expect(reaped).toHaveLength(1);
+    expect(signalled).toMatchObject([{ pid: 4242 }]);
+    expect(released).toMatchObject([{ pid: 4242, subject: 'task:abc' }]);
+    expect(listClaims(file)).toEqual([]);
+  });
+
+  it('KEEPS a signalled worker that is still running, and hands back no release for it', () => {
+    // A worker winding down after SIGTERM is still writing work-log lines and may still be editing
+    // the checkout. Dropping its entry the moment the signal lands let its task be served again
+    // while it ran; kept, `aliveClaims` and the task lane's live-worker guard still see it.
+    seed([foreign({ subject: 'task:abc' })]);
+    const { signalled, released } = reapForeignWorkers({
+      file,
+      alive: () => true,
+      commandOf: () => 'claude -p',
+      terminate: () => true,
+    });
+    expect(signalled).toMatchObject([{ pid: 4242 }]);
+    expect(released).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ pid: 4242, subject: 'task:abc' }]);
+    expect(listClaims(file)[0].stoppedAt).toBeDefined();
+  });
+
+  it('hands the release back on the sweep that finds the signalled pid gone', () => {
+    seed([foreign({ subject: 'task:abc' })]);
+    const probe = { file, commandOf: () => 'claude -p', terminate: () => true };
+    reapForeignWorkers({ ...probe, alive: () => true });
+    const { signalled, released } = reapForeignWorkers({ ...probe, alive: () => false });
+    expect(signalled).toEqual([]);
+    expect(released).toMatchObject([{ pid: 4242, subject: 'task:abc' }]);
     expect(listClaims(file)).toEqual([]);
   });
 
@@ -190,7 +218,7 @@ describe('reaping workers a previous window left running', () => {
       terminate: pid => (killed.push(pid), true),
     });
     expect(killed).toEqual([]);
-    expect(reaped).toEqual([]);
+    expect(reaped).toEqual({ signalled: [], released: [] });
     expect(listClaims(file)).toEqual([]);
   });
 
@@ -202,7 +230,7 @@ describe('reaping workers a previous window left running', () => {
       commandOf: () => 'claude -p',
       terminate: () => false,
     });
-    expect(reaped).toEqual([]);
+    expect(reaped).toEqual({ signalled: [], released: [] });
     expect(listClaims(file)).toEqual([]);
   });
 
@@ -226,6 +254,20 @@ describe('stopping every worker on request', () => {
     });
     expect(killed).toEqual([77]);
     expect(stopped).toMatchObject([{ pid: 77, subject: 'abc123' }]);
+    // Still running after the signal, so still registered: the caller polls `aliveClaims` for the
+    // moment the machine is actually quiet.
+    expect(listClaims(file)).toMatchObject([{ pid: 77, subject: 'abc123' }]);
+  });
+
+  it('forgets a stopped worker once its pid is gone', () => {
+    claimWorker({ pid: 77, role: 'task', command: 'claude', subject: 'abc123' }, file);
+    const killed: number[] = [];
+    stopAllWorkers({
+      file,
+      alive: pid => !killed.includes(pid),
+      commandOf: () => 'claude -p',
+      terminate: pid => (killed.push(pid), true),
+    });
     expect(listClaims(file)).toEqual([]);
   });
 
@@ -331,8 +373,23 @@ describe('stopping the workers on ONE task', () => {
     });
     expect(killed).toEqual([21]);
     expect(stopped).toMatchObject([{ pid: 21, subject: 'task:abc' }]);
-    // The other lane's worker is untouched AND still registered.
-    expect(listClaims(file)).toMatchObject([{ pid: 22, subject: 'msg:xyz' }]);
+    // The other lane's worker is untouched AND still registered; the signalled one is kept while
+    // it is still running.
+    expect(listClaims(file)).toMatchObject([
+      { pid: 21, subject: 'task:abc' },
+      { pid: 22, subject: 'msg:xyz' },
+    ]);
+  });
+
+  it('keeps the stopped worker on its task until the pid is gone, then forgets it', () => {
+    claimWorker({ pid: 21, role: 'task', command: 'claude', subject: 'task:abc' }, file);
+    const probe = { file, commandOf: () => 'claude -p', terminate: () => true };
+    stopWorkersFor('task:abc', 'task', { ...probe, alive: () => true });
+    expect(aliveClaims({ ...probe, alive: () => true })).toMatchObject([
+      { pid: 21, subject: 'task:abc', role: 'task' },
+    ]);
+    stopWorkersFor('task:abc', 'task', { ...probe, alive: () => false });
+    expect(listClaims(file)).toEqual([]);
   });
 
   it('signals only the lane whose role is named — two lanes can hold one task id', () => {
@@ -352,7 +409,8 @@ describe('stopping the workers on ONE task', () => {
     expect(killed).toEqual([52]);
     expect(stopped).toMatchObject([{ pid: 52, role: 'validate' }]);
     // The task worker is untouched AND still registered — its own lane decides when it stops.
-    expect(listClaims(file)).toMatchObject([{ pid: 51, role: 'task' }]);
+    expect(listClaims(file).filter(c => c.role === 'task')).toMatchObject([{ pid: 51 }]);
+    expect(listClaims(file).find(c => c.role === 'task')?.stoppedAt).toBeUndefined();
   });
 
   it('never signals a pid the kernel handed to some other program', () => {
@@ -399,7 +457,7 @@ describe('adopting workers a previous window left running', () => {
 
     const killed: number[] = [];
     const reaped = reapForeignWorkers({ file, ...live, terminate: pid => (killed.push(pid), true) });
-    expect(reaped).toEqual([]);
+    expect(reaped.signalled).toEqual([]);
     expect(killed).toEqual([]);
     expect(listClaims(file)).toHaveLength(1);
   });
@@ -425,5 +483,11 @@ describe('adopting workers a previous window left running', () => {
     seed([foreign({ runDir: '/tmp/run-1', host: 999 })]);
     expect(adoptForeignWorkers({ file, ...live })).toEqual([]);
     expect(listClaims(file)).toMatchObject([{ host: 999 }]);
+  });
+
+  it('does not adopt a worker a previous window already stopped — the reap owns it until it exits', () => {
+    seed([foreign({ runDir: '/tmp/run-1', host: 1111, stoppedAt: '2026-09-30T16:00:00.000Z' })]);
+    expect(adoptForeignWorkers({ file, ...live, alive: pid => pid === 4242 })).toEqual([]);
+    expect(listClaims(file)).toMatchObject([{ instance: 'h-some-other-window' }]);
   });
 });
