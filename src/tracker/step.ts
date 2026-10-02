@@ -10015,6 +10015,10 @@ function writeLogRow(entry: WriteLogEntry, pageColumn: number): string {
   return `  [${entry.at}]  ${entry.page.padEnd(pageColumn, ' ')}${target}${effect}`;
 }
 
+/** A line the harness writes about itself when the board changes folder (`src/extension/index.ts`):
+ *  echoed into a progress entry it tells a resuming worker nothing about the task (user, 2026-10-02). */
+const ROUTINE_EVENT = /^(board switched to|switch to|folder tab (imported|created|activated|closed)\b)/i;
+
 /** `progress` — append a timestamped entry to a task's handoff/work-done log (`work_log`),
  * DURING work, distinct from `enrich`'s freeform context and from the final `complete` stamp. The
  * gap this closes: a task left in-progress (session died, or handed to a fresh worker) used to
@@ -10051,6 +10055,12 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
     }
     return 0;
   }
+  if (ROUTINE_EVENT.test(state.text.trim()))
+    return promptError(
+      { page: 'progress', task: sid },
+      'not logged: that is a harness event (a board switch or folder tab), not work done on the task.',
+      'Log work done, a [finding] or a [decision] instead.',
+    );
   // `progress` is the page a worker calls after every chunk of work, and under the VS Code harness
   // no push hook delivers the change notice — so this is where context another lane added mid-run
   // reaches the holder, instead of at `complete`'s refusal. The triage lane never holds the task,
