@@ -5,6 +5,7 @@
   import { BTN, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import type { BoardInboxMessage } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
+  import { renderMarkdown } from '../md';
   import { autoGrow } from '../textbox';
   import { FINDING_KIND_LABEL } from '../useBoard';
 
@@ -17,6 +18,9 @@
    *
    * The draft is local and survives a flip to `triaging`: words typed a moment before triage
    * claimed the row are still in the box when the user takes it over.
+   *
+   * The words read as rendered markdown; `Edit` opens the box. The box stays open while the draft
+   * differs from the saved text, so an unsaved draft is never hidden behind the rendered view.
    */
   const props = defineProps<{ message: BoardInboxMessage }>();
 
@@ -39,6 +43,8 @@
     },
   );
   watch(box, el => autoGrow(el));
+  const editing = ref(false);
+  const boxOpen = computed(() => editing.value || dirty.value);
 
   const triaging = computed(() => props.message.state === 'triaging');
   const held = computed(() => props.message.state === 'held');
@@ -69,6 +75,7 @@
     const text = draft.value.trim();
     if (text === '' || !dirty.value) return;
     emit('edit', props.message.id, text, held.value);
+    editing.value = false;
   };
 
   const ui = tv({
@@ -77,6 +84,7 @@
       head: 'flex items-baseline justify-between gap-3 flex-wrap text-[11px]',
       who: 'font-medium text-zinc-300',
       status: 'text-zinc-450',
+      prose: `md text-sm leading-relaxed text-zinc-100 ${PROSE_MEASURE}`,
       box: `w-full ${PROSE_MEASURE} px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-600 text-sm text-zinc-100 resize-none overflow-hidden read-only:opacity-60 read-only:cursor-not-allowed`,
       actions: 'flex flex-wrap gap-2',
       primary: `${BTN.primary} disabled:opacity-50 disabled:cursor-not-allowed`,
@@ -98,7 +106,13 @@
       <span :class="ui.who()">{{ who }}</span>
       <span :class="ui.status({ triaging })">{{ status }}</span>
     </div>
+    <div
+      v-if="!boxOpen"
+      :class="ui.prose()"
+      v-html="renderMarkdown(message.text)"
+    />
     <textarea
+      v-else
       ref="box"
       v-model="draft"
       :class="ui.box()"
@@ -131,6 +145,17 @@
       </button>
       <template v-else>
         <button
+          v-if="!boxOpen"
+          type="button"
+          :class="ui.secondary()"
+          :disabled="busy"
+          title="Change the words before triage turns them into a task."
+          @click="editing = true"
+        >
+          Edit
+        </button>
+        <button
+          v-else
           type="button"
           :class="ui.primary()"
           :disabled="busy || !dirty || draft.trim() === ''"
