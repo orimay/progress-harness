@@ -210,3 +210,50 @@ export function taskNotes(notes: string | undefined): TaskNote[] {
     return { ...note, measuredThen: noteMeasuredThen(note.text) };
   });
 }
+
+/** The words a note is compared on: lower-cased runs of letters, digits and path punctuation, so
+ *  `src/extension/harness.ts` is one word and a re-wording that keeps the path still matches. */
+function noteWords(text: string): Set<string> {
+  return new Set(text.toLowerCase().match(/[a-z0-9][a-z0-9_./-]*/g) ?? []);
+}
+
+/** Every measurement a note states, in the sense `noteMeasuredThen` uses: counts of passes,
+ *  failures, errors or files, and `N/M` triples. */
+function noteMeasurements(text: string): string[] {
+  const all = new RegExp(NOTE_MEASUREMENT_ASSERTION.source, 'gi');
+  return (text.match(all) ?? []).map(m => m.toLowerCase().replace(/\s+/g, ' '));
+}
+
+/** Below this many distinct words a note is too short to judge: "tests green" is covered by
+ *  almost any task's notes by chance. */
+const NEAR_IDENTICAL_MIN_WORDS = 12;
+/** Share of a note's words the task's live notes must already hold for it to add nothing. */
+const NEAR_IDENTICAL_COVERAGE = 0.95;
+
+/**
+ * Is `text` a RE-WORDING of what the task's notes already say — so appending it would only
+ * lengthen the log? Returns the note it overlaps most, or undefined when it adds something.
+ *
+ * Measured on aaajausn95c0kcauaa2e: repeated releases left ~120 variants of one note ("Do not
+ * touch … I re-verified criteria 1-4 myself …"), each worded differently, so the verbatim collapse
+ * in `enrich` caught none. Pairwise similarity between them spread 0.08-0.88 and cannot separate
+ * them; coverage by the union of the task's earlier notes can — most repeats scored 0.95 or more,
+ * no other note of that length did. A new number alone does not count as news (the repeats kept
+ * adding "across 40 prior runs"), but a new MEASUREMENT does: a pass/fail count the notes do not
+ * already carry keeps the note.
+ */
+export function nearIdenticalNote(existing: string | undefined, text: string): TaskNote | undefined {
+  // A retired SUPERVISOR note counts as said: `enrich` retires each handoff into the next one
+  // automatically, so on a released task the earlier variants are all retired. Any other retired
+  // note was retired by a ruling, and repeating it is a new, live note — as in `appendNote`.
+  const live = taskNotes(existing).filter(n => !n.supersededBy || n.author === 'supervisor');
+  const words = noteWords(text);
+  if (live.length === 0 || words.size < NEAR_IDENTICAL_MIN_WORDS) return undefined;
+  const known = new Set(live.flatMap(n => [...noteWords(n.text)]));
+  const covered = [...words].filter(w => known.has(w)).length;
+  if (covered / words.size < NEAR_IDENTICAL_COVERAGE) return undefined;
+  const measured = new Set(live.flatMap(n => noteMeasurements(n.text)));
+  if (noteMeasurements(text).some(m => !measured.has(m))) return undefined;
+  const overlap = (n: TaskNote) => [...noteWords(n.text)].filter(w => words.has(w)).length;
+  return live.reduce((best, n) => (overlap(n) > overlap(best) ? n : best));
+}

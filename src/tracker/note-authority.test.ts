@@ -140,3 +140,66 @@ describe('notes carry their author, and the reader is told which one governs', (
     expect(notes.find(n => n.text === 'a worker finding')?.supersededBy).toBeUndefined();
   });
 });
+
+describe('a note repeated over many releases stays one note', () => {
+  let db: Surreal;
+
+  beforeEach(async () => {
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+  });
+
+  // The shape of the pile-up on aaajausn95c0kcauaa2e: one conclusion, re-worded on every release,
+  // with a run counter that changes each time.
+  const how = ['via Grep', 'via Grep/Glob', 'myself just now', 'independently, via direct grep'];
+  const release = (i: number) =>
+    `Do not touch src/tracker/mcp-main.ts, agent-runtime.ts, harness.ts, or vite.ext.config.ts again. ` +
+    `I re-verified criteria 1-4 ${how[i % how.length]}, across ${i} prior runs: no 'mcp-config' or ` +
+    `'OPENCODE_CONFIG_CONTENT' in src/extension/agent-runtime.ts, no 'mcp__guide__step' in ` +
+    `src/extension/harness.ts, and src/tracker/mcp-main.ts does not exist. The revert is finished.`;
+
+  for (const caller of ['supervisor', 'agent'] as const) {
+    it(`keeps the log bounded when the ${caller} re-words the same note on 60 releases`, async () => {
+      const task = await seedTask(db);
+      const sid = shortId(task.id);
+      await step(db, 'agent', { page: 'enrich', task: sid, note: 'a worker finding about the parser' });
+      let collapsed = 0;
+      for (let i = 1; i <= 60; i++) {
+        const res = await step(db, caller, { page: 'enrich', task: sid, note: release(i) });
+        expect(res.code).toBe(0);
+        if (res.out.includes('near-identical note')) collapsed++;
+      }
+      const notes = taskNotes(await notesOf(db, task));
+      // Each of the four wordings may land once, the first time it is new; nothing after that.
+      expect(collapsed).toBeGreaterThanOrEqual(60 - how.length);
+      expect(notes.length).toBeLessThanOrEqual(1 + how.length);
+      expect(notes.filter(n => !n.supersededBy).length).toBeLessThanOrEqual(1 + how.length);
+    });
+  }
+
+  it('keeps a repeat that carries a new measurement', async () => {
+    const task = await seedTask(db);
+    const sid = shortId(task.id);
+    await step(db, 'agent', { page: 'enrich', task: sid, note: `${release(1)} Tests 30 passed.` });
+    await step(db, 'agent', { page: 'enrich', task: sid, note: `${release(2)} Tests 31 passed.` });
+    expect(taskNotes(await notesOf(db, task))).toHaveLength(2);
+  });
+
+  it('keeps a note that says something new, and the user\'s repeat', async () => {
+    const task = await seedTask(db);
+    const sid = shortId(task.id);
+    await step(db, 'agent', { page: 'enrich', task: sid, note: release(1) });
+    await step(db, 'agent', {
+      page: 'enrich',
+      task: sid,
+      note: 'The window was never reloaded, so the installed bundle still attaches the MCP server to every worker it spawns.',
+    });
+    await step(db, 'user', { page: 'enrich', task: sid, note: release(2), fromUser: true });
+    expect(taskNotes(await notesOf(db, task))).toHaveLength(3);
+  });
+});
