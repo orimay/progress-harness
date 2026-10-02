@@ -593,7 +593,8 @@ export function judgePrompt(facts: SilenceFacts): string {
     '- YOU ARE JUDGE. If run has to end, decide what happens to task. Do not park question because choice is hard: "retry it, or split it?" is YOUR call, made on evidence above, and asking it is one answer that is always wrong.',
     '- Your "reason", "note" and "question" are read LATER, raw, by person who was not there — reason on board, question by user, note by next worker. Write them in language of task and its context (English only when nothing there names another), in plain sentences that need none of evidence above to be understood.',
     '',
-    'Reply with ONE JSON object and nothing else:',
+    'Reply with ONE JSON object and nothing else. A program parses your reply, no person reads it: prose is',
+    'discarded, so "Return wait with recheckMs 30000" rules nothing — write {"action":"wait","reason":"…","recheckMs":30000}.',
     '{"action":"wait"|"stop"|"release"|"split","reason":"<one sentence person reads>","note":"<optional: context to push onto task; running worker is told about it, so write it as you would to worker>","parts":[{"title":"...","verify":"...","summary":"...","notes":["dx1a2b3c"]}],"question":"<optional: decision only user can make>","finding":{"kind":"bug","text":"<optional: what is wrong with how this task is handled>"},"recheckMs":<optional ms to wait before looking again>}',
     '',
     '- "wait" keeps it running.',
@@ -834,21 +835,60 @@ export async function superviseSilence(
       return {
         action: 'wait',
         reason:
-          `quiet ${seconds(facts.quietMs)}; the judge's account is out of budget, not the worker ` +
-          `(it answered "${capped.raw}"${resetWords(capped)}) — leaving the worker running`,
+          `quiet ${seconds(facts.quietMs)}; the judge's account is out of budget, not the worker` +
+          `${resetWords(capped)} — leaving the worker running`,
         recheckMs: capped.resetsAt === undefined ? RECHECK_MS : undefined,
         limited: capped,
       };
     }
+    if (refusal) {
+      return {
+        action: 'wait',
+        reason: `quiet ${seconds(facts.quietMs)}; the judge's account is logged out — leaving the worker running until someone logs it back in`,
+        recheckMs: RECHECK_MS,
+      };
+    }
+    // A JUDGE THAT ANSWERED IN PROSE IS ASKED AGAIN, NOW. Waiting out RECHECK_MS cost a worker that
+    // was getting nowhere ten minutes on 2026-10-02 (the judge wrote "Return wait with recheckMs
+    // 30000" as a sentence). Its own words go back to it, as in `ruleOnExit`.
+    let second: string | undefined;
+    try {
+      second = await deps.judge(
+        [
+          judgePrompt(facts),
+          '',
+          'YOU HAVE ALREADY BEEN ASKED THIS ONCE. Your previous answer was not a verdict:',
+          `"""${replyHead(raw, 1_000)}"""`,
+          '',
+          'That answer was discarded. Reply with the ONE JSON object described above and NOTHING',
+          'else — no preamble, no fences, no commentary.',
+        ].join('\n'),
+      );
+    } catch {
+      /* read below as a second unparseable answer */
+    }
+    const retried = second === undefined ? null : parseVerdict(second);
+    if (retried) return retried;
+    // Still `wait`, but logged as what it is, and looked at again soon rather than a cycle later.
     return {
       action: 'wait',
-      reason: refusal
-        ? `quiet ${seconds(facts.quietMs)}; the judge's account is logged out (it answered "${refusal}") — leaving the worker running until someone logs it back in`
-        : `quiet ${seconds(facts.quietMs)}; the judge did not return a verdict that could be read — leaving the worker running`,
-      recheckMs: RECHECK_MS,
+      reason:
+        `quiet ${seconds(facts.quietMs)}; parse failure — the judge answered twice without a JSON verdict, ` +
+        `leaving the worker running and asking again in ${seconds(PARSE_FAILURE_RECHECK_MS)} — its first answer began: ${replyHead(raw)}`,
+      recheckMs: PARSE_FAILURE_RECHECK_MS,
     };
   }
   return verdict;
+}
+
+/** How soon a silence is looked at again after the judge's answers could not be parsed. */
+const PARSE_FAILURE_RECHECK_MS = 60_000;
+
+/** The start of a reply, on one line, for a log that has to show what the judge said. */
+function replyHead(raw: string, max = 200): string {
+  const text = raw.trim().replace(/\s+/g, ' ');
+  if (!text) return '(empty)';
+  return text.length <= max ? text : `${text.slice(0, max)}…`;
 }
 
 /** How long a judge agent may take before its silence is read as "no verdict". It reads files and
@@ -896,7 +936,7 @@ export function reapOrphanedJudges(deps: ReapDeps = {}): WorkerClaim[] {
     },
     ...deps,
     file: deps.file ?? judgeRegistryPath(),
-  });
+  }).signalled;
 }
 
 /**
@@ -1373,7 +1413,7 @@ export function exitPrompt(facts: ExitFacts): string {
 function lockedOut(facts: ExitFacts, refusal: string): SupervisorVerdict {
   return {
     action: 'stop',
-    reason: `the judge could not rule because its account is logged out — it answered "${refusal}", and it will answer that to every run until someone logs it back in`,
+    reason: `the judge could not rule because its account is logged out, and every run is refused until someone logs it back in`,
     note: harnessNote(facts),
     question: {
       ask:
@@ -1542,7 +1582,7 @@ function limited(facts: ExitFacts, limit: SessionLimit): SupervisorVerdict {
   return {
     action: 'wait',
     reason:
-      `the judge's account is out of budget, not the task — it answered "${limit.raw}"${when}, ` +
+      `the judge's account is out of budget, not the task${when}, ` +
       `so run ${facts.attempt} is not being ruled on and nothing is being asked about the subject`,
     recheckMs: limit.resetsAt === undefined ? RECHECK_MS : undefined,
     limited: limit,

@@ -187,6 +187,34 @@ describe('escalation, and every way it can fail', () => {
     }
   });
 
+  it('asks again at once when the judge answers in prose, and takes the second answer', async () => {
+    const prose =
+      'Wait. The worker just finished triaging the message and is still alive. Return wait with recheckMs 30000.';
+    const prompts: string[] = [];
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async prompt => {
+        prompts.push(prompt);
+        return prompts.length === 1 ? prose : '{"action":"stop","reason":"it filed nothing"}';
+      },
+    });
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('"Return wait with recheckMs 30000" rules nothing');
+    expect(prompts[1]).toContain(prose);
+    expect(verdict.action).toBe('stop');
+  });
+
+  it('logs a prose answer given twice as a parse failure, with its start, and looks again soon', async () => {
+    const prose = 'Return wait with recheckMs 30000';
+    const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
+      judge: async () => prose,
+    });
+    expect(verdict.action).toBe('wait');
+    expect(verdict.reason).toContain('parse failure');
+    expect(verdict.reason).toContain(`began: ${prose}`);
+    expect(verdict.reason).not.toContain('did not return a verdict');
+    expect(verdict.recheckMs).toBe(60_000);
+  });
+
   it('carries the judge’s note and question through', async () => {
     const verdict = await superviseSilence(factsOf({ quietMs: 1_200_000 }), {
       judge: async () =>
