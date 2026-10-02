@@ -178,7 +178,13 @@ import {
   modelRefusalLine,
   REFUSALS_BEFORE_THE_JUDGE,
 } from './model-refusal.ts';
-import { type NotificationFacts, noticesFor, notificationFacts } from './notifications.ts';
+import {
+  type NotificationFacts,
+  type NotificationSource,
+  noticesFor,
+  notificationFacts,
+  otherFolderNotice,
+} from './notifications.ts';
 import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
 import {
   activeProfile,
@@ -4712,14 +4718,26 @@ function tabStatus(root: string): TabStatus {
 }
 
 /**
- * A BACKGROUND TAB'S QUESTION COUNT, re-read on its own tracker writes. The active folder's count
- * comes with every snapshot; a folder in the background is not snapshotted, so its tab would show
- * the count from when it was last looked at. The board is repainted only when the number moved.
+ * A BACKGROUND TAB'S QUESTION COUNT AND NOTIFICATIONS, re-read on its own tracker writes. The
+ * active folder's count comes with every snapshot; a folder in the background is not snapshotted,
+ * so its tab would show the count from when it was last looked at. The board is repainted only
+ * when the number moved. Its events are raised here, as they happen, and the baseline moves with
+ * them — so switching to the folder later replays none of them.
  */
 async function refreshTabQuestions(s: FolderSession): Promise<void> {
   if (!hasGuideDir(s.root)) return;
   try {
-    const { counts } = await getBoardData(s.root);
+    const { counts, questions: asked, notes } = await getBoardData(s.root);
+    notifyOtherFolderEvents(s, {
+      root: s.root,
+      counts: {
+        open: counts?.open ?? null,
+        active: counts?.active ?? null,
+        validating: counts?.validating ?? null,
+      },
+      questions: asked,
+      notes,
+    });
     const questions = counts?.questions ?? null;
     if (questions === s.openQuestions) return;
     s.openQuestions = questions;
@@ -4971,6 +4989,23 @@ function notifyBoardEvents(
       .then(picked => {
         if (picked) showHarness();
       });
+  }
+}
+
+/** `notifyBoardEvents` for a folder the board is not showing: says which folder, and opens it. */
+function notifyOtherFolderEvents(s: FolderSession, read: NotificationSource): void {
+  const facts = notificationFacts(read);
+  const notices = noticesFor(s.lastNotificationFacts, facts, loadNotificationSettings());
+  s.lastNotificationFacts = facts;
+  const folder = tabViews().find(t => t.root === s.root)?.name ?? folderName(s.root);
+  for (const notice of notices) {
+    const { message, button } = otherFolderNotice(notice, folder);
+    log(`notification (${notice.kind}) [${s.root}]: ${notice.text}`);
+    void vscode.window.showInformationMessage(message, button).then(async picked => {
+      if (!picked || !hostContext) return;
+      await selectTrackerRoot(hostContext, s.root);
+      showHarness();
+    });
   }
 }
 

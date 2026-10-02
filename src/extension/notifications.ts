@@ -35,7 +35,15 @@ export interface Notice {
   text: string;
 }
 
-export function notificationFacts(snap: BoardSnapshot): NotificationFacts {
+/** The part of a board read the facts come from — a full snapshot, or a background folder's read. */
+export interface NotificationSource {
+  root?: null | string;
+  counts: Pick<BoardSnapshot['counts'], 'active' | 'open' | 'validating'>;
+  questions: readonly { id: string }[];
+  notes: readonly { id: string }[];
+}
+
+export function notificationFacts(snap: NotificationSource): NotificationFacts {
   const { open, active, validating } = snap.counts;
   return {
     root: snap.root ?? null,
@@ -82,4 +90,19 @@ export function noticesFor(
     });
   }
   return notices;
+}
+
+/**
+ * A notice from a folder the board is NOT showing. USER, 2026-10-01 (msg:kakduen7zrkgk8pc7u4k):
+ * _"instead of showing notification from another folder when i switch there, notify me when it
+ * happens, just say it was in another folder and make notification open that"_.
+ */
+export function otherFolderNotice(
+  notice: Notice,
+  folder: string,
+): { message: string; button: string } {
+  return {
+    message: `Progress, in another folder (${folder}): ${notice.text}`,
+    button: `Open ${folder}`,
+  };
 }
