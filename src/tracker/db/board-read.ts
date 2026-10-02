@@ -101,7 +101,8 @@ export interface BoardRead {
   inbox: InboxMessageRow[];
   /**
    * EVERY TASK ROW THIS READ TOUCHED, by `id.toString()` — the live set, the priority-marked set,
-   * the whole ancestor closure above them and every blocker they point at.
+   * the whole ancestor closure above them, every blocker they point at and every task they name
+   * in `related_to`.
    *
    * It exists so a relation can be RESOLVED rather than printed as a bare id: the parent a live
    * task names is usually not itself live (an umbrella parent sits in `$ancestors`), and a blocker
@@ -125,6 +126,8 @@ interface BoardRows extends SelectionRows {
   /** Every row `blocked_by` points at, so `openBlockers` never has to assume a missing one is
    * unfinished — the set `withBlockers` fetches, gathered inside the transaction instead. */
   blockers: TaskRecord[];
+  /** Every row a live task's `related_to` points at, so the card can name each link it counts. */
+  relatedTo: TaskRecord[];
   openQuestions: TaskRecord[];
   questioned: TaskRecord[];
   /**
@@ -162,6 +165,8 @@ LET $tally = (${TALLY_QUERY});
 LET $inProgress = (${IN_PROGRESS_QUERY});
 LET $blockRefs = array::distinct(array::flatten(array::concat($live, $marked, $ancestors).map(|$t| $t.blocked_by ?? []))).filter(|$b| $b != NONE);
 LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);
+LET $relatedRefs = array::distinct(array::flatten($live.map(|$t| $t.related_to ?? []))).filter(|$r| $r != NONE);
+LET $relatedTo = (SELECT * OMIT embedding FROM $relatedRefs);
 LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
 LET $msgRefs = array::distinct(array::flatten(array::concat($live, $ancestors).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
@@ -177,7 +182,7 @@ LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
 RETURN {
   live: $live, marked: $marked, ancestors: $ancestors, tally: $tally, inProgress: $inProgress,
-  blockers: $blockers, openQuestions: $openQuestions, questioned: $questioned, notes: $notes,
+  blockers: $blockers, relatedTo: $relatedTo, openQuestions: $openQuestions, questioned: $questioned, notes: $notes,
   messages: $messages, attachments: $attachments,
   findings: $findings, resolvedFindings: $resolvedFindings, findingSettings: $findingSettings,
   inbox: $inbox,
@@ -210,6 +215,7 @@ const ROW_SETS = [
   'tally',
   'inProgress',
   'blockers',
+  'relatedTo',
   'openQuestions',
   'questioned',
   'messages',
@@ -277,7 +283,7 @@ export async function readBoard(
     resolvedFindings: rows.resolvedFindings,
     findingSettings: foldFindingSettings(rows.findingSettings),
     inbox: rows.inbox,
-    related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers]),
+    related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers, rows.relatedTo]),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),
     serveOrder: foldServeOrder(forest, rows.blockers),

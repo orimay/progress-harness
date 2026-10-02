@@ -1273,6 +1273,13 @@ export interface BoardTaskRef {
   summary: string;
 }
 
+/** One task counted by `BoardTask.linked`: a `blocked_by` edge or a `related_to` one. */
+export interface BoardTaskLink extends BoardTaskRef {
+  kind: 'blocker' | 'related';
+  /** The other end is done or archived — a blocker that no longer holds anything. */
+  done?: true;
+}
+
 export interface BoardTask {
   id: string;
   ask: string;
@@ -1391,6 +1398,9 @@ export interface BoardTask {
    * `blocked_by` and `related_to` edge whatever state the other end is in.
    */
   blockedBy?: BoardTaskRef[];
+  /** Every task `linked` counts, named — blockers first, then related tasks, each in stored order.
+   *  Absent exactly when `linked` is 0. */
+  links?: BoardTaskLink[];
 }
 
 /**

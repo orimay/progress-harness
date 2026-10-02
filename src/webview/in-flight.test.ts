@@ -409,8 +409,9 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // The disclosure, and opening an attachment at full size — the second paints the bytes the card
   // has already fetched into the one dialog `App.vue` mounts, and reaches nothing.
   // Closing a context note's edit box writes nothing; Edit, Save and Remove report their writes.
-  // Opening a parent or subtask only moves the view to that task on the Tasks tab (`nav.ts`).
-  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)'],
+  // Opening a parent, subtask or linked task only moves the view to that task on the Tasks tab
+  // (`nav.ts`).
+  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)', 'openTask(link.id)'],
   // Folding a section of an open task card: a view setting, nothing is sent.
   'CollapsibleSection.vue': ['open = !open'],
   // Opening an untriaged message's words for editing. Save is the write, and reports it.

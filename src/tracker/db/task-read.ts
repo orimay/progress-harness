@@ -30,11 +30,13 @@ LET $above = array::distinct(array::flatten($rows.map(|$t| $t.{..+collect}.paren
 LET $ancestors = (SELECT * OMIT embedding FROM $above);
 LET $blockRefs = array::distinct(array::flatten($rows.map(|$t| $t.blocked_by ?? []))).filter(|$b| $b != NONE);
 LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);
+LET $relatedRefs = array::distinct(array::flatten($rows.map(|$t| $t.related_to ?? []))).filter(|$r| $r != NONE);
+LET $relatedTo = (SELECT * OMIT embedding FROM $relatedRefs);
 LET $msgRefs = array::distinct(array::flatten(array::concat($rows, $ancestors).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
 LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);
 LET $attRefs = array::distinct(array::flatten($messages.map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
-RETURN { rows: $rows, children: $children, ancestors: $ancestors, blockers: $blockers, messages: $messages, attachments: $attachments };
+RETURN { rows: $rows, children: $children, ancestors: $ancestors, blockers: $blockers, relatedTo: $relatedTo, messages: $messages, attachments: $attachments };
 COMMIT;`;
 
 interface TaskRows {
@@ -42,6 +44,7 @@ interface TaskRows {
   children: TaskRecord[];
   ancestors: TaskRecord[];
   blockers: TaskRecord[];
+  relatedTo: TaskRecord[];
   messages: MessageProvenance[];
   attachments: AttachmentMeta[];
 }
@@ -55,7 +58,7 @@ export async function readTask(db: Surreal, taskId: string): Promise<null | Task
   const task = rows.rows[0];
   if (!task) return null;
   const related = new Map<string, TaskRecord>();
-  for (const row of [task, ...rows.ancestors, ...rows.blockers]) related.set(row.id.toString(), row);
+  for (const row of [task, ...rows.ancestors, ...rows.blockers, ...rows.relatedTo]) related.set(row.id.toString(), row);
   return {
     task,
     live: [task, ...rows.children],

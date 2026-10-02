@@ -113,6 +113,37 @@ describe('the open task card', () => {
   });
 });
 
+describe('the linked tasks on the open card', () => {
+  const linkedCard: BoardTask = {
+    ...full,
+    linked: 3,
+    links: [
+      { id: 'blk1', summary: 'The open blocker', kind: 'blocker' },
+      { id: 'blk2', summary: 'The finished blocker', kind: 'blocker', done: true },
+      { id: 'rel1', summary: 'The related task', kind: 'related' },
+    ],
+  };
+
+  it('lists every task the linked pill counts, by summary and how it is linked', async () => {
+    render(TaskRow, { props: { task: linkedCard, focused: true, send: () => {} } });
+    expect(toggle(/Linked tasks \(3\)/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open waits on task: The open blocker' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open waited on, done task: The finished blocker' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open related task: The related task' })).toBeTruthy();
+  });
+
+  it('opens the pressed link in the task view, a finished one included', async () => {
+    render(TaskRow, { props: { task: linkedCard, focused: true, send: () => {} } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Open waited on, done task: The finished blocker' }));
+    expect(focusedTaskId.value).toBe('blk2');
+  });
+
+  it('has no linked section when nothing is linked', () => {
+    render(TaskRow, { props: { task: full, focused: true, send: () => {} } });
+    expect(toggle(/Linked tasks/)).toBeUndefined();
+  });
+});
+
 describe('a listed parent or subtask on the Tasks tab', () => {
   const snapshot: BoardSnapshot = {
     ...EMPTY_BOARD,

@@ -53,6 +53,20 @@ describe('readBoardTask', () => {
     expect(row?.workLog).toHaveLength(1);
   });
 
+  it('names the tasks a done task is linked to, so its card can open them too', async () => {
+    const blocker = await mk({ title: 'Agree the envelope', state: 'done' });
+    const other = await mk({ title: 'Webhook audit', state: 'open' });
+    const task = await mk({ title: 'Migrate the webhook', state: 'done' });
+    await db.query('UPDATE $id SET blocked_by = [$b], related_to = [$r]', { id: task.id, b: blocker.id, r: other.id });
+
+    const row = await readBoardTask(db, String(task.id.id));
+    expect(row?.linked).toBe(2);
+    expect(row?.links).toEqual([
+      { id: blocker.id.id, summary: 'Agree the envelope', kind: 'blocker', done: true },
+      { id: other.id.id, summary: 'Webhook audit', kind: 'related' },
+    ]);
+  });
+
   it('answers an archived task, and counts its unfinished children', async () => {
     const task = await mk({ title: 'Old umbrella', state: 'archived' });
     await mk({ title: 'still open', state: 'open', parent: task.id });

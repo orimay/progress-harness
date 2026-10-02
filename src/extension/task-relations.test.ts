@@ -132,3 +132,35 @@ describe('what a task is waiting on', () => {
     expect((await relations()).get(free.id.toString())?.blockedBy).toBeUndefined();
   });
 });
+
+/**
+ * EVERY TASK THE `N linked` PILL COUNTS, NAMED. User report, 2026-10-02: a card said `8 linked`
+ * and nothing on it listed or opened any of the eight.
+ */
+describe('what a task is linked to', () => {
+  it('names every blocker and related task, finished ones included and marked done', async () => {
+    const task = await mk({ title: 'Migrate the billing webhook', state: 'open' });
+    const unfinished = await mk({ title: 'Ship the new envelope', state: 'open' });
+    const landed = await mk({ title: 'Agree the envelope shape', state: 'done' });
+    const relatedDone = await mk({ title: 'Old webhook audit', state: 'archived' });
+    await addBlockers(db, task.id, [unfinished.id, landed.id]);
+    await db.query('UPDATE $id SET related_to = [$r]', { id: task.id, r: relatedDone.id });
+
+    const board = await readBoard(db);
+    const row = board.tasks.find(t => t.id.toString() === task.id.toString());
+    const links = relationsOf(board.tasks, board.related).get(task.id.toString())?.links;
+
+    expect(links).toEqual([
+      { id: unfinished.id.id, summary: 'Ship the new envelope', kind: 'blocker' },
+      { id: landed.id.id, summary: 'Agree the envelope shape', kind: 'blocker', done: true },
+      { id: relatedDone.id.id, summary: 'Old webhook audit', kind: 'related', done: true },
+    ]);
+    // One entry per edge the pill counts.
+    expect(links).toHaveLength((row?.blocked_by?.length ?? 0) + (row?.related_to?.length ?? 0));
+  });
+
+  it('says nothing about a task linked to nothing', async () => {
+    const free = await mk({ title: 'A task with no links', state: 'open' });
+    expect((await relations()).get(free.id.toString())?.links).toBeUndefined();
+  });
+});

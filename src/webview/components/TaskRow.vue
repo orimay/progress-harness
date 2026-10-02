@@ -261,6 +261,15 @@
       : `Subtasks (${n})`;
   });
 
+  /** Every task the `N linked` pill counts, named by how it is linked — each opens that task. */
+  const links = computed(() =>
+    (props.task.links ?? []).map(link => {
+      const role =
+        link.kind === 'related' ? (link.done ? 'Related, done' : 'Related') : link.done ? 'Waited on, done' : 'Waits on';
+      return { ...link, role, title: `Open ${role.toLowerCase()} task ${link.id}: ${link.summary}` };
+    }),
+  );
+
   /** An originating message long enough to bury the card is folded on the SAME threshold the body
    *  uses, so "long" means one thing on this card. A short ask is printed where it sits: hiding a
    *  sentence behind a click is the reason it was unreadable in the first place. */
@@ -1348,6 +1357,34 @@
               @click="openTask(rel.id)"
             >
               {{ rel.summary }}
+            </button>
+          </li>
+        </ul>
+      </CollapsibleSection>
+
+      <!-- EVERY TASK THE `N linked` PILL COUNTS — blockers, finished ones included, and related tasks —
+           each a link that opens that task. The pill alone named none of them (user report,
+           2026-10-02). -->
+      <CollapsibleSection
+        v-if="links.length"
+        :label="`Linked tasks (${links.length})`"
+        title="The tasks this one waits on or waited on, and the tasks it is related to. Press one to open it."
+      >
+        <ul :class="ui.familyList()">
+          <li
+            v-for="link in links"
+            :key="`${link.kind}:${link.id}`"
+            :class="ui.familyItem()"
+          >
+            <span :class="ui.familyRole()">{{ link.role }}</span>
+            <button
+              type="button"
+              :class="ui.familyLink()"
+              :title="link.title"
+              :aria-label="`Open ${link.role.toLowerCase()} task: ${link.summary}`"
+              @click="openTask(link.id)"
+            >
+              {{ link.summary }}
             </button>
           </li>
         </ul>

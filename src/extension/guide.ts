@@ -16,6 +16,7 @@ import type {
   BoardNote,
   BoardQuestion,
   BoardTask,
+  BoardTaskLink,
   BoardTaskRef,
 } from '../shared/protocol.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
@@ -309,7 +310,7 @@ function questionsOf(task: TaskRecord): BoardTask['questions'] {
 export function relationsOf(
   live: TaskRecord[],
   related: Map<string, TaskRecord>,
-): Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>> {
+): Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>> {
   // UNFINISHED CHILDREN, counted over `live` and nothing else. Every state in that set is still
   // work, so "is a child of this task and is in it" IS "is an unfinished child" — no state test of
   // its own, and no way for the two to come to disagree about what unfinished means.
@@ -323,7 +324,7 @@ export function relationsOf(
     openChildren.set(parent, siblings);
   }
 
-  const out = new Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>>();
+  const out = new Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>();
   for (const task of live) {
     const parent = task.parent;
     // An edge whose row was NOT read is still an edge, and still worth saying: `ref` falls back to
@@ -332,13 +333,20 @@ export function relationsOf(
     const subtasks = openChildren.get(task.id.toString());
     // ABSENT, not `undefined` under a key — every other optional field on `BoardTask` is built
     // this way, and the delta diff compares tasks by their JSON.
-    const relations: Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'> = {};
+    const relations: Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'> = {};
     if (parent) relations.parent = ref(parent, related);
     if (subtasks) {
       relations.children = subtasks.length;
       relations.subtasks = subtasks;
     }
     if (blockedBy.length > 0) relations.blockedBy = blockedBy;
+    // EVERY edge `linked` counts, finished ends included: the pill says how many there are, and
+    // this is what lets the card name and open each one.
+    const links: BoardTaskLink[] = [
+      ...(task.blocked_by ?? []).map(id => linkOf(id, 'blocker', related)),
+      ...(task.related_to ?? []).map(id => linkOf(id, 'related', related)),
+    ];
+    if (links.length > 0) relations.links = links;
     out.set(task.id.toString(), relations);
   }
   return out;
@@ -383,6 +391,11 @@ function ref(id: RecordId<'task'>, related: Map<string, TaskRecord>): BoardTaskR
   const task = related.get(id.toString());
   const short = shortId(id);
   return { id: short, summary: task?.summary || task?.title || short };
+}
+
+function linkOf(id: RecordId<'task'>, kind: BoardTaskLink['kind'], related: Map<string, TaskRecord>): BoardTaskLink {
+  const state = related.get(id.toString())?.state;
+  return { ...ref(id, related), kind, ...(state === 'done' || state === 'archived' ? { done: true as const } : {}) };
 }
 
 /** Sort the board's task list the way the gate would serve it: running work, then open
@@ -462,7 +475,7 @@ export function boardTaskOf(
   // `serveOrder` is absent on a single-task read (`readBoardTask`): a done or archived task has no
   // place in the run.
   board: Pick<BoardRead, 'attachments' | 'messages' | 'origins'> & Partial<Pick<BoardRead, 'serveOrder'>>,
-  relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>>,
+  relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>,
 ): BoardTask {
   return {
     id: shortId(t.id),
