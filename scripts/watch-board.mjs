@@ -73,6 +73,11 @@ const settings = {
 };
 writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
 
+// The tracker daemon of a passed-in workspace may already be running; cleanup leaves that one alone
+const portFile = resolve(WORKSPACE, '.guide', 'port');
+const readPort = () => (existsSync(portFile) ? readFileSync(portFile, 'utf8').trim() : undefined);
+const priorPort = OWN_WORKSPACE ? undefined : readPort();
+
 // Trap 9: The binary is named `Code`, not `Electron`
 // Trap 2: Must unset ELECTRON_RUN_AS_NODE or VS Code complains about --user-data-dir
 // Trap 3: Launch the binary directly, not via the `code` CLI
@@ -123,23 +128,25 @@ const cleanup = () => {
     /* already gone */
   }
 
-  // Find and kill the surreal daemon for this workspace
-  try {
-    const portFile = resolve(WORKSPACE, '.guide', 'port');
-    const surrealProcs = execSync(`lsof -ti :$(cat "${portFile}" 2>/dev/null || echo 0)`, {
-      encoding: 'utf8',
-    }).trim();
-    if (surrealProcs) {
-      for (const pid of surrealProcs.split('\n')) {
+  // Find and kill the surreal daemon this run started. Only the listener: clients of the daemon
+  // include any `guide` call in flight, and a daemon that was already serving a passed-in
+  // workspace before launch is the user's own.
+  const port = readPort();
+  if (port !== undefined && port !== priorPort) {
+    try {
+      const surrealProcs = execFileSync('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN'], {
+        encoding: 'utf8',
+      }).trim();
+      for (const pid of surrealProcs.split('\n').filter(Boolean)) {
         try {
           process.kill(Number(pid), 'SIGTERM');
         } catch {
           /* best effort — the cleanup path never fails the run */
         }
       }
+    } catch {
+      // No daemon listening
     }
-  } catch {
-    // No daemon or port file doesn't exist
   }
 
   // The port-file lookup above misses a daemon that had not written `.guide/port` yet (MEASURED
