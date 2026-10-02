@@ -8,7 +8,7 @@
  * open the Board view, and print its current content via Chrome DevTools Protocol.
  *
  * Usage:
- *     node scripts/watch-board.mjs [--workspace /tmp/ph-workspace] [--port 9345]
+ *     ~/.vite-plus/bin/node scripts/watch-board.mjs [--workspace /tmp/ph-workspace] [--port 9345]
  *
  * Exits 0 with the Board's text content printed to stdout when successful.
  * Exits 1 on any error (port already taken, VS Code launch failure, Board not found, etc).

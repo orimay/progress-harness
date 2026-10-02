@@ -150,8 +150,10 @@ NOTE: `ORDER BY <field>` needs that field SELECTed or it is a parse error.
 The script `scripts/watch-board.mjs` automates the entire flow:
 
 ```sh
-node scripts/watch-board.mjs [--workspace /tmp/ph-ws] [--port 9345]
+~/.vite-plus/bin/node scripts/watch-board.mjs [--workspace /tmp/ph-ws] [--port 9345]
 ```
+
+It needs Node 22 or newer (global `fetch` and `WebSocket`) and refuses older ones up front. Bare `node` on this machine may be `/usr/local/bin/node` v16; `~/.vite-plus/bin/node` is v22.
 
 It performs all steps: finds a free port (or uses the one you provide), sets up a throwaway workspace with fake profile settings, launches VS Code with the extension, opens the Board view via CDP, waits for the daemon to initialize, reads the Board's text content, prints it to stdout, and cleans up (SIGTERMs VS Code and the surreal daemon, removes temp directories).
 
@@ -224,7 +226,7 @@ Formatting a file you actually edited is still fine and is still oxfmt: `vpx vp 
 Any UI verification (does the Board repaint, does triage spawn correctly, do counts update) requires looking at the actual running extension. Use the `watch-board.mjs` script to launch a throwaway VS Code development host and read the Board's content:
 
 ```sh
-node scripts/watch-board.mjs
+~/.vite-plus/bin/node scripts/watch-board.mjs
 ```
 
 This script launches VS Code with the built extension loaded against a throwaway workspace and tracker, opens the Board view via Chrome DevTools Protocol, and prints what the Board currently shows. The workspace uses a fake profile (backend=opencode, bin=/usr/bin/false) so worker spawns return immediately without calling any real model.
