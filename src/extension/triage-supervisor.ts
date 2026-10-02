@@ -47,7 +47,6 @@ import {
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import type { AdoptedRun } from './worker-registry.ts';
-import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TriageSpawn = {
@@ -90,13 +89,6 @@ export interface TriageSupervisorDeps {
   spawn: (message: MessageRecord) => Promise<TriageSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: TriageState, detail: string) => void;
-  /**
-   * Why this extension host must not spawn anyone, or null — see `stale-host.ts`. A host whose
-   * bundle was rebuilt under it assembles worker command lines from code that is no longer on disk,
-   * so the lane holds its NEXT spawn until the window is reloaded; nothing running is interrupted.
-   * Absent means "never stale".
-   */
-  staleHost?: () => null | string;
   /** The wait before re-serving a message that came back unprocessed. Test seam only — the default
    *  is the flat `NO_RULING_WAIT_MS` (see retry-wait.ts). */
   retryWaitMs?: number;
@@ -250,12 +242,6 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
         );
         await adopted.done.catch(() => undefined);
         continue;
-      }
-      const stale = deps.staleHost?.() ?? null;
-      if (stale) {
-        setState(TriageState.held, `holding the next spawn: ${stale}`);
-        scheduleWake(STALE_HOST_RECHECK_MS);
-        return;
       }
       const db = attached?.db ?? (await ensureAttached());
       if (!db || stopped) return;

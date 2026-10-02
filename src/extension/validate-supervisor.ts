@@ -51,7 +51,6 @@
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
 import type { AdoptedRun } from './worker-registry.ts';
-import { STALE_HOST_RECHECK_MS } from './stale-host.ts';
 
 export const ValidateSpawn = {
   /** A validate worker ran and FILED something — a verdict, a rejection, a revision. Whatever it
@@ -144,12 +143,11 @@ export interface ValidateSupervisorDeps {
   /** How often a lane held by such a window looks again — the window closes with no event. */
   exclusiveRecheckMs?: number;
   /**
-   * Why this extension host must not spawn anyone, or null — see `stale-host.ts`. A host whose
-   * bundle was rebuilt under it assembles worker command lines from code that is no longer on disk,
-   * so the lane holds its NEXT spawn until the window is reloaded; nothing running is interrupted.
-   * Absent means "never stale".
+   * Why no validator may start on THIS task in this window, or null — a subject the loaded bundle
+   * cannot prove, such as a spawn-env change rebuilt after the window started (`stale-window.ts`).
+   * Held like `exclusiveHold`, and looked at again on the same timer, so a reload clears it.
    */
-  staleHost?: () => null | string;
+  staleWindow?: (taskId: string) => Promise<null | string>;
   /**
    * What the tracker says about this task RIGHT NOW — `validating` while the validator still holds
    * it, the word the row moved to otherwise, and `gone` for a row that no longer exists. Used by
@@ -354,12 +352,6 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         lookAgainIn(recheckMs);
         return;
       }
-      const stale = deps.staleHost?.() ?? null;
-      if (stale) {
-        setState(ValidateState.held, `holding the next validator: ${stale}`);
-        lookAgainIn(STALE_HOST_RECHECK_MS);
-        return;
-      }
       if (queue[0] === undefined) {
         // Ask the tracker before declaring the lane idle: a task another window left `validating`,
         // or one this window completed before the last refresh, is work nobody will hand over.
@@ -418,6 +410,13 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
           );
           continue;
         }
+      }
+
+      const stale = (await deps.staleWindow?.(next).catch(() => null)) ?? null;
+      if (stale) {
+        setState(ValidateState.held, stale);
+        lookAgainIn(recheckMs);
+        return;
       }
 
       waiting.delete(next);
