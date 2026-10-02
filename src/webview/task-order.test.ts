@@ -85,6 +85,29 @@ describe('an arrow names the row the reader sees next to this one', () => {
     expect(moveIntent(list, list[2], 1)).toBeNull();
   });
 
+  it('top places the task BEFORE the first sibling, bottom AFTER the last', () => {
+    expect(moveIntent(list, list[2], -1, true)).toEqual({
+      type: 'moveTask',
+      taskId: 'c',
+      before: 'a',
+    });
+    expect(moveIntent(list, list[0], 1, true)).toEqual({ type: 'moveTask', taskId: 'a', after: 'c' });
+    expect(moveIntent(list, list[0], -1, true)).toBeNull();
+    expect(moveIntent(list, list[2], 1, true)).toBeNull();
+  });
+
+  it('top and bottom stop at the group edge and skip rows that are not siblings', () => {
+    const mixed = sortTasksForList([
+      task({ id: 'a', rank: 1 }),
+      task({ id: 'kid', rank: 2, parent: { id: 'a', summary: 'task a' } }),
+      task({ id: 'b', rank: 3 }),
+      task({ id: 'c', rank: 4 }),
+      task({ id: 'done-one', state: 'done' }),
+    ]);
+    expect(moveNeighbour(mixed, mixed.find(t => t.id === 'c')!, -1, true)?.id).toBe('a');
+    expect(moveNeighbour(mixed, mixed.find(t => t.id === 'a')!, 1, true)?.id).toBe('c');
+  });
+
   it('never moves a task across a state boundary', () => {
     // `open` last in its group, `done` directly below it: a placement between the two groups is
     // one nothing honours, so there is no neighbour to anchor to.

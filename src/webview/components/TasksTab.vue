@@ -208,8 +208,8 @@
   const canMove = (task: BoardTask, step: -1 | 1) =>
     boardReady.value && !!moveNeighbour(sortedTasks.value, task, step);
 
-  const move = (task: BoardTask, step: -1 | 1) => {
-    const intent = moveIntent(sortedTasks.value, task, step);
+  const move = (task: BoardTask, step: -1 | 1, far = false) => {
+    const intent = moveIntent(sortedTasks.value, task, step, far);
     if (intent) props.send(intent);
   };
 
@@ -775,6 +775,8 @@
               :can-move-down="canMove(d.task, 1)"
               @move-up="move(d.task, -1)"
               @move-down="move(d.task, 1)"
+              @move-top="move(d.task, -1, true)"
+              @move-bottom="move(d.task, 1, true)"
             />
           </div>
           <TaskRow
@@ -785,6 +787,8 @@
             :can-move-down="canMove(f.root, 1)"
             @move-up="move(f.root, -1)"
             @move-down="move(f.root, 1)"
+            @move-top="move(f.root, -1, true)"
+            @move-bottom="move(f.root, 1, true)"
           />
         </div>
       </div>

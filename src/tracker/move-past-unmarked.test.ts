@@ -117,3 +117,45 @@ describe('moving a task next to an unmarked sibling', () => {
     expect(await served(db)).toEqual(['C2', 'C1', 'C3', 'P', 'Q']);
   });
 });
+
+/**
+ * MOVE ALL THE WAY TO THE TOP OR BOTTOM (msg:ts1jpqv06nnfn7u9xibs): the board's far arrows send
+ * `prioritize` anchored before the first sibling or after the last one.
+ */
+describe('moving a task to the top or bottom of its siblings', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  it('puts an unmarked task first, ahead of the marked ones', async () => {
+    const [m1, , , x] = await board(db, ['M1', 'M2', 'U1', 'X', 'U2'], 2);
+    await press(db, x, { before: m1 });
+    expect((await served(db))[0]).toBe('X');
+  });
+
+  it('puts a marked task last, behind the unmarked ones', async () => {
+    const [x, , , , u3] = await board(db, ['X', 'M2', 'U1', 'U2', 'U3'], 2);
+    await press(db, x, { after: u3 });
+    expect((await served(db)).at(-1)).toBe('X');
+  });
+
+  it('puts an unmarked task first and last when nothing is marked', async () => {
+    const [u1, , x, , u4] = await board(db, ['U1', 'U2', 'X', 'U3', 'U4'], 0);
+    await press(db, x, { before: u1 });
+    expect((await served(db))[0]).toBe('X');
+    await press(db, x, { after: u4 });
+    expect((await served(db)).at(-1)).toBe('X');
+  });
+});

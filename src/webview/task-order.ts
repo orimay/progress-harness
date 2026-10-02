@@ -166,33 +166,42 @@ export function sortTasksForList(tasks: readonly BoardTask[]): BoardTask[] {
  * same `parent`. Siblings are the only rows the router orders against each other (`sortSiblings`),
  * so a placement next to anything else is one nothing honours; past the first or last sibling there
  * is no neighbour and the arrow is offered disabled rather than offered and then undone.
+ *
+ * `far` = the FARTHEST sibling that way instead of the nearest: the anchor of a move all the way to
+ * the top or bottom of the group.
  */
 export function moveNeighbour(
   sorted: readonly BoardTask[],
   task: BoardTask,
   step: -1 | 1,
+  far = false,
 ): BoardTask | undefined {
   const i = sorted.findIndex(t => t.id === task.id);
   if (i === -1) return undefined;
+  let found: BoardTask | undefined;
   for (let j = i + step; j >= 0 && j < sorted.length; j += step) {
     const next = sorted[j];
-    if (taskGroup(next) !== taskGroup(task)) return undefined;
-    if (next.parent?.id === task.parent?.id) return next;
+    if (taskGroup(next) !== taskGroup(task)) break;
+    if (next.parent?.id !== task.parent?.id) continue;
+    found = next;
+    if (!far) break;
   }
-  return undefined;
+  return found;
 }
 
 /**
  * The intent an arrow sends: up = land immediately BEFORE the row above, down = immediately AFTER
- * the row below. Always an anchor, never a number — the tracker's ranks are midpoints and the host
- * routes this through the `prioritize` page, which computes one (see `moveTask` in the host).
+ * the row below; `far` anchors to the first or last sibling instead. Always an anchor, never a
+ * number — the tracker's ranks are midpoints and the host routes this through the `prioritize`
+ * page, which computes one (see `moveTask` in the host).
  */
 export function moveIntent(
   sorted: readonly BoardTask[],
   task: BoardTask,
   step: -1 | 1,
+  far = false,
 ): null | WebviewIntent {
-  const anchor = moveNeighbour(sorted, task, step);
+  const anchor = moveNeighbour(sorted, task, step, far);
   if (!anchor) return null;
   return step === -1
     ? { type: 'moveTask', taskId: task.id, before: anchor.id }

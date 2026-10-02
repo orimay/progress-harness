@@ -28,7 +28,8 @@ describe('queue arrows while a move is in flight', () => {
   });
 
   // Busy, not disabled: a second press counts (see `task-move-rapid.test.ts`).
-  it('still marks both arrows busy for the round trip', () => {
-    expect(source.match(/:aria-busy="moveBusy"/g)).toHaveLength(2);
+  // Four: one place up and down, and all the way to the top and bottom.
+  it('still marks every arrow busy for the round trip', () => {
+    expect(source.match(/:aria-busy="moveBusy"/g)).toHaveLength(4);
   });
 });

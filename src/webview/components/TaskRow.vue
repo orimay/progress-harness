@@ -109,7 +109,13 @@
     expanded?: boolean;
   }>();
 
-  const emit = defineEmits<{ collapse: []; moveDown: []; moveUp: [] }>();
+  const emit = defineEmits<{
+    collapse: [];
+    moveBottom: [];
+    moveDown: [];
+    moveTop: [];
+    moveUp: [];
+  }>();
 
   const open = ref(!!props.focused || !!props.expanded);
   const toggle = () => {
@@ -821,7 +827,8 @@
       headerBlock: 'relative',
       headerRow: 'flex items-center min-w-0',
       // `relative z-10` on both control columns: above the header button's stretched `::after`.
-      moveCol: 'relative z-10 flex flex-col shrink-0 pl-1.5 py-1',
+      // Two columns: to-the-end beside one-place, top row up, bottom row down.
+      moveCol: 'relative z-10 grid grid-cols-2 shrink-0 pl-1.5 py-1',
       moveBtn:
         'leading-none text-[9px] px-1 py-px rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-default',
       header:
@@ -1068,11 +1075,26 @@
   >
     <div :class="ui.headerBlock()">
       <div :class="ui.headerRow()">
-        <!-- WHERE THIS TASK SITS IN THE QUEUE, changed one step at a time. Outside the header
-             button, because a control nested in another button is not clickable by keyboard. What
-             moves is the tracker's own precedence rank, so the change is what the LANE serves next,
-             not a view setting. -->
+        <!-- WHERE THIS TASK SITS IN THE QUEUE, changed one step at a time or all the way to the
+             top or bottom of its siblings. Outside the header button, because a control nested in
+             another button is not clickable by keyboard. What moves is the tracker's own precedence
+             rank, so the change is what the LANE serves next, not a view setting. -->
         <div :class="ui.moveCol()">
+          <button
+            type="button"
+            :class="ui.moveBtn({ moving: moveBusy })"
+            :disabled="!props.canMoveUp"
+            :aria-busy="moveBusy"
+            aria-label="Move this task to the top of its siblings in the queue"
+            :title="
+              props.canMoveUp
+                ? 'Move this task to the top — it is ranked ahead of every sibling in this state, and workers serve it first.'
+                : 'Already first among tasks in this state — there is nothing above it to move ahead of.'
+            "
+            @click="emit('moveTop')"
+          >
+            ⤒
+          </button>
           <button
             type="button"
             :class="ui.moveBtn({ moving: moveBusy })"
@@ -1087,6 +1109,21 @@
             @click="emit('moveUp')"
           >
             ▲
+          </button>
+          <button
+            type="button"
+            :class="ui.moveBtn({ moving: moveBusy })"
+            :disabled="!props.canMoveDown"
+            :aria-busy="moveBusy"
+            aria-label="Move this task to the bottom of its siblings in the queue"
+            :title="
+              props.canMoveDown
+                ? 'Move this task to the bottom — it is ranked behind every sibling in this state, and workers serve them all first.'
+                : 'Already last among tasks in this state — there is nothing below it to move behind.'
+            "
+            @click="emit('moveBottom')"
+          >
+            ⤓
           </button>
           <button
             type="button"
