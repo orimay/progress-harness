@@ -5946,6 +5946,8 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
    * parallel at all. Every guard below is about taking work; none of them apply to looking at it.
    */
   const readOnly = task.state === 'validating';
+  const userClosed = userClosedRefusal(task, { page: 'start', task: sid, ...lane });
+  if (userClosed !== null) return userClosed;
   if (!readOnly) {
     // One at a time, enforced — not advised. Two in-progress tasks means two threads of work, which
     // is exactly what the user stops runs over; the way out is to finish the active one or to
@@ -8405,6 +8407,34 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
  * `completeTask`, never a bare `setTaskState`: closing a blocker has to strip it out of every
  * dependent's `blocked_by` and tick the archive countdowns, exactly as a worker's completion does.
  */
+const USER_FINISH_STAMP =
+  'Verified: NOT VERIFIED HERE — the USER marked this finished from the dashboard. ' +
+  'No check was executed and no acceptance criterion was verified by this completion; ' +
+  'it is the user\'s own ruling that the work is done.';
+
+/**
+ * A TASK THE USER CLOSED STAYS CLOSED TO AGENTS. The board's Finish works on a row a worker is
+ * still running (user message eilx7yzoamo39sj8d801: "I must be able to mark task done even if it's
+ * being worked on"): the row lands on `done`, the lane's `enforceClaim` stops the worker, and in
+ * the seconds before it exits that worker may still send `start` or `state` on the task it was
+ * given — each of which used to move the row straight back off `done`. So an AGENT may not move a
+ * task whose latest verification stamp is the user's own ruling; the board's Reopen (the host,
+ * never an agent) is the way back. Other agent writes (`progress`, `handoff`, …) leave the state
+ * alone and stay allowed.
+ */
+function userClosedRefusal(task: TaskRecord, echo: Record<string, unknown>): null | number {
+  if (CLI.caller !== 'agent' || task.state !== 'done') return null;
+  const notes = task.dx_notes ?? '';
+  if (!notes.slice(notes.lastIndexOf('Verified: ')).startsWith(USER_FINISH_STAMP)) return null;
+  const sid = shortId(task.id);
+  return promptError(
+    echo,
+    `${sid} "${orderText(task)}" was marked done by the user — an agent cannot move it off done.`,
+    'Stop work on it and return. Only the user can reopen it, from the board.',
+    STATE_HELP,
+  );
+}
+
 async function runUserFinish(db: Surreal, task: TaskRecord, sid: string): Promise<number> {
   if ((CLOSED_STATES as readonly TaskState[]).includes(task.state))
     return promptError(
@@ -8433,10 +8463,7 @@ async function runUserFinish(db: Surreal, task: TaskRecord, sid: string): Promis
       STATE_HELP,
     );
 
-  const stamp =
-    'Verified: NOT VERIFIED HERE — the USER marked this finished from the dashboard. ' +
-    'No check was executed and no acceptance criterion was verified by this completion; ' +
-    'it is the user\'s own ruling that the work is done.';
+  const stamp = USER_FINISH_STAMP;
   const { unblocked, expiring } = await completeTask(db, task.id, { landDone: true });
   await updateTaskFields(db, task.id, {
     dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
@@ -8496,6 +8523,8 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
   // for word, because a worker's own word is exactly what the gate distrusts. What the escape may
   // NOT do is make the two look alike afterwards: a user completion carries no executed check and
   // no per-AC result, so `runUserFinish` writes that down on the task in as many words.
+  const userClosed = userClosedRefusal(task, { page: 'state', task: sid });
+  if (userClosed !== null) return userClosed;
   if (state.to === 'done') {
     if (state.fromUser === true) return runUserFinish(db, task, sid);
     return promptError(

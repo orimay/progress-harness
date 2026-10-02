@@ -363,7 +363,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     if (!running || signalled === String(running.id)) return;
     const row = await getTask(db, running.id).catch(() => undefined);
     const now = row?.state ?? 'gone';
-    if (now === 'in_progress') return;
+    // Re-checked after the read: a burst of live events runs this concurrently, and each call
+    // passed the guard above before any of them got here.
+    if (now === 'in_progress' || signalled === String(running.id)) return;
     signalled = String(running.id);
     deps.stopWorker?.(running, now);
     // AND NOTHING IS SAID ABOUT IT — user ruling, 2026-09-21: "the process must be killed instantly

@@ -943,6 +943,39 @@ describe('task supervisor — the worker dies when its task leaves in_progress',
     await sup.stop();
   });
 
+  it('signals the worker when the user marks its task done mid-run', async () => {
+    // User message eilx7yzoamo39sj8d801: "I must be able to mark task done even if it's being
+    // worked on". The worker never moves its own row; the board's Finish does, from outside.
+    const task = await insertTask(db, { title: 'finished under a live worker', summary: 'u' }, NO_EMBED);
+    let release = (): void => undefined;
+    const exited = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let running = false;
+    const stops: { id: string; state: string }[] = [];
+
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async () => {
+        running = true;
+        await exited;
+        return TaskSpawn.worked;
+      },
+      stopWorker: (t, state) => stops.push({ id: String(t.id), state }),
+    });
+    sup.start();
+    await until(() => running);
+    expect((await getTask(db, task.id))?.state).toBe('in_progress');
+
+    await updateTaskFields(db, task.id, { state: 'done' }, NO_EMBED);
+    await until(() => stops.length > 0);
+    expect(stops).toEqual([{ id: String(task.id), state: 'done' }]);
+    expect((await getTask(db, task.id))?.state).toBe('done');
+
+    release();
+    await sup.stop();
+  });
+
   it('leaves a worker alone while its task is still in_progress', async () => {
     await insertTask(db, { title: 'genuinely working', summary: 'w' }, NO_EMBED);
     let release = (): void => undefined;

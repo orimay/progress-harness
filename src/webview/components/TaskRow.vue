@@ -569,20 +569,30 @@
   );
   const reopen = () => props.send({ type: 'reopenTask', taskId: props.task.id });
 
-  /** Both live moves refuse the same row for the same reason `discard` does: a worker is holding
-   *  it, and moving it out from under a running agent leaves the agent working a task the board
-   *  says is over. Said on the control, never hidden. */
+  /** Park refuses the same row for the same reason `discard` does: a worker is holding it, and
+   *  moving it out from under a running agent leaves the agent working a task the board says is
+   *  over. Said on the control, never hidden. */
+  const validatingBlocked = computed(() =>
+    rawState.value === 'validating'
+      ? 'Its own worker called it finished and the validate lane is checking it — let that finish.'
+      : '',
+  );
   const liveBlocked = computed(() =>
     rawState.value === 'in_progress'
       ? 'It is being worked right now. Stop it first (■).'
-      : rawState.value === 'validating'
-        ? 'Its own worker called it finished and the validate lane is checking it — let that finish.'
-        : '',
+      : validatingBlocked.value,
   );
+  /** Finish does NOT wait for the worker (user message eilx7yzoamo39sj8d801: "I must be able to
+   *  mark task done even if it's being worked on"). The row lands on `done`, the lane stops its
+   *  worker the moment the row leaves `in_progress` (`enforceClaim`), and the tracker refuses that
+   *  worker any `start`/`state` that would move a user-closed task back (`userClosedRefusal`). */
   const finishTitle = computed(() =>
     finishBusy.value
       ? BUSY_TITLE
-      : liveBlocked.value ||
+      : validatingBlocked.value ||
+        (rawState.value === 'in_progress'
+          ? 'Mark this task finished while its worker is still on it — the worker is stopped, and your ruling stands: no check is run and no criterion is verified. Reopen brings it back. You are asked to confirm first.'
+          : '') ||
         'Mark this task finished — your own ruling, so no check is run and no criterion is verified. The task records that, and Reopen brings it back. You are asked to confirm first.',
   );
   const parkTitle = computed(() =>
@@ -1234,7 +1244,7 @@
             <button
               type="button"
               :class="ui.stateBtn({ settling: finishBusy })"
-              :disabled="finishBusy || !!liveBlocked"
+              :disabled="finishBusy || !!validatingBlocked"
               :aria-busy="finishBusy"
               :title="finishTitle"
               :aria-label="`Mark this task finished: ${titleText}`"

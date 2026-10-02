@@ -192,6 +192,50 @@ describe('the page the Finish button sends', () => {
   );
 });
 
+describe('finishing a task a worker is still on', () => {
+  // User message eilx7yzoamo39sj8d801: "I must be able to mark task done even if it's being worked
+  // on". The lane stops the worker when the row leaves in_progress (task-supervisor.test.ts); these
+  // pin the other half — what that worker can still send in the seconds before it exits.
+  const LIVE = [
+    {
+      fixedId: 'tskfinish007',
+      title: 'a task a worker is running right now',
+      summary: 'being worked',
+      state: 'in_progress',
+      verify: 'something the worker was going to prove',
+      acs: ['something the worker was going to prove'],
+    },
+  ];
+  const FINISH = '{"page":"state","task":"tskfinish007","to":"done","fromUser":true}';
+
+  it(
+    'lands on done while the task is in progress',
+    () => {
+      const result = step([FINISH], LIVE);
+      expect(result.status).toBe(0);
+      expect(task(result.stdout ?? '', 'tskfinish007').state).toBe('done');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  for (const write of [
+    '{"page":"start","task":"tskfinish007","qualityReview":"polished"}',
+    '{"page":"state","task":"tskfinish007","to":"in-progress"}',
+    '{"page":"state","task":"tskfinish007","to":"open"}',
+    '{"page":"state","task":"tskfinish007","to":"feedback"}',
+  ])
+    it(
+      `refuses the worker's ${write} afterwards, and the task stays done`,
+      () => {
+        const result = step([FINISH, write], LIVE);
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('was marked done by the user');
+        expect(task(result.stdout ?? '', 'tskfinish007').state).toBe('done');
+      },
+      TEST_TIMEOUT_MS,
+    );
+});
+
 describe('the pages the Park and Reopen buttons send', () => {
   it(
     'parks onto a state the router will not serve, and brings it back',
@@ -222,7 +266,8 @@ describe('the pages the Park and Reopen buttons send', () => {
       const result = step(
         [
           '{"page":"state","task":"tskfinish001","to":"done","fromUser":true}',
-          '{"page":"state","task":"tskfinish001","to":"open"}',
+          // The board's Reopen — an agent may not move a user-closed task (see above).
+          '{"page":"state","task":"tskfinish001","to":"open","fromUser":true}',
         ],
         ONE,
       );
