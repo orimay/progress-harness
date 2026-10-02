@@ -30,7 +30,10 @@ export async function withStepLog(
   payload: string | undefined,
   run: () => Promise<number>,
 ): Promise<number> {
-  const log = process.env.GUIDE_STEP_LOG;
+  // A `GUIDE_ENGINE=mem` tracker dies with its process — a test fixture, never the run the log
+  // records. MEASURED 2026-10-02: a spawn in `user-finish.test.ts` inherited a worker's log, its
+  // `start tskfinish007` read as the worker's task, and the validate lane was handed that id.
+  const log = process.env.GUIDE_ENGINE === 'mem' ? undefined : process.env.GUIDE_STEP_LOG;
   if (!log) return run();
   // Never let the record-keeping fail the step: a harness that set an unwritable path gets no
   // log, and the worker's own call still succeeds.

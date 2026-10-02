@@ -157,7 +157,7 @@ import { type HarnessContext, type WorkerAssignment, type WorkerResult } from '.
 import { runAdoptedWorker, runWorker } from './harness.ts';
 import { startHeartbeat } from './host-heartbeat.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
-import { intentFailureMessage } from './intent-failure.ts';
+import { intentFailureMessage, TaskNotFound } from './intent-failure.ts';
 import { intentListener } from './intent-listener.ts';
 import {
   classifyJudgeRefusal,
@@ -1584,7 +1584,7 @@ async function sendAttachment(sender: vscode.Webview, attachmentId: string): Pro
 
 async function sendTask(sender: vscode.Webview, taskId: string): Promise<void> {
   const task = await getBoardTask(taskId);
-  if (!task) throw new Error(`no task ${taskId} in this tracker`);
+  if (!task) throw new TaskNotFound(taskId);
   post(sender, { type: 'task', task });
 }
 

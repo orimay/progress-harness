@@ -1,4 +1,4 @@
-import { intentFailureMessage } from './intent-failure.ts';
+import { intentFailureMessage, TaskNotFound } from './intent-failure.ts';
 
 /**
  * THE ONE `onDidReceiveMessage` LISTENER BOTH BOARDS USE.
@@ -19,6 +19,8 @@ export function intentListener<TIntent extends { type: string }>(
 ): (msg: TIntent) => void {
   return msg => {
     void handle(msg).catch((err: unknown) => {
+      // Already answered to the sender as `intentFailed`, which shows it where the link was.
+      if (err instanceof TaskNotFound) return;
       report(`intent ${msg.type} failed: ${intentFailureMessage(err)}`);
     });
   };

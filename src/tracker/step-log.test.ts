@@ -3,10 +3,13 @@
 // `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { readStepLog } from '../extension/agent-runtime.ts';
 import { withStepLog } from './step-log.ts';
 
 /**
@@ -16,10 +19,17 @@ import { withStepLog } from './step-log.ts';
  */
 const logPath = () => join(mkdtempSync(join(tmpdir(), 'step-log-')), 'steps.log');
 const original = process.env.GUIDE_STEP_LOG;
+// A shell that exported `GUIDE_ENGINE=mem` would silence every tee below.
+const originalEngine = process.env.GUIDE_ENGINE;
+delete process.env.GUIDE_ENGINE;
 
 afterEach(() => {
   if (original === undefined) delete process.env.GUIDE_STEP_LOG;
   else process.env.GUIDE_STEP_LOG = original;
+});
+
+afterAll(() => {
+  if (originalEngine !== undefined) process.env.GUIDE_ENGINE = originalEngine;
 });
 
 describe('teeing a step call to the harness step log', () => {
@@ -110,4 +120,31 @@ describe('teeing a step call to the harness step log', () => {
     // oxlint-disable-next-line typescript/unbound-method
     expect(process.stdout.write).toBe(before);
   });
+});
+
+describe('a throwaway tracker run inside a worker', () => {
+  // MEASURED 2026-10-02: worker 8ib2l7 ran the full suite, `user-finish.test.ts` spawned the CLI
+  // with `GUIDE_ENGINE=mem` and `{"page":"start","task":"tskfinish007"}`, and the spawn inherited
+  // the worker's `GUIDE_STEP_LOG`. The harness read the fixture's `start` as the task the worker
+  // had worked, handed `tskfinish007` to the validate lane, and the board raised
+  // "intent loadTask failed: no task tskfinish007 in this tracker".
+  it('leaves the worker step log alone, so the harness never reads a fixture id as the worked task', () => {
+    const log = logPath();
+    const root = mkdtempSync(join(tmpdir(), 'step-log-root-'));
+    mkdirSync(join(root, '.guide'), { recursive: true });
+    const cli = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
+    const { HARNESS_WORKER: _lane, ...env } = process.env;
+    spawnSync('bun', [cli, 'step', '{"page":"start","task":"tskstray001"}'], {
+      encoding: 'utf8',
+      timeout: 25_000,
+      env: {
+        ...env,
+        GUIDE_ENGINE: 'mem',
+        GUIDE_PROJECT_ROOT: root,
+        GUIDE_STEP_LOG: log,
+        GUIDE_EMBEDDER: 'zero',
+      },
+    });
+    expect(readStepLog(log).workedTaskId).toBeUndefined();
+  }, 30_000);
 });

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GuideError } from './guide.ts';
+import { TaskNotFound } from './intent-failure.ts';
 import { intentListener } from './intent-listener.ts';
 
 /**
@@ -57,6 +58,21 @@ describe('intentListener', () => {
     await Promise.resolve();
 
     expect(reported).toEqual(['intent createTask failed: the tracker is not running']);
+  });
+
+  it('leaves a task the tracker no longer holds to the link that asked, off the board banner', async () => {
+    // 2026-10-02: a link to a task that was gone raised the blocking "Something went wrong" banner,
+    // while the Tasks tab already shows the same refusal in place of the row.
+    const reported: string[] = [];
+    const listener = intentListener(
+      () => Promise.reject(new TaskNotFound('tskfinish007')),
+      msg => reported.push(msg),
+    );
+
+    listener({ type: 'loadTask' });
+    await Promise.resolve();
+
+    expect(reported).toEqual([]);
   });
 
   it('says nothing when the intent lands', async () => {

@@ -25,3 +25,13 @@ export function intentFailureMessage(err: unknown): string {
   }
   return err instanceof Error ? err.message : String(err);
 }
+
+/**
+ * A `loadTask` for a task the tracker does not hold — dropped, or never there. The link that asked
+ * shows this in place of the row, so it is no reason to raise the board's banner.
+ */
+export class TaskNotFound extends Error {
+  constructor(taskId: string) {
+    super(`no task ${taskId} in this tracker`);
+  }
+}
