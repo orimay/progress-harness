@@ -155,6 +155,7 @@ import {
 } from './guide.ts';
 import { type HarnessContext, type WorkerAssignment, type WorkerResult } from './harness.ts';
 import { runAdoptedWorker, runWorker } from './harness.ts';
+import { startHeartbeat } from './host-heartbeat.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
 import { intentFailureMessage } from './intent-failure.ts';
 import { intentListener } from './intent-listener.ts';
@@ -436,6 +437,8 @@ const sessions = new Map<string, FolderSession>();
 
 /** The extension context, for opening a folder after activation (`activeSession`). */
 let hostContext: undefined | vscode.ExtensionContext;
+/** Stops this host's heartbeat for `scripts/harness-watchdog.mjs` — see `host-heartbeat.ts`. */
+let stopHeartbeat: undefined | (() => void);
 
 /** This window's open folder tabs, in tab order — see `folder-tabs.ts`. Restored at activation. */
 let folderTabs: FolderTabs | undefined;
@@ -830,6 +833,7 @@ export function activate(context: vscode.ExtensionContext): void {
   setLogFileRoot(projectRootDir());
   startupBegin();
   log('activating');
+  stopHeartbeat = startHeartbeat(join(hostStateDir(), 'heartbeats'), INSTANCE_ID, projectRootDir());
   // Real vectors for anything this host writes or searches — a board capture must embed with the
   // same model a worker does, or it lands a zero vector no similarity search can ever rank.
   // Lazy inside: nothing is loaded until a code path actually embeds.
@@ -5755,6 +5759,8 @@ function webviewHtml(webview: vscode.Webview, context: vscode.ExtensionContext):
 }
 
 export async function deactivate(): Promise<void> {
+  stopHeartbeat?.();
+  stopHeartbeat = undefined;
   await Promise.all(
     [...sessions.values()].flatMap(s => {
       s.closed = true;
