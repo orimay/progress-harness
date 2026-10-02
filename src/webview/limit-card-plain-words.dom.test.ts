@@ -77,8 +77,20 @@ describe('the out-of-budget card', () => {
     const { container } = card();
     const items = [...container.querySelectorAll('ul > li')].map(li => li.textContent?.replace(/\s+/g, ' ').trim());
     expect(items).toHaveLength(2);
-    expect(items[0]).toMatch(/^OC · big-pickle — out of budget, back in 30m \(\d\d:\d\d\)$/);
-    expect(items[1]).toMatch(/^OC · muse-spark — out of budget, back in 10m \(\d\d:\d\d\)$/);
+    expect(items[0]).toMatch(/^OC · big-pickle back in 30m \(\d\d:\d\d\)$/);
+    expect(items[1]).toMatch(/^OC · muse-spark back in 10m \(\d\d:\d\d\)$/);
+  });
+
+  /** User report, 2026-10-02: "it already says out of budget" — the header says it once, and each
+   *  row puts its return on its own indented line, so the times scan down the list. */
+  it('says out of budget once, in the header, with each return on its own indented line', () => {
+    const { container, text } = card();
+    expect(text.match(/out of budget/g)).toHaveLength(1);
+    for (const li of container.querySelectorAll('ul > li')) {
+      const when = [...li.children].find(el => el.textContent?.trim().startsWith('back'))!;
+      expect(when.className).toMatch(/\bblock\b/);
+      expect(when.className).toMatch(/\bpl-3\b/);
+    }
   });
 
   it('says a lane waits only when it has no stand-in', () => {

@@ -209,6 +209,7 @@
       limitHead: `text-[11px] font-medium ${STATUS_TEXT.blocked} ${PROSE_MEASURE}`,
       limitList: 'list-disc space-y-0.5 pl-4',
       limitRow: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
+      limitWhen: 'block pl-3',
       limitClock: 'font-medium tabular-nums text-yellow-200',
       limitBlocked: `list-none text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       /** THE LANE'S CHAIN, one chip per step, wrapping on a narrow panel rather than truncating —
@@ -804,9 +805,13 @@
               :title="item.modelTitle"
               >{{ item.model }}</span
             >
-            — out of budget, back
-            <span :class="ui.limitClock()">{{ item.clock }}</span>
-            ({{ item.at }})
+            <!-- The header already says "out of budget"; the row carries only the clock, on its own
+                 line so the return times line up and scan down the list. -->
+            <span :class="ui.limitWhen()">
+              back
+              <span :class="ui.limitClock()">{{ item.clock }}</span>
+              ({{ item.at }})
+            </span>
           </li>
           <!-- The one case the lane chains cannot say: a lane stopped with nowhere to step to. -->
           <li

@@ -28,7 +28,9 @@ describe('the out-of-budget warning list', () => {
   it('is one list item per capped account and model, or one for a whole account', () => {
     expect(panel).toContain('v-for="item in limit.items"');
     expect(panel).toContain("'every model'");
-    expect(panel).toContain('— out of budget, back');
+    // The header says "out of budget" once; the row carries only its return.
+    expect(panel).not.toMatch(/out of budget, back/);
+    expect(panel).toContain("limitWhen: 'block pl-3'");
     // One clock: the list reads `until`, never the CLI's own reset phrase.
     expect(panel).not.toContain('resetLabel');
   });
