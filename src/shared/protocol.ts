@@ -606,6 +606,13 @@ export type WebviewIntentBody =
   /** The user's direct edit of ONE entry's tags and text, no triage. A refused tag or title fails
    *  the intent with the tracker's reason. Answered by a fresh `guidance` frame. */
   | { type: 'editGuidance'; entryId: string; tags: string[]; text: string }
+  /** Move every entry filed under tag `from` to tag `to`, held to the checks triage coins tags by.
+   *  A refused name fails the intent with the tracker's reason. Answered by a fresh `guidance` frame. */
+  | { type: 'renameGuidanceTag'; from: string; to: string }
+  /** The user's own rule filed straight under `tag`, no triage: `text` is the title line, then the
+   *  rule. A refused text fails the intent with the tracker's reason. Answered by a fresh `guidance`
+   *  frame. */
+  | { type: 'addGuidanceRule'; tag: string; text: string }
   | { type: 'lookAgain'; role: WorkerRole }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
   | ({ type: 'parkAnswer'; taskId: string; questionId: string; answer: string } & SelectionFlag)

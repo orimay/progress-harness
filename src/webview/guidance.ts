@@ -13,6 +13,11 @@ export const guidanceStatus = ref<GuidanceStatus>('idle');
 /** The host's own sentence, when `guidanceStatus` is `failed`. */
 export const guidanceFailure = ref<null | string>(null);
 
+/** A rule's stored text: its title, and the rule below it when there is one. */
+export function ruleText(title: string, rule: string): string {
+  return rule.trim() === '' ? title.trim() : `${title.trim()}\n${rule.trim()}`;
+}
+
 /** One tag of the index with its entries, oldest first. */
 export interface GuidanceGroup {
   tag: string;

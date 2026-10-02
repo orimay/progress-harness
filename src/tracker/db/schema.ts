@@ -726,7 +726,7 @@ export interface ContextRecord {
  * ONE entry in the per-tag topic index — a reusable rule, pattern, preference or standing answer,
  * filed under the SUBJECT it is about rather than under any task. The thing the user asked for so
  * that "we strive for the best UI/UX/DX/AX ever possible" is said ONCE and read by every worker
- * whose task touches `mobile-app/ui`, instead of being restated on each one.
+ * whose task touches `ui`, instead of being restated on each one.
  *
  * Not a `ContextRecord`, and the difference is lifetime, not shape: a context row is born owned by
  * the tasks that cite it and counts down to deletion the moment none do, which is exactly wrong
@@ -742,7 +742,7 @@ export interface TopicRecord {
    * addressed for removal, since positions in a tag's list drift as entries are added. */
   id: RecordId<'topic'>;
   /**
-   * The subjects this entry is filed under, e.g. `['test', 'mobile-app/ui']` — at least one,
+   * The subjects this entry is filed under, e.g. `['test', 'ui']` — at least one,
    * each once. One rule can belong to several subjects at once (user note dx4c83e7), and a task
    * carrying ANY of them is briefed with it. Stored VERBATIM (trimmed only): each is matched
    * against `TaskRecord.tags`, which `retag`/`capture`/`triage` also write verbatim, so
@@ -857,9 +857,9 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
     const [taskRepairs, linkedBackfill, creatorBackfill] = await db.query<
       [boolean, boolean, boolean]
     >(
-      `-- One scan, six conditions: the legacy 'question' state, the legacy 'flagged' state, the
-       -- legacy 'clarify' state (renamed 'feedback'), the started_at invariant, a question missing
-       -- its id, and the task_questions_state sweep. Each disjunct is the WHERE of the pass that
+      `-- One scan, seven conditions: the legacy 'question' state, the legacy 'flagged' state, the
+       -- legacy 'clarify' state (renamed 'feedback'), the started_at invariant, a slashed tag, a
+       -- question missing its id, and the task_questions_state sweep. Each disjunct is the WHERE of the pass that
        -- would fix it, so "matches nothing" means "nothing to write" by construction rather than
        -- by a claim kept in a second place.
        RETURN array::len((SELECT VALUE id FROM task
@@ -867,6 +867,7 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
             OR state = 'flagged'
             OR state = 'clarify'
             OR (state != 'in_progress' AND started_at != NONE)
+            OR array::any(tags ?? [], |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'))
             OR array::len((questions ?? []).filter(|$q| $q.id = NONE OR $q.id = '')) > 0
             OR (state != 'questions' AND state != 'done' AND state != 'archived'
                 AND array::len((questions ?? []).filter(|$q| !$q.answer AND !$q.settled)) > 0)
@@ -1168,7 +1169,7 @@ const SCHEMA_DDL = `
   -- =====================================================================
   -- One row = one entry filed under one or more tags. Deliberately NOT the context table: a context row is
   -- owned by the tasks that cite it and is deleted once none do (see the counter field above),
-  -- while a topic entry is the standing rule for a SUBJECT (mobile-app/ui) and outlives every
+  -- while a topic entry is the standing rule for a SUBJECT (ui) and outlives every
   -- task that ever read it.
 
   DEFINE TABLE IF NOT EXISTS topic SCHEMAFULL;
@@ -1192,6 +1193,13 @@ const SCHEMA_DDL = `
   UPDATE topic SET tags = [tag], tag = NONE WHERE tag != NONE;
   REMOVE INDEX IF EXISTS topic_tag ON topic;
   REMOVE FIELD IF EXISTS tag ON topic;
+  -- Tags are FLAT (user message up7ub4paip4c2bgs3akv): an old '<area>/<subject>' tag becomes its
+  -- parts, so 'mobile-app/ui' is filed under 'mobile-app' and 'ui' and no rule is lost.
+  -- Tasks carrying the old tag get the same parts in SCHEMA_REPAIRS. Lane tags ('lane/task') are
+  -- code's scope tags and stay. Idempotent: once no tag holds '/', the UPDATE matches nothing.
+  UPDATE topic SET tags = array::distinct(array::flatten(tags.map(|$t|
+      IF string::starts_with($t, 'lane/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') })))
+    WHERE array::any(tags, |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'));
   -- Measured: an index defined in the same transaction as rows written before it stays EMPTY for
   -- them, and 'tags CONTAINS' then finds nothing. Rebuilt from the rows on every DDL apply — the
   -- table holds a handful of rules, so it costs nothing.
@@ -1511,6 +1519,13 @@ const SCHEMA_REPAIRS = `
   -- the WHERE filters to rows still in the legacy state, so re-running never re-touches an
   -- already-migrated row.
   UPDATE task SET state = 'archived', started_at = NONE WHERE state = 'flagged';
+
+  -- Flat tags on tasks, the twin of the topic migration in SCHEMA_DDL: a task still carrying
+  -- 'mobile-app/ui' gets 'mobile-app' and 'ui', the tags its guidance now sits under.
+  -- Lane tags stay. Idempotent: the WHERE matches only tasks still holding a slashed tag.
+  UPDATE task SET tags = array::distinct(array::flatten((tags ?? []).map(|$t|
+      IF string::starts_with($t, 'lane/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') })))
+    WHERE array::any(tags ?? [], |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'));
 
   -- Repair pass for task_questions_state (defined above), for rows the event cannot reach on its
   -- own: it re-derives on every WRITE, but a task nobody writes to keeps whatever wrong state a

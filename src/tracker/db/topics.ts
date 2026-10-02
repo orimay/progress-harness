@@ -39,9 +39,10 @@ export function normalizeTopicTag(tag: string): string {
   return tag.trim();
 }
 
-/** `<subject>` or `<area>/<subject>`, each lowercase-hyphenated — the shape `{"help":"topic"}` asks
- *  a NEW tag to take. */
-const TOPIC_TAG_SHAPE = /^[a-z0-9]+(-[a-z0-9]+)*(\/[a-z0-9]+(-[a-z0-9]+)*)?$/;
+/** One subject, lowercase-hyphenated — the shape `{"help":"topic"}` asks a NEW tag to take. Flat:
+ *  no `<area>/<subject>`, so `ui` is its own tag and a rule about the UI of one area carries both
+ *  (`mobile-app`, `ui`) — user message up7ub4paip4c2bgs3akv. */
+const TOPIC_TAG_SHAPE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /** Names that gather nothing (`misc`) or describe the index instead of a subject (`rule`). */
 const VAGUE_TOPIC_TAGS = new Set(['misc', 'other', 'general', 'important', 'note', 'rule', 'topic']);
@@ -51,16 +52,15 @@ export const TOPIC_TITLE_MAX_CHARS = 100;
 
 /** A subject's words with a trailing plural `s` dropped, so `tests` and `test` read as one subject. */
 function subjectKey(tag: string): string {
-  const subject = tag.split('/').pop() ?? tag;
-  return subject.replace(/s$/, '');
+  return tag.replace(/s$/, '');
 }
 
 /**
  * Which tag a standing rule is filed under: an EXISTING tag when `tag` names one (verbatim) or a
  * trigger tag (code coined it, so filing under it coins nothing), else a NEW tag only if it
- * follows the `{"help":"topic"}` rules and is not the plural/scope twin of one already in the
- * index — `tests` beside `test`, or `topic-index` beside `tracker/topic-index`, is the same
- * subject split in two, and every task tagged with one would miss the other's rules.
+ * follows the `{"help":"topic"}` rules and is not the plural twin of one already in the index —
+ * `tests` beside `test` is the same subject split in two, and every task tagged with one would
+ * miss the other's rules.
  */
 export function pickRuleTag(
   tag: string,
@@ -70,11 +70,11 @@ export function pickRuleTag(
   if (existing.includes(wanted) || isTriggerTag(wanted)) return { tag: wanted, reused: true };
   if (!TOPIC_TAG_SHAPE.test(wanted))
     return {
-      refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, optionally scoped as "<area>/<subject>" (e.g. "test", "mobile-app/ui").`,
+      refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, one subject, no "/" (e.g. "test", "ui"). A rule about several subjects carries several tags.`,
     };
   if (VAGUE_TOPIC_TAGS.has(subjectKey(wanted)))
     return {
-      refused: `"${wanted}" names no subject — a tag says what the rule is ABOUT ("test", "mobile-app/ui"), never "misc", "important", "rule" or "topic".`,
+      refused: `"${wanted}" names no subject — a tag says what the rule is ABOUT ("test", "ui"), never "misc", "important", "rule" or "topic".`,
     };
   const twin = existing.find(e => subjectKey(e) === subjectKey(wanted));
   if (twin)
@@ -86,13 +86,11 @@ export function pickRuleTag(
 }
 
 /** Why `text` cannot be filed as a rule entry, or `undefined` when it opens with a short title
- *  line and carries the rule below it — the shape `{"help":"topic"}` asks for. */
+ *  line. The rule below it is optional: a title can be the whole rule. */
 export function ruleTextProblem(text: string): string | undefined {
   const lines = text.split('\n').filter(line => line.trim() !== '');
   const title = lines[0]?.trim() ?? '';
   if (title === '') return 'the rule text is empty.';
-  if (lines.length < 2)
-    return 'the text needs a short declarative title on its first line and the full rule below it — only one line was sent.';
   if (title.length > TOPIC_TITLE_MAX_CHARS)
     return `the title line is ${title.length} characters — keep it to ${TOPIC_TITLE_MAX_CHARS} or fewer, and move the detail to the lines below it.`;
   return undefined;

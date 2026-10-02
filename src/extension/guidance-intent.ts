@@ -2,13 +2,24 @@ import { RecordId, type Surreal } from 'surrealdb';
 import type { BoardGuidanceEntry } from '../shared/protocol.ts';
 import { findMessageByShortId } from '../tracker/db/messages.ts';
 import { type MessageRecord, shortId } from '../tracker/db/schema.ts';
-import { editTopicEntry, listAllTopicEntries, regenerateGuidance } from '../tracker/db/topics.ts';
+import {
+  addTopicEntry,
+  editTopicEntry,
+  isScopeTag,
+  listAllTopicEntries,
+  listTopicEntries,
+  listTopicTags,
+  normalizeTopicTag,
+  pickRuleTag,
+  regenerateGuidance,
+  ruleTextProblem,
+} from '../tracker/db/topics.ts';
 
 /**
- * THE GUIDANCE TAB'S READ, EDIT AND REMOVE, against the tracker's topic index. Kept out of
+ * THE GUIDANCE TAB'S READ, EDIT, RENAME AND REMOVE, against the tracker's topic index. Kept out of
  * `index.ts` (which imports `vscode`) so a test can run them against the real `topic` page. Adding
  * and regenerating go through triage instead (`captureGuidance`): an agent splits the user's words
- * into entries.
+ * into entries — except a rule the user files under a tag themselves (`addGuidanceRule`).
  */
 export function removeGuidancePayload(entryId: string): string {
   return JSON.stringify({ page: 'topic', topicId: entryId, clear: true, confirm: true });
@@ -45,4 +56,31 @@ export async function regenerateGuidanceFrom(db: Surreal, messageId: string, tex
   const message = await findMessageByShortId(db, messageId);
   if (!message) throw new Error(`Not regenerated: no message ${messageId} in this tracker.`);
   await regenerateGuidance(db, message.id, text.trim());
+}
+
+/** Move every entry under tag `from` to `to`. `to` is held to `pickRuleTag` as if `from` were gone,
+ *  so renaming to an existing tag merges into it. Scope tags are code's, never renamed. */
+export async function renameGuidanceTag(db: Surreal, from: string, to: string): Promise<void> {
+  const old = normalizeTopicTag(from);
+  if (isScopeTag(old)) throw new Error(`Not renamed: "${old}" is built in.`);
+  const entries = (await listTopicEntries(db, old)).filter(e => e.tags.includes(old));
+  if (entries.length === 0) throw new Error(`Not renamed: no rule is filed under "${old}".`);
+  const known = (await listTopicTags(db)).map(t => t.tag).filter(t => t !== old);
+  const picked = pickRuleTag(to, known);
+  if ('refused' in picked) throw new Error(`Not renamed: ${picked.refused}`);
+  if (picked.tag === old) return;
+  for (const e of entries)
+    await db.query('UPDATE $id SET tags = $tags', {
+      id: e.id,
+      tags: [...new Set(e.tags.map(t => (t === old ? picked.tag : t)))],
+    });
+}
+
+/** File the user's own rule under `tag`, no triage. Throws the tracker's refusal of the text. */
+export async function addGuidanceRule(db: Surreal, tag: string, text: string): Promise<void> {
+  const problem = ruleTextProblem(text);
+  if (problem) throw new Error(`Not added: ${problem}`);
+  const picked = pickRuleTag(tag, (await listTopicTags(db)).map(t => t.tag));
+  if ('refused' in picked) throw new Error(`Not added: ${picked.refused}`);
+  await addTopicEntry(db, { tags: [picked.tag], text: text.trim() });
 }

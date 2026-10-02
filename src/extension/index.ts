@@ -116,12 +116,6 @@ import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
 import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
 import { fileCapture } from './folder-capture.ts';
-import {
-  editGuidance,
-  readGuidanceEntries,
-  regenerateGuidanceFrom,
-  removeGuidancePayload,
-} from './guidance-intent.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
 import {
   claim as claimFolder,
@@ -140,6 +134,14 @@ import {
   folderName,
   type TabStatus,
 } from './folder-tabs.ts';
+import {
+  addGuidanceRule,
+  editGuidance,
+  readGuidanceEntries,
+  regenerateGuidanceFrom,
+  renameGuidanceTag,
+  removeGuidancePayload,
+} from './guidance-intent.ts';
 import {
   type BoardWatch,
   connectGuide,
@@ -1385,6 +1387,10 @@ async function runIntent(
         .then(() => sendGuidance(sender));
     case 'editGuidance':
       return editGuidanceEntry(msg.entryId, msg.tags, msg.text).then(() => sendGuidance(sender));
+    case 'renameGuidanceTag':
+      return renameGuidanceTagIn(msg.from, msg.to).then(() => sendGuidance(sender));
+    case 'addGuidanceRule':
+      return addGuidanceRuleUnder(msg.tag, msg.text).then(() => sendGuidance(sender));
     case 'lookAgain':
       return lookAgain(s, msg.role);
     case 'moveTask':
@@ -1607,6 +1613,22 @@ async function regenerateGuidance(s: FolderSession, messageId: string, text: str
 async function editGuidanceEntry(entryId: string, tags: string[], text: string): Promise<void> {
   await editGuidance(await connectGuide(), entryId, tags, text);
   activeSession().activity.record({ kind: 'system', text: `you edited guidance entry ${entryId}` });
+}
+
+async function renameGuidanceTagIn(from: string, to: string): Promise<void> {
+  await renameGuidanceTag(await connectGuide(), from, to);
+  activeSession().activity.record({
+    kind: 'system',
+    text: `you renamed guidance tag ${from} to ${to}`,
+  });
+}
+
+async function addGuidanceRuleUnder(tag: string, text: string): Promise<void> {
+  await addGuidanceRule(await connectGuide(), tag, text);
+  activeSession().activity.record({
+    kind: 'system',
+    text: `you added a guidance rule under ${tag}`,
+  });
 }
 
 /**

@@ -9,7 +9,14 @@ import { captureGuidance, listUnprocessedMessages } from '../tracker/db/messages
 import { addTopicEntry } from '../tracker/db/topics.ts';
 import { runStep } from '../tracker/step.ts';
 import { shortId } from '../tracker/db/schema.ts';
-import { editGuidance, readGuidanceEntries, regenerateGuidanceFrom, removeGuidancePayload } from './guidance-intent.ts';
+import {
+  addGuidanceRule,
+  editGuidance,
+  readGuidanceEntries,
+  regenerateGuidanceFrom,
+  removeGuidancePayload,
+  renameGuidanceTag,
+} from './guidance-intent.ts';
 
 /**
  * THE GUIDANCE TAB AGAINST THE TRACKER: what the tab lists is the topic index, a removal goes
@@ -81,5 +88,36 @@ describe('guidance split from one message', () => {
     await expect(editGuidance(db, shortId(entry.id), ['tests'], entry.text)).rejects.toThrow(
       'Not saved: "tests" is the same subject as the existing tag "test" — reuse it.',
     );
+  });
+});
+
+describe('a tag the user manages from the tab', () => {
+  it('renames every entry under it, keeping their other tags', async () => {
+    await addTopicEntry(db, { tags: ['phone-ui', 'a11y'], text: 'Labelled buttons\nEvery one.' });
+    await addTopicEntry(db, { tags: ['phone-ui'], text: 'Thumb reach\nPrimary controls sit low.' });
+    await renameGuidanceTag(db, 'phone-ui', 'mobile-ui');
+    expect((await readGuidanceEntries(db)).map(e => e.tags)).toEqual([['mobile-ui', 'a11y'], ['mobile-ui']]);
+  });
+
+  it('merges into an existing tag, and refuses a name triage would refuse or a built-in tag', async () => {
+    await addTopicEntry(db, { tags: ['test'], text: 'Black-box\nOnly.' });
+    await addTopicEntry(db, { tags: ['testing'], text: 'Fast\nUnder a second.' });
+    await expect(renameGuidanceTag(db, 'testing', 'Tests!')).rejects.toThrow('Not renamed: "Tests!" is not a valid new tag');
+    await expect(renameGuidanceTag(db, 'all-work', 'everything')).rejects.toThrow('Not renamed: "all-work" is built in.');
+    await renameGuidanceTag(db, 'testing', 'test');
+    expect((await readGuidanceEntries(db)).map(e => e.tags)).toEqual([['test'], ['test']]);
+  });
+
+  it('files a rule straight under it, no triage, a title alone being a whole rule, and refuses an empty one', async () => {
+    await addTopicEntry(db, { tags: ['phone-app/ui'], text: 'Thumb reach\nPrimary controls sit low.' });
+    await addGuidanceRule(db, 'phone-app/ui', 'Dark mode first\nEvery screen is designed dark.');
+    await addGuidanceRule(db, 'phone-app/ui', 'Title only');
+    expect((await readGuidanceEntries(db)).map(e => [e.tags, e.text])).toEqual([
+      [['phone-app/ui'], 'Thumb reach\nPrimary controls sit low.'],
+      [['phone-app/ui'], 'Dark mode first\nEvery screen is designed dark.'],
+      [['phone-app/ui'], 'Title only'],
+    ]);
+    expect(await listUnprocessedMessages(db)).toEqual([]);
+    await expect(addGuidanceRule(db, 'phone-app/ui', ' ')).rejects.toThrow('Not added: the rule text is empty.');
   });
 });
