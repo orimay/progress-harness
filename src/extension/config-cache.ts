@@ -21,6 +21,9 @@ export interface Cached<T> {
    *  answer, so it is recomputed whatever the TTL says; a root switch can never serve the previous
    *  folder's accounts, profiles and picker list for as long as the window lasts. */
   read: (key?: unknown) => T;
+  /** The last value computed, whatever its key and age; never computes. For a frame that must
+   *  paint now and is corrected by a fresh read right behind it. */
+  peek: () => T | undefined;
   invalidate: () => void;
 }
 
@@ -38,6 +41,7 @@ export function cachedFor<T>(
       held = { at, key, value };
       return value;
     },
+    peek: () => held?.value,
     invalidate: () => {
       held = undefined;
     },

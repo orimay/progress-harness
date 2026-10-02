@@ -117,6 +117,7 @@ import {
 import { cachedFor } from './config-cache.ts';
 import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
+import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
 import {
   editGuidance,
   readGuidanceEntries,
@@ -1362,14 +1363,21 @@ async function runIntent(
     case 'loadFinishedTasks': {
       const archived = msg.archived === true;
       const offset = msg.offset ?? 0;
-      return post(sender, { type: 'finishedTasks', archived, offset, ...(await getFinishedTasks(archived, offset)) });
+      const root = projectRootDir();
+      return post(sender, {
+        type: 'finishedTasks',
+        archived,
+        offset,
+        root,
+        ...(await getFinishedTasks(archived, offset)),
+      });
     }
     case 'loadTask':
       return sendTask(sender, msg.taskId);
     case 'loadGuidance':
       return sendGuidance(sender);
     case 'addGuidance':
-      return addGuidance(s, msg.text).then(queueSnapshotPush);
+      return addGuidance(s, msg.text, msg.scope).then(queueSnapshotPush);
     case 'removeGuidance':
       return removeGuidance(msg.entryId).then(() => sendGuidance(sender));
     case 'regenerateGuidance':
@@ -4570,29 +4578,68 @@ async function selectTrackerRoot(
   preview = false,
 ): Promise<void> {
   const previous = projectRootDir();
+  // Re-picking the folder on show is a no-op — also the second click of a double click, which
+  // lands before the first click's frame has marked the new tab active (user, 2026-10-01).
+  if (dir === previous && tabs().has(dir)) return;
   const relation = relationOf(previous, dir);
   const opened = sessions.has(dir);
+  switchTiming = { root: dir, at: Date.now(), stale: 0 };
+  // Where the synchronous switch spends its time, and whether that is our code (CPU) or the host
+  // waiting on the OS (major page faults: memory swapped back in). 2026-10-01: the first frame took
+  // 1.4–6.5 s on a host with 45 of 47 GB swap in use.
+  const cpu = process.cpuUsage();
+  const faults = process.resourceUsage().majorPageFault;
+  const steps: string[] = [];
+  let mark = switchTiming.at;
+  const step = (name: string) => {
+    const now = Date.now();
+    steps.push(`${name} ${now - mark}`);
+    mark = now;
+  };
   // A folder picked from the root list becomes a tab too; one already a tab is only activated.
-  await tabs().activate(dir, preview);
+  // Active at once; the save is awaited only after the paint.
+  const saved = tabs().activate(dir, preview);
   chosenRoot = dir;
+  step('tab');
   const s = openSession(context, dir);
+  step('session');
   setGuideRuntime(dir);
+  step('runtime');
   // INSTANT: a folder that is already running paints what its live session last read, now, with
   // the tab strip as it is after this switch — the fresh read below only corrects it.
-  if (s.lastSnapshot) {
-    const shown: BoardSnapshot = { ...s.lastSnapshot, tabs: tabViews(), error: s.stickyError };
-    postBoard(panel?.webview, shown);
-    postBoard(boardView?.webview, shown);
-  }
-  log(
-    `board switched to ${dir} (${relation ?? 'unrelated'} of ${previous}) — ${
+  // A folder never read here paints its own blank board, still reading: the previous folder's
+  // lists must not stay up under the new tab until the read lands (or for good, if it fails).
+  // The config section is the last one held, whatever folder it was read for: a fresh read is
+  // synchronous disk work that held this frame 0.7–5.5 s (2026-10-01), and the fresh board read
+  // below repaints it with this folder's own.
+  const held = configSection.peek();
+  const shown = switchBoard(
+    s.lastSnapshot,
+    trackerPendingSnapshot(held ? { ...held, rootHasTracker: hasGuideDir(dir) } : undefined),
+  );
+  step('board');
+  postBoard(panel?.webview, shown);
+  step('panel');
+  postBoard(boardView?.webview, shown);
+  step('view');
+  const used = process.cpuUsage(cpu);
+  const switched = [
+    `SWITCH to ${dir}: first frame after ${Date.now() - switchTiming.at} ms (${steps.join(', ')} ms; cpu ${Math.round((used.user + used.system) / 1000)} ms, ${process.resourceUsage().majorPageFault - faults} major page faults)`,
+    `board switched to ${dir} from ${previous} (${relation ?? 'unrelated'}) — ${
       opened ? 'already open here, still running as it was' : 'opened'
     }; ${previous} keeps running`,
-  );
+  ];
+  // Into BOTH folders' logs: each log otherwise held only the switches away from its folder, which
+  // read as the same switch repeated (user, 2026-10-01).
+  for (const line of switched) log(line);
+  setLogFileRoot(dir);
+  for (const line of switched) appendLogLine(line);
   // The read-through history cache belongs to the dialog of the folder it was read for.
   resetActivityHistory();
-  s.activity.record({ kind: 'system', text: `board switched to ${dir}` });
-  await queueSnapshotPush();
+  // Not awaited: the intent settles on the instant frame, so the webview's controls stay live
+  // while the fresh read (seconds, 2026-09-30) fills the board in.
+  void queueSnapshotPush();
+  await saved;
 }
 
 /**
@@ -4770,33 +4817,46 @@ function readConfigSection(): {
   rootHasTracker: boolean;
   roots: TrackerRootOption[];
 } {
-  const assignments = buildAssignments();
-  const profiles = loadProfiles();
+  // Each call timed: a folder switch spent 0.7–5.5 s here on 2026-10-01 with wall far over CPU.
+  const started = Date.now();
+  const spent: string[] = [];
+  const timed = <T>(name: string, read: () => T): T => {
+    const at = Date.now();
+    const value = read();
+    spent.push(`${name} ${Date.now() - at}`);
+    return value;
+  };
+  const assignments = timed('assignments', buildAssignments);
+  const profiles = timed('profiles', loadProfiles);
   // Discover which models each in-use backend (claude/opencode CLI) offers, so the dashboard can
   // pick per-role models from reality instead of asking users to type ids they may not know.
   // paint the cached/fallback roster immediately, then refresh once discovery settles.
   const modelChoices: ModelChoice[] = [];
-  for (const backend of new Set(profiles.map(p => p.backend))) {
-    modelChoices.push({ backend, ...modelsFor(backend) });
-  }
-  return {
-    roots: trackerRoots(),
+  timed('models', () => {
+    for (const backend of new Set(profiles.map(p => p.backend))) {
+      modelChoices.push({ backend, ...modelsFor(backend) });
+    }
+  });
+  const section = {
+    roots: timed('roots', trackerRoots),
     rootHasTracker: hasGuideDir(projectRootDir()),
     dev: {
       guideCmd: 'in-process tracker',
       profiles,
-      laneChains: loadLaneChains(),
+      laneChains: timed('laneChains', loadLaneChains),
       mcpAccounts: mcpHub?.accounts() ?? [],
-      disabledProfiles: loadDisabledProfiles(),
-      observedIncapable: loadObservedIncapable(),
+      disabledProfiles: timed('disabled', () => loadDisabledProfiles()),
+      observedIncapable: timed('incapable', loadObservedIncapable),
       activeProfile: activeProfile(),
-      accounts: accountsWithAuth(),
-      backends: BACKENDS.map(b => ({
-        id: b.id,
-        label: b.label,
-        path: findBin(b),
-        addsAccounts: !!b.auth?.accountsRoot,
-      })),
+      accounts: timed('accounts', accountsWithAuth),
+      backends: timed('backends', () =>
+        BACKENDS.map(b => ({
+          id: b.id,
+          label: b.label,
+          path: findBin(b),
+          addsAccounts: !!b.auth?.accountsRoot,
+        })),
+      ),
       validateEnabled: !!assignments.validate,
       watchEnabled: vscode.workspace
         .getConfiguration('progressHarness')
@@ -4807,6 +4867,9 @@ function readConfigSection(): {
       modelsLoading: modelsLoading(),
     },
   };
+  const took = Date.now() - started;
+  if (took > 100) log(`CONFIG read took ${took} ms (${spent.join(', ')} ms)`);
+  return section;
 }
 
 /** The skill and plugin switches every spawned agent follows (`plugins.ts`); skills per folder. */
@@ -4995,7 +5058,7 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
     root,
     hasTracker,
     connected: counts !== null,
-    connection: describeStore(),
+    connection: describeStore(root),
     error: boardError ?? null,
     tasks: tasks.length,
     questions: questions.length,
@@ -5078,9 +5141,10 @@ function agentsWithTaskSummaries(s: FolderSession, tasks: BoardTask[]): BoardAge
  * read returns rather than behind it. Every tracker-backed part stays in its loading state until
  * the full frame lands (`trackerPending`, see `boot.ts`).
  */
-function trackerPendingSnapshot(): BoardSnapshot {
+function trackerPendingSnapshot(
+  config: ReturnType<typeof readConfigSection> = configSection.read(activeSession().root),
+): BoardSnapshot {
   const s = activeSession();
-  const config = configSection.read(s.root);
   return {
     connected: false,
     trackerPending: true,
@@ -5264,13 +5328,46 @@ function unreadCounts(s: FolderSession): BoardCounts {
 const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
   try {
     const snap = await buildSnapshot();
+    // A read of the folder the board has since switched away from is dropped, not painted: it
+    // would cover the picked folder's board, already on screen from its last read, with the old
+    // folder's for as long as the picked folder's own read takes (seconds, 2026-09-30).
+    if (!mayPaint(snap, projectRootDir())) {
+      timeSwitch(snap);
+      return;
+    }
     postBoard(panel?.webview, snap);
     postBoard(boardView?.webview, snap);
-    await maybeRefreshModels();
+    timeSwitch(snap);
+    // NOT awaited: a stale roster sends the CLIs a probe that can take seconds, and every board
+    // intent's ack waits for this run. The refresh queues its own repaint when the roster changed.
+    void maybeRefreshModels();
   } catch (err) {
-    reportBoardIssue(`snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
+    const message = err instanceof Error ? err.message : String(err);
+    reportBoardIssue(`snapshot failed: ${message}`);
+    const shown = failedBoard(activeSession().lastSnapshot, trackerPendingSnapshot(), message);
+    postBoard(panel?.webview, shown);
+    postBoard(boardView?.webview, shown);
   }
 });
+
+/**
+ * The folder switch being timed: where to, when the pick arrived, and how many frames of another
+ * folder were painted before the picked one's own fresh read landed. That read is when the board
+ * stops changing under the user, so it is what "the switch took" means.
+ */
+let switchTiming: undefined | { root: string; at: number; stale: number };
+
+function timeSwitch(snap: BoardSnapshot): void {
+  if (!switchTiming) return;
+  if (snap.root !== switchTiming.root) {
+    switchTiming.stale += 1;
+    return;
+  }
+  log(
+    `SWITCH to ${snap.root}: fresh board after ${Date.now() - switchTiming.at} ms, ${switchTiming.stale} read(s) of another folder finished first`,
+  );
+  switchTiming = undefined;
+}
 
 /** Coalescing window for live pushes: one tracker `step` writes several rows, and the board only
  *  needs the settled result. Short enough to read as instant, long enough to spend one read. */
@@ -5426,9 +5523,9 @@ function postBoard(webview: undefined | vscode.Webview, snapshot: BoardSnapshot)
  * and namespace, which is what distinguishes this project's tracker from another project's that
  * merely shares the legacy `agent` namespace.
  */
-function describeStore(): string {
+function describeStore(root: string): string {
   if (process.env.GUIDE_ENGINE === 'mem') return 'mem (in-process)';
-  const open = openedConnection();
+  const open = openedConnection(root);
   if (!open) return 'not opened';
   return `daemon:${open.port}/${open.namespace} for ${open.root}`;
 }

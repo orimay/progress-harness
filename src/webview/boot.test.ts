@@ -85,14 +85,16 @@ describe('the first paint does not wait on the tracker', () => {
   const host = read('../extension/index.ts');
 
   it('sends a settings-only frame before the tracker read is awaited', () => {
-    const pending = host.indexOf('if (!s.lastSnapshot) postBoard(sender, trackerPendingSnapshot());');
+    const pending = host.indexOf(
+      'if (!s.lastSnapshot) postBoard(sender, trackerPendingSnapshot());',
+    );
     const full = host.indexOf('postBoard(sender, s.lastSnapshot ?? (await boundedSnapshot()));');
     expect(pending).toBeGreaterThan(-1);
     expect(full).toBeGreaterThan(pending);
   });
 
   it('builds that frame with no tracker read at all', () => {
-    const start = host.indexOf('function trackerPendingSnapshot(): BoardSnapshot {');
+    const start = host.indexOf('function trackerPendingSnapshot(');
     const body = host.slice(start, host.indexOf('\n}\n', start));
     expect(body).toContain('trackerPending: true');
     expect(body).toContain('dev: config.dev');
@@ -102,7 +104,7 @@ describe('the first paint does not wait on the tracker', () => {
   it('paints settings on that frame and keeps every tracker part loading', () => {
     const app = read('App.vue');
     const settings = app.indexOf('settingsReady.value = true;');
-    const gate = app.indexOf('if (snapshot.value.trackerPending) return;');
+    const gate = app.indexOf('if (board.value.trackerPending) {');
     const board = app.indexOf('boardReady.value = true;');
     expect(settings).toBeGreaterThan(-1);
     expect(gate).toBeGreaterThan(settings);

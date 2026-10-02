@@ -136,15 +136,15 @@ export class FolderTabs {
   /**
    * Make a folder the active tab, opening it as a new tab (no `.guide/` created) if it is not one.
    * `preview` opens that new tab unpinned — VS Code's preview tab, until `pin`. A tab that already
-   * exists keeps whichever state it has.
+   * exists keeps whichever state it has. The tab is active the moment this is called; the promise
+   * is only the save, which can take seconds on a loaded host (harness.log, 2026-09-30).
    */
   public async activate(root: string, preview = false): Promise<void> {
-    if (!this.has(root)) {
-      this.tabs = [...this.tabs, preview ? { root, preview: true } : { root }];
-      await this.saveList();
-    }
+    const added = !this.has(root);
+    if (added) this.tabs = [...this.tabs, preview ? { root, preview: true } : { root }];
     this.deps.open(root);
     this.activeRoot = root;
+    if (added) await this.saveList();
     await this.deps.state.update(ACTIVE_TAB_KEY, root);
   }
 

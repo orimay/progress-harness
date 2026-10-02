@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, execFileSync, execSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, execSync, spawn } from 'node:child_process';
 import {
   closeSync,
   existsSync,
@@ -367,15 +367,15 @@ export function surrealVersionReport(
 
 /** The version check's one subprocess, run once per `ensureBinary` call. A binary that cannot even
  * print its version is still handed to the caller as a mismatch report, never as a throw. */
-function readSurrealVersion(binPath: string): string | undefined {
+async function readSurrealVersion(binPath: string): Promise<string | undefined> {
   try {
-    return parseSurrealVersion(
-      execFileSync(binPath, ['version'], {
-        encoding: 'utf8',
-        timeout: 10_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }),
-    );
+    // Async: this runs on every daemon start, in the extension host too, where a synchronous
+    // exec of the surreal binary held the event loop 509 ms in a profiled activation (2026-09-30).
+    const { stdout } = await execFileAsync(binPath, ['version'], {
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    return parseSurrealVersion(stdout);
   } catch {
     return undefined;
   }
@@ -393,10 +393,10 @@ function readSurrealVersion(binPath: string): string | undefined {
  *    2026-09-07), and at that point no store exists and no daemon is running, so nothing is being
  *    protected by proceeding.
  */
-function ensureBinary(): string {
+async function ensureBinary(): Promise<string> {
   const surrealBin = join(homedir(), '.surrealdb', 'surreal');
   if (existsSync(surrealBin)) {
-    const report = surrealVersionReport(readSurrealVersion(surrealBin), surrealBin);
+    const report = surrealVersionReport(await readSurrealVersion(surrealBin), surrealBin);
     if (report !== undefined) console.warn(`WARNING: ${report}`);
     return surrealBin;
   }
@@ -425,7 +425,7 @@ function ensureBinary(): string {
         'whether it landed on your PATH instead.',
     );
   }
-  const report = surrealVersionReport(readSurrealVersion(surrealBin), surrealBin);
+  const report = surrealVersionReport(await readSurrealVersion(surrealBin), surrealBin);
   if (report !== undefined) {
     throw new Error(`Refusing to spawn a just-installed SurrealDB.\n${report}`);
   }
@@ -498,7 +498,7 @@ export async function startDaemon(root: string, port: number, namespace: string)
   const logPath = join(ensureGuideDir(root), DAEMON_LOG_FILENAME);
   const logFrom = daemonLogSize(logPath);
 
-  const surrealBin = ensureBinary();
+  const surrealBin = await ensureBinary();
   const log = openSync(logPath, 'a');
   let child;
   try {
@@ -1363,13 +1363,19 @@ export function connectFailureMessage(port: number, daemonReachable: boolean): s
 }
 
 /**
- * WHAT THE LAST CONNECTION ACTUALLY OPENED — root, port and namespace, recorded because a board of
- * zeros over a tracker full of work is ALWAYS one of those three being wrong, and nothing used to
+ * WHAT EACH ROOT'S CONNECTION ACTUALLY OPENED — root, port and namespace, recorded because a board
+ * of zeros over a tracker full of work is ALWAYS one of those three being wrong, and nothing used to
  * say which. Read by the board's own diagnostics (`board-diagnostics.ts`), never by logic.
+ * Keyed by root: one slot for the whole process made every folder's `BOARD` line name whichever
+ * folder connected last (2026-09-30).
  */
-let opened: null | { root: string; port: number; namespace: string } = null;
+const opened = new Map<string, { root: string; port: number; namespace: string }>();
 
-/** The identity of the connection every board read is answered by, or null before the first one. */
+/** Records what `connectDb` opened for `root`. */
+export function noteOpenedConnection(root: string, port: number, namespace: string): void {
+  opened.set(root, { root, port, namespace });
+}
+
 /**
  * A ROOT SESSION EXPIRES, AND AN EXPIRED SESSION READS AS AN EMPTY TRACKER.
  *
@@ -1403,8 +1409,11 @@ export function keepRootAuth(
   };
 }
 
-export function openedConnection(): null | { root: string; port: number; namespace: string } {
-  return opened;
+/** The identity of the connection `root`'s board reads are answered by, or null before its first one. */
+export function openedConnection(
+  root: string,
+): null | { root: string; port: number; namespace: string } {
+  return opened.get(root) ?? null;
 }
 
 /**
@@ -1456,7 +1465,7 @@ export async function connectDb(root: string): Promise<Surreal> {
   await db.signin({ username: 'root', password: 'root' });
   keepRootAuth(db);
   await db.use({ namespace, database: DB_NAME });
-  opened = { root, port, namespace };
+  noteOpenedConnection(root, port, namespace);
   // Retried because it can still write (definitions, when the store's recorded DDL hash is not
   // this build's — see `applySchema`), and its REPAIR half — the only part that
   // touches task ROWS — is additionally serialised, but ONLY when a read-only probe finds a row

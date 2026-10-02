@@ -41,4 +41,13 @@ describe('the config cache', () => {
     c.tick(1);
     expect(c.cache.read()).toBe(2);
   });
+
+  it('peeks the last value for any root and age, without reading', () => {
+    const c = counter();
+    expect(c.cache.peek()).toBeUndefined();
+    c.cache.read('/a');
+    c.tick(60_000);
+    expect(c.cache.peek()).toBe(1);
+    expect(c.reads()).toBe(1);
+  });
 });

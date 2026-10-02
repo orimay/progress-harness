@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FolderTab, WebviewIntent } from '../shared/protocol.ts';
 import FolderTabStrip from './components/FolderTabStrip.vue';
+import { controlKey, resetInFlight, trackInFlight } from './in-flight';
 
 /**
  * THE FOLDER TAB STRIP, mounted: what it paints for `snapshot.tabs` and which intent each gesture
@@ -34,7 +35,10 @@ const mount = (tabs: FolderTab[] = TWO) => {
 const middleClick = (el: Element) =>
   fireEvent(el, new MouseEvent('auxclick', { button: 1, bubbles: true }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetInFlight();
+});
 
 describe('the folder tab strip', () => {
   it('paints one tab per open folder, the active one selected', () => {
@@ -52,6 +56,25 @@ describe('the folder tab strip', () => {
     send.mockClear();
     await fireEvent.click(screen.getByRole('tab', { name: /apps/ }));
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('shows the clicked folder as open, with a spinner, before the host answers', async () => {
+    let answer = () => {};
+    trackInFlight(
+      controlKey('setTrackerRoot', '/w/client'),
+      () => new Promise<void>(r => (answer = r)),
+    );
+    const { send } = mount();
+    const client = screen.getByRole('tab', { name: /client/ });
+    expect(client.getAttribute('aria-selected')).toBe('true');
+    expect(client.getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('tab', { name: /apps/ }).getAttribute('aria-selected')).toBe('false');
+    // A second click on the folder already being opened is a no-op.
+    await fireEvent.click(client);
+    expect(send).not.toHaveBeenCalled();
+    answer();
+    await new Promise(r => setTimeout(r));
+    expect(client.getAttribute('aria-selected')).toBe('false');
   });
 
   it('adds a folder from the + button and from a middle-click on the empty strip', async () => {
@@ -142,7 +165,9 @@ describe('the folder tab strip', () => {
       tab({ root: '/w/apps', name: 'apps', active: true }),
       tab({ root: '/w/client', name: 'client', preview: true }),
     ]);
-    const preview = screen.getByRole('tab', { name: 'client — no agent working, preview — double-click to pin' });
+    const preview = screen.getByRole('tab', {
+      name: 'client — no agent working, preview — double-click to pin',
+    });
     expect(preview.querySelector('.italic')?.textContent).toBe('client');
     expect(screen.getByRole('tab', { name: /apps/ }).querySelector('.italic')).toBeNull();
 

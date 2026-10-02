@@ -27,7 +27,7 @@ vi.stubGlobal('acquireVsCodeApi', () => ({
 
 const { acceptHostMessage } = await import('./bridge.ts');
 const { applySnapshot, board, resetBoard, send, sendIntent } = await import('./board-store.ts');
-const { controlKey, controlKeyFor, isAnyBusy, isBusy, resetInFlight } =
+const { busySubject, controlKey, controlKeyFor, isAnyBusy, isBusy, resetInFlight } =
   await import('./in-flight.ts');
 
 const lastId = () => posted[posted.length - 1].id;
@@ -114,6 +114,16 @@ describe('the control that was clicked, while its write is in flight', () => {
     void sendIntent({ type: 'setTrackerRoot', dir: '/repo/packages/x' });
     expect(isAnyBusy('setTrackerRoot')).toBe(true);
     expect(isBusy(controlKey('setTrackerRoot', '/repo/packages/x'))).toBe(true);
+  });
+
+  it('names the folder clicked last while its switch is unanswered', async () => {
+    expect(busySubject('setTrackerRoot')).toBeNull();
+    void sendIntent({ type: 'setTrackerRoot', dir: '/repo/a' });
+    void sendIntent({ type: 'setTrackerRoot', dir: '/repo/b' });
+    expect(busySubject('setTrackerRoot')).toBe('/repo/b');
+    for (const p of posted) acceptHostMessage({ type: 'intentSettled', id: p.id });
+    await Promise.resolve();
+    expect(busySubject('setTrackerRoot')).toBeNull();
   });
 });
 

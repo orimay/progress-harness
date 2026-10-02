@@ -143,6 +143,16 @@ export function isAnyBusy(type: WebviewIntentBody['type']): boolean {
   );
 }
 
+/**
+ * The subject of the newest waiting instance of this control, or null. The folder switch paints
+ * from it: the folder just clicked shows as the open one before the host has answered.
+ */
+export function busySubject(type: WebviewIntentBody['type']): null | string {
+  const prefix = `${type}:`;
+  const keys = Object.keys(counts.value).filter(k => k.startsWith(prefix) && counts.value[k] > 0);
+  return keys.length ? keys[keys.length - 1].slice(prefix.length) : null;
+}
+
 /** Every control waiting on the host. What a whole-panel "saving…" would be painted from. */
 export const busyControls: ComputedRef<ControlKey[]> = computed(() =>
   Object.keys(counts.value).filter(k => counts.value[k] > 0),

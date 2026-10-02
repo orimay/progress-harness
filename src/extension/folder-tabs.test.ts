@@ -283,3 +283,30 @@ describe('the tab strip', () => {
     ]);
   });
 });
+
+describe('activating a tab', () => {
+  // A switch paints the moment the tab is active; the save behind it took seconds in the real
+  // window (harness.log, 2026-09-30), and the board must not wait on it.
+  it('is active and listed before its save settles', async () => {
+    const [a, b] = [1, 2].map(() => folder({ tracker: true }));
+    const state = memento();
+    const tabs = FolderTabs.restore(host(state), a);
+    let settle = (): void => {};
+    state.update = (key, value) => {
+      state.data.set(key, structuredClone(value));
+      return new Promise<void>(resolve => {
+        settle = resolve;
+      });
+    };
+
+    const saved = tabs.activate(b);
+    expect(tabs.active).toBe(b);
+    expect(tabs.views(idle).map(t => t.root)).toEqual([a, b]);
+
+    settle();
+    await Promise.resolve();
+    settle();
+    await saved;
+    expect(state.data.get(ACTIVE_TAB_KEY)).toBe(b);
+  });
+});

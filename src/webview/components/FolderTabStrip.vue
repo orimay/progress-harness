@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { computed, nextTick, ref } from 'vue';
   import type { FolderTab, TrackerRootOption, WebviewIntent } from '../../shared/protocol.ts';
-  import { controlKey, isBusy } from '../in-flight';
+  import { busySubject, controlKey, isBusy } from '../in-flight';
   import { STATUS_DOT, STATUS_PILL } from '../status-palette';
   import { rootIntent, rootOptions } from '../useBoard';
 
@@ -13,6 +13,7 @@
    * Presentation only: which tabs exist, their order, names and status all come from the host
    * (`folder-tabs.ts`), and every action here is one intent. Switching is instant because the
    * folder being left keeps running — the host repaints the one switched to from its live session.
+   * Until that repaint lands, the tab clicked shows as the open one, with a spinner for its dot.
    *
    * Keyboard: the ARIA tablist pattern with manual activation — arrows / Home / End move focus,
    * Enter or Space switches (switching re-points the whole board, so a stray arrow must not), F2
@@ -42,8 +43,16 @@
     if (tab) document.getElementById(tabId(tab.root))?.focus();
   };
 
+  /** The folder clicked whose switch the host has not answered yet, when it is one of the tabs. */
+  const pending = computed(() => {
+    const dir = busySubject('setTrackerRoot');
+    return props.tabs.some(t => t.root === dir) ? dir : null;
+  });
+  /** Active as PAINTED: the click shows at once, not when the host's frame arrives. */
+  const isActive = (tab: FolderTab) => (pending.value ? tab.root === pending.value : tab.active);
+
   const activate = (tab: FolderTab) => {
-    if (!tab.active) props.send({ type: 'setTrackerRoot', dir: tab.root });
+    if (!isActive(tab)) props.send({ type: 'setTrackerRoot', dir: tab.root });
   };
 
   const close = (tab: FolderTab) => {
@@ -218,6 +227,7 @@
       name: 'truncate',
       // SHAPE, not only colour: working is a filled dot, idle a hollow ring.
       dot: 'size-2 shrink-0 rounded-full',
+      spinner: 'size-3 shrink-0 animate-spin text-sky-300',
       badge: `rounded-full border px-1.5 text-[10px] leading-4 font-semibold ${STATUS_PILL.question}`,
       input:
         'w-40 mx-1 my-1 rounded border border-sky-500 bg-zinc-900 px-1.5 py-0.5 text-[13px] text-zinc-100 outline-none',
@@ -269,7 +279,7 @@
       <div
         v-for="(tab, i) in tabs"
         :key="tab.root"
-        :class="ui.item({ active: tab.active })"
+        :class="ui.item({ active: isActive(tab) })"
       >
         <input
           v-if="renaming === tab.root"
@@ -287,10 +297,10 @@
           type="button"
           role="tab"
           :class="ui.tab()"
-          :aria-selected="tab.active"
+          :aria-selected="isActive(tab)"
           :aria-label="`${tab.name} — ${statusText(tab)}`"
           :aria-busy="switching(tab)"
-          :tabindex="tab.active ? 0 : -1"
+          :tabindex="isActive(tab) ? 0 : -1"
           :aria-describedby="tip?.root === tab.root ? TIP_ID : undefined"
           @click="activate(tab)"
           @dblclick="onTabDblclick(tab)"
@@ -301,7 +311,29 @@
           @focus="showTip($event, tab)"
           @blur="hideTip"
         >
+          <svg
+            v-if="switching(tab)"
+            :class="ui.spinner()"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              class="opacity-25"
+              cx="12"
+              cy="12"
+              r="10"
+              stroke="currentColor"
+              stroke-width="4"
+            />
+            <path
+              class="opacity-75"
+              fill="currentColor"
+              d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4z"
+            />
+          </svg>
           <span
+            v-else
             :class="ui.dot({ working: tab.working })"
             aria-hidden="true"
           />

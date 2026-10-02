@@ -42,8 +42,11 @@ const { default: AllTasksTab } = await import('./components/AllTasksTab.vue');
  * `finishedTasks` — the host never sends an archived row in either), unfinished first, then by
  * completion date newest first, narrowed by text, by who started it, and by whether it has subtasks.
  */
+/** The folder the tab is pointed at; its done-list answers carry it. */
+const ROOT = '/work/a';
 const snapshot: BoardSnapshot = {
   ...EMPTY_BOARD,
+  root: ROOT,
   tasks: [
     { id: 'live1', ask: 'Fix the login bug', state: 'open', origin: 'user', createdAt: '2026-09-20T00:00:00Z' },
     {
@@ -70,13 +73,14 @@ const rows = () =>
 const press = (group: string, chip: string) =>
   fireEvent.click(within(screen.getByRole('group', { name: group })).getByRole('button', { name: chip }));
 
+let view: ReturnType<typeof render>;
 beforeEach(async () => {
   boardReady.value = true;
-  render(AllTasksTab, { props: { snapshot, send: () => undefined } });
+  view = render(AllTasksTab, { props: { snapshot, send: () => undefined } });
   // The tab asked for the done tasks on mount; this is the host's answer.
   expect(posted.at(-1)?.type).toBe('loadFinishedTasks');
   expect(finishedTasksStatus.value).toBe('loading');
-  acceptFinishedTasks({ type: 'finishedTasks', archived: false, offset: 0, total: finished.length, tasks: finished });
+  acceptFinishedTasks({ type: 'finishedTasks', root: ROOT, archived: false, offset: 0, total: finished.length, tasks: finished });
   await nextTick();
 });
 afterEach(() => {
@@ -117,6 +121,7 @@ describe('the All tasks tab', () => {
     expect(posted.at(-1)).toMatchObject({ type: 'loadFinishedTasks', archived: true });
     acceptFinishedTasks({
       type: 'finishedTasks',
+      root: ROOT,
       archived: true,
       offset: 0,
       total: finished.length + 1,
@@ -124,6 +129,37 @@ describe('the All tasks tab', () => {
     });
     await nextTick();
     expect(rows()).toEqual(['live1', 'live2', 'new', 'old', 'gone']);
+  });
+});
+
+describe('the All tasks tab across a folder switch', () => {
+  const B = '/work/b';
+  const other: BoardSnapshot = {
+    ...snapshot,
+    root: B,
+    tasks: [{ id: 'bLive', ask: 'Work of folder b', state: 'open', origin: 'user', createdAt: '2026-09-29T00:00:00Z' }],
+  };
+
+  it("drops the left folder's done rows at once, and its late answer, and asks for the new folder's", async () => {
+    expect(rows()).toEqual(['live1', 'live2', 'new', 'old']);
+    posted.length = 0;
+    await view.rerender({ snapshot: other });
+    expect(posted.at(-1)?.type).toBe('loadFinishedTasks');
+    expect(rows()).toEqual(['bLive']);
+    // The answer to the request made while the board still showed folder a lands after the switch.
+    acceptFinishedTasks({ type: 'finishedTasks', root: ROOT, archived: false, offset: 0, total: finished.length, tasks: finished });
+    await nextTick();
+    expect(rows()).toEqual(['bLive']);
+    acceptFinishedTasks({
+      type: 'finishedTasks',
+      root: B,
+      archived: false,
+      offset: 0,
+      total: 1,
+      tasks: [{ id: 'bDone', ask: 'Done in folder b', origin: 'user', completedAt: '2026-09-28T00:00:00Z' }],
+    });
+    await nextTick();
+    expect(rows()).toEqual(['bLive', 'bDone']);
   });
 });
 
@@ -139,7 +175,7 @@ describe('the All tasks tab with thousands of tasks', () => {
   const shownCount = () => screen.getByText(/^Showing/).querySelector('span')?.textContent;
 
   beforeEach(async () => {
-    acceptFinishedTasks({ type: 'finishedTasks', archived: false, offset: 0, total: 5000, tasks: many(5000, 't') });
+    acceptFinishedTasks({ type: 'finishedTasks', root: ROOT, archived: false, offset: 0, total: 5000, tasks: many(5000, 't') });
     await nextTick();
   });
 

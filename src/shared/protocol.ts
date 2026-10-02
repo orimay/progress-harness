@@ -805,8 +805,15 @@ export type HostMessage =
   | { type: 'attachment'; id: string; mime: string; data: string }
   | { type: 'error'; message: string }
   /** One page of done tasks starting at `offset`; `total` counts them all. The next page starts
-   *  at `offset + tasks.length`. */
-  | { type: 'finishedTasks'; archived: boolean; offset: number; total: number; tasks: BoardFinishedTask[] }
+   *  at `offset + tasks.length`. `root` is the folder they were read for. */
+  | {
+      type: 'finishedTasks';
+      archived: boolean;
+      offset: number;
+      total: number;
+      tasks: BoardFinishedTask[];
+      root: string;
+    }
   /** One task, answering one `loadTask`. A missing task fails the intent instead. */
   | { type: 'task'; task: BoardTask }
   /** Every entry of the topic index, oldest first, answering `loadGuidance` or `removeGuidance`. */

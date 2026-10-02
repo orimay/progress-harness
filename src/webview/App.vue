@@ -1,13 +1,10 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { STATUS_PILL, STATUS_TEXT } from './status-palette';
-  import { computed, onMounted, ref } from 'vue';
-  import type { HostMessage } from '../shared/protocol.ts';
+  import { computed, onMounted, ref, watch } from 'vue';
+  import { EMPTY_BOARD } from '../shared/empty-board.ts';
+  import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
   import { acceptActivityHistory } from './activity-history';
   import { acceptMedia } from './attachment-media';
-  import { acceptLinkedTask } from './linked-task';
-  import { acceptEditorSelection } from './editor-selection';
-  import { acceptFinishedTasks } from './finished-tasks';
   import { applyFrame, board, send } from './board-store';
   import { boardReady, NOT_READ_TITLE, settingsReady } from './boot';
   import { acceptHostMessage, onIntentFailure } from './bridge';
@@ -17,14 +14,19 @@
   import ErrorBanner from './components/ErrorBanner.vue';
   import FindingsTab from './components/FindingsTab.vue';
   import FolderTabStrip from './components/FolderTabStrip.vue';
+  import GuidanceTab from './components/GuidanceTab.vue';
   import ImagePreviewDialog from './components/ImagePreviewDialog.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import SkillsTab from './components/SkillsTab.vue';
   import TasksTab from './components/TasksTab.vue';
-  import GuidanceTab from './components/GuidanceTab.vue';
+  import { acceptEditorSelection } from './editor-selection';
+  import { acceptFinishedTasks } from './finished-tasks';
   import { acceptGuidance } from './guidance';
+  import { busySubject } from './in-flight';
+  import { acceptLinkedTask } from './linked-task';
   import { activeTab, openTab, type TabName } from './nav';
+  import { STATUS_PILL, STATUS_TEXT } from './status-palette';
   import { handleTaskRefClick } from './task-refs';
   import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
 
@@ -44,11 +46,39 @@
     profiles: ProfilesTab,
   };
 
-  // What is PAINTED: the host's last snapshot with the user's unanswered changes folded over it.
-  const snapshot = board;
 
   /** See the comment at its use: the host's cold-open budget is 12s, so this must exceed it. */
   const BOOT_STALL_MS = 15_000;
+
+  /**
+   * The folder being switched to, named, while the host has not painted it yet — the click shows at
+   * once as a loader over the folder being left, which stays dimmed and inert under it.
+   */
+  const opening = computed(() => {
+    const dir = busySubject('setTrackerRoot');
+    const tabs = board.value.tabs ?? [];
+    if (!dir || tabs.find(t => t.active)?.root === dir) return null;
+    return tabs.find(t => t.root === dir)?.name ?? dir.split('/').pop() ?? dir;
+  });
+
+  /**
+   * What is PAINTED: the host's last snapshot with the user's unanswered changes folded over it —
+   * except while a folder is opening. That snapshot is the folder being left, and its numbers under
+   * the new tab are wrong numbers (msg:857dddz2bxa46rn2ujo8), so until the host paints the clicked
+   * folder the board shows a blank one still reading: settings, tabs and roots only.
+   */
+  const snapshot = computed<BoardSnapshot>(() => {
+    const b = board.value;
+    if (!opening.value) return b;
+    return {
+      ...EMPTY_BOARD,
+      trackerPending: true,
+      projectDir: b.projectDir,
+      roots: b.roots,
+      tabs: b.tabs,
+      dev: b.dev,
+    };
+  });
 
   // ---------- Boot & diagnostics state ----------
   const receivedSnapshot = ref(false);
@@ -94,10 +124,16 @@
       if (ev.data.type === 'snapshot' || ev.data.type === 'patch') {
         if (!applyFrame(ev.data)) return;
         settingsReady.value = true;
-        // The settings-only first frame paints what needs no tracker; everything else waits.
-        if (snapshot.value.trackerPending) return;
+        // The settings-only first frame paints what needs no tracker; everything else waits. A
+        // folder switched to that this window has not read yet sends one too, so `boardReady`
+        // goes back to false on it rather than staying true from the folder before.
+        if (board.value.trackerPending) {
+          boardReady.value = false;
+          return;
+        }
         receivedSnapshot.value = true;
-        boardReady.value = true;
+        // A late frame of the folder being left does not make the board ready while one is opening.
+        if (!opening.value) boardReady.value = true;
         bootStalled.value = false;
         if (!snapshot.value.error) liveError.value = null;
       } else if (ev.data.type === 'error') {
@@ -113,6 +149,13 @@
     }, BOOT_STALL_MS);
   });
 
+  // A switch makes the board unread until the clicked folder paints; a switch the host refused
+  // leaves the folder that was already read on screen, ready again.
+  watch(opening, now => {
+    if (now) boardReady.value = false;
+    else if (receivedSnapshot.value && !board.value.trackerPending) boardReady.value = true;
+  });
+
   const retryBoot = () => {
     bootStalled.value = false;
     send({ type: 'resubscribe' });
@@ -125,7 +168,7 @@
 
   const headerPills = computed(() => {
     const out: { key: string; text: string; tone: Tone; title: string }[] = [];
-    if (snapshot.value.trackerPending)
+    if (!boardReady.value)
       out.push({ key: 'reading', text: 'reading', tone: 'disabled', title: NOT_READ_TITLE });
     else if (snapshot.value.connected)
       out.push({ key: 'tracker', text: 'tracker', tone: 'ok', title: HEADER_PILL_TITLE.tracker });
@@ -171,12 +214,18 @@
   });
 
   const badge = (t: TabName) => tabBadge(t, snapshot.value);
+  /** The tabs whose badge counts tracker rows: unread, each shows a placeholder, not a number. */
+  const TRACKER_BADGES: TabName[] = ['tasks', 'questions', 'answers', 'findings'];
+  const badgeUnread = (t: TabName) => !boardReady.value && TRACKER_BADGES.includes(t);
 
   const uiFn = tv({
     slots: {
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       tab: 'px-3 py-1.5 rounded-lg text-[13px] font-medium capitalize transition-colors shrink-0',
       tabBadgeClass: 'ml-1 text-[10px]',
+      // A badge-sized bar where the count will be: says "not read yet" without claiming a number.
+      badgeLoading:
+        'ml-1 inline-block h-2 w-3 rounded-sm bg-zinc-700 align-middle animate-pulse motion-reduce:animate-none',
       // A flex column so `main` can take whatever height the bar leaves — see `floor` below.
       page: 'min-h-screen flex flex-col bg-zinc-950 text-zinc-100 font-sans',
       /**
@@ -197,6 +246,12 @@
       // enough that the four tabs do not fit — there they scroll sideways instead of disappearing.
       nav: 'flex gap-1 px-4 py-3 overflow-x-auto border-b border-zinc-800/70',
       main: 'flex-1 px-4 py-4 space-y-4',
+      // Floats over the dimmed folder being left, so nothing below moves when it comes and goes.
+      opening:
+        'fixed left-1/2 top-1/3 z-20 -translate-x-1/2 flex items-center gap-2 rounded-md border ' +
+        'border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-200 shadow-lg',
+      spinner: 'size-4 animate-spin text-sky-300',
+      leaving: 'opacity-40 pointer-events-none transition-opacity',
     },
     variants: {
       tone: {
@@ -291,14 +346,23 @@
           :class="ui.tab({ active: activeTab === t.name })"
           :title="t.title"
           :aria-label="
-            badge(t.name).show ? `${t.label} — ${badge(t.name).count}: ${t.badgeTitle}` : t.label
+            badgeUnread(t.name)
+              ? `${t.label} — not read yet`
+              : badge(t.name).show
+                ? `${t.label} — ${badge(t.name).count}: ${t.badgeTitle}`
+                : t.label
           "
           :aria-current="activeTab === t.name ? 'page' : undefined"
           @click="openTab(t.name)"
         >
           {{ t.label }}
           <span
-            v-if="badge(t.name).show"
+            v-if="badgeUnread(t.name)"
+            :class="ui.badgeLoading()"
+            :title="NOT_READ_TITLE"
+          />
+          <span
+            v-else-if="badge(t.name).show"
             :class="ui.tabBadgeClass({ kind: badge(t.name).tone })"
             :title="t.badgeTitle"
             >{{ badge(t.name).count }}</span
@@ -307,7 +371,10 @@
       </nav>
     </div>
 
-    <main :class="ui.main({ floor: activeTab === 'tasks' })">
+    <main
+      :class="[ui.main({ floor: activeTab === 'tasks' }), opening && ui.leaving()]"
+      :inert="!!opening"
+    >
       <ErrorBanner
         v-if="displayError"
         :message="displayError"
@@ -332,6 +399,34 @@
         />
       </KeepAlive>
     </main>
+
+    <div
+      v-if="opening"
+      role="status"
+      :class="ui.opening()"
+    >
+      <svg
+        :class="ui.spinner()"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle
+          class="opacity-25"
+          cx="12"
+          cy="12"
+          r="10"
+          stroke="currentColor"
+          stroke-width="4"
+        />
+        <path
+          class="opacity-75"
+          fill="currentColor"
+          d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4z"
+        />
+      </svg>
+      Opening {{ opening }}…
+    </div>
 
     <!-- ONE full-size image view for the whole panel, opened by whichever surface was clicked (a
          task card's attachments, a held question's file, a thumbnail under the capture box). It

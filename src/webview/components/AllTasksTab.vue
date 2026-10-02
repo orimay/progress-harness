@@ -39,12 +39,15 @@
 
   // Done tasks are asked for when the tab opens, and again whenever the live set changes: a task
   // leaving it has finished (or been archived), a task joining it may have been reopened.
+  // A folder switch asks again too: the rows held are the other folder's.
   const liveIds = computed(() => props.snapshot.tasks.map(t => t.id).sort().join(' '));
+  const root = computed(() => props.snapshot.root ?? null);
+  const load = () => loadFinishedTasks(root.value);
   onMounted(() => {
-    if (boardReady.value) loadFinishedTasks();
+    if (boardReady.value) load();
   });
-  watch([liveIds, boardReady], ([, ready]) => {
-    if (ready) loadFinishedTasks();
+  watch([liveIds, boardReady, root], ([, ready]) => {
+    if (ready) load();
   });
 
   const all = computed(() => listTasks(props.snapshot.tasks, finishedTasks.value));
@@ -118,7 +121,7 @@
   const setArchived = (on: boolean) => {
     if (includeArchived.value === on) return;
     includeArchived.value = on;
-    loadFinishedTasks();
+    load();
   };
 
   const title = (t: ListedTask) => t.summary?.trim() || t.ask.trim() || t.id;
@@ -266,7 +269,7 @@
           title="Ask the tracker for the finished tasks again."
           :disabled="finishedTasksStatus === 'loading'"
           :aria-busy="finishedTasksStatus === 'loading'"
-          @click="loadFinishedTasks()"
+          @click="load()"
         >
           Try again
         </button>
