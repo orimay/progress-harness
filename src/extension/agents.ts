@@ -116,6 +116,7 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
     // last thing the worker itself said — the row would otherwise lose its only worker-sourced line
     // every time the host mentioned the run.
     taskId: taskId ?? previous?.taskId,
+    message: update.triageMessage ?? previous?.message,
     lastStep: update.step?.page ?? previous?.lastStep,
     lastStepAt: update.step?.at ?? previous?.lastStepAt,
     // Stamped once, on the update that starts the run: `starting` is the first update a worker
@@ -132,6 +133,7 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
     // run clears it by construction: `previous` is dropped on `starting`.
     endedAt: ended ? (previous?.endedAt ?? new Date().toISOString()) : undefined,
     root: update.root ?? previous?.root,
+    spawned: update.spawned ?? previous?.spawned,
   };
   if (taskId) heldTasks.add(taskId);
   agents.set(rowKey(update), row);

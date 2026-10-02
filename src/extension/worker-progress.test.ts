@@ -157,3 +157,31 @@ describe('the quiet signal', () => {
     ).toBe('10m');
   });
 });
+
+describe('the triage lane’s steps in the reader’s words', () => {
+  it('says what a triage worker is doing instead of naming the page', () => {
+    expect(stepMessage({ page: 'triage' })).toBe('reading the message');
+    expect(stepMessage({ page: 'capture' })).toBe('filing a task');
+    expect(stepMessage({ page: 'fulfillment' })).toBe('marking the message addressed');
+  });
+});
+
+describe('the message a triage worker is on', () => {
+  beforeEach(() => resetAgents());
+
+  it('stays on the row through the later updates of the run, and is gone on the next run', () => {
+    const triageMessage = { id: 'message:ub8', text: 'status is not clear' };
+    applyWorkerUpdate({ agent: 'worker-triage', lane: 'triage', state: 'starting', message: 'spawning', triageMessage });
+    applyWorkerUpdate({
+      agent: 'worker-triage',
+      lane: 'triage',
+      state: 'working',
+      message: stepMessage({ page: 'capture' }),
+      step: { page: 'capture', at: new Date().toISOString() },
+    });
+    expect(liveAgents()).toMatchObject([{ briefed: 'filing a task', message: triageMessage }]);
+
+    applyWorkerUpdate({ agent: 'worker-triage', lane: 'triage', state: 'starting', message: 'spawning' });
+    expect(liveAgents()[0]?.message).toBeUndefined();
+  });
+});

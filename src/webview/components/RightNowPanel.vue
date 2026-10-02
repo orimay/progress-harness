@@ -28,6 +28,7 @@
     quietTitle,
     ROLE_TITLE,
     runningFor,
+    stateLabel,
     taskLinkTitle,
     workerAliveTitle,
   } from '../useBoard';
@@ -195,6 +196,10 @@
       /** The same chip when the Tasks tab cannot show that task: printed, and not clickable. */
       offBoardTask: `ml-auto min-w-0 truncate font-mono text-zinc-400 ${PROSE_MEASURE}`,
       doing: `min-w-0 truncate text-zinc-300 ${PROSE_MEASURE}`,
+      /** The message a triage worker is on, in the task chip's place: there is no task yet. */
+      message: `ml-auto min-w-0 truncate text-zinc-200 ${PROSE_MEASURE}`,
+      /** A task filed from that message, after it on the same line. */
+      filedTask: `min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700 ${PROSE_MEASURE}`,
       quiet: 'shrink-0 text-amber-300',
       supervision: `text-[11px] ${STATUS_TEXT.supervised} ${PROSE_MEASURE}`,
       /** THE CAPPED-ACCOUNT BLOCK. Yellow, the `blocked` hue, and not rose: an account out of
@@ -202,16 +207,17 @@
        *  work, and red here would read as "something broke" on the one situation that fixes itself. */
       limits: 'space-y-1 rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2',
       limitHead: `text-[11px] font-medium ${STATUS_TEXT.blocked} ${PROSE_MEASURE}`,
+      limitList: 'list-disc space-y-0.5 pl-4',
       limitRow: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       limitClock: 'font-medium tabular-nums text-yellow-200',
-      limitFallback: STATUS_TEXT.active,
-      limitBlocked: 'text-zinc-400',
+      limitBlocked: `list-none text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
       /** THE LANE'S CHAIN, one chip per step, wrapping on a narrow panel rather than truncating —
        *  a chain the reader can only half see answers none of the questions it exists for. */
       chain: 'flex flex-wrap items-center gap-x-1 gap-y-1 text-[11px] min-w-0',
       chainStep:
         'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 whitespace-nowrap max-w-full',
       chainPair: 'font-mono truncate',
+      chainItem: 'inline-flex items-center gap-x-1 min-w-0 max-w-full',
       chainArrow: 'text-zinc-450 shrink-0',
       unattended: 'space-y-1 border-t border-zinc-800/70 pt-2',
     },
@@ -273,6 +279,27 @@
 
   const ui = uiFn();
 
+  /** The first line of the message a triage worker is on, quoted; its id when the words are not
+   *  known (a worker taken over from a previous window). */
+  function messageLine(m: { id: string; text?: string }): string {
+    const line = m.text?.split('\n').map(l => l.trim()).find(Boolean);
+    return line ? `“${line}”` : `message ${m.id.replace(/^message:/, '')}`;
+  }
+
+  /** The task a worker is on: its id first, on every lane, then its summary when the snapshot
+   *  holds one. User report, 2026-10-02: the validate row showed the id (its task is often off the
+   *  task list, so it had no summary) and the task row showed only the summary. */
+  function taskLine(a: BoardAgent): string {
+    return a.taskSummary ? `${a.taskId} · ${a.taskSummary}` : (a.taskId ?? '');
+  }
+
+  function messageTitle(m: { id: string; text?: string }): string {
+    const id = m.id.replace(/^message:/, '');
+    return m.text
+      ? `The message this worker is triaging (${id}):\n\n${m.text}`
+      : `This worker is triaging message ${id}. It was taken over from a previous window, which did not pass on the message's words.`;
+  }
+
   /** One sentence per phase, so a status word never has to be guessed at. `held` and `paused` are
    *  different situations and get different explanations: one needs a fix, the other is a switch. */
   const PHASE_TITLE: Record<LanePhase, string> = {
@@ -298,11 +325,12 @@
   };
 
   /**
-   * ONE WORD PER CHAIN STEP, in the reader's language rather than the walk's. `cap` is missing on
-   * purpose: it is the one state with a clock, so it is written per row by `capNote`.
+   * ONE WORD PER CHAIN STEP that needs a person, in the reader's language rather than the walk's.
+   * `running` and `cap` have none: user ruling, 2026-10-01 — the chain is the fallback ORDER, and
+   * the cap with its clock is said once, in the warning list above the lanes. Their colour carries
+   * them and the hover gives the clock.
    */
   const STEP_NOTE: Record<string, string> = {
-    running: 'runs this',
     switchedOff: 'switched off',
     signedOut: 'signed out',
     runFailed: 'did not answer',
@@ -324,20 +352,10 @@
       'This step names an account that is no longer in use. Pick one for it on the lane, or remove the row.',
   };
 
-  /** A capped step\u2019s own line: what it is, and when it comes back. The clock ticks off the same
-   *  `now` as every other countdown on this panel, so two rows never disagree by a second. */
-  function capNote(step: { until?: number }, at: number): string {
-    if (step.until === undefined) return 'out of budget';
-    const minutes = Math.max(0, Math.round((step.until - at) / 60_000));
-    const left =
-      step.until - at <= 0
-        ? 'any moment now'
-        : minutes < 1
-          ? 'in under a minute'
-          : minutes < 60
-            ? `in ${minutes}m`
-            : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
-    return `out of budget \u2014 back ${left}`;
+  /** A model as the chain and the warning list print it: `opencode/big-pickle` → `big-pickle`,
+   *  `claude-opus-5-5` → `opus-5-5`. The account beside it already says which provider it is. */
+  function shortModel(model: string): string {
+    return model.slice(model.lastIndexOf('/') + 1).replace(/^claude-/, '');
   }
 
   /** Keep a task summary readable inside a button without hiding which task it names. */
@@ -473,9 +491,14 @@
       // on a capped step ticks here off the same `now` as every other clock on the panel.
       const chain = (props.lane.chains?.[role] ?? []).map(step => ({
         ...step,
-        pair: `${step.profile} (${step.model})`,
-        note: step.state === 'cap' ? capNote(step, now.value) : STEP_NOTE[step.state],
-        title: STEP_TITLE[step.state],
+        pair: `${step.profile} (${shortModel(step.model)})`,
+        note: STEP_NOTE[step.state],
+        title:
+          `${step.profile} (${step.model}). ` +
+          (step.state === 'cap' && step.until !== undefined
+            ? `Back ${countdown(step.until)}. `
+            : '') +
+          STEP_TITLE[step.state],
       }));
       return {
         ...copy,
@@ -533,65 +556,39 @@
       : `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
   }
 
+  /** One warning per capped model, so the list reads account, model, reason, return — and an
+   *  account-wide cap (no models named) is one item that says so. */
   const limits = computed(() =>
     (props.lane.limits ?? []).map(limit => {
-      const clock = countdown(limit.until);
-      // WAITING AND STEPPED PAST ARE NOT THE SAME SENTENCE. A lane assigned this account is held
-      // until the reset; a lane that only has it in its chain has already moved to the row below
-      // and is working. Saying "waiting on it" about the second kind, right above a line that names
-      // what is running instead, is the board contradicting itself in two consecutive lines.
-      const held = limit.stopped ?? [];
-      const past = limit.lanes.filter(l => !held.some(h => h === l));
-      const phrase = (roles: string[], one: string, many: string) =>
-        `${roles.join(', ')} ${roles.length === 1 ? `lane ${one}` : `lanes ${many}`}`;
-      const parts = [
-        ...(held.length ? [phrase(held, 'is waiting on it', 'are waiting on it')] : []),
-        ...(past.length
-          ? [phrase(past, 'has it further down its chain', 'have it further down their chains')]
-          : []),
-      ];
-      const lanes = parts.length ? parts.join(' · ') : 'no lane is bound to it';
-      // Which models are held, when the cap named any. Empty is the account-wide cap, where naming
-      // models would understate it, and one name is worth saying too: a cap on opus while sonnet
-      // still runs is the difference between a lane that waits and a lane that does not.
-      // Each model with its own reset: one account can have opus back tomorrow and fable in an hour.
+      const title =
+        `${limit.profile} answered “${limit.raw}”. The harness stops spawning on that account ` +
+        `and picks it back up by itself at the reset — nothing is counted against any task and ` +
+        `nobody is asked anything.`;
       const models = (limit.models ?? []).length
-        ? limit.models.map(m => `${m.model} back ${countdown(m.until)}`).join(', ')
-        : 'every model on it is held';
-      const resumeAfter = limit.resumeAt ? limit.resumeAt - now.value : 0;
-      const resumeWords =
-        limit.resumeAt === undefined
-          ? ''
-          : resumeAfter <= 0
-            ? 'now'
-            : Math.round(resumeAfter / 60_000) < 1
-              ? 'in under a minute'
-              : (() => {
-                  const minutes = Math.round(resumeAfter / 60_000);
-                  return minutes < 60
-                    ? `in ${minutes}m`
-                    : `in ${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
-                })();
+        ? limit.models
+        : [{ model: '', until: limit.until }];
+      // ONLY THE LANES HELD UP ARE NAMED: a lane that has this account lower in its chain has
+      // already stepped to its stand-in, which its chain below says.
+      const held = limit.stopped ?? [];
       return {
-        ...limit,
-        clock,
-        lanes,
-        resumeWords,
-        // The CLI's own sentence, quoted and clamped: a paraphrase of somebody else's billing
-        // message would be a guess, and the whole string is on hover either way.
-        quote: clamp(limit.raw, 90),
-        resets: `back at ${clockAt(limit.until)}`,
-        title:
-          `${limit.profile} answered “${limit.raw}”. The harness stops spawning on that account ` +
-          `and picks it back up by itself at the reset — nothing is counted against any task and ` +
-          `nobody is asked anything. ` +
-          (limit.fallbackTo
-            ? `Meanwhile ${limit.fallbackTo} is running in its place, which you configured as its fallback.`
-            : (limit.fallbackBlocked ??
-              'No fallback is configured for it, so the lanes simply wait.')),
+        profile: limit.profile,
+        title,
+        items: models.map(m => ({
+          model: m.model ? shortModel(m.model) : 'every model',
+          modelTitle: m.model || 'The cap holds every model on this account.',
+          clock: countdown(m.until),
+          at: clockAt(m.until),
+        })),
+        waits:
+          held.length && !limit.fallbackTo
+            ? `the ${new Intl.ListFormat('en').format(held)} ${held.length === 1 ? 'lane waits' : 'lanes wait'} — ${limit.fallbackBlocked ?? 'no fallback configured; add one in the Profiles tab to keep working through a cap'}`
+            : undefined,
       };
     }),
   );
+
+  /** How many warnings the list holds, for its heading. */
+  const limitCount = computed(() => limits.value.reduce((n, l) => n + l.items.length, 0));
 
   /** Workers in a role no lane row shows, so none is ever silently dropped. Empty today — every
    *  role has a lane row — and kept because a new role must not vanish from the board. */
@@ -623,6 +620,12 @@
    * links its task only if the id is in here; see `offBoardTaskTitle` for the report behind it.
    */
   const onBoard = computed(() => new Set(props.tasks.map(t => t.id)));
+
+  /** The tasks triage has filed from this message so far, as the Tasks tab holds them. */
+  function filedFrom(m: { id: string }): BoardTask[] {
+    const id = m.id.replace(/^message:/, '');
+    return props.tasks.filter(t => t.messages?.some(x => x.id === id));
+  }
 
   const unattended = computed(() => {
     const held = new Set(props.agents.filter(a => a.alive && a.taskId).map(a => a.taskId));
@@ -778,49 +781,42 @@
     >
       <div :class="ui.limitHead()">
         {{
-          limits.length === 1
-            ? 'One account is out of budget — the lanes come back by themselves'
-            : `${limits.length} accounts are out of budget — the lanes come back by themselves`
+          limitCount === 1
+            ? 'Out of budget — the lanes come back by themselves'
+            : `${limitCount} out of budget — the lanes come back by themselves`
         }}
       </div>
-      <div
-        v-for="limit in limits"
-        :key="limit.profile"
-        :class="ui.limitRow()"
-        :title="limit.title"
-      >
-        <span class="font-mono text-zinc-300">{{ limit.profile }}</span>
-        —
-        <span :class="ui.limitClock()">{{ limit.clock }}</span>
-        <span class="text-zinc-400">
-          ({{ limit.resets }}) · {{ limit.models }} · {{ limit.lanes }}</span
+      <ul :class="ui.limitList()">
+        <template
+          v-for="limit in limits"
+          :key="limit.profile"
         >
-        <div
-          v-if="limit.fallbackTo"
-          :class="ui.limitFallback()"
-        >
-          running {{ limit.fallbackTo }} instead, as you configured
-        </div>
-        <div
-          v-else-if="limit.fallbackBlocked"
-          :class="ui.limitBlocked()"
-        >
-          {{ limit.fallbackBlocked }}
-        </div>
-        <div
-          v-else
-          :class="ui.limitBlocked()"
-        >
-          no fallback configured for it — add one in the Profiles tab to keep working through a cap
-        </div>
-        <div
-          v-if="limit.nextUp"
-          :class="ui.limitFallback()"
-        >
-          then {{ limit.nextUp }} {{ limit.resumeWords }} — that cap lifts first, so the lanes hop to it before this account returns
-        </div>
-        <div :class="ui.limitBlocked()">it answered “{{ limit.quote }}”</div>
-      </div>
+          <li
+            v-for="item in limit.items"
+            :key="`${limit.profile}:${item.model}`"
+            :class="ui.limitRow()"
+            :title="limit.title"
+          >
+            <span class="font-mono text-zinc-300">{{ limit.profile }}</span>
+            ·
+            <span
+              class="font-mono text-zinc-300"
+              :title="item.modelTitle"
+              >{{ item.model }}</span
+            >
+            — out of budget, back
+            <span :class="ui.limitClock()">{{ item.clock }}</span>
+            ({{ item.at }})
+          </li>
+          <!-- The one case the lane chains cannot say: a lane stopped with nowhere to step to. -->
+          <li
+            v-if="limit.waits"
+            :class="ui.limitBlocked()"
+          >
+            {{ limit.waits }}
+          </li>
+        </template>
+      </ul>
     </div>
 
     <div :class="ui.lanes()">
@@ -865,13 +861,15 @@
         <!-- WHO THIS LANE ASKED, IN ORDER, ending at the step it runs. The rows above the last one
              are steps that were tried and stepped over; what sits below the running step was never
              consulted and is not painted. -->
-        <div
+        <ol
           v-if="l.chain.length"
           :class="ui.chain()"
+          :aria-label="`${l.label} fallback order`"
         >
-          <template
+          <li
             v-for="(step, i) in l.chain"
             :key="`${step.profile}:${step.model}:${i}`"
+            :class="ui.chainItem()"
           >
             <span
               v-if="i"
@@ -884,10 +882,10 @@
               :title="step.title"
             >
               <span :class="ui.chainPair()">{{ step.pair }}</span>
-              <span>· {{ step.note }}</span>
+              <span v-if="step.note">· {{ step.note }}</span>
             </span>
-          </template>
-        </div>
+          </li>
+        </ol>
         <div
           v-if="l.supervision"
           :class="ui.supervision()"
@@ -959,6 +957,26 @@
             :title="`This worker was briefed with: ${a.briefed ?? '(nothing yet)'}. It is not on a single task — a triage worker works one waiting message.`"
             >{{ a.briefed ?? 'nothing yet' }}</span
           >
+          <!-- WHICH MESSAGE A TRIAGE WORKER IS ON. User report, 2026-09-25: the row said what page
+               the worker was on and never which message it was triaging. -->
+          <span
+            v-if="a.message"
+            :class="ui.message()"
+            :title="messageTitle(a.message)"
+            >{{ messageLine(a.message) }}</span
+          >
+          <!-- AND WHAT CAME OF IT: each task filed from the message, with its status. -->
+          <button
+            v-for="t in a.message ? filedFrom(a.message) : []"
+            :key="t.id"
+            type="button"
+            :class="ui.filedTask()"
+            :title="taskLinkTitle(t.id, t.summary ?? t.ask)"
+            :aria-label="`Open the task filed from this message: ${t.summary ?? t.ask}`"
+            @click="openTask(t.id)"
+          >
+            filed: {{ t.summary ?? t.ask }} · {{ stateLabel(t.stateRaw ?? t.state) }}
+          </button>
           <!-- THE WORKER'S OWN LAST MOVE. Everything else on this row is the host describing a
                process it spawned; this is the page the worker itself asked the tracker for. -->
           <span
@@ -989,13 +1007,13 @@
             :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
             @click="openTask(a.taskId)"
           >
-            {{ a.taskSummary ?? a.taskId }}
+            {{ taskLine(a) }}
           </button>
           <span
             v-else-if="a.taskId"
             :class="ui.offBoardTask()"
             :title="offBoardTaskTitle(a.taskId)"
-            >{{ a.taskSummary ?? a.taskId }}</span
+            >{{ taskLine(a) }}</span
           >
         </div>
         <div
