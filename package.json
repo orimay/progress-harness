@@ -70,7 +70,7 @@
         {
           "type": "webview",
           "id": "progressHarness.board",
-          "name": "Board",
+          "name": "Progress",
           "icon": "media/harness.svg"
         }
       ]
