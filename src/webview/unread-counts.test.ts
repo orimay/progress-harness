@@ -42,9 +42,8 @@ describe('an unread count is never printed as zero', () => {
   });
 
   it('prints a dash and says why, instead of a number nobody read', () => {
-    const grid = read('src/webview/components/CountsGrid.vue');
-    expect(grid).toContain("counts[item.key] ?? '—'");
-    expect(grid).toContain('UNREAD_TITLE');
-    expect(grid).toContain('It is NOT zero.');
+    const flow = read('src/webview/components/FlowTab.vue');
+    expect(flow).toContain("data.count === null ? '—' : String(data.count)");
+    expect(flow).toContain('data.count === null ? NOT_READ_TITLE : data.stop.title');
   });
 });

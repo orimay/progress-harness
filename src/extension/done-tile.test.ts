@@ -79,19 +79,14 @@ describe('the board asks "how much is there" before "what is running"', () => {
     'utf8',
   );
 
-  it('paints the counts above the lane panel', () => {
-    expect(tab.indexOf('<CountsGrid')).toBeGreaterThan(-1);
-    expect(tab.indexOf('<CountsGrid')).toBeLessThan(tab.indexOf('<RightNowPanel'));
+  it('paints the Flow graph above the lane panel', () => {
+    expect(tab.indexOf('<FlowTab')).toBeGreaterThan(-1);
+    expect(tab.indexOf('<FlowTab')).toBeLessThan(tab.indexOf('<RightNowPanel'));
   });
 
-  // USER, 2026-10-02: Flow replaces the `Tasks in this folder` tiles, in their place.
-  it('paints the Flow graph first, and no task-split tiles', () => {
-    expect(tab.indexOf('<FlowTab')).toBeGreaterThan(-1);
-    expect(tab.indexOf('<FlowTab')).toBeLessThan(tab.indexOf('<CountsGrid'));
-    const grid = readFileSync(
-      join(import.meta.dirname, '..', 'webview', 'components', 'CountsGrid.vue'),
-      'utf8',
-    );
-    expect(grid).toContain("COUNT_GROUPS.filter(g => g.key !== 'work')");
+  // USER, 2026-10-02: Flow replaces the `Tasks in this folder` tiles, in their place, and the
+  // message and question tiles under it, which repeated its own stops.
+  it('paints no count tiles beside it', () => {
+    expect(tab).not.toContain('<CountsGrid');
   });
 });

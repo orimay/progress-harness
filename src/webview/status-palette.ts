@@ -6,7 +6,7 @@
  * on one tab and the same hue meant "capped" on the next.
  *
  * Every tv `tone`/`step` variant that paints a status reads its classes from here — the Tasks tab,
- * the header pills, the counts grid, Flow, the Right now panel, the lane chains and the activity
+ * the header pills, Flow, the Right now panel, the lane chains and the activity
  * feed — so a status looks the same wherever it is shown.
  *
  * - `open` blue — ready to be picked up.

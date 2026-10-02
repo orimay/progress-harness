@@ -236,7 +236,7 @@
       },
       /**
        * A zero is real information, but it must not shout as loudly as a number that needs acting
-       * on — the same rule the counts grid follows, so the two surfaces read alike.
+       * on.
        *
        * THE WHOLE STOP STEPS BACK, not just the digit. Dimming the number alone left an empty stop
        * carrying the same accent border, the same fill and the same white label as a stop holding

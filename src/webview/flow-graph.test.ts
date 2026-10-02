@@ -18,13 +18,12 @@ import {
   stopPosition,
   tasksAtStop,
 } from './flow-graph.ts';
-import { COUNT_GROUPS } from './useBoard.ts';
 
 /**
  * THE FLOW BOARD IS THE SAME BOARD — that is the whole claim, and everything here checks it.
  *
- * It invents no numbers (every stop reads a `BoardCounts` key), it tells "not read" from zero the
- * way the counts grid does, it puts every task somewhere, and the arrows between the stops are a
+ * It invents no numbers (every stop reads a `BoardCounts` key), it tells "not read" from zero,
+ * it puts every task somewhere, and the arrows between the stops are a
  * connected pipeline rather than a pretty arrangement.
  */
 const task = (t: Partial<BoardTask> & { id: string }): BoardTask => ({
@@ -86,20 +85,6 @@ describe('the stops', () => {
     // project. A second surface must not reintroduce that.
     const nodes = flowNodes(boardWith({}), WIDE);
     expect(nodes.every(n => n.data.count === null || n.id === 'doneSession')).toBe(true);
-  });
-
-  it('says the same things the counts grid says, word for word', () => {
-    // Two surfaces over one set of numbers that describe them differently are two different
-    // stories about the same tracker.
-    const grid = new Map(
-      COUNT_GROUPS.flatMap(g => g.items).map(i => [i.key, { label: i.label, hint: i.hint }]),
-    );
-    for (const stop of FLOW_STOPS) {
-      const item = grid.get(stop.key);
-      expect(item, `${stop.key} is on the flow board but not in the counts grid`).toBeDefined();
-      expect(stop.label).toBe(item?.label);
-      expect(stop.hint).toBe(item?.hint);
-    }
   });
 
   it('counts only the LIVE workers standing at a stop, and only on its own lane', () => {

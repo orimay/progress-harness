@@ -1,11 +1,11 @@
 import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask } from '../shared/protocol.ts';
 
 /**
- * THE BOARD AS THE PATH WORK TAKES — the same numbers as the counts grid, laid out as the pipeline
- * they describe.
+ * THE BOARD AS THE PATH WORK TAKES — the numbers the old counts grid showed, laid out as the
+ * pipeline they describe.
  *
- * The grid answers "how many of each?" and nothing else: eight tiles side by side, in no particular
- * order, each a dead end. It cannot answer the question a reader actually has in front of a stalled
+ * The grid answered "how many of each?" and nothing else: eight tiles side by side, in no particular
+ * order, each a dead end. It could not answer the question a reader actually has in front of a stalled
  * tracker — "where is the work piling up, and what moves it on?" — because the relationships
  * between those numbers are exactly what a grid of tiles throws away. A message becomes tasks, a
  * task is picked up, a worker parks a question or calls it finished, a check passes or sends it
@@ -13,8 +13,7 @@ import type { BoardAgent, BoardCounts, BoardSnapshot, BoardTask } from '../share
  *
  * So this module is the graph, as DATA: every stop, every arrow between them, their positions and
  * the sentence each one carries. The component renders it and owns no vocabulary of its own, which
- * is the same split `COUNT_GROUPS` and `CountsGrid.vue` already use — and it is what lets this be
- * tested properly, because this suite does not mount components.
+ * is what lets this be tested properly, because this suite does not mount components.
  *
  * It adds no numbers the board did not already have. Every stop reads a `BoardCounts` key, so an
  * unread count is `null` here exactly as it is there, and prints as "not read" rather than 0.

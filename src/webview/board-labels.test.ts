@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { COUNT_GROUPS, heldTitle, LANE_COPY, NAV_TABS, workerAliveTitle } from './useBoard';
+import { FLOW_STOPS } from './flow-graph';
+import { heldTitle, LANE_COPY, NAV_TABS, workerAliveTitle } from './useBoard';
 import {
   filesTitle,
   linkedTitle,
@@ -56,36 +57,29 @@ describe('navigation tabs', () => {
 describe('the counts, one figure at a time', () => {
   const seen = new Set<string>();
 
-  for (const group of COUNT_GROUPS) {
-    it(`group "${group.label}" says what its numbers are about`, () => {
-      explains(group.label, group.title);
+  for (const stop of FLOW_STOPS) {
+    it(`"${stop.label}" (${stop.key}) carries a label, a hint and a full sentence`, () => {
+      expect(stop.label.length).toBeGreaterThan(3);
+      expect(stop.hint.trim().length).toBeGreaterThan(3);
+      explains(stop.label, stop.title);
+      // Jargon this tool invented must not be the only word on screen for a figure.
+      expect(stop.label.toLowerCase()).not.toBe(stop.key.toLowerCase());
+      seen.add(stop.key);
     });
-
-    for (const item of group.items) {
-      it(`"${item.label}" (${item.key}) carries a label, a hint and a full sentence`, () => {
-        expect(item.label.length).toBeGreaterThan(3);
-        expect(item.hint.trim().length).toBeGreaterThan(3);
-        explains(item.label, item.title);
-        // Jargon this tool invented must not be the only word on screen for a figure.
-        expect(item.label.toLowerCase()).not.toBe(item.key.toLowerCase());
-        seen.add(item.key);
-      });
-    }
   }
 
   it('paints every count the host sends, including doneSession', () => {
     // The old grid dropped this figure silently, and the host then sent it as a hard-coded 0.
+    // `remaining` is Flow's total and `questions` rides on the `parked` stop, so neither is a stop.
     expect([...seen].sort()).toEqual(
       [
         'active',
-        // `blocked` and `remaining` were counted by the tracker and painted nowhere, which is how a
-        // tracker holding 37 unfinished tasks could show a tile grid of zeros (2026-09-18).
+        // `blocked` was counted by the tracker and painted nowhere, which is how a tracker holding
+        // 37 unfinished tasks could show a tile grid of zeros (2026-09-18).
         'blocked',
-        'remaining',
         'doneSession',
         'open',
         'parked',
-        'questions',
         'triaging',
         'validating',
         'unprocessed',

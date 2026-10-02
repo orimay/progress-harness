@@ -8,9 +8,9 @@ const read = (rel: string) => readFileSync(join(__dirname, rel), 'utf8');
 
 describe('the board before it has read anything', () => {
   it('claims nothing it does not know', () => {
-    // Every TRACKER number unknown — `0` is a claim, and the tiles print `—` for null
-    // (CountsGrid). `doneSession` is the exception and says so where it is defined: it counts
-    // worker returns in this window, not rows, and none have happened.
+    // Every TRACKER number unknown — `0` is a claim, and the Flow stops print `—` for null.
+    // `doneSession` is the exception and says so where it is defined: it counts worker
+    // returns in this window, not rows, and none have happened.
     const { doneSession, ...fromTheTracker } = UNREAD_COUNTS;
     expect(Object.values(fromTheTracker).every(v => v === null)).toBe(true);
     expect(doneSession).toBe(0);

@@ -45,7 +45,6 @@ describe('every status surface reads the palette', () => {
     ['App.vue', ['open: { pill: STATUS_PILL.open }', 'prompt: { tabBadgeClass: STATUS_TEXT.question }']],
     ['components/ActivityPanel.vue', ['open: { pill: STATUS_PILL.open }', 'blocked: { pill: STATUS_PILL.blocked }']],
     ['components/TaskRow.vue', ['open: { pill: STATUS_PILL.open }', 'blocked: { pill: STATUS_PILL.blocked, relation: STATUS_PILL.blocked }']],
-    ['components/CountsGrid.vue', ['open: { value: STATUS_TEXT.open }', 'blocked: { value: STATUS_TEXT.blocked }']],
     ['components/FlowTab.vue', ['open: { card: STATUS_BORDER.open, value: STATUS_TEXT.open }', 'blocked: { card: STATUS_BORDER.blocked, value: STATUS_TEXT.blocked }']],
     ['components/RightNowPanel.vue', ['working: { pill: STATUS_PILL.active', 'held: { pill: STATUS_PILL.blocked', 'paused: { pill: STATUS_PILL.disabled', 'supervised: { pill: STATUS_PILL.supervised', 'cap: { chainStep: STATUS_PILL.blocked }']],
     ['components/LaneStepRow.vue', ['off: { pill: STATUS_PILL.disabled }', 'runs: { pill: STATUS_PILL.active }']],
@@ -59,14 +58,6 @@ describe('every status surface reads the palette', () => {
       const body = read(file);
       for (const line of lines) expect(body, line).toContain(line);
     });
-
-  it('sends the Flow stops and the counts to the same tones', async () => {
-    const { FLOW_STOPS } = await import('./flow-graph.ts');
-    const { COUNT_GROUPS } = await import('./useBoard.ts');
-    const counts = new Map(COUNT_GROUPS.flatMap(g => g.items).map(i => [i.key, i.tone]));
-    for (const stop of FLOW_STOPS) expect(stop.tone, stop.key).toBe(counts.get(stop.key));
-    expect(counts.get('blocked')).toBe('blocked');
-  });
 
   it('maps each task state to its status', async () => {
     const { stateTone } = await import('./useBoard.ts');
