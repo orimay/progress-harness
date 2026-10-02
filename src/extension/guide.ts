@@ -24,7 +24,12 @@ import { inboxState, type ParkedFindingRow } from '../tracker/db/messages.ts';
 import { shortId } from '../tracker/db/schema.ts';
 import { type FinishedTaskRow, readFinishedTasks } from '../tracker/db/finished-tasks.ts';
 import { readTask } from '../tracker/db/task-read.ts';
-import { hasOpenQuestion, isDeferred, openBlockers } from '../tracker/db/tasks.ts';
+import {
+  hasOpenQuestion,
+  isDeferred,
+  openBlockers,
+  type ServeOrder,
+} from '../tracker/db/tasks.ts';
 import { taskNotes } from '../tracker/dx-notes.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
@@ -403,6 +408,15 @@ function sortTasks(a: BoardTask, b: BoardTask): number {
   return (b.createdAt ?? '').localeCompare(a.createdAt ?? '');
 }
 
+/** Where the router will serve `t` (`foldServeOrder`), and whether it is held out of that run. */
+function serveFields(t: TaskRecord, serve: ServeOrder | undefined): Pick<BoardTask, 'held' | 'serveIndex'> {
+  if (!serve) return {};
+  const key = t.id.toString();
+  const index = serve.order.indexOf(key);
+  if (index === -1) return {};
+  return t.state === 'open' && !serve.served.has(key) ? { serveIndex: index, held: true } : { serveIndex: index };
+}
+
 /**
  * A board with NOTHING on it — no work, no history, no queue. The one reading that cannot be told
  * apart from a read taken by a connection that lost its root session, and therefore the one
@@ -443,9 +457,11 @@ function findingOf(f: ParkedFindingRow): BoardFinding {
  * One task as the board paints it. Shared by the live list (`getBoardData`) and the single task a
  * link opens (`getBoardTask`), so both render the same row.
  */
-function boardTaskOf(
+export function boardTaskOf(
   t: TaskRecord,
-  board: Pick<BoardRead, 'attachments' | 'messages' | 'origins'>,
+  // `serveOrder` is absent on a single-task read (`readBoardTask`): a done or archived task has no
+  // place in the run.
+  board: Pick<BoardRead, 'attachments' | 'messages' | 'origins'> & Partial<Pick<BoardRead, 'serveOrder'>>,
   relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>>,
 ): BoardTask {
   return {
@@ -469,6 +485,7 @@ function boardTaskOf(
       : undefined,
     priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
     rank: t.priority !== undefined ? Number(t.priority) : undefined,
+    ...serveFields(t, board.serveOrder),
     linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
     files: t.files?.length ?? 0,
     createdAt: t.created_at?.toString(),

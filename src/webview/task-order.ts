@@ -22,6 +22,9 @@ const STATE_ORDER: Record<string, number> = {
 };
 
 export function taskGroup(t: BoardTask): number {
+  // Open, but out of the router's reach until a question, a defer or an ancestor's hold resolves:
+  // it is not the next work, whatever its raw state says.
+  if (t.held) return STATE_ORDER.blocked;
   return STATE_ORDER[t.stateRaw ?? t.state] ?? 6;
 }
 
@@ -89,87 +92,70 @@ export function groupTasksForList(tasks: readonly BoardTask[]): TaskGroup[] {
         tasks: [task],
       });
   }
-  for (const g of groups) g.tasks = familyOrder(g.tasks);
   return groups;
 }
 
-/**
- * THE PARENT A ROW IS DRAWN UNDER: its `parent`, but only when that parent is in the same list.
- *
- * The list is always one painted group (or the flat run of them, which a group key disambiguates),
- * so a child whose parent sits in another state group — the running piece of an open umbrella —
- * stays a top-level row there. Its `part of …` chip still names the parent; drawing it indented
- * under a row that is not there would claim a relation the reader cannot see.
- */
-function displayParentOf(task: BoardTask, groupOf: ReadonlyMap<string, number>): string | undefined {
-  const parent = task.parent?.id;
-  return parent !== undefined && groupOf.get(parent) === taskGroup(task) ? parent : undefined;
-}
-
-const groupsById = (tasks: readonly BoardTask[]): Map<string, number> =>
-  new Map(tasks.map(t => [t.id, taskGroup(t)]));
-
-/**
- * EVERY CHILD RIGHT AFTER ITS PARENT, depth-first, each level keeping the order it came in.
- *
- * Rank-sorted input stays rank-sorted among siblings and among roots, so a family moves as one
- * block at its root's place — which is what lets the arrows keep acting on ranks (see
- * `moveNeighbour`).
- */
-function familyOrder(tasks: readonly BoardTask[]): BoardTask[] {
-  const groupOf = groupsById(tasks);
-  const kids = new Map<string | undefined, BoardTask[]>();
-  for (const t of tasks) {
-    const key = displayParentOf(t, groupOf);
-    kids.set(key, [...(kids.get(key) ?? []), t]);
-  }
-  const out: BoardTask[] = [];
-  const walk = (t: BoardTask) => {
-    out.push(t);
-    for (const c of kids.get(t.id) ?? []) walk(c);
-  };
-  for (const root of kids.get(undefined) ?? []) walk(root);
-  return out;
-}
-
-/** One top-level row and everything drawn nested under it; `depth` 1 is a direct child. */
+/** One top-level row and everything drawn nested ABOVE it; `depth` 1 is a direct child. */
 export interface TaskFamily {
   root: BoardTask;
   descendants: { task: BoardTask; depth: number }[];
 }
 
 /**
- * THE PAINTED GROUP CUT INTO FAMILIES — what the tab spaces apart. Read off the list it is given
- * (the filtered one), so a child whose parent a filter hid becomes a root of its own rather than an
- * indented row under nothing.
+ * THE PAINTED GROUP CUT INTO FAMILIES — what the tab spaces apart — WITHOUT MOVING A ROW.
+ *
+ * The router serves a parent after its children, so a family reads as its subtasks followed by the
+ * parent that closes it. A row joins the family of the next row only when that row is its ancestor
+ * in the same list and same group; a child served apart from its family (waiting on a blocker
+ * elsewhere, or with its parent in another group) stays a top-level row at its served place. Read
+ * off the list it is given (the filtered one), so a child whose parent a filter hid becomes a root
+ * of its own rather than an indented row under nothing.
  */
 export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
-  const groupOf = groupsById(tasks);
-  const depthOf = new Map<string, number>();
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const parentOf = (t: BoardTask): BoardTask | undefined => {
+    const parent = t.parent && byId.get(t.parent.id);
+    return parent && taskGroup(parent) === taskGroup(t) ? parent : undefined;
+  };
+  /** Steps from `t` up to `ancestor`, or undefined when `ancestor` is not on its chain. */
+  const depthUnder = (t: BoardTask, ancestor: BoardTask): number | undefined => {
+    let depth = 1;
+    for (let p = parentOf(t); p && depth <= tasks.length; p = parentOf(p), depth++)
+      if (p.id === ancestor.id) return depth;
+    return undefined;
+  };
   const families: TaskFamily[] = [];
-  for (const task of familyOrder(tasks)) {
-    const parent = displayParentOf(task, groupOf);
-    const depth = parent === undefined ? 0 : (depthOf.get(parent) ?? 0) + 1;
-    depthOf.set(task.id, depth);
-    if (depth === 0) families.push({ root: task, descendants: [] });
-    else families.at(-1)?.descendants.push({ task, depth });
+  for (const task of tasks) {
+    const descendants: TaskFamily['descendants'] = [];
+    for (let last = families.at(-1); last; last = families.at(-1)) {
+      const depth = depthUnder(last.root, task);
+      if (depth === undefined) break;
+      families.pop();
+      descendants.unshift(
+        ...last.descendants.map(d => ({ task: d.task, depth: d.depth + depth })),
+        { task: last.root, depth },
+      );
+    }
+    families.push({ root: task, descendants });
   }
   return families;
 }
 
 /**
- * State group, then the tracker's PRECEDENCE RANK, then newest first.
+ * State group, then the ROUTER'S OWN SERVE ORDER (`serveIndex`, from `foldServeOrder`), then the
+ * tracker's precedence rank, then newest first.
  *
- * The rank used to be left out of this list entirely, so it painted a different order from the one
- * the lane actually serves (`sortTasks` in `guide.ts`) — and an arrow would then have moved a task
- * in the tracker while its row stayed put. `rank`, not `priority`: the printed rank is rounded to
- * two decimals and midpoint placements tie under it (see `BoardTask.rank`). Unranked sorts last,
- * because marked work is served before unmarked whatever the number is.
+ * `serveIndex` is the router's replayed picks, so within a group the list is exactly what the lane
+ * will take next: marks, `sort_order`, children before their parent, a blocked task right after
+ * its blocker. Rank and age only order a row the host sent without a position. `rank`, not
+ * `priority`: the printed rank is rounded to two decimals and midpoint placements tie under it
+ * (see `BoardTask.rank`). Unranked sorts last, because marked work is served before unmarked.
  */
 export function sortTasksForList(tasks: readonly BoardTask[]): BoardTask[] {
   return [...tasks].sort(
     (a, b) =>
       taskGroup(a) - taskGroup(b) ||
+      (a.serveIndex ?? Infinity) - (b.serveIndex ?? Infinity) ||
       (a.rank ?? Infinity) - (b.rank ?? Infinity) ||
       (b.createdAt ? Date.parse(b.createdAt) : 0) - (a.createdAt ? Date.parse(a.createdAt) : 0),
   );
@@ -177,10 +163,9 @@ export function sortTasksForList(tasks: readonly BoardTask[]): BoardTask[] {
 
 /**
  * The row a move would land next to: the nearest SIBLING in the painted list — same state group,
- * same displayed parent. A placement across groups is one nothing honours — the groups are states,
- * not ranks — and a child placed among another family's rows, or a root placed between a parent
- * and its children, would be put straight back by the nesting. So past the first or last sibling
- * there is no neighbour and the arrow is offered disabled rather than offered and then undone.
+ * same `parent`. Siblings are the only rows the router orders against each other (`sortSiblings`),
+ * so a placement next to anything else is one nothing honours; past the first or last sibling there
+ * is no neighbour and the arrow is offered disabled rather than offered and then undone.
  */
 export function moveNeighbour(
   sorted: readonly BoardTask[],
@@ -189,12 +174,10 @@ export function moveNeighbour(
 ): BoardTask | undefined {
   const i = sorted.findIndex(t => t.id === task.id);
   if (i === -1) return undefined;
-  const groupOf = groupsById(sorted);
-  const parent = displayParentOf(task, groupOf);
   for (let j = i + step; j >= 0 && j < sorted.length; j += step) {
     const next = sorted[j];
     if (taskGroup(next) !== taskGroup(task)) return undefined;
-    if (displayParentOf(next, groupOf) === parent) return next;
+    if (next.parent?.id === task.parent?.id) return next;
   }
   return undefined;
 }

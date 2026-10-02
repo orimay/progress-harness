@@ -496,8 +496,8 @@
       // nearer its rows than anything else, and a family reads as one block without a border.
       families: 'space-y-3',
       family: 'space-y-1',
-      // The rail is the relation drawn: indented under the parent and joined by one continuous
-      // line, so the eye follows it down from the parent to its last subtask.
+      // The rail is the relation drawn: indented above the parent it leads into and joined by one
+      // continuous line, so the eye follows it down from the first subtask served to the parent.
       subtasks: 'ml-3 pl-2.5 border-l-2 border-zinc-700 space-y-1',
       subtask: '',
     },
@@ -748,24 +748,16 @@
           >{{ g.tasks.length }}</span
         >
       </h2>
-      <!-- ONE BLOCK PER FAMILY: a task and every subtask of it that sits in this group, the
-           subtasks indented on a rail under it. Families stand further apart than the rows inside
-           one, so what belongs together reads as one thing before any chip is read. -->
+      <!-- ONE BLOCK PER FAMILY: a task and the subtasks served right before it, indented on a rail
+           ABOVE it — the router finishes the children first, so the parent closes its block.
+           Families stand further apart than the rows inside one, so what belongs together reads as
+           one thing before any chip is read. -->
       <div :class="ui.families()">
         <div
           v-for="f in nestTasks(g.tasks)"
           :key="f.root.id"
           :class="ui.family()"
         >
-          <TaskRow
-            :task="f.root"
-            :focused="f.root.id === focusedTaskId"
-            :send="props.send"
-            :can-move-up="canMove(f.root, -1)"
-            :can-move-down="canMove(f.root, 1)"
-            @move-up="move(f.root, -1)"
-            @move-down="move(f.root, 1)"
-          />
           <div
             v-if="f.descendants.length > 0"
             role="group"
@@ -785,6 +777,15 @@
               @move-down="move(d.task, 1)"
             />
           </div>
+          <TaskRow
+            :task="f.root"
+            :focused="f.root.id === focusedTaskId"
+            :send="props.send"
+            :can-move-up="canMove(f.root, -1)"
+            :can-move-down="canMove(f.root, 1)"
+            @move-up="move(f.root, -1)"
+            @move-down="move(f.root, 1)"
+          />
         </div>
       </div>
     </section>

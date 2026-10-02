@@ -1310,6 +1310,14 @@ export interface BoardTask {
    * them and the reorder buttons would appear to do nothing. Absent = unprioritized.
    */
   rank?: number;
+  /**
+   * Position in the order the router will serve the board (`foldServeOrder`) — THE ordering key of
+   * the Tasks view. Absent only on a row the router's forest did not contain.
+   */
+  serveIndex?: number;
+  /** Open, but the router will not reach it until a question, a defer or an ancestor's hold
+   *  resolves — painted under Blocked rather than among the work it is not part of yet. */
+  held?: boolean;
   linked?: number;
   files?: number;
   createdAt?: string;

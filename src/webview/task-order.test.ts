@@ -207,31 +207,48 @@ describe('the host turns that anchor into a tracker placement', () => {
 /**
  * USER REPORT, 2026-09-26: "it must be visible on Tasks page that children are children of a
  * parent task … while keeping unrelated tasks more spaced out". The tab draws what these return:
- * each family as one block, its subtasks indented on a rail under the parent.
+ * each family as one block, its subtasks indented on a rail. USER REPORT, 2026-10-02: the list must
+ * be the order work is picked — and the router serves children before their parent, so the
+ * subtasks lead into the parent that closes the block.
  */
-describe('subtasks are drawn under their parent', () => {
+describe('subtasks are drawn as a block that ends in their parent', () => {
   const parentRef = (id: string) => ({ id, summary: `task ${id}` });
   const tasks = [
-    task({ id: 'other', rank: 1 }),
-    task({ id: 'kid-b', rank: 3, parent: parentRef('umbrella') }),
-    task({ id: 'umbrella', rank: 2 }),
-    task({ id: 'grandkid', rank: 0, parent: parentRef('kid-a') }),
-    task({ id: 'kid-a', rank: 2.5, parent: parentRef('umbrella') }),
-    task({ id: 'running-kid', state: 'in_progress', parent: parentRef('umbrella') }),
+    task({ id: 'other', rank: 1, serveIndex: 4 }),
+    task({ id: 'kid-b', rank: 3, parent: parentRef('umbrella'), serveIndex: 2 }),
+    task({ id: 'umbrella', rank: 2, serveIndex: 3 }),
+    task({ id: 'grandkid', rank: 0, parent: parentRef('kid-a'), serveIndex: 0 }),
+    task({ id: 'kid-a', rank: 2.5, parent: parentRef('umbrella'), serveIndex: 1 }),
+    task({ id: 'running-kid', state: 'in_progress', parent: parentRef('umbrella'), serveIndex: 5 }),
   ];
 
-  it('orders every child right after its parent, siblings still by rank', () => {
+  it('paints the serve order, children before the parent they lead into', () => {
     const open = groupTasksForList(tasks).find(g => g.label === 'Open')!;
-    expect(ids(open.tasks)).toEqual(['other', 'umbrella', 'kid-a', 'grandkid', 'kid-b']);
+    expect(ids(open.tasks)).toEqual(['grandkid', 'kid-a', 'kid-b', 'umbrella', 'other']);
   });
 
-  it('cuts a group into families, each subtask carrying its depth', () => {
+  it('cuts a group into families without moving a row, each subtask carrying its depth', () => {
     const open = groupTasksForList(tasks).find(g => g.label === 'Open')!;
-    expect(
-      nestTasks(open.tasks).map(f => [f.root.id, f.descendants.map(d => `${d.task.id}@${d.depth}`)]),
-    ).toEqual([
+    const families = nestTasks(open.tasks);
+    expect(families.map(f => [f.root.id, f.descendants.map(d => `${d.task.id}@${d.depth}`)])).toEqual([
+      ['umbrella', ['grandkid@2', 'kid-a@1', 'kid-b@1']],
       ['other', []],
-      ['umbrella', ['kid-a@1', 'grandkid@2', 'kid-b@1']],
+    ]);
+    expect(families.flatMap(f => [...f.descendants.map(d => d.task.id), f.root.id])).toEqual(
+      ids(open.tasks),
+    );
+  });
+
+  it('leaves a child served apart from its family as a top-level row at its own place', () => {
+    const apart = [
+      task({ id: 'kid', parent: parentRef('parent'), serveIndex: 0 }),
+      task({ id: 'between', serveIndex: 1 }),
+      task({ id: 'parent', serveIndex: 2 }),
+    ];
+    expect(nestTasks(apart).map(f => [f.root.id, f.descendants.length])).toEqual([
+      ['kid', 0],
+      ['between', 0],
+      ['parent', 0],
     ]);
   });
 
@@ -241,18 +258,33 @@ describe('subtasks are drawn under their parent', () => {
   });
 
   it('makes a child a root of its own when a filter hid its parent', () => {
-    const families = nestTasks(tasks.filter(t => t.id === 'kid-a' || t.id === 'grandkid'));
-    expect(families.map(f => f.root.id)).toEqual(['kid-a']);
+    const shown = sortTasksForList(tasks.filter(t => t.id === 'kid-a' || t.id === 'grandkid'));
+    expect(nestTasks(shown).map(f => f.root.id)).toEqual(['kid-a']);
   });
 
-  it('moves a subtask only among its siblings, and a family as one block', () => {
+  it('moves a task only among its siblings', () => {
     const sorted = groupTasksForList(tasks).flatMap(g => g.tasks);
     const byId = (id: string) => sorted.find(t => t.id === id)!;
     expect(moveNeighbour(sorted, byId('kid-a'), -1)).toBeUndefined();
     expect(moveNeighbour(sorted, byId('kid-a'), 1)?.id).toBe('kid-b');
     expect(moveNeighbour(sorted, byId('kid-b'), -1)?.id).toBe('kid-a');
     expect(moveNeighbour(sorted, byId('kid-b'), 1)).toBeUndefined();
-    expect(moveNeighbour(sorted, byId('other'), 1)?.id).toBe('umbrella');
-    expect(moveNeighbour(sorted, byId('umbrella'), 1)).toBeUndefined();
+    expect(moveNeighbour(sorted, byId('umbrella'), -1)).toBeUndefined();
+    expect(moveNeighbour(sorted, byId('umbrella'), 1)?.id).toBe('other');
+    expect(moveNeighbour(sorted, byId('other'), -1)?.id).toBe('umbrella');
+  });
+});
+
+describe('an open task the router cannot reach yet is painted under Blocked', () => {
+  it('moves a held open task out of Open, keeping its serve position there', () => {
+    const groups = groupTasksForList([
+      task({ id: 'ready', serveIndex: 0 }),
+      task({ id: 'held-late', serveIndex: 3, held: true }),
+      task({ id: 'held-early', serveIndex: 2, held: true }),
+    ]);
+    expect(groups.map(g => [g.label, ids(g.tasks)])).toEqual([
+      ['Open', ['ready']],
+      ['Blocked', ['held-early', 'held-late']],
+    ]);
   });
 });

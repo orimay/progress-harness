@@ -1597,6 +1597,56 @@ function pickLeaf(
   return null;
 }
 
+/** `foldServeOrder`'s answer: every forest row, in the order the router will reach it. */
+export interface ServeOrder {
+  /** Forest ids, `id.toString()`: the router's successive picks first, then every other row in the
+   * router's walk order (children before parent, `sortSiblings` among siblings). */
+  order: string[];
+  /** The ids among `order` the router will serve: the successive picks. */
+  served: Set<string>;
+}
+
+/**
+ * THE ORDER THE ROUTER WILL SERVE THE WHOLE FOREST IN — the Tasks view's order, from the router
+ * itself rather than a second sort that drifts from it.
+ *
+ * Not a walk but a REPLAY: `pickLeaf` is asked again and again over a copy of the forest, each pick
+ * marked `done` before the next question. That is the only way to place a dependency-blocked task
+ * honestly — it is served right after the pick that finishes its blocker, which no static sort can
+ * know — and an umbrella parent lands right after its last child for the same reason. Running and
+ * validating rows count as finished up front: they are ahead of everything, and a parent waiting on
+ * one is served once it lands.
+ *
+ * What the replay never picks is held by something only a person or the clock resolves — a
+ * question, a defer, or an ancestor carrying one. Those follow in plain walk order, so they still
+ * sit with their family. Marks are read once: `subtreePriorities` ignores state, so finishing a
+ * row never re-ranks its siblings.
+ */
+export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): ServeOrder {
+  const copies = new Map<string, TaskRecord>();
+  for (const t of [...blockers, ...forest]) {
+    const finishing = t.state === 'in_progress' || t.state === 'validating';
+    copies.set(t.id.toString(), finishing ? { ...t, state: 'done' } : { ...t });
+  }
+  const replay = forest.map(t => copies.get(t.id.toString()) as TaskRecord);
+  const byParent = groupByParent(replay);
+  const priorities = subtreePriorities(byParent);
+
+  const order: string[] = [];
+  for (let leaf = pickLeaf(byParent, priorities, copies); leaf; ) {
+    order.push(leaf.id.toString());
+    leaf.state = 'done';
+    leaf = pickLeaf(byParent, priorities, copies);
+  }
+  const served = new Set(order);
+  const walk = (task: TaskRecord): void => {
+    for (const child of sortSiblings(byParent.get(task.id.toString()) ?? [], priorities)) walk(child);
+    if (!served.has(task.id.toString())) order.push(task.id.toString());
+  };
+  for (const root of sortSiblings(byParent.get(ROOT_KEY) ?? [], priorities)) walk(root);
+  return { order, served };
+}
+
 /**
  * Precedence as a task EXPERIENCES it: the strongest mark carried by the task itself, by anything
  * below it (`subtreePriorities`), or by any ANCESTOR — a subtask of a prioritized parent is

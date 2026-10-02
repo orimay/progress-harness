@@ -32,6 +32,7 @@ import {
   foldCounts,
   foldNextLeaf,
   foldOpenQuestions,
+  foldServeOrder,
   IN_PROGRESS_QUERY,
   OPEN_QUESTIONS_QUERY,
   type OpenQuestion,
@@ -39,6 +40,7 @@ import {
   QUESTIONED_TASKS_QUERY,
   SELECTION_FOREST_STATEMENTS,
   type SelectionRows,
+  type ServeOrder,
   TALLY_QUERY,
   type TaskCounts,
   type TaskTallyRow,
@@ -112,6 +114,8 @@ export interface BoardRead {
   resume: null | TaskRecord;
   /** `nextLeaf`: what the router would serve, walked over the forest read in this same instant. */
   next: null | TaskRecord;
+  /** `foldServeOrder`: the order the router will serve the whole forest in, over this same read. */
+  serveOrder: ServeOrder;
 }
 
 /** The row sets the one query returns. `SelectionRows` supplies `live`/`marked`/`ancestors`. */
@@ -276,5 +280,6 @@ export async function readBoard(
     related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers]),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),
+    serveOrder: foldServeOrder(forest, rows.blockers),
   };
 }
