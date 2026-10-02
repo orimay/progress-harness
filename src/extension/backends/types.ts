@@ -47,6 +47,9 @@ export interface RunSpec {
   hooks?: Record<string, unknown>;
   /** Flags that continue or name the run's conversation (`worker-sessions.ts`). */
   sessionArgs?: string[];
+  /** Standing instructions, the same for every run of one role in one folder — see
+   *  `AgentBackend.systemPrompt` for where they go. */
+  system?: string;
 }
 
 /** A worker conversation as recorded (`worker-sessions.ts`): which backend, and what that backend
@@ -131,6 +134,9 @@ export interface AgentBackend {
   readonly binEnv?: string;
   /** `run` in this CLI's flags. */
   command(run: RunSpec, bin: string): SpawnCommand;
+  /** `command` sends `RunSpec.system` as the CLI's own system prompt. Unset = it does not, and the
+   *  caller sends it on stdin after the prompt (`workerStdin`). */
+  readonly systemPrompt?: boolean;
   /** A long-lived MCP broker on one account and model. */
   broker(profile: Profile, model: string, bin: string): BrokerSpec;
   /** The live session behind a broker spec this backend made. */
@@ -158,4 +164,7 @@ export interface AgentBackend {
   auth?: BackendAuth;
   /** When a capped model is back, when the CLI's own message named no time. */
   capReset?(model: string): Promise<CapReset | undefined>;
+  /** A cap one model hits is the account's budget, so any model answering disproves it — except a
+   *  weekly cap, which a model may have of its own (Fable). Unset = each model is capped alone. */
+  capsSpanModels?: boolean;
 }

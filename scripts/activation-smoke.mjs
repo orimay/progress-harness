@@ -177,7 +177,7 @@ const requiredDev = [
   'laneChains',
   'activeProfile',
   'accounts',
-  'opencodeAvailable',
+  'backends',
   'validateEnabled',
   'watchEnabled',
 ];

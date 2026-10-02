@@ -596,8 +596,9 @@ export type WebviewIntentBody =
    *  frame below. */
   | { type: 'loadGuidance' }
   /** The user's own words, filed as a guidance message: triage splits them into index entries
-   *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. */
-  | { type: 'addGuidance'; text: string }
+   *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. `scope` =
+   *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry. */
+  | { type: 'addGuidance'; text: string; scope?: string[] }
   /** Remove one index entry by its short id. Answered by a fresh `guidance` frame. */
   | { type: 'removeGuidance'; entryId: string }
   /** Replace every entry split from guidance message `messageId` by triaging the adjusted `text`
@@ -1368,6 +1369,9 @@ export interface BoardTask {
    * this one.
    */
   children?: number;
+  /** The same unfinished children, each named, in board order — what the open card lists and
+   *  links to. Absent exactly when `children` is. */
+  subtasks?: BoardTaskRef[];
   /**
    * THE TASKS THIS ONE IS WAITING ON, and only the ones that are still waits: a `blocked_by` edge
    * pointing at finished work holds nothing and is dropped here, by the tracker's own
@@ -1505,6 +1509,13 @@ export interface BoardAgent {
   taskId?: string;
   /** The task's one-line summary, so the row says what the work IS and not only which id it has. */
   taskSummary?: string;
+  /**
+   * The message a TRIAGE worker was dispatched on — its id and its words. User report,
+   * 2026-09-25: the triage lane row said "on the triage page" and nothing about which message it
+   * was working on. Absent on task and validate rows. `text` is absent for a worker taken over from
+   * a previous window, which knows only the id.
+   */
+  message?: { id: string; text?: string };
   /** When this worker started, ISO — the board prints how long it has been running. */
   startedAt?: string;
   /**
@@ -1532,6 +1543,22 @@ export interface BoardAgent {
   /** The tracker root this worker runs in. A row from another folder is not painted on this
    *  folder's lanes: the board offers to open that folder instead (`LaneState.elsewhere`). */
   root?: string;
+  /** What this run was spawned with — see `SpawnRecord`. Absent until the spawn has happened. */
+  spawned?: SpawnRecord;
+}
+
+/**
+ * WHAT A WORKER RUN WAS ACTUALLY SPAWNED WITH, recorded by the harness at the spawn. A validator
+ * checking a spawn-env fix reads this instead of replaying the spawn in a shell it set up itself,
+ * which proves what that shell carried and nothing about the harness. It is on the worker's board
+ * row and in the run dir as `spawn.json` (`$GUIDE_SPAWN_FILE`), where the worker itself reads it.
+ */
+export interface SpawnRecord {
+  /** The env the backend added to the spawn — for opencode, what `opencodeSpawnEnv()` returned. */
+  env: Record<string, string>;
+  /** The extension bundle beside the guide CLI the run was handed. `mtime` later than
+   *  `hostStartedAt` means it was rebuilt after this window loaded it: the run carries the old code. */
+  bundle: { path: string; mtime: null | string; hostStartedAt: string };
 }
 
 /**

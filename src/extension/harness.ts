@@ -1,5 +1,5 @@
 import type { Channel } from '../engine/messages.ts';
-import type { EffortLevel, LaneRole, Profile, WorkerRole } from '../shared/protocol.ts';
+import type { EffortLevel, LaneRole, Profile, SpawnRecord, WorkerRole } from '../shared/protocol.ts';
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
@@ -7,6 +7,7 @@ import { type HubAccount, servicesLine } from './mcp-hub.ts';
 import {
   adoptWorker,
   planWorker,
+  readSpawnRecord,
   type SilenceReport,
   type SilenceRuling,
   type StepObservation,
@@ -64,6 +65,10 @@ export interface WorkerUpdate {
   /** When the run really started, if not now — a worker taken over from a previous window was
    *  spawned before this host existed, and its board clock must not restart at the reload. */
   startedAt?: string;
+  /** What the run was spawned with, once it has been (`planWorker`). */
+  spawned?: SpawnRecord;
+  /** The message a triage worker was dispatched on — see `BoardAgent.message`. */
+  triageMessage?: { id: string; text?: string };
 }
 
 /** Which profile + model (and effort) runs a given kind of work (null = lane disabled / unconfigured).
@@ -134,6 +139,8 @@ export interface WorkerResult {
   stdoutTail: string;
   /** How the session ended and what its stderr said last — see `WorkerOutcome.ended`. */
   ended: string;
+  /** The CLI's exit code; `null` when it was killed. Absent in results built by hand. */
+  code?: null | number;
   /** The cap the run's stderr named while it ran, when that is what ended it (`WorkerOutcome`). */
   limit?: SessionLimit;
   durationMs: number;
@@ -322,6 +329,8 @@ interface RunWorkerOpts {
   taskId?: string;
   /** The ONE message a triage worker is being spawned for, so its brief names its single unit. */
   messageId?: string;
+  /** That message's words, so the board row can say which message the worker is on. */
+  messageText?: string;
   /**
    * True when the task handed off is ALREADY `in_progress` — a worker was interrupted mid-run and
    * this spawn is the RESUME. The supervisor selects the active task before the next leaf (see
@@ -366,11 +375,12 @@ export async function runWorker(
   asg: WorkerAssignment,
   opts: RunWorkerOpts,
 ): Promise<WorkerResult> {
-  const { role, taskId, messageId, resume } = opts;
+  const { role, taskId, messageId, messageText, resume } = opts;
   ctx.onUpdate?.({
     agent: `worker-${taskId && role === 'validate' ? 'validate' : role}`,
     lane: role,
     taskId,
+    ...(messageId ? { triageMessage: { id: messageId, text: messageText } } : {}),
     state: 'starting',
     message: `spawning ${role} worker via ${asg.profile.backend} (${asg.model})${taskId ? ` on ${taskId}` : ''}${resume ? ' (resume)' : ''}`,
   });
@@ -392,14 +402,15 @@ export async function runWorker(
     ctx.mcpAccounts?.() ?? [],
   );
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
-  let run: () => Promise<WorkerOutcome>;
+  let run: ReturnType<typeof planWorker>;
   try {
     run = planWorker({
     role,
     model: asg.model,
     profile: asg.profile,
     effort: asg.effort,
-    brief,
+    brief: brief.prompt,
+    system: brief.system,
     sessionArgs: session?.args,
     transcript: session?.transcript,
     guideCliBin: ctx.guideCliBin,
@@ -438,6 +449,7 @@ export async function runWorker(
     taskId,
     state: 'working',
     message: `${asg.profile.backend} worker running (${asg.model})`,
+    spawned: run.spawned,
   });
 
   const out = await run();
@@ -474,8 +486,10 @@ export async function runAdoptedWorker(
     agent: `worker-${role}`,
     lane: role,
     taskId,
+    ...(role === 'triage' && claim.subject ? { triageMessage: { id: claim.subject } } : {}),
     state: 'working',
     startedAt: claim.startedAt,
+    spawned: readSpawnRecord(claim.runDir),
     message: `${role} worker${claim.subject ? ` on ${claim.subject}` : ''} running — taken over from a previous window (pid ${claim.pid})`,
   });
   return reportedResult(ctx, role, taskId, await run());
@@ -527,6 +541,7 @@ async function reportedResult(
     steps: out.steps,
     stdoutTail: out.stdoutTail,
     ended: out.ended,
+    code: out.code,
     ...(out.limit ? { limit: out.limit } : {}),
     durationMs: out.durationMs,
   };
@@ -566,6 +581,20 @@ export function mcpLine(accounts: HubAccount[]): string {
 }
 
 /** The standing brief any worker starts from. */
+/**
+ * Where the worker is, and that this folder is what the work is about. Claude Code loads every
+ * ancestor CLAUDE.md, and a monorepo-level CLAUDE.md speaks of the progress-harness tracker; a
+ * triage worker in a sibling app read that as the subject and filed that app's complaint against the
+ * harness panel (`fjnij8v89hh6c57c0b8u`).
+ */
+export function folderLine(root: string): string {
+  return (
+    `Already in ${root}. Run commands bare — never prefix \`cd ${root} &&\`.\n` +
+    `This folder IS the subject: every task and message here is about code under ${root}. ` +
+    'Harness/tracker rules from parent CLAUDE.md files describe the tool you run, not the app you work on.'
+  );
+}
+
 async function briefText(
   ctx: HarnessContext,
   role: WorkerRole,
@@ -574,7 +603,7 @@ async function briefText(
   resume?: boolean,
   handedOff?: boolean,
   accounts: HubAccount[] = [],
-): Promise<string> {
+): Promise<{ system: string; prompt: string }> {
   const root = ctx.projectRoot;
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
   const index = role === 'task' || role === 'triage' ? await readHelpIndex(root) : '';
@@ -584,7 +613,7 @@ async function briefText(
     role === 'triage'
       ? `TRIAGE worker: ONE unprocessed message → tasks. Never execute tasks.${messageId ? ` Spawned for ${messageId} — that message only.` : ''} Every file you read in code for a task goes in its "files": later workers re-check the task when one changes. One message per wake, then return.`
       : role === 'validate'
-        ? `VALIDATE worker: task ${taskId ?? '(see dispatch page)'} is "validating" — its worker called it finished, NOTHING checked yet. Not done until you say so. Verify independently. You are READER: read work, run check, file verdict. Editing tools denied on your command line; no shell writes around that either. Something wrong = "reject" with gap named, NOT fix: pass you repaired yourself = pass you reviewed yourself, worthless receipt.`
+        ? `VALIDATE worker: task ${taskId ?? '(see dispatch page)'} is "validating" — its worker called it finished, NOTHING checked yet. Not done until you say so. Verify independently. You are READER: read work, run check, file verdict. Editing tools denied on your command line; no shell writes around that either. Something wrong = "reject" with gap named, NOT fix: pass you repaired yourself = pass you reviewed yourself, worthless receipt. LEFTOVER PROCESSES BEFORE ANY PASS: a worker's background run (\`nohup yes &\` to test CPU load, a dev server, a browser) outlives it. Run \`guide procs --since <time of the worker's first log line on this task>\`; stop every one the worker started with \`guide procs kill <pid>...\` (any OS — never \`pkill\`, \`kill\` or \`ps\`); leave the user's own apps. Name what you stopped in your verdict.`
         : resume
           ? `TASK worker: RESUME task ${taskId ?? '(the in-progress one)'} where previous worker stopped, then return.`
           : `TASK worker: execute exactly ONE task${taskId ? ` (${taskId})` : ''}, then return.`;
@@ -741,7 +770,7 @@ async function briefText(
   const tail =
     role === 'validate'
       ? [
-          'ONE job, ONE task: verdict on task above. No backlog. No other task, no subagents — page naming another task is not instruction to you.',
+          'ONE job, ONE task: verdict on task the prompt names. No backlog. No other task, no subagents — page naming another task is not instruction to you.',
           'Read task: {"page":"start","task":"<id>"} — read-only; prints done-when, criteria, work log, worker\'s completion receipt ({"page":"show"} / {"page":"work"} print same receipt). Verify done-when ("verify") and every criterion against REAL artifact (files, commands, logs).',
           // The other half of the AC-spec-first ruling (2026-09-21). A worker is briefed to APPEND
           // a criterion the work reveals, and that only holds if the lane that judges it treats an
@@ -761,6 +790,9 @@ async function briefText(
             'Own thinking goes to criteria whose check cannot be repeated (screen it looked at, judgement call) and ones its log says it could NOT verify. ' +
             'No second way to check criterion whose named command still passes — double work. ' +
             '"result" not matching what command prints now = gap, most important one.',
+          // Supervisor, 2026-09-30 (hghpdwawycngbuj6yo8r): three validators replayed `opencode run`
+          // with an env they set themselves, which proves that shell and not what the harness spawns.
+          'What harness spawned runs with: `$GUIDE_SPAWN_FILE` (JSON: backend spawn env, bundle mtime vs window start) — yours; same `spawn.json` in any run dir. Criterion about what harness spawns = read it; env you set in own shell proves nothing. Bundle mtime later than window start = window runs OLD code: say so in verdict.',
           'Work log holds progress AND worker\'s findings/decisions ("[finding] ..." / "[decision] ...") — read before judging apparent gap; recorded decision may explain why missing-looking change is not.',
           'AFTER EACH REAL CHUNK, record what you established — killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"}. Append-only.',
           'Every criterion genuinely met: send completion ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — this second completion moves task "validating" → done, recorded as independent claim beside worker\'s. Nothing else marks it done.',
@@ -779,12 +811,6 @@ async function briefText(
         ].join('\n')
       : resume
         ? [
-            `RESUME — task already in_progress. Full current brief (body, ACs, work log of what is done):\n${work || '{"page":"work","role":"task"}'}`,
-            ...(handedOff
-              ? [
-                  `FRESH SESSION — you take over; previous worker's conversation gone, this is task's ENTIRE work log. Recorded found/decided/done = settled — build on it, no re-investigation:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
-                ]
-              : []),
             // This line used to end "...logging is what proves this attempt ran", which was true of
             // the old supervisor and is the sentence that produced the loop: workers wrote the
             // mandated entry and returned, having proved they ran and done nothing. The lane now
@@ -806,7 +832,6 @@ async function briefText(
             'Park decisions as questions. Never ask user directly.',
           ].join('\n')
         : [
-            `Start from this page:\n${next}`,
             progressRule,
             acHonestyRule,
             criteriaRule,
@@ -818,9 +843,28 @@ async function briefText(
             'Do ONE unit of work, return when done or blocked. Park decisions as questions.',
             'Never ask user directly.',
           ].join('\n');
-  return [
-    '[progress-guide harness brief]',
-    roleLine,
+  /** What only this session is told: which task, what the services say now, where it starts. */
+  const taskPart =
+    role === 'validate'
+      ? []
+      : resume
+        ? [
+            `RESUME — task already in_progress. Full current brief (body, ACs, work log of what is done):\n${work || '{"page":"work","role":"task"}'}`,
+            ...(handedOff
+              ? [
+                  `FRESH SESSION — you take over; previous worker's conversation gone, this is task's ENTIRE work log. Recorded found/decided/done = settled — build on it, no re-investigation:\n${fullLog || `{"page":"progress","task":"${taskId ?? '<id>'}"}`}`,
+                ]
+              : []),
+          ]
+        : [`Start from this page:\n${next}`];
+  // THE PER-TASK PART GOES LAST, THE REST INTO THE SYSTEM PROMPT. MEASURED 2026-10-02 with
+  // `claude -p` on sonnet: the first user message is written to the prompt cache fresh in every
+  // session, and the brief in it was ~4.4K of that write (14.1K with it, 9.6K with a one-line
+  // prompt). Sent as `--append-system-prompt` the same rules sit behind the system prompt's cache
+  // breakpoint and are read back at a tenth of the price. So nothing that changes between two
+  // sessions of one role in one folder — task id, service sign-in times, the task's page — may go
+  // in `system`, or every session writes it again.
+  const system = [
     'Tracker = `guide` shell command (step/watch/counts), each JSON payload ONE single-quoted argument, e.g. {"page":"start","task":"<id>"} -> guide step \'{"page":"start","task":"<id>"}\'.',
     // The single-quoted form is unusable the moment prose holds an apostrophe: `'` closes the
     // shell quote, the call dies with `unmatched '` before guide-cli runs, and the payload has to
@@ -835,8 +879,7 @@ async function briefText(
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
     // `cd <root>` calls (33.3M context tokens). The worker is spawned in the root, so it only has
     // to be told so.
-    mcpLine(accounts),
-    `Already in ${root}. Run commands bare — never prefix \`cd ${root} &&\`.`,
+    folderLine(root),
     resume
       ? 'Resume with BARE {"page":"work","role":"task"} — re-renders in-progress task; never {"page":"start"} on task already in_progress.'
       : 'Send {"page":"start","task":"<id>"} first to read task.',
@@ -849,8 +892,12 @@ async function briefText(
       ? `— TRACKER PAGES (whole index — do NOT call {"help":"all"}) —\n${index}`
       : '',
   ]
-    .filter((line): line is string => line !== '')
+    .filter(line => line !== '')
     .join('\n');
+  const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts), ...taskPart]
+    .filter(line => line !== '')
+    .join('\n');
+  return { system, prompt };
 }
 
 /**
@@ -871,6 +918,17 @@ export function stepMessage(step: { page?: string; task?: string }): string {
     question: 'parking a question',
     start: 'reading the task',
     work: 'reading the work page',
+    // The triage lane's pages: its row said "on the triage page" for the whole run.
+    triage: 'reading the message',
+    capture: 'filing a task',
+    fulfillment: 'marking the message addressed',
+    chain: 'reading the message thread',
+    search: 'looking for tasks that already cover it',
+    show: 'reading a task',
+    enrich: 'adding a note to a task',
+    discovery: 'logging a finding',
+    topic: 'filing standing guidance',
+    retriage: 'triaging the message again',
   };
   const act = step.page ? (PAGES[step.page] ?? `on the ${step.page} page`) : 'running a guide step';
   return step.task ? `${act} — ${step.task}` : act;

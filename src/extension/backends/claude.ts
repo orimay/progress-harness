@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import type { AgentBackend, StoreQuery } from './types.ts';
 import { ClaudeSession } from '../../tracker/mcp-broker.ts';
 import { scanPlugins } from '../agent-extras.ts';
 import { probeAuthStatus } from '../auth-status.ts';
@@ -14,8 +15,8 @@ import {
   claudeLegacyAccountId,
   fsClaudeAccountIo,
 } from './claude-accounts.ts';
+import { claudeMdText } from './claude-md.ts';
 import { discoverClaudeModels } from './claude-models.ts';
-import type { AgentBackend, StoreQuery } from './types.ts';
 
 /**
  * WHICH CLAUDE ACCOUNT a run is. There is no flag for it: claude 2.1.275 has no `--profile` (it
@@ -99,6 +100,7 @@ export const claudeBackend: AgentBackend = {
   id: 'claude',
   label: 'Claude Code',
   binName: 'claude',
+  systemPrompt: true,
 
   command(run, bin) {
     const args = ['-p', '--model', run.model];
@@ -118,9 +120,17 @@ export const claudeBackend: AgentBackend = {
     // --exclude-dynamic-system-prompt-sections keeps the system prompt byte-identical across
     // runs so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/git)
     // move to the first user message instead. Only applies with the DEFAULT system prompt — so
-    // never add --system-prompt/--append-system-prompt to this command line, or the caching
-    // benefit (and the flag) silently stop applying.
+    // never add --system-prompt to this command line, or the caching benefit (and the flag)
+    // silently stop applying. `--append-system-prompt` keeps the default prompt: MEASURED
+    // 2026-10-02, a second fresh session with the brief's rules appended read 10.4K from the cache
+    // on its first turn where it read 6.0K without them.
     args.push('--exclude-dynamic-system-prompt-sections', ...NO_MCP_ARGS);
+    // The CLAUDE.md files ride the system prompt too: the CLI would put them in the first user
+    // message, written to the cache fresh every run (MEASURED 2026-10-02: ~2.5k), so its own
+    // loading is switched off and the same files are sent here (`claude-md.ts`).
+    const claudeMd = run.cwd ? claudeMdText(run.cwd, configDirOf(run.profile)) : '';
+    const system = [claudeMd, run.system].filter(Boolean).join('\n\n');
+    if (system) args.push('--append-system-prompt', system);
     // `--allowedTools` only gates permission; every tool's schema is still loaded on every turn.
     // MEASURED 2026-09-26: `claude -p` first-turn context 28.7K by default, 17.1K with the tool set
     // narrowed and slash commands off. So a run is handed only the tools it is meant to use.
@@ -128,7 +138,13 @@ export const claudeBackend: AgentBackend = {
     if (!run.slashCommands) args.push('--disable-slash-commands');
     if (run.sessionArgs) args.push(...run.sessionArgs);
     args.push(...agentSettingsArgs(run.cwd, run.hooks ? { hooks: run.hooks } : undefined));
-    return { cmd: bin, args, env: claudeSpawnEnv(configDirOf(run.profile)) };
+    const env = claudeSpawnEnv(configDirOf(run.profile));
+    if (run.cwd) env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1';
+    // On a subscription the CLI defaults to the 1-hour cache, whose writes cost 2x input against
+    // 1.25x for 5 minutes. MEASURED 2026-10-01: 37 of 13,463 gaps between worker turns were
+    // longer than 5 minutes, so the hour buys nothing.
+    env.CLAUDE_CODE_PROMPT_CACHE_TTL = '5m';
+    return { cmd: bin, args, env };
   },
 
   /**
@@ -215,10 +231,7 @@ export const claudeBackend: AgentBackend = {
           return null;
         }
       })
-      .filter(
-        (f): f is { name: string; at: number; born: number } =>
-          f !== null && f.at >= floor,
-      )
+      .filter((f): f is { name: string; at: number; born: number } => f !== null && f.at >= floor)
       .sort((a, b) => b.at - a.at);
     if (files.length === 0) return [];
     // THE RUN'S OWN FILE WAS BORN WHEN THE RUN WAS. A `claude -p` worker opens a new session, so a
@@ -248,7 +261,9 @@ export const claudeBackend: AgentBackend = {
 
   /** User skills, each account's own, and the project's. */
   skillDirs(root, profiles) {
-    const configDirs = profiles.flatMap(p => (p.backend === 'claude' && p.configDir ? [p.configDir] : []));
+    const configDirs = profiles.flatMap(p =>
+      p.backend === 'claude' && p.configDir ? [p.configDir] : [],
+    );
     return [
       ...new Set([join(homedir(), '.claude'), ...configDirs].map(d => join(d, 'skills'))),
       ...(root ? [join(root, '.claude', 'skills')] : []),
@@ -263,6 +278,7 @@ export const claudeBackend: AgentBackend = {
   legacyAccountId: p => claudeLegacyAccountId(p.configDir),
 
   // Claude Code prints its reset in the cap sentence itself, so it needs no `capReset`.
+  capsSpanModels: true,
   auth: {
     probe: probeAuthStatus,
     login: ({ bin, configDir, email, onUrl }) =>

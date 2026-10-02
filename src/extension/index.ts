@@ -3,20 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'path';
 import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
-import { brokerSpec } from './agent-runtime.ts';
-import { scanExtras } from './agent-extras.ts';
-import {
-  type AgentBackend,
-  BACKENDS,
-  backendBin,
-  backendFor,
-  backendOf,
-  findBin,
-  setConfiguredBins,
-} from './backends/index.ts';
-import { type AgentChoice, setAgentChoice } from './plugins.ts';
-import { McpHub, type HubStep } from './mcp-hub.ts';
-import { MCP_SOCKET_ENV, serveRequests } from '../tracker/mcp-broker.ts';
 import { UNREAD_COUNTS } from '../shared/empty-board.ts';
 import {
   type BoardAgent,
@@ -51,16 +37,7 @@ import {
   cliInvocation,
   describeAttachment,
 } from '../tracker/db/attachments.ts';
-import { captureGuidance } from '../tracker/db/messages.ts';
-import {
-  msOf,
-  shortId,
-  type AttachmentRecord,
-  type MessageRecord,
-  type TaskRecord,
-} from '../tracker/db/schema.ts';
 import { openedConnection } from '../tracker/db/daemon.ts';
-import { findNoteById } from '../tracker/db/notes.ts';
 import {
   clearStopRequest,
   createGuideDir,
@@ -70,6 +47,15 @@ import {
   setGuideDirCreation,
   stopRequested,
 } from '../tracker/db/guide-dir.ts';
+import { captureGuidance } from '../tracker/db/messages.ts';
+import { findNoteById } from '../tracker/db/notes.ts';
+import {
+  msOf,
+  shortId,
+  type AttachmentRecord,
+  type MessageRecord,
+  type TaskRecord,
+} from '../tracker/db/schema.ts';
 import {
   completeTask,
   findQuestionById,
@@ -82,16 +68,19 @@ import {
 } from '../tracker/db/tasks.ts';
 import { registerModelEmbedder } from '../tracker/embed-model.ts';
 import { exclusiveHold } from '../tracker/exclusive.ts';
+import { MCP_SOCKET_ENV, serveRequests } from '../tracker/mcp-broker.ts';
 import { accountDirName, addedAccountDir } from './accounts.ts';
-import { type ActivityFeed, createActivityFeed } from './activity.ts';
 import {
   activityHistoryPage,
   HISTORY_PAGE,
   HISTORY_TASK_CAP,
   resetActivityHistory,
 } from './activity-history.ts';
-import { noteWorkerActivity, pidAlive } from './agent-runtime.ts';
+import { type ActivityFeed, createActivityFeed } from './activity.ts';
 import { type AdoptedWorkers, createAdoptedWorkers } from './adopted-workers.ts';
+import { scanExtras } from './agent-extras.ts';
+import { brokerSpec } from './agent-runtime.ts';
+import { noteWorkerActivity, pidAlive } from './agent-runtime.ts';
 import {
   applyWorkerUpdate,
   harnessHeldTasks,
@@ -103,6 +92,15 @@ import {
 } from './agents.ts';
 import { resolveAssignments } from './assignments.ts';
 import { type AuthStatus, AuthStatusCache } from './auth-status.ts';
+import {
+  type AgentBackend,
+  BACKENDS,
+  backendBin,
+  backendFor,
+  backendOf,
+  findBin,
+  setConfiguredBins,
+} from './backends/index.ts';
 import { boardReadDelta, type BoardReadFacts, frameDelta } from './board-diagnostics.ts';
 import { createFrameSender, type FrameSender } from './board-frames.ts';
 import {
@@ -112,11 +110,11 @@ import {
   taskFromNoteWords,
 } from './capture-intent.ts';
 import { cachedFor } from './config-cache.ts';
+import { type EditorSelection, selectionView, withEditorSelection } from './editor-selection.ts';
 import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
 import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
 import { fileCapture } from './folder-capture.ts';
-import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
 import {
   claim as claimFolder,
   hostIsAlive,
@@ -157,20 +155,26 @@ import {
 } from './guide.ts';
 import { type HarnessContext, type WorkerAssignment, type WorkerResult } from './harness.ts';
 import { runAdoptedWorker, runWorker } from './harness.ts';
+import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
 import { intentFailureMessage } from './intent-failure.ts';
-import { type EditorSelection, selectionView, withEditorSelection } from './editor-selection.ts';
 import { intentListener } from './intent-listener.ts';
+import {
+  classifyJudgeRefusal,
+  judgeRunError,
+  type JudgeRunError,
+  noteJudgeFailed,
+  noteJudgeSucceeded,
+  rememberedJudgeRefusals,
+} from './judge-audit.ts';
+import { stepsFor } from './lane-chains.ts';
 import { appendLogLine, logFilePath, setLogFileRoot } from './log-file.ts';
-import { startupBegin, startupEnd, startupMark } from './startup-timing.ts';
+import { McpHub, type HubStep } from './mcp-hub.ts';
 import {
   detectVisionRefusal,
   forgetIncapability,
   modelCan,
   rememberIncapability,
 } from './model-capability.ts';
-import { needsEyes, visionGate, VISION_HOLD_SUMMARY, type VisionGate } from './vision-gate.ts';
-import { visionRunLine, visionRunPrompt, type VisionContext } from './vision-run.ts';
-import { visionRunner } from './vision-runner.ts';
 import {
   clearModelRefusals,
   countModelRefusal,
@@ -181,6 +185,12 @@ import {
   REFUSALS_BEFORE_THE_JUDGE,
 } from './model-refusal.ts';
 import {
+  ensureModelsDiscovery,
+  modelsFor,
+  modelsLoading,
+  restoreModelCache,
+} from './model-roster.ts';
+import {
   type NotificationFacts,
   type NotificationSource,
   noticesFor,
@@ -188,6 +198,7 @@ import {
   otherFolderNotice,
 } from './notifications.ts';
 import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
+import { type AgentChoice, setAgentChoice } from './plugins.ts';
 import {
   activeProfile,
   ALL_ROLES,
@@ -212,17 +223,18 @@ import {
   useAccount,
 } from './profiles.ts';
 import {
-  ensureModelsDiscovery,
-  modelsFor,
-  modelsLoading,
-  restoreModelCache,
-} from './model-roster.ts';
-import { stepsFor } from './lane-chains.ts';
+  countSameWay,
+  endedWay,
+  SAME_WAY_EXITS_BEFORE_THE_USER,
+  sameWayQuestion,
+  type SameWayStreaks,
+} from './same-way-exits.ts';
 import {
   chainTrace,
   detectSessionLimit,
   limitHold,
   limitHolds,
+  limitInStdout,
   limitViews,
   nextSwitchBackOn,
   noteSessionLimit,
@@ -233,18 +245,12 @@ import {
   type SessionLimit,
   sessionLimitAdvice,
   sessionLimitLine,
+  traceStillRunning,
 } from './session-limit.ts';
-import {
-  classifyJudgeRefusal,
-  judgeRunError,
-  type JudgeRunError,
-  noteJudgeFailed,
-  noteJudgeSucceeded,
-  rememberedJudgeRefusals,
-} from './judge-audit.ts';
 import { createSnapshotPusher } from './snapshot-pusher.ts';
-import { watchHostBundle } from './stale-host.ts';
-import { releaseStrandedTasks } from './stranded-tasks.ts';
+import { staleSpawnEnvHold } from './stale-window.ts';
+import { startupBegin, startupEnd, startupMark } from './startup-timing.ts';
+import { type ParkRepeat, releaseStrandedTasks } from './stranded-tasks.ts';
 import {
   descendantsOf,
   type ExitFacts,
@@ -274,6 +280,14 @@ import {
   ValidateSpawn,
   type ValidateSupervisor,
 } from './validate-supervisor.ts';
+import { needsEyes, visionGate, VISION_HOLD_SUMMARY, type VisionGate } from './vision-gate.ts';
+import {
+  visionDoneLine,
+  visionRunLine,
+  visionRunPrompt,
+  type VisionContext,
+} from './vision-run.ts';
+import { visionRunner } from './vision-runner.ts';
 import {
   type AdoptedClaim,
   adoptForeignWorkers,
@@ -282,9 +296,9 @@ import {
   hostStateDir,
   INSTANCE_ID,
   reapForeignWorkers,
+  reapOnReload,
   stopAllWorkers,
   stopWorkersFor,
-  strandedHolds,
   type WorkerClaim,
   workersElsewhere,
 } from './worker-registry.ts';
@@ -309,29 +323,6 @@ let strandedSubjects: string[] = [];
  * `adopted-workers.ts`. Their tasks stay `in_progress`; the lanes pick them up from here.
  */
 let adoptedWorkers: AdoptedWorkers | undefined;
-/** Set at activation — see `stale-host.ts`. Absent (never stale) until then. */
-let hostBundleStale: (() => null | string) | undefined;
-/** The reload prompt is shown once per host: every lane asks, and the answer never changes back. */
-let reloadPrompted = false;
-
-/**
- * The lanes' `staleHost` gate: the reason no worker may start from this host, or null. The first
- * time it is non-null the user is offered the reload — the one action that clears it.
- */
-function staleHostReason(): null | string {
-  const reason = hostBundleStale?.() ?? null;
-  if (reason && !reloadPrompted) {
-    reloadPrompted = true;
-    log(`workers held: ${reason}`);
-    void vscode.window
-      .showWarningMessage(`Progress harness: ${reason}`, 'Reload Window')
-      .then(choice => {
-        if (choice) void vscode.commands.executeCommand('workbench.action.reloadWindow');
-      });
-  }
-  return reason;
-}
-
 /** Set once activation has adopted the previous window's workers: from then on `openSession`
  *  applies a new folder's start/pause switch itself. */
 let opensRunning = false;
@@ -415,12 +406,16 @@ interface FolderSession {
    * runs there (and show instead what would run there if it tried to start now)". A switch flipped
    * mid-run moves the NEXT spawn, never the worker already running, so the lane row paints this and
    * not a fresh walk. Cleared when a spawn finds nothing runnable: then the live walk is what says why.
+   * Painted only while that worker is alive (`laneChainTraces`).
    */
   readonly runTraces: Partial<Record<WorkerRole, ChainStepView[]>>;
   /** Tasks whose run was stopped because a step ahead of it came back — read back as `rerouted`. */
   readonly preempted: Set<string>;
   /** Consecutive runs that ended with NOTHING, per lane and subject — see `ruleOnStalledExit`. */
   readonly exitStreak: Map<string, number>;
+  /** How the last ruled-on run per lane and subject ended, and how many in a row ended that way —
+   *  see `same-way-exits.ts`. */
+  readonly sameWayExits: SameWayStreaks;
   readonly activity: ActivityFeed;
   /** The most recently computed snapshot; re-sent on resubscribe so a slow open never shows a
    *  blank board, and what switching back to this folder paints first. */
@@ -603,7 +598,9 @@ async function applyPaused(s: FolderSession, next: boolean): Promise<void> {
     return;
   }
   s.paused = next;
-  log(`spawning in ${s.root} ${next ? 'paused' : 'resumed'} by the user — kept across window reloads`);
+  log(
+    `spawning in ${s.root} ${next ? 'paused' : 'resumed'} by the user — kept across window reloads`,
+  );
   s.activity.record({
     kind: 'system',
     text: next
@@ -770,6 +767,11 @@ async function unattendedClaims(s: FolderSession): Promise<string[]> {
       .filter(a => a.alive && a.taskId)
       .map(a => a.taskId),
   );
+  // A task worker still winding down after a stop is still on its task: its claim stays in the
+  // registry until the pid is gone (see `WorkerClaim.stoppedAt`), and its task is not ours to free.
+  for (const claim of claimsHere(s)) {
+    if (claim.role === 'task' && claim.subject) onIt.add(shortTaskId(claim.subject));
+  }
   const { tasks } = await getBoardData(s.root);
   return tasks.filter(t => t.stateRaw === 'in_progress' && !onIt.has(t.id)).map(t => t.id);
 }
@@ -794,10 +796,12 @@ async function unattendedClaims(s: FolderSession): Promise<string[]> {
  */
 async function stopOtherSessions(s: FolderSession): Promise<void> {
   const held: string[] = [];
-  const signalled = reapForeignWorkers({}, s.root);
+  const { signalled, released } = reapForeignWorkers({}, s.root);
   adoptedWorkers?.drop(signalled.map(w => w.pid));
+  // Only the workers that are GONE free their tasks. One still winding down keeps its claim, and
+  // with it its task, until a later sweep finds its pid gone.
+  for (const worker of released) if (worker.subject) held.push(worker.subject);
   for (const worker of signalled) {
-    if (worker.subject) held.push(worker.subject);
     const line = `stopped the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} — you asked to end the other sessions`;
     log(line);
     s.activity.record({ kind: 'system', text: line, taskId: worker.subject });
@@ -806,7 +810,7 @@ async function stopOtherSessions(s: FolderSession): Promise<void> {
     held.push(...(await unattendedClaims(s)));
     if (held.length > 0) {
       const db = await connectToRoot(s);
-      for (const released of await releaseStrandedTasks(db, held)) {
+      for (const released of await releaseStrandedTasks(db, held, parkRepeatedRelease(s))) {
         const line = `released ${released.id} "${released.title}" — no lane here was on it; it stays in progress, first in line`;
         log(line);
         s.activity.record({ kind: 'system', text: line, taskId: released.id });
@@ -820,11 +824,6 @@ async function stopOtherSessions(s: FolderSession): Promise<void> {
 
 export function activate(context: vscode.ExtensionContext): void {
   hostContext = context;
-  // Fingerprinted first thing: the bundle this host loaded is the one on disk RIGHT NOW, and a
-  // rebuild seconds later must already read as a change.
-  hostBundleStale = watchHostBundle(
-    vscode.Uri.joinPath(context.extensionUri, 'dist', 'extension.cjs').fsPath,
-  );
   // The root's own log, before anything else: the first lines of a run are the ones that explain a
   // board that never filled, and `buildSnapshot` — which also points it at the picked root — may be
   // seconds away.
@@ -867,8 +866,11 @@ export function activate(context: vscode.ExtensionContext): void {
       `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} in ${worker.root ?? 'its folder'} left running by a previous window`,
     );
   }
-  strandedSubjects = strandedHolds();
-  const orphans = reapForeignWorkers().map(
+  // A worker the reap signalled that is still winding down keeps its claim, and its task stays
+  // held until a later sweep finds its pid gone — the task lane's live-worker guard sees it meanwhile.
+  const reload = reapOnReload();
+  strandedSubjects = reload.stranded;
+  const orphans = reload.signalled.map(
     orphan =>
       `stopped an orphaned ${orphan.role} worker (pid ${orphan.pid}) left running by a previous window`,
   );
@@ -1013,7 +1015,12 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       projectRootDir(),
     );
-    log(`folder tabs restored: ${folderTabs.list().map(t => t.root).join(', ')}`);
+    log(
+      `folder tabs restored: ${folderTabs
+        .list()
+        .map(t => t.root)
+        .join(', ')}`,
+    );
   } catch (err) {
     reportBoardIssue(
       `tracker runtime init failed (root=${projectRootDir()}): ${err instanceof Error ? err.message : String(err)}`,
@@ -1085,6 +1092,7 @@ function openSession(context: vscode.ExtensionContext, root: string): FolderSess
     runTraces: {},
     preempted: new Set(),
     exitStreak: new Map(),
+    sameWayExits: new Map(),
     activity: createActivityFeed(),
     lastBoardFacts: null,
     stickyError: null,
@@ -1247,7 +1255,9 @@ async function handleIntent(
     const message = intentFailureMessage(err);
     // The banner keeps the leading lines; the log keeps all of it, so a failure whose reason
     // follows the page (a throw after the write) can still be read.
-    log(`INTENT ${msg.type} failed: ${err instanceof GuideError && err.output.trim() ? err.output.trim() : message}`);
+    log(
+      `INTENT ${msg.type} failed: ${err instanceof GuideError && err.output.trim() ? err.output.trim() : message}`,
+    );
     if (msg.id) post(sender, { type: 'intentFailed', id: msg.id, message });
     // An intent with no id has nobody waiting on it: it still has to be visible somewhere, and the
     // banner is where the user is. Rethrown for the caller's own logging, as before.
@@ -1588,26 +1598,39 @@ async function sendGuidance(sender: vscode.Webview): Promise<void> {
  * woken for it and its page asks the worker to split it into index entries (tag, title, rule).
  * Written in-process like `createTask`'s attachments: the words go straight to the message table.
  */
-async function addGuidance(s: FolderSession, text: string): Promise<void> {
+async function addGuidance(s: FolderSession, text: string, scope: string[] = []): Promise<void> {
   if (text.trim() === '') return;
   createTrackerForWrite(s);
-  await captureGuidance(await connectGuide(), text.trim());
+  await captureGuidance(await connectGuide(), text.trim(), scope);
   attachSession(s);
-  s.activity.record({ kind: 'system', text: 'you sent guidance for agents — triage files it into the index' });
+  s.activity.record({
+    kind: 'system',
+    text: 'you sent guidance for agents — triage files it into the index',
+  });
 }
 
 async function removeGuidance(entryId: string): Promise<void> {
   await runGuide(['step', removeGuidancePayload(entryId)], { timeoutMs: 30_000 });
-  activeSession().activity.record({ kind: 'system', text: `you removed guidance entry ${entryId}` });
+  activeSession().activity.record({
+    kind: 'system',
+    text: `you removed guidance entry ${entryId}`,
+  });
 }
 
 /** Regenerate: the entries from one guidance message go, and the adjusted words are triaged
  *  again like any guidance the user sends. */
-async function regenerateGuidance(s: FolderSession, messageId: string, text: string): Promise<void> {
+async function regenerateGuidance(
+  s: FolderSession,
+  messageId: string,
+  text: string,
+): Promise<void> {
   createTrackerForWrite(s);
   await regenerateGuidanceFrom(await connectGuide(), messageId, text);
   attachSession(s);
-  s.activity.record({ kind: 'system', text: 'you adjusted guidance for agents — triage files it again' });
+  s.activity.record({
+    kind: 'system',
+    text: 'you adjusted guidance for agents — triage files it again',
+  });
 }
 
 async function editGuidanceEntry(entryId: string, tags: string[], text: string): Promise<void> {
@@ -1709,7 +1732,9 @@ async function refreshAuthStatuses(): Promise<void> {
  * Returns the reason to REFUSE, or `undefined` to go ahead. Only a probe that actually says "out"
  * refuses — `unknown` starts the run, because guessing here would stop working lanes dead.
  */
-async function signedOutReason(assignment: WorkerAssignment<LaneRole>): Promise<string | undefined> {
+async function signedOutReason(
+  assignment: WorkerAssignment<LaneRole>,
+): Promise<string | undefined> {
   const auth = authFor(assignment.profile.backend);
   if (!auth) return undefined;
   const dir = assignment.profile.configDir ?? '';
@@ -2176,10 +2201,7 @@ async function ruleOnSilence(
     s.supervisorNotes[lane] = verdict.note;
     try {
       await runGuide(
-        [
-          'step',
-          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note }),
-        ],
+        ['step', JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note })],
         { root: s.root, timeoutMs: 30_000, caller: 'supervisor' },
       );
       s.activity.record({
@@ -2300,7 +2322,7 @@ function judgeFor(
         // that cannot run, and the supervisor waits on that without asking the user anything.
         if (choice.why !== 'signedOut') {
           throw judgeRunError({
-            err: choice.reason ?? 'no step of the judge\'s chain can run right now',
+            err: choice.reason ?? "no step of the judge's chain can run right now",
             durationMs: 0,
           });
         }
@@ -2525,6 +2547,8 @@ function reportSessionLimit(
     lane: WorkerRole;
     assignment: WorkerAssignment;
     text: string;
+    /** The run's exit code (`WorkerResult.code`) — a claude run that exited 0 printed an answer. */
+    code?: null | number;
     /** The cap the run's stderr named while it ran (`WorkerResult.limit`) — read first: it is the
      *  CLI's own error line, and the reason the run is over. */
     limit?: SessionLimit;
@@ -2532,7 +2556,9 @@ function reportSessionLimit(
     taskId?: string;
   },
 ): undefined | 'held' | 'rerouted' {
-  const limit = opts.limit ?? detectSessionLimit(opts.text);
+  const limit =
+    opts.limit ??
+    limitInStdout(opts.text, { backend: opts.assignment.profile.backend, code: opts.code });
   if (!limit) return undefined;
   // THE NEXT STEP TAKES OVER NOW — user message, 2026-09-25: "If a model runs out of tokens, the
   // other model should take over right away." `rerouted` sends the lane straight round to the
@@ -2554,7 +2580,12 @@ function holdAccount(
   },
 ): { hold: LimitHold; standIn: boolean } {
   const profile = opts.assignment.profile.name;
-  const hold = noteSessionLimit({ profile, model: opts.assignment.model, limit: opts.limit });
+  const hold = noteSessionLimit({
+    profile,
+    model: opts.assignment.model,
+    limit: opts.limit,
+    capsSpanModels: backendFor(opts.assignment.profile).capsSpanModels,
+  });
   // What would run in its place, if the user has said one may — resolved here so the log, the feed
   // and the row all name the same stand-in the next spawn will actually pick.
   const stand = pickFor({
@@ -2576,7 +2607,7 @@ function holdAccount(
     subject: opts.subject ? shortTaskId(opts.subject) : undefined,
     fallbackTo,
   });
-  log(`session limit [${opts.lane}] ${line}`);
+  log(`session limit [${opts.lane}] ${line} — it answered "${hold.limit.raw}"`);
   s.activity.record({
     // `system`, not `worker`: no worker did this and no worker is being described. The harness is
     // stating a fact about an account.
@@ -2627,6 +2658,7 @@ async function timeCap(assignment: WorkerAssignment<LaneRole>, limit: SessionLim
   const hold = noteSessionLimit({
     profile,
     model: assignment.model,
+    capsSpanModels: backendFor(assignment.profile).capsSpanModels,
     // The label is what the ROW prints beside the live countdown, so it says where the time came
     // from rather than restating a number that is already ticking two words to its left.
     limit: { ...limit, resetsAt: reset.at, resetLabel: reset.label },
@@ -2671,11 +2703,11 @@ function reportSignedOut(
   auth.note(dir, { state: 'out' });
   invalidateConfigSection();
   const line =
-    `the ${opts.lane} lane's account ${profile} is signed out — it answered "${refusal}"` +
+    `the ${opts.lane} lane's account ${profile} is signed out` +
     `${opts.subject ? ` on ${shortTaskId(opts.subject)}` : ''}, so nothing about the ` +
     `${opts.subject ? 'task' : 'work'} is in question; the lane looks again for a configured ` +
     'fallback account, and asks for a sign-in when there is none';
-  log(`signed out [${opts.lane}] ${line}`);
+  log(`signed out [${opts.lane}] ${line} — it answered "${refusal}"`);
   // `system`, not `worker`: no worker did this, and none is being described.
   s.activity.record({
     kind: 'system',
@@ -2796,6 +2828,7 @@ async function runnableFor(
 /** That subject moved: whatever streak it had is over. */
 function clearExitStreak(s: FolderSession, lane: WorkerRole, subject: string): void {
   s.exitStreak.delete(`${lane}:${subject}`);
+  s.sameWayExits.delete(`${lane}:${subject}`);
 }
 
 /**
@@ -3101,10 +3134,7 @@ async function ruleOnStalledExit(
   if (verdict.note && taskId) {
     try {
       await runGuide(
-        [
-          'step',
-          JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note }),
-        ],
+        ['step', JSON.stringify({ page: 'enrich', task: taskId, note: verdict.note })],
         { root: s.root, timeoutMs: 30_000, caller: 'supervisor' },
       );
       s.activity.record({
@@ -3130,9 +3160,27 @@ async function ruleOnStalledExit(
     return 'wait';
   }
 
+  // THE SAME DEATH TWICE IS NOT A ONE-OFF. Counted only here, once a ruling was actually made — the
+  // out-of-budget and unrunnable-judge branches above decided nothing about the subject.
+  const sameWay = countSameWay(s.sameWayExits, key, result.ended);
+  const repeated =
+    verdict.action === 'release' &&
+    taskId !== undefined &&
+    sameWay >= SAME_WAY_EXITS_BEFORE_THE_USER;
+  if (repeated) {
+    log(
+      `supervisor [${lane}] ${shortTaskId(taskId)} ended "${endedWay(result.ended)}" ${sameWay} runs in a row — parked for the user instead of released`,
+    );
+  }
   s.pendingSplit[lane] = verdict.action === 'split' ? verdict.parts : undefined;
-  s.pendingFreeze[lane] =
-    verdict.action === 'stop'
+  s.pendingFreeze[lane] = repeated
+    ? sameWayQuestion({
+        title: taskHeadline(taskView),
+        way: endedWay(result.ended),
+        count: sameWay,
+        reason: verdict.reason,
+      })
+    : verdict.action === 'stop'
       ? (verdict.question ?? defaultFreeze(verdict.reason, taskView))
       : undefined;
   // The same applier the silence half uses once its worker is gone — and this worker is gone by
@@ -3143,7 +3191,7 @@ async function ruleOnStalledExit(
       lane,
       taskId,
       reason: verdict.reason,
-      release: verdict.action === 'release',
+      release: verdict.action === 'release' && !repeated,
     },
     opts.held,
   );
@@ -3324,7 +3372,8 @@ async function onSupervisorStop(
     }
     try {
       const db = await connectToRoot(s);
-      for (const released of await releaseStrandedTasks(db, [stop.taskId])) {
+      const gone = await releaseStrandedTasks(db, [stop.taskId], parkRepeatedRelease(s));
+      for (const released of gone) {
         const line = `released ${released.id} — the supervisor judged the silence a one-off; it stays in progress, first in line, and the next worker continues it`;
         log(line);
         s.activity.record({ kind: 'system', text: line, taskId: released.id });
@@ -3403,6 +3452,41 @@ function holdOut(s: FolderSession, taskId: string, why: string): void {
   const line = `supervisor could not park a question on ${taskId}: ${why} — held out of every lane until the window reloads, so the stopped run is not retried`;
   log(line);
   s.activity.record({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
+}
+
+/**
+ * A HOLDER GONE TWICE IN A ROW GOES TO THE USER (see `releaseStrandedTasks`). The same park
+ * `onSupervisorStop` sends: in the task lane's name, because the tracker lets only the holder's
+ * lane park on an `in_progress` task, and escalated past the topic index. A refused park holds the
+ * task out, so the loop does not go round again either way.
+ */
+function parkRepeatedRelease(s: FolderSession): ParkRepeat {
+  return async (taskId, question) => {
+    try {
+      const ask = { ...question, role: 'task', escalate: true };
+      const out = await runGuide(
+        ['step', JSON.stringify({ page: 'question', task: taskId, ...ask })],
+        { root: s.root, timeoutMs: 30_000 },
+      );
+      if (!/✓ question \S+ parked on /.test(out)) {
+        holdOut(s, taskId, `the tracker wrote nothing — ${clampLine(out, 400)}`);
+        return;
+      }
+      const line = `parked a question on ${taskId} — its worker was gone again with nothing done since the last release, so it is with you instead of served first again`;
+      log(line);
+      s.activity.record({ kind: 'system', text: line, taskId });
+    } catch (err) {
+      holdOut(
+        s,
+        taskId,
+        err instanceof GuideError && err.output
+          ? `${err.message} — ${err.output.replace(/\s+/g, ' ').slice(0, 400)}`
+          : err instanceof Error
+            ? err.message
+            : String(err),
+      );
+    }
+  };
 }
 
 /**
@@ -3502,7 +3586,6 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
   s.triageSupervisor = createTriageSupervisor({
     adopted: () => adoptedWorkers?.take('triage', s.root),
     connect: () => connectToRoot(s),
-    staleHost: staleHostReason,
     spawn: async message => {
       const harness = buildHarnessContext(context, s);
       const triage = harness?.assignments.triage;
@@ -3528,6 +3611,7 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
       const triaged = await runWorker(harness, runnable, {
         role: 'triage',
         messageId: String(message.id),
+        messageText: message.text,
       });
       return readTriageRun(s, runnable, String(message.id), triaged);
     },
@@ -3567,6 +3651,7 @@ function readTriageRun(
     lane: 'triage',
     assignment: runnable,
     text: triaged.stdoutTail,
+    code: triaged.code,
     limit: triaged.limit,
     subject: messageId,
   });
@@ -3616,7 +3701,6 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     // The half of the isolation story that lives out here: while a check that cannot run in a copy
     // holds the real tree, this lane starts nobody new into it (tracker/exclusive.ts).
     exclusiveHold: () => exclusiveHold(s.root),
-    staleHost: staleHostReason,
     // THE MACHINE, NOT THIS WINDOW. A second editor window on the same folder correctly leaves this
     // one's workers alone at activation — and then serves the very task one of them is running,
     // because `in_progress` is a display of a hold and not a lock. The registry is the only store
@@ -3710,6 +3794,7 @@ async function readTaskRun(
     lane: 'task',
     assignment: runnable,
     text: worked.stdoutTail,
+    code: worked.code,
     limit: worked.limit,
     subject: taskId,
     taskId,
@@ -3811,7 +3896,12 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
     heldOut: id => s.heldOut.has(shortTaskId(id) ?? id),
     // The same window the task lane respects: no validator is started into an unisolated check.
     exclusiveHold: () => exclusiveHold(s.root),
-    staleHost: staleHostReason,
+    // A spawn-env fix is proven only by a worker this window spawns, so not from a stale bundle.
+    staleWindow: async taskId => {
+      const db = await connectGuide(s.root);
+      const bundle = join(context.extensionUri.fsPath, 'dist', 'extension.cjs');
+      return staleSpawnEnvHold(await findTaskByShortId(db, taskId), bundle);
+    },
     spawn: async taskId => {
       const harness = buildHarnessContext(context, s);
       const validate = harness?.assignments.validate;
@@ -3835,7 +3925,9 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
       // done and drop the id — one DB write instead of a model run.
       if (await taskCarriesNoEvidenceToRecheck(s, taskId)) {
         const label = shortTaskId(taskId) ?? taskId;
-        log(`validate: ${label} — no work done and no checks claimed, landed done without a validator`);
+        log(
+          `validate: ${label} — no work done and no checks claimed, landed done without a validator`,
+        );
         s.activity.record({
           kind: 'lane',
           lane: 'validate',
@@ -3905,6 +3997,7 @@ async function readValidateRun(
     lane: 'validate',
     assignment: runnable,
     text: ran.stdoutTail,
+    code: ran.code,
     limit: ran.limit,
     subject: taskId,
     taskId,
@@ -4088,7 +4181,12 @@ async function deleteTaskNote(taskId: string, noteId: string): Promise<void> {
     confirmLabel,
   );
   if (picked !== confirmLabel) return; // dismissed — the note is untouched
-  const payload = JSON.stringify({ page: 'delete-note', task: taskId, note: noteId, confirm: true });
+  const payload = JSON.stringify({
+    page: 'delete-note',
+    task: taskId,
+    note: noteId,
+    confirm: true,
+  });
   await runGuide(['step', payload], { timeoutMs: 30_000 });
   activeSession().activity.record({
     kind: 'system',
@@ -4118,7 +4216,9 @@ async function runInboxIntent(intent: InboxIntent): Promise<void> {
   await runGuide(['step', inboxPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
   if (intent.type === 'takeOverMessage') {
     for (const worker of stopWorkersFor(`message:${intent.messageId}`, 'triage')) {
-      log(`stopped the triage worker (pid ${worker.pid}) on msg:${intent.messageId} — you took it over`);
+      log(
+        `stopped the triage worker (pid ${worker.pid}) on msg:${intent.messageId} — you took it over`,
+      );
     }
   }
   activeSession().activity.record({ kind: 'system', text: inboxActivity(intent) });
@@ -4129,7 +4229,9 @@ async function runInboxIntent(intent: InboxIntent): Promise<void> {
  * `inbox` page's delete is for good, and the board has no way to bring the words back. Only a
  * confirm sends the page's `"confirm":true`; a dismissal leaves the message untouched.
  */
-async function deleteMessage(intent: Extract<InboxIntent, { type: 'deleteMessage' }>): Promise<void> {
+async function deleteMessage(
+  intent: Extract<InboxIntent, { type: 'deleteMessage' }>,
+): Promise<void> {
   const text = activeSession().lastSnapshot?.inbox?.find(m => m.id === intent.messageId)?.text;
   const confirmLabel = 'Delete message';
   const picked = await vscode.window.showWarningMessage(
@@ -4158,7 +4260,21 @@ async function deleteMessage(intent: Extract<InboxIntent, { type: 'deleteMessage
  * `why` records who moved it: a rank with no argument next to it reads as an accident, and the
  * agents that print the order have no other way to tell a user's placement from a triage worker's.
  */
-async function moveTask(taskId: string, before?: string, after?: string): Promise<void> {
+/**
+ * MOVES RUN ONE AT A TIME, IN THE ORDER THEY WERE SENT. The arrows stay live while a move is in
+ * flight, and each click is an anchor computed against the order the previous one painted — so
+ * "up" twice is "before B" then "before A". Run side by side, the second could land first and the
+ * first would then pull the task back down a place. A refused move does not stop the next one.
+ */
+let moveQueue: Promise<unknown> = Promise.resolve();
+
+function moveTask(taskId: string, before?: string, after?: string): Promise<void> {
+  const run = moveQueue.then(() => placeTask(taskId, before, after));
+  moveQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function placeTask(taskId: string, before?: string, after?: string): Promise<void> {
   const payload = JSON.stringify({
     page: 'prioritize',
     task: taskId,
@@ -4719,7 +4835,11 @@ async function closeSession(root: string): Promise<void> {
   s.closed = true;
   stopBoardWatch(s);
   stopOwnershipWatch(s);
-  await Promise.all([s.triageSupervisor?.stop(), s.taskSupervisor?.stop(), s.validateSupervisor?.stop()]);
+  await Promise.all([
+    s.triageSupervisor?.stop(),
+    s.taskSupervisor?.stop(),
+    s.validateSupervisor?.stop(),
+  ]);
   releaseOwnership(root, thisWindow());
   sessions.delete(root);
   log(`closed ${root} — its lanes are stopped; a worker already running there finishes on its own`);
@@ -4765,7 +4885,9 @@ async function refreshTabQuestions(s: FolderSession): Promise<void> {
     s.openQuestions = questions;
     await queueSnapshotPush();
   } catch (err) {
-    log(`could not read ${s.root} for its tab: ${err instanceof Error ? err.message : String(err)}`);
+    log(
+      `could not read ${s.root} for its tab: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 }
 
@@ -4808,7 +4930,7 @@ async function releaseStrandedHolds(s: FolderSession): Promise<void> {
   strandedSubjects = [];
   try {
     const db = await connectToRoot(s);
-    for (const released of await releaseStrandedTasks(db, subjects)) {
+    for (const released of await releaseStrandedTasks(db, subjects, parkRepeatedRelease(s))) {
       const line = `released ${released.id} "${released.title}" — the worker holding it is gone; it stays in progress, first in line`;
       log(line);
       s.activity.record({ kind: 'system', text: line, taskId: released.id });
@@ -4987,7 +5109,8 @@ async function reloadExtras(root = projectRootDir()): Promise<void> {
 /** The user's notification switches; every one defaults on, as `package.json` declares. */
 function loadNotificationSettings(): NotificationSettings {
   const config = vscode.workspace.getConfiguration('progressHarness');
-  const on = (kind: NotificationKind): boolean => config.get<boolean>(`notifications.${kind}`, true);
+  const on = (kind: NotificationKind): boolean =>
+    config.get<boolean>(`notifications.${kind}`, true);
   return {
     allTasksDone: on(NotificationKind.allTasksDone),
     responses: on(NotificationKind.responses),
@@ -5337,25 +5460,26 @@ function laneState(
   };
 }
 
-/** Every lane's chain, walked for the board — see `chainTrace`. A lane that has spawned a worker
- *  shows the walk that worker was started from (`runTraces`); only a lane with none walks live.
+/** Every lane's chain, walked for the board — see `chainTrace`. A lane whose worker is still
+ *  running shows the walk that worker was started from (`runTraces`), unless the step it runs has
+ *  since been capped (`traceStillRunning`); every other lane walks live, as its next spawn will.
  *  One read of the settings and the profiles for all three lanes, because this runs on every frame. */
-function laneChainTraces(
-  s: FolderSession,
-): { task?: ChainStepView[]; triage?: ChainStepView[]; validate?: ChainStepView[] } {
+function laneChainTraces(s: FolderSession): {
+  task?: ChainStepView[];
+  triage?: ChainStepView[];
+  validate?: ChainStepView[];
+} {
   const chains = loadLaneChains();
   const profiles = loadProfiles();
   const disabledProfiles = loadDisabledProfiles();
   const out: { task?: ChainStepView[]; triage?: ChainStepView[]; validate?: ChainStepView[] } = {};
+  const alive = agentsHere(s).filter(a => a.alive);
+  const working = new Set(alive.map(a => a.role));
   for (const role of ALL_ROLES) {
     const steps = stepsFor(chains, role);
     if (!steps.length) continue;
-    out[role] = s.runTraces[role] ?? chainTrace({
-      role,
-      steps,
-      profiles,
-      disabledProfiles,
-    });
+    const ran = working.has(role) ? traceStillRunning(s.runTraces[role]) : undefined;
+    out[role] = ran ?? chainTrace({ role, steps, profiles, disabledProfiles });
   }
   return out;
 }
@@ -5484,8 +5608,7 @@ function maybeRefreshModels(): Promise<void> {
           (lastSnapshot.dev?.modelChoices ?? []).map(mc => [mc.backend, shown(mc)]),
         );
         const loaded = modelsLoading() !== (lastSnapshot.dev?.modelsLoading ?? false);
-        const changed =
-          loaded || [...backends].some(b => shown(modelsFor(b)) !== previous.get(b));
+        const changed = loaded || [...backends].some(b => shown(modelsFor(b)) !== previous.get(b));
         if (changed) {
           invalidateConfigSection();
           void queueSnapshotPush();
@@ -5521,7 +5644,10 @@ function noteEditorSelection(editor: vscode.TextEditor): void {
         path: vscode.workspace.asRelativePath(editor.document.uri),
         startLine: sel.start.line + 1,
         // A drag that ends at column 0 of the next line selected nothing on that line.
-        endLine: sel.end.character === 0 && sel.end.line > sel.start.line ? sel.end.line : sel.end.line + 1,
+        endLine:
+          sel.end.character === 0 && sel.end.line > sel.start.line
+            ? sel.end.line
+            : sel.end.line + 1,
         text: editor.document.getText(sel),
       };
   const before = JSON.stringify(selectionView(editorSelection));
@@ -5674,7 +5800,10 @@ function startMcpHub(): void {
     heldUntil: (profile, model) => limitHold(profile, model)?.until,
     noteLimit: (profile, model, text) => {
       const limit = detectSessionLimit(text);
-      return limit ? noteSessionLimit({ profile, model, limit }).until : undefined;
+      if (!limit) return undefined;
+      const found = loadProfiles().find(p => p.name === profile);
+      const capsSpanModels = found && backendFor(found).capsSpanModels;
+      return noteSessionLimit({ profile, model, limit, capsSpanModels }).until;
     },
     cachePath: join(dir, 'services.json'),
     cwd: dir,
@@ -5700,7 +5829,8 @@ function startMcpHub(): void {
       // An account never listed has nothing to show a worker: ask it now, not at the first request.
       if (hub.accounts().some(a => a.services === undefined)) void hub.refresh();
     },
-    (err: unknown) => log(`mcp hub: socket failed: ${err instanceof Error ? err.message : String(err)}`),
+    (err: unknown) =>
+      log(`mcp hub: socket failed: ${err instanceof Error ? err.message : String(err)}`),
   );
   mcpHub = hub;
   mcpServer = server;
@@ -5833,7 +5963,9 @@ async function lookedAtAttachments(
   } catch (err) {
     // A tracker that cannot be read is not a reason to hold the task — the lane runs, and the
     // worst case is the same one that existed before any of this: a file nobody described.
-    log(`vision: could not read the attachments of ${shortTaskId(taskId)} — ${err instanceof Error ? err.message : String(err)}`);
+    log(
+      `vision: could not read the attachments of ${shortTaskId(taskId)} — ${err instanceof Error ? err.message : String(err)}`,
+    );
     return true;
   }
   const end = await walkForDescriptions(s, harness, assignment, rows, read, {
@@ -5877,7 +6009,9 @@ async function describedForTriage(
   try {
     rows = await read();
   } catch (err) {
-    log(`vision: could not read the attachments of msg:${sid} — ${err instanceof Error ? err.message : String(err)}`);
+    log(
+      `vision: could not read the attachments of msg:${sid} — ${err instanceof Error ? err.message : String(err)}`,
+    );
     return true;
   }
   const end = await walkForDescriptions(s, harness, assignment, rows, read, {
@@ -6118,6 +6252,17 @@ async function runVisionSideRun(
   }
   const landed = await descriptionsLanded(s, gate, out, stand, subject);
   countVisionLook(landed ? [] : sids, stand.profile.name, stand.model);
+  if (landed) {
+    const done = visionDoneLine({
+      profile: stand.profile.name,
+      model: stand.model,
+      onBehalfOf,
+      count: gate.attachments.length,
+      lane: bound.role,
+    });
+    log(`vision ${done}`);
+    s.activity.record({ kind: 'system', text: done, taskId: subject.tag });
+  }
   void queueSnapshotPush();
   return landed ? 'described' : 'failed';
 }
@@ -6194,7 +6339,9 @@ async function holdForDescription(
     log(`vision ${line}`);
     s.activity.record({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
   } catch (err) {
-    log(`vision could not hold ${shortTaskId(taskId)} — ${err instanceof Error ? err.message : String(err)}`);
+    log(
+      `vision could not hold ${shortTaskId(taskId)} — ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   void queueSnapshotPush();
   return false;

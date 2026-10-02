@@ -1,0 +1,108 @@
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Profile } from '../shared/protocol.ts';
+import { resetAgents } from './agents.ts';
+import { type HarnessContext, runWorker } from './harness.ts';
+
+/**
+ * THE BRIEF'S STANDING RULES RIDE THE SYSTEM PROMPT, THE TASK RIDES THE PROMPT. MEASURED
+ * 2026-10-02: the first user message of every worker session is written to the prompt cache fresh,
+ * and the brief in it was ~4.4K of that write. A system prompt that is byte-identical across
+ * sessions is read back from the cache instead — so this spawns real workers through a stub CLI and
+ * reads back what each one was handed.
+ */
+
+const claude: Profile = { name: 'claude:default', backend: 'claude', models: [] };
+const opencode: Profile = { name: 'oc', backend: 'opencode', models: [] };
+const MARKER = '[progress-guide harness brief]';
+
+/** A stub CLI, first on PATH, that writes down its argv and its stdin as JSON. */
+function recordingCli(name: string): { dir: string; out: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'ph-brief-bin-'));
+  const out = join(dir, 'seen.json');
+  const bin = join(dir, name);
+  writeFileSync(
+    bin,
+    [
+      `#!${process.execPath}`,
+      `const stdin = require('fs').readFileSync(0, 'utf8');`,
+      `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), stdin }));`,
+    ].join('\n'),
+  );
+  chmodSync(bin, 0o755);
+  return { dir, out };
+}
+
+const saved = {
+  PATH: process.env.PATH,
+  GUIDE_SPAWN_FILE: process.env.GUIDE_SPAWN_FILE,
+  CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+};
+
+afterEach(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  resetAgents();
+});
+
+async function spawn(
+  profile: Profile,
+  role: 'task' | 'validate',
+  taskId: string,
+): Promise<{ argv: string[]; stdin: string; system?: string }> {
+  const { dir, out } = recordingCli(profile.backend);
+  process.env.PATH = `${dir}:${saved.PATH ?? ''}`;
+  delete process.env.GUIDE_SPAWN_FILE;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  const ctx: HarnessContext = {
+    askTool: 'board',
+    assignments: {},
+    guideCliBin: process.execPath, // must exist: `missingWorkerFiles` refuses to spawn otherwise
+    nodeBin: process.execPath,
+    projectRoot: mkdtempSync(join(tmpdir(), 'ph-brief-root-')),
+  };
+  await runWorker(ctx, { role, profile, model: 'm' }, { role, taskId });
+  const seen = JSON.parse(readFileSync(out, 'utf8')) as { argv: string[]; stdin: string };
+  const at = seen.argv.indexOf('--append-system-prompt');
+  return { ...seen, system: at === -1 ? undefined : seen.argv[at + 1] };
+}
+
+describe('a claude worker gets the standing rules as its system prompt', () => {
+  it('sends the same system prompt to two tasks, and only the task on stdin', async () => {
+    const a = await spawn(claude, 'task', 'task:aaa111');
+    const b = await spawn(claude, 'task', 'task:bbb222');
+
+    expect(a.system).toContain('LOG PROGRESS AFTER EACH REAL CHUNK');
+    expect(a.system).not.toContain('task:aaa111');
+    // Whatever differs between two sessions would be written to the cache again in each of them.
+    expect(b.system?.replace(/ph-brief-root-\w+/g, '')).toBe(
+      a.system?.replace(/ph-brief-root-\w+/g, ''),
+    );
+
+    expect(a.stdin.startsWith(MARKER)).toBe(true);
+    expect(a.stdin).toContain('task:aaa111');
+    expect(a.stdin).not.toContain('LOG PROGRESS AFTER EACH REAL CHUNK');
+  });
+
+  it('names the validated task on stdin, not in the system prompt', async () => {
+    const v = await spawn(claude, 'validate', 'task:ccc333');
+    expect(v.system).toContain('ONE job, ONE task');
+    expect(v.system).not.toContain('task:ccc333');
+    expect(v.stdin.startsWith(MARKER)).toBe(true);
+    expect(v.stdin).toContain('task:ccc333');
+  });
+});
+
+describe('an opencode worker, which has no system prompt flag', () => {
+  it('reads the task and the standing rules on stdin, marker first', async () => {
+    const o = await spawn(opencode, 'task', 'task:ddd444');
+    expect(o.system).toBeUndefined();
+    expect(o.stdin.startsWith(MARKER)).toBe(true);
+    expect(o.stdin).toContain('task:ddd444');
+    expect(o.stdin).toContain('LOG PROGRESS AFTER EACH REAL CHUNK');
+  });
+});

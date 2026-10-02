@@ -23,14 +23,21 @@ import {
   readFileSync,
   readSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { isAbsolute, join } from 'path';
+import { dirname, isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
-import type { EffortLevel, Profile } from '../shared/protocol.ts';
+import type { EffortLevel, Profile, SpawnRecord } from '../shared/protocol.ts';
 import type { BrokerSpec } from '../tracker/mcp-broker.ts';
-import { backendBin, backendFor, backendOf, backendOfCommand, runCommand } from './backends/index.ts';
+import {
+  backendBin,
+  backendFor,
+  backendOf,
+  backendOfCommand,
+  runCommand,
+} from './backends/index.ts';
 import {
   CONTEXT_HARD_CAP,
   CONTEXT_SOFT_CAP,
@@ -45,8 +52,19 @@ import {
   RunDescendants,
   stopLeftovers,
 } from './run-descendants.ts';
-import { limitInLog, type SessionLimit } from './session-limit.ts';
-import { claimWorker, releaseWorker, signal, type WorkerClaim } from './worker-registry.ts';
+import {
+  accountAnswered,
+  limitHold,
+  limitInLog,
+  type SessionLimit,
+} from './session-limit.ts';
+import { HOST_STARTED_AT } from './stale-window.ts';
+import {
+  claimWorker,
+  releaseWorker,
+  signal,
+  type WorkerClaim,
+} from './worker-registry.ts';
 
 export interface WorkerBrief {
   role: 'task' | 'triage' | 'validate';
@@ -55,7 +73,10 @@ export interface WorkerBrief {
   /** Effort level passed to the CLI (claude `--effort <level>`, opencode `--variant
    *  <level>`); unset = the CLI's own default. */
   effort?: EffortLevel;
+  /** The per-session prompt, sent on stdin. */
   brief: string;
+  /** What every session of this role in this folder is told alike (`RunSpec.system`). */
+  system?: string;
   /** Claude: `--session-id <uuid>` or `--resume <uuid>`; opencode: `--title <t>` or `--session <id>`
    *  — see `worker-sessions.ts`. */
   sessionArgs?: string[];
@@ -216,18 +237,65 @@ export interface WorkerOutcome {
  * THE FILES A WORKER IS HANDED, CHECKED BEFORE IT IS BORN. Every absolute path on its command line
  * and behind its `guide` shim must exist, or the worker starts already broken and cannot tell why:
  * MEASURED on msg:4altf6ckmhenj788ahsq, a pre-reload host spawned a validator with an
- * `--mcp-config` file a rebuild had deleted, and it ran without the tool its brief named. A stale
- * host is held off by `stale-host.ts`; this is the backstop that turns what gets past it into a
- * startup failure the lane reports, instead of a run working with half its equipment.
+ * `--mcp-config` file a rebuild had deleted, and it ran without the tool its brief named. This
+ * turns that into a startup failure the lane reports, instead of a run working with half its
+ * equipment.
  */
-export function missingWorkerFiles(brief: WorkerBrief, command: WorkerCommand): string[] {
-  const named = [brief.guideCliBin, brief.nodeBin, command.cmd, ...command.args];
+export function missingWorkerFiles(
+  brief: WorkerBrief,
+  command: WorkerCommand,
+): string[] {
+  const named = [
+    brief.guideCliBin,
+    brief.nodeBin,
+    command.cmd,
+    ...command.args,
+  ];
   return [...new Set(named.filter(p => isAbsolute(p) && !existsSync(p)))];
 }
 
+/** The run-dir file a `SpawnRecord` is written to, and the env var that names it to the worker. */
+export const SPAWN_FILE = 'spawn.json';
+
+/** The `SpawnRecord` a run left in its run dir, or undefined when it left none. */
+export function readSpawnRecord(dir: string): SpawnRecord | undefined {
+  try {
+    return JSON.parse(
+      readFileSync(join(dir, SPAWN_FILE), 'utf8'),
+    ) as SpawnRecord;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What this spawn carries: the backend's env and the bundle beside the guide CLI, stat'ed now. */
+function spawnRecord(
+  guideCliBin: string,
+  env: Record<string, string>,
+): SpawnRecord {
+  const path = join(dirname(guideCliBin), 'extension.cjs');
+  let mtime: null | string = null;
+  try {
+    mtime = statSync(path).mtime.toISOString();
+  } catch {
+    // No bundle there (a test, or a CLI run from source): nothing to date.
+  }
+  return {
+    env,
+    bundle: {
+      path,
+      mtime,
+      hostStartedAt: new Date(HOST_STARTED_AT).toISOString(),
+    },
+  };
+}
+
 /** Spawn one worker subprocess with a fresh shim dir; resolves when it exits or times out. Throws,
- *  before anything is created, when a file the worker is handed is missing (`missingWorkerFiles`). */
-export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
+ *  before anything is created, when a file the worker is handed is missing (`missingWorkerFiles`).
+ *  The returned run carries its `SpawnRecord` as `spawned`, also written to the run dir. */
+export function planWorker(
+  brief: WorkerBrief,
+): (() => Promise<WorkerOutcome>) & { spawned: SpawnRecord } {
   const command = workerCommand(brief);
   const missing = missingWorkerFiles(brief, command);
   if (missing.length > 0)
@@ -243,6 +311,7 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   const stdoutFile = join(dir, 'stdout.log');
   const stderrFile = join(dir, 'stderr.log');
   const contextFile = join(dir, 'context.json');
+  const spawnFile = join(dir, SPAWN_FILE);
   mkdirSync(binDir, { recursive: true });
 
   // `guide` shim: exec the standalone tracker CLI. It does NOT tee any more — the CLI writes its
@@ -252,7 +321,10 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   // never invoked, no step log was ever created, and the harness judged the run as wedged while it
   // was writing progress lines.
   const shim = join(binDir, 'guide');
-  writeFileSync(shim, ['#!/bin/sh', 'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"'].join('\n'));
+  writeFileSync(
+    shim,
+    ['#!/bin/sh', 'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"'].join('\n'),
+  );
   chmodSync(shim, 0o755);
 
   const env: NodeJS.ProcessEnv = {
@@ -265,9 +337,12 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
     GUIDE_STEP_LOG: stepLog,
     GUIDE_CONTEXT_FILE: contextFile,
     GUIDE_CONTEXT_HOOK: join(dir, CONTEXT_HOOK_FILE),
+    GUIDE_SPAWN_FILE: spawnFile,
     HARNESS_WORKER: brief.role,
     // What `guide mcp` logs its answers on: a task or validate run's subject is its task.
-    ...(brief.role !== 'triage' && brief.subject ? { GUIDE_TASK_ID: brief.subject } : {}),
+    ...(brief.role !== 'triage' && brief.subject
+      ? { GUIDE_TASK_ID: brief.subject }
+      : {}),
   };
 
   // WHICH CLAUDE ACCOUNT, and only from the profile. The host's own CLAUDE_CONFIG_DIR is dropped
@@ -277,8 +352,10 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
   const { cmd, args, env: accountEnv } = command;
   delete env.CLAUDE_CONFIG_DIR;
   Object.assign(env, accountEnv);
+  const spawned = spawnRecord(brief.guideCliBin, accountEnv);
+  writeFileSync(spawnFile, JSON.stringify(spawned, null, 2) + '\n');
 
-  return () =>
+  const run = () =>
     new Promise<WorkerOutcome>(resolve => {
       let child: ChildProcess | null = null;
       // A stop SIGTERMs the worker's whole GROUP, so the tools it spawned go with it rather than
@@ -303,14 +380,19 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
           started: Date.now(),
           pid: () => child?.pid,
           kill,
+          account: { profile: brief.profile.name, model: brief.model },
         },
         resolve,
       );
 
       const fds: number[] = [];
       try {
-        writeFileSync(briefFile, brief.brief + '\n');
-        fds.push(openSync(briefFile, 'r'), openSync(stdoutFile, 'a'), openSync(stderrFile, 'a'));
+        writeFileSync(briefFile, workerStdin(brief) + '\n');
+        fds.push(
+          openSync(briefFile, 'r'),
+          openSync(stdoutFile, 'a'),
+          openSync(stderrFile, 'a'),
+        );
         // `detached` makes the worker its own process-group leader, which is the only way to
         // terminate the tools it spawns along with it — see `worker-registry.ts` — and puts it in
         // its own session, so the host going away sends it nothing. Its stdio is the run-dir files,
@@ -324,7 +406,10 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
           detached: true,
         });
       } catch (err) {
-        finish({ code: null, canceled: true }, `spawn failed: ${errorText(err)}`);
+        finish(
+          { code: null, canceled: true },
+          `spawn failed: ${errorText(err)}`,
+        );
         return;
       } finally {
         // The worker holds its own copies; ours are not needed once it has them.
@@ -352,11 +437,15 @@ export function planWorker(brief: WorkerBrief): () => Promise<WorkerOutcome> {
       // worker that finished and said so.
       child.on('close', (code, signal) => finish({ code, signal }));
     });
+  return Object.assign(run, { spawned });
 }
 
 /** What a host that did not start a run can still be told about it — the watching half of a
  *  `WorkerBrief`, for `adoptWorker`. */
-export type WorkerWatch = Pick<WorkerBrief, 'idleMs' | 'onChunk' | 'onSilence' | 'onStep'>;
+export type WorkerWatch = Pick<
+  WorkerBrief,
+  'idleMs' | 'onChunk' | 'onSilence' | 'onStep'
+>;
 
 /** How often an adopted worker's pid is checked: it is not our child, so no `exit` event comes. */
 const PID_POLL_MS = 1_000;
@@ -393,7 +482,10 @@ export function adoptWorker(
       const poll = setInterval(() => {
         if (pidAlive(claim.pid)) return;
         clearInterval(poll);
-        finish({ code: null }, 'the adopted worker exited (exit code unknown: not our child)');
+        finish(
+          { code: null },
+          'the adopted worker exited (exit code unknown: not our child)',
+        );
       }, PID_POLL_MS);
     });
 }
@@ -428,6 +520,9 @@ interface RunWatch extends WorkerWatch {
   kill: () => void;
   /** See `WorkerBrief.transcript`. */
   transcript?: string;
+  /** The account and model it spends — see `readHold`. Absent on an adopted run: its claim names
+   *  neither. */
+  account?: { profile: string; model: string };
 }
 
 /**
@@ -439,7 +534,10 @@ function watchRun(
   run: RunWatch,
   resolve: (outcome: WorkerOutcome) => void,
 ): (
-  patch: Pick<WorkerOutcome, 'code'> & { canceled?: boolean; signal?: NodeJS.Signals | null },
+  patch: Pick<WorkerOutcome, 'code'> & {
+    canceled?: boolean;
+    signal?: NodeJS.Signals | null;
+  },
   note?: string,
 ) => void {
   const stepLog = join(run.dir, 'steps.log');
@@ -565,6 +663,20 @@ function watchRun(
     log.push(`the account is out of budget — stopped the run: ${limit.raw}`);
     run.kill();
   };
+  // AND A CAP ANOTHER RUN FOUND ON THIS SAME ACCOUNT AND MODEL ends this one too — user message,
+  // 2026-10-01: a capped account "should abort right away and get picked by active agent". The hold
+  // is the shared fact (`session-limit.ts`); this run would only walk into the same wall, so it is
+  // stopped as if it had read the cap itself, and its lane reroutes to the next step with budget.
+  const readHold = () => {
+    if (limit || !run.account || !run.pid()) return;
+    const hold = limitHold(run.account.profile, run.account.model);
+    if (!hold) return;
+    limit = hold.limit;
+    log.push(
+      `the account is out of budget (another run hit the cap) — stopped the run: ${limit.raw}`,
+    );
+    run.kill();
+  };
   const pump = () => {
     const out = stdout();
     if (out) {
@@ -580,16 +692,21 @@ function watchRun(
       log.push('stderr: ' + err.split('\n').slice(0, 4).join('\n'));
       readCap(err);
     }
+    readHold();
   };
   const outputTimer = setInterval(pump, OUTPUT_POLL_MS);
   // THE CONTEXT METER — see `context-cap.ts`. The transcript is tailed like the output files; a
   // resumed session's history is read once, on the first tick, and gives its size at once.
   const contextOf = backendOf(run.backend).contextOf;
-  const transcript = run.transcript && contextOf ? tailFile(run.transcript) : undefined;
+  const transcript =
+    run.transcript && contextOf ? tailFile(run.transcript) : undefined;
   let transcriptCarry = '';
   let contextTokens: number | undefined;
   let contextCapped = false;
   let softLogged = false;
+  // A session born past the soft cap (system prompt, tools and brief alone) is measured from its
+  // first reading: capping it on the absolute size would stop it before it could act at all.
+  let caps: { soft: number; hard: number } | undefined;
   const meter = () => {
     if (!transcript) return;
     const text = transcriptCarry + transcript();
@@ -598,23 +715,39 @@ function watchRun(
     const tokens = contextOf?.(text.slice(0, cut));
     if (tokens === undefined || tokens === contextTokens) return;
     contextTokens = tokens;
-    const reading: ContextReading = { tokens, soft: CONTEXT_SOFT_CAP, hard: CONTEXT_HARD_CAP };
+    // A new turn is a reply from the provider: the account is answering, whatever a hold says.
+    if (run.account) {
+      accountAnswered({
+        ...run.account,
+        repliedAt: Date.now() - CONTEXT_POLL_MS,
+        capsSpanModels: backendOf(run.backend).capsSpanModels,
+      });
+    }
+    caps ??=
+      tokens >= CONTEXT_SOFT_CAP
+        ? { soft: tokens + CONTEXT_SOFT_CAP, hard: tokens + CONTEXT_HARD_CAP }
+        : { soft: CONTEXT_SOFT_CAP, hard: CONTEXT_HARD_CAP };
+    const { soft, hard } = caps;
+    const reading: ContextReading = { tokens, soft, hard };
     try {
       writeFileSync(join(run.dir, 'context.json'), JSON.stringify(reading));
-      writeFileSync(join(run.dir, CONTEXT_HOOK_FILE), contextHookReply(reading) ?? '');
+      writeFileSync(
+        join(run.dir, CONTEXT_HOOK_FILE),
+        contextHookReply(reading) ?? '',
+      );
     } catch {
       /* the run dir is gone: the run is ending */
     }
     const who = `worker ${run.role}${run.subject ? ` on ${run.subject}` : ''}`;
-    if (tokens >= CONTEXT_SOFT_CAP && !softLogged) {
+    if (tokens >= soft && !softLogged) {
       softLogged = true;
       appendLogLine(
-        `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (soft cap ${CONTEXT_SOFT_CAP / 1000}K) — every tool result now tells it to log and hand off`,
+        `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (soft cap ${Math.round(soft / 1000)}K) — every tool result now tells it to log and hand off`,
       );
     }
-    if (tokens >= CONTEXT_HARD_CAP && !contextCapped) {
+    if (tokens >= hard && !contextCapped) {
       contextCapped = true;
-      const line = `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (hard cap ${CONTEXT_HARD_CAP / 1000}K) — stopped; the next worker starts a fresh session from the work log`;
+      const line = `context cap: ${who} at ${Math.round(tokens / 1000)}K tokens (hard cap ${Math.round(hard / 1000)}K) — stopped; the next worker starts a fresh session from the work log`;
       log.push(line);
       appendLogLine(line);
       run.kill();
@@ -624,17 +757,19 @@ function watchRun(
   // Everything the worker started, sampled while it runs, so what outlives it can be stopped when
   // the run ends — see `run-descendants.ts`.
   const descendants = new RunDescendants();
-  let sampling = false;
+  // A reading still in flight when the run ends is kept, and the reap waits for it. MEASURED
+  // 2026-10-01: under load one `ps` took 1.7 s, and a short run's only sample landed after the run
+  // ended — dropping it meant the daemon it held was never stopped.
+  let sampling: Promise<void> | undefined;
   const descendantTimer = setInterval(() => {
     const root = run.pid();
     if (!root || sampling) return;
-    sampling = true;
-    void readProcessTable()
+    sampling = readProcessTable()
       .then(rows => {
-        if (rows && !settled) descendants.observe(root, rows);
+        if (rows) descendants.observe(root, rows);
       })
       .finally(() => {
-        sampling = false;
+        sampling = undefined;
       });
   }, DESCENDANT_POLL_MS);
   return (patch, note) => {
@@ -656,7 +791,10 @@ function watchRun(
     drainStepLog(stepLog, steps, observe);
     const pid = run.pid();
     if (pid) releaseWorker(pid);
-    if (pid) void reapLeftovers(pid, descendants);
+    if (pid)
+      void Promise.resolve(sampling).then(() =>
+        reapLeftovers(pid, descendants),
+      );
     const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
     cleanup(run.dir);
     const stderrTail = stderrBuf.slice(-STDOUT_TAIL);
@@ -721,7 +859,12 @@ export function endedHow(end: {
             : end.code === null
               ? 'exited, exit code unknown'
               : `exited with code ${end.code}`;
-  const err = end.stderrTail.trim().split('\n').slice(-6).join('\n').slice(-1_000);
+  const err = end.stderrTail
+    .trim()
+    .split('\n')
+    .slice(-6)
+    .join('\n')
+    .slice(-1_000);
   const said = err
     ? `; stderr ended with:\n${err}`
     : `; nothing on stderr${end.stdoutTail.trim() ? '' : ' and nothing on stdout'}`;
@@ -729,7 +872,10 @@ export function endedHow(end: {
 }
 
 /** Stop what the finished run left behind. Logged to the host log only: the run is already over. */
-async function reapLeftovers(root: number, descendants: RunDescendants): Promise<void> {
+async function reapLeftovers(
+  root: number,
+  descendants: RunDescendants,
+): Promise<void> {
   const rows = await readProcessTable();
   if (!rows) return;
   const stopped = stopLeftovers(descendants.leftovers(root, rows));
@@ -752,7 +898,12 @@ export interface WorkerCommand {
 
 /** The tools a VALIDATE worker is denied — every one of them a way to change the tree it was sent
  *  to judge. */
-export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
+export const VALIDATOR_DENIED_TOOLS = [
+  'Edit',
+  'Write',
+  'MultiEdit',
+  'NotebookEdit',
+];
 
 /**
  * THE ONLY TOOLS A WORKER IS GIVEN. Every tool's schema is re-read on every turn. MEASURED
@@ -765,12 +916,27 @@ export const VALIDATOR_DENIED_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEd
  * and loads one when it needs it. USER RULING, 2026-09-29: all skills available. MEASURED the same
  * day on haiku: 16.1K -> 18.7K per turn, read from the prompt cache at a tenth of the price.
  */
-export const WORKER_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Skill'];
+export const WORKER_TOOLS = [
+  'Bash',
+  'Read',
+  'Edit',
+  'Write',
+  'Grep',
+  'Glob',
+  'Skill',
+];
 
 /** Prints what the context meter wrote for the hook (`contextHookReply`), after every tool call. */
 const CONTEXT_CAP_HOOKS = {
   PostToolUse: [
-    { hooks: [{ type: 'command', command: 'cat "$GUIDE_CONTEXT_HOOK" 2>/dev/null || true' }] },
+    {
+      hooks: [
+        {
+          type: 'command',
+          command: 'cat "$GUIDE_CONTEXT_HOOK" 2>/dev/null || true',
+        },
+      ],
+    },
   ],
 };
 
@@ -779,6 +945,13 @@ const CONTEXT_CAP_HOOKS = {
 export function brokerSpec(profile: Profile, model: string): BrokerSpec {
   const b = backendFor(profile);
   return b.broker(profile, model, backendBin(b));
+}
+
+/** What a worker reads on stdin: the session's prompt, and the standing instructions after it when
+ *  its CLI cannot take them as a system prompt — the brief's marker line stays first either way. */
+export function workerStdin(brief: WorkerBrief): string {
+  if (!brief.system || backendFor(brief.profile).systemPrompt) return brief.brief;
+  return `${brief.brief}\n${brief.system}`;
 }
 
 /** The exact command line one worker runs as. Exported so the assembled argv (and the account
@@ -816,6 +989,7 @@ export function workerCommand(brief: WorkerBrief): WorkerCommand {
     // not a hook inside it.
     hooks: CONTEXT_CAP_HOOKS,
     sessionArgs: brief.sessionArgs,
+    system: brief.system,
   });
 }
 
@@ -860,7 +1034,9 @@ export interface StepBlock {
 export function parseStepBlocks(raw: string): StepBlock[] {
   const blocks: StepBlock[] = [];
   const open: { request: string; block: StepBlock }[] = [];
-  for (const piece of raw.split('--end--\n').flatMap(chunk => chunk.split(/^(?=# re[qs] )/m))) {
+  for (const piece of raw
+    .split('--end--\n')
+    .flatMap(chunk => chunk.split(/^(?=# re[qs] )/m))) {
     const res = /^# res (\S+) (\S+)\n?/.exec(piece);
     if (res) {
       const [header, request, exit] = res;
@@ -876,7 +1052,10 @@ export function parseStepBlocks(raw: string): StepBlock[] {
       continue;
     }
     // An output right under its header is the shim's older form, which had no `# res`.
-    const block = { ...parseRequest(req[1]), body: piece.replace(req[0], '').trim() };
+    const block = {
+      ...parseRequest(req[1]),
+      body: piece.replace(req[0], '').trim(),
+    };
     blocks.push(block);
     if (!block.body) open.push({ request: req[1], block });
   }
@@ -885,13 +1064,16 @@ export function parseStepBlocks(raw: string): StepBlock[] {
 
 function parseRequest(request: string): Omit<StepBlock, 'body'> {
   try {
-    const req = JSON.parse(Buffer.from(request, 'base64').toString('utf8')) as Record<
-      string,
-      unknown
-    >;
+    const req = JSON.parse(
+      Buffer.from(request, 'base64').toString('utf8'),
+    ) as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
     const page = str(req.page);
-    return { page, task: str(req.task), asked: page ? undefined : Object.keys(req)[0] };
+    return {
+      page,
+      task: str(req.task),
+      asked: page ? undefined : Object.keys(req)[0],
+    };
   } catch {
     return {};
   }
@@ -920,7 +1102,8 @@ function parseRequest(request: string): Omit<StepBlock, 'body'> {
  * Only `ended` and `changed` are work. The rest are a worker that came back with nothing, which is
  * what the anti-spin cap in `task-supervisor.ts` exists to count.
  */
-export type WorkerFootprint = 'changed' | 'ended' | 'logged' | 'read' | 'silent';
+export type WorkerFootprint =
+  'changed' | 'ended' | 'logged' | 'read' | 'silent';
 
 /** Pages that END a worker's unit of work: done, or parked on a decision only a human can make. */
 const ENDING_PAGES = new Set(['complete', 'question']);

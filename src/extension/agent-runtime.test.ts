@@ -1,5 +1,12 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -42,7 +49,9 @@ describe('the validate lane cannot edit the tree it judges', () => {
     expect(i).toBeGreaterThan(-1);
     expect(args[i + 1]).toBe(VALIDATOR_DENIED_TOOLS.join(','));
     for (const role of ['task', 'triage'] as const)
-      expect(workerCommand(briefOf({ role })).args).not.toContain('--disallowedTools');
+      expect(workerCommand(briefOf({ role })).args).not.toContain(
+        '--disallowedTools',
+      );
   });
 
   it('leaves Bash alone — the check is what the validator is there to run', () => {
@@ -77,7 +86,12 @@ describe('worker command carries the chosen effort level', () => {
         profile: { name: 'oc', backend: 'opencode', models: [] },
       }),
     );
-    expect(args.slice(0, 4)).toEqual(['run', '--print-logs', '--model', 'opencode-go/glm-5.3']);
+    expect(args.slice(0, 4)).toEqual([
+      'run',
+      '--print-logs',
+      '--model',
+      'opencode-go/glm-5.3',
+    ]);
     const i = args.indexOf('--variant');
     expect(args[i + 1]).toBe('max');
   });
@@ -131,7 +145,9 @@ describe('worker command carries the chosen effort level', () => {
     const previousPath = process.env.PATH;
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
     try {
-      const out = await planWorker(briefOf({ effort: 'max', model: 'claude-opus-5' }))();
+      const out = await planWorker(
+        briefOf({ effort: 'max', model: 'claude-opus-5' }),
+      )();
       expect(out.code).toBe(0);
     } finally {
       process.env.PATH = previousPath;
@@ -149,9 +165,10 @@ describe('a run ends on a RULING, never on a clock', () => {
    *  makes a sound). It writes blocks in the shim's own format, so the heartbeat is measured
    *  through `drainStepLog` rather than through a test-only signal. */
   const stubWorker = (dir: string, lifeMs: number, beatMs: number): string => {
-    const req = Buffer.from(JSON.stringify({ page: 'progress', task: 'task:a' }), 'utf8').toString(
-      'base64',
-    );
+    const req = Buffer.from(
+      JSON.stringify({ page: 'progress', task: 'task:a' }),
+      'utf8',
+    ).toString('base64');
     const beat =
       beatMs > 0
         ? `  printf '# req ${req}\\nlogged\\n--end--\\n' >> "$GUIDE_STEP_LOG"\n  sleep ${beatMs / 1000}\n`
@@ -166,7 +183,10 @@ describe('a run ends on a RULING, never on a clock', () => {
     return stub;
   };
 
-  const withStubbedPath = async <T>(dir: string, fn: () => Promise<T>): Promise<T> => {
+  const withStubbedPath = async <T>(
+    dir: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
     const previousPath = process.env.PATH;
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
     try {
@@ -182,7 +202,9 @@ describe('a run ends on a RULING, never on a clock', () => {
     // it. Talking is what proves a run is alive; taking a long time is not evidence of anything.
     const dir = mkdtempSync(join(tmpdir(), 'ph-idle-live-'));
     stubWorker(dir, 3_000, 500);
-    const out = await withStubbedPath(dir, () => planWorker(briefOf({ idleMs: 1_500 }))());
+    const out = await withStubbedPath(dir, () =>
+      planWorker(briefOf({ idleMs: 1_500 }))(),
+    );
     expect(out.canceled).toBe(false);
     expect(out.code).toBe(0);
     expect(out.durationMs).toBeGreaterThan(1_500);
@@ -193,7 +215,9 @@ describe('a run ends on a RULING, never on a clock', () => {
     // not be able to end a run: silence is a reason to LOOK, and nobody is looking.
     const dir = mkdtempSync(join(tmpdir(), 'ph-idle-nosup-'));
     stubWorker(dir, 3_000, 0);
-    const out = await withStubbedPath(dir, () => planWorker(briefOf({ idleMs: 500 }))());
+    const out = await withStubbedPath(dir, () =>
+      planWorker(briefOf({ idleMs: 500 }))(),
+    );
     expect(out.canceled).toBe(false);
     expect(out.stopped).toBeUndefined();
     expect(out.code).toBe(0);
@@ -234,13 +258,20 @@ describe('a run ends on a RULING, never on a clock', () => {
             expect(report.role).toBe('task');
             expect(report.subject).toBe('task:a');
             expect(report.pid).toBeGreaterThan(0);
-            return { action: 'stop', reason: 'nothing is running under it', release: true };
+            return {
+              action: 'stop',
+              reason: 'nothing is running under it',
+              release: true,
+            };
           },
         }),
       )(),
     );
     expect(out.canceled).toBe(true);
-    expect(out.stopped).toEqual({ reason: 'nothing is running under it', release: true });
+    expect(out.stopped).toEqual({
+      reason: 'nothing is running under it',
+      release: true,
+    });
     // Stopped on the ruling, not on some fixed run length: far short of the 30s it wanted.
     expect(out.durationMs).toBeLessThan(15_000);
   }, 40_000);
@@ -300,7 +331,9 @@ describe('a worker outlives the host that spawned it', () => {
       expect(out.code).toBe(0);
       expect(chunks.join('')).toContain('tick 39');
       expect(out.stdoutTail).toContain('tick 0');
-      expect(out.log.some(l => l.startsWith('stderr: ') && l.includes('warn'))).toBe(true);
+      expect(
+        out.log.some(l => l.startsWith('stderr: ') && l.includes('warn')),
+      ).toBe(true);
     } finally {
       process.env.PATH = previousPath;
     }
@@ -309,7 +342,9 @@ describe('a worker outlives the host that spawned it', () => {
   /** Start a worker through `planWorker` inside a plain node HOST process, which prints the claim the
    *  registry holds for it and then waits — to be killed the way a window reload kills it. TMPDIR
    *  points the registry and the run dir into the test's own dir, away from the real one. */
-  const startInHost = async (dir: string): Promise<{ host: ChildProcess; claim: WorkerClaim }> => {
+  const startInHost = async (
+    dir: string,
+  ): Promise<{ host: ChildProcess; claim: WorkerClaim }> => {
     const runtime = join(import.meta.dirname, 'agent-runtime.ts');
     const host = join(dir, 'host.mjs');
     writeFileSync(
@@ -335,7 +370,11 @@ setInterval(() => {}, 1000);
 `,
     );
     const child = spawn(process.execPath, [host], {
-      env: { ...process.env, TMPDIR: dir, PATH: `${dir}:${process.env.PATH ?? ''}` },
+      env: {
+        ...process.env,
+        TMPDIR: dir,
+        PATH: `${dir}:${process.env.PATH ?? ''}`,
+      },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     const claim = await new Promise<WorkerClaim>((resolve, reject) => {
@@ -345,7 +384,9 @@ setInterval(() => {}, 1000);
         const nl = buf.indexOf('\n');
         if (nl !== -1) resolve(JSON.parse(buf.slice(0, nl)) as WorkerClaim);
       });
-      child.on('exit', code => reject(new Error(`host exited early (${code})`)));
+      child.on('exit', code =>
+        reject(new Error(`host exited early (${code})`)),
+      );
     });
     return { host: child, claim };
   };
@@ -483,9 +524,11 @@ describe('what a worker DID, read from the calls it made', () => {
     // MEASURED 2026-09-26 on task:ukcow18yttaetr2yh9rr: the final `progress` and `complete` ran
     // concurrently, and positional pairing gave `complete` the output of `progress` and read the
     // output of `complete` as a third call with no page — the supervisor's "(unknown page)".
-    const enc = (page: string) => Buffer.from(JSON.stringify({ page, task: 't1' })).toString('base64');
+    const enc = (page: string) =>
+      Buffer.from(JSON.stringify({ page, task: 't1' })).toString('base64');
     const req = (page: string) => `# req ${enc(page)}\n`;
-    const res = (page: string, exit: string, out: string) => `# res ${enc(page)} ${exit}\n${out}\n--end--\n`;
+    const res = (page: string, exit: string, out: string) =>
+      `# res ${enc(page)} ${exit}\n${out}\n--end--\n`;
     const blocks = parseStepBlocks(
       `${req('progress')}${req('complete')}${res('complete', '0', 'completed')}${res('progress', '0', 'logged')}`,
     );
@@ -497,14 +540,26 @@ describe('what a worker DID, read from the calls it made', () => {
   });
 
   it('records a call that failed as failed', () => {
-    const enc = Buffer.from(JSON.stringify({ page: 'complete', task: 't1' })).toString('base64');
-    const [block] = parseStepBlocks(`# req ${enc}\n# res ${enc} 1\nrefused: AC2 unclaimed\n--end--\n`);
-    expect(block).toMatchObject({ page: 'complete', exit: '1', body: 'refused: AC2 unclaimed' });
+    const enc = Buffer.from(
+      JSON.stringify({ page: 'complete', task: 't1' }),
+    ).toString('base64');
+    const [block] = parseStepBlocks(
+      `# req ${enc}\n# res ${enc} 1\nrefused: AC2 unclaimed\n--end--\n`,
+    );
+    expect(block).toMatchObject({
+      page: 'complete',
+      exit: '1',
+      body: 'refused: AC2 unclaimed',
+    });
   });
 
   it('names what a page-less call asked for instead of calling it unknown', () => {
-    const enc = Buffer.from(JSON.stringify({ help: 'criteria' })).toString('base64');
-    const [block] = parseStepBlocks(`# req ${enc}\n# res ${enc} 0\nthe rule\n--end--\n`);
+    const enc = Buffer.from(JSON.stringify({ help: 'criteria' })).toString(
+      'base64',
+    );
+    const [block] = parseStepBlocks(
+      `# req ${enc}\n# res ${enc} 0\nthe rule\n--end--\n`,
+    );
     expect(block).toMatchObject({ page: undefined, asked: 'help' });
   });
 
@@ -524,6 +579,8 @@ describe('what a worker started does not outlive its run', () => {
     // group, so the worker-group SIGTERM cannot reach it — and then exits normally.
     const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
     const pidFile = join(dir, 'daemon.pid');
+    const armedFile = join(dir, 'armed');
+    const sampledFile = join(dir, 'sampled');
     const stub = join(dir, 'claude');
     writeFileSync(
       stub,
@@ -531,11 +588,30 @@ describe('what a worker started does not outlive its run', () => {
         '#!/bin/sh',
         'cat > /dev/null',
         `perl -e 'setpgrp(0,0); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "120"' ${JSON.stringify(pidFile)} &`,
-        'sleep 5',
+        // The run ends once its own sampler has read a table holding the daemon. A fixed `sleep 5`
+        // got one sample at 3 s, and under a full suite that sample could miss the run.
+        'sleep 3',
+        `touch ${JSON.stringify(armedFile)}`,
+        `i=0; while [ ! -f ${JSON.stringify(sampledFile)} ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done`,
         'exit 0',
       ].join('\n'),
     );
     chmodSync(stub, 0o755);
+    // A `ps` that marks the run as sampled once it has read a table holding the daemon. Only a
+    // full-table read counts — the worker registry calls `ps -p <pid>` around the same run — and
+    // only one made after the run's first sample tick: the reaps of earlier tests' runs read the
+    // table through this PATH during the first second of this one.
+    writeFileSync(
+      join(dir, 'ps'),
+      [
+        '#!/bin/sh',
+        `[ -f ${JSON.stringify(armedFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,lstart=,command= ] || exec /bin/ps "$@"`,
+        'out=$(/bin/ps "$@") || exit $?',
+        `touch ${JSON.stringify(sampledFile)}`,
+        'printf "%s\\n" "$out"',
+      ].join('\n'),
+    );
+    chmodSync(join(dir, 'ps'), 0o755);
     const previousPath = process.env.PATH;
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
     let daemon = 0;
@@ -544,15 +620,77 @@ describe('what a worker started does not outlive its run', () => {
       expect(out.code).toBe(0);
       daemon = Number(readFileSync(pidFile, 'utf8'));
       expect(daemon).toBeGreaterThan(0);
-      const deadline = Date.now() + 5_000;
-      while (Date.now() < deadline && alive(daemon)) await new Promise(r => setTimeout(r, 100));
+      // The reap waits for a reading in flight, then reads the table again: two `ps` calls, each
+      // allowed 5 s by `readProcessTable`.
+      const deadline = Date.now() + 12_000;
+      while (Date.now() < deadline && alive(daemon))
+        await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
     } finally {
       process.env.PATH = previousPath;
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 20_000);
+  }, 35_000);
+
+  it('stops it when the process table is read slower than the run takes to end', async () => {
+    // MEASURED 2026-10-01 on task:j7yu674wr1qpy9tfje07: under a full suite one `ps` took 1.7 s, and
+    // a 5 s run gets one sample at 3 s — a reading that lands after the run ended was dropped, and
+    // the daemon it held was never stopped. Here `ps` hands its table back only after the run ended.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
+    const pidFile = join(dir, 'daemon.pid');
+    const runPidFile = join(dir, 'run.pid');
+    const readFile = join(dir, 'read');
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        `echo $$ > ${JSON.stringify(runPidFile)}`,
+        'cat > /dev/null',
+        `perl -e 'setpgrp(0,0); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "120"' ${JSON.stringify(pidFile)} &`,
+        // The run ends as soon as its table has been read, whenever the sample tick fires.
+        `i=0; while [ ! -f ${JSON.stringify(readFile)} ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done`,
+        'exit 0',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    // The first reading is taken on time and handed back once the run is gone: the table is the
+    // one from when `ps` ran. Waiting on the run, not a fixed delay — a fixed 2.5 s on top of a
+    // loaded `/bin/ps` ran into `readProcessTable`'s 5 s timeout, and a reading that never arrives
+    // tests nothing. Later readings are prompt, so a reap that does not wait for the late one
+    // misses the daemon.
+    writeFileSync(
+      join(dir, 'ps'),
+      [
+        '#!/bin/sh',
+        `[ -f ${JSON.stringify(readFile)} ] && exec /bin/ps "$@"`,
+        'out=$(/bin/ps "$@")',
+        `touch ${JSON.stringify(readFile)}`,
+        `while kill -0 "$(cat ${JSON.stringify(runPidFile)})" 2>/dev/null; do sleep 0.1; done`,
+        'sleep 0.5',
+        'printf "%s\\n" "$out"',
+      ].join('\n'),
+    );
+    chmodSync(join(dir, 'ps'), 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    let daemon = 0;
+    try {
+      const out = await planWorker(briefOf({}))();
+      expect(out.code).toBe(0);
+      daemon = Number(readFileSync(pidFile, 'utf8'));
+      expect(daemon).toBeGreaterThan(0);
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline && alive(daemon))
+        await new Promise(r => setTimeout(r, 100));
+      expect(alive(daemon)).toBe(false);
+    } finally {
+      process.env.PATH = previousPath;
+      if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }, 25_000);
 });
 
 function alive(pid: number): boolean {
@@ -566,21 +704,31 @@ function alive(pid: number): boolean {
 
 describe('a worker reaches the tracker through the guide shell command', () => {
   it('attaches no MCP server to a claude worker', () => {
-    const { args } = workerCommand(briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }));
+    const { args } = workerCommand(
+      briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }),
+    );
     expect(args).not.toContain('--mcp-config');
   });
 
   it("keeps settings MCP servers and the account's claude.ai connectors out of a claude worker", () => {
-    const { args, env } = workerCommand(briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }));
+    const { args, env } = workerCommand(
+      briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }),
+    );
     expect(args).toContain('--strict-mcp-config');
     expect(env).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
   });
 
-  it('adds no OPENCODE_CONFIG_CONTENT to an opencode worker', () => {
+  it('lets an opencode worker touch paths outside its cwd and keep going past a denied call', () => {
     const { env } = workerCommand(
-      briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs', profile: { name: 'oc', backend: 'opencode', models: [] } }),
+      briefOf({
+        guideCliBin: '/ext/dist/guide-cli.cjs',
+        profile: { name: 'oc', backend: 'opencode', models: [] },
+      }),
     );
-    expect(env).not.toHaveProperty('OPENCODE_CONFIG_CONTENT');
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}')).toEqual({
+      permission: { external_directory: 'allow' },
+      experimental: { continue_loop_on_deny: true },
+    });
   });
 });
 
@@ -618,7 +766,11 @@ describe('a finished run keeps how it ended after its run dir is gone', () => {
       expect(out.stdoutTail).toBe('');
     }
     expect(died.out.stderrTail).toContain('API Error: 529 Overloaded');
-    expect(died.out.ended).toBe('exited with code 1; stderr ended with:\nAPI Error: 529 Overloaded');
-    expect(idle.out.ended).toBe('exited with code 0; nothing on stderr and nothing on stdout');
+    expect(died.out.ended).toBe(
+      'exited with code 1; stderr ended with:\nAPI Error: 529 Overloaded',
+    );
+    expect(idle.out.ended).toBe(
+      'exited with code 0; nothing on stderr and nothing on stdout',
+    );
   }, 20_000);
 });
