@@ -35,6 +35,21 @@ export function normalizeFiles(root: string, files: readonly string[]): string[]
   return [...out];
 }
 
+/**
+ * `files` entries that are not files under `root`: outside it, or missing. A task is about the
+ * folder its tracker lives in; a triager that names `tools/progress-harness/...` from a
+ * sibling app's root has filed it against the wrong project (`fjnij8v89hh6c57c0b8u`).
+ */
+export function filesNotUnderRoot(root: string, files: readonly string[]): string[] {
+  return files
+    .map(raw => raw.trim())
+    .filter(raw => {
+      if (!raw) return false;
+      const rel = normalize(relative(root, isAbsolute(raw) ? raw : join(root, raw)));
+      return rel === '.' || rel.startsWith('..') || isAbsolute(rel) || mtimeOf(root, rel) === undefined;
+    });
+}
+
 /** The mtime of a listed file, or undefined when it is gone. */
 function mtimeOf(root: string, rel: string): number | undefined {
   try {
