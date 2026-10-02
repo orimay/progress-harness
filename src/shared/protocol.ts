@@ -818,8 +818,9 @@ export type HostMessage =
     }
   /** One task, answering one `loadTask`. A missing task fails the intent instead. */
   | { type: 'task'; task: BoardTask }
-  /** Every entry of the topic index, oldest first, answering `loadGuidance` or `removeGuidance`. */
-  | { type: 'guidance'; entries: BoardGuidanceEntry[] }
+  /** Every entry of the topic index, oldest first, answering `loadGuidance` or `removeGuidance`.
+   *  `root` is the folder it was read for. */
+  | { type: 'guidance'; entries: BoardGuidanceEntry[]; root: string }
   /**
    * THE SELECTION THE TOGGLE WOULD ATTACH — pushed whenever it changes, and on `boot`. `null` when
    * no text editor holds a non-empty selection.

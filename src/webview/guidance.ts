@@ -42,7 +42,14 @@ export function entryBody(entry: BoardGuidanceEntry): string {
   return lines.slice(titleAt + 1).join('\n').trim();
 }
 
-export function loadGuidance(): void {
+/** The folder the entries held (or asked for) belong to. */
+let heldRoot: null | string = null;
+
+/** Ask for folder `root`'s index. Entries of another folder go at once; the folder's own stay until
+ *  the answer replaces them. */
+export function loadGuidance(root: null | string): void {
+  if (root !== heldRoot) guidanceEntries.value = [];
+  heldRoot = root;
   guidanceStatus.value = 'loading';
   guidanceFailure.value = null;
   void sendTracked({ type: 'loadGuidance' }).catch((err: unknown) => {
@@ -54,6 +61,8 @@ export function loadGuidance(): void {
 /** Feed every host frame here. Only a `guidance` frame is taken. */
 export function acceptGuidance(frame: HostMessage): boolean {
   if (frame.type !== 'guidance') return false;
+  // An index read for a folder the board has since switched away from is not this folder's.
+  if (frame.root !== heldRoot) return true;
   guidanceEntries.value = frame.entries;
   guidanceStatus.value = 'loaded';
   return true;
@@ -64,4 +73,5 @@ export function resetGuidance(): void {
   guidanceEntries.value = [];
   guidanceStatus.value = 'idle';
   guidanceFailure.value = null;
+  heldRoot = null;
 }

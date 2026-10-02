@@ -1563,7 +1563,12 @@ async function sendTask(sender: vscode.Webview, taskId: string): Promise<void> {
 }
 
 async function sendGuidance(sender: vscode.Webview): Promise<void> {
-  post(sender, { type: 'guidance', entries: await readGuidanceEntries(await connectGuide()) });
+  const root = projectRootDir();
+  post(sender, {
+    type: 'guidance',
+    entries: await readGuidanceEntries(await connectGuide()),
+    root,
+  });
 }
 
 /**
