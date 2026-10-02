@@ -13,6 +13,7 @@
     type FlowLayout,
     type FlowNodeData,
     flowNodes,
+    flowRemaining,
     flowSummary,
     layoutFor,
   } from '../flow-graph';
@@ -59,6 +60,7 @@
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary(props.snapshot.counts));
+  const remaining = computed(() => flowRemaining(props.snapshot.counts));
 
   /** The stop the reader is looking INTO. Null = the graph alone, which is the resting state. */
   const selected = ref<null | string>(null);
@@ -190,6 +192,9 @@
     slots: {
       wrap: 'flex flex-col gap-2',
       summaryRow: 'flex items-baseline justify-between gap-3 flex-wrap px-1',
+      total: 'flex items-baseline gap-1.5',
+      totalValue: 'text-xl font-semibold tabular-nums leading-none text-zinc-100',
+      totalLabel: 'text-[12px] font-medium text-zinc-200',
       summary: 'text-[12px] text-zinc-400',
       // A measured height rather than `h-full`: the shell's <main> is a normal flowing column with
       // no height of its own, and a graph canvas with no height renders as nothing. Stacks on a
@@ -269,14 +274,16 @@
          stops the moment the panel was short enough, which is most of the time in the sidebar. -->
     <div :class="ui.summaryRow()">
       <p
-        :class="ui.summary()"
+        :class="ui.total()"
         :title="
           boardReady
-            ? 'Every unfinished task in this folder, and where it is standing.'
+            ? 'Every task in this folder that is neither done nor archived. The stops below are a breakdown of this one number.'
             : NOT_READ_TITLE
         "
       >
-        {{ summary }}
+        <span :class="ui.totalValue()">{{ remaining === null ? '—' : remaining }}</span>
+        <span :class="ui.totalLabel()">not finished</span>
+        <span :class="ui.summary()">· {{ summary }}</span>
       </p>
       <p :class="ui.legend()">
         Hover a stop to see what is standing there, click to keep it open · dashed arrows are the

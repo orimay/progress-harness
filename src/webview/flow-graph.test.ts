@@ -8,6 +8,7 @@ import {
   type FlowLayout,
   flowEdges,
   flowNodes,
+  flowRemaining,
   flowSummary,
   CANVAS_CHROME,
   layoutFor,
@@ -422,7 +423,13 @@ describe('the sentence under the graph', () => {
   it('counts what is left, not what a lane happens to hold', () => {
     expect(
       flowSummary({ ...EMPTY_BOARD.counts, remaining: 12, open: 9, active: 1, validating: 2 }),
-    ).toBe("12 tasks not finished — 9 ready to pick up, 3 in a worker's hands.");
+    ).toBe("9 ready to pick up, 3 in a worker's hands.");
+  });
+
+  it('gives the unfinished total as a number of its own, null when unread', () => {
+    expect(flowRemaining({ ...EMPTY_BOARD.counts, remaining: 12 })).toBe(12);
+    expect(flowRemaining({ ...EMPTY_BOARD.counts, remaining: 0 })).toBe(0);
+    expect(flowRemaining(EMPTY_BOARD.counts)).toBeNull();
   });
 
   it('reads a field the host did not send as unread, not as the word "undefined"', () => {

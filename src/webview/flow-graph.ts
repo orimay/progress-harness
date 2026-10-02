@@ -632,8 +632,17 @@ export function flowEdges(snapshot: BoardSnapshot, layout: FlowLayout): FlowEdge
 }
 
 /**
- * The one sentence under the graph: how much is actually left, said in words. `remaining` is the
- * sum the stops break down, and reading it aloud is how a reader checks the graph against reality.
+ * THE TOTAL THE STOPS BREAK DOWN — every task neither done nor archived, shown as Flow's own
+ * number beside the sentence (USER, 2026-10-02: "it could also show total tasks that are not
+ * finished"). Null = the tracker sent no number, which the template shows as a dash.
+ */
+export function flowRemaining(counts: BoardCounts): null | number {
+  return countAt(counts, 'remaining');
+}
+
+/**
+ * The one sentence beside the total: how that total splits, said in words. The total itself is
+ * `flowRemaining`, shown as a number of its own, so the sentence does not repeat it.
  */
 export function flowSummary(counts: BoardCounts): string {
   // `countAt`, not `=== null`: a host older than this bundle sends a snapshot with the field
@@ -644,10 +653,7 @@ export function flowSummary(counts: BoardCounts): string {
   if (remaining === 0) return 'Nothing left: every task in this folder is finished.';
   const ready = countAt(counts, 'open') ?? 0;
   const held = (countAt(counts, 'active') ?? 0) + (countAt(counts, 'validating') ?? 0);
-  return (
-    `${remaining} task${remaining === 1 ? '' : 's'} not finished — ` +
-    `${ready} ready to pick up, ${held} in a worker's hands.`
-  );
+  return `${ready} ready to pick up, ${held} in a worker's hands.`;
 }
 
 /**
