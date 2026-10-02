@@ -83,6 +83,5 @@ describe('the other tabs are untouched by it', () => {
     };
     expect(tabBadge('questions', snapshot)).toEqual({ show: true, count: 1, tone: 'prompt' });
     expect(tabBadge('board', snapshot)).toEqual({ show: false, count: 0, tone: 'count' });
-    expect(tabBadge('flow', snapshot)).toEqual({ show: false, count: 0, tone: 'count' });
   });
 });

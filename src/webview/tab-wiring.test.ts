@@ -19,10 +19,9 @@ describe('every tab is wired end to end', () => {
     });
   }
 
-  it('paints the tabs in pipeline order, with the flow board beside the board it redraws', () => {
+  it('paints the tabs in pipeline order, with no Flow entry — Flow sits on the Board', () => {
     expect(NAV_TABS.map(t => t.name)).toEqual([
       'board',
-      'flow',
       'tasks',
       'all',
       'questions',

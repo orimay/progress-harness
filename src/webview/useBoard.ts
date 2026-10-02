@@ -131,13 +131,6 @@ export const NAV_TABS: NavTab[] = [
     badgeTitle: '',
   },
   {
-    name: 'flow',
-    label: 'Flow',
-    title:
-      'The same numbers as the Board, laid out as the path work takes: where it is piling up, and what moves it on. Click a stop to see which tasks are standing there.',
-    badgeTitle: '',
-  },
-  {
     name: 'tasks',
     label: 'Tasks',
     title:

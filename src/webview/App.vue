@@ -17,7 +17,6 @@
   import ErrorBanner from './components/ErrorBanner.vue';
   import FindingsTab from './components/FindingsTab.vue';
   import FolderTabStrip from './components/FolderTabStrip.vue';
-  import FlowTab from './components/FlowTab.vue';
   import ImagePreviewDialog from './components/ImagePreviewDialog.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
@@ -34,7 +33,6 @@
 
   const TAB_COMPONENTS: Record<TabName, unknown> = {
     board: BoardTab,
-    flow: FlowTab,
     tasks: TasksTab,
     all: AllTasksTab,
     questions: QuestionsTab,
