@@ -1,0 +1,8 @@
+#V2
+SELECT parent FROM task:x0btp4vqpjcssgsll2f1; SELECT meta::id(id) AS id, status, sort_order, priority, summary FROM task WHERE parent IS NONE AND status IN ['open','blocked','in_progress'] ORDER BY sort_order DESC LIMIT 5;
+SELECT * FROM task:x0btp4vqpjcssgsll2f1;
+SELECT * OMIT embedding, body, acs FROM task:x0btp4vqpjcssgsll2f1;
+SELECT parent, status, sort_order, priority, rank, state FROM task:x0btp4vqpjcssgsll2f1; SELECT meta::id(id) AS id, status, state, sort_order, summary FROM task WHERE parent IS NONE AND (status ?? state) NOT IN ['done','archived'] ORDER BY sort_order DESC LIMIT 4;
+SELECT meta::id(id) AS id, state, sort_order, priority, summary FROM task WHERE parent IS NONE AND priority IS NONE AND state NOT IN ['done','archived'] ORDER BY sort_order DESC LIMIT 3;
+SELECT meta::id(id) AS id, sort_order, priority FROM task WHERE parent IS NONE AND state NOT IN ['done','archived'] AND priority IS NONE ORDER BY sort_order DESC LIMIT 2;
+SELECT meta::id(id) AS id, sort_order FROM task WHERE parent IS NONE AND state NOT IN ['done','archived'] AND priority IS NONE ORDER BY sort_order DESC LIMIT 1;
