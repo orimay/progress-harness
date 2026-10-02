@@ -28,6 +28,7 @@ const tab = (over: Partial<FolderTab>): FolderTab => ({
   preview: false,
   active: false,
   working: false,
+  supervised: false,
   questions: null,
   ...over,
 });

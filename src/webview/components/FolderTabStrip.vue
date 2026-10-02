@@ -212,6 +212,7 @@
   /** What the tab's status says in words — the dot and badge are only its picture. */
   const statusText = (tab: FolderTab): string => {
     const parts = [tab.working ? 'agent working' : 'no agent working'];
+    if (tab.supervised) parts.push('under supervision');
     if (tab.preview) parts.push('preview — double-click to pin');
     if (tab.questions) parts.push(`${tab.questions} open question${tab.questions > 1 ? 's' : ''}`);
     return parts.join(', ');
@@ -225,7 +226,8 @@
       item: 'group flex items-center shrink-0 rounded-t-lg border border-b-0 max-w-[16rem]',
       tab: 'flex items-center gap-1.5 min-w-0 pl-3 pr-2 py-1.5 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-t-lg',
       name: 'truncate',
-      // SHAPE, not only colour: working is a filled dot, idle a hollow ring.
+      // SHAPE, not only colour: working is a filled dot, idle a hollow ring. A lane under
+      // supervision paints it violet, as that lane's own dot does — whether its worker still runs.
       dot: 'size-2 shrink-0 rounded-full',
       spinner: 'size-3 shrink-0 animate-spin text-sky-300',
       badge: `rounded-full border px-1.5 text-[10px] leading-4 font-semibold ${STATUS_PILL.question}`,
@@ -258,8 +260,12 @@
         true: { dot: STATUS_DOT.active },
         false: { dot: 'border border-zinc-450' },
       },
+      supervised: {
+        true: { dot: STATUS_DOT.supervised },
+      },
     },
-    defaultVariants: { active: false, preview: false, working: false },
+    compoundVariants: [{ working: false, supervised: true, class: { dot: 'border-0' } }],
+    defaultVariants: { active: false, preview: false, working: false, supervised: false },
   });
 
   const ui = uiFn();
@@ -334,7 +340,7 @@
           </svg>
           <span
             v-else
-            :class="ui.dot({ working: tab.working })"
+            :class="ui.dot({ working: tab.working, supervised: tab.supervised })"
             aria-hidden="true"
           />
           <span :class="ui.name({ preview: tab.preview })">{{ tab.name }}</span>

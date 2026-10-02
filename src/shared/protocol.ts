@@ -365,6 +365,8 @@ export interface FolderTab {
   active: boolean;
   /** Whether a worker is running in this folder right now. */
   working: boolean;
+  /** Whether one of this folder's lanes is under supervision (`Snapshot.supervised` there). */
+  supervised: boolean;
   /** Open questions for the user in this folder. Null until the folder has been read once (or
    *  when it has no tracker to read). */
   questions: null | number;

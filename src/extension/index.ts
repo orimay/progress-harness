@@ -4850,11 +4850,13 @@ function tabViews(): FolderTab[] {
   return folderTabs?.views(tabStatus) ?? [];
 }
 
-/** One tab's indicator: a worker running in that folder, and its open questions for the user. */
+/** One tab's indicator: a worker running in that folder, a lane of it under supervision, and its
+ *  open questions for the user. */
 function tabStatus(root: string): TabStatus {
   const s = sessions.get(root);
   return {
     working: s ? claimsHere(s).length > 0 : false,
+    supervised: s ? Object.keys(s.supervised).length > 0 : false,
     questions: s?.openQuestions ?? null,
   };
 }

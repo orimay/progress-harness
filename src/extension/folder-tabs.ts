@@ -60,6 +60,7 @@ export type AddOutcome = (typeof AddOutcome)[keyof typeof AddOutcome];
 /** What a tab's status indicator reads, per folder. */
 export interface TabStatus {
   working: boolean;
+  supervised: boolean;
   questions: null | number;
 }
 

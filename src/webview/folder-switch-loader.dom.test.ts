@@ -25,6 +25,7 @@ const tab = (root: string, active: boolean): FolderTab => ({
   preview: false,
   active,
   working: false,
+  supervised: false,
   questions: null,
 });
 

@@ -17,6 +17,7 @@ const tab = (over: Partial<FolderTab>): FolderTab => ({
   preview: false,
   active: false,
   working: false,
+  supervised: false,
   questions: null,
   ...over,
 });
@@ -186,6 +187,27 @@ describe('the folder tab strip', () => {
     expect(named('apps — agent working, 2 open questions').textContent).toContain('2?');
     expect(named('client — no agent working, 1 open question').textContent).toContain('1?');
     expect(named('idle — no agent working').textContent).not.toContain('?');
+  });
+
+  // The tab's dot is the folder's lane dot in small: violet while a lane is under supervision —
+  // even once that lane's worker has ended — green while a worker runs, a hollow ring when idle.
+  it('paints its dot violet when a lane is under supervision, green when working, a ring when idle', () => {
+    mount([
+      tab({ root: '/w/watched', name: 'watched', active: true, supervised: true }),
+      tab({ root: '/w/busy', name: 'busy', working: true }),
+      tab({ root: '/w/idle', name: 'idle' }),
+    ]);
+    const dot = (name: RegExp) =>
+      screen.getByRole('tab', { name }).querySelector('[aria-hidden="true"]')!.classList;
+    expect([...dot(/^watched/)]).toContain('bg-violet-400');
+    expect([...dot(/^watched/)]).not.toContain('bg-emerald-400');
+    expect([...dot(/^busy/)]).toContain('bg-emerald-400');
+    expect([...dot(/^busy/)]).not.toContain('bg-violet-400');
+    expect([...dot(/^idle/)]).toEqual(expect.arrayContaining(['border', 'border-zinc-450']));
+    expect([...dot(/^idle/)].some(c => c.startsWith('bg-'))).toBe(false);
+    expect(screen.getByRole('tab', { name: /^watched/ }).getAttribute('aria-label')).toBe(
+      'watched — no agent working, under supervision',
+    );
   });
 
   it('moves focus between tabs with the arrow keys, wrapping at the ends', async () => {
