@@ -66,6 +66,7 @@ import {
   type SweepPlan,
   transcriptPrompts,
 } from './db/transcript.ts';
+import { orphansSince, readProcessTable, stopLeftovers } from '../extension/run-descendants.ts';
 import { countsStatusLine, orchestrationState, progressSince, shortId } from './display.ts';
 import { readLiveLane } from './live-lane.ts';
 import { askSocket, type BrokerReply, type BrokerRequest, MCP_SOCKET_ENV } from './mcp-broker.ts';
@@ -725,6 +726,48 @@ async function main(): Promise<void> {
       clearStopRequest(root);
       console.log('graceful stop CLEARED — lanes are spawned as normal again.');
     }
+    throw new ExitSignal(0);
+  }
+
+  // LEFTOVER PROCESSES (`extension/run-descendants.ts`). A worker's `nohup yes &` re-parents before
+  // the host ever samples it, so the validator lists what nobody owns since the worker began and
+  // stops what that worker left. Same table reader on every OS; the signal is Node's own.
+  if (cmd === 'procs') {
+    const kill = CLI.argv[3] === 'kill';
+    const flag = CLI.argv.indexOf('--since');
+    const since = flag === -1 ? Date.now() - 24 * 3_600_000 : Date.parse(CLI.argv[flag + 1] ?? '');
+    const rows = await readProcessTable();
+    if (!rows) {
+      console.log('procs: the process table could not be read.');
+      throw new ExitSignal(1);
+    }
+    if (Number.isNaN(since)) {
+      console.log('procs: --since takes a time, e.g. --since 2026-10-01T18:12Z.');
+      throw new ExitSignal(1);
+    }
+    if (kill) {
+      const asked = CLI.argv.slice(4).map(Number).filter(Number.isInteger);
+      // Only an orphan can be stopped here: this is not a way to kill a live worker or the host.
+      const orphans = orphansSince(rows, 0);
+      const targets = orphans.filter(row => asked.includes(row.pid));
+      const stopped = stopLeftovers(targets);
+      const refused = asked.filter(pid => !targets.some(row => row.pid === pid));
+      console.log(
+        `procs: stopped ${stopped.length ? stopped.join(', ') : 'nothing'}` +
+          (refused.length ? `; not an orphan, left alone: ${refused.join(', ')}` : '') +
+          '.',
+      );
+      throw new ExitSignal(0);
+    }
+    const orphans = orphansSince(rows, since);
+    console.log(
+      orphans.length === 0
+        ? 'procs: no orphaned process started in that window.'
+        : [
+            'procs: orphaned processes (parent gone) started in that window — stop the ones the worker left with `guide procs kill <pid>...`; leave the user\'s own apps:',
+            ...orphans.map(row => `  ${row.pid}  ${row.started}  ${row.command.slice(0, 200)}`),
+          ].join('\n'),
+    );
     throw new ExitSignal(0);
   }
 

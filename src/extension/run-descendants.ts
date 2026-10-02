@@ -39,14 +39,62 @@ export function parseProcessTable(out: string): ProcRow[] {
   return rows;
 }
 
-/** The whole process table, or null when `ps` could not be read (never "no processes"). */
+/** Windows has no `ps`, and Node no process listing: one CIM query, one row per process, the
+ *  start time as UTC ISO so it reads like `lstart` does — compared raw, parsed by `startedMs`. */
+const WIN_TABLE =
+  'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().ToString(\'yyyy-MM-ddTHH:mm:ssZ\')) $($_.CommandLine)" }';
+
+const WIN_ROW = /^\s*(\d+)\s+(\d+)\s+(\d{4}-\d\d-\d\dT[\d:]+Z)\s?(.*)$/;
+
+export function parseWindowsTable(out: string): ProcRow[] {
+  const rows: ProcRow[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    const m = WIN_ROW.exec(line);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3], command: m[4] });
+  }
+  return rows;
+}
+
+/** The whole process table, or null when it could not be read (never "no processes"). */
 export function readProcessTable(): Promise<null | ProcRow[]> {
+  const win = process.platform === 'win32';
   return new Promise(resolve => {
     execFile(
-      'ps',
-      ['-axo', 'pid=,ppid=,lstart=,command='],
-      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 5_000 },
-      (err, out) => resolve(err ? null : parseProcessTable(out)),
+      win ? 'powershell.exe' : 'ps',
+      win ? ['-NoProfile', '-NonInteractive', '-Command', WIN_TABLE] : ['-axo', 'pid=,ppid=,lstart=,command='],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: win ? 15_000 : 5_000 },
+      (err, out) => resolve(err ? null : win ? parseWindowsTable(out) : parseProcessTable(out)),
+    );
+  });
+}
+
+/** When a row's process started, in ms — `lstart` is local time, the Windows form is UTC. */
+export function startedMs(row: ProcRow): number {
+  return Date.parse(row.started);
+}
+
+/** The OS's own services: launchd starts them all day, and no worker ever does. */
+const OS_OWNED = /^(\/System\/|\/usr\/libexec\/|\/usr\/sbin\/|\/sbin\/|[A-Z]:\\Windows\\)/i;
+
+/**
+ * Processes nobody owns any more, started at or after `since`: the parent is gone, or is the init
+ * process / a user-session reaper that adopted it. This is where `nohup yes &` from a worker's Bash
+ * call ends up — re-parented before the host's 3 s sample ever sees it as the worker's. The user's
+ * own apps land here too, so this is a list for a reader to judge, never something to kill blind.
+ * A parent younger than its child is a recycled pid: the real parent is gone.
+ */
+export function orphansSince(rows: ProcRow[], since: number, self = process.pid): ProcRow[] {
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  return rows.filter(row => {
+    if (row.pid === self || row.pid <= 4) return false;
+    const at = startedMs(row);
+    if (!(at >= since) || outlivesRun(row.command) || OS_OWNED.test(row.command)) return false;
+    const parent = byPid.get(row.ppid);
+    return (
+      row.ppid <= 1 ||
+      parent === undefined ||
+      startedMs(parent) > at ||
+      /(^|\/)(launchd|init|systemd)(\s|$)/.test(parent.command)
     );
   });
 }
