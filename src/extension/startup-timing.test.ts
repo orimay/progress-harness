@@ -33,4 +33,30 @@ describe('own blocks on the startup line', () => {
     expect(max).toBeLessThan(300);
     expect(line).toMatch(/event loop delay max \d+ ms/);
   });
+
+  it('keeps its total under the wall time when the meter starts inside a callback', async () => {
+    setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
+    const begun = performance.now();
+    // VS Code calls `activate()` from inside one of its own callbacks, whose end the hook then sees
+    // without its start.
+    await new Promise<void>(resolve =>
+      setImmediate(() => {
+        ownTime(() => {
+          startupBegin();
+          setTimeout(() => busy(30), 5);
+        });
+        resolve();
+      }),
+    );
+    for (let i = 0; i < 5; i++) {
+      setTimeout(() => busy(40), 1);
+      await tick(60);
+    }
+    startupEnd('done');
+    const wall = performance.now() - begun;
+    const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
+    const total = Number(/own blocks .* total (\d+) ms/.exec(line)?.[1]);
+    expect(Number(/own blocks max (\d+) ms/.exec(line)?.[1])).toBeLessThan(40);
+    expect(total).toBeLessThan(wall);
+  });
 });
