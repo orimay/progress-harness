@@ -33,7 +33,13 @@ import { isRetryableConflict } from './db/conflict.ts';
 import { insertContext, linkContext, supersedeContext } from './db/context.ts';
 import { connectDb, findProjectRoot } from './db/daemon.ts';
 import { createMemDb } from './db/engine.ts';
-import { clearChangeBell, clearStopRequest, requestStop, stopRequested } from './db/guide-dir.ts';
+import {
+  clearChangeBell,
+  clearStopRequest,
+  hasGuideDir,
+  requestStop,
+  stopRequested,
+} from './db/guide-dir.ts';
 import {
   appendMessageToTask,
   captureUserWords,
@@ -622,6 +628,40 @@ async function logMcpAnswer(task: string, req: BrokerRequest, reply: BrokerReply
   } finally {
     await db.close();
   }
+}
+
+/** Pages that only read. Pointed at a folder with no tracker they have nothing to read, so they
+ *  must not reach `connectForCli`, which creates `.guide` and starts a daemon there. */
+const READ_ONLY_PAGES = new Set([
+  'show',
+  'questions',
+  'expiring',
+  'order',
+  'next',
+  'search',
+  'context',
+  'chain',
+  'thoughts',
+  'session-status',
+]);
+
+/** A read-only page aimed at a folder without `.guide` says so and exits 1, writing nothing. */
+function refuseReadOnlyWithoutTracker(request: string | undefined): void {
+  if (process.env.GUIDE_ENGINE === 'mem' || request === undefined) return;
+  let page: unknown;
+  try {
+    page = (JSON.parse(request) as { page?: unknown }).page;
+  } catch {
+    return;
+  }
+  if (typeof page !== 'string' || !READ_ONLY_PAGES.has(page)) return;
+  const root = process.env.GUIDE_DB_DIR ?? findProjectRoot();
+  if (hasGuideDir(root)) return;
+  console.log(
+    `No tracker exists at ${root} (no .guide folder), so "${page}" has nothing to read. ` +
+      'Task in another folder: run with GUIDE_DB_DIR=<that folder>.',
+  );
+  throw new ExitSignal(1);
 }
 
 async function connectForCli(): Promise<Surreal> {
@@ -1293,6 +1333,7 @@ async function main(): Promise<void> {
     );
     throw new ExitSignal(1);
   }
+  refuseReadOnlyWithoutTracker(requests[0]);
   const db = await connectForCli();
   let code = 0;
   const chained = process.env.GUIDE_ENGINE === 'mem';
