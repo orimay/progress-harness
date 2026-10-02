@@ -98,6 +98,8 @@ interface SeedTask {
     triaging?: boolean;
     /** Linked to this task, as `messageTexts` are — a linked message whose id a request can name. */
     linked?: boolean;
+    /** With `finding`: parked WHILE WORKING ON this task, as `park` with "task" records it. */
+    foundDuring?: boolean;
   }[];
   answer?: string;
   tags?: string[];
@@ -388,8 +390,13 @@ async function seedFromFile(db: Surreal, path: string): Promise<void> {
     for (const fm of fixedMessages ?? []) {
       const prev = await latestMessage(db);
       await db.query(
-        `CREATE type::record($mid) SET text = $text, ${fm.finding === true ? "author = 'agent', finding_kind = 'bug'" : "author = 'user'"}${prev ? ', prev = $prev' : ''}`,
-        { mid: `message:${fm.id}`, text: fm.text, ...(prev ? { prev: prev.id } : {}) },
+        `CREATE type::record($mid) SET text = $text, ${fm.finding === true ? "author = 'agent', finding_kind = 'bug'" : "author = 'user'"}${prev ? ', prev = $prev' : ''}${fm.foundDuring === true ? ', task_context = $task_context' : ''}`,
+        {
+          mid: `message:${fm.id}`,
+          text: fm.text,
+          ...(prev ? { prev: prev.id } : {}),
+          ...(fm.foundDuring === true ? { task_context: created.id } : {}),
+        },
       );
       if (fm.processed === true) {
         await markMessageAddressed(db, new RecordId('message', fm.id));

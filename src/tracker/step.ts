@@ -5221,12 +5221,25 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     tags: capTags,
     files: normalizeFiles(stepProjectRoot(), state.files ?? []),
     ...(state.constraints ? { dx_notes: `Constraints: ${state.constraints}` } : {}),
+    // A follow-up spawned by a live task is its subtask. One filed after the origin finished stays
+    // a root: as a child it would reopen work the user already accepted (`insertTask` reopens a
+    // done parent).
+    ...(origin && origin.state !== 'done' && origin.state !== 'archived'
+      ? { parent: origin.id }
+      : {}),
   });
   if (state.duplicateAction === 'link' && state.duplicateTarget) {
     const target = await findTaskByShortId(db, String(state.duplicateTarget).replace(/^task:/, ''));
     if (target) await addRelated(db, created.id, target.id);
   }
-  const followUpLine = await linkFollowUp(db, created.id, origin);
+  const followUpLine = [
+    await linkFollowUp(db, created.id, origin),
+    created.parent && origin
+      ? `  Filed as subtask of ${shortId(origin.id)}. Its own work done, it completes with "subtreeOwned": false.`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join('\n');
   const capPropMatches = await offerTagPropagation(db, capTags, capBeforeTags);
   if (capPropMatches.length > 0) {
     console.log(clampVerdict(`✓ ${shortId(created.id)} "${orderText(created)}"`));
@@ -13841,9 +13854,11 @@ const HELP_TOPICS: Record<string, string> = {
     'nothing else is accepted; bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
     "Use when you spot work that user didn't directly ask for, or when splitting large task.\n" +
     'FOLLOW-UP WORK for task you are on? Add "followUpOf":"<that task id>": new task is\n' +
-    'linked to every message that task carries, so each message\'s fulfillment board lists it and\n' +
-    'waits for it. Leave "followUpOf" off only for work unrelated to those messages — or park it\n' +
-    '({"page":"park"}) when it is finding for user to approve rather than work to file.\n' +
+    'its subtask (root when that task is already done), linked to every message it carries, so\n' +
+    'each message\'s fulfillment board lists it and waits for it. Complete your own task with\n' +
+    '"subtreeOwned": false so the follow-up does not hold it up. Leave "followUpOf" off only\n' +
+    'for work unrelated to those messages — or park it ({"page":"park"}) when it is finding\n' +
+    'for user to approve rather than work to file.\n' +
     'Prose is rendered as markdown for human reader, same as extract: {"help":"writing"}.\n' +
     '"confirm":true is NOT always last step: if duplicate check surfaces candidate,\n' +
     'payload carrying only "confirm":true is not honoured — candidates are reprinted and\n' +
@@ -14221,9 +14236,9 @@ const HELP_TOPICS: Record<string, string> = {
     'It is NOT standalone filing: new task is CHILD, and its parent cannot complete\n' +
     'while it is unfinished. Use extend only for work parent genuinely owns. Follow-up work\n' +
     'user\'s request still needs, but that must not hold up parent, goes to\n' +
-    '{"page":"capture"} with "followUpOf":"<this task id>" — root task linked to this task\'s\n' +
-    'messages, so their fulfillment waits for it. Finding unrelated to those messages goes to\n' +
-    '{"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
+    '{"page":"capture"} with "followUpOf":"<this task id>" — subtask linked to this task\'s\n' +
+    'messages, which this task completes past with "subtreeOwned": false. Finding unrelated\n' +
+    'to those messages goes to {"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
     'Before calling this on "extend X" ask: resolve X to task(s) it already has, don\'t\n' +
     'guess new one. If you know (or can find) message that first raised X, check what it\n' +
     'already spawned: {"page":"chain","message":"<that msg id>","depth":0} lists its linked\n' +
