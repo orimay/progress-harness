@@ -129,3 +129,34 @@ body {
    clickable and was not. Criteria are numbered AND marked in TaskRow.vue now — the mark is a real
    element with its own state, tooltip and screen-reader word, not a ::before glyph — so the rule
    still has no users. */
+
+/* THE FLOW TAB'S HOVER CARD, placed by the browser. `.flow-hover-anchor` is a fixed box FlowTab
+   lays over the hovered stop's on-screen rect; the card hangs off it to the right, else below,
+   else above — `margin` keeps it 8px off the stop and off the window edge, and the height caps
+   keep it inside the window, scrolling what does not fit. Below and above span the whole width:
+   measured in Chrome 154, a 380px-wide panel has no room for the card from the stop's left edge
+   to the window's, so a narrower area made every fallback fail and the card fell over the stop. */
+.flow-hover-anchor {
+  position: fixed;
+  anchor-name: --flow-hover-stop;
+  pointer-events: none;
+}
+.flow-hover-card {
+  position: fixed;
+  position-anchor: --flow-hover-stop;
+  position-area: right span-bottom;
+  position-try-fallbacks: flip-block, --flow-hover-below, --flow-hover-above;
+  margin: 8px;
+  max-height: min(420px, calc(100vh - 16px));
+  overflow-y: auto;
+}
+/* Below or above the stop, the card shrinks to the room there; under 160px below is too cramped. */
+@position-try --flow-hover-below {
+  position-area: bottom span-all;
+  max-height: min(420px, calc(100% - 16px));
+  min-height: 160px;
+}
+@position-try --flow-hover-above {
+  position-area: top span-all;
+  max-height: min(420px, calc(100% - 16px));
+}

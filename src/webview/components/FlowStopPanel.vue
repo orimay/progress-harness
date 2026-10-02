@@ -40,8 +40,9 @@
     variants: {
       // A floating panel sits OVER the graph, so the wash the pinned one is drawn with would let the
       // arrows show through it: the same token, filled solid and lifted, and edged in its stop's hue.
+      // Placed and capped in height by `.flow-hover-card` (`style.css`); it scrolls past the cap.
       floating: {
-        true: { root: 'bg-zinc-900 shadow-lg shadow-black/40 w-72' },
+        true: { root: 'flow-hover-card bg-zinc-900 shadow-lg shadow-black/40 w-72' },
         false: { root: 'w-full lg:w-64 shrink-0 max-h-48 lg:max-h-none' },
       },
     },

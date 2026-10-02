@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BoardAgent, BoardTask } from '../shared/protocol.ts';
 import FlowStopPanel from './components/FlowStopPanel.vue';
@@ -94,6 +96,34 @@ describe('the stop panel', () => {
     for (const cls of STATUS_BORDER.blocked.split(' ')) expect(panel.className).toContain(cls);
     expect(panel.className).toContain('rounded-xl');
     expect(panel.className).not.toContain('border-zinc-800/70');
+  });
+
+  // No layout in happy-dom, so the placement is read from the stylesheet the webview ships; what
+  // those rules do in a real browser was measured in Chrome (task nfwm4s2h9d4twn9cqqp1's log).
+  it('floats anchored to the stop, right of it, else below, else above, scrolling past its cap', () => {
+    render(FlowStopPanel, {
+      props: { data: data('active', []), agents: [], floating: true },
+    });
+    expect(screen.getByRole('complementary').classList).toContain('flow-hover-card');
+
+    const css = readFileSync(resolve(import.meta.dirname, 'style.css'), 'utf8');
+    const rule = (selector: string) => {
+      const m = css.match(new RegExp(`${selector.replace(/[.-]/g, '\\$&')}\\s*\\{([^}]*)\\}`));
+      if (!m?.[1]) throw new Error(`no rule for ${selector}`);
+      return m[1].replace(/\s+/g, ' ');
+    };
+    expect(rule('.flow-hover-anchor')).toContain('anchor-name: --flow-hover-stop;');
+    const card = rule('.flow-hover-card');
+    expect(card).toContain('position-anchor: --flow-hover-stop;');
+    expect(card).toContain('position-area: right span-bottom;');
+    expect(card).toContain('position-try-fallbacks: flip-block, --flow-hover-below, --flow-hover-above;');
+    expect(card).toContain('max-height: min(420px, calc(100vh - 16px));');
+    expect(card).toContain('overflow-y: auto;');
+    expect(rule('@position-try --flow-hover-below')).toContain('position-area: bottom span-all;');
+    expect(rule('@position-try --flow-hover-above')).toContain('position-area: top span-all;');
+    for (const at of ['below', 'above']) {
+      expect(rule(`@position-try --flow-hover-${at}`)).toContain('max-height: min(420px, calc(100% - 16px));');
+    }
   });
 
   it('hands the parked stop to the Questions tab', async () => {
