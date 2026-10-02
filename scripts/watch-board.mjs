@@ -17,7 +17,7 @@
  * see AGENTS.md § "Watching the Board live" for the full story.
  */
 import { execFileSync, execSync, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +35,9 @@ if (NODE_MAJOR < 22) {
 const HERE = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
-  return i > 0 ? process.argv[i + 1] : dflt;
+  if (i > 0) return process.argv[i + 1];
+  const joined = process.argv.find(a => a.startsWith(`--${name}=`));
+  return joined === undefined ? dflt : joined.slice(name.length + 3);
 };
 
 /** A workspace this script made itself is torn down on exit; one passed in is left alone. */
@@ -54,7 +56,12 @@ try {
 }
 
 // Trap 11+12: Seed workspace with fake profile to avoid real agent spawns
+// A passed-in workspace gets back exactly what it held before: the seeded file is removed, or the
+// user's own settings are restored, on every exit path.
 const settingsDir = resolve(WORKSPACE, '.vscode');
+const settingsFile = resolve(settingsDir, 'settings.json');
+const hadSettingsDir = existsSync(settingsDir);
+const priorSettings = existsSync(settingsFile) ? readFileSync(settingsFile) : undefined;
 execSync(`mkdir -p "${settingsDir}"`);
 const settings = {
   'progressHarness.profiles': [{ name: 'fake', backend: 'opencode', models: ['fake-model'] }],
@@ -64,7 +71,7 @@ const settings = {
   ],
   'progressHarness.opencodeBin': '/usr/bin/false',
 };
-writeFileSync(resolve(settingsDir, 'settings.json'), JSON.stringify(settings, null, 2));
+writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
 
 // Trap 9: The binary is named `Code`, not `Electron`
 // Trap 2: Must unset ELECTRON_RUN_AS_NODE or VS Code complains about --user-data-dir
@@ -143,6 +150,18 @@ const cleanup = () => {
       execFileSync('pkill', ['-f', `surrealkv:${WORKSPACE}`]);
     } catch {
       /* nothing left to stop */
+    }
+  }
+
+  if (!OWN_WORKSPACE) {
+    try {
+      if (priorSettings === undefined) {
+        rmSync(hadSettingsDir ? settingsFile : settingsDir, { recursive: true, force: true });
+      } else {
+        writeFileSync(settingsFile, priorSettings);
+      }
+    } catch {
+      /* best effort — the cleanup path never fails the run */
     }
   }
 
