@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/vue
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import type { BoardGuidanceEntry, BoardSnapshot } from '../shared/protocol.ts';
-import { EMPTY_BOARD } from '../shared/empty-board.ts';
+import { EMPTY_BOARD as BLANK } from '../shared/empty-board.ts';
 
 const posted: { type: string; id: string; text?: string; [key: string]: unknown }[] = [];
 vi.stubGlobal('acquireVsCodeApi', () => ({
@@ -31,6 +31,10 @@ const index: BoardGuidanceEntry[] = [
   { id: 't3iuo3i', tags: ['mobile-app/ui'], text: 'We strive for the best UI/UX/DX/AX ever possible' },
 ];
 
+/** The folder the tab is pointed at; its index answers carry it. */
+const ROOT = '/work/a';
+const EMPTY_BOARD: BoardSnapshot = { ...BLANK, root: ROOT };
+
 const tagRow = (tag: string) =>
   within(screen.getByRole('list', { name: 'Guidance by tag' }))
     .getAllByRole('listitem')
@@ -44,7 +48,7 @@ beforeEach(async () => {
   boardReady.value = true;
   view = mount();
   expect(posted.at(-1)?.type).toBe('loadGuidance');
-  acceptGuidance({ type: 'guidance', entries: index });
+  acceptGuidance({ type: 'guidance', root: ROOT, entries: index });
   await nextTick();
 });
 afterEach(() => {
@@ -84,33 +88,34 @@ describe('the Guidance tab', () => {
     expect(rules[1].textContent).toContain('The reason says why.');
   });
 
-  it('lists an entry filed under two tags under each of them, with both tags on it', async () => {
+  it('lists an entry filed under two tags under each of them, naming only the other tag', async () => {
     const both: BoardGuidanceEntry = {
       id: 'tboth01',
       tags: ['mobile-app/ui', 'a11y'],
       text: 'Touch targets are 44px or larger\nEvery tappable control is at least 44 by 44 pixels.',
     };
-    acceptGuidance({ type: 'guidance', entries: [...index, both] });
+    acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, both] });
     await nextTick();
 
-    for (const tag of ['a11y', 'mobile-app/ui']) {
+    for (const [tag, other] of [['a11y', 'mobile-app/ui'], ['mobile-app/ui', 'a11y']]) {
       const rule = within(screen.getByRole('list', { name: `Rules under ${tag}` }))
         .getAllByRole('listitem')
         .find(li => li.getAttribute('data-guidance-id') === 'tboth01');
       expect(rule, tag).toBeDefined();
-      const tags = within(rule!).getByRole('list', { name: 'Tags of Touch targets are 44px or larger' });
-      expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual([
-        'mobile-app/ui',
-        'a11y',
-      ]);
+      const tags = within(rule!).getByRole('list', { name: 'Also under, for Touch targets are 44px or larger' });
+      expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual(['Also under', other]);
     }
+    const single = within(screen.getByRole('list', { name: 'Rules under mobile-app/ui' }))
+      .getAllByRole('listitem')
+      .find(li => li.getAttribute('data-guidance-id') === 't3iuo3i')!;
+    expect(within(single).queryByRole('list', { name: /^Also under/ })).toBeNull();
     expect(tagRow('a11y')!.querySelector('summary')!.textContent).toContain('1 rule');
     expect(tagRow('mobile-app/ui')!.querySelector('summary')!.textContent).toContain('2 rules');
   });
 
   it('asks to confirm a multi-tag removal only under the tag it was clicked in', async () => {
     const both: BoardGuidanceEntry = { id: 'tboth01', tags: ['mobile-app/ui', 'a11y'], text: 'Touch targets\n44px.' };
-    acceptGuidance({ type: 'guidance', entries: [...index, both] });
+    acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, both] });
     await nextTick();
     const under = (tag: string) =>
       within(screen.getByRole('list', { name: `Rules under ${tag}` }))
@@ -146,6 +151,7 @@ describe('the Guidance tab', () => {
     expect(posted.map(m => m.type)).toEqual(['loadGuidance']);
     acceptGuidance({
       type: 'guidance',
+      root: ROOT,
       entries: [...index, { id: 'tnew001', tags: ['test'], text: 'Tests are black-box only\nAssert what a caller observes, never internals.' }],
     });
     await nextTick();
@@ -164,6 +170,22 @@ describe('the Guidance tab', () => {
     expect((screen.getByLabelText('Guidance for agents') as HTMLTextAreaElement).value).toBe('Prefer small commits');
   });
 
+  it("drops the left folder's index at once, and its late answer, and reads the new folder's", async () => {
+    expect(tagRow('mobile-app/ui')).toBeDefined();
+    posted.length = 0;
+    await view.rerender({ snapshot: { ...EMPTY_BOARD, root: '/work/b' } });
+    expect(posted.map(m => m.type)).toEqual(['loadGuidance']);
+    expect(screen.queryByRole('list', { name: 'Guidance by tag' })).toBeNull();
+    // The answer to the read made while the board still showed folder a lands after the switch.
+    acceptGuidance({ type: 'guidance', root: ROOT, entries: index });
+    await nextTick();
+    expect(screen.queryByRole('list', { name: 'Guidance by tag' })).toBeNull();
+    acceptGuidance({ type: 'guidance', root: '/work/b', entries: [{ id: 'tb00001', tags: ['folder-b'], text: 'A rule of b' }] });
+    await nextTick();
+    expect(tagRow('folder-b')).toBeDefined();
+    expect(tagRow('mobile-app/ui')).toBeUndefined();
+  });
+
   describe('editing an entry', () => {
     const WORDS = 'all testing is black-box only, and every button needs a label';
     const linked: BoardGuidanceEntry[] = [
@@ -176,7 +198,7 @@ describe('the Guidance tab', () => {
         .find(li => li.getAttribute('data-guidance-id') === id)!;
 
     beforeEach(async () => {
-      acceptGuidance({ type: 'guidance', entries: [...index, ...linked] });
+      acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, ...linked] });
       await nextTick();
     });
 
@@ -209,7 +231,7 @@ describe('the Guidance tab', () => {
 
     it('edits one rule\'s tags, title and text directly', async () => {
       await fireEvent.click(within(rule('a11y', 'tlink02')).getByRole('button', { name: 'Edit' }));
-      await fireEvent.update(screen.getByLabelText('Tags, comma-separated'), 'a11y, mobile-app/ui');
+      await fireEvent.update(screen.getByLabelText('This rule\'s tags, comma-separated'), 'a11y, mobile-app/ui');
       await fireEvent.update(screen.getByLabelText('Title'), 'Buttons are labelled');
       await fireEvent.update(screen.getByLabelText('Rule'), 'Every button has an accessible name.');
       await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -224,7 +246,7 @@ describe('the Guidance tab', () => {
 
     it('keeps the form open and shows the refusal inline when a direct edit is refused', async () => {
       await fireEvent.click(within(rule('test', 'tlink01')).getByRole('button', { name: 'Edit' }));
-      await fireEvent.update(screen.getByLabelText('Tags, comma-separated'), 'tests');
+      await fireEvent.update(screen.getByLabelText('This rule\'s tags, comma-separated'), 'tests');
       await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
       acceptHostMessage({
         type: 'intentFailed',
@@ -235,13 +257,74 @@ describe('the Guidance tab', () => {
       await nextTick();
 
       expect(within(rule('test', 'tlink01')).getByRole('alert').textContent).toContain('reuse it');
-      expect((screen.getByLabelText('Tags, comma-separated') as HTMLInputElement).value).toBe('tests');
+      expect((screen.getByLabelText('This rule\'s tags, comma-separated') as HTMLInputElement).value).toBe('tests');
     });
 
     it('offers only the direct edit for an entry with no source message', async () => {
       await fireEvent.click(within(rule('tracker/topic-index', 't6crx79')).getByRole('button', { name: 'Edit' }));
       expect(screen.queryByLabelText('Your original words')).toBeNull();
       expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Blind-judge incidents: read blindReason first');
+    });
+  });
+
+  describe('a tag heading', () => {
+    const ui: BoardGuidanceEntry[] = [
+      { id: 'ttew3ii', tags: ['phone-app/ui'], text: 'Thumb reach\nPrimary controls sit low.', source: { id: 'm2', text: 'thumbs' } },
+      { id: 'ttbj39r', tags: ['phone-app/ui', 'all-work'], text: 'Best experience\nPick the best option.' },
+    ];
+    const group = () => tagRow('phone-app/ui')!;
+
+    beforeEach(async () => {
+      acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, ...ui] });
+      await nextTick();
+    });
+
+    it('says where its tag came from, on hover and in the open group', () => {
+      const origin = 'Tag “phone-app/ui”, 1 of its 2 rules filed by an agent from guidance you sent, the rest directly.';
+      expect(group().querySelector('summary span')!.getAttribute('title')).toContain(origin);
+      expect(group().querySelector('[data-guidance-origin]')!.textContent).toContain(origin);
+      expect(tagRow('all-work')!.querySelector('[data-guidance-origin]')!.textContent).toContain('Built-in scope “all-work”');
+    });
+
+    it('renames the tag, and keeps the name and says why when it is refused', async () => {
+      await fireEvent.click(within(group()).getByRole('button', { name: 'Rename tag' }));
+      await fireEvent.update(within(group()).getByLabelText('New tag name'), 'Mobile UI');
+      await fireEvent.click(within(group()).getByRole('button', { name: 'Rename' }));
+      expect(posted.at(-1)).toMatchObject({ type: 'renameGuidanceTag', from: 'phone-app/ui', to: 'Mobile UI' });
+      acceptHostMessage({ type: 'intentFailed', id: posted.at(-1)!.id, message: 'Not renamed: "Mobile UI" is not a valid new tag' });
+      await nextTick();
+      await nextTick();
+      expect(within(group()).getByRole('alert').textContent).toContain('not a valid new tag');
+      expect((within(group()).getByLabelText('New tag name') as HTMLInputElement).value).toBe('Mobile UI');
+
+      await fireEvent.update(within(group()).getByLabelText('New tag name'), 'mobile-app/ui');
+      await fireEvent.click(within(group()).getByRole('button', { name: 'Rename' }));
+      acceptHostMessage({ type: 'intentSettled', id: posted.at(-1)!.id });
+      await nextTick();
+      await nextTick();
+      expect(within(group()).queryByLabelText('New tag name')).toBeNull();
+    });
+
+    it('files a rule of the user\'s own under the tag', async () => {
+      await fireEvent.click(within(group()).getByRole('button', { name: 'Add rule' }));
+      await fireEvent.update(within(group()).getByLabelText('New rule title'), 'Dark mode first');
+      await fireEvent.update(within(group()).getByLabelText('New rule'), 'Every screen is designed dark.');
+      await fireEvent.click(within(group()).getByRole('button', { name: 'Add rule' }));
+      expect(posted.at(-1)).toMatchObject({
+        type: 'addGuidanceRule',
+        tag: 'phone-app/ui',
+        text: 'Dark mode first\nEvery screen is designed dark.',
+      });
+    });
+
+    it('marks a built-in scope heading as one, and leaves a subject tag heading unmarked', () => {
+      expect(within(tagRow('all-work')!.querySelector('summary')!).getByText('Built-in scope')).toBeTruthy();
+      expect(within(group().querySelector('summary')!).queryByText('Built-in scope')).toBeNull();
+    });
+
+    it('offers add-rule but no rename under a built-in scope', () => {
+      expect(within(tagRow('all-work')!).getAllByRole('button', { name: 'Add rule' })).toHaveLength(1);
+      expect(within(tagRow('all-work')!).queryByRole('button', { name: 'Rename tag' })).toBeNull();
     });
   });
 });

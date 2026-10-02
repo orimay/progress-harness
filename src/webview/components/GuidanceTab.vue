@@ -6,12 +6,22 @@
   import { sendTracked } from '../bridge';
   import {
     entryBody,
+    entryScopes,
     entryTitle,
+    exclusiveScope,
+    filterGuidance,
+    GUIDANCE_SCOPES,
+    type GuidanceFilter,
     groupGuidance,
     guidanceEntries,
     guidanceFailure,
     guidanceStatus,
     loadGuidance,
+    ruleText,
+    scopeLabel,
+    SUBJECT_SCOPE,
+    subjectTags,
+    tagOrigin,
   } from '../guidance';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { autoGrow } from '../textbox';
@@ -27,14 +37,18 @@
 
   // Read on mount, not on `boardReady`: the index is its own read, and the board's first snapshot
   // can still be pending while the tracker already answers this.
-  onMounted(loadGuidance);
+  const root = computed(() => props.snapshot.root ?? null);
+  const load = () => loadGuidance(root.value);
+  onMounted(load);
   // Kept alive between visits: coming back re-reads, since a worker may have filed a rule since.
   onActivated(() => {
-    if (guidanceStatus.value === 'loaded') loadGuidance();
+    if (guidanceStatus.value === 'loaded') load();
   });
   watch(boardReady, ready => {
-    if (ready && guidanceStatus.value !== 'loaded') loadGuidance();
+    if (ready && guidanceStatus.value !== 'loaded') load();
   });
+  // Another folder's index is not this one's: a switch reads the new folder's.
+  watch(root, load);
 
   /** Guidance sent from here that triage has not filed yet. */
   const pending = computed(() => (props.snapshot.inbox ?? []).filter(m => m.guidance));
@@ -42,13 +56,25 @@
   watch(
     () => pending.value.map(m => m.id),
     (now, before) => {
-      if (before.some(id => !now.includes(id))) loadGuidance();
+      if (before.some(id => !now.includes(id))) load();
     },
   );
 
-  const groups = computed(() => groupGuidance(guidanceEntries.value));
+  /** Which scope the index shows — every entry, or only those one scope reaches. */
+  const filter = ref<GuidanceFilter>('all');
+  const filters: { value: GuidanceFilter; label: string; hint: string }[] = [
+    { value: 'all', label: 'All', hint: 'Every rule agents are given.' },
+    ...GUIDANCE_SCOPES.map(s => ({ value: s.tag, label: s.label, hint: s.hint })),
+    { value: 'subject', label: SUBJECT_SCOPE.label, hint: SUBJECT_SCOPE.hint },
+  ];
+  const groups = computed(() => groupGuidance(filterGuidance(guidanceEntries.value, filter.value)));
 
   const draft = ref('');
+  /** Scope tags picked for the guidance being written; none = the agent files it by subject. */
+  const draftScope = ref<string[]>([]);
+  watch(draftScope, (now, before) => {
+    draftScope.value = exclusiveScope(now, before);
+  });
   const draftRef = ref<HTMLTextAreaElement | null>(null);
   const sending = ref(false);
   const sendFailure = ref<null | string>(null);
@@ -59,8 +85,13 @@
     sending.value = true;
     sendFailure.value = null;
     try {
-      await sendTracked({ type: 'addGuidance', text: draft.value });
+      await sendTracked({
+        type: 'addGuidance',
+        text: draft.value,
+        ...(draftScope.value.length > 0 ? { scope: [...draftScope.value] } : {}),
+      });
       draft.value = '';
+      draftScope.value = [];
       autoGrow(draftRef.value);
     } catch (err) {
       sendFailure.value = err instanceof Error ? err.message : String(err);
@@ -94,15 +125,23 @@
    */
   const editing = ref<null | string>(null);
   const editTags = ref('');
+  const editScope = ref<string[]>([]);
+  watch(editScope, (now, before) => {
+    editScope.value = exclusiveScope(now, before);
+  });
   const editTitle = ref('');
   const editRule = ref('');
   const editWords = ref('');
   const saving = ref(false);
   const editFailure = ref<null | string>(null);
 
+  /** A rule's subject tags other than the panel it is listed in. */
+  const otherTags = (e: BoardGuidanceEntry, panelTag: string) => subjectTags(e.tags).filter(t => t !== panelTag);
+
   const startEdit = (key: string, e: BoardGuidanceEntry) => {
     editing.value = key;
-    editTags.value = e.tags.join(', ');
+    editTags.value = subjectTags(e.tags).join(', ');
+    editScope.value = entryScopes(e).map(s => s.tag);
     editTitle.value = entryTitle(e);
     editRule.value = entryBody(e);
     editWords.value = e.source?.text ?? '';
@@ -133,11 +172,49 @@
     submitEdit({
       type: 'editGuidance',
       entryId: e.id,
-      tags: editTags.value.split(',').map(t => t.trim()).filter(Boolean),
-      text: `${editTitle.value.trim()}\n${editRule.value.trim()}`,
+      tags: [...subjectTags(editTags.value.split(',').map(t => t.trim()).filter(Boolean)), ...editScope.value],
+      text: ruleText(editTitle.value, editRule.value),
     });
   const regenerate = (e: BoardGuidanceEntry) =>
     e.source && submitEdit({ type: 'regenerateGuidance', messageId: e.source.id, text: editWords.value });
+
+  /**
+   * ONE TAG'S OWN ACTIONS, keyed by the tag: rename it (every rule under it moves to the new name)
+   * or file a rule under it directly. Either is held to the checks triage files by, and a refusal
+   * shows inline with the user's words kept.
+   */
+  const tagAction = ref<null | { tag: string; kind: 'add' | 'rename' }>(null);
+  const renameTo = ref('');
+  const newTitle = ref('');
+  const newRule = ref('');
+  const tagSaving = ref(false);
+  const tagFailure = ref<null | string>(null);
+  const openTagAction = (tag: string, kind: 'add' | 'rename') => {
+    tagAction.value = { tag, kind };
+    renameTo.value = tag;
+    newTitle.value = '';
+    newRule.value = '';
+    tagFailure.value = null;
+  };
+  const closeTagAction = () => {
+    tagAction.value = null;
+    tagFailure.value = null;
+  };
+  const submitTagAction = async (intent: WebviewIntent) => {
+    tagSaving.value = true;
+    tagFailure.value = null;
+    try {
+      await sendTracked(intent);
+      closeTagAction();
+    } catch (err) {
+      tagFailure.value = err instanceof Error ? err.message : String(err);
+    } finally {
+      tagSaving.value = false;
+    }
+  };
+  const renameTag = (tag: string) => submitTagAction({ type: 'renameGuidanceTag', from: tag, to: renameTo.value.trim() });
+  const addRule = (tag: string) =>
+    submitTagAction({ type: 'addGuidanceRule', tag, text: ruleText(newTitle.value, newRule.value) });
 
   const ui = tv({
     slots: {
@@ -147,6 +224,14 @@
       input:
         'w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-500 text-sm resize-none overflow-y-auto',
       foot: 'flex items-center gap-2',
+      scopePicker: 'flex flex-wrap items-center gap-x-3 gap-y-1 border-0 p-0 m-0',
+      scopeLegend: 'text-[11px] font-medium text-zinc-300 pr-1',
+      scopeOption: 'inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer',
+      filters: 'flex flex-wrap items-center gap-1',
+      filterLabel: 'text-[11px] text-zinc-400 pr-1',
+      filterButton: 'rounded-md text-[11px] px-2 py-0.5 border border-zinc-700 text-zinc-300 aria-pressed:bg-zinc-700 aria-pressed:text-zinc-100',
+      scope: 'text-[10px] font-medium text-sky-100 bg-sky-900/60 rounded px-1.5 py-0.5',
+      subjectScope: 'text-[10px] font-medium text-zinc-300 bg-zinc-800/60 rounded px-1.5 py-0.5',
       submit: BTN.primary,
       alert: 'text-xs text-rose-200',
       pending: 'space-y-1.5',
@@ -160,6 +245,8 @@
       tagName: 'text-sm font-semibold text-zinc-100 font-mono shrink-0',
       count: 'text-[11px] text-zinc-400 shrink-0',
       description: 'text-xs text-zinc-400 truncate',
+      origin: `text-[11px] text-zinc-400 pt-1 ${PROSE_MEASURE}`,
+      tagTools: 'space-y-2 pt-1',
       entries: 'space-y-2 pt-1',
       entry: 'rounded-lg bg-zinc-950/50 px-3 py-2 space-y-1',
       entryHead: 'flex items-start gap-2',
@@ -167,6 +254,7 @@
       entryId: 'text-[10px] font-mono text-zinc-450 shrink-0 pt-0.5',
       entryTags: 'flex flex-wrap gap-1',
       tag: 'text-[10px] font-mono text-zinc-300 bg-zinc-800 rounded px-1.5 py-0.5',
+      alsoUnder: 'text-[10px] text-zinc-450 py-0.5',
       entryBody: `text-xs text-zinc-300 whitespace-pre-wrap ${PROSE_MEASURE}`,
       actions: 'flex items-center gap-2',
       remove: `${BTN.destructive} rounded-md text-[11px] px-2 py-1`,
@@ -178,6 +266,9 @@
       field: 'w-full px-2 py-1 rounded-md bg-zinc-950 border border-zinc-500 text-xs',
       siblingList: 'list-disc pl-4 text-[11px] text-zinc-400',
       save: `${BTN.primary} rounded-md text-[11px] px-2 py-1`,
+    },
+    variants: {
+      scope: { true: { tagName: 'font-sans text-sky-100' } },
     },
   })();
 </script>
@@ -200,7 +291,7 @@
     >
       Write it the way you would say it. An agent splits it into rules, gives each a short title,
       files it under an existing tag or a new one, and every worker whose task carries that tag
-      follows it.
+      follows it. Pick where it applies to reach workers whatever their task.
     </p>
     <label
       for="guidance-text"
@@ -221,6 +312,23 @@
       @keydown.meta.enter.prevent="sendGuidance"
       @keydown.ctrl.enter.prevent="sendGuidance"
     />
+    <fieldset :class="ui.scopePicker()">
+      <legend :class="ui.scopeLegend()">Where it applies</legend>
+      <label
+        v-for="s in GUIDANCE_SCOPES"
+        :key="s.tag"
+        :class="ui.scopeOption()"
+        :title="s.hint"
+      >
+        <input
+          v-model="draftScope"
+          type="checkbox"
+          :value="s.tag"
+          :title="s.hint"
+        >
+        {{ s.label }}
+      </label>
+    </fieldset>
     <p
       v-if="sendFailure"
       role="alert"
@@ -281,6 +389,24 @@
     >
       What agents are told
     </h2>
+    <div
+      role="group"
+      aria-label="Show rules by where they apply"
+      :class="ui.filters()"
+    >
+      <span :class="ui.filterLabel()">Show</span>
+      <button
+        v-for="f in filters"
+        :key="f.value"
+        type="button"
+        :class="ui.filterButton()"
+        :aria-pressed="filter === f.value"
+        :title="f.hint"
+        @click="filter = f.value"
+      >
+        {{ f.label }}
+      </button>
+    </div>
     <SkeletonRows
       v-if="guidanceStatus === 'idle' || (guidanceStatus === 'loading' && groups.length === 0)"
       :count="2"
@@ -294,10 +420,16 @@
       The guidance could not be read: {{ guidanceFailure }}
     </p>
     <p
-      v-else-if="groups.length === 0"
+      v-else-if="guidanceEntries.length === 0"
       :class="ui.empty()"
     >
       No guidance yet. Write some above.
+    </p>
+    <p
+      v-else-if="groups.length === 0"
+      :class="ui.empty()"
+    >
+      No rule applies there yet.
     </p>
     <template v-else>
       <p
@@ -318,10 +450,149 @@
         >
           <details :class="ui.group()">
             <summary :class="ui.summary()">
-              <span :class="ui.tagName()">{{ g.tag }}</span>
+              <span
+                :class="ui.tagName({ scope: !!scopeLabel(g.tag) })"
+                :title="tagOrigin(g)"
+              >{{ scopeLabel(g.tag) ?? g.tag }}</span>
+              <span
+                v-if="scopeLabel(g.tag)"
+                :class="ui.scope()"
+              >Built-in scope</span>
               <span :class="ui.count()">{{ g.entries.length }} {{ g.entries.length === 1 ? 'rule' : 'rules' }}</span>
               <span :class="ui.description()">{{ entryTitle(g.entries[0]) }}</span>
             </summary>
+            <div :class="ui.tagTools()">
+              <p
+                :class="ui.origin()"
+                data-guidance-origin
+              >
+                {{ tagOrigin(g) }}
+              </p>
+              <form
+                v-if="tagAction?.tag === g.tag && tagAction.kind === 'rename'"
+                :class="ui.editPart()"
+                :aria-label="`Rename ${g.tag}`"
+                @submit.prevent="renameTag(g.tag)"
+              >
+                <label
+                  :for="`guidance-rename-${g.tag}`"
+                  :class="ui.fieldLabel()"
+                  >New tag name</label
+                >
+                <input
+                  :id="`guidance-rename-${g.tag}`"
+                  v-model="renameTo"
+                  :class="ui.field()"
+                  title="Lowercase words joined by hyphens, no “/”. An existing tag merges the rules into it."
+                >
+                <p
+                  v-if="tagFailure"
+                  role="alert"
+                  :class="ui.alert()"
+                >
+                  {{ tagFailure }}
+                </p>
+                <div :class="ui.actions()">
+                  <button
+                    type="submit"
+                    :class="ui.save()"
+                    :disabled="tagSaving || renameTo.trim() === ''"
+                    :aria-busy="tagSaving"
+                    :title="`Move all ${g.entries.length} rules under “${g.tag}” to the new name`"
+                  >
+                    Rename
+                  </button>
+                  <button
+                    type="button"
+                    :class="ui.keep()"
+                    :disabled="tagSaving"
+                    title="Close without renaming"
+                    @click="closeTagAction"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+              <form
+                v-else-if="tagAction?.tag === g.tag && tagAction.kind === 'add'"
+                :class="ui.editPart()"
+                :aria-label="`Add a rule under ${g.tag}`"
+                @submit.prevent="addRule(g.tag)"
+              >
+                <label
+                  :for="`guidance-new-title-${g.tag}`"
+                  :class="ui.fieldLabel()"
+                  >New rule title</label
+                >
+                <input
+                  :id="`guidance-new-title-${g.tag}`"
+                  v-model="newTitle"
+                  :class="ui.field()"
+                  title="One short declarative line, 100 characters at most."
+                >
+                <label
+                  :for="`guidance-new-rule-${g.tag}`"
+                  :class="ui.fieldLabel()"
+                  >New rule</label
+                >
+                <textarea
+                  :id="`guidance-new-rule-${g.tag}`"
+                  v-model="newRule"
+                  :class="ui.field()"
+                  title="What to do and when it applies."
+                  rows="3"
+                />
+                <p
+                  v-if="tagFailure"
+                  role="alert"
+                  :class="ui.alert()"
+                >
+                  {{ tagFailure }}
+                </p>
+                <div :class="ui.actions()">
+                  <button
+                    type="submit"
+                    :class="ui.save()"
+                    :disabled="tagSaving || newTitle.trim() === ''"
+                    :aria-busy="tagSaving"
+                    :title="`File this rule under “${g.tag}” as written. No agent re-files it.`"
+                  >
+                    Add rule
+                  </button>
+                  <button
+                    type="button"
+                    :class="ui.keep()"
+                    :disabled="tagSaving"
+                    title="Close without adding"
+                    @click="closeTagAction"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+              <div
+                v-else
+                :class="ui.actions()"
+              >
+                <button
+                  v-if="!scopeLabel(g.tag)"
+                  type="button"
+                  :class="ui.edit()"
+                  :title="`Rename “${g.tag}”: every rule under it moves to the new name`"
+                  @click="openTagAction(g.tag, 'rename')"
+                >
+                  Rename tag
+                </button>
+                <button
+                  type="button"
+                  :class="ui.edit()"
+                  :title="`Write a rule of your own under “${g.tag}”`"
+                  @click="openTagAction(g.tag, 'add')"
+                >
+                  Add rule
+                </button>
+              </div>
+            </div>
             <ul
               :aria-label="`Rules under ${g.tag}`"
               :class="ui.entries()"
@@ -337,11 +608,35 @@
                   <span :class="ui.entryId()">{{ e.id }}</span>
                 </div>
                 <ul
-                  :aria-label="`Tags of ${entryTitle(e)}`"
+                  :aria-label="`Where ${entryTitle(e)} applies`"
                   :class="ui.entryTags()"
                 >
                   <li
-                    v-for="t in e.tags"
+                    v-for="s in entryScopes(e)"
+                    :key="s.tag"
+                    :class="ui.scope()"
+                    :title="s.hint"
+                    :data-guidance-scope="s.tag"
+                  >
+                    {{ s.label }}
+                  </li>
+                  <li
+                    v-if="entryScopes(e).length === 0"
+                    :class="ui.subjectScope()"
+                    :title="SUBJECT_SCOPE.hint"
+                    data-guidance-scope="subject"
+                  >
+                    {{ SUBJECT_SCOPE.label }}
+                  </li>
+                </ul>
+                <ul
+                  v-if="otherTags(e, g.tag).length > 0"
+                  :aria-label="`Also under, for ${entryTitle(e)}`"
+                  :class="ui.entryTags()"
+                >
+                  <li :class="ui.alsoUnder()">Also under</li>
+                  <li
+                    v-for="t in otherTags(e, g.tag)"
                     :key="t"
                     :class="ui.tag()"
                     :title="`Filed under “${t}”: every task carrying this tag is briefed with this rule.`"
@@ -407,7 +702,7 @@
                     <label
                       :for="`guidance-tags-${e.id}`"
                       :class="ui.fieldLabel()"
-                      >Tags, comma-separated</label
+                      >This rule's tags, comma-separated</label
                     >
                     <input
                       :id="`guidance-tags-${e.id}`"
@@ -415,6 +710,27 @@
                       :class="ui.field()"
                       title="Every task carrying one of these tags is briefed with this rule."
                     >
+                    <p :class="ui.hint()">
+                      A rule can be filed under several tags and is listed under each.
+                      <template v-if="!scopeLabel(g.tag)">Take “{{ g.tag }}” out to move it off this one.</template>
+                    </p>
+                    <fieldset :class="ui.scopePicker()">
+                      <legend :class="ui.scopeLegend()">Where it applies</legend>
+                      <label
+                        v-for="s in GUIDANCE_SCOPES"
+                        :key="s.tag"
+                        :class="ui.scopeOption()"
+                        :title="s.hint"
+                      >
+                        <input
+                          v-model="editScope"
+                          type="checkbox"
+                          :value="s.tag"
+                          :title="s.hint"
+                        >
+                        {{ s.label }}
+                      </label>
+                    </fieldset>
                     <label
                       :for="`guidance-title-${e.id}`"
                       :class="ui.fieldLabel()"
