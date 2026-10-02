@@ -57,9 +57,13 @@ describe('what a silent look costs, and what it does not', () => {
   // USER RULING, 2026-09-23: the cases a timer used to answer are what the supervisor answers for a
   // worker. A describer has no task state and no transcript for a judge to rule on, so the rule it
   // keeps is the half that matters — nothing here ends a run. The window ends the WAIT.
-  it('never kills the child it stopped waiting for', () => {
+  // USER REPORT, 2026-09-30: the one exception is a look that said it is capped — it is stopped
+  // (`vision-runner-cap.test.ts` spawns one).
+  it('never kills the child it stopped waiting for, unless it reported a cap', () => {
     const give = src.slice(src.indexOf('function giveUp'), src.indexOf('child.stdout?.on'));
-    expect(give).not.toContain('kill');
+    const capped = give.slice(give.indexOf('if (limit)'), give.indexOf('child.unref()'));
+    expect(capped).toContain("child.kill('SIGTERM')");
+    expect(give.replace(capped, '')).not.toContain('kill');
     expect(give).toContain('child.unref()');
     expect(give).toContain('left running');
   });

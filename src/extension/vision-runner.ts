@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Profile } from '../shared/protocol.ts';
 import { runCommand, type SpawnCommand } from './backends/index.ts';
+import { limitInLog, type SessionLimit } from './session-limit.ts';
 
 /**
  * NOTHING HERE KILLS A RUN — the rule the worker command states ("a worker is stopped because its
@@ -30,7 +31,14 @@ import { runCommand, type SpawnCommand } from './backends/index.ts';
  * (`descriptionsLanded` reads the tracker, never this promise).
  *
  * Silence, not duration: every byte from either pipe buys the full window again, so a look that is
- * reading a 12MB screenshot or waiting out a rate limit is never given up on for being slow.
+ * reading a 12MB screenshot or retrying a rate limit is never given up on for being slow.
+ *
+ * ONE EXCEPTION: A LOOK THAT SAID IT IS CAPPED AND THEN WENT SILENT IS STOPPED. USER REPORT,
+ * 2026-09-30: an opencode look (pid 95149) logged `Rate limit exceeded` at 20:28 and then sat
+ * silent for hours with nothing left to lose — while it lived, `visionLooking` held its file and
+ * every dispatch of the waiting lane returned `retry`. Worker runs stop on a cap the moment it is
+ * said (`agent-runtime.ts`); a look keeps its window for opencode's own retries, and is ended when
+ * the window runs out.
  */
 export const VISION_QUIET_MS = 300_000;
 
@@ -120,14 +128,31 @@ export function visionRunner(opts: VisionSpawn): (prompt: string) => Promise<str
       // next write — a run that "timed out" while it was in fact stuck writing a warning.
       let errOut = '';
       let done = false;
+      /** The cap the child reported on STDERR, if any — never stdout, which carries the model's own
+       *  transcription of the file. The partial last line is carried so a sentence split across two
+       *  chunks is still read — same reader as a worker's (`limitInLog`). */
+      let limit: SessionLimit | undefined;
+      let carry = '';
+      const readCap = (chunk: string) => {
+        const text = carry + chunk;
+        carry = text.slice(text.lastIndexOf('\n') + 1).slice(-2_000);
+        limit ??= limitInLog(text);
+      };
       /** STOP WAITING, DO NOT STOP THE RUN. The child is left alone — killing it would throw away
        *  everything it has looked at and not yet written, which is the exact trade the worker
-       *  timeout was deleted for. `unref` so a look outliving the window cannot hold the host open. */
+       *  timeout was deleted for. `unref` so a look outliving the window cannot hold the host open.
+       *  Unless it said it is capped: then there is nothing to throw away (see `VISION_QUIET_MS`). */
       function giveUp(): void {
         if (done) return;
         done = true;
+        const silent = `the look has said nothing for ${Math.round(quietMs / 1000)}s`;
+        if (limit) {
+          child.kill('SIGTERM');
+          reject(new Error(`${silent} after the account ran out of budget (${limit.raw}) — stopped it`));
+          return;
+        }
         child.unref();
-        reject(new Error(`the look has said nothing for ${Math.round(quietMs / 1000)}s — left running`));
+        reject(new Error(`${silent} — left running`));
       }
       child.stdout?.on('data', (d: Buffer) => {
         heard();
@@ -137,6 +162,7 @@ export function visionRunner(opts: VisionSpawn): (prompt: string) => Promise<str
       child.stderr?.on('data', (d: Buffer) => {
         heard();
         errOut += d.toString();
+        readCap(d.toString());
         if (errOut.length > 8_000) errOut = errOut.slice(-8_000);
       });
       child.on('error', err => {

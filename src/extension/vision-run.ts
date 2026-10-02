@@ -127,3 +127,17 @@ export function visionRunLine(opts: {
   const files = opts.count === 1 ? '1 file' : `${opts.count} files`;
   return `${opts.profile} · ${opts.model} is reading ${files} for ${opts.onBehalfOf}, which reports no image input`;
 }
+
+/** The activity line once the look has landed, so the board does not sit on the side-run line
+ *  while the lane respawns on its own model. */
+export function visionDoneLine(opts: {
+  profile: string;
+  model: string;
+  onBehalfOf: string;
+  count: number;
+  /** The lane that waited on the look — `triage`, `task`. */
+  lane: string;
+}): string {
+  const files = opts.count === 1 ? '1 file' : `${opts.count} files`;
+  return `${opts.profile} · ${opts.model} described ${files} — ${opts.lane} resumes on ${opts.onBehalfOf}`;
+}

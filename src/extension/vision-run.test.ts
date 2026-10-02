@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { visionRunLine, visionRunPrompt, type VisionRunInput } from './vision-run.ts';
+import { visionDoneLine, visionRunLine, visionRunPrompt, type VisionRunInput } from './vision-run.ts';
 
 /**
  * The prompt IS the feature: the lane that reads the description cannot go back and look at the
@@ -110,5 +110,28 @@ describe('visionRunLine', () => {
     expect(
       visionRunLine({ profile: 'p', model: 'm', onBehalfOf: 'b', count: 1 }),
     ).toContain('1 file for');
+  });
+});
+
+describe('visionDoneLine', () => {
+  // The side-run line alone leaves the board looking stalled while the lane respawns.
+  it('says the look landed and where the lane resumes', () => {
+    expect(
+      visionDoneLine({
+        profile: 'OC',
+        model: 'opencode/muse-spark-1.3-contributor-free',
+        onBehalfOf: 'OC (opencode/big-pickle)',
+        count: 1,
+        lane: 'triage',
+      }),
+    ).toBe(
+      'OC · opencode/muse-spark-1.3-contributor-free described 1 file — triage resumes on OC (opencode/big-pickle)',
+    );
+  });
+
+  it('counts several files and names the lane that resumes', () => {
+    expect(
+      visionDoneLine({ profile: 'p', model: 'm', onBehalfOf: 'b', count: 3, lane: 'task' }),
+    ).toBe('p · m described 3 files — task resumes on b');
   });
 });
