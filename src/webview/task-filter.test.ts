@@ -75,6 +75,28 @@ describe('a tag narrows to the tasks carrying it, and a second tag narrows furth
   });
 });
 
+describe('a creator narrows to the tasks the user filed, or to the ones Claude filed', () => {
+  const mine = task({ id: 'mine', origin: 'user' });
+  const claudes = task({ id: 'claudes', origin: 'claude' });
+  const unmarked = task({ id: 'unmarked' });
+
+  it('keeps only user-made tasks when the user is chosen', () => {
+    const f = { ...EMPTY_FILTER, origin: 'user' as const };
+    expect([mine, claudes, unmarked].filter(t => matchesTask(t, f)).map(t => t.id)).toEqual([
+      'mine',
+    ]);
+    expect(filterIsActive(f)).toBe(true);
+  });
+
+  it("keeps only agent-made tasks when Claude is chosen, counting an unmarked task as Claude's", () => {
+    const f = { ...EMPTY_FILTER, origin: 'claude' as const };
+    expect([mine, claudes, unmarked].filter(t => matchesTask(t, f)).map(t => t.id)).toEqual([
+      'claudes',
+      'unmarked',
+    ]);
+  });
+});
+
 describe('narrowing removes rows from the groups the list already paints', () => {
   const tasks = [
     task({ id: 'running', state: 'in_progress', summary: 'Model picker' }),
@@ -115,9 +137,12 @@ describe('narrowing removes rows from the groups the list already paints', () =>
 
 describe('an active filter can be said in words', () => {
   it('names every dimension that is set', () => {
-    expect(describeFilter({ query: ' model ', group: 2, tags: ['ui', 'workers'] }, 'Open')).toBe(
-      '“model” · in Open · tagged ui + workers',
-    );
+    expect(
+      describeFilter(
+        { query: ' model ', group: 2, tags: ['ui', 'workers'], origin: 'user' },
+        'Open',
+      ),
+    ).toBe('“model” · in Open · tagged ui + workers · made by you');
   });
 
   it('names only what is set', () => {

@@ -16,7 +16,9 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { focusedTaskId } from '../nav';
   import { linkedTaskState, requestLinkedTask } from '../linked-task';
+  import { renderMarkdown } from '../md';
   import { openImagePreview } from '../image-preview';
+  import { IntentTimeout } from '../pending';
   import {
     attachableFilesFrom,
     attachmentsFromFiles,
@@ -93,10 +95,10 @@
   // ---------- Narrowing the list ----------
   /**
    * THE AD-HOC REFINE. The tab painted every task the tracker holds, always, and scrolling was the
-   * only way to find one. Three dimensions, and only three: the board's `BoardTask` carries `ask`,
-   * `summary`, `state` and `tags`, so those are what can honestly be offered. The proto's deadline,
-   * repeats and people filters have no field behind them here and are left out rather than faked,
-   * and saved/pinned views are a separate thing from this.
+   * only way to find one. Four dimensions, and only four: the board's `BoardTask` carries `ask`,
+   * `summary`, `state`, `tags` and `origin`, so those are what can honestly be offered. The proto's
+   * deadline, repeats and people filters have no field behind them here and are left out rather
+   * than faked, and saved/pinned views are a separate thing from this.
    *
    * Session state, not persisted and not in `nav.ts`: it is what THIS reader is looking for right
    * now, and a filter still on after a reload is a board that silently hides work.
@@ -104,11 +106,13 @@
   const searchQuery = ref('');
   const filterGroup = ref<null | number>(null);
   const filterTags = ref<string[]>([]);
+  const filterOrigin = ref<TaskFilter['origin']>(null);
 
   const filter = computed<TaskFilter>(() => ({
     query: searchQuery.value,
     group: filterGroup.value,
     tags: filterTags.value,
+    origin: filterOrigin.value,
   }));
   const filterActive = computed(() => filterIsActive(filter.value));
 
@@ -156,6 +160,7 @@
     searchQuery.value = '';
     filterGroup.value = null;
     filterTags.value = [];
+    filterOrigin.value = null;
   };
 
   // Picking the chip already chosen puts the group back to "all" — the same press undoes itself,
@@ -163,6 +168,17 @@
   const pickGroup = (key: number) => {
     filterGroup.value = filterGroup.value === key ? null : key;
   };
+  const pickOrigin = (origin: 'claude' | 'user') => {
+    filterOrigin.value = filterOrigin.value === origin ? null : origin;
+  };
+  const originChips = [
+    { key: 'user', label: 'You', title: 'Show only tasks filed from a message you typed.' },
+    {
+      key: 'claude',
+      label: 'Claude',
+      title: 'Show only tasks Claude filed itself — findings it parked, work it split off.',
+    },
+  ] as const;
   const toggleTag = (tag: string) => {
     filterTags.value = filterTags.value.includes(tag)
       ? filterTags.value.filter(t => t !== tag)
@@ -200,17 +216,47 @@
   // The words are shown as a queued capture until triage has had a moment with them, and handed
   // back to the box if the host refuses the write — see `capture-queue.ts` for why this is not a
   // provisional TASK row.
-  const captures = createCaptureQueue({ send: sendIntent, onFailure: reportIntentFailure });
+  // A box that gets its words back must SAY so, beside it: without this line a refused capture looks
+  // exactly like a send that never cleared the box (msg:0p4t2mhju44q1wivlmgz).
+  const captureFailed = ref('');
+  const captures = createCaptureQueue({
+    send: sendIntent,
+    onFailure: err => {
+      const why = err instanceof Error ? err.message : String(err);
+      captureFailed.value =
+        `Capture failed: ${why}. What you wrote is back in the box — capture again to retry.` +
+        (err instanceof IntentTimeout
+          ? ' The board may still have filed it; check the list first.'
+          : '');
+      reportIntentFailure(err);
+    },
+  });
   // Only the active folder's captures: words typed in one folder are never shown under another.
   const captureEntries = computed(() => captures.entries.value.filter(c => c.root === rootKey()));
 
-  const createTask = () => {
+  // Files still in `FileReader`. A send pressed a moment after a paste or pick must carry them: read
+  // later, they would land in a box that has just been emptied and sit there after the filing.
+  const reads = new Set<Promise<void>>();
+
+  const createTask = async () => {
     const ask = newAsk.value.trim();
     // A file with no words is still a task worth filing — the picture, or the log, IS the ask. Only
     // an empty box files nothing.
-    if (!ask && attachments.value.length === 0) return;
+    if (!ask && attachments.value.length === 0 && reads.size === 0) return;
+    captureFailed.value = '';
+    // The folder is fixed at the press: the reads below may finish after a tab switch, and the
+    // words still belong to the folder they were typed in.
     const root = rootKey();
-    const pasted = attachments.value;
+    if (reads.size > 0) {
+      newAsk.value = '';
+      await Promise.all(reads);
+    }
+    let pasted: CaptureAttachment[] = [];
+    editDraft(root, d => {
+      pasted = d.attachments;
+      return { ask: '', attachments: [] };
+    });
+    if (!ask && pasted.length === 0) return;
     captures.file(
       {
         type: 'createTask',
@@ -227,9 +273,6 @@
           attachments: [...pasted, ...d.attachments],
         })),
     );
-    newAsk.value = '';
-    attachments.value = [];
-    nextTick(() => autoResize());
   };
 
   /**
@@ -253,14 +296,18 @@
   const addFiles = async (files: File[]) => {
     if (files.length === 0) return;
     const root = rootKey();
-    const found = await attachmentsFromFiles(files, attachments.value.length);
-    const kept = blind.value ? found.filter(a => !isImage(a)) : found;
-    editDraft(root, d => ({ ...d, attachments: [...d.attachments, ...kept] }));
-    refused.value = refusalFor({
-      asked: files.length,
-      read: found.length,
-      blindImages: found.length - kept.length,
-    });
+    const read = (async () => {
+      const found = await attachmentsFromFiles(files, attachments.value.length);
+      const kept = blind.value ? found.filter(a => !isImage(a)) : found;
+      editDraft(root, d => ({ ...d, attachments: [...d.attachments, ...kept] }));
+      refused.value = refusalFor({
+        asked: files.length,
+        read: found.length,
+        blindImages: found.length - kept.length,
+      });
+    })();
+    reads.add(read);
+    await read.finally(() => reads.delete(read));
   };
 
   const handlePaste = async (e: ClipboardEvent) => {
@@ -307,13 +354,14 @@
     attachments.value = attachments.value.filter((_, i) => i !== index);
   };
 
-  const autoResize = () => autoGrow(textareaRef.value);
+  // TWICE THE BUTTON COLUMN (`ui.actions`, 108px): past it the box scrolls instead of filling the panel.
+  const autoResize = () => autoGrow(textareaRef.value, false, 216);
 
   // Enter types a new line — it is a description box, not a chat prompt. The chord files it.
   const handleKeydown = (e: KeyboardEvent) => {
     if (!isSubmitChord(e)) return;
     e.preventDefault();
-    createTask();
+    void createTask();
   };
 
   const chord = submitChordLabel();
@@ -386,7 +434,9 @@
       // `items-end`: the box grows with its text, and the bar is stuck to the panel FLOOR. Top-aligned,
       // the buttons rode the box's first line and scrolled off above the fold on a long ask.
       capture: 'flex gap-2 min-w-0 items-end',
-      // ATTACH, CAPTURE AND SELECTION AS ONE COLUMN beside the box. Every button in it is `h-8`
+      // ATTACH, SELECTION AND CAPTURE AS ONE COLUMN beside the box, the primary action LAST: at the
+      // bottom, level with the box's lower edge where the text ends. Between the two secondaries it
+      // split them and sat nowhere in particular. Every button in it is `h-8`
       // (primary and secondary differ by a 2px border, so their own padding would not line up), and
       // the column is 3 × 32px + 2 × 6px gap = 108px — the box's `min-h-[108px]`. Change one, change
       // the other. `sticky bottom-4`: a box taller than the panel would otherwise carry the column
@@ -394,8 +444,8 @@
       actions: 'sticky bottom-4 flex flex-col gap-1.5 shrink-0 w-32',
       // `overflow-hidden`, not just "no `overflow-y-auto`": a textarea's UA default overflow is
       // ALREADY `auto`, so dropping the class would have left the scrollbar exactly where it was.
-      // The box never scrolls itself — `autoGrow` keeps it as tall as its text, and the panel
-      // scrolls instead. (`scrollHeight` still reports the full content height under
+      // The box grows with its text up to 216px (`autoResize`), and only past that does `autoGrow`
+      // switch it to scrolling. (`scrollHeight` still reports the full content height under
       // `overflow: hidden`, so the measurement autoGrow relies on is unaffected.)
       textarea:
         'flex-1 min-w-0 min-h-[108px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-500 text-sm resize-none overflow-hidden disabled:opacity-50 disabled:cursor-not-allowed',
@@ -409,6 +459,7 @@
       selection: 'h-8 w-full',
       captureHint: '-mt-2 text-[11px] text-zinc-400',
       refused: '-mt-2 text-[11px] text-amber-300',
+      captureFailed: '-mt-2 text-[11px] text-rose-300',
       thumbs: 'flex flex-wrap gap-2 mt-2',
       thumb:
         'relative group rounded-lg border border-zinc-800 bg-zinc-900 p-1 flex items-center gap-2',
@@ -428,6 +479,8 @@
         'rounded-xl border border-dashed border-zinc-700 bg-zinc-900/40 p-3 text-xs text-zinc-400 flex items-start gap-2',
       queuedMark: 'shrink-0 text-zinc-400',
       queuedWords: 'min-w-0 flex-1 truncate',
+      // One truncated line: every block the renderer emits flows inline.
+      queuedText: 'md [&_*]:inline [&_li]:mr-2',
       empty: 'text-xs text-zinc-450 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
       // THE ROWS OF ONE STATE, HELD TOGETHER BY PROXIMITY. 8px inside the group against the 16px
       // the tab's own `space-y-4` puts between groups: the heading is nearer the rows it names
@@ -502,9 +555,9 @@
   </div>
 
   <template v-else>
-    <!-- NARROWING THE LIST, at the head of the tab. Three axes, each one a field the board's tasks
-         actually carry: the words in a task, the state group it sits in, and its tags. See
-         `ui.filterBar` for why this strip is not pinned the way the capture box is. -->
+    <!-- NARROWING THE LIST, at the head of the tab. Four axes, each one a field the board's tasks
+         actually carry: the words in a task, the state group it sits in, its tags, and who filed
+         it. See `ui.filterBar` for why this strip is not pinned the way the capture box is. -->
     <div :class="ui.filterBar()">
       <div :class="ui.filterRow()">
         <!-- `type="search"`, not `text`: it is the element that means "narrow this list", and the
@@ -523,7 +576,7 @@
           v-if="filterActive"
           type="button"
           :class="ui.clear()"
-          title="Drop the text, the state and the tags in one press, and paint the whole list again."
+          title="Drop the text, the state, the tags and the creator in one press, and paint the whole list again."
           @click="clearFilter"
         >
           Clear filter
@@ -564,6 +617,23 @@
             aria-hidden="true"
             >{{ c.count }}</span
           >
+        </button>
+      </div>
+
+      <!-- WHO FILED IT: the user, from a message they typed, or Claude. Picking the chosen one again
+           puts the axis back to either. -->
+      <div :class="ui.chips()">
+        <span :class="ui.chipsLabel()">Made by</span>
+        <button
+          v-for="c in originChips"
+          :key="c.key"
+          type="button"
+          :class="ui.chip({ on: filterOrigin === c.key })"
+          :title="c.title"
+          :aria-pressed="filterOrigin === c.key"
+          @click="pickOrigin(c.key)"
+        >
+          {{ c.label }}
         </button>
       </div>
 
@@ -646,7 +716,7 @@
       <button
         type="button"
         :class="ui.clear()"
-        title="Drop the text, the state and the tags in one press, and paint the whole list again."
+        title="Drop the text, the state, the tags and the creator in one press, and paint the whole list again."
         @click="clearFilter"
       >
         Clear filter
@@ -772,7 +842,11 @@
       >{{ c.filed ? '✓' : '…' }}</span
     >
     <span :class="ui.queuedWords()">
-      {{ c.filed ? 'Captured — waiting for triage:' : 'Filing:' }} {{ c.words }}
+      {{ c.filed ? 'Captured — waiting for triage:' : 'Filing:' }}
+      <span
+        :class="ui.queuedText()"
+        v-html="renderMarkdown(c.words)"
+      />
     </span>
   </div>
 
@@ -823,6 +897,10 @@
         >
           Attach
         </button>
+        <SelectionToggle
+          stacked
+          :class="ui.selection()"
+        />
         <!-- Disabled until the first snapshot: filing a task is the one intent that MAY CREATE a
              `.guide/` tracker (`createTrackerForWrite`), and before the board knows its root that
              folder would be whatever activation happened to resolve. -->
@@ -841,10 +919,6 @@
         >
           {{ captureBusy ? 'Filing…' : 'Capture' }}
         </button>
-        <SelectionToggle
-          stacked
-          :class="ui.selection()"
-        />
       </div>
     </div>
 
@@ -900,6 +974,14 @@
       title="A file is refused for one of two reasons: it could not be read (or is over the 12 MB ceiling), or it is an image and no model in use can see one. Other files are unaffected by the second — any model reads a log once it is on disk."
     >
       {{ refused }}
+    </div>
+
+    <div
+      v-if="captureFailed"
+      role="alert"
+      :class="ui.captureFailed()"
+    >
+      {{ captureFailed }}
     </div>
 
     <div

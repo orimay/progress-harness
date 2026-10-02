@@ -46,6 +46,10 @@
   watch(saved, (now, before) => {
     if (draft.value.trim() === before.trim()) draft.value = now;
   });
+  // MEASURED ON MOUNT AND ON EVERY DRAFT CHANGE, not only on input: a saved policy longer than
+  // two lines otherwise overflows the box until the user types. Not CSS `field-sizing: content` —
+  // the oldest VS Code this extension supports (1.90, Chromium 122) predates it.
+  watch([policyRef, draft], () => autoGrow(policyRef.value), { flush: 'post' });
 
   const savePolicy = () => {
     if (!dirty.value) return;
@@ -133,7 +137,6 @@
           style="min-height: 52px; max-height: 200px"
           placeholder="No policy set"
           title="Your standing instruction on which findings triage keeps and which it drops. Saved with the button below."
-          @input="autoGrow(policyRef)"
         />
         <div :class="ui.policyFoot()">
           <button

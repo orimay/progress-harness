@@ -20,8 +20,12 @@ export const submitChordLabel = () => (isMac() ? '⌘+Enter' : 'Ctrl+Enter');
 
 /**
  * Grow a textarea to fit what is typed. The cap, if any, is the element's own CSS max-height, so
- * a box that outgrows it scrolls instead of pushing the rest of the panel off screen. The Tasks
- * tab's capture box sets no max-height and so never scrolls — the panel scrolls instead.
+ * a box that outgrows it scrolls instead of pushing the rest of the panel off screen.
+ *
+ * `max` IS A CAP FOR A BOX STYLED `overflow-hidden`, which a CSS max-height alone would clip
+ * instead of scrolling. Past it the box stays `max` tall and scrolls inside itself; below it the
+ * inline overflow is cleared and the class's `overflow-hidden` holds again. The Tasks tab's capture
+ * box uses it — user report, 2026-10-01: the box "grows indefinitely, occupying the whole space".
  *
  * AN EMPTY BOX IS NOT MEASURED — it is one line by definition, and measuring one is actively
  * wrong. Chromium counts the wrapped PLACEHOLDER in a textarea's `scrollHeight`, and every box
@@ -35,11 +39,17 @@ export const submitChordLabel = () => (isMac() ? '⌘+Enter' : 'Ctrl+Enter');
  * Clearing the inline height rather than writing a number hands the box back to its own `rows="1"`
  * and CSS `min-height`, which is the one answer that cannot drift with the placeholder or the
  * width.
+ *
+ * `fitPlaceholder` MEASURES THE EMPTY BOX TOO, so a placeholder that wraps at a narrow panel is
+ * shown whole instead of scrolling inside a one-line box. Only for a box that is re-measured on
+ * every change of its own width — that is what puts the drift above right once the button
+ * narrows back.
  */
-export const autoGrow = (el: HTMLTextAreaElement | null) => {
+export const autoGrow = (el: HTMLTextAreaElement | null, fitPlaceholder = false, max?: number) => {
   if (!el) return;
-  if (el.value === '') {
+  if (el.value === '' && !fitPlaceholder) {
     el.style.height = '';
+    el.style.overflowY = '';
     return;
   }
   el.style.height = 'auto';
@@ -49,5 +59,8 @@ export const autoGrow = (el: HTMLTextAreaElement | null) => {
   // exactly its two border widths. Measured in Chromium over the built CSS, 2026-09-23: the
   // capture box settled at height 252px / clientHeight 250 / scrollHeight 252, and scrolled 2px.
   // Invisible while a box had a `max-height` to scroll against; the whole defect once it does not.
-  el.style.height = `${el.scrollHeight + (el.offsetHeight - el.clientHeight)}px`;
+  const fit = el.scrollHeight + (el.offsetHeight - el.clientHeight);
+  const capped = max !== undefined && fit > max;
+  el.style.height = `${capped ? max : fit}px`;
+  el.style.overflowY = capped ? 'auto' : '';
 };

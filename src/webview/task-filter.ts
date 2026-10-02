@@ -11,9 +11,9 @@ import type { TaskGroup } from './task-order.ts';
  * the two can never answer differently about where a task belongs.
  *
  * The board's own fields are the whole vocabulary here: `BoardTask` carries `ask`, `summary`,
- * `state` and `tags`, so those are the dimensions offered. The proto's deadline, repeats and
- * people dimensions have nothing behind them on this board and are deliberately absent — an
- * offered control that can never narrow anything is worse than no control.
+ * `state`, `tags` and `origin`, so those are the dimensions offered. The proto's deadline,
+ * repeats and people dimensions have nothing behind them on this board and are deliberately
+ * absent — an offered control that can never narrow anything is worse than no control.
  */
 export interface TaskFilter {
   /** Free text, matched case-insensitively against a task's `summary` and its `ask`. */
@@ -24,18 +24,21 @@ export interface TaskFilter {
   /** Tags a task must carry ALL of: each chip narrows further, which is what a reader adding a
    *  second chip is asking for. */
   tags: string[];
+  /** Who filed the task — `BoardTask.origin`. `null` means either. A task with no `origin` counts
+   *  as Claude's, the same default the host applies when it builds the snapshot. */
+  origin: 'claude' | 'user' | null;
 }
 
-export const EMPTY_FILTER: TaskFilter = { query: '', group: null, tags: [] };
+export const EMPTY_FILTER: TaskFilter = { query: '', group: null, tags: [], origin: null };
 
 /** Whether anything is being hidden. Drives the "a filter is on" mark and the Clear control —
  *  both of which must be absent when they would have nothing to say or nothing to undo. */
 export function filterIsActive(f: TaskFilter): boolean {
-  return f.query.trim() !== '' || f.group !== null || f.tags.length > 0;
+  return f.query.trim() !== '' || f.group !== null || f.tags.length > 0 || f.origin !== null;
 }
 
 /**
- * Does this task survive the TEXT and TAG halves of the filter?
+ * Does this task survive the TEXT, TAG and CREATOR parts of the filter?
  *
  * The group half is deliberately not asked here: it is a property of the group a row sits in, not
  * of the row, and applying it per-task would duplicate `taskGroup`'s table.
@@ -45,6 +48,7 @@ export function matchesTask(task: BoardTask, f: TaskFilter): boolean {
   // Summary AND ask, because a task filed from the capture box has no summary until triage has
   // written one — matching the summary alone would make the newest work the hardest to find.
   if (q && !`${task.summary ?? ''}\n${task.ask}`.toLowerCase().includes(q)) return false;
+  if (f.origin !== null && (task.origin ?? 'claude') !== f.origin) return false;
   const tags = task.tags ?? [];
   return f.tags.every(t => tags.includes(t));
 }
@@ -87,5 +91,6 @@ export function describeFilter(f: TaskFilter, groupLabel?: string): string {
   if (q) parts.push(`“${q}”`);
   if (f.group !== null) parts.push(`in ${groupLabel ?? 'that state'}`);
   if (f.tags.length > 0) parts.push(`tagged ${f.tags.join(' + ')}`);
+  if (f.origin !== null) parts.push(f.origin === 'user' ? 'made by you' : 'made by Claude');
   return parts.join(' · ');
 }
