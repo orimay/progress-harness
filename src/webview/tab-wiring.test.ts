@@ -28,6 +28,7 @@ describe('every tab is wired end to end', () => {
       'answers',
       'findings',
       'guidance',
+      'skills',
       'profiles',
     ]);
   });

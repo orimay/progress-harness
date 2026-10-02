@@ -175,6 +175,13 @@ export const NAV_TABS: NavTab[] = [
     badgeTitle: '',
   },
   {
+    name: 'skills',
+    label: 'Skills',
+    title:
+      'Which skills and plugins agents get. Skills are switched per folder, plugins for every agent.',
+    badgeTitle: '',
+  },
+  {
     name: 'profiles',
     label: 'Profiles',
     title:

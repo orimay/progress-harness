@@ -197,11 +197,11 @@
           "markdownDescription": "Notify when a new question waits for you on the Questions tab. Also on the Board's Profiles tab.",
           "default": true
         },
-        "progressHarness.skillsOff": {
-          "type": "array",
-          "items": { "type": "string" },
-          "markdownDescription": "Skills hidden from every agent the harness spawns (workers, judges, MCP). Also on the Board's Profiles tab.",
-          "default": []
+        "progressHarness.skillsOffByFolder": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } },
+          "markdownDescription": "Per project folder (its absolute path), the skills hidden from agents the harness spawns in that folder. A folder not listed gets every skill. Also on the Board's Profiles tab, for the folder the board shows.",
+          "default": {}
         },
         "progressHarness.pluginsOn": {
           "type": "array",

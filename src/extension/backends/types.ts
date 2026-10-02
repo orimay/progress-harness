@@ -88,7 +88,11 @@ export interface TranscriptQuery {
 export type StoreQuery = Pick<TranscriptQuery, 'configDir' | 'cwd' | 'home'>;
 
 export interface SkillInfo {
+  /** Who wrote it, from its frontmatter (`author:` or `metadata.author`); absent when it names nobody. */
+  author?: string;
   description: string;
+  /** Its SKILL.md, when the lister knows the file. */
+  location?: string;
   name: string;
 }
 

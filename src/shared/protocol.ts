@@ -25,9 +25,13 @@ export type NotificationSettings = Record<NotificationKind, boolean>;
 
 /** A skill agents can be given; `from` says who offers it (`claude`, `opencode`). */
 export interface SkillEntry {
+  /** Who wrote it; empty when nothing on disk says. */
+  author: string;
   description: string;
   from: string[];
   name: string;
+  /** `workspace` when it lives in the folder's own skill folder, else `global`. */
+  scope: 'global' | 'workspace';
 }
 
 /** An installed claude plugin; `hooks` warns that switching it on hooks every agent's turns. */
@@ -38,13 +42,16 @@ export interface PluginEntry {
   skills: string[];
 }
 
-/** What every spawned agent may use, and what the user switched. */
+/** What spawned agents may use, and what the user switched; skills are the folder at `root`'s. */
 export interface AgentExtras {
   plugins: PluginEntry[];
   pluginsOn: string[];
+  /** The folder whose skills these are — the one the board shows. */
+  root: string;
   /** True while a reload is reading the machine. */
   scanning: boolean;
   skills: SkillEntry[];
+  /** Skills switched off for agents run in `root`. */
   skillsOff: string[];
 }
 
@@ -691,7 +698,7 @@ export type WebviewIntentBody =
   | { type: 'setProfileEnabled'; profile: string; enabled: boolean; until?: number }
   /** Switch one notification on or off — `progressHarness.notifications.<kind>`. */
   | { type: 'setNotification'; kind: NotificationKind; enabled: boolean }
-  | { type: 'setSkillOn'; name: string; on: boolean }
+  | { type: 'setSkillOn'; root: string; name: string; on: boolean }
   | { type: 'setPluginOn'; id: string; on: boolean }
   | { type: 'reloadExtras' }
   /** Forget a capability this model once denied having — the one way out for a model that gains
@@ -1007,7 +1014,7 @@ export interface BoardSnapshot {
     watchEnabled: boolean;
     /** Which events raise a VS Code notification (`progressHarness.notifications.*`). */
     notifications: NotificationSettings;
-    /** Skills and plugins every spawned agent gets (`progressHarness.skillsOff` / `pluginsOn`). */
+    /** Skills for agents in this folder and plugins for every agent (`progressHarness.skillsOffByFolder` / `pluginsOn`). */
     agentExtras?: AgentExtras;
   };
 }

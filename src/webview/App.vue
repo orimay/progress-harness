@@ -20,6 +20,7 @@
   import ImagePreviewDialog from './components/ImagePreviewDialog.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
+  import SkillsTab from './components/SkillsTab.vue';
   import TasksTab from './components/TasksTab.vue';
   import GuidanceTab from './components/GuidanceTab.vue';
   import { acceptGuidance } from './guidance';
@@ -39,6 +40,7 @@
     answers: AnswersTab,
     findings: FindingsTab,
     guidance: GuidanceTab,
+    skills: SkillsTab,
     profiles: ProfilesTab,
   };
 

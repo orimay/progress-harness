@@ -35,6 +35,7 @@ import {
   type ModelChoice,
   NotificationKind,
   type NotificationSettings,
+  type AgentExtras,
   type PluginEntry,
   type SkillEntry,
   Ownership,
@@ -879,7 +880,6 @@ export function activate(context: vscode.ExtensionContext): void {
   persistSessionLimits(context.workspaceState);
   scheduleLimitWake();
   applyAgentChoice();
-  void reloadExtras();
   chosenRoot = context.workspaceState.get<string>(ACTIVE_TAB_KEY);
   log(
     chosenRoot
@@ -1466,10 +1466,10 @@ async function runIntent(
       invalidateConfigSection();
       return queueSnapshotPush();
     case 'setSkillOn':
-      await switchListed('skillsOff', msg.name, !msg.on);
+      await switchSkill(msg.root, msg.name, msg.on);
       return queueSnapshotPush();
     case 'setPluginOn':
-      await switchListed('pluginsOn', msg.id, msg.on);
+      await switchPlugin(msg.id, msg.on);
       return queueSnapshotPush();
     case 'reloadExtras':
       return reloadExtras();
@@ -4802,18 +4802,18 @@ function readConfigSection(): {
         .getConfiguration('progressHarness')
         .get<boolean>('watchEnabled', false),
       notifications: loadNotificationSettings(),
-      agentExtras: { ...extras, ...loadAgentChoice(), scanning: extrasScanning },
+      agentExtras: agentExtrasFor(projectRootDir()),
       modelChoices,
       modelsLoading: modelsLoading(),
     },
   };
 }
 
-/** The skill and plugin switches every spawned agent follows (`plugins.ts`). */
+/** The skill and plugin switches every spawned agent follows (`plugins.ts`); skills per folder. */
 function loadAgentChoice(): AgentChoice {
   const config = vscode.workspace.getConfiguration('progressHarness');
   return {
-    skillsOff: config.get<string[]>('skillsOff', []),
+    skillsOff: config.get<Record<string, string[]>>('skillsOffByFolder', {}),
     pluginsOn: config.get<string[]>('pluginsOn', []),
   };
 }
@@ -4823,32 +4823,61 @@ function applyAgentChoice(): void {
   setConfiguredBins(configuredBins());
 }
 
-/** Add `name` to, or drop it from, one of the two switch lists. */
-async function switchListed(key: 'pluginsOn' | 'skillsOff', name: string, listed: boolean): Promise<void> {
-  const list = loadAgentChoice()[key].filter(n => n !== name);
-  if (listed) list.push(name);
+/** Switch skill `name` on or off for the folder at `root` only. */
+async function switchSkill(root: string, name: string, on: boolean): Promise<void> {
+  const byFolder = { ...loadAgentChoice().skillsOff };
+  const list = (byFolder[root] ?? []).filter(n => n !== name);
+  if (!on) list.push(name);
+  if (list.length) byFolder[root] = list.sort();
+  else delete byFolder[root];
   await vscode.workspace
     .getConfiguration('progressHarness')
-    .update(key, list.sort(), vscode.ConfigurationTarget.Global);
+    .update('skillsOffByFolder', byFolder, vscode.ConfigurationTarget.Global);
   applyAgentChoice();
   invalidateConfigSection();
 }
 
-/** What the machine offers agents, read on start and on the Profiles tab's Reload button. */
-let extras: { plugins: PluginEntry[]; skills: SkillEntry[] } = { plugins: [], skills: [] };
-let extrasScanning = false;
+/** Switch plugin `id` on or off for every agent. */
+async function switchPlugin(id: string, on: boolean): Promise<void> {
+  const list = loadAgentChoice().pluginsOn.filter(n => n !== id);
+  if (on) list.push(id);
+  await vscode.workspace
+    .getConfiguration('progressHarness')
+    .update('pluginsOn', list.sort(), vscode.ConfigurationTarget.Global);
+  applyAgentChoice();
+  invalidateConfigSection();
+}
 
-async function reloadExtras(): Promise<void> {
-  if (extrasScanning) return;
-  extrasScanning = true;
+/** What the machine offers agents in each folder (its own project skills and plugins differ), read
+ *  the first time the board shows a folder and on the Profiles tab's Reload button. */
+const extrasByRoot = new Map<string, { plugins: PluginEntry[]; skills: SkillEntry[] }>();
+const extrasScanning = new Set<string>();
+
+/** The Profiles tab's skills and plugins for the folder at `root`; starts its scan if never read. */
+function agentExtrasFor(root: string): AgentExtras {
+  if (!extrasByRoot.has(root)) void reloadExtras(root);
+  const choice = loadAgentChoice();
+  return {
+    ...(extrasByRoot.get(root) ?? { plugins: [], skills: [] }),
+    root,
+    skillsOff: choice.skillsOff[root] ?? [],
+    pluginsOn: choice.pluginsOn,
+    scanning: extrasScanning.has(root),
+  };
+}
+
+async function reloadExtras(root = projectRootDir()): Promise<void> {
+  if (extrasScanning.has(root)) return;
+  extrasScanning.add(root);
   invalidateConfigSection();
   void queueSnapshotPush();
   try {
-    extras = await scanExtras({ root: projectRootDir(), profiles: loadProfiles() });
+    extrasByRoot.set(root, await scanExtras({ root, profiles: loadProfiles() }));
   } catch (err) {
-    log(`could not read skills and plugins: ${String(err)}`);
+    extrasByRoot.set(root, extrasByRoot.get(root) ?? { plugins: [], skills: [] });
+    log(`could not read skills and plugins for ${root}: ${String(err)}`);
   } finally {
-    extrasScanning = false;
+    extrasScanning.delete(root);
     invalidateConfigSection();
     void queueSnapshotPush();
   }

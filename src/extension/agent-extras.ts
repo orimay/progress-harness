@@ -13,26 +13,34 @@ import { homedir } from 'os';
 import { join, resolve } from 'path';
 import type { PluginEntry, Profile, SkillEntry } from '../shared/protocol.ts';
 import { BACKENDS, findBin } from './backends/index.ts';
+import type { SkillInfo } from './backends/types.ts';
 import { pluginAllowed } from './plugins.ts';
 
-/** `name:` and `description:` from a SKILL.md's frontmatter; the folder name when it has none. */
-export function readSkill(file: string, fallback: string): { description: string; name: string } {
+/** `name:`, `description:` and `author:` (top level or under `metadata:`) from a SKILL.md's
+ *  frontmatter; the folder name when it has none. */
+export function readSkill(file: string, fallback: string): SkillInfo {
   let text = '';
   try {
     text = readFileSync(file, 'utf8');
   } catch {
-    return { name: fallback, description: '' };
+    return { name: fallback, description: '', location: file };
   }
   const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
-  const field = (key: string) =>
-    new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(front)?.[1]?.trim().replace(/^["']|["']$/g, '') ?? '';
-  return { name: field('name') || fallback, description: field('description') };
+  const field = (key: string, indent = '') =>
+    new RegExp(`^${indent}${key}:\\s*(.+)$`, 'm').exec(front)?.[1]?.trim().replace(/^["']|["']$/g, '') ?? '';
+  const author = field('author', '\\s*');
+  return {
+    name: field('name') || fallback,
+    description: field('description'),
+    location: file,
+    ...(author ? { author } : {}),
+  };
 }
 
 /** Every `<dir>/**\/SKILL.md` a few levels down (synced skills sit one folder deeper). */
-export function skillsIn(dir: string, depth = 3): { description: string; name: string }[] {
+export function skillsIn(dir: string, depth = 3): SkillInfo[] {
   if (depth === 0 || !existsSync(dir)) return [];
-  const out: { description: string; name: string }[] = [];
+  const out: SkillInfo[] = [];
   let entries: string[] = [];
   try {
     entries = readdirSync(dir);
@@ -103,14 +111,22 @@ export function scanPlugins(root: string | undefined, claudeDir = join(homedir()
 }
 
 /** opencode's own skill list, or none when it cannot be run. */
-export function opencodeSkills(bin: null | string): Promise<{ description: string; name: string }[]> {
+export function opencodeSkills(bin: null | string): Promise<SkillInfo[]> {
   if (!bin) return Promise.resolve([]);
   return new Promise(done => {
     execFile(bin, ['debug', 'skill'], { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
       if (err) return done([]);
       try {
-        const list = JSON.parse(out) as { description?: string; name?: string }[];
-        done(list.filter(s => s.name).map(s => ({ name: s.name!, description: s.description ?? '' })));
+        const list = JSON.parse(out) as { description?: string; location?: string; name?: string }[];
+        done(
+          list
+            .filter(s => s.name)
+            .map(s => ({
+              name: s.name!,
+              description: s.description ?? '',
+              ...(s.location?.startsWith('/') ? { location: s.location } : {}),
+            })),
+        );
       } catch {
         done([]);
       }
@@ -118,17 +134,56 @@ export function opencodeSkills(bin: null | string): Promise<{ description: strin
   });
 }
 
-/** Skills by name, each with where it comes from; a name found twice is one entry. */
-export function mergeSkills(sources: [string, { description: string; name: string }[]][]): SkillEntry[] {
+/**
+ * The owner each skill installed by the `skills` CLI came from (`~/.agents/.skill-lock.json`,
+ * `source: "<owner>/<repo>"`), by skill name. Most skills name no author in their frontmatter;
+ * this is where the rest of them say who wrote them.
+ */
+export function lockAuthors(home = homedir()): Record<string, string> {
+  try {
+    const lock = JSON.parse(readFileSync(join(home, '.agents', '.skill-lock.json'), 'utf8')) as {
+      skills?: Record<string, { source?: string }>;
+    };
+    return Object.fromEntries(
+      Object.entries(lock.skills ?? {}).flatMap(([name, s]) => {
+        const owner = s.source?.split('/')[0];
+        return owner ? [[name, owner]] : [];
+      }),
+    );
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Skills by name, each with where it comes from; a name found twice is one entry. A skill is
+ * `workspace` when any copy sits inside `root`; its author is the first one a copy names, else the
+ * one `authors` holds for its name.
+ */
+export function mergeSkills(
+  sources: [string, SkillInfo[]][],
+  root?: string,
+  authors: Record<string, string> = {},
+): SkillEntry[] {
+  const here = root ? resolve(root) + '/' : undefined;
   const byName = new Map<string, SkillEntry>();
   for (const [from, skills] of sources) {
     for (const s of skills) {
-      const entry = byName.get(s.name) ?? { name: s.name, description: s.description, from: [] };
+      const entry = byName.get(s.name) ?? {
+        name: s.name,
+        description: s.description,
+        from: [],
+        author: '',
+        scope: 'global',
+      };
       if (!entry.description) entry.description = s.description;
+      if (!entry.author && s.author) entry.author = s.author;
+      if (here && s.location && resolve(s.location).startsWith(here)) entry.scope = 'workspace';
       if (!entry.from.includes(from)) entry.from.push(from);
       byName.set(s.name, entry);
     }
   }
+  for (const entry of byName.values()) if (!entry.author) entry.author = authors[entry.name] ?? '';
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -139,7 +194,7 @@ export async function scanExtras(opts: {
   profiles: Profile[];
 }): Promise<{ plugins: PluginEntry[]; skills: SkillEntry[] }> {
   const plugins: PluginEntry[] = [];
-  const sources: [string, { description: string; name: string }[]][] = [];
+  const sources: [string, SkillInfo[]][] = [];
   for (const b of BACKENDS) {
     const bin = findBin(b);
     if (!bin) continue;
@@ -147,5 +202,5 @@ export async function scanExtras(opts: {
     const listed = await (b.listSkills?.(bin) ?? Promise.resolve([]));
     sources.push([b.id, [...(b.skillDirs?.(opts.root, opts.profiles) ?? []).flatMap(d => skillsIn(d)), ...listed]]);
   }
-  return { plugins, skills: mergeSkills(sources) };
+  return { plugins, skills: mergeSkills(sources, opts.root, lockAuthors()) };
 }

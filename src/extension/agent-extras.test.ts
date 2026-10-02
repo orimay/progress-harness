@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mergeSkills, scanPlugins, skillsIn } from './agent-extras.ts';
+import { lockAuthors, mergeSkills, scanPlugins, skillsIn } from './agent-extras.ts';
+import { type WorkerBrief, workerCommand } from './agent-runtime.ts';
 import { agentSettingsArgs, opencodeSpawnEnv, setAgentChoice } from './plugins.ts';
 
 function skill(dir: string, folder: string, front: string): void {
@@ -10,14 +11,14 @@ function skill(dir: string, folder: string, front: string): void {
   writeFileSync(join(dir, folder, 'SKILL.md'), `---\n${front}\n---\nbody`);
 }
 
-afterEach(() => setAgentChoice({ skillsOff: [], pluginsOn: [] }));
+afterEach(() => setAgentChoice({ skillsOff: {}, pluginsOn: [] }));
 
 describe('skill and plugin choice', () => {
   it('hides chosen-off skills and switches on only chosen plugins, for claude', () => {
     const root = mkdtempSync(join(tmpdir(), 'extras-'));
     mkdirSync(join(root, '.claude'));
     writeFileSync(join(root, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'a@m': true } }));
-    setAgentChoice({ skillsOff: ['grilling'], pluginsOn: ['b@m', 'progress-guide@x'] });
+    setAgentChoice({ skillsOff: { [root]: ['grilling'] }, pluginsOn: ['b@m', 'progress-guide@x'] });
     const settings = JSON.parse(agentSettingsArgs(root, { hooks: {} })[1]);
     expect(settings.enabledPlugins).toMatchObject({ 'a@m': false, 'b@m': true });
     expect(settings.enabledPlugins).not.toHaveProperty('progress-guide@x');
@@ -25,23 +26,76 @@ describe('skill and plugin choice', () => {
     expect(settings.hooks).toEqual({});
   });
 
-  it('denies chosen-off skills for opencode, and says nothing when none are', () => {
-    expect(opencodeSpawnEnv()).toEqual({});
-    setAgentChoice({ skillsOff: ['grilling'], pluginsOn: [] });
+  it('allows paths outside cwd for opencode, keeps its loop going past a denial, and denies chosen-off skills', () => {
+    const experimental = { continue_loop_on_deny: true };
     expect(JSON.parse(opencodeSpawnEnv().OPENCODE_CONFIG_CONTENT)).toEqual({
-      permission: { skill: { grilling: 'deny' } },
+      permission: { external_directory: 'allow' },
+      experimental,
+    });
+    setAgentChoice({ skillsOff: { '/p': ['grilling'] }, pluginsOn: [] });
+    expect(JSON.parse(opencodeSpawnEnv('/p').OPENCODE_CONFIG_CONTENT)).toEqual({
+      permission: { external_directory: 'allow', skill: { grilling: 'deny' } },
+      experimental,
     });
   });
 });
 
+describe('skills are chosen per folder', () => {
+  const briefOf = (projectRoot: string, backend: 'claude' | 'opencode'): WorkerBrief => ({
+    role: 'task',
+    model: backend === 'claude' ? 'claude-sonnet-5' : 'opencode-go/glm-5.3',
+    profile: { name: backend, backend, models: [] },
+    brief: 'test brief',
+    guideCliBin: process.execPath,
+    nodeBin: process.execPath,
+    projectRoot,
+    idleMs: 30_000,
+  });
+  /** What a claude worker in `root` is told to switch off. */
+  const claudeOff = (root: string) => {
+    const { args } = workerCommand(briefOf(root, 'claude'));
+    return JSON.parse(args[args.indexOf('--settings') + 1]).skillOverrides ?? {};
+  };
+  /** What an opencode worker in `root` is denied. */
+  const opencodeOff = (root: string) =>
+    JSON.parse(workerCommand(briefOf(root, 'opencode')).env.OPENCODE_CONFIG_CONTENT).permission.skill ?? {};
+
+  it("gives each folder's worker only its own folder's selection", () => {
+    const a = mkdtempSync(join(tmpdir(), 'folder-a-'));
+    const b = mkdtempSync(join(tmpdir(), 'folder-b-'));
+    setAgentChoice({ skillsOff: { [a]: ['grilling'], [b]: ['tdd', 'dataviz'] }, pluginsOn: [] });
+    expect(claudeOff(a)).toEqual({ grilling: 'off' });
+    expect(claudeOff(b)).toEqual({ tdd: 'off', dataviz: 'off' });
+    expect(opencodeOff(a)).toEqual({ grilling: 'deny' });
+    expect(opencodeOff(b)).toEqual({ tdd: 'deny', dataviz: 'deny' });
+  });
+
+  it('gives every skill to a worker in a folder nobody chose for', () => {
+    const a = mkdtempSync(join(tmpdir(), 'folder-a-'));
+    const other = mkdtempSync(join(tmpdir(), 'folder-other-'));
+    setAgentChoice({ skillsOff: { [a]: ['grilling'] }, pluginsOn: [] });
+    expect(claudeOff(other)).toEqual({});
+    expect(opencodeOff(other)).toEqual({});
+  });
+
+  it('follows the deepest chosen folder when one folder sits inside another', () => {
+    const outer = mkdtempSync(join(tmpdir(), 'outer-'));
+    const inner = join(outer, 'inner');
+    mkdirSync(inner);
+    setAgentChoice({ skillsOff: { [outer]: ['grilling'], [inner]: ['tdd'] }, pluginsOn: [] });
+    expect(claudeOff(inner)).toEqual({ tdd: 'off' });
+    expect(claudeOff(join(outer, 'src'))).toEqual({ grilling: 'off' });
+  });
+});
+
 describe('skill and plugin discovery', () => {
-  it('reads skills a level deep, by frontmatter name', () => {
+  it('reads skills a level deep, by frontmatter name, with the author they name', () => {
     const dir = mkdtempSync(join(tmpdir(), 'skills-'));
-    skill(dir, 'one', 'name: one\ndescription: "does one"');
+    skill(dir, 'one', 'name: one\ndescription: "does one"\nmetadata:\n  author: vercel');
     skill(join(dir, 'synced', 'x'), 'two', 'description: does two');
     expect(skillsIn(dir).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
-      { name: 'one', description: 'does one' },
-      { name: 'two', description: 'does two' },
+      { name: 'one', description: 'does one', author: 'vercel', location: join(dir, 'one', 'SKILL.md') },
+      { name: 'two', description: 'does two', location: join(dir, 'synced', 'x', 'two', 'SKILL.md') },
     ]);
   });
 
@@ -51,7 +105,35 @@ describe('skill and plugin discovery', () => {
         ['claude', [{ name: 's', description: '' }]],
         ['opencode', [{ name: 's', description: 'd' }]],
       ]),
-    ).toEqual([{ name: 's', description: 'd', from: ['claude', 'opencode'] }]);
+    ).toEqual([{ name: 's', description: 'd', from: ['claude', 'opencode'], author: '', scope: 'global' }]);
+  });
+
+  it("marks the folder's own skills workspace, and fills authors the skill-lock file knows", () => {
+    const home = mkdtempSync(join(tmpdir(), 'home-'));
+    mkdirSync(join(home, '.agents'));
+    writeFileSync(
+      join(home, '.agents', '.skill-lock.json'),
+      JSON.stringify({ skills: { tdd: { source: 'mattpocock/skills' }, own: { source: 'someone/else' } } }),
+    );
+    const skills = mergeSkills(
+      [
+        [
+          'claude',
+          [
+            { name: 'own', description: '', location: '/work/app/.claude/skills/own/SKILL.md', author: 'team' },
+            { name: 'tdd', description: '', location: '/home/u/.claude/skills/tdd/SKILL.md' },
+            { name: 'morning', description: '', location: '/work/app-other/.claude/skills/morning/SKILL.md' },
+          ],
+        ],
+      ],
+      '/work/app',
+      lockAuthors(home),
+    );
+    expect(skills.map(s => [s.name, s.scope, s.author])).toEqual([
+      ['morning', 'global', ''],
+      ['own', 'workspace', 'team'],
+      ['tdd', 'global', 'mattpocock'],
+    ]);
   });
 
   it('lists user plugins and this project\'s, with skills and hooks, never the old tracker plugin', () => {
@@ -79,5 +161,24 @@ describe('skill and plugin discovery', () => {
       { id: 'here@m', description: '', skills: ['here-skill'], hooks: false },
       { id: 'hooky@m', description: 'h', skills: ['hooky-skill'], hooks: true },
     ]);
+  });
+});
+
+describe('the host keeps each folder its own skill selection', () => {
+  const host = readFileSync(join(__dirname, 'index.ts'), 'utf8');
+  const body = (fn: string) => host.slice(host.indexOf(fn), host.indexOf('\n}\n', host.indexOf(fn)));
+
+  it('stores a switch under its folder in the user settings, which outlive a reload', () => {
+    expect(body('async function switchSkill')).toContain('byFolder[root]');
+    expect(body('async function switchSkill')).toContain(
+      ".update('skillsOffByFolder', byFolder, vscode.ConfigurationTarget.Global)",
+    );
+    expect(body('function loadAgentChoice')).toContain("config.get<Record<string, string[]>>('skillsOffByFolder', {})");
+    expect(host).not.toContain("'skillsOff'");
+  });
+
+  it("shows the Profiles tab the board's folder and applies the switch to the folder it names", () => {
+    expect(host).toContain('agentExtras: agentExtrasFor(projectRootDir()),');
+    expect(host).toContain('await switchSkill(msg.root, msg.name, msg.on);');
   });
 });
