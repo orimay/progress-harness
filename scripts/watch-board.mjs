@@ -90,8 +90,9 @@ const cleanup = () => {
   console.error('[watch-board] cleaning up...');
   // The dev host takes seconds to quit after SIGTERM (MEASURED 2026-10-02: still listening on the
   // debug port right after exit). Every process of it carries this run's user-data dir, so wait
-  // for all of them to go, and SIGKILL whatever is left at the deadline.
-  const hostPattern = `--user-data-dir=${USER_DATA}`;
+  // for all of them to go, and SIGKILL whatever is left at the deadline. The bare path, not
+  // `--user-data-dir=`: the crashpad handler carries it only as `--database=<dir>/Crashpad`.
+  const hostPattern = USER_DATA;
   const hostAlive = () => {
     try {
       execFileSync('pgrep', ['-f', '--', hostPattern], { stdio: 'ignore' });
@@ -303,7 +304,9 @@ let boardTarget = null;
 while (Date.now() < boardDeadline) {
   try {
     const list = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then(r => r.json());
-    boardTarget = list.find(t => t.url?.startsWith('vscode-webview://'));
+    // Only an `iframe` target is the webview document: a `vscode-webview://` URL also matches the
+    // webview's `service_worker`, which has no DOM to read.
+    boardTarget = list.find(t => t.type === 'iframe' && t.url?.startsWith('vscode-webview://'));
     if (boardTarget) break;
   } catch {
     // Not ready yet
@@ -324,18 +327,31 @@ await new Promise(r => setTimeout(r, 10_000));
 // Trap 1: screencapture won't work (no Screen Recording permission), use DOM read instead
 const readBoardScript = `
   const iframe = document.querySelector('iframe');
-  if (!iframe || !iframe.contentDocument) {
-    return 'no iframe or contentDocument';
+  if (!iframe || !iframe.contentDocument || !iframe.contentDocument.body) {
+    return '';
   }
   return iframe.contentDocument.body.innerText;
 `;
 
+// The webview target exists before the Board has painted, and an early read returns empty text.
+// Poll until the Board shows text, and fail if it never does.
 console.error('[watch-board] reading Board content...');
-let boardText;
-try {
-  boardText = await cdpEval(boardTarget.webSocketDebuggerUrl, readBoardScript);
-} catch (err) {
-  fail('could not read Board content:', err.message);
+const PAINT_TIMEOUT = 20_000;
+const paintDeadline = Date.now() + PAINT_TIMEOUT;
+let boardText = '';
+let readError;
+while (Date.now() < paintDeadline) {
+  try {
+    boardText = await cdpEval(boardTarget.webSocketDebuggerUrl, readBoardScript);
+    readError = undefined;
+  } catch (err) {
+    readError = err.message;
+  }
+  if (boardText?.trim()) break;
+  await new Promise(r => setTimeout(r, 500));
+}
+if (!boardText?.trim()) {
+  fail(`Board did not paint within ${PAINT_TIMEOUT / 1000}s:`, readError ?? 'empty text');
 }
 
 // Print the Board content
