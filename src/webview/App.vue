@@ -90,17 +90,21 @@
   // "Move to folder" looked like a press that did nothing). Only dismissing it, or a newer
   // refusal, takes it down.
   const refusal = ref<null | string>(null);
+  // The refusal is really a missing answer: the banner must not blame the tracker for it.
+  const refusalUnanswered = ref(false);
   const displayError = computed(() => snapshot.value.error ?? liveError.value ?? refusal.value);
   const dismissError = () => {
     liveError.value = null;
     refusal.value = null;
+    refusalUnanswered.value = false;
   };
 
   onMounted(() => {
     // A refusal that no caller is awaiting still has to be seen: the host answers a tracked intent
     // with `intentFailed` instead of the old `error` frame, so the banner is fed from here.
-    onIntentFailure(message => {
+    onIntentFailure((message, unanswered) => {
       refusal.value = message;
+      refusalUnanswered.value = unanswered;
     });
     window.addEventListener('message', (ev: MessageEvent<HostMessage>) => {
       acceptHostMessage(ev.data);
@@ -239,7 +243,6 @@
       header: 'border-b border-zinc-800/70 px-4 py-3',
       headerRow: 'flex items-center justify-between gap-2 flex-wrap',
       brand: 'flex items-center gap-2 min-w-0',
-      title: 'text-base font-bold tracking-tight whitespace-nowrap',
       subtitle: 'text-xs text-zinc-400 truncate min-w-0 hidden sm:inline',
       pills: 'flex items-center gap-2 flex-wrap',
       // `overflow-x-auto`: this same shell also renders in the activity-bar view, which is narrow
@@ -311,12 +314,6 @@
       <header :class="ui.header()">
         <div :class="ui.headerRow()">
           <div :class="ui.brand()">
-            <h1
-              :class="ui.title()"
-              title="Progress Harness — runs agent workers against the task tracker of one folder on this machine, and shows what they are doing."
-            >
-              Progress Harness
-            </h1>
             <span
               :class="ui.subtitle()"
               :title="snapshot.projectDir ?? ''"
@@ -338,7 +335,7 @@
 
       <nav
         :class="ui.nav()"
-        aria-label="Sections of the Progress Harness panel"
+        aria-label="Sections of the Progress panel"
       >
         <button
           v-for="t in tabs"
@@ -379,6 +376,7 @@
         v-if="displayError"
         :message="displayError"
         :sticky="!!snapshot.error"
+        :unanswered="!snapshot.error && !liveError && refusalUnanswered"
         @retry="retryBoot"
         @dismiss="dismissError"
       />

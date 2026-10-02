@@ -3,11 +3,15 @@
   import { computed } from 'vue';
   import { PROSE_MEASURE } from '../hierarchy';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
+  import { activeTab } from '../nav';
 
   const props = defineProps<{
     message?: null | string;
     sticky?: boolean;
     stall?: boolean;
+    /** An intent got no answer in time. Nothing was checked about the tracker, so the banner says
+     *  only what happened — not that the tracker is down. */
+    unanswered?: boolean;
   }>();
 
   const emit = defineEmits<{ retry: []; dismiss: [] }>();
@@ -52,6 +56,16 @@
     },
   });
 
+  /** Profiles are local settings and stay editable while the tracker is down, but only the Profiles
+   *  tab has them below the banner; every other tab gets the part that is true everywhere. */
+  const note = computed(() =>
+    props.unanswered
+      ? 'What you did may still land — the board updates when it does.'
+      : activeTab.value === 'profiles'
+      ? 'You can still edit profiles below — workers resume once the tracker is healthy.'
+      : 'Workers resume once the tracker is healthy.',
+  );
+
   const ui = computed(() => uiFn({ tone: tone.value }));
 </script>
 
@@ -64,8 +78,10 @@
             stall
               ? 'No reply from the tracker yet'
               : sticky
-                ? 'Progress Harness ran into a problem'
-                : 'Something went wrong'
+                ? 'Progress ran into a problem'
+                : unanswered
+                  ? 'No answer yet'
+                  : 'Something went wrong'
           }}
         </div>
         <div
@@ -107,7 +123,7 @@
       v-if="!stall"
       :class="ui.note()"
     >
-      You can still edit profiles below — workers resume once the tracker is healthy.
+      {{ note }}
     </div>
   </section>
 </template>

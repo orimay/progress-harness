@@ -17,7 +17,9 @@ export const PENDING_TIMEOUT_MS = 35_000;
 
 export class IntentTimeout extends Error {
   constructor(readonly intent: string) {
-    super(`the board did not answer within ${Math.round(PENDING_TIMEOUT_MS / 1000)}s`);
+    super(
+      `no answer from the extension host within ${Math.round(PENDING_TIMEOUT_MS / 1000)}s`,
+    );
   }
 }
 

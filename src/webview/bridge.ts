@@ -1,5 +1,5 @@
 import type { HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
-import { createPendingTracker, type PendingHooks } from './pending.ts';
+import { createPendingTracker, IntentTimeout, type PendingHooks } from './pending.ts';
 import { plain } from './plain.ts';
 
 declare const acquireVsCodeApi: () => {
@@ -8,7 +8,9 @@ declare const acquireVsCodeApi: () => {
 
 const vscode = acquireVsCodeApi();
 
-const failureListeners = new Set<(message: string) => void>();
+/** `unanswered`: no answer came at all (`IntentTimeout`) — not a refusal, and nothing about the
+ *  tracker's health is known from it. */
+const failureListeners = new Set<(message: string, unanswered: boolean) => void>();
 
 const tracker = createPendingTracker({
   post: msg => {
@@ -38,7 +40,8 @@ export function send(intent: WebviewIntentBody): void {
 /** Put a refusal in front of the user. The board store calls this for the sends it owns. */
 export function reportIntentFailure(err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
-  for (const listener of failureListeners) listener(message);
+  const unanswered = err instanceof IntentTimeout;
+  for (const listener of failureListeners) listener(message, unanswered);
 }
 
 /** Feed EVERY host message here so acks settle their promises. Non-ack frames are ignored. */
@@ -51,6 +54,6 @@ export function pendingCount(): number {
   return tracker.pendingCount();
 }
 
-export function onIntentFailure(listener: (message: string) => void): void {
+export function onIntentFailure(listener: (message: string, unanswered: boolean) => void): void {
   failureListeners.add(listener);
 }

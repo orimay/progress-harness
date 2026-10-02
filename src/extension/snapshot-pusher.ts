@@ -32,42 +32,48 @@
 export type SnapshotRun = () => Promise<void>;
 
 export interface SnapshotPusher {
-  /** Request a repaint. Resolves when the requested state has drained: immediately when nothing is
-   *  in flight, or after the latest-wins follow-up when this call arrived during a running one. */
+  /** Request a repaint. Resolves when the ONE run that reads the requested state has landed: the run
+   *  started now when nothing is in flight, or the follow-up when this call arrived during a run.
+   *  Never the whole cascade — on a busy board pushes keep arriving during every read, and a caller
+   *  waiting for the pump to go quiet (every board intent's ack does) waits for as long as workers
+   *  keep writing. USER REPORT, 2026-10-01: "the board did not answer within 35s" on a healthy
+   *  tracker. */
   push: () => Promise<void>;
 }
 
 export function createSnapshotPusher(run: SnapshotRun): SnapshotPusher {
   let inflight = false;
-  let pending = false;
-  // The whole current cascade — a coalesced push resolves only when the cascade settles, so a
-  // caller that awaited `push` knows the state it requested actually landed and was painted.
-  let tail: Promise<void> = Promise.resolve();
+  // The follow-up every push made during the current run shares; started the moment that run ends.
+  let followUp: undefined | { promise: Promise<void>; start: () => void };
 
-  const pump = async (): Promise<void> => {
+  const start = (): Promise<void> => {
     inflight = true;
-    try {
-      await run();
-    } finally {
-      inflight = false;
-    }
-    // A request that arrived while we were running becomes ONE follow-up reading the newest state.
-    // The synchronous check means no request can slip between "not inflight" and "check" — a call
-    // landing here goes straight into `pending`.
-    if (pending) {
-      pending = false;
-      await pump();
-    }
+    return (async () => {
+      try {
+        await run();
+      } finally {
+        inflight = false;
+        // Synchronously, so no push can slip between "not inflight" and the follow-up starting.
+        const next = followUp;
+        followUp = undefined;
+        next?.start();
+      }
+    })();
   };
 
   return {
     push: (): Promise<void> => {
-      if (inflight) {
-        pending = true;
-        return tail;
+      if (!inflight) return start();
+      if (!followUp) {
+        let begin!: () => void;
+        const promise = new Promise<void>((resolve, reject) => {
+          begin = () => {
+            start().then(resolve, reject);
+          };
+        });
+        followUp = { promise, start: begin };
       }
-      tail = pump();
-      return tail;
+      return followUp.promise;
     },
   };
 }

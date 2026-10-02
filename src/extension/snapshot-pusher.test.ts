@@ -93,3 +93,60 @@ describe('createSnapshotPusher — the board repaints converge, never regress', 
     await expect(push()).resolves.toBeUndefined();
   });
 });
+
+/**
+ * USER REPORT, 2026-10-01: "Keep seeing 'the board did not answer within 35s' even if everything is
+ * fine". A board intent is acked only once its repaint has landed, and the repaint waited for the
+ * WHOLE cascade: with workers writing, a live push arrives during every read, so the cascade — and
+ * the ack — never settled until the board went quiet.
+ */
+describe('createSnapshotPusher — a push settles with the read that covers it', () => {
+  it('resolves after its own follow-up even while later pushes keep the pump busy', async () => {
+    let runs = 0;
+    const gates: (() => void)[] = [];
+    const { push } = createSnapshotPusher(async () => {
+      runs++;
+      await new Promise<void>(resolve => gates.push(resolve));
+    });
+    const turn = () => new Promise(resolve => setTimeout(resolve, 0));
+
+    void push(); // run 1, in flight
+    let settled = false;
+    void push().then(() => {
+      settled = true;
+    }); // covered by run 2
+    gates[0]();
+    while (runs < 2) await turn();
+    // A worker's write lands during run 2: it needs run 3, but the push above does not.
+    void push();
+    gates[1]();
+    while (runs < 3) await turn();
+    await turn();
+
+    expect(settled).toBe(true);
+    gates[2]();
+  });
+
+  it('a push made while a run is in flight still waits for a run that started after it', async () => {
+    let runs = 0;
+    const gates: (() => void)[] = [];
+    const { push } = createSnapshotPusher(async () => {
+      runs++;
+      await new Promise<void>(resolve => gates.push(resolve));
+    });
+    const turn = () => new Promise(resolve => setTimeout(resolve, 0));
+
+    void push(); // run 1, in flight — read before the write below
+    let settled = false;
+    void push().then(() => {
+      settled = true;
+    });
+    gates[0]();
+    await turn();
+    expect(settled).toBe(false);
+    while (runs < 2) await turn();
+    gates[1]();
+    await turn();
+    expect(settled).toBe(true);
+  });
+});
