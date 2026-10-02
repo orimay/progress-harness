@@ -62,7 +62,7 @@ afterEach(() => {
 describe('pressing a task in All tasks', () => {
   it('expands a live task that is not first at its own index, on this tab', async () => {
     expect(ids()).toEqual(['live1', 'live2', 'new', 'old']);
-    await fireEvent.click(within(items()[1]).getByRole('button', { name: /Write the login test/ }));
+    await fireEvent.click(within(items()[1]).getByRole('button', { name: /^Expand task: Write the login test/ }));
 
     expect(ids()).toEqual(['live1', 'live2', 'new', 'old']);
     expect(expandedAt(1)).toBe(true);
@@ -71,7 +71,7 @@ describe('pressing a task in All tasks', () => {
   });
 
   it('fetches a done task and expands it at its own index', async () => {
-    await fireEvent.click(within(items()[2]).getByRole('button', { name: /Tidy the docs/ }));
+    await fireEvent.click(within(items()[2]).getByRole('button', { name: /^Expand task: Tidy the docs/ }));
     expect(posted.at(-1)).toMatchObject({ type: 'loadTask', taskId: 'new' });
     expect(within(items()[2]).getByText('Loading this task…')).toBeTruthy();
 
@@ -83,8 +83,8 @@ describe('pressing a task in All tasks', () => {
     expect(activeTab.value).toBe('all');
   });
 
-  it('collapses back to the plain row in place', async () => {
-    await fireEvent.click(within(items()[1]).getByRole('button', { name: /Write the login test/ }));
+  it('collapses back to the shut row in place', async () => {
+    await fireEvent.click(within(items()[1]).getByRole('button', { name: /^Expand task: Write the login test/ }));
     await fireEvent.click(cardHeader(1)!);
 
     expect(ids()).toEqual(['live1', 'live2', 'new', 'old']);

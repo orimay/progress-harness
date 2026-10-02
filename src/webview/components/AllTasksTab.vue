@@ -1,7 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-  import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import type { BoardSnapshot, BoardTask, WebviewIntent } from '../../shared/protocol.ts';
   import { HEADING, BTN, SURFACE } from '../hierarchy';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import {
@@ -12,7 +12,6 @@
     loadFinishedTasks,
   } from '../finished-tasks';
   import { linkedTaskState, requestLinkedTask } from '../linked-task';
-  import { STATUS_PILL } from '../status-palette';
   import {
     filterListed,
     listFilterIsActive,
@@ -20,7 +19,6 @@
     type ListedTask,
     type TaskListFilter,
   } from '../task-list';
-  import { createdAtLabel, stateLabel, stateTitle, stateTone } from '../useBoard';
   import SkeletonRows from './SkeletonRows.vue';
   import TaskRow from './TaskRow.vue';
 
@@ -126,10 +124,10 @@
   };
 
   /**
-   * A PRESSED ROW OPENS WHERE IT STANDS (msg:g07zhkprjgdlzduwjwgu). It used to send the reader to
-   * the Tasks tab, where a done task is painted above the list and the card scrolls to the top —
-   * the reader lost their place. Now the row becomes the full card at its own index. A live task's
-   * card is the snapshot row; a done one is not in the snapshot, so it is fetched once, like a link.
+   * EVERY ROW IS THE TASKS TAB'S `TaskRow` (msg:420aucoakr2dqievv4hs), shut or open. A pressed row
+   * opens where it stands (msg:g07zhkprjgdlzduwjwgu). A live task's card is the snapshot row; a done
+   * one is not in the snapshot, so until it is fetched — once, like a link — the row is built from
+   * the lean list entry, which carries everything the shut header shows.
    */
   const expanded = ref<string[]>([]);
   const expand = (id: string) => {
@@ -137,20 +135,31 @@
     if (!props.snapshot.tasks.some(t => t.id === id)) requestLinkedTask(id);
   };
   const collapse = (id: string) => (expanded.value = expanded.value.filter(e => e !== id));
-  const toggle = (id: string) => (expanded.value.includes(id) ? collapse(id) : expand(id));
-  const card = (id: string) => {
-    const live = props.snapshot.tasks.find(t => t.id === id);
+
+  const titleById = computed(() => new Map(all.value.map(t => [t.id, t.summary?.trim() || t.ask.trim() || t.id])));
+  const lean = (t: ListedTask): BoardTask => ({
+    id: t.id,
+    ask: t.ask,
+    summary: t.summary,
+    state: 'done',
+    stateRaw: t.state === 'archived' ? 'archived' : 'done',
+    origin: t.origin,
+    parent: t.parent ? { id: t.parent, summary: titleById.value.get(t.parent) ?? t.parent } : undefined,
+  });
+  const card = (t: ListedTask): BoardTask => {
+    const live = props.snapshot.tasks.find(s => s.id === t.id);
     if (live) return live;
-    const linked = linkedTaskState(id);
-    return linked?.status === 'ready' ? linked.task : undefined;
+    const linked = linkedTaskState(t.id);
+    return linked?.status === 'ready' ? linked.task : lean(t);
   };
 
+  /** Shown under an open done row while its full card is still on its way, or failed to come. */
   const fetchNote = (id: string) => {
+    if (!expanded.value.includes(id) || props.snapshot.tasks.some(t => t.id === id)) return '';
     const linked = linkedTaskState(id);
+    if (linked?.status === 'ready') return '';
     return linked?.status === 'failed' ? `Could not open this task: ${linked.message}` : 'Loading this task…';
   };
-
-  const title = (t: ListedTask) => t.summary?.trim() || t.ask.trim() || t.id;
 
   const ui = tv({
     slots: {
@@ -166,12 +175,7 @@
       markCount: 'font-mono tabular-nums text-zinc-100',
       clear: `${BTN.secondary} rounded-md text-[11px] px-2 py-0.5 shrink-0`,
       list: 'space-y-1',
-      row: 'rounded-lg border border-zinc-800/70 bg-zinc-900/40 px-3 py-2 space-y-1 min-w-0',
-      rowOpen:
-        'text-left text-sm text-zinc-100 line-clamp-2 break-words hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70 rounded',
-      meta: 'flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-zinc-400',
-      pill: 'rounded-full border px-2 py-px text-[11px] font-medium',
-      id: 'font-mono text-zinc-450',
+      note: 'px-3 pt-1 text-[11px] text-zinc-400',
     },
     variants: {
       on: {
@@ -341,49 +345,21 @@
       <li
         v-for="t in visible"
         :key="t.id"
-        :class="expanded.includes(t.id) && card(t.id) ? undefined : ui.row()"
         :data-task-id="t.id"
       >
         <TaskRow
-          v-if="expanded.includes(t.id) && card(t.id)"
-          :task="card(t.id)!"
-          expanded
+          :task="card(t)"
+          :expanded="expanded.includes(t.id)"
           :send="props.send"
+          @expand="expand(t.id)"
           @collapse="collapse(t.id)"
         />
-        <template v-else>
-          <button
-            type="button"
-            :class="ui.rowOpen()"
-            :aria-expanded="expanded.includes(t.id)"
-            :title="`Expand this task here, in place.\n\n${t.ask}`"
-            @click="toggle(t.id)"
-          >
-            {{ title(t) }}
-          </button>
-          <p
-            v-if="expanded.includes(t.id)"
-            :class="ui.meta()"
-          >
-            {{ fetchNote(t.id) }}
-          </p>
-          <div :class="ui.meta()">
-            <span
-              :class="[ui.pill(), STATUS_PILL[stateTone(t.state)]]"
-              :title="stateTitle(t.state)"
-              >{{ stateLabel(t.state) }}</span
-            >
-            <span
-              v-if="t.completedAt"
-              :title="new Date(t.completedAt).toLocaleString()"
-              >Finished {{ createdAtLabel(t.completedAt) }}</span
-            >
-            <span>{{ t.origin === 'user' ? 'Started by you' : 'Filed by Claude' }}</span>
-            <span v-if="t.isParent">Has subtasks</span>
-            <span v-if="t.parent">Part of <span :class="ui.id()">{{ t.parent }}</span></span>
-            <span :class="ui.id()">{{ t.id }}</span>
-          </div>
-        </template>
+        <p
+          v-if="fetchNote(t.id)"
+          :class="ui.note()"
+        >
+          {{ fetchNote(t.id) }}
+        </p>
       </li>
     </ul>
     <div

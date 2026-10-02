@@ -111,6 +111,7 @@
 
   const emit = defineEmits<{
     collapse: [];
+    expand: [];
     moveBottom: [];
     moveDown: [];
     moveTop: [];
@@ -120,7 +121,8 @@
   const open = ref(!!props.focused || !!props.expanded);
   const toggle = () => {
     open.value = !open.value;
-    if (!open.value) emit('collapse');
+    if (open.value) emit('expand');
+    else emit('collapse');
   };
 
   /** The card itself, so a task the reader was SENT to can bring itself on screen. */

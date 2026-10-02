@@ -366,7 +366,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)'],
   // The All tasks list writes NOTHING: its filters are a `computed` over the snapshot on screen,
   // and a row only expands that task in place.
-  'AllTasksTab.vue': ['clearFilter', 'origin = c.value', 'parent = c.value', 'toggle(t.id)'],
+  'AllTasksTab.vue': ['clearFilter', 'origin = c.value', 'parent = c.value'],
   // Opening and closing the activity log, and asking the failed read to start over. None of them
   // WRITES anything: the dialog's own footer is where the reader watches the read it started, and
   // a busy spinner on the button that opened a modal would be reporting a wait that is already on
