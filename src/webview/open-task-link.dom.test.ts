@@ -7,7 +7,10 @@ import { EMPTY_BOARD } from '../shared/empty-board.ts';
 
 const posted: { type: string; taskId?: string }[] = [];
 vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: (msg: { type: string }) => posted.push(msg) }));
-Element.prototype.scrollIntoView = () => {};
+const scrolled: { el: Element; arg: unknown }[] = [];
+Element.prototype.scrollIntoView = function (this: Element, arg?: unknown) {
+  scrolled.push({ el: this, arg });
+};
 
 const { boardReady } = await import('./boot');
 const { focusedTaskId, openTask } = await import('./nav');
@@ -43,6 +46,7 @@ afterEach(() => {
   focusedTaskId.value = null;
   resetLinkedTasks();
   posted.length = 0;
+  scrolled.length = 0;
 });
 
 describe('openTask on the Tasks tab', () => {
@@ -56,6 +60,16 @@ describe('openTask on the Tasks tab', () => {
 
     expect(header('Fix the login bug')?.getAttribute('aria-expanded')).toBe('true');
     expect(posted.some(m => m.type === 'loadTask')).toBe(false);
+  });
+
+  it('scrolls the opened task to the top of the list, not its middle', async () => {
+    openTask('live2');
+    await nextTick();
+    await nextTick();
+
+    const last = scrolled.at(-1);
+    expect(last?.el.contains(header('Write the docs') ?? null)).toBe(true);
+    expect(last?.arg).toMatchObject({ block: 'start' });
   });
 
   const offList: [string, BoardTask][] = [

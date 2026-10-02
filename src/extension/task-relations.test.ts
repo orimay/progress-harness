@@ -96,6 +96,16 @@ describe('what is left under a task', () => {
     expect((await relations()).get(umbrella.id.toString())?.children).toBe(2);
   });
 
+  it('names each unfinished child by its one-liner, so the open card can list and link them', async () => {
+    const umbrella = await mk({ title: 'Rework the board layout', state: 'open' });
+    const open = await mk({ title: 'still open', state: 'open', parent: umbrella.id });
+    await mk({ title: 'already landed', state: 'done', parent: umbrella.id });
+
+    expect((await relations()).get(umbrella.id.toString())?.subtasks).toEqual([
+      { id: open.id.id, summary: 'still open' },
+    ]);
+  });
+
   it('is absent, not zero, on a task with no unfinished children', async () => {
     const leaf = await mk({ title: 'A task with nothing under it', state: 'open' });
     await mk({ title: 'Its only child, finished', state: 'done', parent: leaf.id });

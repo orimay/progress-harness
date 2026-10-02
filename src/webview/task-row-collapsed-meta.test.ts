@@ -73,8 +73,8 @@ describe('what the strip does not do', () => {
     // on one card.
     expect(row).toContain('v-if="!open && hasFacets"');
     expect(row).toContain('acsHeading(props.task.acsTotal ?? props.task.acs.length, acChecks.size)');
-    expect(row).toContain('Context added ({{ props.task.notes.length }})');
-    expect(row).toContain('Attachments ({{ props.task.attachments.length }})');
+    expect(row).toContain(':label="`Context added (${props.task.notes.length})`"');
+    expect(row).toContain(':label="`Attachments (${props.task.attachments.length})`"');
   });
 
   it('leaves the priority rank off the row', () => {
@@ -85,7 +85,7 @@ describe('what the strip does not do', () => {
   });
 
   it('wraps rather than clipping, because this is a 360px sidebar first', () => {
-    expect(row).toContain("facets: 'flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0'");
+    expect(row).toContain("facets: 'relative z-[1] flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0'");
   });
 });
 

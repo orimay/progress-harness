@@ -59,24 +59,28 @@ describe('the one image that is up', () => {
 describe('the files on a task sit against the box you write in', () => {
   const template = templateOf(read('src/webview/components/TaskRow.vue'));
 
-  it('paints the attachments AFTER the folded body and the tag row, not above them', () => {
+  it('paints the attachments AFTER the body and the tag row, not above them', () => {
     // Where it used to be. A card carrying an ask, criteria, questions, notes and a message is
     // several screens long, so "somewhere in the middle" means the picture and the input are never
     // visible together.
     const body = template.indexOf('bodyLabel');
-    const attachments = template.indexOf('Attachments ({{ props.task.attachments.length }})');
+    const tags = template.indexOf('v-for="tag in props.task.tags"', template.indexOf('v-if="open"'));
+    const attachments = template.indexOf(':label="`Attachments (${props.task.attachments.length})`"');
     expect(body).toBeGreaterThan(-1);
-    expect(attachments).toBeGreaterThan(body);
+    expect(tags).toBeGreaterThan(body);
+    expect(attachments).toBeGreaterThan(tags);
   });
 
   it('paints them DIRECTLY above the Add-context box, with no section in between', () => {
-    const attachments = template.indexOf('Attachments ({{ props.task.attachments.length }})');
+    const attachments = template.indexOf(':label="`Attachments (${props.task.attachments.length})`"');
+    expect(attachments).toBeGreaterThan(-1);
     const input = template.indexOf('aria-label="Add context to this task"');
     expect(input).toBeGreaterThan(attachments);
     // Nothing else may be introduced between the two: the only section label allowed after the
     // files is the input's own.
     const between = template.slice(attachments, input);
     expect(between.match(/:class="ui\.sectionLabel\(\)"/g) ?? []).toHaveLength(1);
+    expect(between).not.toContain('<CollapsibleSection');
   });
 });
 

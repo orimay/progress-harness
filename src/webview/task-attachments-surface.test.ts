@@ -88,7 +88,7 @@ describe('the task card paints them', () => {
   const row = read('src/webview/components/TaskRow.vue');
 
   it('gives the files their own counted section', () => {
-    expect(row).toContain('Attachments ({{ props.task.attachments.length }})');
+    expect(row).toContain(':label="`Attachments (${props.task.attachments.length})`"');
     expect(row).toContain('v-if="props.task.attachments?.length"');
   });
 

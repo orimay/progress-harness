@@ -41,8 +41,9 @@ describe('the task card folds it', () => {
   const row = read('src/webview/components/TaskRow.vue');
 
   it('under a disclosure, rendered only when there is a log', () => {
-    expect(row).toMatch(/<details\s+v-if="props\.task\.workLog\?\.length"/);
-    expect(row).toContain('{{ workLogLabel(props.task.workLog) }}');
+    expect(row).toMatch(
+      /<CollapsibleSection\s+v-if="props\.task\.workLog\?\.length"\s+:label="workLogLabel\(props\.task\.workLog\)"\s+:title="WORK_LOG_TITLE"\s+shut\s*>/,
+    );
   });
 
   it('labels each entry by kind and renders its text as markdown', () => {

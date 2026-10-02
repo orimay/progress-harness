@@ -27,9 +27,8 @@ describe('queue arrows while a move is in flight', () => {
     expect(source).toMatch(/moving: \{\s*true: \{ moveBtn:/);
   });
 
-  it('still marks both arrows busy and disabled for the round trip', () => {
-    expect(source).toContain(':disabled="!props.canMoveUp || moveBusy"');
-    expect(source).toContain(':disabled="!props.canMoveDown || moveBusy"');
+  // Busy, not disabled: a second press counts (see `task-move-rapid.test.ts`).
+  it('still marks both arrows busy for the round trip', () => {
     expect(source.match(/:aria-busy="moveBusy"/g)).toHaveLength(2);
   });
 });

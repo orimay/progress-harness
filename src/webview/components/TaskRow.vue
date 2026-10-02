@@ -81,16 +81,16 @@
     TASK_QUESTIONS_TITLE,
     taskTitleOf,
   } from '../useBoard';
+  import { openTask } from '../nav';
+  import CollapsibleSection from './CollapsibleSection.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
   /**
    * ONE TASK, COLLAPSED AND EXPANDED.
    *
-   * Expanded, it is ordered by what a reader needs first and NOT by what the tracker stores first:
-   * the one-line summary, then what would make it done, then the acceptance criteria, then why it
-   * exists — and only then the full body, behind a disclosure that says how long it is. Tracker
-   * bodies routinely run to several thousand characters, so leading with them (which this view
-   * used to do) pushed everything scannable far below the fold.
+   * Expanded, it leads with the description — the body as filed — then what the task is part of
+   * and what is under it, each a link to that task, then what would make it done and the acceptance
+   * criteria. Every list section folds from its heading (`CollapsibleSection`).
    *
    * NOTHING IS DROPPED by that reordering: body, summary, done-when, ACs, why, tags, priority,
    * linked and files counts, the created stamp and the full id are all still here, each behind a
@@ -104,24 +104,31 @@
      *  arrow is still PAINTED, disabled, so the control does not shift as rows move past it. */
     canMoveUp?: boolean;
     canMoveDown?: boolean;
+    /** Opens expanded where it stands — no scroll, unlike `focused`. A list that expands a row in
+     *  place (All tasks) passes it, and drops the card again on `collapse`. */
+    expanded?: boolean;
   }>();
 
-  const emit = defineEmits<{ moveDown: []; moveUp: [] }>();
+  const emit = defineEmits<{ collapse: []; moveDown: []; moveUp: [] }>();
 
-  const open = ref(!!props.focused);
-  const toggle = () => (open.value = !open.value);
+  const open = ref(!!props.focused || !!props.expanded);
+  const toggle = () => {
+    open.value = !open.value;
+    if (!open.value) emit('collapse');
+  };
 
   /** The card itself, so a task the reader was SENT to can bring itself on screen. */
   const card = ref<HTMLElement | null>(null);
 
   // Following a link from a worker row or a feed line lands on this task: expand it and scroll it
-  // into view. `immediate` covers the case where the Tasks tab is mounted by that same navigation.
+  // to the top of the list. `immediate` covers the case where the Tasks tab is mounted by that
+  // same navigation.
   watch(
     () => props.focused,
     isFocused => {
       if (!isFocused) return;
       open.value = true;
-      void nextTick(() => card.value?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+      void nextTick(() => card.value?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
     },
     { immediate: true },
   );
@@ -222,7 +229,31 @@
         });
   };
 
-  const bodyLabel = computed(() => proseLabel('Full task text', props.task.ask));
+  const bodyLabel = computed(() => proseLabel('Description', props.task.ask));
+
+  /** The parent and the unfinished subtasks, in one list — each opens that task on the Tasks tab. */
+  const family = computed(() => [
+    ...(props.task.parent
+      ? [
+          {
+            ...props.task.parent,
+            role: 'Part of',
+            title: parentTitle(props.task.parent.summary, props.task.parent.id),
+          },
+        ]
+      : []),
+    ...(props.task.subtasks ?? []).map(rel => ({
+      ...rel,
+      role: 'Subtask',
+      title: `Open subtask ${rel.id}: ${rel.summary}`,
+    })),
+  ]);
+  const familyLabel = computed(() => {
+    const n = props.task.subtasks?.length ?? 0;
+    return props.task.parent
+      ? n ? `Parent and ${n} subtask${n === 1 ? '' : 's'}` : 'Parent'
+      : `Subtasks (${n})`;
+  });
 
   /** An originating message long enough to bury the card is folded on the SAME threshold the body
    *  uses, so "long" means one thing on this card. A short ask is printed where it sits: hiding a
@@ -326,6 +357,12 @@
   const openQuestions = computed(
     () => (props.task.questions ?? []).filter(q => questionState(q) === 'open').length,
   );
+  const questionsLabel = computed(() => {
+    const total = props.task.questions?.length ?? 0;
+    return openQuestions.value > 0
+      ? `Questions (${total}, ${openQuestions.value} waiting on you)`
+      : `Questions (${total})`;
+  });
 
   /**
    * ADD CONTEXT — the user's own note on this task, at any point in its life.
@@ -345,12 +382,26 @@
       text,
       restored => {
         note.value = restored;
-        void nextTick(() => autoGrow(noteBox.value));
+        void nextTick(() => autoGrow(noteBox.value, true));
       },
     );
     note.value = '';
-    void nextTick(() => autoGrow(noteBox.value));
+    void nextTick(() => autoGrow(noteBox.value, true));
   };
+  // The placeholder wraps with the box's width, so the box is fitted again whenever that changes —
+  // on first layout, on a panel resize, and when the button beside it swaps "Add" ↔ "Sending…".
+  // Height changes are skipped: they are this fit's own writes.
+  watch(noteBox, (el, _, onCleanup) => {
+    if (!el) return;
+    let width = -1;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      autoGrow(el, true);
+    });
+    observer.observe(el);
+    onCleanup(() => observer.disconnect());
+  });
   const onNoteKeydown = (e: KeyboardEvent) => {
     if (!isSubmitChord(e)) return;
     e.preventDefault();
@@ -404,10 +455,10 @@
   );
 
   /**
-   * PER ROW, not per board: the keys carry this task's id, so reordering one row leaves every other
-   * row's arrows live. Both arrows share the `moveTask` key — they are two faces of one placement
-   * and a second press while the first is unanswered would be made against a rank the board has
-   * not been told about yet.
+   * PER ROW, not per board: the keys carry this task's id, so one row pulsing leaves every other
+   * row still. It only PAINTS — the arrows stay live while a move is in flight, because a second
+   * press is computed against the optimistic order (`optimistic.ts`), the host runs moves in the
+   * order they were sent (`moveTask`), and the user moving a task up twice means two places.
    */
   const moveBusy = computed(() => isBusy(controlKey('moveTask', props.task.id)));
   const noteBusy = computed(() => isBusy(controlKey('addTaskContext', props.task.id)));
@@ -751,23 +802,30 @@
       noteSend:
         'shrink-0 px-2.5 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-[11px] font-medium disabled:opacity-40 disabled:cursor-progress',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
-      card: 'rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden scroll-mt-4',
+      // `isolate`: the card is its own stacking context, so the `z-10` control columns below rank
+      // only against the rest of this card. Without it they ranked against the whole tab and
+      // painted over the sticky capture bar (`z-[5]`, TasksTab.vue) as the list scrolled under it.
+      card: 'isolate rounded-xl border border-zinc-800/70 bg-zinc-900/40 overflow-hidden scroll-mt-4',
+      // `relative` anchors the header button's stretched `::after`, so a click on the title line
+      // under the row expands the task just as a click on the pill does.
+      headerBlock: 'relative',
       headerRow: 'flex items-center min-w-0',
-      moveCol: 'flex flex-col shrink-0 pl-1.5 py-1',
+      // `relative z-10` on both control columns: above the header button's stretched `::after`.
+      moveCol: 'relative z-10 flex flex-col shrink-0 pl-1.5 py-1',
       moveBtn:
         'leading-none text-[9px] px-1 py-px rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-25 disabled:hover:bg-transparent disabled:hover:text-zinc-400 disabled:cursor-default',
       header:
-        'flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left',
+        "flex w-full items-center gap-2 px-3 py-2 min-w-0 cursor-pointer select-none text-left after:absolute after:inset-0 after:content-['']",
       chevron: 'text-[10px] text-zinc-400 w-3 text-center shrink-0',
-      // The header's own column, so the metadata strip can sit UNDER the title rather than after
-      // it: at 360px the title already takes the whole line, and anything appended to it would be
-      // pushed off the panel instead of wrapping where it can be read.
+      // The header's own column, so the metadata strip can sit UNDER the pill rather than after
+      // it: at 360px anything appended to that line would be pushed off the panel instead of
+      // wrapping where it can be read.
       headerBody: 'flex-1 min-w-0 flex flex-col gap-1',
       headerTop: 'flex items-center gap-2 min-w-0',
       // The state moves, mirroring `moveCol` on the other side of the header button. Outside that
       // button for the same reason the arrows are: a control nested in another button has no
       // keyboard of its own.
-      stateCol: 'flex shrink-0 items-center gap-0.5 pr-1.5',
+      stateCol: 'relative z-10 flex shrink-0 items-center gap-0.5 pr-1.5',
       // Bigger than a queue arrow and tinted by what it does, because these are the row's PRIMARY
       // gestures and the arrows are an adjustment. Still glyph-sized: at 360px the title needs
       // every pixel it can keep, and each one carries its whole sentence in `title`/`aria-label`.
@@ -775,7 +833,9 @@
         'leading-none text-[12px] px-1.5 py-1 rounded-lg text-zinc-400 hover:bg-zinc-800 disabled:opacity-30 disabled:cursor-default disabled:hover:bg-transparent',
       // WRAPS, because this is a sidebar first: eight facets on a 360px column is three lines, and
       // three readable lines beat one line with five of them clipped off the right edge.
-      facets: 'flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0',
+      // `relative z-[1]`, here and on `relations`: above the stretched `::after`, so each chip's
+      // tooltip still shows; a click on one still bubbles to the header button.
+      facets: 'relative z-[1] flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0',
       // `2/3` — the one facet that is a MEASUREMENT rather than a label, so it is the one that is
       // allowed to be loud. `tabular-nums` so a column of rows lines its numbers up.
       acProgress:
@@ -788,7 +848,7 @@
       // A chip here carries a whole task TITLE, so unlike `pill` it is allowed to shrink and clip:
       // `min-w-0` + `truncate` keep the longest parent summary inside a 360px sidebar instead of
       // pushing the row's own id off the right edge. The tooltip prints it in full.
-      relations: 'flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0',
+      relations: 'relative z-[1] flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0',
       // NOT `inline-flex` like `pill`: `truncate` puts its ellipsis on the element whose own text
       // overflows, and a flex container's text sits in an anonymous child instead — so an
       // inline-flex chip clips at the card edge with no ellipsis and no sign it was cut. As a
@@ -799,7 +859,8 @@
       // WHAT THE TASK IS, and now plainly the loudest thing in the row. At 13px/500 it was
       // barely above the id beside it and quieter than the filled state pill in front of it, so a
       // list of tasks scanned as a column of coloured chips with grey text after them.
-      title: 'flex-1 min-w-0 line-clamp-2 text-sm font-semibold text-zinc-100',
+      // Never clamped: a title cut at two lines hid what the task was, so it wraps in full.
+      title: 'px-3 pb-2 -mt-1 break-words text-sm font-semibold text-zinc-100',
       id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
       origin: 'shrink-0 text-[9px] leading-none',
       // 16px BETWEEN SECTIONS against 6px from a label to the text it names. The two used to be
@@ -881,6 +942,10 @@
         'ml-auto shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 hover:border-zinc-600 hover:bg-zinc-800/60 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-400 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
       discardBtn:
         'shrink-0 px-2 py-1 rounded-lg border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-rose-300 hover:border-rose-500/40 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-default disabled:hover:text-zinc-400 disabled:hover:border-zinc-800 disabled:hover:bg-transparent',
+      familyList: 'space-y-1',
+      familyItem: 'flex items-baseline gap-2 min-w-0',
+      familyRole: 'shrink-0 text-[11px] text-zinc-400 w-14',
+      familyLink: 'min-w-0 truncate text-left text-[13px] text-sky-300 hover:underline cursor-pointer',
       disclosure: 'rounded-lg border border-zinc-800/70 bg-zinc-950/40 px-2 py-1.5',
       summary: `${HEADING.group} cursor-pointer select-none`,
     },
@@ -991,219 +1056,256 @@
     ref="card"
     :class="ui.card({ focused: !!props.focused, settled: settled })"
   >
-    <div :class="ui.headerRow()">
-      <!-- WHERE THIS TASK SITS IN THE QUEUE, changed one step at a time. Outside the header
-           button, because a control nested in another button is not clickable by keyboard. What
-           moves is the tracker's own precedence rank, so the change is what the LANE serves next,
-           not a view setting. -->
-      <div :class="ui.moveCol()">
-        <button
-          type="button"
-          :class="ui.moveBtn({ moving: moveBusy })"
-          :disabled="!props.canMoveUp || moveBusy"
-          :aria-busy="moveBusy"
-          aria-label="Move this task one place earlier in the queue"
-          :title="
-            moveBusy
-              ? BUSY_TITLE
-              : props.canMoveUp
+    <div :class="ui.headerBlock()">
+      <div :class="ui.headerRow()">
+        <!-- WHERE THIS TASK SITS IN THE QUEUE, changed one step at a time. Outside the header
+             button, because a control nested in another button is not clickable by keyboard. What
+             moves is the tracker's own precedence rank, so the change is what the LANE serves next,
+             not a view setting. -->
+        <div :class="ui.moveCol()">
+          <button
+            type="button"
+            :class="ui.moveBtn({ moving: moveBusy })"
+            :disabled="!props.canMoveUp"
+            :aria-busy="moveBusy"
+            aria-label="Move this task one place earlier in the queue"
+            :title="
+              props.canMoveUp
                 ? 'Move this task one place earlier — it is ranked just ahead of the task above it, and workers serve it sooner.'
                 : 'Already first among tasks in this state — there is nothing above it to move ahead of.'
-          "
-          @click="emit('moveUp')"
-        >
-          ▲
-        </button>
-        <button
-          type="button"
-          :class="ui.moveBtn({ moving: moveBusy })"
-          :disabled="!props.canMoveDown || moveBusy"
-          :aria-busy="moveBusy"
-          aria-label="Move this task one place later in the queue"
-          :title="
-            moveBusy
-              ? BUSY_TITLE
-              : props.canMoveDown
+            "
+            @click="emit('moveUp')"
+          >
+            ▲
+          </button>
+          <button
+            type="button"
+            :class="ui.moveBtn({ moving: moveBusy })"
+            :disabled="!props.canMoveDown"
+            :aria-busy="moveBusy"
+            aria-label="Move this task one place later in the queue"
+            :title="
+              props.canMoveDown
                 ? 'Move this task one place later — it is ranked just behind the task below it, and workers serve that one first.'
                 : 'Already last among tasks in this state — there is nothing below it to move behind.'
+            "
+            @click="emit('moveDown')"
+          >
+            ▼
+          </button>
+        </div>
+
+        <!-- A real <button>, not a clickable div: it has a name, a pressed state and a keyboard. -->
+        <button
+          type="button"
+          :class="ui.header()"
+          :aria-expanded="open"
+          :title="
+            open
+              ? `Collapse this task — hide its body, acceptance criteria and done-when. (${titleText})`
+              : `Expand this task — read its summary, done-when, acceptance criteria and full body. (${titleText})`
           "
-          @click="emit('moveDown')"
+          :aria-label="headerLabel"
+          @click="toggle"
         >
-          ▼
+          <span
+            :class="ui.chevron()"
+            aria-hidden="true"
+            >{{ open ? '▾' : '▸' }}</span
+          >
+          <span :class="ui.headerBody()">
+            <span :class="ui.headerTop()">
+              <span
+                :class="
+                  ui.pill({
+                    tone: stateTone(props.task.stateRaw ?? props.task.state),
+                  })
+                "
+                :title="stateTitle(props.task.stateRaw ?? props.task.state)"
+                >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
+              >
+              <!-- WHO THIS CAME FROM: a quiet glyph, not a pill — it must never compete with the state
+                   pill or the title. Its words are in the header's aria-label. -->
+              <span
+                v-if="props.task.origin"
+                :class="ui.origin({ origin: props.task.origin })"
+                :title="originTitle(props.task.origin)"
+                aria-hidden="true"
+                >{{ props.task.origin === 'user' ? '●' : '✦' }}</span
+              >
+              <span
+                :class="ui.id()"
+                :title="TASK_ID_TITLE"
+                >{{ props.task.id?.slice(0, 6) }}</span
+              >
+            </span>
+
+            <!-- WHAT THIS TASK IS, WITHOUT OPENING IT — see `hasFacets` above for why it is here and
+                 why it is collapsed-only. How far the criteria got first (the one number that says
+                 whether the work is nearly done), then the tags it is grouped by, then what it
+                 carries that is worth opening it for. -->
+            <span
+              v-if="!open && hasFacets"
+              :class="ui.facets()"
+            >
+              <span
+                v-if="acsTotal"
+                :class="ui.acProgress({ verified: acsVerified === acsTotal })"
+                :title="acProgressTitle(acsVerified, acsTotal)"
+                >{{ acsVerified }}/{{ acsTotal }}</span
+              >
+              <span
+                v-for="tag in props.task.tags"
+                :key="tag"
+                :class="ui.facetTag()"
+                :title="tagTitle(tag)"
+                >{{ tag }}</span
+              >
+              <span
+                v-for="count in counts"
+                :key="count.key"
+                :class="ui.facetCount()"
+                :title="count.title(count.n)"
+                >{{ count.n }} {{ count.label }}</span
+              >
+            </span>
+
+            <!-- WHERE THIS TASK SITS AMONG THE OTHERS — see `relations` above for why this line is
+                 painted whether the card is open or shut, while the counts above it are not. -->
+            <span
+              v-if="relations.length"
+              :class="ui.relations()"
+            >
+              <span
+                v-for="relation in relations"
+                :key="relation.key"
+                :class="ui.relation({ tone: relation.tone })"
+                :title="relation.title"
+                >{{ relation.label }}</span
+              >
+            </span>
+          </span>
         </button>
+
+        <!-- THE TWO GESTURES THE PROTO PUTS ON EVERY ROW — finish it, or set it aside — and the way
+             back for a row that is already one of those. Outside the header button (a button inside
+             a button has no keyboard), and on the collapsed row rather than behind the disclosure:
+             these are what a reader DOES to a list they are scanning. See the block above for why
+             the set swaps instead of painting a permanently dead third control. -->
+        <div :class="ui.stateCol()">
+          <template v-if="canReopen">
+            <button
+              type="button"
+              :class="ui.stateBtn({ settling: reopenBusy })"
+              :disabled="reopenBusy || !!reopenBlocked"
+              :aria-busy="reopenBusy"
+              :title="reopenTitle"
+              :aria-label="`Reopen task: ${titleText}`"
+              @click="reopen"
+            >
+              ↩
+            </button>
+          </template>
+          <template v-else>
+            <button
+              v-if="rawState === 'open'"
+              type="button"
+              :class="ui.stateBtn({ settling: takeOverBusy })"
+              :disabled="takeOverBusy"
+              :aria-busy="takeOverBusy"
+              :title="takeOverTitle"
+              :aria-label="`Work this task now: ${titleText}`"
+              @click="takeOver"
+            >
+              ▶
+            </button>
+            <button
+              v-if="rawState === 'in_progress'"
+              type="button"
+              :class="ui.stateBtn({ settling: stopBusy })"
+              :disabled="stopBusy"
+              :aria-busy="stopBusy"
+              :title="stopTitle"
+              :aria-label="`Stop working this task: ${titleText}`"
+              @click="stop"
+            >
+              ■
+            </button>
+            <button
+              type="button"
+              :class="ui.stateBtn({ settling: finishBusy })"
+              :disabled="finishBusy || !!liveBlocked"
+              :aria-busy="finishBusy"
+              :title="finishTitle"
+              :aria-label="`Mark this task finished: ${titleText}`"
+              @click="finish"
+            >
+              ✓
+            </button>
+            <button
+              type="button"
+              :class="ui.stateBtn({ settling: parkBusy })"
+              :disabled="parkBusy || !!liveBlocked"
+              :aria-busy="parkBusy"
+              :title="parkTitle"
+              :aria-label="`Park this task for later: ${titleText}`"
+              @click="park"
+            >
+              ⏸
+            </button>
+          </template>
+        </div>
       </div>
 
-      <!-- A real <button>, not a clickable div: it has a name, a pressed state and a keyboard. -->
-      <button
-        type="button"
-        :class="ui.header()"
-        :aria-expanded="open"
-        :title="
-          open
-            ? `Collapse this task — hide its body, acceptance criteria and done-when. (${titleText})`
-            : `Expand this task — read its summary, done-when, acceptance criteria and full body. (${titleText})`
-        "
-        :aria-label="headerLabel"
-        @click="toggle"
-      >
-        <span
-          :class="ui.chevron()"
-          aria-hidden="true"
-          >{{ open ? '▾' : '▸' }}</span
-        >
-        <span :class="ui.headerBody()">
-          <span :class="ui.headerTop()">
-            <span
-              :class="
-                ui.pill({
-                  tone: stateTone(props.task.stateRaw ?? props.task.state),
-                })
-              "
-              :title="stateTitle(props.task.stateRaw ?? props.task.state)"
-              >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
-            >
-            <span
-              :class="ui.title({ settled: settled })"
-              :title="titleText"
-              >{{ titleText }}</span
-            >
-            <!-- WHO THIS CAME FROM: a quiet glyph, not a pill — it must never compete with the state
-                 pill or the title. Its words are in the header's aria-label. -->
-            <span
-              v-if="props.task.origin"
-              :class="ui.origin({ origin: props.task.origin })"
-              :title="originTitle(props.task.origin)"
-              aria-hidden="true"
-              >{{ props.task.origin === 'user' ? '●' : '✦' }}</span
-            >
-            <span
-              :class="ui.id()"
-              :title="TASK_ID_TITLE"
-              >{{ props.task.id?.slice(0, 6) }}</span
-            >
-          </span>
-
-          <!-- WHAT THIS TASK IS, WITHOUT OPENING IT — see `hasFacets` above for why it is here and
-               why it is collapsed-only. How far the criteria got first (the one number that says
-               whether the work is nearly done), then the tags it is grouped by, then what it
-               carries that is worth opening it for. -->
-          <span
-            v-if="!open && hasFacets"
-            :class="ui.facets()"
-          >
-            <span
-              v-if="acsTotal"
-              :class="ui.acProgress({ verified: acsVerified === acsTotal })"
-              :title="acProgressTitle(acsVerified, acsTotal)"
-              >{{ acsVerified }}/{{ acsTotal }}</span
-            >
-            <span
-              v-for="tag in props.task.tags"
-              :key="tag"
-              :class="ui.facetTag()"
-              :title="tagTitle(tag)"
-              >{{ tag }}</span
-            >
-            <span
-              v-for="count in counts"
-              :key="count.key"
-              :class="ui.facetCount()"
-              :title="count.title(count.n)"
-              >{{ count.n }} {{ count.label }}</span
-            >
-          </span>
-
-          <!-- WHERE THIS TASK SITS AMONG THE OTHERS — see `relations` above for why this line is
-               painted whether the card is open or shut, while the counts above it are not. -->
-          <span
-            v-if="relations.length"
-            :class="ui.relations()"
-          >
-            <span
-              v-for="relation in relations"
-              :key="relation.key"
-              :class="ui.relation({ tone: relation.tone })"
-              :title="relation.title"
-              >{{ relation.label }}</span
-            >
-          </span>
-        </span>
-      </button>
-
-      <!-- THE TWO GESTURES THE PROTO PUTS ON EVERY ROW — finish it, or set it aside — and the way
-           back for a row that is already one of those. Outside the header button (a button inside
-           a button has no keyboard), and on the collapsed row rather than behind the disclosure:
-           these are what a reader DOES to a list they are scanning. See the block above for why
-           the set swaps instead of painting a permanently dead third control. -->
-      <div :class="ui.stateCol()">
-        <template v-if="canReopen">
-          <button
-            type="button"
-            :class="ui.stateBtn({ settling: reopenBusy })"
-            :disabled="reopenBusy || !!reopenBlocked"
-            :aria-busy="reopenBusy"
-            :title="reopenTitle"
-            :aria-label="`Reopen task: ${titleText}`"
-            @click="reopen"
-          >
-            ↩
-          </button>
-        </template>
-        <template v-else>
-          <button
-            v-if="rawState === 'open'"
-            type="button"
-            :class="ui.stateBtn({ settling: takeOverBusy })"
-            :disabled="takeOverBusy"
-            :aria-busy="takeOverBusy"
-            :title="takeOverTitle"
-            :aria-label="`Work this task now: ${titleText}`"
-            @click="takeOver"
-          >
-            ▶
-          </button>
-          <button
-            v-if="rawState === 'in_progress'"
-            type="button"
-            :class="ui.stateBtn({ settling: stopBusy })"
-            :disabled="stopBusy"
-            :aria-busy="stopBusy"
-            :title="stopTitle"
-            :aria-label="`Stop working this task: ${titleText}`"
-            @click="stop"
-          >
-            ■
-          </button>
-          <button
-            type="button"
-            :class="ui.stateBtn({ settling: finishBusy })"
-            :disabled="finishBusy || !!liveBlocked"
-            :aria-busy="finishBusy"
-            :title="finishTitle"
-            :aria-label="`Mark this task finished: ${titleText}`"
-            @click="finish"
-          >
-            ✓
-          </button>
-          <button
-            type="button"
-            :class="ui.stateBtn({ settling: parkBusy })"
-            :disabled="parkBusy || !!liveBlocked"
-            :aria-busy="parkBusy"
-            :title="parkTitle"
-            :aria-label="`Park this task for later: ${titleText}`"
-            @click="park"
-          >
-            ⏸
-          </button>
-        </template>
-      </div>
+      <!-- THE TITLE ON ITS OWN LINE, UNDER EVERY PILL, BADGE AND CONTROL (user message
+           msg:dpm0m5y338yheyvgtoh4): beside them a long title was squeezed into a column a few
+           characters wide. Outside the header button so it can span the card; the button's
+           stretched `::after` still makes it the toggle. -->
+      <div :class="ui.title({ settled: settled })">{{ titleText }}</div>
     </div>
 
     <div
       v-if="open"
       :class="ui.inspector()"
     >
+      <!-- WHAT THE TASK IS, FIRST — the body as it was filed, right under the title (user report,
+           2026-10-01: at the bottom of the card it was the last thing anybody read). -->
+      <CollapsibleSection
+        :label="bodyLabel"
+        title="The task's full text as it was filed, including every observation, trap and constraint a worker is briefed with."
+      >
+        <div
+          :class="ui.prose()"
+          v-html="renderMarkdown(props.task.ask)"
+        />
+      </CollapsibleSection>
+
+      <!-- WHAT IT IS PART OF AND WHAT IS UNDER IT, each a link that opens that task here. -->
+      <CollapsibleSection
+        v-if="family.length"
+        :label="familyLabel"
+        title="The task this one is part of, and its subtasks that are still unfinished. Press one to open it."
+      >
+        <ul :class="ui.familyList()">
+          <li
+            v-for="rel in family"
+            :key="rel.id"
+            :class="ui.familyItem()"
+          >
+            <span :class="ui.familyRole()">{{ rel.role }}</span>
+            <button
+              type="button"
+              :class="ui.familyLink()"
+              :title="rel.title"
+              :aria-label="`Open ${rel.role.toLowerCase()} task: ${rel.summary}`"
+              @click="openTask(rel.id)"
+            >
+              {{ rel.summary }}
+            </button>
+          </li>
+        </ul>
+      </CollapsibleSection>
+
       <template v-if="props.task.verify">
         <div>
           <div
@@ -1220,13 +1322,10 @@
       </template>
 
       <template v-if="props.task.acs?.length">
-        <div>
-          <div
-            :class="ui.sectionLabel()"
-            :title="ACS_TITLE"
-          >
-            {{ acsHeading(props.task.acsTotal ?? props.task.acs.length, acChecks.size) }}
-          </div>
+        <CollapsibleSection
+          :label="acsHeading(props.task.acsTotal ?? props.task.acs.length, acChecks.size)"
+          :title="ACS_TITLE"
+        >
           <!-- NUMBERED **AND** MARKED. This list used to paint a bare ☐ in front of every line — a
                checkbox nobody can click, with no word anywhere saying what an unticked one meant —
                and dropping it left a numbered paragraph list that could not show which criteria
@@ -1257,7 +1356,7 @@
               />
             </li>
           </ul>
-        </div>
+        </CollapsibleSection>
       </template>
 
       <template v-if="props.task.why">
@@ -1289,14 +1388,10 @@
            It sits ABOVE the context and the files because an open question is why a task is not
            moving: it is the answer to the first question the state pill provokes. -->
       <template v-if="props.task.questions?.length">
-        <div>
-          <div
-            :class="ui.sectionLabel()"
-            :title="TASK_QUESTIONS_TITLE"
-          >
-            Questions ({{ props.task.questions.length
-            }}<template v-if="openQuestions > 0">, {{ openQuestions }} waiting on you</template>)
-          </div>
+        <CollapsibleSection
+          :label="questionsLabel"
+          :title="TASK_QUESTIONS_TITLE"
+        >
           <ol :class="ui.questionList()">
             <li
               v-for="q in props.task.questions"
@@ -1489,7 +1584,7 @@
               </div>
             </li>
           </ol>
-        </div>
+        </CollapsibleSection>
       </template>
 
       <!-- THE CONTEXT ADDED SINCE THIS TASK WAS FILED, and it is here among the scannable
@@ -1498,13 +1593,10 @@
            showed nowhere at all (user report, 2026-09-21). Oldest first, numbered exactly as the
            tracker numbers them in a terminal, so a number means the same thing in both places. -->
       <template v-if="props.task.notes?.length">
-        <div>
-          <div
-            :class="ui.sectionLabel()"
-            :title="NOTES_TITLE"
-          >
-            Context added ({{ props.task.notes.length }})
-          </div>
+        <CollapsibleSection
+          :label="`Context added (${props.task.notes.length})`"
+          :title="NOTES_TITLE"
+        >
           <ol :class="ui.noteList()">
             <li
               v-for="(entry, i) in props.task.notes"
@@ -1609,7 +1701,7 @@
               />
             </li>
           </ol>
-        </div>
+        </CollapsibleSection>
       </template>
 
       <!-- WHAT THE USER ACTUALLY SAID. Everything above this — the title, the done-when, the
@@ -1630,13 +1722,10 @@
            of the other. This block is provenance and never the triage queue — nothing here is for
            the reader to process. -->
       <template v-if="props.task.messages?.length">
-        <div>
-          <div
-            :class="ui.sectionLabel()"
-            :title="TASK_MESSAGES_TITLE"
-          >
-            {{ messagesLabel }}
-          </div>
+        <CollapsibleSection
+          :label="messagesLabel"
+          :title="TASK_MESSAGES_TITLE"
+        >
           <ol :class="ui.messageList()">
             <li
               v-for="m in props.task.messages"
@@ -1702,22 +1791,18 @@
               />
             </li>
           </ol>
-        </div>
+        </CollapsibleSection>
       </template>
 
       <!-- WHAT THE WORKERS LOGGED — every progress, finding and decision line, whole, oldest
            first: the log a resuming worker and the validator read. Folded because it grows with
            every run (user report, 2026-09-25: none of it was visible on the card). -->
-      <details
+      <CollapsibleSection
         v-if="props.task.workLog?.length"
-        :class="ui.disclosure()"
+        :label="workLogLabel(props.task.workLog)"
+        :title="WORK_LOG_TITLE"
+        shut
       >
-        <summary
-          :class="ui.summary()"
-          :title="WORK_LOG_TITLE"
-        >
-          {{ workLogLabel(props.task.workLog) }}
-        </summary>
         <ol :class="ui.logList()">
           <li
             v-for="(entry, i) in props.task.workLog"
@@ -1743,22 +1828,7 @@
             />
           </li>
         </ol>
-      </details>
-
-      <!-- LAST, and folded: the full body. It is the longest thing here and the least scannable,
-           so it is available without being in the way of everything above it. -->
-      <details :class="ui.disclosure()">
-        <summary
-          :class="ui.summary()"
-          title="The task's full text as it was filed, including every observation, trap and constraint a worker is briefed with. Folded because it is usually the longest thing on this card."
-        >
-          {{ bodyLabel }}
-        </summary>
-        <div
-          :class="ui.prose()"
-          v-html="renderMarkdown(props.task.ask)"
-        />
-      </details>
+      </CollapsibleSection>
 
       <div
         v-if="
@@ -1817,13 +1887,10 @@
            its own frame (the bytes stay in the database — a stored file runs to megabytes and this
            snapshot is re-sent on every tracker change). -->
       <template v-if="props.task.attachments?.length">
-        <div>
-          <div
-            :class="ui.sectionLabel()"
-            :title="ATTACHMENTS_TITLE"
-          >
-            Attachments ({{ props.task.attachments.length }})
-          </div>
+        <CollapsibleSection
+          :label="`Attachments (${props.task.attachments.length})`"
+          :title="ATTACHMENTS_TITLE"
+        >
           <ul :class="ui.fileList()">
             <li
               v-for="file in props.task.attachments"
@@ -1908,7 +1975,7 @@
               />
             </li>
           </ul>
-        </div>
+        </CollapsibleSection>
       </template>
 
       <div>
@@ -1928,7 +1995,7 @@
             style="min-height: 34px; max-height: 160px"
             aria-label="Add context to this task"
             :title="noteTitle"
-            @input="autoGrow(noteBox)"
+            @input="autoGrow(noteBox, true)"
             @keydown="onNoteKeydown"
           />
           <button

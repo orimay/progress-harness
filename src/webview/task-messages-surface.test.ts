@@ -120,7 +120,7 @@ describe('the task card paints them', () => {
 
   it('gives the messages their own counted section', () => {
     expect(row).toContain('v-if="props.task.messages?.length"');
-    expect(row).toContain('{{ messagesLabel }}');
+    expect(row).toContain(':label="messagesLabel"');
     expect(row).toContain(':title="TASK_MESSAGES_TITLE"');
   });
 

@@ -2,11 +2,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BoardInboxMessage } from '../shared/protocol.ts';
-import InboxMessageCard from './components/InboxMessageCard.vue';
-import { controlKey, controlKeyFor } from './in-flight';
-import { optimisticFor } from './optimistic';
+
+// The card links task references through the board store, which reaches for the VS Code API.
+vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => undefined }));
+const { default: InboxMessageCard } = await import('./components/InboxMessageCard.vue');
+const { controlKey, controlKeyFor } = await import('./in-flight');
+const { optimisticFor } = await import('./optimistic');
 
 /**
  * MOVE A TASK OR A MESSAGE TO ANOTHER FOLDER, from the board (user request

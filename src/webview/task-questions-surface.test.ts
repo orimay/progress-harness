@@ -86,8 +86,10 @@ describe('the task card paints them', () => {
 
   it('gives the questions their own counted section, and says how many are holding the task', () => {
     expect(row).toContain('v-if="props.task.questions?.length"');
-    expect(flat).toContain('Questions ({{ props.task.questions.length }}');
-    expect(flat).toContain('{{ openQuestions }} waiting on you');
+    expect(flat).toContain(':label="questionsLabel"');
+    const fn = /const questionsLabel = computed\([\s\S]*?\n  \}\);/.exec(row)?.[0] ?? '';
+    expect(fn).toContain('Questions (${total}, ${openQuestions.value} waiting on you)');
+    expect(fn).toContain('Questions (${total})');
   });
 
   it('decides the state in the tracker’s own order of precedence', () => {

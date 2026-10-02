@@ -110,7 +110,7 @@ describe('the task card paints them', () => {
   const row = read('src/webview/components/TaskRow.vue');
 
   it('gives the context its own counted section', () => {
-    expect(row).toContain('Context added ({{ props.task.notes.length }})');
+    expect(row).toContain(':label="`Context added (${props.task.notes.length})`"');
     expect(row).toContain('v-if="props.task.notes?.length"');
   });
 

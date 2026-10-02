@@ -11,7 +11,7 @@
     includeArchived,
     loadFinishedTasks,
   } from '../finished-tasks';
-  import { openTask } from '../nav';
+  import { linkedTaskState, requestLinkedTask } from '../linked-task';
   import { STATUS_PILL } from '../status-palette';
   import {
     filterListed,
@@ -22,6 +22,7 @@
   } from '../task-list';
   import { createdAtLabel, stateLabel, stateTitle, stateTone } from '../useBoard';
   import SkeletonRows from './SkeletonRows.vue';
+  import TaskRow from './TaskRow.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
@@ -122,6 +123,31 @@
     if (includeArchived.value === on) return;
     includeArchived.value = on;
     load();
+  };
+
+  /**
+   * A PRESSED ROW OPENS WHERE IT STANDS (msg:g07zhkprjgdlzduwjwgu). It used to send the reader to
+   * the Tasks tab, where a done task is painted above the list and the card scrolls to the top —
+   * the reader lost their place. Now the row becomes the full card at its own index. A live task's
+   * card is the snapshot row; a done one is not in the snapshot, so it is fetched once, like a link.
+   */
+  const expanded = ref<string[]>([]);
+  const expand = (id: string) => {
+    expanded.value = [...expanded.value, id];
+    if (!props.snapshot.tasks.some(t => t.id === id)) requestLinkedTask(id);
+  };
+  const collapse = (id: string) => (expanded.value = expanded.value.filter(e => e !== id));
+  const toggle = (id: string) => (expanded.value.includes(id) ? collapse(id) : expand(id));
+  const card = (id: string) => {
+    const live = props.snapshot.tasks.find(t => t.id === id);
+    if (live) return live;
+    const linked = linkedTaskState(id);
+    return linked?.status === 'ready' ? linked.task : undefined;
+  };
+
+  const fetchNote = (id: string) => {
+    const linked = linkedTaskState(id);
+    return linked?.status === 'failed' ? `Could not open this task: ${linked.message}` : 'Loading this task…';
   };
 
   const title = (t: ListedTask) => t.summary?.trim() || t.ask.trim() || t.id;
@@ -315,33 +341,49 @@
       <li
         v-for="t in visible"
         :key="t.id"
-        :class="ui.row()"
+        :class="expanded.includes(t.id) && card(t.id) ? undefined : ui.row()"
         :data-task-id="t.id"
       >
-        <button
-          type="button"
-          :class="ui.rowOpen()"
-          :title="`Open this task on the Tasks tab.\n\n${t.ask}`"
-          @click="openTask(t.id)"
-        >
-          {{ title(t) }}
-        </button>
-        <div :class="ui.meta()">
-          <span
-            :class="[ui.pill(), STATUS_PILL[stateTone(t.state)]]"
-            :title="stateTitle(t.state)"
-            >{{ stateLabel(t.state) }}</span
+        <TaskRow
+          v-if="expanded.includes(t.id) && card(t.id)"
+          :task="card(t.id)!"
+          expanded
+          :send="props.send"
+          @collapse="collapse(t.id)"
+        />
+        <template v-else>
+          <button
+            type="button"
+            :class="ui.rowOpen()"
+            :aria-expanded="expanded.includes(t.id)"
+            :title="`Expand this task here, in place.\n\n${t.ask}`"
+            @click="toggle(t.id)"
           >
-          <span
-            v-if="t.completedAt"
-            :title="new Date(t.completedAt).toLocaleString()"
-            >Finished {{ createdAtLabel(t.completedAt) }}</span
+            {{ title(t) }}
+          </button>
+          <p
+            v-if="expanded.includes(t.id)"
+            :class="ui.meta()"
           >
-          <span>{{ t.origin === 'user' ? 'Started by you' : 'Filed by Claude' }}</span>
-          <span v-if="t.isParent">Has subtasks</span>
-          <span v-if="t.parent">Part of <span :class="ui.id()">{{ t.parent }}</span></span>
-          <span :class="ui.id()">{{ t.id }}</span>
-        </div>
+            {{ fetchNote(t.id) }}
+          </p>
+          <div :class="ui.meta()">
+            <span
+              :class="[ui.pill(), STATUS_PILL[stateTone(t.state)]]"
+              :title="stateTitle(t.state)"
+              >{{ stateLabel(t.state) }}</span
+            >
+            <span
+              v-if="t.completedAt"
+              :title="new Date(t.completedAt).toLocaleString()"
+              >Finished {{ createdAtLabel(t.completedAt) }}</span
+            >
+            <span>{{ t.origin === 'user' ? 'Started by you' : 'Filed by Claude' }}</span>
+            <span v-if="t.isParent">Has subtasks</span>
+            <span v-if="t.parent">Part of <span :class="ui.id()">{{ t.parent }}</span></span>
+            <span :class="ui.id()">{{ t.id }}</span>
+          </div>
+        </template>
       </li>
     </ul>
     <div

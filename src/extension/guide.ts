@@ -304,28 +304,35 @@ function questionsOf(task: TaskRecord): BoardTask['questions'] {
 export function relationsOf(
   live: TaskRecord[],
   related: Map<string, TaskRecord>,
-): Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent'>> {
+): Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>> {
   // UNFINISHED CHILDREN, counted over `live` and nothing else. Every state in that set is still
   // work, so "is a child of this task and is in it" IS "is an unfinished child" — no state test of
   // its own, and no way for the two to come to disagree about what unfinished means.
-  const openChildren = new Map<string, number>();
+  const openChildren = new Map<string, BoardTaskRef[]>();
   for (const task of live) {
     const parent = task.parent?.toString();
-    if (parent) openChildren.set(parent, (openChildren.get(parent) ?? 0) + 1);
+    if (!parent) continue;
+    const short = shortId(task.id);
+    const siblings = openChildren.get(parent) ?? [];
+    siblings.push({ id: short, summary: task.summary || task.title || short });
+    openChildren.set(parent, siblings);
   }
 
-  const out = new Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent'>>();
+  const out = new Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>>();
   for (const task of live) {
     const parent = task.parent;
     // An edge whose row was NOT read is still an edge, and still worth saying: `ref` falls back to
     // the id, so a parent outside this read reads as `part of <id>` rather than vanishing.
     const blockedBy = openBlockers(task, related).map(id => ref(id, related));
-    const children = openChildren.get(task.id.toString());
+    const subtasks = openChildren.get(task.id.toString());
     // ABSENT, not `undefined` under a key — every other optional field on `BoardTask` is built
     // this way, and the delta diff compares tasks by their JSON.
-    const relations: Pick<BoardTask, 'blockedBy' | 'children' | 'parent'> = {};
+    const relations: Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'> = {};
     if (parent) relations.parent = ref(parent, related);
-    if (children) relations.children = children;
+    if (subtasks) {
+      relations.children = subtasks.length;
+      relations.subtasks = subtasks;
+    }
     if (blockedBy.length > 0) relations.blockedBy = blockedBy;
     out.set(task.id.toString(), relations);
   }
@@ -439,7 +446,7 @@ function findingOf(f: ParkedFindingRow): BoardFinding {
 function boardTaskOf(
   t: TaskRecord,
   board: Pick<BoardRead, 'attachments' | 'messages' | 'origins'>,
-  relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent'>>,
+  relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'parent' | 'subtasks'>>,
 ): BoardTask {
   return {
     id: shortId(t.id),

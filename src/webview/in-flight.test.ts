@@ -292,7 +292,9 @@ describe('the key a component builds and the key the store builds', () => {
     // row is a lane and a position, so the row below it is a different control.
     expect(
       controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'a', model: 'm' }),
-    ).toBe(controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'b', model: 'm' }));
+    ).toBe(
+      controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'b', model: 'm' }),
+    );
     expect(
       controlKeyFor({ type: 'setLaneStep', role: 'task', index: 0, profile: 'a', model: 'm' }),
     ).not.toBe(
@@ -363,8 +365,8 @@ const handlerOf = (tag: string): string | undefined => {
 const LOCAL_HANDLERS: Record<string, string[]> = {
   'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)'],
   // The All tasks list writes NOTHING: its filters are a `computed` over the snapshot on screen,
-  // and a row only moves the view to that task on the Tasks tab.
-  'AllTasksTab.vue': ['clearFilter', 'origin = c.value', 'parent = c.value', 'openTask(t.id)'],
+  // and a row only expands that task in place.
+  'AllTasksTab.vue': ['clearFilter', 'origin = c.value', 'parent = c.value', 'toggle(t.id)'],
   // Opening and closing the activity log, and asking the failed read to start over. None of them
   // WRITES anything: the dialog's own footer is where the reader watches the read it started, and
   // a busy spinner on the button that opened a modal would be reporting a wait that is already on
@@ -391,7 +393,12 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   'FlowStopPanel.vue': ['openTask(t.id)', "openTab('questions')"],
   // The source-task link only moves the view to that task on the Tasks tab. Edit text, Add context
   // and Cancel only open or close the card's edit form; its Save is the write, and reports it.
-  'FindingCard.vue': ['openTask(finding.taskId)', "openEditor('text')", "openEditor('note')", 'editing = false'],
+  'FindingCard.vue': [
+    'openTask(finding.taskId)',
+    "openEditor('text')",
+    "openEditor('note')",
+    'editing = false',
+  ],
   // The disclosure, and the link to the task the question is parked on: the second only moves the
   // view to that task on the Tasks tab (`nav.ts`), exactly like the chip on a worker row.
   'QuestionCard.vue': ['expanded = true', 'openTask(question.taskId)'],
@@ -402,14 +409,25 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // The disclosure, and opening an attachment at full size — the second paints the bytes the card
   // has already fetched into the one dialog `App.vue` mounts, and reaches nothing.
   // Closing a context note's edit box writes nothing; Edit, Save and Remove report their writes.
-  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit'],
+  // Opening a parent or subtask only moves the view to that task on the Tasks tab (`nav.ts`).
+  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)'],
+  // Folding a section of an open task card: a view setting, nothing is sent.
+  'CollapsibleSection.vue': ['open = !open'],
+  // Opening an untriaged message's words for editing. Save is the write, and reports it.
+  'InboxMessageCard.vue': ['editing = true'],
   // Asking once more before a guidance entry is removed, and backing out of it; opening and closing
-  // an entry's edit mode. `remove(e.id)`, Save and Regenerate are the writes, and report them.
+  // an entry's edit mode, and a tag's rename and add-rule forms; the `Show` filter, a local ref over
+  // the list already on screen. `remove(e.id)`, Save, Regenerate, Rename and Add rule are the
+  // writes, and report them.
   'GuidanceTab.vue': [
+    'filter = f.value',
     'confirming = `${g.tag} ${e.id}`',
     'confirming = null',
     'startEdit(`${g.tag} ${e.id}`, e)',
     'stopEdit',
+    "openTagAction(g.tag, 'rename')",
+    "openTagAction(g.tag, 'add')",
+    'closeTagAction',
   ],
   // Taking a pasted image back off a capture that has not been filed, and the four controls of the
   // refine strip at the head of the list. The refine reaches nothing: it is a `computed` over the
@@ -428,6 +446,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
     'filterGroup = null',
     'pickGroup(c.key)',
     'toggleTag(tag)',
+    'pickOrigin(c.key)',
   ],
 };
 
