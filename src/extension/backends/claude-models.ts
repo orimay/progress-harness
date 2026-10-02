@@ -1,10 +1,11 @@
 /** Which models the installed claude CLI offers, and the effort levels each takes. */
 import { execFile, spawn } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { EffortLevel, ModelInfo } from '../../shared/protocol.ts';
+import type { Roster } from './types.ts';
 import {
   enrich,
   normalizeModelId,
@@ -12,7 +13,6 @@ import {
   tryJson,
   withEffortLevels,
 } from '../model-catalog.ts';
-import type { Roster } from './types.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -62,7 +62,7 @@ async function probeClaudeModels(exe: string): Promise<Roster> {
     }
   }
   const options = claudeAccountOptions();
-  const binaryIds = claudeBinaryIds(exe);
+  const binaryIds = await claudeBinaryIds(exe);
   const models = claudeRoster(options, binaryIds);
   return {
     models,
@@ -94,14 +94,45 @@ function claudeAccountOptions(): ModelInfo[] {
 }
 
 /** Every model id the installed claude executable itself carries. `claude` on PATH is a symlink to
- *  the versioned build, so the real file is read through `realpathSync` (a ~250MB Mach-O: measured
- *  ~220ms to read and scan here, well inside the discovery budget). */
-function claudeBinaryIds(exe: string): string[] {
+ *  the versioned build, so the real file is read through `realpathSync`.
+ *
+ *  STREAMED, AND READ ONCE PER BUILD. It is a ~225MB Mach-O, and the roster is re-read every
+ *  `MODEL_CACHE_MS` after a board post. Read whole it was ~450MB (buffer plus latin1 string)
+ *  allocated synchronously on the extension host once a minute; on a machine swapping 42GB that
+ *  held the host's event loop for seconds (harness.log, 2026-09-30: startup delay p99 33s). Chunks
+ *  keep the heap flat and yield between reads; the ids are kept until the file itself changes. */
+async function claudeBinaryIds(exe: string): Promise<string[]> {
   try {
-    return extractClaudeModelIds(readFileSync(realpathSync(exe), 'latin1'));
+    const file = realpathSync(exe);
+    const { size, mtimeMs } = statSync(file);
+    const key = `${file}:${size}:${mtimeMs}`;
+    if (binaryIdsMemo?.key !== key) binaryIdsMemo = { key, ids: await scanModelIds(file) };
+    return binaryIdsMemo.ids;
   } catch {
     return [];
   }
+}
+
+let binaryIdsMemo: undefined | { ids: string[]; key: string };
+
+/** Longer than any model id, so an id cut by a chunk edge is scanned whole with the next chunk. */
+const CHUNK_OVERLAP = 256;
+
+/** `extractClaudeModelIds` over a file read in chunks: each chunk is scanned with the previous
+ *  chunk's tail in front, and an id starting inside that tail is left for the next pass. */
+export async function scanModelIds(file: string): Promise<string[]> {
+  const raw = new Set<string>();
+  let carry = '';
+  const scan = (text: string, last: boolean) => {
+    const cutoff = last ? text.length : text.length - CHUNK_OVERLAP;
+    for (const m of text.matchAll(/claude-[a-z][a-z0-9]*-\d+(?:-\d+)*/g))
+      if (m.index < cutoff) raw.add(m[0]);
+    carry = text.slice(Math.max(0, cutoff));
+  };
+  for await (const chunk of createReadStream(file, { encoding: 'latin1', highWaterMark: 1 << 20 }))
+    scan(carry + (chunk as string), false);
+  scan(carry, true);
+  return extractClaudeModelIds([...raw].join('\n'));
 }
 
 /**

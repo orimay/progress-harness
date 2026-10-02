@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   claudeHelpListsModels,
   claudeRoster,
   extractClaudeModelIds,
   parseClaudeAccountOptions,
+  scanModelIds,
 } from './backends/claude-models.ts';
 
 /**
@@ -120,5 +124,25 @@ describe('the roster read off the installed CLI', () => {
       'claude-sonnet-4-6',
       'claude-haiku-4-5',
     ]);
+  });
+});
+
+describe('the binary is scanned in chunks, not read whole', () => {
+  it('finds the same ids as a whole-file read, including one cut by a chunk edge', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'claude-scan-'));
+    const file = join(dir, 'claude');
+    // The stream reads 1 MiB at a time: this id straddles the first edge.
+    const edge = 1 << 20;
+    const cut = 'claude-zeta-9-9';
+    const blob = `${'\0'.repeat(edge - 10)}${cut}\0${REAL_BINARY_STRINGS}\0claude-sonnet-4-5`;
+    writeFileSync(file, blob, 'latin1');
+    try {
+      const ids = await scanModelIds(file);
+      expect(ids).toEqual(extractClaudeModelIds(blob));
+      expect(ids).toContain(cut);
+      expect(ids).toContain('claude-sonnet-4-5');
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
   });
 });
