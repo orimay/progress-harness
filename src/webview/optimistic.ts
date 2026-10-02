@@ -301,9 +301,10 @@ function deleteProfileOp(name: string): Optimistic {
  * (`createTaskFromNote`). None of them knows what triage will make of the words, and each queues
  * exactly one message, so the honest paint is the same for all three.
  */
-function capturedWordsOp(): Optimistic {
+function capturedWordsOp(root?: string): Optimistic {
   return snapshot =>
-    snapshot.counts.unprocessed === null
+    // Only the folder the words were typed in: the count on another folder's tab stays its own.
+    snapshot.counts.unprocessed === null || (root !== undefined && snapshot.root !== root)
       ? snapshot
       : {
           ...snapshot,
@@ -389,6 +390,7 @@ export function optimisticFor(intent: WebviewIntentBody): Optimistic | undefined
     case 'setFindingPolicy':
       return findingSettingsOp({ policy: intent.policy.trim() });
     case 'createTask':
+      return capturedWordsOp(intent.root);
     case 'createTaskFromNote':
     case 'followUpNote':
       return capturedWordsOp();

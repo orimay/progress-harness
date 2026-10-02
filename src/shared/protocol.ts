@@ -463,6 +463,8 @@ export type WebviewIntentBody =
       ask: string;
       verify?: string;
       summary?: string;
+      /** The folder the words were typed in. The host files them there even after a tab switch. */
+      root?: string;
       /** Images pasted into the capture box. Absent/empty on an ordinary typed task. */
       attachments?: CaptureAttachment[];
     } & SelectionFlag)

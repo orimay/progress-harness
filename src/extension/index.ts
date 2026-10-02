@@ -1,7 +1,6 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'path';
-import { RecordId } from 'surrealdb';
 import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
 import { brokerSpec } from './agent-runtime.ts';
@@ -49,7 +48,6 @@ import {
   attachmentsForMessage,
   attachmentsForTask,
   attachmentBySid,
-  captureAttachments,
   cliInvocation,
   describeAttachment,
 } from '../tracker/db/attachments.ts';
@@ -109,7 +107,6 @@ import { boardReadDelta, type BoardReadFacts, frameDelta } from './board-diagnos
 import { createFrameSender, type FrameSender } from './board-frames.ts';
 import {
   type AnsweredNote,
-  capturedMessageId,
   captureWords,
   followUpWords,
   taskFromNoteWords,
@@ -118,6 +115,7 @@ import { cachedFor } from './config-cache.ts';
 import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
 import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
+import { fileCapture } from './folder-capture.ts';
 import {
   editGuidance,
   readGuidanceEntries,
@@ -1310,30 +1308,25 @@ async function runIntent(
       // anything else as "not user words" — a JSON payload here filed NOTHING. See capture-intent.
       const words = captureWords(msg);
       if (words === '') return;
+      // The folder the words were TYPED in, not the one active now: the user may have switched tabs
+      // since pressing send. A folder closed in between files nothing — the box gets the words back.
+      const target =
+        msg.root === undefined || msg.root === s.root ? s : sessions.get(msg.root);
+      if (!target) throw new Error(`the folder ${msg.root} is no longer open — nothing was filed`);
       // Adding a task in a folder with no tracker is the one thing that may create one — and the
       // only one. See `createTrackerForWrite`.
-      createTrackerForWrite(s);
-      const receipt = await runGuide(['capture-message', words]);
+      createTrackerForWrite(target);
       // Pasted images go into the tracker's DATABASE, hung on the message the words just became
-      // (user ruling q9ia45k). Done here rather than through the CLI because the tracker runs
-      // IN-PROCESS: a megabyte of base64 never has to survive an argument list. A failure to store
-      // one must not lose the words — the capture already landed — so it is reported and swallowed.
+      // (user ruling q9ia45k). A failure to store one must not lose the words — the capture already
+      // landed — so it is reported and swallowed.
       const pasted = msg.attachments ?? [];
-      const capturedId = capturedMessageId(receipt);
-      if (pasted.length > 0 && capturedId) {
-        try {
-          await captureAttachments(
-            await connectGuide(),
-            new RecordId('message', capturedId),
-            pasted,
-          );
-        } catch (err) {
-          void vscode.window.showWarningMessage(
-            `Progress Harness: the task was filed, but ${pasted.length} pasted image(s) were not stored — ${String(err)}`,
-          );
-        }
+      const { attachmentError } = await fileCapture(target.root, words, pasted);
+      if (attachmentError !== undefined) {
+        void vscode.window.showWarningMessage(
+          `Progress: the task was filed, but ${pasted.length} pasted image(s) were not stored — ${String(attachmentError)}`,
+        );
       }
-      attachSession(s);
+      attachSession(target);
       return queueSnapshotPush();
     }
     case 'deleteProfile':

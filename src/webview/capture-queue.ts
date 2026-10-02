@@ -23,6 +23,8 @@ export const FILED_LINGER_MS = 6_000;
 export interface CaptureEntry {
   id: number;
   words: string;
+  /** The folder the words were typed in. The row is shown under that folder's tab only. */
+  root: string;
   /** True once the host has acked: the words are in the tracker, waiting for triage. */
   filed: boolean;
 }
@@ -30,7 +32,7 @@ export interface CaptureEntry {
 export interface CaptureQueue {
   entries: Ref<CaptureEntry[]>;
   /** Files one capture. `restore` is called with the words if the host refuses it. */
-  file: (intent: WebviewIntentBody & { ask: string }, restore: (words: string) => void) => void;
+  file: (intent: WebviewIntentBody & { ask: string; root?: string }, restore: (words: string) => void) => void;
 }
 
 export function createCaptureQueue(deps: {
@@ -48,7 +50,7 @@ export function createCaptureQueue(deps: {
 
   const file: CaptureQueue['file'] = (intent, restore) => {
     const id = ++nextId;
-    entries.value = [...entries.value, { id, words: intent.ask, filed: false }];
+    entries.value = [...entries.value, { id, words: intent.ask, root: intent.root ?? '', filed: false }];
     deps.send(intent).then(
       () => {
         entries.value = entries.value.map(e => (e.id === id ? { ...e, filed: true } : e));

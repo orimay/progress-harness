@@ -36,17 +36,14 @@ import { createMemDb } from './db/engine.ts';
 import { clearChangeBell, clearStopRequest, requestStop, stopRequested } from './db/guide-dir.ts';
 import {
   appendMessageToTask,
-  captureMessage,
+  captureUserWords,
   claimMessageForTriage,
   countTriagingMessages,
   countUnprocessedMessages,
   insertMessage,
-  isContentFreePrompt,
-  isNonUserPrompt,
   latestMessage,
   markMessageAddressed,
   markMessageTriageStarted,
-  stripIdeNoise,
 } from './db/messages.ts';
 import { insertNote, listUnreportedAnsweredNotes, markNotesReported } from './db/notes.ts';
 import { dateOf, newQuestionId } from './db/schema.ts';
@@ -958,31 +955,22 @@ async function main(): Promise<void> {
     // UserPromptSubmit was handed, and a harness notification that OPENS a turn arrives exactly
     // that way — so the transcript sweep's skip-list never gets a look at it. Applying the SAME
     // list here is what stops a `<task-notification>` from costing a triage run (the leak
-    // msg:f8pewrkcoald4b2n6m1k came in through this door).
-    if (isNonUserPrompt(text)) {
-      console.log(`capture-message: skipped — not user words (${text.trimStart().slice(0, 40)}…).`);
-      if (process.env.GUIDE_ENGINE === 'mem') await dumpMessages(db);
-      await db.close();
-      throw new ExitSignal(0);
-    }
-    // The IDE's own chatter is stripped rather than rejected: a turn submitted from the editor
-    // carries `<ide_opened_file>` in the SAME prompt as the user's words, so rejecting the whole
-    // turn would throw away a genuine instruction (task jbqnmtjprxld88hzoy0g). What is left is
-    // then judged for CONTENT: a turn that is only punctuation, or only a step payload typed into
-    // the chat instead of a shell, is zero triage work by construction and never becomes a queue
-    // item. The rule is shape-based, never length-based — see db/messages.ts isContentFreePrompt.
-    const words = stripIdeNoise(text);
-    if (isContentFreePrompt(words)) {
+    // msg:f8pewrkcoald4b2n6m1k came in through this door). The IDE's own chatter is stripped
+    // rather than rejected (task jbqnmtjprxld88hzoy0g), and a turn with no words left in it —
+    // only punctuation, or a step payload typed into the chat — never becomes a queue item. The
+    // rule is shape-based, never length-based — see db/messages.ts isContentFreePrompt.
+    const filed = await captureUserWords(db, text);
+    if ('skipped' in filed) {
       console.log(
-        `capture-message: skipped — no user words in it (${text.trim().slice(0, 40).replace(/\s+/g, ' ')}…).`,
+        filed.skipped === 'not-user-words'
+          ? `capture-message: skipped — not user words (${text.trimStart().slice(0, 40)}…).`
+          : `capture-message: skipped — no user words in it (${text.trim().slice(0, 40).replace(/\s+/g, ' ')}…).`,
       );
       if (process.env.GUIDE_ENGINE === 'mem') await dumpMessages(db);
       await db.close();
       throw new ExitSignal(0);
     }
-    // Log the active task context if any — stored on message for later traversal
-    const active = await activeTask(db);
-    const message = await captureMessage(db, words, undefined, 'user', active?.id);
+    const { message, active } = filed;
     const msgSid = shortId(message.id);
     console.log(
       `capture-message: msg:${msgSid} captured (${message.text.length} chars) — triage it via step '{}'.`,

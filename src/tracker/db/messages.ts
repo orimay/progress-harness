@@ -12,7 +12,7 @@ import type {
 import { msOf } from './schema.ts';
 import { guideDirPath, hasGuideDir } from './guide-dir.ts';
 import { readFindingSettings } from './settings.ts';
-import { LIVE_STATES, stripTablePrefix } from './tasks.ts';
+import { activeTask, LIVE_STATES, stripTablePrefix } from './tasks.ts';
 
 /**
  * `message` table write/read helpers (schema.ts's "message table" section). Every user message
@@ -200,6 +200,27 @@ export async function captureMessage(
   taskContext?: RecordId<'task'>,
 ): Promise<MessageRecord> {
   return insertMessage(db, text, context, author, taskContext);
+}
+
+/**
+ * THE `capture-message` RULES, for every door that files words the user typed: the CLI and the
+ * board's capture box, which calls it on the folder's own connection so the words land in the
+ * folder they were typed in. A harness notification is skipped (`not-user-words`), the IDE's own
+ * chatter is stripped, and what is left with no words in it is skipped (`content-free`); the rest
+ * is filed against the active task, if any.
+ */
+export async function captureUserWords(
+  db: Surreal,
+  text: string,
+): Promise<
+  | { skipped: 'content-free' | 'not-user-words' }
+  | { message: MessageRecord; active: null | TaskRecord }
+> {
+  if (isNonUserPrompt(text)) return { skipped: 'not-user-words' };
+  const words = stripIdeNoise(text);
+  if (isContentFreePrompt(words)) return { skipped: 'content-free' };
+  const active = await activeTask(db);
+  return { message: await captureMessage(db, words, undefined, 'user', active?.id), active };
 }
 
 /**

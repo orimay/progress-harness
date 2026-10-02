@@ -61,6 +61,35 @@
   const attachments = ref<CaptureAttachment[]>([]);
   const fileInputRef = ref<HTMLInputElement | null>(null);
 
+  // THE DRAFT BELONGS TO ITS FOLDER (msg:95xa62n2xxgwvyureg29): "I started typing something to add
+  // a task and switched to another folder. Then my task input is empty until I go back to that
+  // folder." The tab is kept alive across folder switches, so the box on screen is the active
+  // folder's draft and every other folder's is parked here until it is active again.
+  type Draft = { ask: string; attachments: CaptureAttachment[] };
+  const drafts = new Map<string, Draft>();
+  const rootKey = () => props.snapshot.root ?? '';
+  watch(rootKey, (next, prev) => {
+    if (newAsk.value !== '' || attachments.value.length > 0)
+      drafts.set(prev, { ask: newAsk.value, attachments: attachments.value });
+    const back = drafts.get(next);
+    drafts.delete(next);
+    newAsk.value = back?.ask ?? '';
+    attachments.value = back?.attachments ?? [];
+    void nextTick(() => autoResize());
+  });
+  /** Change the draft of `root`: the box itself when that folder is active, its parked draft when
+   *  not — so a file read or a refused capture that answers after a switch lands where it began. */
+  const editDraft = (root: string, edit: (d: Draft) => Draft) => {
+    if (root === rootKey()) {
+      const d = edit({ ask: newAsk.value, attachments: attachments.value });
+      newAsk.value = d.ask;
+      attachments.value = d.attachments;
+      void nextTick(() => autoResize());
+      return;
+    }
+    drafts.set(root, edit(drafts.get(root) ?? { ask: '', attachments: [] }));
+  };
+
   // ---------- Narrowing the list ----------
   /**
    * THE AD-HOC REFINE. The tab painted every task the tracker holds, always, and scrolling was the
@@ -172,28 +201,31 @@
   // back to the box if the host refuses the write — see `capture-queue.ts` for why this is not a
   // provisional TASK row.
   const captures = createCaptureQueue({ send: sendIntent, onFailure: reportIntentFailure });
-  const captureEntries = captures.entries;
+  // Only the active folder's captures: words typed in one folder are never shown under another.
+  const captureEntries = computed(() => captures.entries.value.filter(c => c.root === rootKey()));
 
   const createTask = () => {
     const ask = newAsk.value.trim();
     // A file with no words is still a task worth filing — the picture, or the log, IS the ask. Only
     // an empty box files nothing.
     if (!ask && attachments.value.length === 0) return;
+    const root = rootKey();
     const pasted = attachments.value;
     captures.file(
       {
         type: 'createTask',
         ask: ask || (pasted.every(isImage) ? 'See the attached image.' : 'See the attached file.'),
+        ...(root ? { root } : {}),
         ...(pasted.length > 0 ? { attachments: pasted } : {}),
         ...selectionFlag(),
       },
       // Refused: put back what the READER typed (not the stand-in sentence a wordless capture is
       // filed under) and the files with it, so nothing they wrote is lost to a failed write.
-      () => {
-        newAsk.value = newAsk.value.trim() === '' ? ask : newAsk.value;
-        attachments.value = [...pasted, ...attachments.value];
-        void nextTick(() => autoResize());
-      },
+      () =>
+        editDraft(root, d => ({
+          ask: d.ask.trim() === '' ? ask : d.ask,
+          attachments: [...pasted, ...d.attachments],
+        })),
     );
     newAsk.value = '';
     attachments.value = [];
@@ -220,9 +252,10 @@
   /** Read files, keep what this board may keep, and say what it would not keep and why. */
   const addFiles = async (files: File[]) => {
     if (files.length === 0) return;
+    const root = rootKey();
     const found = await attachmentsFromFiles(files, attachments.value.length);
     const kept = blind.value ? found.filter(a => !isImage(a)) : found;
-    attachments.value = [...attachments.value, ...kept];
+    editDraft(root, d => ({ ...d, attachments: [...d.attachments, ...kept] }));
     refused.value = refusalFor({
       asked: files.length,
       read: found.length,

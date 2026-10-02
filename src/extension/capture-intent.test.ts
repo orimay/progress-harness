@@ -47,7 +47,7 @@ describe('createTask -> capture-message words', () => {
    */
   it('the host passes composed words to capture-message, not a payload', () => {
     const src = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
-    expect(src).toContain("runGuide(['capture-message', words])");
+    expect(src).toContain('fileCapture(target.root, words, pasted)');
     expect(src).not.toMatch(/capture-message',\s*payload/);
   });
 });

@@ -282,6 +282,15 @@ describe('what stays pessimistic', () => {
     expect(after.tasks).toEqual([]);
   });
 
+  it('moves the unprocessed tile only on the folder the words were typed in', () => {
+    const counts = { ...EMPTY_BOARD.counts, unprocessed: 1 };
+    const typedIn: BoardSnapshot = { ...EMPTY_BOARD, root: '/a', counts };
+    const switchedTo: BoardSnapshot = { ...EMPTY_BOARD, root: '/b', counts };
+    const op = optimisticFor({ type: 'createTask', ask: 'x', root: '/a' })!;
+    expect(op(typedIn).counts.unprocessed).toBe(2);
+    expect(op(switchedTo)).toBe(switchedTo);
+  });
+
   it('invents no count over one that has not been read', () => {
     expect(optimisticFor({ type: 'createTask', ask: 'x' })!(EMPTY_BOARD)).toBe(EMPTY_BOARD);
   });
