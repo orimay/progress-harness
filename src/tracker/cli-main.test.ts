@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+// No `GUIDE_EMBEDDER`: this file reads `cli-main.ts` as source and never spawns it.
+
 /**
  * A SOURCE guard on the standalone entry, because nothing else can catch this one.
  *

@@ -45,12 +45,11 @@ it('stopJudges ends a judge that is still thinking', async () => {
       () => 'answered',
       () => 'rejected',
     );
-    const deadline = Date.now() + 5_000;
-    while (!existsSync(pidFile) && Date.now() < deadline)
-      await new Promise(r => setTimeout(r, 50));
-    pid = Number(readFileSync(pidFile, 'utf8'));
+    await until(() => pidIn(pidFile) > 0, 5_000);
+    pid = pidIn(pidFile);
     stopJudges();
     expect(await ruling).toBe('rejected');
+    await until(() => !alive(pid), 10_000);
     expect(alive(pid)).toBe(false);
   } finally {
     process.env.PATH = previousPath;
@@ -59,13 +58,21 @@ it('stopJudges ends a judge that is still thinking', async () => {
   }
 }, 20_000);
 
+/** How long the timeout tests give the stub. MEASURED 2026-09-30: with 1.5s, full-suite load (and 30
+ *  `yes` on 10 cores) failed these tests with `{ judge: true, kid: true }` although nothing outlived
+ *  its kill. The timeout's clock starts at `spawn`; `/bin/sh` had not yet reached its `trap` or
+ *  written either pid when the SIGTERM came, so it died, the pid wait gave up, and the test polled
+ *  `alive(0)` — always true. Now it matches that 5s wait, and `withStubJudge` fails a stub that was
+ *  not set up before its ruling as exactly that. */
+const STUB_TIMEOUT_MS = 5_000;
+
 /**
  * A JUDGE THE HOST GAVE UP ON IS ENDED, TREE AND ALL. The give-up used to SIGTERM the direct child
  * only: whatever that child had started kept running, and a CLI that sat on the signal (opencode
  * sleeping out a 429's retry-after) kept running with it.
  */
 it('a judge that times out is killed along with the processes it started', async () => {
-  await withStubJudge(1_500, async (ruling, pids) => {
+  await withStubJudge(STUB_TIMEOUT_MS, async (ruling, pids) => {
     expect(await ruling).toMatch(/did not answer within/);
     await until(() => !alive(pids.judge) && !alive(pids.kid), 10_000);
     expect({ judge: alive(pids.judge), kid: alive(pids.kid) }).toEqual({
@@ -92,7 +99,7 @@ it('a running judge is recorded on disk, and stopJudges leaves no record behind'
 }, 30_000);
 
 it('a judge that times out leaves no record behind', async () => {
-  await withStubJudge(1_500, async (ruling, pids) => {
+  await withStubJudge(STUB_TIMEOUT_MS, async (ruling, pids) => {
     await ruling;
     await until(() => !alive(pids.judge), 10_000);
     expect(listClaims(judgeRegistryPath()).some(c => c.pid === pids.judge)).toBe(false);
@@ -127,6 +134,8 @@ it('reapOrphanedJudges kills a judge a dead host left running, and forgets it', 
     expect(reapOrphanedJudges({ file }).map(c => c.pid)).toEqual([pid]);
     await until(() => !alive(pid), 5_000);
     expect(alive(pid)).toBe(false);
+    // The entry outlives the signal until a sweep finds the pid gone — see `WorkerClaim.stoppedAt`.
+    reapOrphanedJudges({ file });
     expect(listClaims(file)).toEqual([]);
   } finally {
     if (alive(pid)) process.kill(-pid, 'SIGKILL');
@@ -179,15 +188,22 @@ async function withStubJudge(
   const OC: Profile = { name: 'OC', backend: 'opencode', models: [] };
   const pids = { judge: 0, kid: 0 };
   try {
+    let settled = false;
     const ruling = judgeRunner(OC, 'opencode/big-pickle', { timeoutMs })(
       'rule on this',
     ).then(
       () => 'answered',
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
-    );
-    await until(() => existsSync(pidFile) && existsSync(kidFile), 5_000);
-    pids.judge = Number(readFileSync(pidFile, 'utf8'));
-    pids.kid = Number(readFileSync(kidFile, 'utf8'));
+    ).finally(() => (settled = true));
+    await until(() => pidIn(pidFile) > 0 && pidIn(kidFile) > 0, 5_000);
+    pids.judge = pidIn(pidFile);
+    pids.kid = pidIn(kidFile);
+    // Without both pids the test would ask about `alive(0)` — see `pidIn`.
+    expect({ judge: pids.judge > 0, kid: pids.kid > 0, settled }).toEqual({
+      judge: true,
+      kid: true,
+      settled: false,
+    });
     await test(ruling, pids);
   } finally {
     process.env.PATH = previousPath;
@@ -201,6 +217,14 @@ async function until(done: () => boolean, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
   while (!done() && Date.now() < deadline)
     await new Promise(r => setTimeout(r, 50));
+}
+
+/** The pid a stub wrote to `file`, or 0 while it has not. The file exists as soon as the shell opens
+ *  it for `echo $$ >`, before the pid is in it, and `alive(0)` signals this test's own process
+ *  group — always true. */
+function pidIn(file: string): number {
+  if (!existsSync(file)) return 0;
+  return Number(readFileSync(file, 'utf8').trim()) || 0;
 }
 
 function alive(pid: number): boolean {

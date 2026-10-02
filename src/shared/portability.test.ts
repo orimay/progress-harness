@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,12 +18,20 @@ const SKIP = new Set(['node_modules', 'dist', '.jj', '.git', '.guide', '.tmp-fmt
 const TEXT = /\.(ts|mts|mjs|js|vue|json|md|sh|css|html)$|^[^.]+$/;
 
 function files(dir: string): string[] {
-  return readdirSync(dir).flatMap(name => {
-    if (SKIP.has(name)) return [];
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return files(path);
-    return TEXT.test(name) ? [path] : [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    if (SKIP.has(entry.name)) return [];
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return files(path);
+    return TEXT.test(entry.name) ? [path] : [];
   });
+}
+
+// One walk and one read for all three guards: under full-suite load each pass over the repo costs
+// tens of seconds, so the guards share it.
+let texts: Map<string, string> | undefined;
+function repoTexts(): Map<string, string> {
+  texts ??= new Map(files(REPO).map(path => [path, readFileSync(path, 'utf8')]));
+  return texts;
 }
 
 function forbidden(): string[] {
@@ -39,8 +47,8 @@ function forbidden(): string[] {
 describe('no file names the machine it was written on', () => {
   it('holds no home path, user name or checkout folder', () => {
     const needles = forbidden();
-    const hits = files(REPO).flatMap(path => {
-      const text = readFileSync(path, 'utf8').toLowerCase();
+    const hits = [...repoTexts()].flatMap(([path, raw]) => {
+      const text = raw.toLowerCase();
       return needles
         .filter(n => text.includes(n.toLowerCase()))
         .map(n => `${relative(REPO, path)}: ${n}`);
@@ -74,8 +82,9 @@ const SIBLING_PROJECTS =
 describe('no file names a sibling project of its author', () => {
   it('holds none of them anywhere', () => {
     const self = fileURLToPath(import.meta.url);
-    const hits = files(REPO).filter(path => path !== self).flatMap(path =>
-      readFileSync(path, 'utf8')
+    // Whole-file test first: only a file that matches is split into lines to report them.
+    const hits = [...repoTexts()].filter(([path, text]) => path !== self && SIBLING_PROJECTS.test(text)).flatMap(([path, text]) =>
+      text
         .split('\n')
         .filter(line => SIBLING_PROJECTS.test(line))
         .map(line => `${relative(REPO, path)}: ${line.trim().slice(0, 100)}`),
@@ -85,14 +94,14 @@ describe('no file names a sibling project of its author', () => {
 });
 
 function codeLines(path: string): string[] {
-  const lines = readFileSync(path, 'utf8').split('\n');
+  const lines = repoTexts().get(path)!.split('\n');
   if (path.endsWith('.md')) return lines;
   return lines.filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l));
 }
 
 describe('no code path or agent-facing text leans on a tool of this machine', () => {
   it('names none of them outside comments', () => {
-    const src = files(join(REPO, 'src')).filter(p => !/\.test\.ts$/.test(p));
+    const src = [...repoTexts().keys()].filter(p => p.startsWith(join(REPO, 'src', '/')) && !/\.test\.ts$/.test(p));
     const hits = src.flatMap(path =>
       codeLines(path).flatMap(line =>
         MACHINE_TOOLS.filter(([re]) => re.test(line)).map(([, what]) => `${relative(REPO, path)}: ${what}: ${line.trim().slice(0, 100)}`),

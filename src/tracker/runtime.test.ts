@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { daemonPidsForStore } from './db/daemon.ts';
 import { TrackerRuntime } from './runtime.ts';
 
+// No `GUIDE_EMBEDDER`: this file runs the tracker in-process and never spawns `cli-main.ts`.
+
 /**
  * The in-process command surface that replaced the subprocess bridge. Runs against the same
  * `GUIDE_ENGINE=mem` engine the upstream guide-cli suites use, so the assertions hold without

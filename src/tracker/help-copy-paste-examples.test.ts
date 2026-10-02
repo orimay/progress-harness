@@ -60,7 +60,7 @@ function help(topic: string): string {
   const result = spawnSync('bun', [CLI, 'step', JSON.stringify({ help: topic })], {
     encoding: 'utf8',
     timeout: SPAWN_TIMEOUT_MS,
-    env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_PROJECT_ROOT: root },
+    env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: root },
   });
   expect(result.status).toBe(0);
   return result.stdout ?? '';

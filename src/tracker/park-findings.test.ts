@@ -44,6 +44,7 @@ function step(requests: string[], seed?: unknown[]) {
     env: {
       ...PARENT_ENV,
       GUIDE_ENGINE: 'mem',
+      GUIDE_EMBEDDER: 'zero',
       GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
       ...(seedPath ? { GUIDE_SEED: seedPath } : {}),
     },

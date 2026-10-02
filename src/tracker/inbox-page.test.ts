@@ -36,6 +36,7 @@ function step(requests: string[], seed: unknown[]) {
     env: {
       ...process.env,
       GUIDE_ENGINE: 'mem',
+      GUIDE_EMBEDDER: 'zero',
       GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
       GUIDE_LANE: 'test-lane',
       GUIDE_SEED: seedPath,

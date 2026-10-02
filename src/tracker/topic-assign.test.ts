@@ -11,6 +11,8 @@ import { addTopicEntry } from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
+// No `GUIDE_EMBEDDER`: this file runs steps in-process and only names `cli-main.ts` in a comment.
+
 /**
  * SEARCHING THE TOPIC INDEX FOR A TASK, AND SETTING WHAT APPLIES (`cxvm3vihnhmjtdmq9zct`).
  *

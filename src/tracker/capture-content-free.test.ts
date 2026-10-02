@@ -49,7 +49,7 @@ function run(root: string, argv: string[]) {
   return spawnSync('bun', [CLI, ...argv], {
     encoding: 'utf8',
     timeout: SPAWN_TIMEOUT_MS,
-    env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_PROJECT_ROOT: root },
+    env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: root },
   });
 }
 

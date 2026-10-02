@@ -46,6 +46,7 @@ function run(argv: string[], seed?: unknown[]) {
     env: {
       ...process.env,
       GUIDE_ENGINE: 'mem',
+      GUIDE_EMBEDDER: 'zero',
       GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
       ...(seed ? { GUIDE_SEED: writeSeed(seed) } : {}),
     },

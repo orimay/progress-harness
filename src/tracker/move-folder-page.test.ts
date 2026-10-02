@@ -55,7 +55,7 @@ function step(requests: object[]) {
   const result = spawnSync('bun', [CLI, 'step', ...requests.map(r => JSON.stringify(r))], {
     encoding: 'utf8',
     timeout: SPAWN_TIMEOUT_MS,
-    env: { ...PARENT_ENV, GUIDE_ENGINE: 'mem', GUIDE_PROJECT_ROOT: HERE, GUIDE_SEED: seedPath },
+    env: { ...PARENT_ENV, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: HERE, GUIDE_SEED: seedPath },
   });
   return { status: result.status, stdout: result.stdout ?? '' };
 }

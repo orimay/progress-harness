@@ -16,7 +16,9 @@ import { describe, expect, it } from 'vitest';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
 const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+/** The distribution test makes three step calls in a row; under full-suite load each can take
+ *  most of a spawn budget, so its test budget covers all three. */
+const THREE_STEPS_TIMEOUT_MS = 3 * SPAWN_TIMEOUT_MS;
 
 const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), 'harness-split-notes-root-'));
 mkdirSync(join(ISOLATED_ROOT, '.guide'), { recursive: true });
@@ -35,6 +37,7 @@ function runStep(requests: string[], seed?: unknown[]) {
     env: {
       ...process.env,
       GUIDE_ENGINE: 'mem',
+      GUIDE_EMBEDDER: 'zero',
       GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
       ...(seed ? { GUIDE_SEED: writeSeed(seed) } : {}),
     },
@@ -108,6 +111,6 @@ describe('split with notes', () => {
       expect(two?.dx_notes).toContain('only relevant to part two');
       expect(two?.dx_notes ?? '').not.toContain('only relevant to part one');
     },
-    TEST_TIMEOUT_MS,
+    THREE_STEPS_TIMEOUT_MS,
   );
 });

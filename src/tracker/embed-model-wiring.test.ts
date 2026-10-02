@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+// No `GUIDE_EMBEDDER`: this file reads `cli-main.ts` as source and never spawns it.
+
 /**
  * SOURCE guards on the embedder wiring, in the same spirit as `cli-main.test.ts`: every defect
  * below survives a green suite, because the suite drives the tracker in-process and deliberately

@@ -57,6 +57,10 @@ function step(requests: string[], seed: unknown[]) {
       GUIDE_ENGINE: 'mem',
       GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
       GUIDE_SEED: writeSeed(seed),
+      // Finishing and reopening write `dx_notes`, which re-embeds the task. Under the full suite
+      // the real model's ONNX load stretched one spawn from 2 s to 16 s, close enough to
+      // SPAWN_TIMEOUT_MS that one run failed; nothing here reads a vector.
+      GUIDE_EMBEDDER: 'zero',
     },
   });
 }

@@ -6,6 +6,8 @@
  * Env contract (mirrors `runtime.ts`):
  *   GUIDE_PROJECT_ROOT   project root the tracker data lives in (default: cwd)
  *   GUIDE_DB_DIR         same as above for the DB directory
+ *   GUIDE_EMBEDDER=zero  keep `embed.ts`'s inert zero vectors instead of loading the model — for a
+ *                        spawning test that never reads a vector and must not pay the ONNX load
  */
 import { CLI, ExitSignal } from './cli-env.ts';
 import { embedderLoaded, registerModelEmbedder } from './embed-model.ts';
@@ -52,7 +54,7 @@ async function main(): Promise<void> {
   CLI.stdin = process.stdin;
   // Real vectors for this process. Lazy inside — nothing is loaded until a page actually embeds —
   // so the pages that never touch a vector (nearly all of them) are unaffected.
-  registerModelEmbedder();
+  if (process.env.GUIDE_EMBEDDER !== 'zero') registerModelEmbedder();
   if (!process.env.GUIDE_PROJECT_ROOT) {
     process.env.GUIDE_PROJECT_ROOT = process.cwd();
     process.env.GUIDE_DB_DIR = process.cwd();
