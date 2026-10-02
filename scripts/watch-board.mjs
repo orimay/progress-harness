@@ -21,6 +21,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CODE_BIN, editorLaunchArgs, makeIsolatedProfile } from './editor-launch.mjs';
 
 // Global `fetch` arrived in Node 18 and global `WebSocket` in Node 22. Without them the readiness
 // probe throws every second and the run only fails at the launch timeout, so refuse up front.
@@ -44,7 +45,8 @@ const arg = (name, dflt) => {
 const OWN_WORKSPACE = arg('workspace') === undefined;
 const WORKSPACE = arg('workspace', mkdtempSync(resolve(tmpdir(), 'ph-ws-')));
 const DEBUG_PORT = Number(arg('port', '9345'));
-const USER_DATA = mkdtempSync(resolve(tmpdir(), 'ph-ud-')); // SHORT path required (<103 chars)
+// Own profile and own extensions dir: the user's editor, extensions and accounts stay untouched
+const { userDataDir: USER_DATA, extensionsDir: EXTENSIONS } = makeIsolatedProfile();
 
 // Trap 10: Check port is free before launching
 try {
@@ -78,17 +80,14 @@ const portFile = resolve(WORKSPACE, '.guide', 'port');
 const readPort = () => (existsSync(portFile) ? readFileSync(portFile, 'utf8').trim() : undefined);
 const priorPort = OWN_WORKSPACE ? undefined : readPort();
 
-// Trap 9: The binary is named `Code`, not `Electron`
 // Trap 2: Must unset ELECTRON_RUN_AS_NODE or VS Code complains about --user-data-dir
-// Trap 3: Launch the binary directly, not via the `code` CLI
-// Trap 4: --user-data-dir must be a SHORT path (<103 chars)
-const CODE_BIN = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
-const args = [
-  `--user-data-dir=${USER_DATA}`,
-  `--remote-debugging-port=${DEBUG_PORT}`,
-  `--extensionDevelopmentPath=${HERE}`,
-  WORKSPACE,
-];
+const args = editorLaunchArgs({
+  userDataDir: USER_DATA,
+  extensionsDir: EXTENSIONS,
+  debugPort: DEBUG_PORT,
+  devPath: HERE,
+  workspace: WORKSPACE,
+});
 
 console.error('[watch-board] launching VS Code...');
 spawn(CODE_BIN, args, {
@@ -173,7 +172,7 @@ const cleanup = () => {
   }
 
   // Clean up temp directories
-  for (const dir of OWN_WORKSPACE ? [USER_DATA, WORKSPACE] : [USER_DATA]) {
+  for (const dir of OWN_WORKSPACE ? [USER_DATA, EXTENSIONS, WORKSPACE] : [USER_DATA, EXTENSIONS]) {
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch {

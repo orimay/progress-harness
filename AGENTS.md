@@ -50,10 +50,14 @@ done
 ```sh
 env -u ELECTRON_RUN_AS_NODE "/Applications/Visual Studio Code.app/Contents/MacOS/Code" \
   --user-data-dir=/tmp/ph-ud1 \
+  --extensions-dir=/tmp/ph-ext1 \
+  --use-inmemory-secretstorage --skip-welcome --skip-release-notes --disable-workspace-trust \
   --remote-debugging-port=9333 \
   --extensionDevelopmentPath=<repo> \
   /tmp/ph-ws1 &
 ```
+
+Never drop `--extensions-dir`: without it the dev host loads the user's own extensions (Copilot, GitHub auth) and asks them to sign in. `scripts/watch-board.mjs` gets all of this from `scripts/editor-launch.mjs`, which also seeds the profile's settings with `chat.disableAIFeatures`.
 
 Wait ~25s for startup, then open the Board by clicking the Progress activity bar item through CDP (see script below), or manually click it in the UI.
 
