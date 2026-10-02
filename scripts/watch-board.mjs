@@ -22,6 +22,16 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Global `fetch` arrived in Node 18 and global `WebSocket` in Node 22. Without them the readiness
+// probe throws every second and the run only fails at the launch timeout, so refuse up front.
+const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
+if (NODE_MAJOR < 22) {
+  console.error(
+    `FAIL: watch-board needs Node 22 or newer (global fetch and WebSocket); this is Node ${process.versions.node} at ${process.execPath}`,
+  );
+  process.exit(1);
+}
+
 const HERE = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -69,7 +79,7 @@ const args = [
 ];
 
 console.error('[watch-board] launching VS Code...');
-const vscode = spawn(CODE_BIN, args, {
+spawn(CODE_BIN, args, {
   env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
   stdio: 'ignore',
   detached: false,
@@ -78,12 +88,31 @@ const vscode = spawn(CODE_BIN, args, {
 // Cleanup: SIGTERM VS Code, then SIGTERM the leftover surreal daemon
 const cleanup = () => {
   console.error('[watch-board] cleaning up...');
-  try {
-    if (vscode.pid) {
-      process.kill(vscode.pid, 'SIGTERM');
+  // The dev host takes seconds to quit after SIGTERM (MEASURED 2026-10-02: still listening on the
+  // debug port right after exit). Every process of it carries this run's user-data dir, so wait
+  // for all of them to go, and SIGKILL whatever is left at the deadline.
+  const hostPattern = `--user-data-dir=${USER_DATA}`;
+  const hostAlive = () => {
+    try {
+      execFileSync('pgrep', ['-f', '--', hostPattern], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
     }
+  };
+  try {
+    execFileSync('pkill', ['-TERM', '-f', '--', hostPattern], { stdio: 'ignore' });
   } catch {
-    /* best effort — the cleanup path never fails the run */
+    /* nothing running */
+  }
+  const quitDeadline = Date.now() + 10_000;
+  while (hostAlive() && Date.now() < quitDeadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
+  try {
+    execFileSync('pkill', ['-KILL', '-f', '--', hostPattern], { stdio: 'ignore' });
+  } catch {
+    /* already gone */
   }
 
   // Find and kill the surreal daemon for this workspace
