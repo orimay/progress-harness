@@ -70,7 +70,7 @@ for (const key of ['scripts', 'devDependencies', 'packageManager']) delete manif
 writeFileSync(join(staging, 'package.json'), JSON.stringify(manifest, null, 2));
 
 cpSync(join(root, 'dist'), join(staging, 'dist'), { recursive: true, dereference: true });
-cpSync(join(root, 'media', 'harness.svg'), join(staging, 'media', 'harness.svg'));
+cpSync(join(root, 'media', 'harness-activity.svg'), join(staging, 'media', 'harness-activity.svg'));
 cpSync(join(root, 'readme.md'), join(staging, 'readme.md'));
 cpSync(join(root, '.vscodeignore'), join(staging, '.vscodeignore'));
 

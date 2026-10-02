@@ -1204,7 +1204,7 @@ function openPanel(context: vscode.ExtensionContext): void {
     },
   );
   // The tab carries the extension's own icon, the one the activity-bar entry shows.
-  panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'harness.svg');
+  panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'harness-activity.svg');
 
   // The SAME listener the activity-bar view gets. This used to catch the rejection into an empty
   // block, under a comment claiming `handleIntent` had already reported it — it had not: it writes

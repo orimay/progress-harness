@@ -61,7 +61,7 @@
         {
           "id": "progress-harness",
           "title": "Progress",
-          "icon": "media/harness.svg"
+          "icon": "media/harness-activity.svg"
         }
       ]
     },
@@ -71,7 +71,7 @@
           "type": "webview",
           "id": "progressHarness.board",
           "name": "Progress",
-          "icon": "media/harness.svg"
+          "icon": "media/harness-activity.svg"
         }
       ]
     },

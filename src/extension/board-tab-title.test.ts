@@ -24,7 +24,7 @@ describe('the board editor tab', () => {
 
   it('shows the extension icon the activity bar uses', () => {
     expect(openPanel).toContain(
-      "panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'harness.svg')",
+      "panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'harness-activity.svg')",
     );
   });
 });
