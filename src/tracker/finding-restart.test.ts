@@ -11,8 +11,9 @@ import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
 /**
- * A task worker that logs a [finding] or [decision] is told to hand off — the user's "restart every
- * time it logs a finding" — and nobody else is: not a plain progress line, not a validator.
+ * Logging a [finding] or [decision] never tells a task worker to hand off. Measured 2026-10-02: the
+ * forced restart sent workers away mid-step (before filing the child tasks they had just found),
+ * and each restart re-reads the brief and the code. Handoff is the context cap's call alone.
  */
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
@@ -55,20 +56,12 @@ describe('progress after a finding', () => {
     return { sid, out: await step(db, { page: 'progress', task: sid, text }) };
   };
 
-  it('tells a task worker to hand off once a [finding] is logged', async () => {
-    const { sid, out } = await logAs('task', '[finding] the cache key ignores the account');
-    expect(out).toContain('▶ FINDING LOGGED — restart now, with clean context.');
-    expect(out).toContain(`{"page":"handoff","task":"${sid}"`);
-  });
-
-  it('does the same for a [decision]', async () => {
-    expect((await logAs('task', '[decision] kept the old path')).out).toContain('FINDING LOGGED');
-  });
-
-  it('says nothing after a plain progress line, or to a validator', async () => {
-    expect((await logAs('task', 'wired X into Y')).out).not.toContain('FINDING LOGGED');
-    expect((await logAs('validate', '[finding] AC1 re-ran: 5 passed')).out).not.toContain(
-      'FINDING LOGGED',
-    );
+  it('prints no handoff instruction after a [finding] or [decision]', async () => {
+    for (const text of ['[finding] the cache key ignores the account', '[decision] kept the old path']) {
+      const { out } = await logAs('task', text);
+      expect(out).toContain('✓ logged progress');
+      expect(out).not.toContain('FINDING LOGGED');
+      expect(out).not.toMatch(/handoff|hand off|restart/i);
+    }
   });
 });

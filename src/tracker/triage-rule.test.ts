@@ -120,10 +120,10 @@ describe('triage files a standing rule into the topic index', () => {
     expect(await listAllTopicEntries(db)).toEqual([]);
   });
 
-  it('refuses text with no title line above the rule, or a title too long to scan', async () => {
-    const oneLine = await triageRule(msgSid, { tags: ['test'], text: 'all testing must be black-box only' });
-    expect(oneLine.code).not.toBe(0);
-    expect(oneLine.out).toContain('short declarative title on its first line');
+  it('refuses empty text, or a title too long to scan', async () => {
+    const empty = await triageRule(msgSid, { tags: ['test'], text: '  \n ' });
+    expect(empty.code).not.toBe(0);
+    expect(empty.out).toContain('the rule text is empty');
 
     const longTitle = await triageRule(msgSid, { tags: ['test'], text: `${'x'.repeat(101)}\nthe rule` });
     expect(longTitle.code).not.toBe(0);
@@ -140,14 +140,14 @@ describe('several rules in one call', () => {
     await addTopicEntry(db, { tags: ['test'], text: 'Tests run in CI\nEvery suite runs on each push.' });
     const res = await triageRule(msgSid, [
       { tags: ['test'], text: RULE_TEXT },
-      { tags: ['mobile-app/ui'], text: UI_RULE },
+      { tags: ['ui'], text: UI_RULE },
     ]);
     expect(res.code).toBe(0);
     expect(res.out).toContain('rule filed under existing tag "test"');
-    expect(res.out).toContain('rule filed under NEW tag "mobile-app/ui"');
+    expect(res.out).toContain('rule filed under NEW tag "ui"');
     expect(await listTopicTags(db)).toEqual([
-      { tag: 'mobile-app/ui', entries: 1 },
       { tag: 'test', entries: 2 },
+      { tag: 'ui', entries: 1 },
     ]);
   });
 
@@ -170,8 +170,23 @@ describe('the question trigger tag', () => {
       text: 'The best UI/UX/DX/AX answers design questions\nIf a question is settled by striving for the best experience, that is the answer.',
     });
     expect(res.code).toBe(0);
-    expect(res.out).toContain('rule filed under trigger tag "question"');
+    expect(res.out).toContain('rule filed under scope tag "question"');
     expect((await listAllTopicEntries(db)).map(e => e.tags)).toEqual([['question']]);
+  });
+});
+
+describe('the all-work trigger tag (heczd4c1ch7s5a7hnla7)', () => {
+  it('the triage page says a rule for all work goes under it, not under a subject tag', async () => {
+    const page = await step({ page: 'triage', message: msgSid, role: 'triage' });
+    expect(page.out).toContain('"all-work"');
+    expect(page.out).toContain('every feature or bug fix');
+    expect(page.out).toContain('not subject tag such as "test"');
+  });
+
+  it('takes a rule before anything is filed under it', async () => {
+    const res = await triageRule(msgSid, { tags: ['all-work'], text: RULE_TEXT });
+    expect(res.code).toBe(0);
+    expect(res.out).toContain('rule filed under scope tag "all-work"');
   });
 });
 
@@ -263,15 +278,15 @@ describe('entries split from one guidance message stay linked to it', () => {
     expect(afterSecond).toEqual(second);
   });
 
-  it('a direct edit is refused on a twin tag or a text with no title line, and writes nothing', async () => {
+  it('a direct edit is refused on a twin tag or an empty text, and writes nothing', async () => {
     await fileGuidance();
     const [first] = await listAllTopicEntries(db);
 
     expect(await editTopicEntry(db, first.id, { tags: ['tests'], text: first.text })).toEqual({
       refused: '"tests" is the same subject as the existing tag "test" — reuse it.',
     });
-    expect(await editTopicEntry(db, first.id, { tags: ['test'], text: 'one line only' })).toMatchObject({
-      refused: expect.stringContaining('only one line was sent'),
+    expect(await editTopicEntry(db, first.id, { tags: ['test'], text: '' })).toMatchObject({
+      refused: 'the rule text is empty.',
     });
     expect((await listAllTopicEntries(db))[0]).toEqual(first);
   });

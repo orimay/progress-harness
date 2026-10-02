@@ -17,21 +17,77 @@ const TOPICS_OLDEST_FIRST = 'created_at ASC, id ASC';
 /**
  * TRIGGER TAGS — tags that name a MOMENT instead of a subject. An entry filed under one is read
  * every time that moment comes, whether or not the task carries the tag: `question` entries are
- * consulted on every question a worker raises (`resolveQuestionFromTopics` in `step.ts`).
+ * consulted on every question a worker raises (`resolveQuestionFromTopics` in `step.ts`), and
+ * `all-work` entries are briefed to every worker starting any task (`topicContextLines`) — a rule
+ * such as "tests first for every feature and bug fix" filed under a subject tag like `test` would
+ * reach only tasks about tests (`heczd4c1ch7s5a7hnla7`).
  *
  * Closed on purpose, and only code adds to it: no agent or curator may coin a trigger tag
  * (decided on task `keqagyxkc6fw9w5iappx`), because an entry under one reaches every task at once.
  */
-export const TRIGGER_TAGS = ['question'] as const;
+export const TRIGGER_TAGS = ['question', 'all-work'] as const;
 export type TriggerTag = (typeof TRIGGER_TAGS)[number];
 
 function isTriggerTag(tag: string): tag is TriggerTag {
   return (TRIGGER_TAGS as readonly string[]).includes(tag);
 }
 
-/** The tags a question is checked against: the task's own, then every trigger tag. */
-export function questionTopicTags(taskTags: readonly string[]): string[] {
-  return [...taskTags, ...TRIGGER_TAGS];
+/** The worker lanes guidance can be scoped to. */
+export const GUIDANCE_LANES = ['task', 'triage', 'validate'] as const;
+export type GuidanceLane = (typeof GUIDANCE_LANES)[number];
+
+/**
+ * LANE TAGS — `lane/<lane>`, the third kind of scope beside the two trigger tags. Unlike them a
+ * lane tag RESTRICTS: an entry carrying one reaches only workers of that lane, through its subject
+ * tags; with no subject tag it reaches every worker of that lane. An entry with no lane tag reaches
+ * any lane, which is what every entry filed before lanes existed does. Closed like `TRIGGER_TAGS`.
+ */
+export const LANE_TAGS = GUIDANCE_LANES.map(lane => `lane/${lane}` as const);
+
+export function laneTag(lane: GuidanceLane): string {
+  return `lane/${lane}`;
+}
+
+/** The points in a task worker's run guidance can be scoped to. */
+export const GUIDANCE_MOMENTS = ['start', 'progress', 'end'] as const;
+export type GuidanceMoment = (typeof GUIDANCE_MOMENTS)[number];
+
+/**
+ * MOMENT TAGS — `moment/<moment>`, read on ONE page only: `start`, `progress`, or `complete` before
+ * it is accepted (`end`). Like a lane tag it RESTRICTS: an entry carrying one is never in the
+ * standing brief or a question's lookup, only at its moment. With no subject tag it reaches every
+ * task at that moment; with subject tags, only tasks carrying one. Closed like `TRIGGER_TAGS`.
+ */
+export const MOMENT_TAGS = GUIDANCE_MOMENTS.map(moment => `moment/${moment}` as const);
+
+export function momentTag(moment: GuidanceMoment): string {
+  return `moment/${moment}`;
+}
+
+function isMomentTag(tag: string): boolean {
+  return (MOMENT_TAGS as readonly string[]).includes(tag);
+}
+
+/** A tag that names a scope (a moment or a lane) rather than a subject. Only code names these. */
+export function isScopeTag(tag: string): boolean {
+  return isTriggerTag(tag) || (LANE_TAGS as readonly string[]).includes(tag) || isMomentTag(tag);
+}
+
+/** May an entry reach a worker of `lane`? No lane tag = any lane; no lane known = unscoped only. */
+export function entryFitsLane(entry: { tags: readonly string[] }, lane?: GuidanceLane): boolean {
+  const lanes = entry.tags.filter(tag => (LANE_TAGS as readonly string[]).includes(tag));
+  return lanes.length === 0 || (lane !== undefined && lanes.includes(laneTag(lane)));
+}
+
+/** The tags a question is checked against: `question` first — guidance written for this moment is
+ *  read before anything else — then the task's own, `all-work`, and the asking worker's lane. */
+export function questionTopicTags(taskTags: readonly string[], lane?: GuidanceLane): string[] {
+  return ['question', ...taskTags, 'all-work', ...(lane ? [laneTag(lane)] : [])];
+}
+
+/** The tags a worker's brief is read from: the task's own, then `all-work`, then its lane's. */
+export function briefTopicTags(taskTags: readonly string[], lane?: GuidanceLane): string[] {
+  return [...taskTags, 'all-work', ...(lane ? [laneTag(lane)] : [])];
 }
 
 /** The key as it is stored: trimmed, never re-cased — see `TopicRecord.tags`. */
@@ -67,7 +123,15 @@ export function pickRuleTag(
   existing: readonly string[],
 ): { tag: string; reused: boolean } | { refused: string; twin?: string } {
   const wanted = normalizeTopicTag(tag);
-  if (existing.includes(wanted) || isTriggerTag(wanted)) return { tag: wanted, reused: true };
+  if (existing.includes(wanted) || isScopeTag(wanted)) return { tag: wanted, reused: true };
+  if (wanted.startsWith('lane/'))
+    return {
+      refused: `"${wanted}" is not a lane — scope a rule to one of ${LANE_TAGS.map(t => `"${t}"`).join(', ')}.`,
+    };
+  if (wanted.startsWith('moment/'))
+    return {
+      refused: `"${wanted}" is not a moment — scope a rule to one of ${MOMENT_TAGS.map(t => `"${t}"`).join(', ')}.`,
+    };
   if (!TOPIC_TAG_SHAPE.test(wanted))
     return {
       refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, one subject, no "/" (e.g. "test", "ui"). A rule about several subjects carries several tags.`,
@@ -262,8 +326,11 @@ export async function regenerateGuidance(
   source: RecordId<'message'>,
   text: string,
 ): Promise<MessageRecord> {
+  const [found] = await db.query<[{ guidance_scope?: string[] }[]]>('SELECT guidance_scope FROM $source', {
+    source,
+  });
   await db.query('DELETE topic WHERE source = $source', { source });
-  return captureGuidance(db, text);
+  return captureGuidance(db, text, found?.[0]?.guidance_scope ?? []);
 }
 
 /**
@@ -342,7 +409,10 @@ export async function rankTopicsFor(
   if (all.length === 0) return [];
 
   const byTag = groupTopicEntriesByTag(all);
-  const tags = [...byTag.keys()];
+  // Scope tags are applied by code, never judged onto a task — and listing them would show one
+  // lane's rules to every other lane.
+  const tags = [...byTag.keys()].filter(tag => !isScopeTag(tag));
+  if (tags.length === 0) return [];
   const vectors =
     options.semantic === false
       ? undefined
@@ -420,6 +490,7 @@ function describeTopic(entries: readonly TopicRecord[]): string {
 export async function listTopicEntriesForTags(
   db: Surreal,
   tags: readonly string[],
+  options: { lane?: GuidanceLane } = {},
 ): Promise<{ tag: string; entries: TopicRecord[] }[]> {
   const wanted = normalizeTopicTags(tags);
   if (wanted.length === 0) return [];
@@ -428,7 +499,11 @@ export async function listTopicEntriesForTags(
     { tags: wanted },
   );
   const byTag = new Map<string, TopicRecord[]>();
-  for (const row of rows ?? []) {
+  // `lane` given = a worker of that lane is reading: entries scoped to other lanes are not its.
+  // A moment's entries are read at that moment alone (`listMomentEntries`).
+  const fit = (r: TopicRecord) =>
+    !r.tags.some(isMomentTag) && (!('lane' in options) || entryFitsLane(r, options.lane));
+  for (const row of (rows ?? []).filter(fit)) {
     const tag = wanted.find(t => row.tags.includes(t));
     if (tag) byTag.set(tag, [...(byTag.get(tag) ?? []), row]);
   }
@@ -436,6 +511,20 @@ export async function listTopicEntriesForTags(
     const entries = byTag.get(tag);
     return entries ? [{ tag, entries }] : [];
   });
+}
+
+/** Every entry for `moment` that reaches a `lane` worker, oldest first — subject-free ones and
+ *  subject-tagged ones alike; the worker picks which subjects fit (`moment` page). */
+export async function listMomentEntries(
+  db: Surreal,
+  moment: GuidanceMoment,
+  lane: GuidanceLane,
+): Promise<TopicRecord[]> {
+  const [rows] = await db.query<[TopicRecord[]]>(
+    `SELECT * FROM topic WHERE tags CONTAINS $tag ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    { tag: momentTag(moment) },
+  );
+  return (rows ?? []).filter(r => entryFitsLane(r, lane));
 }
 
 /**
@@ -487,9 +576,13 @@ export async function findTopicAnswer(
   db: Surreal,
   tags: readonly string[],
   askText: string,
-  options: { semantic?: boolean } = {},
+  options: { semantic?: boolean; lane?: GuidanceLane } = {},
 ): Promise<TopicAnswer | undefined> {
-  const carried = await listTopicEntriesForTags(db, tags);
+  const carried = await listTopicEntriesForTags(
+    db,
+    tags,
+    'lane' in options ? { lane: options.lane } : {},
+  );
   if (carried.length === 0) return undefined;
 
   const wanted = new Set(normalizeTopicTags(tags));
@@ -508,7 +601,7 @@ export async function findTopicAnswer(
       // say "question" is no closer to a `question` entry than one that does not.
       const [lexical, tag] = entry.tags
         .filter(t => wanted.has(t))
-        .map(t => [isTriggerTag(t) ? 0 : tagWordHitRate(t, askWords), t] as const)
+        .map(t => [isScopeTag(t) ? 0 : tagWordHitRate(t, askWords), t] as const)
         .reduce((a, b) => (b[0] > a[0] ? b : a));
       return {
         entry,

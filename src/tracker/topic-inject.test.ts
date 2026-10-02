@@ -268,3 +268,25 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
     expect((await listAllTopicEntries(db)).filter(e => e.text === text).map(e => e.tags)).toEqual([[UI_TAG, A11Y_TAG]]);
   });
 });
+
+describe('a rule filed under the all-work trigger tag (heczd4c1ch7s5a7hnla7)', () => {
+  const TDD_TEXT = 'Tests come first for every feature and bug fix\nWrite the failing test, then the change that makes it pass.';
+
+  it('briefs a worker on a task that carries none of its tags', async () => {
+    await addTopicEntry(db, { tags: ['all-work'], text: TDD_TEXT });
+    const task = await seedTask({ tags: [UI_TAG] });
+
+    const { code, out } = await step({ page: 'start', task: shortId(task.id) });
+    expect(code).toBe(0);
+    expect(out).toContain('STANDING CONTEXT');
+    for (const line of TDD_TEXT.split('\n')) expect(out).toContain(line);
+  });
+
+  it('briefs a worker on a task with no tags at all', async () => {
+    await addTopicEntry(db, { tags: ['all-work'], text: TDD_TEXT });
+    const task = await seedTask();
+
+    const { out } = await step({ page: 'start', task: shortId(task.id) });
+    expect(out).toContain('Write the failing test, then the change that makes it pass.');
+  });
+});

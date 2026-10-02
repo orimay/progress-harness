@@ -228,11 +228,14 @@ export async function captureUserWords(
  * agents. Captured like any user message, so triage is woken for it, and flagged so the triage page
  * asks the worker to split it into topic-index entries — tag, title and rule — itself.
  */
-export async function captureGuidance(db: Surreal, text: string): Promise<MessageRecord> {
+export async function captureGuidance(db: Surreal, text: string, scope: string[] = []): Promise<MessageRecord> {
   const message = await insertMessage(db, text);
-  const [rows] = await db.query<[MessageRecord[]]>('UPDATE $id SET guidance = true RETURN AFTER', {
-    id: message.id,
-  });
+  const [rows] = await db.query<[MessageRecord[]]>(
+    scope.length > 0
+      ? 'UPDATE $id SET guidance = true, guidance_scope = $scope RETURN AFTER'
+      : 'UPDATE $id SET guidance = true RETURN AFTER',
+    { id: message.id, scope },
+  );
   return rows?.[0] ?? message;
 }
 

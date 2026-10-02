@@ -143,7 +143,7 @@ export interface TaskQuestion {
   answer_retracted_at?: Timestamp;
   /**
    * Absent = the USER has not acknowledged this question's resolution yet, so it still belongs on
-   * the Progress Harness board's answered list. Set = they have read it and asked for it to leave
+   * the Progress board's answered list. Set = they have read it and asked for it to leave
    * the view.
    *
    * ONLY MEANINGFUL ON A RESOLVED QUESTION (`!isUnresolved`) — `acknowledgeQuestion` refuses an
@@ -613,6 +613,10 @@ export interface MessageRecord {
    * splits it into topic-index entries itself (tag, title, rule) rather than into tasks. ABSENT =
    * an ordinary message. */
   guidance?: boolean;
+  /** `guidance` only: the scope tags the user picked on the Guidance tab (`all-work`, `question`,
+   * `lane/*`); triage adds them to every entry it splits from this message. ABSENT = no scope, the
+   * entries reach whatever their subject tags reach. */
+  guidance_scope?: string[];
   /** The EARLIER message this one repeats verbatim — written by capture-time dedupe
    * (db/messages.ts `captureMessage`) or by the triage page's `covered_by` recording exit. Always
    * accompanied by `processed_at`: the row survives so the re-ask is auditable, but it is not a
@@ -1300,6 +1304,7 @@ const SCHEMA_DDL = `
     -- improvement, other — what the user's capture policy is written against.
   DEFINE FIELD IF NOT EXISTS finding_note ON message TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS guidance ON message TYPE option<bool>;
+  DEFINE FIELD IF NOT EXISTS guidance_scope ON message TYPE option<array<string>>;
     -- Set by db/messages.ts captureGuidance: the user filed these words from the Guidance tab,
     -- and the triage page prompts the worker to split them into topic-index entries. NONE = not.
     -- Only read on author = 'agent' rows: context the user added to the finding (db/messages.ts
