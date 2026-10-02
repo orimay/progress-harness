@@ -952,7 +952,9 @@ export class PriorityPlacementError extends Error {}
  * landed AHEAD of the anchor. It also refused to anchor behind a marked row whose parent is
  * ARCHIVED, since the walk that builds `effectiveRanks` cannot reach it from any root.
  *
- * An anchor that carries no mark ANYWHERE is given one at the tail, immediately next to the task
+ * An unmarked SIBLING anchor places the task in plain sort order beside it, mark lifted (see
+ * `plainSiblingOrder`). Any other anchor that carries no mark ANYWHERE is given one at the tail,
+ * immediately next to the task
  * being placed: nothing can sit behind an unmarked task, and the point of a relative placement is
  * to keep the two adjacent, so both join the order at the bottom rather than the call being
  * refused (which left grouping inside the unranked pile with no expression at all).
@@ -994,6 +996,21 @@ export async function prioritizeTask(
     .filter(t => t.priority !== undefined && t.id.toString() !== key)
     .map(t => t.priority!)
     .sort((a, b) => a - b);
+
+  const anchorId = placement.first === true ? undefined : (placement.before ?? placement.after);
+  if (anchorId !== undefined && anchorId.toString() !== key) {
+    const plain = await plainSiblingOrder(db, tasks, existing, anchorId);
+    if (plain) {
+      const at = plain.findIndex(i => i.toString() === anchorId.toString());
+      plain.splice(placement.after !== undefined ? at + 1 : at, 0, existing.id);
+      await reorderSiblings(db, existing.parent ?? null, plain);
+      const [rows] = await db.query<[TaskRecord[]]>(
+        'UPDATE $id SET priority = NONE, priority_why = NONE',
+        { id },
+      );
+      return rows?.[0] ?? existing;
+    }
+  }
 
   const eff = effectiveRanks(groupByParent(tasks));
   const tail = (): number => (marks.length === 0 ? 0 : marks[marks.length - 1] + 1);
@@ -1054,6 +1071,34 @@ export async function prioritizeTask(
   const row = rows?.[0];
   if (!row) throw new Error(`prioritizeTask: task ${id.toString()} not found`);
   return row;
+}
+
+/**
+ * THE SIBLINGS A MOVE NEXT TO AN UNMARKED SIBLING IS MADE AMONG, or undefined when the move is not
+ * one: the live siblings of `task` in sort order, `task` itself left out.
+ *
+ * Siblings are ordered by mark first and `sort_order` after (`sortSiblings`), and the mark that
+ * counts is the SUBTREE's (`subtreePriorities`), not one inherited from a parent. An anchor with
+ * none sits in the plain `sort_order` walk, so the task is placed there too: its own mark lifted,
+ * the siblings renumbered with it beside the anchor. Marking the pair at the tail of the queue
+ * instead served both ahead of every unmarked sibling, which turned a one-place move into a jump
+ * to the front (msg:ts1jpqv06nnfn7u9xibs). Not a move like that when the two are not siblings, or
+ * when a marked descendant would keep the task among the marked rows anyway.
+ */
+async function plainSiblingOrder(
+  db: Surreal,
+  tasks: TaskRecord[],
+  task: TaskRecord,
+  anchorId: RecordId<'task'>,
+): Promise<RecordId<'task'>[] | undefined> {
+  const key = task.id.toString();
+  const unmarkedSelf = tasks.map(t => (t.id.toString() === key ? { ...t, priority: undefined } : t));
+  const subtree = subtreePriorities(groupByParent(unmarkedSelf));
+  if (subtree.has(key) || subtree.has(anchorId.toString())) return undefined;
+  const siblings = sortSiblings(await getSiblings(db, task.parent ?? null));
+  const has = (id: string) => siblings.some(s => s.id.toString() === id);
+  if (!has(key) || !has(anchorId.toString())) return undefined;
+  return siblings.filter(s => s.id.toString() !== key).map(s => s.id);
 }
 
 /** Every task carrying a precedence mark, strongest first — the standing priority queue the

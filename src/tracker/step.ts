@@ -11953,10 +11953,15 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
         ...(state.after !== undefined ? { after: state.after } : {}),
       }),
     );
-    console.log(
-      `✓ prioritized ${sid} "${orderText(task)}" at rank ${placed.priority ?? 0}${where}; it and its subtree come before other work.`,
-    );
-    if (anchor !== undefined && anchor.priority === undefined) {
+    if (placed.priority === undefined)
+      console.log(
+        `✓ placed ${sid} "${orderText(task)}"${where} in plain order, unmarked — ${shortId(anchor!.id)} is an unmarked sibling, and a mark would serve ${sid} ahead of every unmarked sibling.`,
+      );
+    else
+      console.log(
+        `✓ prioritized ${sid} "${orderText(task)}" at rank ${placed.priority}${where}; it and its subtree come before other work.`,
+      );
+    if (anchor !== undefined && anchor.priority === undefined && placed.priority !== undefined) {
       const anchorRank = marked.find(t => t.id.toString() === anchor?.id.toString())?.priority;
       console.log(
         `  ${shortId(anchor.id)} "${orderText(anchor)}" carried no mark, so it was given one too ` +
@@ -11964,7 +11969,7 @@ async function runPrioritize(db: Surreal, state: StepState): Promise<number> {
           'now adjacent at bottom of order.',
       );
     }
-    console.log(`  ${landedLine(marked, task.id)}`);
+    if (placed.priority !== undefined) console.log(`  ${landedLine(marked, task.id)}`);
     // Where it landed, then why it belongs there. Without this the field would be accepted
     // silently, which is indistinguishable from being dropped — the failure this page had before.
     if (placed.priority_why !== undefined)
