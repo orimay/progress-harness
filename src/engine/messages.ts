@@ -469,7 +469,7 @@ export function heldElsewhereRelease(opts: { guideCmd: string; counts: GuideCoun
 
 /** Stop-hook visible release at the pre-tracker HARD_MAX ceiling. */
 /**
- * The graceful stop, announced. The user asked for one (the stop button in the Progress Harness
+ * The graceful stop, announced. The user asked for one (the stop button in the Progress
  * UI, or `guide pause`), so the turn ends with open work still on the board ON PURPOSE — and that
  * is the one state where a silent allow would read as a crash. It names the tallies it is leaving
  * behind and the exact command that starts the lanes again, because a switch nobody can find how
@@ -481,7 +481,7 @@ export function stopRequestedRelease(opts: { guideCmd: string; counts: GuideCoun
       'flight finishes and lands its own writes; nothing was interrupted. Left on board: ' +
       `${opts.counts.open} open, ${opts.counts.active} in-progress, ${opts.counts.unprocessed} ` +
       'unprocessed message(s). Ending turn idle. Resume lanes with ' +
-      `\`${opts.guideCmd} resume\` (or stop button in Progress Harness UI).`,
+      `\`${opts.guideCmd} resume\` (or stop button in Progress UI).`,
   ].join('\n');
 }
 

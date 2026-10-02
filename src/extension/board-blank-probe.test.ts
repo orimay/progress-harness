@@ -9,7 +9,7 @@ import { connectGuide, disposeGuide, getBoardData, setGuideRuntime } from './gui
 /**
  * A BOARD WITH NOTHING ON IT IS TWO DIFFERENT THINGS, AND ONLY ONE OF THEM IS TRUE.
  *
- * The user's report: "time to time Progress Harness loses all the work we have. Shows no tasks,
+ * The user's report: "time to time Progress loses all the work we have. Shows no tasks,
  * shows agents don't work on anything. I need to switch to another .guide folder and back, then it
  * picks up the correct state." Reproduced twice in `.guide/harness.log` on 2026-09-19, and both
  * times 59 minutes after the window activated — the lifetime of the root session SurrealDB mints

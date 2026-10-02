@@ -42,7 +42,7 @@ const vscode = {
   },
   window: {
     createOutputChannel: () => ({
-      name: 'Progress Harness',
+      name: 'Progress',
       appendLine(line) {
         logLines.push(line);
       },

@@ -174,7 +174,7 @@ export function modelRefusalAdvice(opts: {
   const req = refusal.requestId ? ` Request id: ${refusal.requestId}.` : '';
   const cat = refusal.category ? ` (${refusal.category})` : '';
   return (
-    `Progress Harness: ${model} refused the ${lane} brief${cat} — the provider blocked the request, ` +
+    `Progress: ${model} refused the ${lane} brief${cat} — the provider blocked the request, ` +
     'so the worker never ran and the task is untouched. ' +
     'Nothing was retried on another model. You can: re-run it as-is (the refusal is intermittent), ' +
     `bind the ${lane} lane to a different model in the Profiles tab, or report it to Anthropic.${req}`

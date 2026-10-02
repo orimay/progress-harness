@@ -121,7 +121,7 @@ export async function acknowledgeNote(
 }
 
 /**
- * Answered but NOT yet acknowledged — exactly what the Progress Harness board shows the user, and
+ * Answered but NOT yet acknowledged — exactly what the Progress board shows the user, and
  * exactly what an acknowledgement removes from it. Independent of `reported_at`: a note Claude
  * already reported is still on the user's board until the USER acknowledges it.
  */

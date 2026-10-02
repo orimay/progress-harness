@@ -1,6 +1,6 @@
-# Progress Harness
+# Progress
 
-A self-contained board and worker harness for VSCode. Progress Harness runs a small background task tracker inside your project and lets worker models do the work: triage requests, break them into tasks, keep a live board, validate results, and pause to ask the user questions — answered right in the editor, asynchronously, while workers keep running.
+A self-contained board and worker harness for VSCode. Progress runs a small background task tracker inside your project and lets worker models do the work: triage requests, break them into tasks, keep a live board, validate results, and pause to ask the user questions — answered right in the editor, asynchronously, while workers keep running.
 
 Everything runs inside the extension. There are no external services and no separate CLIs to install (except your worker CLI); the same decision engine, tracker and gate that power workers are vendored into this extension and adapted to run in the extension host.
 
@@ -8,7 +8,7 @@ Everything runs inside the extension. There are no external services and no sepa
 
 - **Activity bar → "Progress" → Board** — the live view: counts (open, active, questions), worker lanes, profiles, and the current task list. Updates stream from the tracker via live queries, so the board moves as workers move.
 - **Profiles tab** — declare which worker engine runs which kind of work. A profile is a CLI/account + a list of models; the triage / task / validate lanes each bind to a profile + model.
-- **Command palette** — `Progress Harness: Open Board` opens the same board as an editor panel, and `Progress Harness: Run Workers` starts the worker loop for the current project.
+- **Command palette** — `Progress: Open Board` opens the same board as an editor panel, and `Progress: Run Workers` starts the worker loop for the current project.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ Everything runs inside the extension. There are no external services and no sepa
 2. Open the **Board**; add a **Profile** on the _Profiles_ tab (pick `claude` or `opencode`, a Claude credential profile if you have several, and a model list).
 3. Bind the **triage** and **task** lanes to that profile (the _Who does each kind of work_ block).
 4. Open the project folder you want to track.
-5. Run **Progress Harness: Run Workers** — workers start triaging and executing through your CLI.
+5. Run **Progress: Run Workers** — workers start triaging and executing through your CLI.
 
 Workers run the official CLI as subprocesses, so they use your existing sign-in — no API keys are ever stored or handled by this extension. A legacy single-key configuration is migrated to a `default` profile if present.
 

@@ -3,7 +3,7 @@
  *
  * The board could say a lane was `working` and which worker held it, and nothing else — no history.
  * Once a worker returned, everything it had done was gone from the screen; the only record was the
- * "Progress Harness" output channel, which is a debug log, not something to watch work in.
+ * "Progress" output channel, which is a debug log, not something to watch work in.
  *
  * TWO SOURCES, ONE LIST:
  *

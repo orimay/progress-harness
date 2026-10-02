@@ -215,7 +215,7 @@ const vscode = {
   window: {
     activeTextEditor: undefined,
     createOutputChannel: () => ({
-      name: 'Progress Harness',
+      name: 'Progress',
       appendLine: say,
       clear() {},
       dispose() {},

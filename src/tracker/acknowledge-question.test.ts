@@ -18,7 +18,7 @@ import { runStep } from './step.ts';
 /**
  * ACKNOWLEDGING AN ANSWERED QUESTION TAKES IT OFF THE BOARD AND DESTROYS NOTHING.
  *
- * The Progress Harness answered list reads `listAnsweredUnacknowledgedQuestions` and its
+ * The Progress answered list reads `listAnsweredUnacknowledgedQuestions` and its
  * Acknowledge button routes through `{"page":"question",...,"acknowledge":true}`, so the two
  * halves the requirement names are checkable here rather than only in a screenshot: the item
  * LEAVES the list the board renders, and it is STILL READABLE afterwards

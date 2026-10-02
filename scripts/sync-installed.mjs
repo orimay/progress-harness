@@ -12,6 +12,9 @@
  * `workerTimeout: 180000` while the project had raised it to 1800000, which silently killed every
  * task worker after three minutes even though the source said otherwise.
  *
+ * `media/` is copied for the same reason: the manifest's icons point into it, so a changed icon
+ * never shows until the installed copy has it.
+ *
  * `@huggingface/transformers` is LINKED, not copied. It is external to the bundle (see
  * `vite.ext.config.ts`), so `dist/guide-cli.cjs` resolves it by walking up from the INSTALLED
  * folder — which has only the two deps `vsce` packed. Without this link the installed copy falls
@@ -44,6 +47,7 @@ if (!existsSync(join(installed, 'package.json'))) {
 rmSync(join(installed, 'dist'), { recursive: true, force: true });
 cpSync(distSrc, join(installed, 'dist'), { recursive: true });
 cpSync(join(projectRoot, 'package.json'), join(installed, 'package.json'));
+cpSync(join(projectRoot, 'media'), join(installed, 'media'), { recursive: true });
 
 /** Link one workspace package into the installed tree's `node_modules`, replacing any stale link. */
 function linkDep(name) {
@@ -67,4 +71,4 @@ function linkDep(name) {
 }
 
 linkDep('@huggingface/transformers');
-console.log(`sync-installed: copied dist/ + package.json → ${installed}`);
+console.log(`sync-installed: copied dist/ + package.json + media/ → ${installed}`);

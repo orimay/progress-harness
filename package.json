@@ -1,6 +1,6 @@
 {
   "name": "progress-harness",
-  "displayName": "Progress Harness",
+  "displayName": "Progress",
   "version": "0.1.0",
   "private": true,
   "description": "A VSCode harness over the progress tracker — spawn workers, drive the gate, and see the whole board (Vue + Tailwind + Tailwind Variants webview, SurrealDB-backed).",
@@ -49,11 +49,11 @@
     "commands": [
       {
         "command": "progress-harness.openPanel",
-        "title": "Progress Harness: Open Board"
+        "title": "Progress: Open Board"
       },
       {
         "command": "progress-harness.run",
-        "title": "Progress Harness: Run Workers"
+        "title": "Progress: Run Workers"
       }
     ],
     "viewsContainers": {
@@ -76,7 +76,7 @@
       ]
     },
     "configuration": {
-      "title": "Progress Harness",
+      "title": "Progress",
       "properties": {
         "progressHarness.profiles": {
           "type": "array",

@@ -329,7 +329,7 @@ function staleHostReason(): null | string {
 let opensRunning = false;
 
 /** User-visible diagnostics: everything the extension does lands here for debugging failures. */
-const output = vscode.window.createOutputChannel('Progress Harness');
+const output = vscode.window.createOutputChannel('Progress');
 function log(...args: unknown[]): void {
   const line = args.map(String).join(' ');
   output.appendLine(line);
@@ -448,7 +448,7 @@ function tabs(): FolderTabs {
  * a running folder either way.
  */
 function activeSession(): FolderSession {
-  if (!hostContext) throw new Error('Progress Harness is not activated');
+  if (!hostContext) throw new Error('Progress is not activated');
   return openSession(hostContext, projectRootDir());
 }
 
@@ -964,7 +964,7 @@ export function activate(context: vscode.ExtensionContext): void {
   } catch (err) {
     reportBoardIssue(`activation failed: ${err instanceof Error ? err.message : String(err)}`);
     vscode.window.showErrorMessage(
-      `Progress Harness failed to activate: ${err instanceof Error ? err.message : String(err)}`,
+      `Progress failed to activate: ${err instanceof Error ? err.message : String(err)}`,
     );
     return;
   }
@@ -1172,7 +1172,7 @@ function openPanel(context: vscode.ExtensionContext): void {
 
   panel = vscode.window.createWebviewPanel(
     'progressHarness.board',
-    'Progress Harness',
+    'Progress',
     column ?? vscode.ViewColumn.One,
     {
       enableScripts: true,
@@ -1188,6 +1188,8 @@ function openPanel(context: vscode.ExtensionContext): void {
       ],
     },
   );
+  // The tab carries the extension's own icon, the one the activity-bar entry shows.
+  panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'media', 'harness.svg');
 
   // The SAME listener the activity-bar view gets. This used to catch the rejection into an empty
   // block, under a comment claiming `handleIntent` had already reported it — it had not: it writes
@@ -4605,7 +4607,7 @@ async function addFolderTab(context: vscode.ExtensionContext): Promise<void> {
     canSelectFolders: true,
     canSelectMany: false,
     openLabel: 'Open as a tab',
-    title: 'Add a folder to Progress Harness — its .guide is imported, or created if it has none',
+    title: 'Add a folder to Progress — its .guide is imported, or created if it has none',
   });
   const dir = picked?.[0]?.fsPath;
   if (!dir) return;
@@ -4613,7 +4615,7 @@ async function addFolderTab(context: vscode.ExtensionContext): Promise<void> {
   log(`folder tab ${outcome}: ${dir}`);
   if (outcome === AddOutcome.created) {
     vscode.window.showInformationMessage(
-      `Progress Harness: ${dir} had no tracker — started a new one there.`,
+      `Progress: ${dir} had no tracker — started a new one there.`,
     );
   }
   await selectTrackerRoot(context, dir);
@@ -4749,7 +4751,7 @@ function createTrackerForWrite(s: FolderSession): void {
   const dir = createGuideDir(root);
   log(`created a new tracker at ${dir} — asked for by adding a task in this folder`);
   vscode.window.showInformationMessage(
-    `Progress Harness: started a new tracker in ${root} (${dir}) — your first task goes here.`,
+    `Progress: started a new tracker in ${root} (${dir}) — your first task goes here.`,
   );
   // `rootHasTracker` and the picker's list just changed on disk under the same root, so the cached
   // scan is now the answer to the question as it stood one line ago.
@@ -4875,7 +4877,7 @@ function notifyBoardEvents(
   for (const notice of notices) {
     log(`notification (${notice.kind}): ${notice.text}`);
     void vscode.window
-      .showInformationMessage(`Progress Harness: ${notice.text}`, 'Show the board')
+      .showInformationMessage(`Progress: ${notice.text}`, 'Show the board')
       .then(picked => {
         if (picked) showHarness();
       });
@@ -5433,7 +5435,7 @@ function webviewHtml(webview: vscode.Webview, context: vscode.ExtensionContext):
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="${csp}" />
-  <title>Progress Harness</title>
+  <title>Progress</title>
   <link rel="stylesheet" href="${cssUri}?v=${assetsVersion}" />
 </head>
 <body>
