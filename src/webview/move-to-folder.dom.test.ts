@@ -40,10 +40,10 @@ describe('the move control on an inbox message', () => {
 });
 
 describe('the move control on a task card', () => {
-  it('sends the task id, and is refused on a task a worker holds', () => {
+  it('sends the task id, and is offered on a task a worker holds', () => {
     expect(row).toContain("props.send({ type: 'moveTaskToFolder', taskId: props.task.id })");
-    expect(row).toContain(':disabled="folderMoveBusy || !!folderMoveBlocked"');
-    expect(row).toContain("rawState.value === 'in_progress' || rawState.value === 'validating'");
+    expect(row).toContain(':disabled="folderMoveBusy"');
+    expect(row).not.toContain('Stop its worker first, then move it.');
   });
 });
 

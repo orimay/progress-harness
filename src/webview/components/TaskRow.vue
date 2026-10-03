@@ -487,18 +487,14 @@
    * the one control on this card that takes the task away, so it is reached by opening the task and
    * reading it, not by brushing past a list. The host asks again, modally, before anything happens.
    *
-   * Refused on a task a worker is holding — archiving it under a running agent would leave the
-   * agent working a task the board says is gone — and on one already archived. Both say so in the
-   * title instead of hiding the button, the same way the queue arrows stay painted at a group edge.
+   * A task a worker is holding is discarded in the same press: once it leaves `in_progress` the
+   * lane's `enforceClaim` stops that worker. Refused only on one already archived, which says so in
+   * the title instead of hiding the button, the same way the queue arrows stay painted at a group edge.
    */
   const discardBusy = computed(() => isBusy(controlKey('discardTask', props.task.id)));
   const rawState = computed(() => props.task.stateRaw ?? props.task.state);
   const discardBlocked = computed(() =>
-    rawState.value === 'in_progress'
-      ? 'It is being worked right now. Stop its worker first, then discard it.'
-      : rawState.value === 'archived'
-        ? 'Already discarded — it is archived and no worker will be given it.'
-        : '',
+    rawState.value === 'archived' ? 'Already discarded — it is archived and no worker will be given it.' : '',
   );
   const discardTitle = computed(() =>
     discardBusy.value
@@ -509,21 +505,16 @@
   const discard = () => props.send({ type: 'discardTask', taskId: props.task.id });
 
   /**
-   * MOVE TO ANOTHER FOLDER — beside discard, and refused on the same rows plus `validating`: a
-   * worker holding the task keeps writing to this folder. The messages it was filed from, its
-   * subtree and its notes go with it; the host asks which folder and shows the list before moving.
+   * MOVE TO ANOTHER FOLDER — beside discard. A task being worked moves too: its row leaves this
+   * folder, so the lane here stops the worker, and the lanes there carry it on. The messages it was
+   * filed from, its subtree and its notes go with it; the host asks which folder and shows the list
+   * before moving.
    */
   const folderMoveBusy = computed(() => isBusy(controlKey('moveTaskToFolder', props.task.id)));
-  const folderMoveBlocked = computed(() =>
-    rawState.value === 'in_progress' || rawState.value === 'validating'
-      ? 'It is being worked right now. Stop its worker first, then move it.'
-      : '',
-  );
   const folderMoveTitle = computed(() =>
     folderMoveBusy.value
       ? BUSY_TITLE
-      : folderMoveBlocked.value ||
-        'Move this task to another folder, with the messages it was filed from, its subtasks and notes. You pick the folder and confirm first.',
+      : 'Move this task to another folder, with the messages it was filed from, its subtasks and notes. You pick the folder and confirm first.',
   );
   const moveToFolderPress = () => props.send({ type: 'moveTaskToFolder', taskId: props.task.id });
 
@@ -2111,7 +2102,7 @@
         <button
           type="button"
           :class="ui.folderBtn()"
-          :disabled="folderMoveBusy || !!folderMoveBlocked"
+          :disabled="folderMoveBusy"
           :aria-busy="folderMoveBusy"
           :title="folderMoveTitle"
           :aria-label="`Move task to another folder: ${titleText}`"

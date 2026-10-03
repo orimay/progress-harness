@@ -143,6 +143,21 @@ describe('the move-folder page', () => {
   );
 
   it(
+    "the user's move takes a task off the worker running it, in one call",
+    () => {
+      const { status, stdout } = step(
+        [{ page: 'move-folder', task: 'mvheld000001', folder: OTHER, confirm: true }],
+        true,
+      );
+      expect(status).toBe(0);
+      expect(stdout).toContain('✓ moved 1 task(s) and 0 message(s)');
+      expect(stdout).not.toMatch(/being worked right now|stop that worker/i);
+      expect(dumped(stdout, 'TASKS_JSON').map(t => t.id)).not.toContain('task:mvheld000001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     "an agent's move refuses a message a triage run is reading",
     () => {
       const { status, stdout } = step([
@@ -156,7 +171,7 @@ describe('the move-folder page', () => {
   );
 
   it(
-    'refuses a folder with no tracker, this folder, and a task a worker holds',
+    "refuses a folder with no tracker, this folder, and an agent's move of a task a worker holds",
     () => {
       const bare = step([{ page: 'move-folder', task: 'mvtask000001', folder: NO_TRACKER }]);
       expect(bare.status).toBe(1);

@@ -3808,15 +3808,30 @@ async function runFindingEdit(db: Surreal, state: StepState, ref: string): Promi
       help,
     );
   }
-  if (!(await editFinding(db, m.id, { text, note: state.note?.trim() }))) {
+  const change = { text, note: state.note?.trim() };
+  if (await editFinding(db, m.id, change)) {
+    console.log(`✓ edited msg:${sid}.`);
+    return 0;
+  }
+  // Approved but not triaged yet: the approval is taken back, the edit lands, and the finding is
+  // approved again — off any triage run reading it — so the user's one edit is enough.
+  const reapproved =
+    m.approved_at !== undefined &&
+    m.processed_at === undefined &&
+    (await takeOverMessage(db, m.id)) &&
+    (await disapproveFinding(db, m.id)) &&
+    (await editFinding(db, m.id, change)) &&
+    (await approveFinding(db, m.id));
+  if (m.approved_at !== undefined && m.processed_at === undefined) await releaseMessage(db, m.id);
+  if (!reapproved) {
     return promptError(
       { page: 'findings', edit: sid },
-      `msg:${sid} is already approved or dismissed — nothing written.`,
-      `Approval triage has not picked up can be taken back first: {"page":"findings","disapprove":["${sid}"],"fromUser":true}.`,
+      `msg:${sid} is already triaged or dismissed — nothing written.`,
+      'Change task triage made from it instead.',
       help,
     );
   }
-  console.log(`✓ edited msg:${sid}.`);
+  console.log(`✓ edited msg:${sid} — still approved, queued for triage with new words.`);
   return 0;
 }
 
@@ -11408,8 +11423,11 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     );
 
   const bundle = await collectMoveBundle(db, seed);
+  // The user's move takes a worked task off its run too: its row leaves this folder, so the lane
+  // here stops the worker (`enforceClaim` reads it as gone), and the target's lanes pick the task
+  // up in the state it had. An agent's move still refuses — the run is another agent's work.
   const held = heldTasks(bundle);
-  if (held.length > 0) {
+  if (held.length > 0 && state.fromUser !== true) {
     console.log(stepLine(echo));
     console.log('');
     console.log(
@@ -11417,7 +11435,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
         'writing to this folder until its run ends:',
     );
     for (const t of held) console.log(`  ${shortId(t.id)} [${t.state}]  "${orderText(t)}"`);
-    console.log('  Fix: stop that worker, or wait for it to finish, then move again. Nothing moved.');
+    console.log('  Fix: wait for worker to finish, then move again. Nothing moved.');
     return 1;
   }
   // The user's move takes a message off the triage run reading it, as `inbox` edit/delete do; the
@@ -11439,6 +11457,8 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     for (const line of bundleLines(bundle)) console.log(line);
     if (triaging.length > 0)
       console.log(`${triaging.length} message(s) are taken off the triage run here; triage there reads them.`);
+    if (held.length > 0)
+      console.log(`${held.length} task(s) are taken off the worker running them here; lanes there carry them on.`);
     console.log('Ids stay same. Each moved row gets move time as its creation time.');
     console.log('Add "confirm":true and re-send to move. Nothing is moved yet.');
     console.log(resendLine({ ...echo, folder, confirm: true }));

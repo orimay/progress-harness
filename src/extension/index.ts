@@ -4213,6 +4213,12 @@ async function deleteTaskNote(taskId: string, noteId: string): Promise<void> {
  */
 async function runFindingsIntent(intent: FindingsIntent): Promise<void> {
   await runGuide(['step', findingsPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
+  // An edit takes an approved finding off the triage run reading it; that run read the old words.
+  if (intent.type === 'editFinding') {
+    for (const worker of stopWorkersFor(`message:${intent.findingId}`, 'triage')) {
+      log(`stopped the triage worker (pid ${worker.pid}) on msg:${intent.findingId} — you changed it`);
+    }
+  }
   activeSession().activity.record({ kind: 'system', text: findingsActivity(intent) });
 }
 

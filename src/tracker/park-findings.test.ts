@@ -60,6 +60,8 @@ interface DumpedMessage {
   processed_at?: string;
   addressed_at?: string;
   triage_started_at?: string;
+  user_hold_at?: string;
+  text?: string;
   verdict_by?: string;
   verdict_reason?: string;
 }
@@ -219,6 +221,30 @@ describe('findings: the user takes an approval back, or holds a finding', () => 
       );
       expect(result.stdout).toContain('triage already has it — unchanged');
       expect(messages(result.stdout)[0]?.approved_at).toBeDefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'editing an approved finding a triage run holds keeps it approved, with the new words, in one call',
+    () => {
+      const result = step(
+        [
+          '{"page":"findings","approve":["find01"],"fromUser":true}',
+          '{"role":"triage"}',
+          '{"page":"findings","edit":"find01","text":"improvement: rename foo to bar in x.ts","fromUser":true}',
+        ],
+        PARKED,
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('✓ edited msg:find01 — still approved');
+      expect(result.stdout).not.toMatch(/disapprove/);
+      const [finding] = messages(result.stdout);
+      expect(finding?.text).toBe('improvement: rename foo to bar in x.ts');
+      expect(finding?.approved_at).toBeDefined();
+      expect(finding?.processed_at).toBeUndefined();
+      expect(finding?.triage_started_at).toBeUndefined();
+      expect(finding?.user_hold_at).toBeUndefined();
     },
     TEST_TIMEOUT_MS,
   );

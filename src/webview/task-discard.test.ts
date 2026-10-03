@@ -21,9 +21,9 @@ describe('the discard control on a task card', () => {
     expect(row).toContain("props.send({ type: 'discardTask', taskId: props.task.id })");
   });
 
-  it('refuses a task a worker is holding, and says why instead of hiding', () => {
+  it('discards a task a worker is holding in one press, and refuses only an archived one', () => {
     expect(row).toContain(':disabled="discardBusy || !!discardBlocked"');
-    expect(row).toContain('Stop its worker first, then discard it.');
+    expect(row).not.toContain('Stop its worker first');
     expect(row).toContain('Already discarded');
   });
 
