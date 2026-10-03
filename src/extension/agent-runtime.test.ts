@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -302,14 +302,12 @@ describe('a run ends on a RULING, never on a clock', () => {
 });
 
 describe('a worker outlives the host that spawned it', () => {
-  /** A stub `claude` that prints 40 stdout lines (and 40 stderr lines), one pair every `pause`
-   *  seconds — ~10s at the default. `pause: 0` prints them at once: under full-suite load 40
-   *  forked `sleep`s alone ran past a 20s test timeout. */
-  const tickingStub = (dir: string, pause = 0.25): void => {
-    const nap = pause > 0 ? `  sleep ${pause}\n` : '';
+  /** A stub `claude` that prints 40 stdout lines (and 40 stderr lines) at once: under full-suite
+   *  load 40 forked `sleep`s alone ran past a 20s test timeout. */
+  const tickingStub = (dir: string): void => {
     writeFileSync(
       join(dir, 'claude'),
-      `#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ $i -lt 40 ]; do\n  echo "tick $i"\n  echo "warn $i" >&2\n  i=$((i+1))\n${nap}done\n`,
+      `#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ $i -lt 40 ]; do\n  echo "tick $i"\n  echo "warn $i" >&2\n  i=$((i+1))\ndone\n`,
     );
     chmodSync(join(dir, 'claude'), 0o755);
   };
@@ -325,7 +323,7 @@ describe('a worker outlives the host that spawned it', () => {
 
   it('reads stdout and stderr from the run-dir files while the host is alive', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-read-'));
-    tickingStub(dir, 0);
+    tickingStub(dir);
     const chunks: string[] = [];
     const previousPath = process.env.PATH;
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
@@ -396,27 +394,45 @@ setInterval(() => {}, 1000);
 
   it('keeps running, and writing to its run dir, after the host process is killed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-kill-'));
-    tickingStub(dir);
+    // Ticks until the test says stop, so a loaded machine cannot run it out before it is watched.
+    const stop = join(dir, 'stop');
+    writeFileSync(
+      join(dir, 'claude'),
+      `#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ ! -f ${JSON.stringify(stop)} ] && [ $i -lt 600 ]; do\n  echo "tick $i"\n  i=$((i+1))\n  sleep 0.1\ndone\n`,
+    );
+    chmodSync(join(dir, 'claude'), 0o755);
     const { host: child, claim } = await startInHost(dir);
+    const written = (): string => {
+      try {
+        return readFileSync(join(claim.runDir!, 'stdout.log'), 'utf8');
+      } catch {
+        return '';
+      }
+    };
+    /** Until stdout.log holds more than `than` characters, or the worker is gone. */
+    const grownPast = async (than: number): Promise<string> => {
+      for (;;) {
+        const now = written();
+        if (now.length > than || !alive(claim.pid)) return now;
+        await new Promise(r => setTimeout(r, 50));
+      }
+    };
     try {
       expect(claim.runDir).toBeDefined();
       expect(claim.agent).toBe('worker-task');
       expect(claim.startedAt).toBeDefined();
-      const stdoutFile = join(claim.runDir!, 'stdout.log');
 
       child.kill('SIGKILL');
       await new Promise(r => child.once('exit', r));
-      await new Promise(r => setTimeout(r, 1_000));
 
       expect(alive(child.pid!)).toBe(false);
       expect(alive(claim.pid)).toBe(true);
-      const before = readFileSync(stdoutFile, 'utf8').length;
-      await new Promise(r => setTimeout(r, 1_000));
+      const before = written().length;
+      const after = await grownPast(before);
       expect(alive(claim.pid)).toBe(true);
-      const after = readFileSync(stdoutFile, 'utf8');
-      expect(after.length).toBeGreaterThan(before);
       expect(after).toMatch(/tick \d+\n$/);
     } finally {
+      writeFileSync(stop, '');
       try {
         process.kill(-claim.pid, 'SIGTERM');
       } catch {
@@ -582,6 +598,7 @@ describe('what a worker started does not outlive its run', () => {
     // group, so the worker-group SIGTERM cannot reach it — and then exits normally.
     const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
     const pidFile = join(dir, 'daemon.pid');
+    const runPidFile = join(dir, 'run.pid');
     const armedFile = join(dir, 'armed');
     const sampledFile = join(dir, 'sampled');
     const stub = join(dir, 'claude');
@@ -589,6 +606,7 @@ describe('what a worker started does not outlive its run', () => {
       stub,
       [
         '#!/bin/sh',
+        `echo $$ > ${JSON.stringify(runPidFile)}`,
         'cat > /dev/null',
         `perl -e 'setpgrp(0,0); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "120"' ${JSON.stringify(pidFile)} &`,
         // The run ends once its own sampler has read a table holding the daemon. A fixed `sleep 5`
@@ -603,13 +621,15 @@ describe('what a worker started does not outlive its run', () => {
     // A `ps` that marks the run as sampled once it has read a table holding the daemon. Only a
     // full-table read counts — the worker registry calls `ps -p <pid>` around the same run — and
     // only one made after the run's first sample tick: the reaps of earlier tests' runs read the
-    // table through this PATH during the first second of this one.
+    // table through this PATH during the first second of this one. That reading holds only the run
+    // and the daemon: a full table, read while 16 parallel runs of this file read theirs, ran into
+    // `readProcessTable`'s 5 s timeout. The reap's reading after it is the real full table.
     writeFileSync(
       join(dir, 'ps'),
       [
         '#!/bin/sh',
-        `[ -f ${JSON.stringify(armedFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
-        'out=$(/bin/ps "$@") || exit $?',
+        `[ -f ${JSON.stringify(armedFile)} ] && [ ! -f ${JSON.stringify(sampledFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
+        `out=$(/bin/ps -o "$2" -p "$(cat ${JSON.stringify(runPidFile)}),$(cat ${JSON.stringify(pidFile)})") || exit $?`,
         `touch ${JSON.stringify(sampledFile)}`,
         'printf "%s\\n" "$out"',
       ].join('\n'),
@@ -619,13 +639,16 @@ describe('what a worker started does not outlive its run', () => {
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
     let daemon = 0;
     try {
+      // Its first run is slow: macOS assesses a new executable then, and under load that alone took
+      // ~4.5 s of `readProcessTable`'s 5 s. Run it once before the run, not inside the reading.
+      execFileSync(join(dir, 'ps'), ['-p', String(process.pid)]);
       const out = await planWorker(briefOf({}))();
       expect(out.code).toBe(0);
       daemon = Number(readFileSync(pidFile, 'utf8'));
       expect(daemon).toBeGreaterThan(0);
-      // The reap waits for a reading in flight, then reads the table again: two `ps` calls, each
-      // allowed 5 s by `readProcessTable`.
-      const deadline = Date.now() + 12_000;
+      // Until the reap stops it, however long a loaded machine takes: the bound is the test's own
+      // timeout, less the time the run and `finally` need.
+      const deadline = Date.now() + 20_000;
       while (Date.now() < deadline && alive(daemon))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
@@ -634,7 +657,7 @@ describe('what a worker started does not outlive its run', () => {
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 35_000);
+  }, 45_000);
 
   it('stops it when the process table is read slower than the run takes to end', async () => {
     // MEASURED 2026-10-01 on task:j7yu674wr1qpy9tfje07: under a full suite one `ps` took 1.7 s, and
@@ -642,37 +665,39 @@ describe('what a worker started does not outlive its run', () => {
     // the daemon it held was never stopped. Here `ps` hands its table back only after the run ended.
     const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
     const pidFile = join(dir, 'daemon.pid');
-    const runPidFile = join(dir, 'run.pid');
+    const tableFile = join(dir, 'table');
     const readFile = join(dir, 'read');
+    const releasedFile = join(dir, 'released');
     const stub = join(dir, 'claude');
     writeFileSync(
       stub,
       [
         '#!/bin/sh',
-        `echo $$ > ${JSON.stringify(runPidFile)}`,
         'cat > /dev/null',
         `perl -e 'setpgrp(0,0); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "120"' ${JSON.stringify(pidFile)} &`,
+        // The table the first reading hands back, taken here with the daemon up: under a 16-way
+        // load `/bin/ps` alone took up to 4.6 s, and inside the reading it ran it, plus the wait
+        // below, into `readProcessTable`'s 5 s timeout — a reading that never arrives tests nothing.
+        `while [ ! -s ${JSON.stringify(pidFile)} ]; do sleep 0.05; done`,
+        // Only the run and the daemon: a full table took seconds more under that load.
+        `/bin/ps -o pid=,ppid=,pgid=,lstart=,command= -p "$$,$(cat ${JSON.stringify(pidFile)})" > ${JSON.stringify(tableFile)}`,
         // The run ends as soon as its table has been read, whenever the sample tick fires.
         `i=0; while [ ! -f ${JSON.stringify(readFile)} ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done`,
         'exit 0',
       ].join('\n'),
     );
     chmodSync(stub, 0o755);
-    // The first reading is taken on time and handed back once the run is gone: the table is the
-    // one from when `ps` ran. Waiting on the run, not a fixed delay — a fixed 2.5 s on top of a
-    // loaded `/bin/ps` ran into `readProcessTable`'s 5 s timeout, and a reading that never arrives
-    // tests nothing. Later readings are prompt, so a reap that does not wait for the late one
-    // misses the daemon.
+    // The first reading is handed back only once the run has ended — the test says so when
+    // `planWorker` resolves. Later readings are prompt, so a reap that does not wait for the late
+    // one misses the daemon.
     writeFileSync(
       join(dir, 'ps'),
       [
         '#!/bin/sh',
-        `[ -f ${JSON.stringify(readFile)} ] && exec /bin/ps "$@"`,
-        'out=$(/bin/ps "$@")',
+        `{ [ -f ${JSON.stringify(readFile)} ] || [ "$1" != -axo ]; } && exec /bin/ps "$@"`,
         `touch ${JSON.stringify(readFile)}`,
-        `while kill -0 "$(cat ${JSON.stringify(runPidFile)})" 2>/dev/null; do sleep 0.1; done`,
-        'sleep 0.5',
-        'printf "%s\\n" "$out"',
+        `while [ ! -f ${JSON.stringify(releasedFile)} ]; do sleep 0.05; done`,
+        `cat ${JSON.stringify(tableFile)}`,
       ].join('\n'),
     );
     chmodSync(join(dir, 'ps'), 0o755);
@@ -680,11 +705,17 @@ describe('what a worker started does not outlive its run', () => {
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
     let daemon = 0;
     try {
+      // Its first run is slow: macOS assesses a new executable then, and under load that alone took
+      // ~4.5 s of `readProcessTable`'s 5 s. Run it once before the run, not inside the reading.
+      execFileSync(join(dir, 'ps'), ['-p', String(process.pid)]);
       const out = await planWorker(briefOf({}))();
+      writeFileSync(releasedFile, '');
       expect(out.code).toBe(0);
       daemon = Number(readFileSync(pidFile, 'utf8'));
       expect(daemon).toBeGreaterThan(0);
-      const deadline = Date.now() + 8_000;
+      // Until the reap stops it, however long a loaded machine takes: the bound is the test's own
+      // timeout, less the time `finally` needs to put PATH back.
+      const deadline = Date.now() + 20_000;
       while (Date.now() < deadline && alive(daemon))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
@@ -693,7 +724,7 @@ describe('what a worker started does not outlive its run', () => {
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 25_000);
+  }, 40_000);
 
   it('stops a watch-mode server a Bash call backgrounded and returned from at once', async () => {
     // MEASURED 2026-10-03: a worker's `vp run storybook &` outlived the run. The Bash-tool shell
