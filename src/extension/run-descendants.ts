@@ -64,14 +64,30 @@ export function parseWindowsTable(out: string): ProcRow[] {
   return rows;
 }
 
-/** The whole process table, or null when it could not be read (never "no processes"). */
-export function readProcessTable(): Promise<null | ProcRow[]> {
+/**
+ * How many times a failed reading is tried. MEASURED 2026-10-03: under 16 parallel runs of
+ * `agent-runtime.test.ts` one `ps -axo` took 4.6 s, and readings ran into the 5 s timeout it had
+ * then. A null sample left a short run with none, and a null reap stopped nothing — the leftovers
+ * ran on. So the timeout is 15 s, and a failed reading is tried again at once.
+ */
+const READ_TRIES = 3;
+
+/** The whole process table, or null when `READ_TRIES` readings failed (never "no processes"). */
+export async function readProcessTable(): Promise<null | ProcRow[]> {
+  for (let tries = 0; tries < READ_TRIES; tries++) {
+    const rows = await readProcessTableOnce();
+    if (rows) return rows;
+  }
+  return null;
+}
+
+function readProcessTableOnce(): Promise<null | ProcRow[]> {
   const win = process.platform === 'win32';
   return new Promise(resolve => {
     execFile(
       win ? 'powershell.exe' : 'ps',
       win ? ['-NoProfile', '-NonInteractive', '-Command', WIN_TABLE] : ['-axo', 'pid=,ppid=,pgid=,lstart=,command='],
-      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: win ? 15_000 : 5_000 },
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 15_000 },
       (err, out) => resolve(err ? null : win ? parseWindowsTable(out) : parseProcessTable(out)),
     );
   });
