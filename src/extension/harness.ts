@@ -739,7 +739,8 @@ async function briefText(
   const handoffRule =
     'LOG EACH [finding] AND [decision] THE MOMENT YOU HAVE IT — log is ALL successor gets. ' +
     'HAND OFF ONLY AT CONTEXT CAP. Past it harness adds "⚠ CONTEXT CAP" note after each tool result — expected, act on it: ' +
-    'finish current thought, log it, then ONE call {"page":"handoff","task":"<id>","text":"<exact next step>"} and return. ' +
+    'finish current thought, log it, then ONE call {"page":"handoff","task":"<id>","text":"<exact next step>","files":["<path>:<from>-<to>"]} and return ("files" = what you already read). ' +
+    'Only verification and commit left? Finish them instead of handing off. ' +
     'Task stays in progress; fresh worker continues from your log. Below cap keep going — restart re-reads brief and code, costs more than it saves. ' +
     'Past hard cap harness stops run itself; unlogged = lost.';
   /**
@@ -818,7 +819,8 @@ async function briefText(
             // reads the pages a worker asked for (`WorkerFootprint`), so a session that only logs
             // is a session that made no progress, and the brief says so where the worker reads it.
             handedOff
-              ? 'FIRST ACTION: start next step log already names (last "[handoff]" entry, if any). No "resumed here" line — only repeats it.'
+              ? 'FIRST ACTION: start next step log already names (last "[handoff]" entry, if any). No "resumed here" line — only repeats it. ' +
+                'Entry lists "already read: <path>:<from>-<to>"? Open exactly those ranges; do not search code again.'
               : 'FIRST ACTION: log where resume starts — {"page":"progress","task":"<id>","text":"resumed here — next: <NEXT STEP line from work page>"}. Entry is for NEXT worker, NOT report to supervisor: session logging plan and returning without doing it = no progress; three in row stop lane serving this task.',
             'THEN do exactly what ▶ NEXT STEP line on work page says. Several steps = outline of this run.',
             progressRule,

@@ -32,9 +32,12 @@ export function capBannerText(reading: {
   return [
     `⚠ CONTEXT CAP (from harness that runs you) — this session is at ${k(tokens)} tokens, past its ${k(soft)} cap.`,
     'This is COST cap, not your context window: every turn re-reads whole session, and account pays for all of it.',
-    'Finish ONLY thought you are on — seconds of work, not new direction. Then:',
+    'ONLY VERIFICATION AND COMMIT LEFT (build, tests, commit, complete)? Do NOT hand off: finish them now.',
+    'Successor would re-read same files only to run them; handoffs at that step loop.',
+    'Anything else left: finish ONLY thought you are on — seconds of work, not new direction. Then:',
     '  1. progress: what you did and found since your last entry, [finding]/[decision] included.',
-    '  2. ONE {"page":"handoff","task":"<id>","text":"<the exact next step>"}, and return.',
+    '  2. ONE {"page":"handoff","task":"<id>","text":"<the exact next step>","files":["<path>:<from>-<to>", ...]}, and return.',
+    '     "files" = files and line ranges you already read, so successor does not search again.',
     `Fresh worker continues from your log. At ${k(hard)} harness stops this run; anything unlogged is lost.`,
   ].join('\n');
 }

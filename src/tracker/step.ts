@@ -614,7 +614,8 @@ interface StepState {
    *  the problem is still there, so the task is re-stamped (see tracker/premise.ts). */
   premise?: 'holds';
   /** `triage`, `capture`, `revise`, `enrich`: files read to understand the task's problem, added to
-   *  its `files` — what the premise check watches (see tracker/premise.ts). */
+   *  its `files` — what the premise check watches (see tracker/premise.ts). `handoff`: files and
+   *  line ranges the worker already read (`path:from-to`), carried in the entry for the successor. */
   files?: string[];
   /** `park` only: what the finding reports — one of `FINDING_KINDS`. */
   kind?: string;
@@ -1247,7 +1248,7 @@ const PAGE_FIELDS = {
   'show': ['task', 'retiredNotes'],
   'writes': ['actor'],
   'progress': ['task', 'text'],
-  'handoff': ['task', 'text'],
+  'handoff': ['task', 'text', 'files'],
   'moment': ['task', 'at', 'tags', 'topicIds', 'done'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
   'park': ['task', 'text', 'kind'],
@@ -10186,7 +10187,19 @@ async function runHandoff(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
-  const entry = `[${new Date().toISOString()}] [handoff] ${state.text.trim()}`;
+  const previous = (task.work_log ?? []).filter(e => HANDOFF_ENTRY.test(e)).at(-1);
+  if (previous && sameNextStep(handoffText(previous), state.text)) {
+    return promptError(
+      { page: 'handoff', task: sid },
+      'not handed off: this repeats previous handoff of this task — that worker stopped at same step, and its ' +
+        'successor (you) did not get past it. Another fresh session would loop again.',
+      'Only verification and commit left? Do not hand off: finish them now, past cap.',
+      `Otherwise make what is left its own small task, which ends your run: {"page":"extend","task":"${sid}","ask":"<what is left>","verify":"<done-when>"}`,
+    );
+  }
+  const files = (state.files ?? []).map(f => f.trim()).filter(Boolean);
+  const read = files.length > 0 ? `${HANDOFF_READ}${files.join(', ')}` : '';
+  const entry = `[${new Date().toISOString()}] [handoff] ${state.text.trim()}${read}`;
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ handed off ${sid} "${orderText(task)}": ${entry}`));
   console.log(
@@ -10194,6 +10207,34 @@ async function runHandoff(db: Surreal, state: StepState): Promise<number> {
       'briefed with task and every work-log entry.',
   );
   return 0;
+}
+
+const HANDOFF_ENTRY = /^\[[^\]]+\] \[handoff\] /;
+/** Where a handoff entry's own text ends and the files its worker already read begin. */
+const HANDOFF_READ = ' — already read: ';
+
+function handoffText(entry: string): string {
+  const text = entry.replace(HANDOFF_ENTRY, '');
+  const cut = text.indexOf(HANDOFF_READ);
+  return cut === -1 ? text : text.slice(0, cut);
+}
+
+/**
+ * Two handoffs name the same next step: the words after their last "next", or the whole text when
+ * it names none, overlap by at least 60%. OBSERVED 2026-10-03: task tixnnz6i went through 8 workers;
+ * six handoffs in a row wrote "next: Storybook build, tests, commit" and none of them got to it.
+ */
+function sameNextStep(a: string, b: string): boolean {
+  const words = (text: string) => {
+    const at = [...text.matchAll(/\bnext\b/gi)].at(-1)?.index;
+    const tail = at === undefined ? text : text.slice(at + 4);
+    return new Set(tail.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+  };
+  const x = words(a);
+  const y = words(b);
+  if (x.size === 0 || y.size === 0) return false;
+  const shared = [...x].filter(w => y.has(w)).length;
+  return shared / (x.size + y.size - shared) >= 0.6;
 }
 
 /**
@@ -14519,9 +14560,12 @@ const HELP_TOPICS: Record<string, string> = {
     'you found, and exact next step>". Text is appended to work log as "[handoff] …";\n' +
     'then return. Task stays in progress, and next worker starts NEW session briefed with\n' +
     'task and entire work log, so anything not logged is lost. Yours to call, never automatic.\n' +
+    '"files": files and line ranges you already read — successor reads those, not search again.\n' +
+    'Only verification and commit left? Finish them, do not hand off. Handoff repeating previous\n' +
+    'one is refused: file what is left as child task ("extend") instead.\n' +
     'YOU, THE WORKER, CALL IT — nobody does it for you. Copy this, then return:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z."}\n' +
+    '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z.","files":["src/a.ts:120-260"]}\n' +
     'JSON',
 
   'defer':

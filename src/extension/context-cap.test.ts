@@ -79,6 +79,12 @@ describe('the tracker says so once the session is past the soft cap', () => {
     expect(banner).toContain('{"page":"handoff"');
     expect(banner).toContain('At 160K harness stops this run');
   });
+
+  it('lets a worker with only verification and commit left finish instead of handing off', () => {
+    const banner = contextCapBanner(file(112_400));
+    expect(banner).toContain('ONLY VERIFICATION AND COMMIT LEFT (build, tests, commit, complete)? Do NOT hand off: finish them now.');
+    expect(banner).toContain('"files":["<path>:<from>-<to>", ...]');
+  });
 });
 
 describe('a worker whose session grows past the caps', () => {
