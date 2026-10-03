@@ -38,3 +38,19 @@ describe('a validate worker that has finished', () => {
     expect(validateRow().lastElementChild!.textContent!.trim()).toBe('vq7');
   });
 });
+
+describe('a finished validate run whose task the task lane is working again', () => {
+  it('says it sent the task back, so the two rows on one id are explained', () => {
+    run('returned');
+    applyWorkerUpdate({ agent: 'worker-task', lane: 'task', taskId: 'task:vq7', state: 'starting', message: 'spawning' });
+
+    expect(validateRow().textContent).toContain('sent back — task lane reworking it');
+  });
+
+  it('says nothing of the kind while the task lane is on another task', () => {
+    run('returned');
+    applyWorkerUpdate({ agent: 'worker-task', lane: 'task', taskId: 'task:other', state: 'starting', message: 'spawning' });
+
+    expect(validateRow().textContent).not.toContain('sent back');
+  });
+});

@@ -201,6 +201,7 @@
       /** A task filed from that message, after it on the same line. */
       filedTask: `min-w-0 truncate text-left text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700 ${PROSE_MEASURE}`,
       quiet: 'shrink-0 text-amber-300',
+      sentBack: 'shrink-0 text-amber-300',
       supervision: `text-[11px] ${STATUS_TEXT.supervised} ${PROSE_MEASURE}`,
       /** THE CAPPED-ACCOUNT BLOCK. Yellow, the `blocked` hue, and not rose: an account out of
        *  budget is a clock, not a fault — it comes back at a stated time with nothing wrong with the
@@ -628,6 +629,21 @@
     return props.tasks.filter(t => t.messages?.some(x => x.id === id));
   }
 
+  /**
+   * A FINISHED VALIDATE ROW KEEPS ITS TASK ID, AND THE TASK LANE CAN BE ON THAT SAME TASK. User
+   * message n20urwsgakdp331ov0ok, 2026-10-03: "How come task lane and validator lane work on the
+   * same?". The two never hold one task at once — the validate lane only takes a `validating` row
+   * and is stopped the moment it leaves, the task lane never takes one. So the overlap is always a
+   * validator that has ended and handed the task back (rejected it, or ruled a handoff), and the
+   * task lane reworking it. The row says so.
+   */
+  const reworking = computed(
+    () => new Set(props.agents.filter(a => a.alive && a.role === 'task' && a.taskId).map(a => a.taskId)),
+  );
+  function sentBack(a: BoardAgent): boolean {
+    return a.role === 'validate' && !a.alive && !!a.taskId && reworking.value.has(a.taskId);
+  }
+
   const unattended = computed(() => {
     const held = new Set(props.agents.filter(a => a.alive && a.taskId).map(a => a.taskId));
     const resuming = props.lane.nextUp?.resuming ? props.lane.nextUp.taskId : null;
@@ -994,6 +1010,12 @@
                lane head above, at the one place they can be read without hunting for them. -->
           <!-- Busy and stopped-being-anything look identical from the process table; they do not
                look identical here. -->
+          <span
+            v-if="sentBack(a)"
+            :class="ui.sentBack()"
+            title="This validation run has ended. It did not pass the task: it sent it back to a worker, and the task lane is working that same task again now. The two lanes are not on it at once."
+            >sent back — task lane reworking it</span
+          >
           <span
             v-if="quietFor(a, now)"
             :class="ui.quiet()"
