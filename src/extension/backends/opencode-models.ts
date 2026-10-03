@@ -1,5 +1,5 @@
 /** Which models the installed opencode CLI offers. */
-import { execFile } from 'node:child_process';
+import { execFile } from '../../shared/low-priority.ts';
 import { promisify } from 'node:util';
 import type { ModelInfo } from '../../shared/protocol.ts';
 import {

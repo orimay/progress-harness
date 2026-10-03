@@ -20,7 +20,7 @@
  * Kept free of `vscode` so the command shape, the parse and the cache can be driven directly from
  * tests (`auth-status.test.ts`).
  */
-import { execFile as nodeExecFile } from 'node:child_process';
+import { execFile as nodeExecFile } from '../shared/low-priority.ts';
 
 /** What one probe found. `unknown` is a real third answer: the CLI could not be run, or answered
  *  something this module will not guess at, and "we do not know" must never be painted as "logged

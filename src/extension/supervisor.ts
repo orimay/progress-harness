@@ -56,7 +56,7 @@
  * Nothing here talks to the tracker or to VS Code: the host applies the powers (`index.ts`), this
  * decides. That is what makes every rule below testable without a subprocess.
  */
-import { type ChildProcess, execFileSync, spawn } from 'child_process';
+import { type ChildProcess, execFileSync, spawn } from '../shared/low-priority.ts';
 import {
   chmodSync,
   mkdirSync,

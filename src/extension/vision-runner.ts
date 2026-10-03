@@ -10,7 +10,7 @@
  * Separate from `judgeRunner` (`supervisor.ts`) because of that shim: a judge must NOT be able to
  * write to the tracker, and this run exists to write one field to it.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from '../shared/low-priority.ts';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

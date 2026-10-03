@@ -11,7 +11,7 @@
  *
  * No secrets are handled here: the subprocess brings its own session/auth.
  */
-import { type ChildProcess, spawn } from 'child_process';
+import { type ChildProcess, spawn } from '../shared/low-priority.ts';
 import {
   chmodSync,
   closeSync,

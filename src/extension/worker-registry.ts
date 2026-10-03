@@ -26,7 +26,7 @@
  * The registry is a FILE, not extension state, because the reaper has to see entries written by a
  * host process that no longer exists (and may have died without running any teardown at all).
  */
-import { execFileSync } from 'child_process';
+import { execFileSync } from '../shared/low-priority.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';

@@ -14,7 +14,7 @@
  * mistaken for one — and whatever is still alive when the run ends is sent SIGTERM. A process that
  * lives and dies between two samples is missed, which costs nothing: it is already gone.
  */
-import { execFile } from 'child_process';
+import { execFile } from '../shared/low-priority.ts';
 import { tmpdir } from 'os';
 
 /** How often the process table is read while a worker runs. */

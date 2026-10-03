@@ -1,5 +1,5 @@
 /** Which models the installed claude CLI offers, and the effort levels each takes. */
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn } from '../../shared/low-priority.ts';
 import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';

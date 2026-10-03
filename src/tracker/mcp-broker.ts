@@ -17,7 +17,7 @@
  * - READ-ONLY unless the request says `"write":true`. The rule rides in the request, not in the
  *   system prompt: an appended system prompt would break the byte-stable prefix.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from '../shared/low-priority.ts';
 import { rmSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 

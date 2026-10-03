@@ -7,7 +7,7 @@
  * list (it also reads the claude folders, so names merge), and the claude plugins installed for the
  * user or for this project, each with its skills and whether it carries hooks.
  */
-import { execFile } from 'child_process';
+import { execFile } from '../shared/low-priority.ts';
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, resolve } from 'path';

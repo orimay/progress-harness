@@ -1,5 +1,5 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../shared/low-priority.ts';
 
 /**
  * Completion gate — the model-proof guardrail (spec direction 2026-07-08, msg g26av6u0:

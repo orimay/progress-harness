@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from '../shared/low-priority.ts';
 import {
   closeSync,
   existsSync,

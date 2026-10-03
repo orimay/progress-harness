@@ -8,8 +8,8 @@ import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const execFileSync = vi.hoisted(() => vi.fn());
-vi.mock('child_process', async importOriginal => ({
-  ...(await importOriginal<typeof import('child_process')>()),
+vi.mock('../shared/low-priority.ts', async importOriginal => ({
+  ...(await importOriginal<typeof import('../shared/low-priority.ts')>()),
   execFileSync,
 }));
 

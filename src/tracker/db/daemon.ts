@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, execSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, execSync, spawn } from '../../shared/low-priority.ts';
 import {
   closeSync,
   existsSync,

@@ -19,7 +19,7 @@
  * Kept free of `vscode` so the command shape, the URL scrape and the outcome can be asserted on
  * directly — `claude-login.test.ts` drives it against a stub CLI.
  */
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn } from '../shared/low-priority.ts';
 import { claudeDirIdentity } from './backends/claude-accounts.ts';
 
 /** How long a sign-in may sit unfinished before the child is killed. The browser round trip is
