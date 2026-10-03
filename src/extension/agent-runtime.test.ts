@@ -302,11 +302,14 @@ describe('a run ends on a RULING, never on a clock', () => {
 });
 
 describe('a worker outlives the host that spawned it', () => {
-  /** A stub `claude` that prints one stdout line (and one stderr line) every 250ms for ~10s. */
-  const tickingStub = (dir: string): void => {
+  /** A stub `claude` that prints 40 stdout lines (and 40 stderr lines), one pair every `pause`
+   *  seconds — ~10s at the default. `pause: 0` prints them at once: under full-suite load 40
+   *  forked `sleep`s alone ran past a 20s test timeout. */
+  const tickingStub = (dir: string, pause = 0.25): void => {
+    const nap = pause > 0 ? `  sleep ${pause}\n` : '';
     writeFileSync(
       join(dir, 'claude'),
-      '#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ $i -lt 40 ]; do\n  echo "tick $i"\n  echo "warn $i" >&2\n  i=$((i+1))\n  sleep 0.25\ndone\n',
+      `#!/bin/sh\ncat > /dev/null\ni=0\nwhile [ $i -lt 40 ]; do\n  echo "tick $i"\n  echo "warn $i" >&2\n  i=$((i+1))\n${nap}done\n`,
     );
     chmodSync(join(dir, 'claude'), 0o755);
   };
@@ -322,7 +325,7 @@ describe('a worker outlives the host that spawned it', () => {
 
   it('reads stdout and stderr from the run-dir files while the host is alive', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-read-'));
-    tickingStub(dir);
+    tickingStub(dir, 0);
     const chunks: string[] = [];
     const previousPath = process.env.PATH;
     process.env.PATH = `${dir}:${previousPath ?? ''}`;
