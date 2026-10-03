@@ -1102,6 +1102,32 @@ function validateStepRequest(
         help: '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       };
     }
+    // Triage `task` is the id a "link" points at; there is no task-object form. Triage workers kept
+    // sending `"task":{title,body,files}` beside `acs` (13 of 38 runs), and "must be string" sent
+    // each one to help and back. Name the extract call that files a new task, with its fields.
+    const page = (raw as Record<string, unknown>).page;
+    const taskValue = valueAtInstancePath(raw, err.instancePath);
+    if (
+      field === 'task' &&
+      typeof page === 'string' &&
+      canonicalPage(page) === 'triage' &&
+      typeof taskValue === 'object' &&
+      taskValue !== null &&
+      !Array.isArray(taskValue)
+    ) {
+      const message = (raw as Record<string, unknown>).message;
+      const msg = typeof message === 'string' ? message : '<message id>';
+      return {
+        valid: false,
+        error: '"task" on triage is existing task id (for "link"), not new task object.',
+        fix:
+          'New task = one "triage":"extract" call per AC, task fields flat: ' +
+          `{"page":"triage","message":"${msg}","ac":1,"triage":"extract",` +
+          '"ask":"<title + body>","verify":"<file + command>","summary":"<one line>",' +
+          '"files":["<file read>"],"confirm":true}. ACs not recorded yet? Send "acs" without "task" first.',
+        help: '{"help":"extract"} = per-AC fields.',
+      };
+    }
     return {
       valid: false,
       error: `"${field}" must be ${err.params.type}.`,
