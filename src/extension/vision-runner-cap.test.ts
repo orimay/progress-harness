@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Profile } from '../shared/protocol.ts';
 
@@ -10,6 +11,19 @@ const fake = { script: '' };
 vi.mock('./backends/index.ts', () => ({
   runCommand: () => ({ cmd: process.execPath, args: ['-e', fake.script], env: {} }),
 }));
+
+/** Every fixture the runner starts, so cleanup reaches it even when a test fails before reading its
+ *  pid file — the "left running" ones are unref'd and would otherwise outlive the run. */
+const spawned: ChildProcess[] = [];
+vi.mock('../shared/low-priority.ts', async importOriginal => {
+  const real = await importOriginal<typeof import('../shared/low-priority.ts')>();
+  const spawn = ((...a: Parameters<typeof real.spawn>) => {
+    const child = real.spawn(...a);
+    spawned.push(child);
+    return child;
+  }) as typeof real.spawn;
+  return { ...real, spawn };
+});
 
 const { visionRunner } = await import('./vision-runner.ts');
 
@@ -52,9 +66,8 @@ async function look(script: string, quietMs: number) {
 const pidOf = (script: string) => `${script};setInterval(()=>{},1000)`;
 
 describe('a capped look that goes silent', () => {
-  const pids: number[] = [];
   afterEach(() => {
-    for (const pid of pids.splice(0)) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    for (const child of spawned.splice(0)) if (child.pid && alive(child.pid)) child.kill('SIGKILL');
   });
 
   it('is killed once the quiet window runs out, and its file is let go', async () => {
@@ -66,7 +79,6 @@ describe('a capped look that goes silent', () => {
     const started = Date.now();
     const { err, exit } = await look(script, QUIET_MS);
     const pid = Number((await import('node:fs')).readFileSync(pidFile, 'utf8'));
-    pids.push(pid);
     expect(Date.now() - started).toBeGreaterThanOrEqual(QUIET_MS);
     expect(err?.message).toContain('ran out of budget');
     expect(err?.message).toContain('Rate limit exceeded');
@@ -81,7 +93,6 @@ describe('a capped look that goes silent', () => {
     const script = pidOf(`require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid))`);
     const { err } = await look(script, QUIET_MS);
     const pid = Number((await import('node:fs')).readFileSync(pidFile, 'utf8'));
-    pids.push(pid);
     expect(err?.message).toContain('left running');
     expect(alive(pid)).toBe(true);
   });
@@ -94,7 +105,6 @@ describe('a capped look that goes silent', () => {
     );
     const { err } = await look(script, QUIET_MS);
     const pid = Number((await import('node:fs')).readFileSync(pidFile, 'utf8'));
-    pids.push(pid);
     expect(err?.message).toContain('left running');
     expect(alive(pid)).toBe(true);
   });
