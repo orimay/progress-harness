@@ -1,5 +1,5 @@
 import type { HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
-import { createPendingTracker, IntentTimeout, type PendingHooks } from './pending.ts';
+import { createPendingTracker, IntentTimeout, type PendingHooks, TaskGone } from './pending.ts';
 import { plain } from './plain.ts';
 
 declare const acquireVsCodeApi: () => {
@@ -39,6 +39,8 @@ export function send(intent: WebviewIntentBody): void {
 
 /** Put a refusal in front of the user. The board store calls this for the sends it owns. */
 export function reportIntentFailure(err: unknown): void {
+  // The tracker is fine; the row was stale, and the re-read the host sends removes it.
+  if (err instanceof TaskGone) return;
   const message = err instanceof Error ? err.message : String(err);
   const unanswered = err instanceof IntentTimeout;
   for (const listener of failureListeners) listener(message, unanswered);

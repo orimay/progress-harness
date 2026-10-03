@@ -1272,6 +1272,12 @@ async function handleIntent(
     log(
       `INTENT ${msg.type} failed: ${err instanceof GuideError && err.output.trim() ? err.output.trim() : message}`,
     );
+    if (err instanceof TaskNotFound) {
+      if (msg.id) post(sender, { type: 'intentFailed', id: msg.id, message, taskGone: true });
+      // The row that sent it is stale: the re-read drops it.
+      void queueSnapshotPush();
+      throw err;
+    }
     if (msg.id) post(sender, { type: 'intentFailed', id: msg.id, message });
     // An intent with no id has nobody waiting on it: it still has to be visible somewhere, and the
     // banner is where the user is. Rethrown for the caller's own logging, as before.
@@ -1419,8 +1425,14 @@ async function runIntent(
       return lookAgain(s, msg.role);
     case 'moveTask':
       return moveTask(msg.taskId, msg.before, msg.after).then(queueSnapshotPush);
-    case 'parkAnswer':
-      return parkAnswer(msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
+    case 'parkAnswer': {
+      // The folder the answer was TYPED in, as for `createTask`: a board switch between the press
+      // and here sent it to the new folder's store, which lacks the task (2026-10-03, 17qjb2tx).
+      const target =
+        msg.root === undefined || msg.root === s.root ? s : sessions.get(msg.root);
+      if (!target) throw new Error(`the folder ${msg.root} is no longer open — nothing was answered`);
+      return parkAnswer(target, msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
+    }
     case 'parkTask':
       return parkTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
     case 'stopTask':
@@ -4069,17 +4081,25 @@ async function readValidateRun(
   return ValidateSpawn.worked;
 }
 
-async function parkAnswer(taskId: string, questionId: string, answer: string): Promise<void> {
+async function parkAnswer(
+  s: FolderSession,
+  taskId: string,
+  questionId: string,
+  answer: string,
+): Promise<void> {
+  // Dropped or merged since the board painted it: the re-read removes the stale card.
+  const db = await connectToRoot(s);
+  if (!(await findTaskByShortId(db, shortTaskId(taskId) ?? taskId))) throw new TaskNotFound(taskId);
   // ASKED BEFORE IT IS ANSWERED, because answering closes the question this has to recognise.
-  const held = await isVisionHold(questionId);
+  const held = await isVisionHold(s, questionId);
   const payload = JSON.stringify({
     page: 'answer',
     task: taskId,
     question: questionId,
     answer,
   });
-  await runGuide(['step', payload], { timeoutMs: 30_000 });
-  if (held) await describeFromAnswer(taskId, answer);
+  await runGuide(['step', payload], { root: s.root, timeoutMs: 30_000 });
+  if (held) await describeFromAnswer(s, taskId, answer);
 }
 
 /**
@@ -4109,9 +4129,9 @@ async function taskCarriesNoEvidenceToRecheck(s: FolderSession, taskId: string):
 }
 
 /** Was this the question a blind harness parked on an attachment nobody could read? */
-async function isVisionHold(questionId: string): Promise<boolean> {
+async function isVisionHold(s: FolderSession, questionId: string): Promise<boolean> {
   try {
-    const db = await connectToRoot(activeSession());
+    const db = await connectToRoot(s);
     const found = await findQuestionById(db, questionId);
     return found?.question.summary === VISION_HOLD_SUMMARY;
   } catch {
@@ -4127,11 +4147,11 @@ async function isVisionHold(questionId: string): Promise<boolean> {
  * "blocked until user describes what is on image", and this is what unblocks it: the next dispatch
  * finds a described file and the lane spawns on its own model.
  */
-async function describeFromAnswer(taskId: string, answer: string): Promise<void> {
+async function describeFromAnswer(s: FolderSession, taskId: string, answer: string): Promise<void> {
   const words = answer.trim();
   if (words === '') return;
   try {
-    const db = await connectToRoot(activeSession());
+    const db = await connectToRoot(s);
     const task = await findTaskByShortId(db, shortTaskId(taskId) ?? taskId);
     if (!task) return;
     const rows = await attachmentsForTask(db, task);
@@ -4141,7 +4161,7 @@ async function describeFromAnswer(taskId: string, answer: string): Promise<void>
       await describeAttachment(db, shortId(row.id), words);
       const line = `${row.name} is described in your words now — every worker on this task reads that instead of the file`;
       log(`vision ${line}`);
-      activeSession().activity.record({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
+      s.activity.record({ kind: 'system', text: line, taskId: shortTaskId(taskId) });
     }
   } catch (err) {
     log(

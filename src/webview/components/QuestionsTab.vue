@@ -59,6 +59,8 @@
         taskId: payload.taskId,
         questionId: payload.questionId,
         answer: payload.answer,
+        // Fixed at the press: the host may handle it after a folder switch.
+        ...(props.snapshot.root ? { root: props.snapshot.root } : {}),
         ...selectionFlag(),
       },
       payload.answer,

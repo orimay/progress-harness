@@ -623,7 +623,14 @@ export type WebviewIntentBody =
   | { type: 'addGuidanceRule'; tag: string; text: string }
   | { type: 'lookAgain'; role: WorkerRole }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
-  | ({ type: 'parkAnswer'; taskId: string; questionId: string; answer: string } & SelectionFlag)
+  | ({
+      type: 'parkAnswer';
+      taskId: string;
+      questionId: string;
+      answer: string;
+      /** The folder the answer was typed in. The host records it there even after a tab switch. */
+      root?: string;
+    } & SelectionFlag)
   /**
    * THE USER SETS A TASK ASIDE — the proto's "postpone", the mirror of `finishTask`.
    *
@@ -849,8 +856,11 @@ export type HostMessage =
    * like any other change, and duplicating it here would be a second, drifting source of truth.
    * A failure carries the message the tracker page itself printed — the user acted, so the reason
    * it did not happen is theirs to read, not the output channel's.
+   *
+   * `taskGone`: the task the intent named is not in the tracker. The board re-reads, so the row
+   * goes, and the failure is no reason for the banner, which says the tracker is unhealthy.
    */
-  | { type: 'intentFailed'; id: string; message: string }
+  | { type: 'intentFailed'; id: string; message: string; taskGone?: true }
   | { type: 'intentSettled'; id: string }
   /**
    * THE USER PICKED THE CONFIRM LABEL — intent `id` is greenlit, and the webview may paint its

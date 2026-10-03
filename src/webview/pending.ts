@@ -23,6 +23,9 @@ export class IntentTimeout extends Error {
   }
 }
 
+/** The intent named a task the tracker does not hold (`intentFailed.taskGone`). */
+export class TaskGone extends Error {}
+
 export interface PendingTracker {
   /** Send an intent and resolve when the host says it landed; reject with the tracker's own words
    *  when it refused, or `IntentTimeout` when no answer arrives at all. `hooks.onConfirm` fires if
@@ -101,7 +104,8 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
     },
     accept: (msg: HostMessage): boolean => {
       if (msg.type === 'intentSettled') return settle(msg.id);
-      if (msg.type === 'intentFailed') return settle(msg.id, new Error(msg.message));
+      if (msg.type === 'intentFailed')
+        return settle(msg.id, msg.taskGone ? new TaskGone(msg.message) : new Error(msg.message));
       if (msg.type === 'confirmed') return confirm(msg.id);
       return false;
     },

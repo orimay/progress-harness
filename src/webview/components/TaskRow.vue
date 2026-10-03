@@ -12,7 +12,7 @@
   } from '../../shared/protocol.ts';
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
   import { openImagePreview } from '../image-preview';
-  import { send, sendTyped } from '../board-store';
+  import { board, send, sendTyped } from '../board-store';
   import { selectionFlag } from '../editor-selection';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
@@ -355,7 +355,15 @@
     // `restore` puts the words back in THIS box if the host refuses them — the same contract the
     // question card on the queue has, so a refusal never costs the user what they typed.
     sendTyped(
-      { type: 'parkAnswer', taskId: props.task.id, questionId, answer: text, ...selectionFlag() },
+      {
+        type: 'parkAnswer',
+        taskId: props.task.id,
+        questionId,
+        answer: text,
+        // Fixed at the press: the host may handle it after a folder switch.
+        ...(board.value.root ? { root: board.value.root } : {}),
+        ...selectionFlag(),
+      },
       text,
       restored => {
         answerDrafts.value[questionId] = restored;
