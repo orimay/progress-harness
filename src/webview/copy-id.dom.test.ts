@@ -16,7 +16,7 @@ const task: BoardTask = {
   id: 'e8em3jkn23gduh23dih',
   ask: 'Copy ids on click',
   state: 'open',
-  messages: [{ id: '1mro6prysoowtxprons4', text: 'click on id should copy full id' }],
+  messages: [{ id: '1mro6prysoowtxprons4', text: 'click on id should copy full id', triaged: true }],
 };
 
 let writeText: ReturnType<typeof vi.fn>;
