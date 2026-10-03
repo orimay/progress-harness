@@ -136,7 +136,7 @@ describe('the task card paints them', () => {
   });
 
   it('shows the handle a tracker command takes, and when it was said', () => {
-    expect(row).toContain('msg:{{ m.id }}');
+    expect(row).toContain('`msg:${m.id}`');
     expect(row).toContain('messageHandleTitle(m.id)');
     expect(row).toContain('createdAtLabel(m.createdAt)');
   });

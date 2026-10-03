@@ -13,6 +13,7 @@
     EXTERNAL_TITLE,
     taskLinkTitle,
   } from '../useBoard';
+  import IdChip from './IdChip.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
   /**
@@ -71,7 +72,8 @@
       time: 'shrink-0 font-mono text-[11px] text-zinc-450 tabular-nums',
       pill: 'shrink-0 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium border whitespace-nowrap',
       text: 'md min-w-0 w-full text-[12px] leading-relaxed text-zinc-300',
-      link: 'shrink-0 ml-auto font-mono text-[11px] text-sky-400 hover:text-sky-300 underline underline-offset-2',
+      taskId: 'shrink-0 ml-auto font-mono text-[11px] text-zinc-400',
+      link: 'shrink-0 text-[11px] text-sky-400 hover:text-sky-300 underline underline-offset-2',
       empty: 'text-[12px] text-zinc-450',
     },
     variants: {
@@ -169,6 +171,15 @@
             :title="EXTERNAL_TITLE"
             >other session</span
           >
+          <!-- The id copies the full `task:` id (user report, 2026-10-03), so opening the task is
+               its own control beside it. -->
+          <IdChip
+            v-if="e.taskId"
+            kind="task"
+            :id="e.taskId"
+            :label="e.taskId.slice(0, 6)"
+            :class="ui.taskId()"
+          />
           <button
             v-if="e.taskId"
             type="button"
@@ -177,7 +188,7 @@
             :aria-label="`Open task ${e.taskId}`"
             @click="openTask(e.taskId)"
           >
-            {{ e.taskId.slice(0, 6) }}
+            open
           </button>
         </div>
         <!-- Workers write markdown (the brief requires it), so their lines are rendered as
