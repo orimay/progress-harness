@@ -997,8 +997,9 @@ describe('what the person is told', () => {
       now,
     });
     const text = sessionLimitAdvice(h);
+    // Run in the last quarter hour before midnight, the reset lands tomorrow and carries its day.
     expect(text).toMatch(
-      /^claude:personal \(claude-sonnet-5\) is out of budget until \d{2}:\d{2} \(in 1[56]m\)\. Its lanes resume by themselves then\. To keep working until then, add a step below it in the lane's chain naming another account and model\.$/,
+      /^claude:personal \(claude-sonnet-5\) is out of budget until (\w{3} )?\d{2}:\d{2} \(in 1[56]m\)\. Its lanes resume by themselves then\. To keep working until then, add a step below it in the lane's chain naming another account and model\.$/,
     );
     expect(text).not.toContain('only quotes');
     expect(text).not.toContain('"');
