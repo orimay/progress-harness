@@ -23,18 +23,27 @@ export const DESCENDANT_POLL_MS = 3_000;
 export interface ProcRow {
   pid: number;
   ppid: number;
+  /** The process group — survives re-parenting. Absent on Windows, which has none. */
+  pgid?: number;
   /** `ps -o lstart=`, raw — only ever compared, never parsed. */
   started: string;
   command: string;
 }
 
-const ROW = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/;
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/;
 
 export function parseProcessTable(out: string): ProcRow[] {
   const rows: ProcRow[] = [];
   for (const line of out.split('\n')) {
     const m = ROW.exec(line);
-    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), started: m[3], command: m[4] });
+    if (m)
+      rows.push({
+        pid: Number(m[1]),
+        ppid: Number(m[2]),
+        pgid: Number(m[3]),
+        started: m[4],
+        command: m[5],
+      });
   }
   return rows;
 }
@@ -61,7 +70,7 @@ export function readProcessTable(): Promise<null | ProcRow[]> {
   return new Promise(resolve => {
     execFile(
       win ? 'powershell.exe' : 'ps',
-      win ? ['-NoProfile', '-NonInteractive', '-Command', WIN_TABLE] : ['-axo', 'pid=,ppid=,lstart=,command='],
+      win ? ['-NoProfile', '-NonInteractive', '-Command', WIN_TABLE] : ['-axo', 'pid=,ppid=,pgid=,lstart=,command='],
       { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: win ? 15_000 : 5_000 },
       (err, out) => resolve(err ? null : win ? parseWindowsTable(out) : parseProcessTable(out)),
     );
@@ -169,4 +178,75 @@ export function stopLeftovers(procs: ProcRow[]): number[] {
     }
   }
   return stopped;
+}
+
+/**
+ * ── WHAT A BASH CALL BACKGROUNDED, FOUND BY ITS PROCESS GROUP ────────────────────────────────────
+ *
+ * Sampling misses `vp run storybook &`: the Bash-tool shell that starts it exits within
+ * milliseconds, and the server is re-parented to launchd before any sample sees it under the
+ * worker. MEASURED 2026-10-03, in a sibling project: worker 35922's reap stopped 8 processes, and a
+ * storybook dev server it started (pid 63624, ppid 1) was still running long after. Its process
+ * group was 63609 — the shell's own pid, because the claude CLI starts each Bash call as a group
+ * leader — and a process group outlives re-parenting.
+ *
+ * So each worker, whatever its backend, runs its tool commands through a wrapper shell (`SHELL`,
+ * which opencode reads, and `CLAUDE_CODE_SHELL`, which claude reads first) that writes
+ * `<pid> <epoch seconds>` to the run dir before it execs the real shell, and at run end every live
+ * process in one of those groups is a leftover too. The worker's own group is one of them: a
+ * backend that runs its shells without a group of their own leaves what they start in it.
+ */
+export const SHELLS_FILE = 'shells';
+
+/** One Bash call's shell: its pid, which is its process group, and when it started (ms). */
+export interface ShellRecord {
+  pid: number;
+  at: number;
+}
+
+/** The wrapper script. Named after the real shell by the caller: claude accepts a
+ *  `CLAUDE_CODE_SHELL` only when its path says bash or zsh, and opencode reads `$SHELL`'s name. */
+export function shellWrapper(record: string, realShell: string): string {
+  return [
+    '#!/bin/sh',
+    `echo "$$ $(date +%s)" >> ${JSON.stringify(record)}`,
+    `exec ${JSON.stringify(realShell)} "$@"`,
+    '',
+  ].join('\n');
+}
+
+export function parseShellRecords(text: string): ShellRecord[] {
+  const records: ShellRecord[] = [];
+  for (const line of text.split('\n')) {
+    const m = /^(\d+) (\d+)$/.exec(line.trim());
+    if (m) records.push({ pid: Number(m[1]), at: Number(m[2]) * 1000 });
+  }
+  return records;
+}
+
+/**
+ * The live processes in a recorded shell's group that do not outlive the run. A pid is never
+ * handed out while a group of that id still has members, so a group whose leader is gone is the
+ * shell's own. A live leader that started at another time than the record is a recycled pid that
+ * now leads its own group: that group is left alone.
+ */
+export function shellGroupLeftovers(
+  shells: ShellRecord[],
+  rows: ProcRow[],
+  self = process.pid,
+): ProcRow[] {
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  const groups = new Set<number>();
+  for (const shell of shells) {
+    const leader = byPid.get(shell.pid);
+    if (leader && Math.abs(startedMs(leader) - shell.at) > 2_000) continue;
+    groups.add(shell.pid);
+  }
+  return rows.filter(
+    row =>
+      row.pgid !== undefined &&
+      groups.has(row.pgid) &&
+      row.pid !== self &&
+      !outlivesRun(row.command),
+  );
 }

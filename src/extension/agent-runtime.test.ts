@@ -605,7 +605,7 @@ describe('what a worker started does not outlive its run', () => {
       join(dir, 'ps'),
       [
         '#!/bin/sh',
-        `[ -f ${JSON.stringify(armedFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,lstart=,command= ] || exec /bin/ps "$@"`,
+        `[ -f ${JSON.stringify(armedFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
         'out=$(/bin/ps "$@") || exit $?',
         `touch ${JSON.stringify(sampledFile)}`,
         'printf "%s\\n" "$out"',
@@ -688,6 +688,84 @@ describe('what a worker started does not outlive its run', () => {
     } finally {
       process.env.PATH = previousPath;
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }, 25_000);
+
+  it('stops a watch-mode server a Bash call backgrounded and returned from at once', async () => {
+    // MEASURED 2026-10-03: a worker's `vp run storybook &` outlived the run. The Bash-tool shell
+    // exited before the first 3 s sample, so no sample ever saw the server under the worker. The
+    // stub runs its tool command the way claude does — through the shell it is handed, as the
+    // leader of a new process group — starts `node --watch` in the background, and ends at once.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
+    const pidFile = join(dir, 'watch.pid');
+    const script = join(dir, 'server.js');
+    writeFileSync(script, 'setInterval(() => {}, 1000);\n');
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        'cat > /dev/null',
+        // Single-quoted, so `$!` is the inner shell's.
+        `perl -e 'setpgrp(0,0); exec @ARGV' "$SHELL" -c '${JSON.stringify(process.execPath)} --watch ${JSON.stringify(script)} >/dev/null 2>&1 & echo $! > ${JSON.stringify(pidFile)}'`,
+        'exit 0',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    let watcher = 0;
+    try {
+      const out = await planWorker(briefOf({}))();
+      expect(out.code).toBe(0);
+      watcher = Number(readFileSync(pidFile, 'utf8'));
+      expect(watcher).toBeGreaterThan(0);
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline && alive(watcher))
+        await new Promise(r => setTimeout(r, 100));
+      expect(alive(watcher)).toBe(false);
+    } finally {
+      process.env.PATH = previousPath;
+      if (watcher && alive(watcher)) process.kill(watcher, 'SIGTERM'); // takes its child along
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }, 25_000);
+
+  it('stops one a backend started from a shell inside the worker’s own process group', async () => {
+    // A backend that does not give each tool shell a group of its own: the shell, and what it
+    // backgrounds, stay in the worker's group after the worker has exited.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
+    const pidFile = join(dir, 'watch.pid');
+    const script = join(dir, 'server.js');
+    writeFileSync(script, 'setInterval(() => {}, 1000);\n');
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        'cat > /dev/null',
+        // Single-quoted, so `$!` is the inner shell's.
+        `"$SHELL" -c '${JSON.stringify(process.execPath)} --watch ${JSON.stringify(script)} >/dev/null 2>&1 & echo $! > ${JSON.stringify(pidFile)}'`,
+        'exit 0',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    let watcher = 0;
+    try {
+      const out = await planWorker(briefOf({}))();
+      expect(out.code).toBe(0);
+      watcher = Number(readFileSync(pidFile, 'utf8'));
+      expect(watcher).toBeGreaterThan(0);
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline && alive(watcher))
+        await new Promise(r => setTimeout(r, 100));
+      expect(alive(watcher)).toBe(false);
+    } finally {
+      process.env.PATH = previousPath;
+      if (watcher && alive(watcher)) process.kill(watcher, 'SIGTERM'); // takes its child along
       rmSync(dir, { force: true, recursive: true });
     }
   }, 25_000);

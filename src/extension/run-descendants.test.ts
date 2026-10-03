@@ -1,7 +1,14 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { outlivesRun, parseProcessTable, type ProcRow, RunDescendants } from './run-descendants.ts';
+import {
+  outlivesRun,
+  parseProcessTable,
+  parseShellRecords,
+  type ProcRow,
+  RunDescendants,
+  shellGroupLeftovers,
+} from './run-descendants.ts';
 
 const T0 = 'Fri Sep 26 10:00:00 2026';
 const T1 = 'Fri Sep 26 10:05:00 2026';
@@ -13,21 +20,23 @@ const row = (pid: number, ppid: number, command = 'node x', started = T0): ProcR
 });
 
 describe('a worker’s descendants are tracked past the moment they re-parent', () => {
-  it('parses `ps -axo pid=,ppid=,lstart=,command=` rows, single-digit days included', () => {
+  it('parses `ps -axo pid=,ppid=,pgid=,lstart=,command=` rows, single-digit days included', () => {
     const rows = parseProcessTable(
-      '  101     1 Fri Sep  5 14:20:24 2026     /opt/homebrew/bin/opencode run --model m\n' +
-        '92165 88000 Tue Sep 22 16:43:29 2026     node cli.js daemon\n',
+      '  101     1   101 Fri Sep  5 14:20:24 2026     /opt/homebrew/bin/opencode run --model m\n' +
+        '92165 88000 63609 Tue Sep 22 16:43:29 2026     node cli.js daemon\n',
     );
     expect(rows).toEqual([
       {
         pid: 101,
         ppid: 1,
+        pgid: 101,
         started: 'Fri Sep  5 14:20:24 2026',
         command: '/opt/homebrew/bin/opencode run --model m',
       },
       {
         pid: 92165,
         ppid: 88000,
+        pgid: 63609,
         started: 'Tue Sep 22 16:43:29 2026',
         command: 'node cli.js daemon',
       },
@@ -72,5 +81,46 @@ describe('a worker’s descendants are tracked past the moment they re-parent', 
     const rows = [row(10, 1), row(40, 10, tracker), row(41, 10, fixture)];
     run.observe(10, rows);
     expect(run.leftovers(10, rows).map(r => r.pid)).toEqual([41]);
+  });
+});
+
+describe('what a Bash call backgrounded is found by its process group', () => {
+  const SHELL_AT = 'Fri Sep 26 10:00:00 2026';
+  const at = Date.parse(SHELL_AT);
+  const member = (pid: number, pgid: number, command: string, started = T1): ProcRow => ({
+    pid,
+    ppid: 1,
+    pgid,
+    started,
+    command,
+  });
+
+  it('reads the records the wrapper shell appends', () => {
+    expect(parseShellRecords(`500 ${at / 1000}\n\ngarbage\n501 ${at / 1000 + 1}\n`)).toEqual([
+      { pid: 500, at },
+      { pid: 501, at: at + 1000 },
+    ]);
+  });
+
+  it('names a re-parented server in a recorded shell’s group once the shell is gone', () => {
+    const rows = [
+      member(600, 500, 'node vite-plus run storybook'),
+      member(601, 500, 'node storybook dev -p 6006'),
+      member(700, 700, 'Safari'),
+    ];
+    expect(shellGroupLeftovers([{ pid: 500, at }], rows, -1).map(r => r.pid)).toEqual([600, 601]);
+  });
+
+  it('leaves a group alone whose leader pid was reused by another process', () => {
+    // pid 500 was the shell; it now belongs to a process started five minutes later, under
+    // another name, leading its own group.
+    const rows = [member(500, 500, 'Safari', T1), member(501, 500, 'Safari helper', T1)];
+    expect(shellGroupLeftovers([{ pid: 500, at }], rows, -1)).toEqual([]);
+  });
+
+  it('names the shell itself while it is still running, and spares the tracker daemon', () => {
+    const tracker = 'surreal start --bind 127.0.0.1:1 surrealkv:/Users/me/p/.guide/db';
+    const rows = [member(500, 500, '/bin/zsh -c vitest', SHELL_AT), member(501, 500, tracker)];
+    expect(shellGroupLeftovers([{ pid: 500, at }], rows, -1).map(r => r.pid)).toEqual([500]);
   });
 });

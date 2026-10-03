@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
 import type { EffortLevel, Profile, SpawnRecord } from '../shared/protocol.ts';
 import type { BrokerSpec } from '../tracker/mcp-broker.ts';
@@ -48,8 +48,13 @@ import {
 import { appendLogLine } from './log-file.ts';
 import {
   DESCENDANT_POLL_MS,
+  parseShellRecords,
   readProcessTable,
   RunDescendants,
+  SHELLS_FILE,
+  type ShellRecord,
+  shellGroupLeftovers,
+  shellWrapper,
   stopLeftovers,
 } from './run-descendants.ts';
 import {
@@ -327,6 +332,16 @@ export function planWorker(
   );
   chmodSync(shim, 0o755);
 
+  // The shell every tool command runs in records its pid, so what it backgrounds is found by its
+  // process group when the run ends — see `shellGroupLeftovers`. Windows has no `sh` to wrap.
+  const realShell = workerShell(process.env);
+  const shell = realShell && join(dir, 'shell', basename(realShell));
+  if (realShell && shell) {
+    mkdirSync(dirname(shell));
+    writeFileSync(shell, shellWrapper(join(dir, SHELLS_FILE), realShell));
+    chmodSync(shell, 0o755);
+  }
+
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH ?? ''}`,
@@ -338,6 +353,7 @@ export function planWorker(
     GUIDE_CONTEXT_FILE: contextFile,
     GUIDE_CONTEXT_HOOK: join(dir, CONTEXT_HOOK_FILE),
     GUIDE_SPAWN_FILE: spawnFile,
+    ...(shell ? { SHELL: shell, CLAUDE_CODE_SHELL: shell } : {}),
     HARNESS_WORKER: brief.role,
     // What `guide mcp` logs its answers on: a task or validate run's subject is its task.
     ...(brief.role !== 'triage' && brief.subject
@@ -791,9 +807,11 @@ function watchRun(
     drainStepLog(stepLog, steps, observe);
     const pid = run.pid();
     if (pid) releaseWorker(pid);
+    // Read before the run dir goes. The worker's own group is one of them.
+    const shells = readShells(run.dir);
     if (pid)
       void Promise.resolve(sampling).then(() =>
-        reapLeftovers(pid, descendants),
+        reapLeftovers(pid, descendants, [{ pid, at: run.started }, ...shells]),
       );
     const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
     cleanup(run.dir);
@@ -875,10 +893,16 @@ export function endedHow(end: {
 async function reapLeftovers(
   root: number,
   descendants: RunDescendants,
+  shells: ShellRecord[],
 ): Promise<void> {
   const rows = await readProcessTable();
   if (!rows) return;
-  const stopped = stopLeftovers(descendants.leftovers(root, rows));
+  const procs = new Map(
+    [...descendants.leftovers(root, rows), ...shellGroupLeftovers(shells, rows)]
+      .filter(proc => proc.pid !== root)
+      .map(proc => [proc.pid, proc]),
+  );
+  const stopped = stopLeftovers([...procs.values()]);
   if (stopped.length)
     appendLogLine(
       `worker ${root} ended — stopped ${stopped.length} process(es) it left running: ${stopped.join(', ')}`,
@@ -1224,6 +1248,23 @@ function tailFile(file: string): () => string {
       closeSync(fd);
     }
   };
+}
+
+/** The shell a worker's tool commands run in, to be wrapped: an inherited `CLAUDE_CODE_SHELL`, else
+ *  `$SHELL` when it is bash or zsh (all claude accepts), else bash. None on Windows. */
+export function workerShell(env: NodeJS.ProcessEnv): string | undefined {
+  if (process.platform === 'win32') return undefined;
+  return [env.CLAUDE_CODE_SHELL, env.SHELL].find(
+    sh => sh && /^(bash|zsh)$/.test(basename(sh)) && existsSync(sh),
+  ) ?? '/bin/bash';
+}
+
+function readShells(dir: string): ShellRecord[] {
+  try {
+    return parseShellRecords(readFileSync(join(dir, SHELLS_FILE), 'utf8'));
+  } catch {
+    return [];
+  }
 }
 
 function cleanup(dir: string): void {
