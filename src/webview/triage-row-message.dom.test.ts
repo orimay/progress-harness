@@ -60,3 +60,28 @@ describe('a triage worker row', () => {
     expect(buttons).toEqual(['filed: Triage lane names its message · open']);
   });
 });
+
+/**
+ * AN IDLE LANE SHOWS NO MESSAGE. User report, 2026-10-03: "lane shows task, even though it's not
+ * working on anything" — a finished triage worker kept quoting the message it had filed.
+ */
+describe('a triage worker that has finished', () => {
+  it('quotes no message and lists no filed task', () => {
+    const filed: BoardTask = {
+      id: 'yj47',
+      ask: 'Findings are child tasks',
+      summary: 'Findings are child tasks',
+      state: 'open',
+      stateRaw: 'open',
+      messages: [{ id: 'h2e', text: 'any findings must be child tasks', triaged: true }],
+    };
+    const row = triageRow(
+      { alive: false, briefed: 'worker triage done (12s)', message: { id: 'message:h2e', text: 'any findings must be child tasks' } },
+      [filed],
+    );
+    expect(row.textContent).toContain('worker triage done (12s)');
+    expect(row.textContent).not.toContain('any findings');
+    expect(row.textContent).not.toContain('message h2e');
+    expect(row.querySelectorAll('button')).toHaveLength(0);
+  });
+});

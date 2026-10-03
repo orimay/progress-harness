@@ -973,16 +973,17 @@
             >{{ a.briefed ?? 'nothing yet' }}</span
           >
           <!-- WHICH MESSAGE A TRIAGE WORKER IS ON. User report, 2026-09-25: the row said what page
-               the worker was on and never which message it was triaging. -->
+               the worker was on and never which message it was triaging. Only while it runs: a
+               finished worker kept quoting its message, so an idle lane read as busy (2026-10-03). -->
           <span
-            v-if="a.message"
+            v-if="a.alive && a.message"
             :class="ui.message()"
             :title="messageTitle(a.message)"
             >{{ messageLine(a.message) }}</span
           >
           <!-- AND WHAT CAME OF IT: each task filed from the message, with its status. -->
           <button
-            v-for="t in a.message ? filedFrom(a.message) : []"
+            v-for="t in a.alive && a.message ? filedFrom(a.message) : []"
             :key="t.id"
             type="button"
             :class="ui.filedTask()"
