@@ -773,6 +773,14 @@ async function briefText(
     'Only truly visual question (layout, overlap, colour) earns image: look at it ONCE, same turn log EVERY detail the task needs from it (text, values, layout, colours, what is wrong) as a [finding] that starts with the image path — that text replaces image from then on. ' +
     'BEFORE you Read any image, search the work log for its path. [finding] describes it? Work from that. Re-read it only for a question that text cannot answer; log what second look added. ' +
     'Task attachment: read recorded description (`guide attachment list <task-id>`); open only if it falls short, then `guide attachment describe` it.';
+  /**
+   * EDIT FILES WITH THE EDIT TOOL. Measured 2026-10-03 (msg 6iav0l36): task workers made 238 edits
+   * through python3 heredocs against 40 Edit calls; each heredoc repeats the whole old and new text
+   * in the transcript, ~9% of a capped worker's context.
+   */
+  const editRule =
+    'EDIT FILES WITH Edit TOOL, not python3/sed heredoc scripts — heredoc repeats whole old+new text in context. ' +
+    'Write only for new file or full rewrite.';
   const tail =
     role === 'validate'
       ? [
@@ -847,6 +855,7 @@ async function briefText(
             handoffRule,
             parkRule,
             imageRule,
+            editRule,
             'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
             'Park decisions as questions. Never ask user directly.',
           ].join('\n')
@@ -859,6 +868,7 @@ async function briefText(
             handoffRule,
             parkRule,
             imageRule,
+            editRule,
             'Do ONE unit of work, return when done or blocked. Park decisions as questions.',
             'Never ask user directly.',
           ].join('\n');
