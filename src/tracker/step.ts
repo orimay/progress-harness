@@ -9742,12 +9742,12 @@ async function runCorrectNote(db: Surreal, state: StepState): Promise<number> {
     ...noteSigner(CLI.caller),
   });
   await updateTaskFields(db, task.id, { dx_notes: next.join('\n') });
-  console.log(`✓ note ${state.note} on ${sid} corrected — it now reads as ${noteHandle(state.text)}.`);
+  const naming = `it now reads as ${noteHandle(state.text)}`;
+  console.log(`✓ note ${state.note} on ${sid} corrected — ${naming}.`);
   console.log(`  was: ${found.note.text}`);
   console.log(`  now: ${state.text}`);
   console.log(
-    '  Handle is derived from text of ONE block, so it changed with text — and real ' +
-      'newlines in correction make several blocks, each with its own handle. Quote them from ' +
+    '  Handle is derived from note text, so it changed with text. Quote it from ' +
       `{"page":"show","task":"${sid}"}.`,
   );
   // Verdict repeated last: a receipt buried above a long dump is how three duplicate notes got
