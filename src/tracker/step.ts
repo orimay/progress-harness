@@ -7080,7 +7080,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // below: the worker reads its own tool output as instruction, so it either does another lane's
   // job carrying this task's context or (correctly) refuses and the prompt is noise. The parent
   // spawns the triage lane for the verdict. (task nlp3i3m8)
-  const ready = await fulfillmentReady(db);
+  // Only THIS task's messages: the whole tracker's ready pool printed 60–272 lines of other tasks'
+  // messages on every complete (msg:6iav0l36nwcfkw26nzki).
+  const own = new Set((task.messages ?? []).map(m => m.toString()));
+  const ready = (await fulfillmentReady(db)).filter(m => own.has(m.id.toString()));
   if (ready.length > 0) {
     console.log(
       `${ready.length} linked message(s) now fully covered — fulfillment verdict is triage's lane, not yours:`,
