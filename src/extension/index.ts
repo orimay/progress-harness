@@ -252,6 +252,7 @@ import { createSnapshotPusher } from './snapshot-pusher.ts';
 import { staleSpawnEnvHold } from './stale-window.ts';
 import { ownTime, startupBegin, startupEnd, startupMark } from './startup-timing.ts';
 import { type ParkRepeat, releaseStrandedTasks } from './stranded-tasks.ts';
+import { reapStrandedScratchDaemons } from './run-descendants.ts';
 import {
   descendantsOf,
   type ExitFacts,
@@ -886,6 +887,9 @@ function activateOwn(context: vscode.ExtensionContext): void {
   for (const judge of reapOrphanedJudges()) {
     log(`stopped an orphaned judge (pid ${judge.pid}) left running by a previous window`);
   }
+  void reapStrandedScratchDaemons().then(pids => {
+    if (pids.length) log(`stopped ${pids.length} stranded scratch tracker daemon(s): ${pids.join(', ')}`);
+  });
   // BRING THE OLD ROLE BINDINGS AND FALLBACK GRAPH FORWARD, once. `loadLaneChains` already reads
   // them as chains until this write lands, so nothing waits on it — it is here only so the user
   // ends up with a `laneChains` they can see and edit. Both old keys are left where they are.

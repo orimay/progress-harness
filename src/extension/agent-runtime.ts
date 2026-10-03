@@ -56,6 +56,7 @@ import {
   shellGroupLeftovers,
   shellWrapper,
   stopLeftovers,
+  strandedScratchDaemons,
 } from './run-descendants.ts';
 import {
   accountAnswered,
@@ -898,7 +899,12 @@ async function reapLeftovers(
   const rows = await readProcessTable();
   if (!rows) return;
   const procs = new Map(
-    [...descendants.leftovers(root, rows), ...shellGroupLeftovers(shells, rows)]
+    [
+      ...descendants.leftovers(root, rows),
+      ...shellGroupLeftovers(shells, rows),
+      // Scratch daemons any earlier test run stranded, swept on the same table.
+      ...strandedScratchDaemons(rows),
+    ]
       .filter(proc => proc.pid !== root)
       .map(proc => [proc.pid, proc]),
   );

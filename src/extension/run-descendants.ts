@@ -108,6 +108,9 @@ export function orphansSince(rows: ProcRow[], since: number, self = process.pid)
   });
 }
 
+/** A tracker SurrealDB's command line; the group is its store path. */
+const TRACKER_DAEMON = /\bsurreal\b.*\bstart\b.*\bsurrealkv:(\S+\/\.guide\/db)\b/;
+
 /**
  * Processes that must outlive the run that happened to start them. A project's tracker SurrealDB
  * is spawned `detached` by the first `guide` call that finds it down — often a worker's — and is
@@ -117,7 +120,7 @@ export function orphansSince(rows: ProcRow[], since: number, self = process.pid)
  */
 export function outlivesRun(command: string): boolean {
   if (/\brsync\b/.test(command)) return true;
-  const store = /\bsurreal\b.*\bstart\b.*\bsurrealkv:(\S+\/\.guide\/db)\b/.exec(command);
+  const store = TRACKER_DAEMON.exec(command);
   if (!store) return false;
   const path = store[1];
   return ![tmpdir(), '/tmp/', '/private/tmp/', '/private/var/folders/'].some(dir =>
@@ -178,6 +181,39 @@ export function stopLeftovers(procs: ProcRow[]): number[] {
     }
   }
   return stopped;
+}
+
+/** How old an unowned scratch daemon must be before it is stopped: longer than any test run. */
+export const STRANDED_SCRATCH_MS = 60 * 60_000;
+
+/**
+ * ── SCRATCH TRACKER DAEMONS NO RUN SAMPLED ───────────────────────────────────────────────────────
+ *
+ * A test that opens a tracker on a `mkdtemp` root starts a detached daemon on it, and a test run
+ * outside a worker (or one no sample caught) leaves it running for good. MEASURED 2026-10-03: 19
+ * such daemons, up to 2 days old, 3 more per run of `brief-system-prompt.test.ts`. So any scratch
+ * daemon (`outlivesRun` false) adopted by init and older than `minAgeMs` is a leftover: a live test
+ * run still holds a younger one, and a project's own daemon is never scratch.
+ */
+export function strandedScratchDaemons(
+  rows: ProcRow[],
+  now = Date.now(),
+  minAgeMs = STRANDED_SCRATCH_MS,
+): ProcRow[] {
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  return rows.filter(
+    row =>
+      TRACKER_DAEMON.test(row.command) &&
+      !outlivesRun(row.command) &&
+      (row.ppid <= 1 || !byPid.has(row.ppid)) &&
+      now - startedMs(row) >= minAgeMs,
+  );
+}
+
+/** SIGTERM every stranded scratch daemon on this machine. Returns the pids signalled. */
+export async function reapStrandedScratchDaemons(): Promise<number[]> {
+  const rows = await readProcessTable();
+  return rows ? stopLeftovers(strandedScratchDaemons(rows)) : [];
 }
 
 /**

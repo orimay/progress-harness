@@ -39,6 +39,7 @@ const saved = {
   PATH: process.env.PATH,
   GUIDE_SPAWN_FILE: process.env.GUIDE_SPAWN_FILE,
   CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+  GUIDE_ENGINE: process.env.GUIDE_ENGINE,
 };
 
 afterEach(() => {
@@ -58,6 +59,8 @@ async function spawn(
   process.env.PATH = `${dir}:${saved.PATH ?? ''}`;
   delete process.env.GUIDE_SPAWN_FILE;
   delete process.env.CLAUDE_CONFIG_DIR;
+  // The brief reads the tracker on the throwaway root: in memory, or each spawn strands a daemon.
+  process.env.GUIDE_ENGINE = 'mem';
   const ctx: HarnessContext = {
     askTool: 'board',
     assignments: {},

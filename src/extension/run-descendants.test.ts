@@ -8,6 +8,8 @@ import {
   type ProcRow,
   RunDescendants,
   shellGroupLeftovers,
+  STRANDED_SCRATCH_MS,
+  strandedScratchDaemons,
 } from './run-descendants.ts';
 
 const T0 = 'Fri Sep 26 10:00:00 2026';
@@ -81,6 +83,26 @@ describe('a worker’s descendants are tracked past the moment they re-parent', 
     const rows = [row(10, 1), row(40, 10, tracker), row(41, 10, fixture)];
     run.observe(10, rows);
     expect(run.leftovers(10, rows).map(r => r.pid)).toEqual([41]);
+  });
+});
+
+describe('scratch tracker daemons no run sampled are swept once they are old', () => {
+  const tracker = 'surreal start --bind 127.0.0.1:1 surrealkv:/Users/me/Projects/x/.guide/db';
+  const scratch = `surreal start --bind 127.0.0.1:2 surrealkv:${join(tmpdir(), 'ph-brief-root-a')}/.guide/db`;
+  // T0 is past the gate, T1 one ms short of it.
+  const now = Date.parse(T1) + STRANDED_SCRATCH_MS - 1;
+
+  it('names an old orphaned scratch daemon and nothing else', () => {
+    const rows = [
+      row(50, 1, scratch), // stranded: init's, older than the gate
+      row(51, 1, scratch, T1), // a test run may still use it
+      row(52, 10, scratch), // its spawner is alive
+      row(53, 999, scratch), // its spawner is gone (no ppid 1 on Windows)
+      row(54, 1, tracker), // a project's own daemon
+      row(55, 1, 'node vite dev'),
+      row(10, 1),
+    ];
+    expect(strandedScratchDaemons(rows, now).map(r => r.pid)).toEqual([50, 53]);
   });
 });
 
