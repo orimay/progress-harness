@@ -104,6 +104,25 @@ describe('findings are marked and served first', () => {
     ]);
   });
 
+  it('serves a finding under an unstarted parent before other unstarted work', async () => {
+    const other = await capture(db, 'Other');
+    await extend(db, other, 'Other child');
+    const parent = await capture(db, 'Parent');
+    await extend(db, parent, 'Finding', true);
+
+    // The parent keeps its place once the finding is done: then the parent, then other work.
+    expect(await served(db)).toEqual(['Finding', 'Parent', 'Other child', 'Other']);
+  });
+
+  it('serves a finding under a running parent before other unstarted work', async () => {
+    await capture(db, 'Other');
+    const parent = await capture(db, 'Parent');
+    await step(db, { page: 'start', task: parent });
+    await extend(db, parent, 'Finding', true);
+
+    expect(await served(db)).toEqual(['Finding', 'Other']);
+  });
+
   it('marks a finding on the board, and only a finding', async () => {
     const parent = await capture(db, 'Parent');
     const receipt = await step(db, {

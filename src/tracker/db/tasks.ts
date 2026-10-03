@@ -174,7 +174,9 @@ export const QUESTIONED_TASKS_QUERY =
  *   terminal task is never `open`;
  * - every PRIORITY-MARKED task, whatever its state — `subtreePriorities` propagates a mark UP from
  *   wherever it sits, so a mark on a finished row still orders its ancestors' siblings;
- * - the ANCESTORS of both, so the tree above a retained row is intact and nothing is adopted as a
+ * - every FINDING whose parent is live, whatever its own state — `servingRanks` keeps a finding's
+ *   parent ahead of other work until the parent itself is finished;
+ * - the ANCESTORS of all of these, so the tree above a retained row is intact and nothing is adopted as a
  *   root that was not a root before.
  *
  * Archived rows are fetched when they sit on an ancestor path but are then DROPPED, which is what
@@ -197,7 +199,7 @@ export const QUESTIONED_TASKS_QUERY =
  */
 export const SELECTION_FOREST_STATEMENTS = `
 LET $live = (${LIVE_TASKS_QUERY});
-LET $marked = (SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY});
+LET $marked = array::concat((SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY}), (SELECT * OMIT embedding FROM task WHERE finding = true AND parent.state IN ${LIVE_STATES}));
 LET $seed = array::concat($live, $marked)[WHERE state != 'archived'];
 LET $above = array::distinct(array::flatten($seed.map(|$t| $t.{..+collect}.parent ?? []))).filter(|$p| $p != NONE);
 LET $ancestors = (SELECT * OMIT embedding FROM $above);`;
@@ -1150,7 +1152,8 @@ function parentKey(task: TaskRecord): string {
 
 /**
  * Deterministic sibling order: precedence first (see `subtreePriorities` — a marked subtree
- * outranks every unmarked sibling, lower rank first), then findings (`TaskRecord.finding`) ahead
+ * outranks every unmarked sibling, lower rank first; `servingRanks` adds findings' subtrees after
+ * every mark), then findings (`TaskRecord.finding`) ahead
  * of other siblings, then `sort_order` ascending, tie-broken by
  * `created_at` then `id` (the spec only mandates `sort_order`; the tie-break exists purely so DFS
  * order is stable when two siblings share a sort_order, e.g. legacy/migrated data).
@@ -1547,6 +1550,29 @@ function subtreePriorities(byParent: Map<string, TaskRecord[]>): Map<string, num
   return best;
 }
 
+/** The rank a finding's subtree serves at: after every `priority` mark, before unmarked work. */
+const FINDING_RANK = Number.MAX_VALUE;
+
+/**
+ * `subtreePriorities` plus findings, for the walks that SERVE. USER RULING (msg
+ * h2enhrpjtm2m3ijqyd5z, msg 0tm6ouqfc2d1646mlw3u): a finding runs first, then its parent, then
+ * everything else. So every subtree holding a finding whose parent is unfinished outranks its
+ * unmarked siblings at each level, and keeps that while the parent is unfinished — the parent is
+ * served right after its finding, not back at its own `sort_order`. Never used for the ranks the
+ * `order` page prints: a finding is not a mark.
+ */
+function servingRanks(byParent: Map<string, TaskRecord[]>): Map<string, number> {
+  const ranks = subtreePriorities(byParent);
+  function visit(task: TaskRecord, parent?: TaskRecord): boolean {
+    let found = Boolean(task.finding) && parent !== undefined && isLiveState(parent.state);
+    for (const child of byParent.get(task.id.toString()) ?? []) if (visit(child, task)) found = true;
+    if (found && !ranks.has(task.id.toString())) ranks.set(task.id.toString(), FINDING_RANK);
+    return found;
+  }
+  for (const root of byParent.get(ROOT_KEY) ?? []) visit(root);
+  return ranks;
+}
+
 /**
  * The prune the router performs on the way DOWN: a task that is dependency-blocked, deferred, or parked on an
  * unanswered question takes its WHOLE subtree out of selection until that resolves. Named once so
@@ -1627,7 +1653,7 @@ export function foldNextLeaf(
 ): null | TaskRecord {
   const byId = indexById([...forest, ...blockers]);
   const byParent = groupByParent(forest);
-  return pickLeaf(byParent, subtreePriorities(byParent), byId, skip);
+  return pickLeaf(byParent, servingRanks(byParent), byId, skip);
 }
 
 /** The whole-tree walk behind `nextLeaf`, split out so the start-side ban can ask the same
@@ -1678,7 +1704,9 @@ export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): Se
   }
   const replay = forest.map(t => copies.get(t.id.toString()) as TaskRecord);
   const byParent = groupByParent(replay);
-  const priorities = subtreePriorities(byParent);
+  // From the rows as read: a running parent counts as finished in the replay, yet its finding
+  // still outranks other work, exactly as the live router sees it.
+  const priorities = servingRanks(groupByParent(forest));
 
   const order: string[] = [];
   for (let leaf = pickLeaf(byParent, priorities, copies); leaf; ) {
@@ -1732,7 +1760,7 @@ export async function outrankingLeaf(
   const tasks = await selectionForest(db);
   const byId = indexById(await withBlockers(db, tasks));
   const byParent = groupByParent(tasks);
-  const leaf = pickLeaf(byParent, subtreePriorities(byParent), byId);
+  const leaf = pickLeaf(byParent, servingRanks(byParent), byId);
   if (!leaf || leaf.id.toString() === id.toString()) return null;
 
   const eff = effectiveRanks(byParent);
@@ -2004,7 +2032,7 @@ export async function firstOpenLeafUnder(
   const tasks = await selectionForest(db);
   const byId = indexById(await withBlockers(db, tasks));
   const byParent = groupByParent(tasks);
-  const priorities = subtreePriorities(byParent);
+  const priorities = servingRanks(byParent);
   const children = sortSiblings(byParent.get(id.toString()) ?? [], priorities);
   for (const child of children) {
     const leaf = dfsLeaf(child, byParent, priorities, byId);

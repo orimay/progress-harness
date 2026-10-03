@@ -436,7 +436,9 @@ export interface TaskRecord {
    * A FINDING: filed with `extend` `"finding": true` while its parent was being worked. USER
    * RULING (msg h2enhrpjtm2m3ijqyd5z): findings are child tasks, marked as such, and served before
    * the parent's other children — `sortSiblings` puts a finding ahead of every unmarked sibling
-   * (a `prioritize` mark still wins). Absent = not a finding.
+   * (a `prioritize` mark still wins). While the parent is unfinished, the finding's whole ancestry
+   * also outranks unmarked work (`servingRanks`): finding, then parent, then everything else.
+   * Absent = not a finding.
    */
   finding?: boolean;
   /**
@@ -1065,6 +1067,8 @@ const SCHEMA_DDL = `
   -- (db/tasks.ts) seeds itself with them so a marked subtree keeps its lane, and without this
   -- index that seed is a full table scan for twenty-odd rows.
   DEFINE INDEX IF NOT EXISTS task_priority  ON task FIELDS priority;
+  -- Findings are rare too, and seed selectionForest the same way (see servingRanks).
+  DEFINE INDEX IF NOT EXISTS task_finding   ON task FIELDS finding;
   -- The deletion-countdown pools (listExpiringTasks / listCountingDownTasks) filter on this.
   DEFINE INDEX IF NOT EXISTS task_archive_counter ON task FIELDS archive_counter;
   DEFINE INDEX IF NOT EXISTS task_embedding ON task FIELDS embedding HNSW DIMENSION 384 DIST COSINE;
