@@ -571,12 +571,16 @@ async function readFullLog(root: string, taskId?: string): Promise<string> {
  * host's brokers hold them, one account per step of the `mcp` lane, and route each request to an
  * account that has the service. So the worker is told services, not accounts: which it can ask for
  * now, and which are back later or wait for the user. No `mcp` lane, no line.
+ * Triage and validate workers get only signed-in services: a service waiting on the user's sign-in is
+ * noise to them (~1K tokens per run when 18 of 27 waited), and a task worker is the one that defers on it.
  */
-export function mcpLine(accounts: HubAccount[]): string {
+export function mcpLine(accounts: HubAccount[], role: WorkerRole = 'task'): string {
   if (accounts.length === 0) return '';
+  const services = servicesLine(accounts, Date.now(), role === 'triage' || role === 'validate');
+  if (services === '- none connected' && role !== 'task') return '';
   return [
     `EXTERNAL SERVICES — facts outside repo: tickets, docs, mail, calendar, chats. Task names ticket, link or doc → ask before guessing or editing. Ask: \`guide mcp '{"ask":"<what you need>","service":"<name>"}'\`; separate agent answers, read-only unless "write":true. One service's tools in detail: \`guide mcp '{"about":"<name>"}'\`. {"help":"mcp"}.`,
-    servicesLine(accounts),
+    services,
   ].join('\n');
 }
 
@@ -909,7 +913,7 @@ async function briefText(
   ]
     .filter(line => line !== '')
     .join('\n');
-  const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts), ...taskPart]
+  const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts, role), ...taskPart]
     .filter(line => line !== '')
     .join('\n');
   return { system, prompt };
