@@ -336,6 +336,9 @@ export function priorityTitle(priority: string): string {
   return `Priority rank ${priority}. It is the tracker's own ordering score: the LOWER the number, the sooner this task is served.`;
 }
 
+export const FINDING_TITLE =
+  'Finding — filed while its parent task was worked. Served before the parent’s other subtasks, then the parent, then other work.';
+
 export function linkedTitle(linked: number): string {
   return `${linked} linked item${linked === 1 ? '' : 's'} — messages or other tasks this one was filed from or refers to.`;
 }

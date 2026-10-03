@@ -1325,6 +1325,9 @@ export interface BoardTask {
    * them and the reorder buttons would appear to do nothing. Absent = unprioritized.
    */
   rank?: number;
+  /** Filed as a FINDING under the task being worked (`TaskRecord.finding`) — served before its
+   *  unmarked siblings. Absent = not a finding. */
+  finding?: boolean;
   /**
    * Position in the order the router will serve the board (`foldServeOrder`) — THE ordering key of
    * the Tasks view. Absent only on a row the router's forest did not contain.

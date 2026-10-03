@@ -498,6 +498,7 @@ export function boardTaskOf(
       : undefined,
     priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
     rank: t.priority !== undefined ? Number(t.priority) : undefined,
+    finding: t.finding ? true : undefined,
     ...serveFields(t, board.serveOrder),
     linked: (t.blocked_by?.length ?? 0) + (t.related_to?.length ?? 0),
     files: t.files?.length ?? 0,

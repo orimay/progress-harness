@@ -44,6 +44,7 @@ export const OPTIONAL_KEYS = [
   'deferred_reason',
   'completed_at',
   'priority',
+  'finding',
 ] as const satisfies readonly (keyof TaskRecord)[];
 
 /**
@@ -1149,7 +1150,8 @@ function parentKey(task: TaskRecord): string {
 
 /**
  * Deterministic sibling order: precedence first (see `subtreePriorities` — a marked subtree
- * outranks every unmarked sibling, lower rank first), then `sort_order` ascending, tie-broken by
+ * outranks every unmarked sibling, lower rank first), then findings (`TaskRecord.finding`) ahead
+ * of other siblings, then `sort_order` ascending, tie-broken by
  * `created_at` then `id` (the spec only mandates `sort_order`; the tie-break exists purely so DFS
  * order is stable when two siblings share a sort_order, e.g. legacy/migrated data).
  * `priorities` is omitted where precedence is irrelevant (plain sibling listings).
@@ -1163,6 +1165,7 @@ function sortSiblings(tasks: TaskRecord[], priorities?: Map<string, number>): Ta
       if (pb === undefined) return -1;
       return pa - pb;
     }
+    if (Boolean(a.finding) !== Boolean(b.finding)) return a.finding ? -1 : 1;
     if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
     const createdDiff = msOf(a.created_at) - msOf(b.created_at);
     if (createdDiff !== 0) return createdDiff;

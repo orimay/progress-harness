@@ -56,6 +56,7 @@
     noteIndexTitle,
     noteRetiredTitle,
     NOTES_TITLE,
+    FINDING_TITLE,
     notesCountTitle,
     originTitle,
     parentTitle,
@@ -1177,6 +1178,12 @@
                 "
                 :title="stateTitle(props.task.stateRaw ?? props.task.state)"
                 >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
+              >
+              <span
+                v-if="props.task.finding"
+                :class="ui.pill({ tone: 'question' })"
+                :title="FINDING_TITLE"
+                >finding</span
               >
               <!-- WHO THIS CAME FROM: a quiet glyph, not a pill — it must never compete with the state
                    pill or the title. Its words are in the header's aria-label. -->

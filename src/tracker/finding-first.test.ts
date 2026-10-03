@@ -1,0 +1,126 @@
+import type { Surreal } from 'surrealdb';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { boardTaskOf, relationsOf } from '../extension/guide.ts';
+import { ArgvKind } from './argv.ts';
+import { readBoard } from './db/board-read.ts';
+import { createMemDb } from './db/engine.ts';
+import { nextLeaf } from './db/tasks.ts';
+import { runStep } from './step.ts';
+
+/**
+ * USER RULING (msg h2enhrpjtm2m3ijqyd5z): a finding is filed as a child task of the task being
+ * worked, marked as a finding. Findings run first, then the parent's other children, then the
+ * parent, then all other work.
+ */
+
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-finding-first-root-'));
+
+async function step(db: Surreal, payload: unknown): Promise<string> {
+  const out: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.map(a => String(a)).join(' '));
+  });
+  await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  log.mockRestore();
+  return out.join('\n');
+}
+
+async function capture(db: Surreal, title: string): Promise<string> {
+  const out = await step(db, {
+    page: 'capture',
+    ask: title,
+    verify: `${title} is done`,
+    summary: title,
+    checkDuplicates: false,
+    confirm: true,
+  });
+  const id = /✓ filed (\w+)/.exec(out)?.[1];
+  if (!id) throw new Error(`capture printed no receipt:\n${out}`);
+  return id;
+}
+
+async function extend(db: Surreal, parent: string, title: string, finding?: boolean) {
+  const out = await step(db, {
+    page: 'extend',
+    task: parent,
+    ask: title,
+    verify: `${title} is done`,
+    ...(finding ? { finding: true } : {}),
+  });
+  if (!out.includes('✓ extended')) throw new Error(`extend printed no receipt:\n${out}`);
+}
+
+/** The router, replayed: each pick finished before the next question. */
+async function served(db: Surreal): Promise<string[]> {
+  const titles: string[] = [];
+  for (let pick = await nextLeaf(db); pick; pick = await nextLeaf(db)) {
+    titles.push(pick.title);
+    await db.query("UPDATE $id SET state = 'done'", { id: pick.id });
+  }
+  return titles;
+}
+
+describe('findings are marked and served first', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  let savedLane: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    savedLane = process.env.HARNESS_WORKER;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    // Inherited from a harness worker, `extend` would hand the parent back itself.
+    delete process.env.HARNESS_WORKER;
+    ({ db } = await createMemDb(`finding_${Date.now()}_${Math.random().toString(36).slice(2)}`));
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+    if (savedLane === undefined) delete process.env.HARNESS_WORKER;
+    else process.env.HARNESS_WORKER = savedLane;
+  });
+
+  it('serves findings, then other children, then the parent, then other work', async () => {
+    const parent = await capture(db, 'Parent');
+    await capture(db, 'Other');
+    await step(db, { page: 'start', task: parent });
+    await extend(db, parent, 'Child plain');
+    await extend(db, parent, 'Finding one', true);
+    await extend(db, parent, 'Finding two', true);
+    await step(db, { page: 'state', task: parent, to: 'open' });
+
+    expect(await served(db)).toEqual([
+      'Finding one',
+      'Finding two',
+      'Child plain',
+      'Parent',
+      'Other',
+    ]);
+  });
+
+  it('marks a finding on the board, and only a finding', async () => {
+    const parent = await capture(db, 'Parent');
+    const receipt = await step(db, {
+      page: 'extend',
+      task: parent,
+      ask: 'Finding',
+      verify: 'Finding is done',
+      finding: true,
+    });
+    expect(receipt).toContain('✓ extended');
+    expect(receipt).toContain('finding');
+    await extend(db, parent, 'Child plain');
+
+    const board = await readBoard(db);
+    const relations = relationsOf(board.tasks, board.related);
+    const rows = board.tasks.map(t => boardTaskOf(t, board, relations));
+    const mark = Object.fromEntries(rows.map(r => [r.ask, r.finding]));
+    expect(mark).toEqual({ 'Parent': undefined, 'Finding': true, 'Child plain': undefined });
+  });
+});

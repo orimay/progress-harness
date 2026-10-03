@@ -433,6 +433,13 @@ export interface TaskRecord {
    */
   priority?: number;
   /**
+   * A FINDING: filed with `extend` `"finding": true` while its parent was being worked. USER
+   * RULING (msg h2enhrpjtm2m3ijqyd5z): findings are child tasks, marked as such, and served before
+   * the parent's other children — `sortSiblings` puts a finding ahead of every unmarked sibling
+   * (a `prioritize` mark still wins). Absent = not a finding.
+   */
+  finding?: boolean;
+  /**
    * WHY this rank was given (page `prioritize` with `"why"`) — the argument for the placement,
    * rendered next to the rank on the `order` page. `TaskRecord.why` is the reason the TASK exists;
    * this is the reason it outranks its neighbours, which is a different claim and belongs to the
@@ -953,6 +960,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS answer      ON task TYPE option<string>;         -- resolved [<] feedback answer only
   DEFINE FIELD IF NOT EXISTS priority_why ON task TYPE option<string>;  -- why this rank was given (see TaskRecord.priority_why); NONE on every row marked before the field existed — DEFINE FIELD does not backfill
   DEFINE FIELD OVERWRITE     priority    ON task TYPE option<float>;          -- precedence rank, lowest first; NONE = unprioritized (see TaskRecord.priority)
+  DEFINE FIELD IF NOT EXISTS finding     ON task TYPE option<bool>;           -- filed as a finding; served before unmarked siblings (see TaskRecord.finding)
     -- OVERWRITE, not IF NOT EXISTS: this field was TYPE option<int>, and IF NOT EXISTS skips
     -- exactly the trackers that already have the int definition — the ones that would then
     -- reject the fractional rank that "insert between two neighbours" produces. Widening only:

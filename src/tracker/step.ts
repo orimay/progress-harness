@@ -406,6 +406,9 @@ interface StepState {
    * (anything filed via `capture`), which otherwise met the completion gate with nothing to be
    * checked against. */
   acs?: string[];
+  /** `extend` only: the subtask is a FINDING made while working the parent — marked, and served
+   * before the parent's other subtasks (see `TaskRecord.finding`). */
+  finding?: boolean;
   /** `revise` only: 1-based indices of the criteria to REMOVE from a named task, addressed the way
    * every other AC field addresses them (the `Criteria (N)` board, `acChecks`' `ac`). The inverse
    * of `acs`, and the only way a task whose scope was merged wrongly can be un-merged: without it
@@ -732,6 +735,7 @@ const StepSchema = Type.Object(
     title: Type.Optional(Type.String()),
     body: Type.Optional(Type.String()),
     acs: Type.Optional(Type.Array(Type.String())),
+    finding: Type.Optional(Type.Boolean()),
     acDrops: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
     acsReplace: Type.Optional(Type.Boolean()),
     ac: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -1269,7 +1273,7 @@ const PAGE_FIELDS = {
   'reject': ['task', 'acGaps', 'reason'],
   'session-status': [],
   'next': [],
-  'extend': ['task', 'ask', 'summary', 'verify', 'acs'],
+  'extend': ['task', 'ask', 'summary', 'verify', 'acs', 'finding'],
   'enrich': ['task', 'note', 'fromUser', 'premise', 'files'],
   'show': ['task', 'retiredNotes'],
   'writes': ['actor'],
@@ -8802,7 +8806,7 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     console.log(clampVerdict(`Step: extend — add subtask under ${sid} "${orderText(task)}".`));
     console.log(
-      'Add "ask": "<the subtask>", "verify": "<done-when>" (optional "summary") and re-send. Separate each independently checkable outcome in "verify" with ";" — each becomes its own criterion — or send them as "acs": ["...", "..."].',
+      'Add "ask": "<the subtask>", "verify": "<done-when>" (optional "summary"; "finding": true when it is a finding) and re-send. Separate each independently checkable outcome in "verify" with ";" — each becomes its own criterion — or send them as "acs": ["...", "..."].',
     );
     return 0;
   }
@@ -8818,6 +8822,7 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
     verify: state.verify,
     parent: task.id,
     ...(acs ? { acs } : {}),
+    ...(state.finding ? { finding: true } : {}),
   });
   await notifyRunningAgent(
     db,
@@ -8826,7 +8831,9 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
     `${shortId(created.id)} "${orderText(created)}" was added under this task while you were working it — done-when: ${created.verify}`,
   );
   console.log(
-    clampVerdict(`✓ extended ${sid} with ${shortId(created.id)} "${orderText(created)}".`),
+    clampVerdict(
+      `✓ extended ${sid} with ${state.finding ? 'finding ' : ''}${shortId(created.id)} "${orderText(created)}".`,
+    ),
   );
   // THE hand-back that matters: filing children here is what a lane worker does instead of spawning
   // subagents, so this is the end of its round (see `subagentDispatchBlock`). Gated the way
@@ -14413,6 +14420,8 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"capture"} with "followUpOf":"<this task id>" — subtask linked to this task\'s\n' +
     'messages, which this task completes past with "subtreeOwned": false. Finding unrelated\n' +
     'to those messages goes to {"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
+    'FINDING made while working parent (gap, bug it owns) → add "finding": true: child is\n' +
+    'marked finding, served before parent\'s other subtasks, then parent, then other work.\n' +
     'Before calling this on "extend X" ask: resolve X to task(s) it already has, don\'t\n' +
     'guess new one. If you know (or can find) message that first raised X, check what it\n' +
     'already spawned: {"page":"chain","message":"<that msg id>","depth":0} lists its linked\n' +
