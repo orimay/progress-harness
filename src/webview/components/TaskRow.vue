@@ -83,6 +83,7 @@
   } from '../useBoard';
   import { openTask } from '../nav';
   import CollapsibleSection from './CollapsibleSection.vue';
+  import IdChip from './IdChip.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
   /**
@@ -1179,11 +1180,14 @@
                 aria-hidden="true"
                 >{{ props.task.origin === 'user' ? '●' : '✦' }}</span
               >
-              <span
+              <IdChip
+                v-if="props.task.id"
+                kind="task"
+                :id="props.task.id"
+                :label="props.task.id.slice(0, 6)"
+                :hint="TASK_ID_TITLE"
                 :class="ui.id()"
-                :title="TASK_ID_TITLE"
-                >{{ props.task.id?.slice(0, 6) }}</span
-              >
+              />
             </span>
 
             <!-- WHAT THIS TASK IS, WITHOUT OPENING IT — see `hasFacets` above for why it is here and
@@ -1422,11 +1426,13 @@
               :class="ui.messageItem()"
             >
               <div :class="ui.messageHead()">
-                <span
+                <IdChip
+                  kind="message"
+                  :id="m.id"
+                  :label="`msg:${m.id}`"
+                  :hint="messageHandleTitle(m.id)"
                   :class="ui.messageId()"
-                  :title="messageHandleTitle(m.id)"
-                  >msg:{{ m.id }}</span
-                >
+                />
                 <span
                   v-if="m.createdAt"
                   :class="ui.messageMeta()"
@@ -2092,7 +2098,12 @@
         <span
           :class="ui.stamp()"
           :title="`Filed ${createdAtLabel(props.task.createdAt) || 'at an unrecorded time'}. Full tracker id: ${props.task.id} — this is what a worker is briefed with.`"
-          >{{ createdAtLabel(props.task.createdAt) }} · {{ props.task.id }}</span
+          >{{ createdAtLabel(props.task.createdAt) }} ·
+          <IdChip
+            v-if="props.task.id"
+            kind="task"
+            :id="props.task.id"
+          /></span
         >
         <!-- THE WAY OUT. A board that can only file work accumulates it: everything else on this
              card changes a task, this is the one control that gets rid of one. -->

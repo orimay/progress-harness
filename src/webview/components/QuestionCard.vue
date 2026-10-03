@@ -9,6 +9,7 @@
   import { openTask } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import { offBoardRefTitle, taskLinkTitle, taskTitleOf } from '../useBoard';
+  import IdChip from './IdChip.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
   /**
@@ -166,7 +167,12 @@
       <span
         :class="ui.meta()"
         :title="`Parked on task ${question.taskId} as question ${question.id}. That task stays still until this is answered.`"
-        >{{ question.taskId.slice(0, 8) }} · {{ question.id }}</span
+        ><IdChip
+          kind="task"
+          :id="question.taskId"
+          :label="question.taskId.slice(0, 8)"
+        />
+        · {{ question.id }}</span
       >
     </div>
 

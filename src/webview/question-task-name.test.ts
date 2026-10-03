@@ -47,7 +47,7 @@ describe('the question card', () => {
     expect(card).toContain('{{ taskName }}');
     // The ids stay — they are how a question is quoted back at an agent — but they are no longer
     // the only thing on the card that says which task this is.
-    expect(card).toContain('{{ question.taskId.slice(0, 8) }}');
+    expect(card).toContain(':label="question.taskId.slice(0, 8)"');
   });
 
   it('opens that task, through the same navigation every other task link uses', () => {

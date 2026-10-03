@@ -15,6 +15,7 @@
   import { now } from '../clock';
   import { BUSY_TITLE, controlKey, isAnyBusy, isBusy } from '../in-flight';
   import { openTask } from '../nav';
+  import IdChip from './IdChip.vue';
   import {
     endedFor,
     endedTitle,
@@ -286,13 +287,6 @@
   function messageLine(m: { id: string; text?: string }): string {
     const line = m.text?.split('\n').map(l => l.trim()).find(Boolean);
     return line ? `“${line}”` : `message ${m.id.replace(/^message:/, '')}`;
-  }
-
-  /** The task a worker is on: its id first, on every lane, then its summary when the snapshot
-   *  holds one. User report, 2026-10-02: the validate row showed the id (its task is often off the
-   *  task list, so it had no summary) and the task row showed only the summary. */
-  function taskLine(a: BoardAgent): string {
-    return a.taskSummary ? `${a.taskId} · ${a.taskSummary}` : (a.taskId ?? '');
   }
 
   function messageTitle(m: { id: string; text?: string }): string {
@@ -1025,7 +1019,8 @@
           <!-- WHAT IT IS ON, and a way in. The row used to print the brief line and stop there, so
                the one thing a reader wants next — the task itself — was a hunt through the Tasks
                tab by eye. It is a LINK only when the Tasks tab holds that task: following one to a
-               list that does not contain it is the bug this branch exists for. -->
+               list that does not contain it is the bug this branch exists for. Its id comes first on
+               every lane (user report, 2026-10-02), then the summary when the snapshot holds one. -->
           <button
             v-if="a.taskId && onBoard.has(a.taskId)"
             type="button"
@@ -1034,13 +1029,19 @@
             :aria-label="`Open the task this worker is on: ${a.taskSummary ?? a.taskId}`"
             @click="openTask(a.taskId)"
           >
-            {{ taskLine(a) }}
+            <IdChip
+              kind="task"
+              :id="a.taskId"
+            />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}
           </button>
           <span
             v-else-if="a.taskId"
             :class="ui.offBoardTask()"
             :title="offBoardTaskTitle(a.taskId)"
-            >{{ taskLine(a) }}</span
+            ><IdChip
+              kind="task"
+              :id="a.taskId"
+            />{{ a.taskSummary ? ` · ${a.taskSummary}` : '' }}</span
           >
         </div>
         <div
