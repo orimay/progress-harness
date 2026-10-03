@@ -781,6 +781,16 @@ async function briefText(
   const editRule =
     'EDIT FILES WITH Edit TOOL, not python3/sed heredoc scripts — heredoc repeats whole old+new text in context. ' +
     'Write only for new file or full rewrite.';
+  /**
+   * NEVER WAIT, DEFER. Claude Code refuses a foreground `sleep N` with its own text ("Blocked:
+   * standalone sleep …, use Monitor …"), which no hook can change — PreToolUse, PostToolUse and
+   * PostToolUseFailure all stay silent on it (probed 2026-10-03) — and it names Monitor, a tool a
+   * worker does not have (`WORKER_TOOLS`). So the brief says what that refusal means here.
+   */
+  const waitRule =
+    'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint. ' +
+    'Long command here (build, tests): run to end, Bash `run_in_background` if needed. ' +
+    'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   const tail =
     role === 'validate'
       ? [
@@ -856,6 +866,7 @@ async function briefText(
             parkRule,
             imageRule,
             editRule,
+            waitRule,
             'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
             'Park decisions as questions. Never ask user directly.',
           ].join('\n')
@@ -869,6 +880,7 @@ async function briefText(
             parkRule,
             imageRule,
             editRule,
+            waitRule,
             'Do ONE unit of work, return when done or blocked. Park decisions as questions.',
             'Never ask user directly.',
           ].join('\n');

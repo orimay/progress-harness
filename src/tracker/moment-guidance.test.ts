@@ -266,3 +266,23 @@ it('only the three moments code names can be filed under', () => {
   expect(pickRuleTag('moment/end', [])).toEqual({ tag: 'moment/end', reused: true });
   expect(pickRuleTag('moment/lunch', [])).toHaveProperty('refused');
 });
+
+describe('an invalid "at" is refused with the call to send instead', () => {
+  it('names the value it got and the moment it most likely meant', async () => {
+    const sid = shortId((await seedTask()).id);
+    const { code, out } = await step({ page: 'moment', task: sid, at: 'complete' });
+    expect(code).not.toBe(0);
+    expect(out).toContain('"at":"complete" is not a moment.');
+    expect(out).toContain('"start" (task start), "progress" (each progress log), "end" (task end)');
+    expect(out).toContain(`Send: {"page":"moment","task":"${sid}","at":"end"}`);
+  });
+
+  it('lists one call per moment when nothing fits', async () => {
+    const sid = shortId((await seedTask()).id);
+    const { code, out } = await step({ page: 'moment', task: sid });
+    expect(code).not.toBe(0);
+    expect(out).toContain('"at" missing.');
+    for (const at of ['start', 'progress', 'end'])
+      expect(out).toContain(`Send: {"page":"moment","task":"${sid}","at":"${at}"}`);
+  });
+});

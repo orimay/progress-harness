@@ -6831,7 +6831,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       return promptError(
         acEcho,
         `criteria ${twin} and ${n} were given SAME result text — one verification cannot stand for two criteria (that is bulk attestation again, reworded).`,
-        `State what THAT criterion's own check showed: ${n}. "${criteria[n - 1]}" — what did you observe for it specifically?`,
+        `Re-send every acChecks entry, with criterion ${n}'s "result" saying what ITS own check showed: ` +
+          `{"ac":${n},"checked":"<what you ran/read for it>","result":"<what came back for it>"}. ` +
+          `One run covers both? quote the part of its output that proves each — criterion ${twin}: "${criteria[twin - 1]}"; criterion ${n}: "${criteria[n - 1]}". ` +
+          `Not checked? check it first, or {"page":"extend","task":"${sid}"} to get it done.`,
         '{"help":"complete"} = per-AC verification.',
       );
     }
@@ -12877,6 +12880,17 @@ const MOMENT_NAME: Record<GuidanceMoment, string> = {
   end: 'TASK END',
 };
 
+/** The moment an invalid `at` most likely meant — `"complete"` is the end, `"begin"` the start — so
+ *  the refusal can name the one call to send. Undefined when nothing fits. */
+function momentMeant(at: unknown): GuidanceMoment | undefined {
+  if (typeof at !== 'string') return undefined;
+  const word = at.toLowerCase();
+  if (/end|complet|finish|done|close|final/.test(word)) return 'end';
+  if (/start|begin|open|init/.test(word)) return 'start';
+  if (/progress|log|update|step/.test(word)) return 'progress';
+  return undefined;
+}
+
 interface MomentMenu {
   /** Subject-free rules: reach every task at this moment. */
   always: TopicRecord[];
@@ -12945,13 +12959,18 @@ async function runMoment(db: Surreal, state: StepState): Promise<number> {
       usage,
     );
   const sid = shortId(task.id);
-  if (!(GUIDANCE_MOMENTS as readonly string[]).includes(at))
+  if (!(GUIDANCE_MOMENTS as readonly string[]).includes(at)) {
+    const meant = momentMeant(state.at);
     return promptError(
       { page: 'moment', task: sid },
-      `"at" must be one of ${GUIDANCE_MOMENTS.map(m => `"${m}"`).join(', ')}.`,
-      `Send: {"page":"moment","task":"${sid}","at":"end"}`,
+      `${state.at === undefined ? '"at" missing' : `"at":${JSON.stringify(state.at)} is not a moment`}. ` +
+        `"at" must be one of ${GUIDANCE_MOMENTS.map(m => `"${m}" (${MOMENT_NAME[m].toLowerCase()})`).join(', ')}.`,
+      meant
+        ? `Send: {"page":"moment","task":"${sid}","at":"${meant}"}`
+        : GUIDANCE_MOMENTS.map(m => `Send: {"page":"moment","task":"${sid}","at":"${m}"}`).join('\n'),
       usage,
     );
+  }
   const base = { page: 'moment', task: sid, at };
   const menu = await momentMenu(db, task, at);
   if (!menu) {
