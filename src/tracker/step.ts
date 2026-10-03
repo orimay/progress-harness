@@ -246,7 +246,6 @@ import {
   noteBlocks,
   noteHandle,
   noteSigner,
-  noteStamp,
   type ParsedNote,
   parseNote,
   RETIRED_MARK,
@@ -3352,7 +3351,9 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       .filter(f => state[f] !== undefined && String(state[f]).trim() !== '')
       .map(f => `  ${f}: ${state[f]}`)
       .join('\n');
-    const note = `Re-asked by msg:${msgSid} (AC ${state.ac}: "${acs[state.ac - 1]}")${nuance ? `\n${nuance}` : ''}`;
+    const note = noteBlock({
+      text: `Re-asked by msg:${msgSid} (AC ${state.ac}: "${acs[state.ac - 1]}")${nuance ? `\n${nuance}` : ''}`,
+    });
     await appendMessageToTask(db, target.id, message.id, { markProcessed: false });
     await appendAcToTask(db, target.id, acs[state.ac - 1]);
     await updateTaskFields(db, target.id, {
@@ -3465,7 +3466,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     state: TYPE_TO_STATE[type],
     tags,
     files: normalizeFiles(stepProjectRoot(), state.files ?? []),
-    ...(state.constraints ? { dx_notes: `Constraints: ${state.constraints}` } : {}),
+    ...(state.constraints ? { dx_notes: noteBlock({ text: `Constraints: ${state.constraints}` }) } : {}),
   });
   // markProcessed: false — same as the link path: only the "done" verdict processes the message.
   await appendMessageToTask(db, created.id, message.id, { markProcessed: false });
@@ -5221,7 +5222,9 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
           '{"help":"capture"} = free-form task creation.',
         );
       }
-      const note = `Merged capture ask: ${askText}${state.constraints ? ` (constraints: ${state.constraints})` : ''}`;
+      const note = noteBlock({
+        text: `Merged capture ask: ${askText}${state.constraints ? ` (constraints: ${state.constraints})` : ''}`,
+      });
       const mergedNotes = target.dx_notes ? `${target.dx_notes}\n${note}` : note;
       const fields: Partial<TaskRecord> = { dx_notes: mergedNotes };
       if (target.state === 'done' || target.state === 'archived') fields.state = 'open';
@@ -5293,7 +5296,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     state: TYPE_TO_STATE[state.type ?? 'task'],
     tags: capTags,
     files: normalizeFiles(stepProjectRoot(), state.files ?? []),
-    ...(state.constraints ? { dx_notes: `Constraints: ${state.constraints}` } : {}),
+    ...(state.constraints ? { dx_notes: noteBlock({ text: `Constraints: ${state.constraints}` }) } : {}),
     // A follow-up spawned by a live task is its subtask. One filed after the origin finished stays
     // a root: as a child it would reopen work the user already accepted (`insertTask` reopens a
     // done parent).
@@ -9295,9 +9298,8 @@ function appendNote(
   // Matched on the note's TEXT: the stamp differs on every retry, the words do not. A retired
   // note with the same words is not a match — writing it again is a new, live note.
   const duplicate = taskNotes(existing).some(n => !n.supersededBy && n.text === text);
-  // Only the first line is stamped: a multi-line text is stored as several blocks, and the
-  // author of the rest is the author of the one it follows.
-  const stamped = `${noteStamp(CLI.caller)}${text}`;
+  // One block however many lines the text has — `noteBlock` keeps its line breaks inside it.
+  const stamped = noteBlock({ text, ...noteSigner(CLI.caller) });
   return {
     notes: duplicate ? existing : existing !== '' ? `${existing}\n${stamped}` : stamped,
     handle: noteHandle(text),
@@ -9318,13 +9320,15 @@ function noteLines(
   return shown.map((note, i) => {
     // The author says whose word it is; USER in capitals because it is the one that outranks.
     const by = note.author ? `${note.author === 'user' ? 'USER' : note.author} ${note.at}: ` : '';
+    // A multi-line note's later lines are indented under it, so they read as the same note.
+    const text = note.text.replaceAll('\n', '\n     ');
     if (note.supersededBy)
-      return `  ${i + 1}. [${note.id}] RETIRED — superseded by ${note.supersededBy}, do not act on it: ${by}${note.text}`;
+      return `  ${i + 1}. [${note.id}] RETIRED — superseded by ${note.supersededBy}, do not act on it: ${by}${text}`;
     // A note that states a measurement and no way to re-take it is marked where it is READ, not
     // where it was written: the mark is derived from the text, so it lands on the whole existing
     // corpus too. See `noteMeasuredThen` for why this is not an as-of stamp.
     const mark = note.measuredThen ? 'MEASURED-THEN ' : '';
-    return `  ${i + 1}. [${note.id}] ${by}${mark}${note.text}`;
+    return `  ${i + 1}. [${note.id}] ${by}${mark}${text}`;
   });
 }
 
@@ -9736,12 +9740,7 @@ async function runCorrectNote(db: Surreal, state: StepState): Promise<number> {
     ...noteSigner(CLI.caller),
   });
   await updateTaskFields(db, task.id, { dx_notes: next.join('\n') });
-  const newIds = noteBlocks(state.text).map(noteHandle);
-  const naming =
-    newIds.length === 1
-      ? `it now reads as ${newIds[0]}`
-      : `corrected text spans ${newIds.length} blocks: ${newIds.join(', ')}`;
-  console.log(`✓ note ${state.note} on ${sid} corrected — ${naming}.`);
+  console.log(`✓ note ${state.note} on ${sid} corrected — it now reads as ${noteHandle(state.text)}.`);
   console.log(`  was: ${found.note.text}`);
   console.log(`  now: ${state.text}`);
   console.log(
@@ -9827,17 +9826,6 @@ async function runSupersedeNote(db: Surreal, state: StepState): Promise<number> 
   // field on four other pages (see NON_PROSE_FIELDS).
   if (!existing && hasEscapedProseBreakOn('enrich', 'note', wanted))
     return escapedBreakRefusal('supersede-note', sid, 'to');
-  // One note governs, not several. Text that splits into more than one block would leave the
-  // RETIRED marker naming a handle no block has — a dangling pointer is worse than a refusal.
-  if (!existing && noteBlocks(wanted).length > 1)
-    return promptError(
-      { page: 'supersede-note', task: sid, note: state.note },
-      'governing note is ONE note, and this text is several.',
-      'Text in "to" spans multiple lines, so it would be stored as separate notes and the ' +
-        'retirement marker could name only one of them. Send it as single block, or write it ' +
-        `with {"page":"enrich","task":"${sid}"} and send back one [dx……] handle.`,
-      '{"help":"supersede-note"} = retire one note into later one.',
-    );
   const created = existing ? undefined : appendNote(task.dx_notes ?? '', wanted);
   const governs = existing
     ? { id: existing.note.id, text: existing.note.text }

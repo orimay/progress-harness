@@ -173,7 +173,7 @@ export function parseNote(block: string): ParsedNote {
   const mark = RETIRED_MARK.exec(block);
   const rest = mark ? block.slice(mark[0].length) : block;
   const stamp = STAMP.exec(rest);
-  const text = stamp ? rest.slice(stamp[0].length) : rest;
+  const text = (stamp ? rest.slice(stamp[0].length) : rest).replaceAll(NOTE_LINE_BREAK, '\n');
   return {
     id: noteHandle(text),
     text,
@@ -182,11 +182,19 @@ export function parseNote(block: string): ParsedNote {
   };
 }
 
+/**
+ * A line break INSIDE one note, as stored. `dx_notes` is newline-delimited, so a note written over
+ * several lines was read back as several notes — the user's multi-line context showed up as a
+ * numbered list of separate entries. U+2028 keeps the blob's delimiter and every existing block
+ * as they are; `parseNote` turns it back into `\n`.
+ */
+const NOTE_LINE_BREAK = '\u2028';
+
 /** A parsed note back into its `dx_notes` block — the inverse of `parseNote`. */
-export function noteBlock(note: ParsedNote): string {
+export function noteBlock(note: Omit<ParsedNote, 'id'>): string {
   const retired = note.supersededBy ? `[RETIRED - superseded by ${note.supersededBy}] ` : '';
   const stamp = note.author && note.at ? `[${note.author} ${note.at}] ` : '';
-  return `${retired}${stamp}${note.text}`;
+  return `${retired}${stamp}${note.text.replaceAll('\n', NOTE_LINE_BREAK)}`;
 }
 
 /** One note as every surface renders it: the parsed note plus the mark a reader must not have to
