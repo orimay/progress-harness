@@ -7,8 +7,9 @@
  * the component that owns the tabs: a worker row on the Board and a line in the activity feed both
  * say "open the task this is about", and neither is a child of the tab strip.
  *
- * SESSION-SCOPED, not persisted: it is where you are looking right now, and a reloaded window opens
- * on the Board like a fresh one.
+ * The open tab is PER FOLDER: switching folders shows the tab that folder was last on
+ * (`showFolder`), and the host keeps each folder's tab so a reloaded window reopens on it. The
+ * focused task is session-scoped.
  */
 import { ref } from 'vue';
 
@@ -35,4 +36,29 @@ export function openTask(taskId: string): void {
 export function openTab(tab: TabName): void {
   if (tab !== 'tasks') focusedTaskId.value = null;
   activeTab.value = tab;
+}
+
+/** The tab each folder was last on, this session — ahead of the host's stored one, which only
+ *  arrives with its next push. */
+const tabByFolder = new Map<string, TabName>();
+let shownFolder: string | undefined;
+
+/**
+ * The board now shows `root`: open the tab that folder was last on — this session's pick, else
+ * `stored` (the host's, kept across a reload), else the Board.
+ */
+export function showFolder(root: string, stored?: string): void {
+  if (root === shownFolder) return;
+  if (shownFolder !== undefined) tabByFolder.set(shownFolder, activeTab.value);
+  shownFolder = root;
+  const known = (TAB_NAMES as readonly string[]).includes(stored ?? '') ? (stored as TabName) : 'board';
+  openTab(tabByFolder.get(root) ?? known);
+}
+
+/** Forget every folder's tab — for tests. */
+export function resetFolderTabs(): void {
+  tabByFolder.clear();
+  shownFolder = undefined;
+  activeTab.value = 'board';
+  focusedTaskId.value = null;
 }

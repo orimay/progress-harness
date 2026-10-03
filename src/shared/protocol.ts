@@ -370,6 +370,9 @@ export interface FolderTab {
   /** Open questions for the user in this folder. Null until the folder has been read once (or
    *  when it has no tracker to read). */
   questions: null | number;
+  /** The view tab (board, tasks, …) this folder was last on, kept across a window reload. Absent
+   *  until the user moves off the board in it. */
+  view?: string;
 }
 
 /**
@@ -730,6 +733,8 @@ export type WebviewIntentBody =
   | { type: 'renameFolderTab'; root: string; name: string }
   /** Pin a preview tab — its name stops being italic. */
   | { type: 'pinFolderTab'; root: string }
+  /** Remember which view tab (board, tasks, …) a folder is on, so it reopens there. */
+  | { type: 'setFolderView'; root: string; view: string }
   /** "Sign in again": run the browser sign-in for an account that ALREADY exists, in its own
    *  config directory. The same flow as adding one, minus making the directory — this is what a
    *  logged-out account needs, and without it the only way back in was to add a second account

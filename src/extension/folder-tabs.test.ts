@@ -202,6 +202,23 @@ describe('a preview tab', () => {
   });
 });
 
+describe("a folder's view tab", () => {
+  it('is kept per folder and survives a window reload', async () => {
+    const [a, b] = [1, 2].map(() => folder({ tracker: true }));
+    const before = host();
+    const tabs = FolderTabs.restore(before, a);
+    await tabs.add(b);
+    await tabs.setView(a, 'tasks');
+    await tabs.setView(b, 'findings');
+
+    const reloaded = FolderTabs.restore(host(before.state), a);
+    expect(reloaded.views(idle).map(t => [t.root, t.view])).toEqual([
+      [a, 'tasks'],
+      [b, 'findings'],
+    ]);
+  });
+});
+
 describe('a window reload', () => {
   it('reopens the same tabs, in order, with their names and the same active tab', async () => {
     const [a, b, c] = [1, 2, 3].map(() => folder({ tracker: true }));

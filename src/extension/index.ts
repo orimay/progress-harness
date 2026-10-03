@@ -1517,6 +1517,9 @@ async function runIntent(
       return queueSnapshotPush();
     case 'renameFolderTab':
       return renameFolderTab(msg.root, msg.name);
+    // No push: the webview already shows the view it reports; the stored one is for a reload.
+    case 'setFolderView':
+      return tabs().setView(msg.root, msg.view);
     case 'signInAccount':
       return signInAccount(msg.accountId);
     case 'stopOtherSessions':

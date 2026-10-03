@@ -21,11 +21,12 @@ export const OPEN_TABS_KEY = 'progressHarness.openTabs';
 export const ACTIVE_TAB_KEY = 'progressHarness.trackerRoot';
 
 /** One tab as stored. `name` is present only when the user set one; `preview` only while the tab
- *  is not pinned yet. */
+ *  is not pinned yet; `view` only once the user has picked a view tab in it. */
 export interface StoredTab {
   root: string;
   name?: string;
   preview?: true;
+  view?: string;
 }
 
 /** The slice of `vscode.Memento` this needs. */
@@ -64,21 +65,22 @@ export interface TabStatus {
   questions: null | number;
 }
 
-/** Stored tabs as read back — anything that is not `{ root: string, name?: string, preview?: true }`
- *  is dropped, and a folder listed twice keeps its first place. */
+/** Stored tabs as read back — anything that is not `{ root: string, name?: string, preview?: true,
+ *  view?: string }` is dropped, and a folder listed twice keeps its first place. */
 function readStored(value: unknown): StoredTab[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const out: StoredTab[] = [];
   for (const item of value) {
     if (typeof item !== 'object' || item === null) continue;
-    const { root, name, preview } = item as Record<string, unknown>;
+    const { root, name, preview, view } = item as Record<string, unknown>;
     if (typeof root !== 'string' || !root.trim() || seen.has(root)) continue;
     seen.add(root);
     out.push({
       root,
       ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}),
       ...(preview === true ? { preview } : {}),
+      ...(typeof view === 'string' && view ? { view } : {}),
     });
   }
   return out;
@@ -188,6 +190,14 @@ export class FolderTabs {
     await this.saveList();
   }
 
+  /** Remember the view tab a folder is on. A folder that is not a tab, or is already on it, is
+   *  left as it is. */
+  public async setView(root: string, view: string): Promise<void> {
+    if (!this.tabs.some(t => t.root === root && t.view !== view)) return;
+    this.tabs = this.tabs.map(t => (t.root === root ? { ...t, view } : t));
+    await this.saveList();
+  }
+
   /** The tab strip as the board paints it. */
   public views(statusOf: (root: string) => TabStatus): FolderTab[] {
     return this.tabs.map(t => ({
@@ -196,6 +206,7 @@ export class FolderTabs {
       renamed: t.name !== undefined,
       preview: t.preview === true,
       active: t.root === this.activeRoot,
+      ...(t.view ? { view: t.view } : {}),
       ...statusOf(t.root),
     }));
   }
