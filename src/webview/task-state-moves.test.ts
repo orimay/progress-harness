@@ -59,9 +59,10 @@ describe('the three controls on a task row', () => {
     expect(row).toContain(':aria-label="`Reopen task: ${titleText}`"');
   });
 
-  it('parks only a row no worker is holding, and says why instead of hiding the control', () => {
-    expect(row).toContain(':disabled="parkBusy || !!liveBlocked"');
-    expect(row).toContain('It is being worked right now. Stop it first (■).');
+  it('parks a row a worker is holding — only the validate lane holds Postpone back', () => {
+    expect(row).toContain(':disabled="parkBusy || !!validatingBlocked"');
+    expect(row).toContain('Set this task aside while its worker is still on it');
+    expect(row).not.toContain('Stop it first');
   });
 
   it('finishes a row a worker is holding — only the validate lane holds Finish back', () => {

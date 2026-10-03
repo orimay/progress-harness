@@ -8,6 +8,7 @@ import { CLI } from '../tracker/cli-env.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import {
   approveFinding,
+  dismissFinding,
   listHeldFindings,
   listParkedFindings,
   listUnprocessedMessages,
@@ -190,16 +191,25 @@ describe('the Findings tab, through the findings page', () => {
     expect((await listHeldFindings(db))[0]?.finding_note).toBeUndefined();
   });
 
-  it('Edit is refused once the finding is decided, and with empty text', async () => {
+  it('Edit of an approved finding lands and keeps it approved; refused once dismissed, and with empty text', async () => {
     const finding = await parkFinding(db, 'foo', 'bug');
     const findingId = shortId(finding.id);
+    const read = async () =>
+      (await db.query<[{ text: string; approved_at?: unknown }[]]>('SELECT text, approved_at FROM $id', {
+        id: finding.id,
+      }))[0][0];
 
     expect((await send({ type: 'editFinding', findingId, text: '  ', note: '' })).code).not.toBe(0);
     await approveFinding(db, finding.id);
-    const refused = await send({ type: 'editFinding', findingId, text: 'bar', note: '' });
+    expect((await send({ type: 'editFinding', findingId, text: 'bar', note: '' })).code).toBe(0);
+    expect(await read()).toMatchObject({ text: 'bar', approved_at: expect.anything() });
+
+    const other = await parkFinding(db, 'baz', 'bug');
+    await dismissFinding(db, other.id);
+    const refused = await send({ type: 'editFinding', findingId: shortId(other.id), text: 'qux', note: '' });
     expect(refused.code).not.toBe(0);
-    const [rows] = await db.query<[{ text: string }[]]>('SELECT text FROM $id', { id: finding.id });
-    expect(rows[0]?.text).toBe('foo');
+    const [rows] = await db.query<[{ text: string }[]]>('SELECT text FROM $id', { id: other.id });
+    expect(rows[0]?.text).toBe('baz');
   });
 
   it('a finding id the page does not know fails the intent instead of passing quietly', async () => {

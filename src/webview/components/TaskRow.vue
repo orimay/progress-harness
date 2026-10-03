@@ -577,18 +577,12 @@
   );
   const reopen = () => props.send({ type: 'reopenTask', taskId: props.task.id });
 
-  /** Park refuses the same row for the same reason `discard` does: a worker is holding it, and
-   *  moving it out from under a running agent leaves the agent working a task the board says is
-   *  over. Said on the control, never hidden. */
+  /** Only the validate lane holds a state move back — said on the control, never hidden. A row a
+   *  worker holds is not refused: leaving `in_progress` stops its worker (`enforceClaim`). */
   const validatingBlocked = computed(() =>
     rawState.value === 'validating'
       ? 'Its own worker called it finished and the validate lane is checking it — let that finish.'
       : '',
-  );
-  const liveBlocked = computed(() =>
-    rawState.value === 'in_progress'
-      ? 'It is being worked right now. Stop it first (■).'
-      : validatingBlocked.value,
   );
   /** Finish does NOT wait for the worker (user message eilx7yzoamo39sj8d801: "I must be able to
    *  mark task done even if it's being worked on"). The row lands on `done`, the lane stops its
@@ -606,7 +600,10 @@
   const parkTitle = computed(() =>
     parkBusy.value
       ? BUSY_TITLE
-      : liveBlocked.value ||
+      : validatingBlocked.value ||
+        (rawState.value === 'in_progress'
+          ? 'Set this task aside while its worker is still on it — the worker is stopped, the task stays on the board under Parked with its history, and no worker is given it until you reopen it. You are asked to confirm first.'
+          : '') ||
         'Set this task aside: it stays on the board under Parked and keeps its history, but no worker is given it until you reopen it. You are asked to confirm first.',
   );
   const finish = () => props.send({ type: 'finishTask', taskId: props.task.id });
@@ -1294,7 +1291,7 @@
             <button
               type="button"
               :class="ui.stateBtn({ settling: parkBusy })"
-              :disabled="parkBusy || !!liveBlocked"
+              :disabled="parkBusy || !!validatingBlocked"
               :aria-busy="parkBusy"
               :title="parkTitle"
               :aria-label="`Park this task for later: ${titleText}`"
