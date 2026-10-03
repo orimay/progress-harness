@@ -58,9 +58,6 @@ async function loadPipeline(): Promise<FeatureExtractor | undefined> {
   try {
     const { env, pipeline } = await import('@huggingface/transformers');
     env.cacheDir = CACHE_DIR;
-    // stderr, never stdout: stdout is the page body an agent parses, and this notice would
-    // otherwise land above the page's own STEP line.
-    console.error(`Loading embedding model ${MODEL} (first time may download ~22MB)...`);
     const extract = (await pipeline('feature-extraction', MODEL, {
       dtype: 'fp32',
     })) as unknown as FeatureExtractor;
