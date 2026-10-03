@@ -2360,6 +2360,9 @@ async function triageRuleLines(db: Surreal, msgSid: string): Promise<string[]> {
     'File it into topic index on any triage call — rule-only message pairs it with zero-work close:',
     `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"standing rule, filed to topic index","rule":{"tags":["<tag>"],"text":"<Short declarative title>\\n<the full rule>"}}`,
     '  Several rules in one message: send "rule" as array, one {"tags","text"} each.',
+    'Rule needs TRACKER or CODE to change before it can hold (new mark, new order, new check)?',
+    'Then it is ALSO work: file task for that change as usual, send "rule" on same call. Zero-work',
+    'close only when agents can follow rule with what exists today.',
     ...(await ruleWritingLines(db)),
     '',
   ];
@@ -3550,6 +3553,11 @@ async function runChain(db: Surreal, state: StepState): Promise<number> {
         ? '  linked tasks: (none)'
         : `  linked tasks:\n${linked.map(t => `  ${taskRowFrom(t, chainStates)}`).join('\n')}`,
     );
+    // A message closed with no task still has an outcome — a zero-work verdict, often a rule filed
+    // to the topic index. Without this line it read as "processed, nothing happened".
+    if (linked.length === 0 && current.verdict_reason) {
+      console.log(`  outcome: no task — ${current.verdict_reason} (verdict by ${current.verdict_by ?? 'unstated'})`);
+    }
   }
   return 0;
 }

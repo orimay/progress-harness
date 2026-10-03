@@ -291,3 +291,24 @@ describe('entries split from one guidance message stay linked to it', () => {
     expect((await listAllTopicEntries(db))[0]).toEqual(first);
   });
 });
+
+/**
+ * A RULE-ONLY CLOSE IS AN OUTCOME (`agypz3eh4fl2rxx4wuaf`). Measured 2026-10-03: "findings must be
+ * child tasks, marked as findings, ranked first" was closed as rule-only — nothing in the tracker
+ * marks or ranks findings, so the work it asked for was never filed, and the chain page showed
+ * the message as processed with "(none)" and no word of what became of it.
+ */
+describe('a message closed with only a rule', () => {
+  it('the triage page says a rule the tracker must enforce is also work', async () => {
+    const page = await step({ page: 'triage', message: msgSid, role: 'triage' });
+    expect(page.out).toContain('Rule needs TRACKER or CODE to change before it can hold');
+    expect(page.out).toContain('Then it is ALSO work: file task for that change');
+  });
+
+  it('the chain page prints the recorded outcome when no task is linked', async () => {
+    expect((await triageRule(msgSid, { tags: ['test'], text: RULE_TEXT })).code).toBe(0);
+    const chain = await step({ page: 'chain', message: msgSid });
+    expect(chain.out).toContain('linked tasks: (none)');
+    expect(chain.out).toContain('outcome: no task — standing rule, filed to the topic index (verdict by triage)');
+  });
+});

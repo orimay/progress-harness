@@ -6,3 +6,5 @@ SELECT parent, status, sort_order, priority, rank, state FROM task:x0btp4vqpjcss
 SELECT meta::id(id) AS id, state, sort_order, priority, summary FROM task WHERE parent IS NONE AND priority IS NONE AND state NOT IN ['done','archived'] ORDER BY sort_order DESC LIMIT 3;
 SELECT meta::id(id) AS id, sort_order, priority FROM task WHERE parent IS NONE AND state NOT IN ['done','archived'] AND priority IS NONE ORDER BY sort_order DESC LIMIT 2;
 SELECT meta::id(id) AS id, sort_order FROM task WHERE parent IS NONE AND state NOT IN ['done','archived'] AND priority IS NONE ORDER BY sort_order DESC LIMIT 1;
+SELECT id, processed_at, addressed_at, verdict_reason, verdict_by, acs, guidance, guidance_scope FROM message:h2enhrpjtm2m3ijqyd5z; SELECT id, tags, source, created_at, string::slice(text,0,80) AS t FROM topic_entry WHERE created_at > d'2026-10-03T09:50:00Z';
+SELECT id, processed_at, addressed_at, verdict_reason, verdict_by, acs, guidance FROM message:h2enhrpjtm2m3ijqyd5z; SELECT * OMIT embedding FROM topic WHERE created_at > d'2026-10-03T09:50:00Z';
