@@ -890,6 +890,16 @@ export function endedHow(end: {
   return how + said;
 }
 
+/**
+ * One SIGTERM is not always the end. MEASURED 2026-10-03: node 22's `--watch` handles it by
+ * stopping its child and exiting, but a restart a file change armed just before still fires, spawns
+ * a new child and drops the handler's wait — the watcher runs on. Asked again, it stops the new
+ * child itself. So what is still there a second later is asked again, up to `REAP_ASKS` times in all.
+ * By pid, not from a fresh table: a later `ps` would run on whatever `PATH` holds by then.
+ */
+const REAP_ASKS = 3;
+const REAP_ASK_AGAIN_MS = 1_000;
+
 /** Stop what the finished run left behind. Logged to the host log only: the run is already over. */
 async function reapLeftovers(
   root: number,
@@ -913,6 +923,12 @@ async function reapLeftovers(
     appendLogLine(
       `worker ${root} ended — stopped ${stopped.length} process(es) it left running: ${stopped.join(', ')}`,
     );
+  let left = [...procs.values()].filter(proc => stopped.includes(proc.pid));
+  for (let ask = 1; ask < REAP_ASKS && left.length; ask++) {
+    await new Promise(r => setTimeout(r, REAP_ASK_AGAIN_MS));
+    const again = stopLeftovers(left);
+    left = left.filter(proc => again.includes(proc.pid));
+  }
 }
 
 /** The command line AND the account-selecting environment one worker runs as. `env` is an overlay

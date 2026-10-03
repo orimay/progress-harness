@@ -772,6 +772,46 @@ describe('what a worker started does not outlive its run', () => {
       rmSync(dir, { force: true, recursive: true });
     }
   }, 25_000);
+
+  it('stops one that lives through the first SIGTERM', async () => {
+    // MEASURED 2026-10-03: the test above failed about once in ten full suites. node's `--watch`
+    // handles SIGTERM by stopping its child and exiting, but a file change just before (FSEvents
+    // delivers the freshly written `server.js` late under a busy suite) leaves a 200 ms restart
+    // timer its handler does not cancel: the restart spawns a new child, drops the handler's wait,
+    // and the watcher runs on. Here a process swallows its first SIGTERM and exits on the second.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
+    const pidFile = join(dir, 'stubborn.pid');
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        'cat > /dev/null',
+        // The pid is written once the handler is in, so the reap's first signal meets it.
+        `perl -e '$SIG{TERM} = sub { exit if $n++ }; open(F, ">", $ARGV[0]); print F $$; close F; sleep 1 while 1' ${JSON.stringify(pidFile)} &`,
+        `while [ ! -s ${JSON.stringify(pidFile)} ]; do sleep 0.05; done`,
+        'exit 0',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    let stubborn = 0;
+    try {
+      const out = await planWorker(briefOf({}))();
+      expect(out.code).toBe(0);
+      stubborn = Number(readFileSync(pidFile, 'utf8'));
+      expect(stubborn).toBeGreaterThan(0);
+      const deadline = Date.now() + 8_000;
+      while (Date.now() < deadline && alive(stubborn))
+        await new Promise(r => setTimeout(r, 100));
+      expect(alive(stubborn)).toBe(false);
+    } finally {
+      process.env.PATH = previousPath;
+      if (stubborn && alive(stubborn)) process.kill(stubborn, 'SIGKILL'); // it swallows SIGTERM
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }, 25_000);
 });
 
 function alive(pid: number): boolean {
