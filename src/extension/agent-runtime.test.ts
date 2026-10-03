@@ -387,9 +387,9 @@ setInterval(() => {}, 1000);
         const nl = buf.indexOf('\n');
         if (nl !== -1) resolve(JSON.parse(buf.slice(0, nl)) as WorkerClaim);
       });
-      child.on('exit', code =>
-        reject(new Error(`host exited early (${code})`)),
-      );
+      child.on('exit', code => {
+        reject(new Error(`host exited early (${code})`));
+      });
     });
     return { host: child, claim };
   };
