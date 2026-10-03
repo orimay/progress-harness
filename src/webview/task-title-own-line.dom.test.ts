@@ -43,7 +43,7 @@ function expectOwnLine(collapsed: boolean) {
   // Nothing else shares its line: the row above and the title are all the block holds.
   expect([...title.parentElement!.children]).toEqual([row, title]);
   expect(title.closest('button')).toBeNull();
-  expect(title.className).not.toMatch(/flex-1|truncate|line-clamp/);
+  expect(title.className).not.toMatch(/flex-1|truncate/);
 }
 
 describe('the title on a task row', () => {

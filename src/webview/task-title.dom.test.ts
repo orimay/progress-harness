@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from '@testing-library/vue';
+import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BoardTask } from '../shared/protocol.ts';
 
@@ -7,8 +7,9 @@ vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => {} }));
 const { default: TaskRow } = await import('./components/TaskRow.vue');
 
 /**
- * A TASK'S TITLE IS NEVER CUT OFF (user message msg:621bn1smvnko098fstnr: "task title is always
- * truncated on Tasks view"). A long title wraps onto as many lines as it needs.
+ * A COLLAPSED ROW IS A PREVIEW (user message msg:e4l0pqzzdwcaycmkpogi): its title stops at two
+ * lines, ending in `…`, until the row is opened. Never cut to one line (msg:621bn1smvnko098fstnr:
+ * "task title is always truncated on Tasks view"), and the text itself is never shortened.
  */
 const longTitle = Array.from(
   { length: 12 },
@@ -18,10 +19,21 @@ const longTitle = Array.from(
 afterEach(cleanup);
 
 describe('the title on a task row', () => {
-  it('shows a title longer than two lines in full, with no clamp or truncation', () => {
+  it('is clamped to two lines while the row is collapsed', () => {
     render(TaskRow, {
       props: { task: { id: 't1abcdef', ask: 'do it', summary: longTitle, state: 'open' } as BoardTask, send: () => {} },
     });
+    const title = screen.getByText(longTitle);
+    expect(title.textContent).toBe(longTitle);
+    expect(title.className).toMatch(/\bline-clamp-2\b/);
+    expect(title.className).not.toMatch(/\btruncate\b/);
+  });
+
+  it('shows in full, with no clamp, once the row is open', async () => {
+    render(TaskRow, {
+      props: { task: { id: 't1abcdef', ask: 'do it', summary: longTitle, state: 'open' } as BoardTask, send: () => {} },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /^Expand task/ }));
     const title = screen.getByText(longTitle);
     expect(title.textContent).toBe(longTitle);
     expect(title.className).not.toMatch(/line-clamp|truncate|text-ellipsis/);

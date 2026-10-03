@@ -876,7 +876,8 @@
       // WHAT THE TASK IS, and now plainly the loudest thing in the row. At 13px/500 it was
       // barely above the id beside it and quieter than the filled state pill in front of it, so a
       // list of tasks scanned as a column of coloured chips with grey text after them.
-      // Never clamped: a title cut at two lines hid what the task was, so it wraps in full.
+      // Clamped to two lines while the row is collapsed (msg:e4l0pqzzdwcaycmkpogi), in full once
+      // it is open — see the `open` variant. Never `truncate`: one line hid what the task was.
       title: 'px-3 pb-2 -mt-1 break-words text-sm font-semibold text-zinc-100',
       id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
       origin: 'shrink-0 text-[9px] leading-none',
@@ -970,6 +971,12 @@
       origin: {
         user: { origin: 'text-sky-400/70' },
         claude: { origin: 'text-amber-400/70' },
+      },
+      // A COLLAPSED ROW IS A PREVIEW (msg:e4l0pqzzdwcaycmkpogi): its title stops at two lines,
+      // ending in `…`; opening the row shows every word.
+      open: {
+        true: {},
+        false: { title: 'line-clamp-2' },
       },
       /** See `settled` above. Declared FIRST so `focused` still wins the border it sets. */
       settled: {
@@ -1311,7 +1318,7 @@
            msg:dpm0m5y338yheyvgtoh4): beside them a long title was squeezed into a column a few
            characters wide. Outside the header button so it can span the card; the button's
            stretched `::after` still makes it the toggle. -->
-      <div :class="ui.title({ settled: settled })">{{ titleText }}</div>
+      <div :class="ui.title({ settled: settled, open })">{{ titleText }}</div>
     </div>
 
     <div
