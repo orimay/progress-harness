@@ -46,14 +46,16 @@
   const send = (what: 'followUp' | 'makeTask') => {
     const text = ask.value.trim();
     if (what === 'followUp' && !text) return;
-    emit(what, {
+    const payload = {
       noteId: props.note.id,
       ask: text,
-      restore: restored => {
+      restore: (restored: string) => {
         ask.value = restored;
         nextTick(() => autoGrow(askRef.value));
       },
-    });
+    };
+    if (what === 'followUp') emit('followUp', payload);
+    else emit('makeTask', payload);
     ask.value = '';
     nextTick(() => autoGrow(askRef.value));
   };

@@ -1276,7 +1276,8 @@ export function questionRetractedByTitle(retractedBy: string): string {
  */
 export const ACTIVITY_KIND_COPY: Record<
   ActivityKind,
-  { label: string; title: string; tone: Tone }
+  // Narrower than `Tone`: a task row's work log draws these too, and its pill has only these tones.
+  { label: string; title: string; tone: 'active' | 'done' | 'neutral' | 'open' | 'question' }
 > = {
   progress: {
     label: 'progress',

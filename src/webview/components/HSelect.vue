@@ -264,7 +264,7 @@
     } else if (ev.key === 'ArrowUp') {
       ev.preventDefault();
       focusInPanel(panelEl.value, -1);
-    } else if (ev.key === 'ArrowRight' && panelEl.value?.contains(el)) {
+    } else if (ev.key === 'ArrowRight' && el && panelEl.value?.contains(el)) {
       ev.preventDefault();
       openSubFor(el);
     } else if (ev.key === 'ArrowLeft' && hoverSub.value) {

@@ -35,6 +35,8 @@
     parent: parent.value,
   }));
   const filterActive = computed(() => listFilterIsActive(filter.value));
+  // Outside the template, so the retry button inside `v-if="... === 'failed'"` can still ask it.
+  const finishedLoading = computed(() => finishedTasksStatus.value === 'loading');
 
   // Done tasks are asked for when the tab opens, and again whenever the live set changes: a task
   // leaving it has finished (or been archived), a task joining it may have been reopened.
@@ -297,8 +299,8 @@
           type="button"
           :class="ui.clear()"
           title="Ask the tracker for the finished tasks again."
-          :disabled="finishedTasksStatus === 'loading'"
-          :aria-busy="finishedTasksStatus === 'loading'"
+          :disabled="finishedLoading"
+          :aria-busy="finishedLoading"
           @click="load()"
         >
           Try again

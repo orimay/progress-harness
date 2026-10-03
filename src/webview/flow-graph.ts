@@ -326,7 +326,12 @@ export interface FlowLayout {
    * whose label the canvas edge sliced in half at a tight padding. A single FRACTION has to buy
    * those ~60px on all four sides at once — which is the fat margin the reader was looking at.
    */
-  fitPadding: { bottom: string; left: string; right: string; top: string };
+  fitPadding: {
+    bottom: `${number}px`;
+    left: `${number}px`;
+    right: `${number}px`;
+    top: `${number}px`;
+  };
   /**
    * The canvas this shape needs to be drawn at `READABLE_ZOOM`, in CANVAS pixels. The component
    * gives the canvas the larger of this and the room the panel actually has, so the graph is whole
