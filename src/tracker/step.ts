@@ -2458,6 +2458,8 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     `  Moment tags limit rule to one point of task run: ${MOMENT_TAGS.map(t => `"${t}"`).join(', ')}.`,
     '    Alone, read by every task at that moment — never add "all-work" or subject synonyms to',
     '    reach more tasks ("commit your work before finishing" is "moment/end" alone).',
+    '    "Before starting" rule is "moment/start", "before completing" is "moment/end" — ONE tag',
+    '    with "/", never "moment" + "start".',
     `  Lane tags limit rule to one kind of worker: ${LANE_TAGS.map(t => `"${t}"`).join(', ')}.`,
     '    Alone, briefed to every worker of that lane ("lane/triage": "every AC names its proof");',
     '    beside subject tag, only to that lane\'s workers on tasks carrying subject.',
@@ -13322,7 +13324,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     const known = [...existing];
     for (const tag of tags) {
       const picked = pickRuleTag(tag, known);
-      if ('refused' in picked && picked.twin)
+      if ('refused' in picked && (picked.twin || picked.scopeWord))
         return promptError(
           { page: 'topic', ...tagArg, text: state.text },
           `${picked.refused} Nothing was filed.`,

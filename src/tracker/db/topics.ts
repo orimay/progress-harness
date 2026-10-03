@@ -140,8 +140,20 @@ function subjectKey(tag: string): string {
 export function pickRuleTag(
   tag: string,
   existing: readonly string[],
-): { tag: string; reused: boolean } | { refused: string; twin?: string } {
+): { tag: string; reused: boolean } | { refused: string; twin?: string; scopeWord?: true } {
   const wanted = normalizeTopicTag(tag);
+  // `moment` + `start` filed two "before starting" rules as subjects no moment page reads
+  // (at9608tsqu7dvy6c9eo9) — checked before reuse, so the stray tags cannot spread.
+  if ((GUIDANCE_MOMENTS as readonly string[]).includes(wanted))
+    return {
+      refused: `"${wanted}" is a moment, not a subject — scope the rule "moment/${wanted}", one tag.`,
+      scopeWord: true,
+    };
+  if (wanted === 'moment' || wanted === 'lane')
+    return {
+      refused: `"${wanted}" names a kind of scope, not a subject — send one of ${(wanted === 'moment' ? MOMENT_TAGS : LANE_TAGS).map(t => `"${t}"`).join(', ')}, one tag.`,
+      scopeWord: true,
+    };
   if (existing.includes(wanted) || isScopeTag(wanted)) return { tag: wanted, reused: true };
   if (wanted.startsWith('lane/'))
     return {

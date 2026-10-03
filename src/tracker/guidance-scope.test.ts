@@ -194,3 +194,45 @@ describe('scope picked on the Guidance tab', () => {
     expect(again.guidance_scope).toEqual(['lane/validate']);
   });
 });
+
+describe('moment rules land on the moment scope (at9608tsqu7dvy6c9eo9)', () => {
+  const START_RULE = 'Commit leftover work before starting\nAt start, commit what earlier runs left.';
+  const END_RULE = 'Commit your work before completing\nBefore complete, commit what this run changed.';
+  const triageRule = async (message: string, rule: object) =>
+    step({ page: 'triage', message, role: 'triage', acs: [], no_work: true, reason: 'guidance filed', rule });
+
+  it('the triage page tells "before starting" / "before completing" rules to take one moment tag', async () => {
+    const message = await captureGuidance(db, 'commit leftovers before starting, commit your work before completing');
+    const page = await step({ page: 'triage', message: shortId(message.id), role: 'triage' });
+    expect(page.out).toContain('"Before starting" rule is "moment/start", "before completing" is "moment/end"');
+  });
+
+  it('refuses "moment" + "start" and files nothing; "moment/start" and "moment/end" are filed as sent', async () => {
+    const message = await captureGuidance(db, 'commit leftovers before starting, commit your work before completing');
+    const sid = shortId(message.id);
+
+    const split = await triageRule(sid, [{ tags: ['moment', 'start'], text: START_RULE }]);
+    expect(split.code).not.toBe(0);
+    expect(await listTopicEntriesFromSource(db, message.id)).toEqual([]);
+
+    const ended = await triageRule(sid, [{ tags: ['end'], text: END_RULE }]);
+    expect(ended.code).not.toBe(0);
+
+    expect(
+      (
+        await triageRule(sid, [
+          { tags: ['moment/start'], text: START_RULE },
+          { tags: ['moment/end'], text: END_RULE },
+        ])
+      ).code,
+    ).toBe(0);
+    const filed = await listTopicEntriesFromSource(db, message.id);
+    expect(filed.map(e => e.tags)).toEqual([['moment/start'], ['moment/end']]);
+  });
+
+  it('the topic page refuses "moment" + "end" too', async () => {
+    const page = await step({ page: 'topic', tags: ['moment', 'end'], text: END_RULE });
+    expect(page.code).not.toBe(0);
+    expect((await step({ page: 'topic', tag: 'end' })).out).toContain('nothing is filed under "end"');
+  });
+});
