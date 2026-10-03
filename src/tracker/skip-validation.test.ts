@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isTestPath, skipValidation } from './skip-validation.ts';
+import { isTestPath, isWeakCheck, skipValidation } from './skip-validation.ts';
 
 /**
  * The rule that decides whether a validator is spawned at all. It is worth spelling out in tests
@@ -52,6 +52,14 @@ describe('skipping the validator', () => {
     expect(skipValidation([''], ['src/a.ts']).skip).toBe(false);
   });
 
+  it('keeps it when a check only reads text — grep -c proves a string exists, not behaviour', () => {
+    const d = skipValidation([CMD, 'grep -c "isWeakCheck" src/tracker/skip-validation.ts'], [
+      'src/tracker/step.ts',
+    ]);
+    expect(d.skip).toBe(false);
+    expect(d.reason).toContain('AC 2');
+  });
+
   it('keeps it when the change touches the tests the checks rest on — the point of the rule', () => {
     const d = skipValidation([CMD], ['src/tracker/step.ts', 'src/tracker/step.test.ts']);
     expect(d.skip).toBe(false);
@@ -64,5 +72,30 @@ describe('skipping the validator', () => {
 
   it('keeps it when there are no criteria at all', () => {
     expect(skipValidation([], ['src/a.ts']).skip).toBe(false);
+  });
+});
+
+describe('what counts as a weak check', () => {
+  it('flags commands that only search, print, count or read history', () => {
+    for (const c of [
+      'grep -c foo src/a.ts',
+      'cd /x && rg -n foo src | wc -l',
+      'test -f src/a.ts && cat src/a.ts',
+      'git diff --stat HEAD',
+      'jj log -r @',
+      'n=$(grep -c foo a.ts); test "$n" -gt 0',
+    ])
+      expect(isWeakCheck(c)).toBe(true);
+  });
+
+  it('passes commands that run the work, even mixed with reads', () => {
+    for (const c of [
+      CMD,
+      'npm run build',
+      'cd /x && npx vitest run a.test.ts | grep -q passed',
+      'node scripts/check.mjs',
+      'git commit -m x',
+    ])
+      expect(isWeakCheck(c)).toBe(false);
   });
 });

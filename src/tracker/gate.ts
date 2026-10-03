@@ -56,7 +56,7 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
  * branch. Deliberately a rough parse — it decides whether a string is worth RUNNING, and any
  * mis-split lands on "non-trivial", i.e. it lets a check through rather than refusing honest work.
  */
-function parseBranches(cmd: string): string[][] {
+export function parseBranches(cmd: string): string[][] {
   const branches: string[][] = [];
   let tokens: string[] = [];
   let cur = '';

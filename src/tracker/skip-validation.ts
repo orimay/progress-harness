@@ -1,5 +1,5 @@
 import { spawnSync } from '../shared/low-priority.ts';
-import { isNoOpCheck } from './gate.ts';
+import { isNoOpCheck, parseBranches } from './gate.ts';
 
 /**
  * WHEN THERE IS NOTHING FOR A JUDGE TO JUDGE.
@@ -12,7 +12,8 @@ import { isNoOpCheck } from './gate.ts';
  * nothing.
  *
  * THE RULE, decided without a single token:
- *   1. every acceptance criterion is answered by a RECORDED, non-trivial command, and
+ *   1. every acceptance criterion is answered by a RECORDED, non-trivial command that RUNS
+ *      something — not one that only reads text (see `isWeakCheck`), and
  *   2. none of the files this change touched is a test file.
  *
  * Rule 2 is the whole safety of rule 1. A builder that wrote the test its own work is checked by
@@ -37,6 +38,41 @@ const TEST_PATH =
 
 export function isTestPath(path: string): boolean {
   return TEST_PATH.test(path.trim());
+}
+
+/**
+ * THE WEAK-CHECK RULE: A CHECK THAT ONLY READS TEXT PROVES ALMOST NOTHING.
+ *
+ * `grep -c foo src/a.ts` can fail, so the no-op gate lets it through — but all it shows is that a
+ * string exists, not that the code behaves. 13 completions skipped the validator on checks of
+ * that shape (msg 6iav0l36nwcfkw26nzki). So a check whose every branch is an inspection tool —
+ * search, print, count, list, diff, a VCS read — answers its criterion with text the builder
+ * itself wrote, which is judgement, and keeps the validator. One branch that runs anything else
+ * (a test, a build, a script) is enough to count.
+ */
+const INSPECTION = new Set([
+  ...['ag', 'awk', 'cat', 'cmp', 'cut', 'diff', 'egrep', 'fgrep', 'file', 'find', 'grep'],
+  ...['head', 'jq', 'less', 'ls', 'more', 'nl', 'rg', 'sed', 'sort', 'stat', 'tail', 'tr'],
+  ...['uniq', 'wc', 'xargs', 'test', '[', '[['],
+  ...[':', 'cd', 'echo', 'printf', 'pwd', 'true', 'exit', 'date', 'sleep'],
+]);
+/** VCS reads: `git diff`, `jj log` — they show text, they run nothing. */
+const VCS = new Set(['git', 'jj']);
+const VCS_READS = new Set(['blame', 'diff', 'grep', 'log', 'ls-files', 'show', 'st', 'status']);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const PREFIXES = new Set(['builtin', 'command', 'env']);
+
+export function isWeakCheck(cmd: string): boolean {
+  return parseBranches(cmd).every(branch => {
+    let tokens = branch;
+    while (tokens.length > 0 && ASSIGNMENT.test(tokens[0])) tokens = tokens.slice(1);
+    while (tokens.length > 1 && PREFIXES.has(tokens[0])) tokens = tokens.slice(1);
+    const word = tokens[0]?.split('/').pop();
+    if (word === undefined) return true;
+    if (INSPECTION.has(word)) return true;
+    if (VCS.has(word)) return VCS_READS.has(tokens.find((t, i) => i > 0 && !t.startsWith('-')) ?? '');
+    return false;
+  });
 }
 
 /** Run a command for its stdout, or null when it is not installed / fails. */
@@ -86,6 +122,12 @@ export function skipValidation(
     return {
       skip: false,
       reason: `AC ${unchecked + 1} rests on judgement, not on command that can fail`,
+    };
+  const weak = checks.findIndex(c => c !== undefined && isWeakCheck(c));
+  if (weak !== -1)
+    return {
+      skip: false,
+      reason: `AC ${weak + 1} is checked by a command that only reads text, not one that runs the work`,
     };
   if (changed === null)
     return { skip: false, reason: 'no git here, so it cannot be told whether tests moved' };
