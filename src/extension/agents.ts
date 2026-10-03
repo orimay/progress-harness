@@ -116,7 +116,9 @@ export function applyWorkerUpdate(update: WorkerUpdate): BoardAgent {
     // last thing the worker itself said — the row would otherwise lose its only worker-sourced line
     // every time the host mentioned the run.
     taskId: taskId ?? previous?.taskId,
-    message: update.triageMessage ?? previous?.message,
+    // Not carried onto an ended row: a finished triage run kept quoting its message, so an idle
+    // lane read as still working on it (user report, 2026-10-03).
+    message: update.triageMessage ?? (ended ? undefined : previous?.message),
     lastStep: update.step?.page ?? previous?.lastStep,
     lastStepAt: update.step?.at ?? previous?.lastStepAt,
     // Stamped once, on the update that starts the run: `starting` is the first update a worker

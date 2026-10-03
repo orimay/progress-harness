@@ -259,3 +259,17 @@ describe('a tracker write on a held task counts as the worker talking', () => {
     expect(liveAgents()[0].lastStepAt).toBeUndefined();
   });
 });
+
+/** User report, 2026-10-03: "lane shows task, even though it's not working on anything". */
+describe('worker registry — an ended triage row quotes no message', () => {
+  it.each(['returned', 'failed'] as const)('drops the message on a %s update', (state) => {
+    const triageMessage = { id: 'message:h2e', text: 'any findings must be child tasks' };
+    applyWorkerUpdate({ agent: 'worker-triage', lane: 'triage', state: 'starting', message: 'spawning', triageMessage });
+    applyWorkerUpdate({ agent: 'worker-triage', lane: 'triage', state: 'working', message: 'filing a task' });
+    expect(liveAgents()[0].message).toEqual(triageMessage);
+
+    applyWorkerUpdate({ agent: 'worker-triage', lane: 'triage', state, message: 'done (12s)' });
+    expect(liveAgents()[0]).toMatchObject({ alive: false, briefed: 'done (12s)' });
+    expect(liveAgents()[0].message).toBeUndefined();
+  });
+});
