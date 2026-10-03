@@ -1999,6 +1999,10 @@ function vacuous(text: string): boolean {
   return VACUOUS_VERIFICATION.has(normalized);
 }
 
+/** A failure explained away as chance — the word a validator's verdict may use only with a logged
+ *  reason (the complete page's flake gate). */
+const FLAKE = /\bflak(e|es|ed|y|iness)\b/i;
+
 /** The reason this per-AC entry does not count as a verification, or undefined if it does. */
 function acCheckProblem(entry: AcCheck): string | undefined {
   const checked = (entry.checked ?? '').trim();
@@ -6858,6 +6862,27 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         'and leaves this task completable. Then come back to complete.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
+  }
+  // ─── A validator's "flake" needs a recorded reason ─────────────────────────────────────────
+  // Measured 2026-10-03 (msg 6iav0l36): a validator saw a test fail, could not reproduce it, and
+  // passed the task calling it "a flake". Unexplained, that word turns any red run into a pass.
+  // The reason has to be in the work log as a [finding] naming the flake, where the next reader
+  // can weigh it; a verdict that cannot give one is a reject.
+  if (task.state === 'validating') {
+    const prose = [
+      state.evidence,
+      ...[...verified.values()].flatMap(c => [c.checked, c.result]),
+    ].join('\n');
+    const reasoned = (task.work_log ?? []).some(e => e.includes('[finding]') && FLAKE.test(e));
+    if (FLAKE.test(prose) && !reasoned) {
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: this verdict calls a failure a flake, and no reason for that is recorded.`,
+        `Log why first, then re-send: {"page":"progress","task":"${sid}","text":"[finding] flake: <test> — <why it is not this task: fails on parent commit too / N re-runs, which failed>"}.\n` +
+          `No reason you can name? Failure counts: {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<test> failed: <what it printed>"}],"reason":"<one line>"}.`,
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+    }
   }
   // Model-proof gate: a `check` command must be supplied AND pass. Prose can be faked; a passing
   // command cannot. See gate.ts. (msg g26av6u0: guardrails "regardless of how dumb the agent".)

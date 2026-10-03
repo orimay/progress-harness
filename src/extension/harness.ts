@@ -798,6 +798,18 @@ async function briefText(
           'Work log holds progress AND worker\'s findings/decisions ("[finding] ..." / "[decision] ...") — read before judging apparent gap; recorded decision may explain why missing-looking change is not.',
           'AFTER EACH REAL CHUNK, record what you established — killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"}. Append-only.',
           'Every criterion genuinely met: send completion ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — this second completion moves task "validating" → done, recorded as independent claim beside worker\'s. Nothing else marks it done.',
+          // Measured 2026-10-03 (msg 6iav0l36): 4 of 5 validator completions were refused, first
+          // for no "check", then for no per-criterion results — the brief never said either was
+          // required, so each run learned it from the refusal.
+          'Completion REQUIRES all three, else refused: "evidence" (prose), "check" (shell cmd, exit 0 = done; guide runs it), "acChecks" — ONE entry per criterion, own "checked" (what you ran/read) and own "result" (what came back; no two alike):\n' +
+            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>"}]}',
+          // Same analysis: a validator ran `npm run build`, which copies the bundle into the
+          // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
+          // refuses under HARNESS_WORKER=validate; this line saves the round trip.
+          'NO BUILD THAT INSTALLS: never run `npm run build` in progress-harness (it syncs installed extension the user runs) — refused for validators. Read, test, typecheck only.',
+          // Same analysis: a validator saw a test fail, could not reproduce it, and passed calling
+          // it "a flake". `complete` on a validating task refuses that word without a logged reason.
+          'Test failed, then passed on re-run? Not a pass by itself. Call it flake ONLY with reason logged first — {"page":"progress","task":"<id>","text":"[finding] flake: <test> — <why not this task: fails on parent commit too / N re-runs, which failed>"}. Cannot say why = reject.',
           // USER RULING, 2026-09-17: unfinished work is not a question. A validator that finds a
           // gap and asks the user about it parks the task on a human for something no human has to
           // decide — and if the finding is WRONG (one of the three that produced this ruling was:
