@@ -1762,123 +1762,6 @@
         </CollapsibleSection>
       </template>
 
-      <!-- THE CONTEXT ADDED SINCE THIS TASK WAS FILED, and it is here among the scannable
-           sections rather than at the bottom on purpose: a note is the NEWEST thing on the card —
-           a correction, a constraint, a finding — and it was the one part of a task the board
-           showed nowhere at all (user report, 2026-09-21). Oldest first, numbered exactly as the
-           tracker numbers them in a terminal, so a number means the same thing in both places. -->
-      <template v-if="props.task.notes?.length">
-        <CollapsibleSection
-          :label="`Context added (${props.task.notes.length})`"
-          :title="NOTES_TITLE"
-        >
-          <ol :class="ui.noteList()">
-            <li
-              v-for="(entry, i) in props.task.notes"
-              :key="i"
-              :class="ui.noteItem({ retired: !!entry.supersededBy })"
-            >
-              <div :class="ui.noteHead()">
-                <span
-                  :class="ui.noteIndex()"
-                  :title="noteIndexTitle(i, props.task.notes.length)"
-                  >{{ i + 1 }}</span
-                >
-                <span
-                  :class="ui.noteId()"
-                  :title="noteHandleTitle(entry.id)"
-                  >{{ entry.id }}</span
-                >
-                <span
-                  v-if="entry.supersededBy"
-                  :class="ui.pill({ tone: 'fault' })"
-                  :title="noteRetiredTitle(entry.supersededBy)"
-                  >retired — superseded by {{ entry.supersededBy }}</span
-                >
-                <span
-                  v-else-if="entry.measuredThen"
-                  :class="ui.pill({ tone: 'open' })"
-                  :title="NOTE_MEASURED_THEN_TITLE"
-                  >measured then</span
-                >
-                <span
-                  v-if="editingNote !== entry.id"
-                  :class="ui.noteActions()"
-                >
-                  <button
-                    type="button"
-                    :class="ui.noteAction()"
-                    :disabled="noteEditBusy(entry.id)"
-                    :aria-busy="noteEditBusy(entry.id)"
-                    :title="noteEditBusy(entry.id) ? BUSY_TITLE : 'Rewrite this note'"
-                    :aria-label="`Edit context note ${i + 1}`"
-                    @click="startEdit(entry.id, entry.text)"
-                  >
-                    {{ noteEditBusy(entry.id) ? 'Saving…' : 'Edit' }}
-                  </button>
-                  <button
-                    type="button"
-                    :class="ui.noteRemove()"
-                    :disabled="noteRemoveBusy(entry.id)"
-                    :aria-busy="noteRemoveBusy(entry.id)"
-                    :title="
-                      noteRemoveBusy(entry.id)
-                        ? BUSY_TITLE
-                        : 'Remove this note from the task — you are asked to confirm first'
-                    "
-                    :aria-label="`Remove context note ${i + 1}`"
-                    @click="removeNote(entry.id)"
-                  >
-                    {{ noteRemoveBusy(entry.id) ? 'Removing…' : 'Remove' }}
-                  </button>
-                </span>
-              </div>
-              <div
-                v-if="editingNote === entry.id"
-                :class="ui.noteRow()"
-              >
-                <textarea
-                  ref="editBox"
-                  v-model="editText"
-                  :class="ui.noteBox()"
-                  rows="1"
-                  style="min-height: 34px; max-height: 160px"
-                  :aria-label="`Edit context note ${i + 1}`"
-                  :title="`${chord} saves, Escape cancels.`"
-                  @input="growEditBox"
-                  @keydown="onEditKeydown($event, entry.id, entry.text)"
-                />
-                <button
-                  type="button"
-                  :class="ui.noteSend()"
-                  :disabled="noteEditBusy(entry.id)"
-                  :aria-busy="noteEditBusy(entry.id)"
-                  :title="noteEditBusy(entry.id) ? BUSY_TITLE : `Save the rewritten note. ${chord} saves too.`"
-                  :aria-label="`Save context note ${i + 1}`"
-                  @click="saveEdit(entry.id, entry.text)"
-                >
-                  Save
-                </button>
-                <button
-                  type="button"
-                  :class="ui.noteAction()"
-                  title="Keep the note as it was. Escape cancels too."
-                  :aria-label="`Cancel editing context note ${i + 1}`"
-                  @click="cancelEdit"
-                >
-                  Cancel
-                </button>
-              </div>
-              <div
-                v-else
-                :class="ui.prose({ retired: !!entry.supersededBy })"
-                v-html="renderMarkdown(entry.text)"
-              />
-            </li>
-          </ol>
-        </CollapsibleSection>
-      </template>
-
       <!-- WHAT THE WORKERS LOGGED — every progress, finding and decision line, whole, oldest
            first: the log a resuming worker and the validator read. Folded because it grows with
            every run (user report, 2026-09-25: none of it was visible on the card). -->
@@ -2100,6 +1983,125 @@
         </div>
         <SelectionToggle class="mt-1" />
       </div>
+
+      <!-- THE CONTEXT ADDED SINCE THIS TASK WAS FILED, DIRECTLY BELOW THE BOX THAT ADDS IT.
+           A note is the NEWEST thing on the card — a correction, a constraint, a finding — and it
+           was the one part of a task the board showed nowhere at all (user report, 2026-09-21).
+           USER, 2026-10-03: _"context added and add context must live together"_ — a note sent
+           shows up right beside the box that sent it, and the attachments keep their place
+           directly above the box. Oldest first, numbered exactly as the tracker numbers them in a
+           terminal, so a number means the same thing in both places. -->
+      <template v-if="props.task.notes?.length">
+        <CollapsibleSection
+          :label="`Context added (${props.task.notes.length})`"
+          :title="NOTES_TITLE"
+        >
+          <ol :class="ui.noteList()">
+            <li
+              v-for="(entry, i) in props.task.notes"
+              :key="i"
+              :class="ui.noteItem({ retired: !!entry.supersededBy })"
+            >
+              <div :class="ui.noteHead()">
+                <span
+                  :class="ui.noteIndex()"
+                  :title="noteIndexTitle(i, props.task.notes.length)"
+                  >{{ i + 1 }}</span
+                >
+                <span
+                  :class="ui.noteId()"
+                  :title="noteHandleTitle(entry.id)"
+                  >{{ entry.id }}</span
+                >
+                <span
+                  v-if="entry.supersededBy"
+                  :class="ui.pill({ tone: 'fault' })"
+                  :title="noteRetiredTitle(entry.supersededBy)"
+                  >retired — superseded by {{ entry.supersededBy }}</span
+                >
+                <span
+                  v-else-if="entry.measuredThen"
+                  :class="ui.pill({ tone: 'open' })"
+                  :title="NOTE_MEASURED_THEN_TITLE"
+                  >measured then</span
+                >
+                <span
+                  v-if="editingNote !== entry.id"
+                  :class="ui.noteActions()"
+                >
+                  <button
+                    type="button"
+                    :class="ui.noteAction()"
+                    :disabled="noteEditBusy(entry.id)"
+                    :aria-busy="noteEditBusy(entry.id)"
+                    :title="noteEditBusy(entry.id) ? BUSY_TITLE : 'Rewrite this note'"
+                    :aria-label="`Edit context note ${i + 1}`"
+                    @click="startEdit(entry.id, entry.text)"
+                  >
+                    {{ noteEditBusy(entry.id) ? 'Saving…' : 'Edit' }}
+                  </button>
+                  <button
+                    type="button"
+                    :class="ui.noteRemove()"
+                    :disabled="noteRemoveBusy(entry.id)"
+                    :aria-busy="noteRemoveBusy(entry.id)"
+                    :title="
+                      noteRemoveBusy(entry.id)
+                        ? BUSY_TITLE
+                        : 'Remove this note from the task — you are asked to confirm first'
+                    "
+                    :aria-label="`Remove context note ${i + 1}`"
+                    @click="removeNote(entry.id)"
+                  >
+                    {{ noteRemoveBusy(entry.id) ? 'Removing…' : 'Remove' }}
+                  </button>
+                </span>
+              </div>
+              <div
+                v-if="editingNote === entry.id"
+                :class="ui.noteRow()"
+              >
+                <textarea
+                  ref="editBox"
+                  v-model="editText"
+                  :class="ui.noteBox()"
+                  rows="1"
+                  style="min-height: 34px; max-height: 160px"
+                  :aria-label="`Edit context note ${i + 1}`"
+                  :title="`${chord} saves, Escape cancels.`"
+                  @input="growEditBox"
+                  @keydown="onEditKeydown($event, entry.id, entry.text)"
+                />
+                <button
+                  type="button"
+                  :class="ui.noteSend()"
+                  :disabled="noteEditBusy(entry.id)"
+                  :aria-busy="noteEditBusy(entry.id)"
+                  :title="noteEditBusy(entry.id) ? BUSY_TITLE : `Save the rewritten note. ${chord} saves too.`"
+                  :aria-label="`Save context note ${i + 1}`"
+                  @click="saveEdit(entry.id, entry.text)"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  :class="ui.noteAction()"
+                  title="Keep the note as it was. Escape cancels too."
+                  :aria-label="`Cancel editing context note ${i + 1}`"
+                  @click="cancelEdit"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div
+                v-else
+                :class="ui.prose({ retired: !!entry.supersededBy })"
+                v-html="renderMarkdown(entry.text)"
+              />
+            </li>
+          </ol>
+        </CollapsibleSection>
+      </template>
 
       <div :class="ui.footer()">
         <span
