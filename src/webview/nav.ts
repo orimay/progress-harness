@@ -7,9 +7,8 @@
  * the component that owns the tabs: a worker row on the Board and a line in the activity feed both
  * say "open the task this is about", and neither is a child of the tab strip.
  *
- * The open tab is PER FOLDER: switching folders shows the tab that folder was last on
- * (`showFolder`), and the host keeps each folder's tab so a reloaded window reopens on it. The
- * focused task is session-scoped.
+ * The open tab, and the task a link opened, are PER FOLDER: switching folders shows the ones that
+ * folder was last on (`showFolder`), and the host keeps them so a reloaded window reopens there.
  */
 import { ref } from 'vue';
 
@@ -38,26 +37,29 @@ export function openTab(tab: TabName): void {
   activeTab.value = tab;
 }
 
-/** The tab each folder was last on, this session — ahead of the host's stored one, which only
- *  arrives with its next push. */
-const tabByFolder = new Map<string, TabName>();
+/** Where each folder was last, this session — its tab and the task a link opened in it — ahead of
+ *  the host's stored one, which only arrives with its next push. */
+const placeByFolder = new Map<string, { tab: TabName; task: null | string }>();
 let shownFolder: string | undefined;
 
 /**
- * The board now shows `root`: open the tab that folder was last on — this session's pick, else
- * `stored` (the host's, kept across a reload), else the Board.
+ * The board now shows `root`: open the tab and linked task that folder was last on — this
+ * session's, else `stored` (the host's, kept across a reload), else the Board.
  */
-export function showFolder(root: string, stored?: string): void {
+export function showFolder(root: string, stored?: { view?: string; task?: string }): void {
   if (root === shownFolder) return;
-  if (shownFolder !== undefined) tabByFolder.set(shownFolder, activeTab.value);
+  if (shownFolder !== undefined) placeByFolder.set(shownFolder, { tab: activeTab.value, task: focusedTaskId.value });
   shownFolder = root;
-  const known = (TAB_NAMES as readonly string[]).includes(stored ?? '') ? (stored as TabName) : 'board';
-  openTab(tabByFolder.get(root) ?? known);
+  const view = stored?.view ?? '';
+  const known = (TAB_NAMES as readonly string[]).includes(view) ? (view as TabName) : 'board';
+  const place = placeByFolder.get(root) ?? { tab: known, task: stored?.task ?? null };
+  activeTab.value = place.tab;
+  focusedTaskId.value = place.tab === 'tasks' ? place.task : null;
 }
 
 /** Forget every folder's tab — for tests. */
 export function resetFolderTabs(): void {
-  tabByFolder.clear();
+  placeByFolder.clear();
   shownFolder = undefined;
   activeTab.value = 'board';
   focusedTaskId.value = null;

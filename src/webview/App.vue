@@ -25,7 +25,7 @@
   import { acceptGuidance } from './guidance';
   import { busySubject } from './in-flight';
   import { acceptLinkedTask } from './linked-task';
-  import { activeTab, openTab, showFolder, type TabName } from './nav';
+  import { activeTab, focusedTaskId, openTab, showFolder, type TabName } from './nav';
   import { STATUS_PILL, STATUS_TEXT } from './status-palette';
   import { handleTaskRefClick } from './task-refs';
   import { HEADER_PILL_TITLE, isReady, NAV_TABS, tabBadge, type Tone } from './useBoard';
@@ -160,19 +160,20 @@
     else if (receivedSnapshot.value && !board.value.trackerPending) boardReady.value = true;
   });
 
-  // Each folder keeps its own view tab: a switch opens the one it was last on, and a pick is sent
-  // to the host so a reload reopens there.
+  // Each folder keeps its own view tab and the task a link opened in it: a switch opens the ones it
+  // was last on, and a change is sent to the host so a reload reopens there.
   const shownFolder = computed(() => board.value.tabs?.find(t => t.active));
   watch(
     () => shownFolder.value?.root,
     root => {
-      if (root) showFolder(root, shownFolder.value?.view);
+      if (root) showFolder(root, shownFolder.value);
     },
     { immediate: true },
   );
-  watch(activeTab, view => {
+  watch([activeTab, focusedTaskId], ([view, task]) => {
     const folder = shownFolder.value;
-    if (folder && folder.view !== view) send({ type: 'setFolderView', root: folder.root, view });
+    if (folder && (folder.view !== view || (folder.task ?? null) !== task))
+      send({ type: 'setFolderView', root: folder.root, view, ...(task ? { task } : {}) });
   });
 
   const retryBoot = () => {

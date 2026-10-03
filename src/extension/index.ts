@@ -1519,7 +1519,7 @@ async function runIntent(
       return renameFolderTab(msg.root, msg.name);
     // No push: the webview already shows the view it reports; the stored one is for a reload.
     case 'setFolderView':
-      return tabs().setView(msg.root, msg.view);
+      return tabs().setView(msg.root, msg.view, msg.task);
     case 'signInAccount':
       return signInAccount(msg.accountId);
     case 'stopOtherSessions':

@@ -21,12 +21,14 @@ export const OPEN_TABS_KEY = 'progressHarness.openTabs';
 export const ACTIVE_TAB_KEY = 'progressHarness.trackerRoot';
 
 /** One tab as stored. `name` is present only when the user set one; `preview` only while the tab
- *  is not pinned yet; `view` only once the user has picked a view tab in it. */
+ *  is not pinned yet; `view` only once the user has picked a view tab in it; `task` only while a
+ *  task a link opened is shown in it. */
 export interface StoredTab {
   root: string;
   name?: string;
   preview?: true;
   view?: string;
+  task?: string;
 }
 
 /** The slice of `vscode.Memento` this needs. */
@@ -66,14 +68,14 @@ export interface TabStatus {
 }
 
 /** Stored tabs as read back — anything that is not `{ root: string, name?: string, preview?: true,
- *  view?: string }` is dropped, and a folder listed twice keeps its first place. */
+ *  view?: string, task?: string }` is dropped, and a folder listed twice keeps its first place. */
 function readStored(value: unknown): StoredTab[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const out: StoredTab[] = [];
   for (const item of value) {
     if (typeof item !== 'object' || item === null) continue;
-    const { root, name, preview, view } = item as Record<string, unknown>;
+    const { root, name, preview, view, task } = item as Record<string, unknown>;
     if (typeof root !== 'string' || !root.trim() || seen.has(root)) continue;
     seen.add(root);
     out.push({
@@ -81,6 +83,7 @@ function readStored(value: unknown): StoredTab[] {
       ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}),
       ...(preview === true ? { preview } : {}),
       ...(typeof view === 'string' && view ? { view } : {}),
+      ...(typeof task === 'string' && task ? { task } : {}),
     });
   }
   return out;
@@ -190,11 +193,15 @@ export class FolderTabs {
     await this.saveList();
   }
 
-  /** Remember the view tab a folder is on. A folder that is not a tab, or is already on it, is
-   *  left as it is. */
-  public async setView(root: string, view: string): Promise<void> {
-    if (!this.tabs.some(t => t.root === root && t.view !== view)) return;
-    this.tabs = this.tabs.map(t => (t.root === root ? { ...t, view } : t));
+  /** Remember the view tab a folder is on, and the task a link opened in it. A folder that is not a
+   *  tab, or is already there, is left as it is. */
+  public async setView(root: string, view: string, task?: string): Promise<void> {
+    if (!this.tabs.some(t => t.root === root && (t.view !== view || t.task !== task))) return;
+    this.tabs = this.tabs.map(t => {
+      if (t.root !== root) return t;
+      const { task: _drop, ...rest } = t;
+      return { ...rest, view, ...(task ? { task } : {}) };
+    });
     await this.saveList();
   }
 
@@ -207,6 +214,7 @@ export class FolderTabs {
       preview: t.preview === true,
       active: t.root === this.activeRoot,
       ...(t.view ? { view: t.view } : {}),
+      ...(t.task ? { task: t.task } : {}),
       ...statusOf(t.root),
     }));
   }

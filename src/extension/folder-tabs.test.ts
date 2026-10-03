@@ -217,6 +217,22 @@ describe("a folder's view tab", () => {
       [b, 'findings'],
     ]);
   });
+
+  it('keeps the task a link opened in a folder across a reload, and drops it once the folder moves on', async () => {
+    const [a, b] = [1, 2].map(() => folder({ tracker: true }));
+    const before = host();
+    const tabs = FolderTabs.restore(before, a);
+    await tabs.add(b);
+    await tabs.setView(a, 'tasks', 'abc123');
+    await tabs.setView(b, 'tasks', 'def456');
+    await tabs.setView(b, 'tasks');
+
+    const reloaded = FolderTabs.restore(host(before.state), a);
+    expect(reloaded.views(idle).map(t => [t.root, t.view, t.task])).toEqual([
+      [a, 'tasks', 'abc123'],
+      [b, 'tasks', undefined],
+    ]);
+  });
 });
 
 describe('a window reload', () => {
