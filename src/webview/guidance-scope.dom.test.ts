@@ -132,7 +132,7 @@ describe('scope on the Guidance tab', () => {
   });
 
   it('edits an entry\'s scope beside its subject tags', async () => {
-    const rule = within(screen.getByRole('list', { name: 'Rules under checks' }))
+    const rule = within(screen.getByRole('list', { name: 'Rules under lane/validate' }))
       .getAllByRole('listitem')
       .find(li => li.getAttribute('data-guidance-id') === 'tvalid1')!;
     await fireEvent.click(within(rule).getByRole('button', { name: 'Edit' }));
@@ -198,7 +198,7 @@ describe('scope on the Guidance tab', () => {
     };
 
     it('an edit with no rule below the title sends the title alone', async () => {
-      const form = await editForm('Rules under checks', 'tvalid1', 'Rerun every check you are shown');
+      const form = await editForm('Rules under lane/validate', 'tvalid1', 'Rerun every check you are shown');
       await fireEvent.update(within(form).getByLabelText('Title'), 'We strive for the best UI ever possible');
       await fireEvent.update(within(form).getByLabelText('Rule'), '');
       await fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
@@ -227,7 +227,7 @@ describe('scope on the Guidance tab', () => {
     });
 
     it('scope without subject tags, and subject tags without scope, both save', async () => {
-      let form = await editForm('Rules under checks', 'tvalid1', 'Rerun every check you are shown');
+      let form = await editForm('Rules under lane/validate', 'tvalid1', 'Rerun every check you are shown');
       await fireEvent.update(within(form).getByLabelText('This rule\'s tags, comma-separated'), '');
       await fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
       expect(posted.at(-1)).toMatchObject({ type: 'editGuidance', entryId: 'tvalid1', tags: ['lane/validate'] });
@@ -235,7 +235,7 @@ describe('scope on the Guidance tab', () => {
       await nextTick();
       await nextTick();
 
-      form = await editForm('Rules under checks', 'tvalid1', 'Rerun every check you are shown');
+      form = await editForm('Rules under lane/validate', 'tvalid1', 'Rerun every check you are shown');
       await fireEvent.click(within(within(form).getByRole('group', { name: 'Where it applies' })).getByLabelText('Validators'));
       await fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
       expect(posted.at(-1)).toMatchObject({ type: 'editGuidance', entryId: 'tvalid1', tags: ['checks'] });

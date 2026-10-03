@@ -88,7 +88,12 @@ describe('the Guidance tab', () => {
     expect(rules[1].textContent).toContain('The reason says why.');
   });
 
-  it('lists an entry filed under two tags under each of them, naming only the other tag', async () => {
+  it('shows every group open, without a click', () => {
+    for (const tag of ['mobile-app/ui', 'tracker/topic-index'])
+      expect(tagRow(tag)!.querySelector('details')!.open, tag).toBe(true);
+  });
+
+  it('shows an entry filed under two tags in full under the first, and points there from the other', async () => {
     const both: BoardGuidanceEntry = {
       id: 'tboth01',
       tags: ['mobile-app/ui', 'a11y'],
@@ -97,14 +102,22 @@ describe('the Guidance tab', () => {
     acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, both] });
     await nextTick();
 
-    for (const [tag, other] of [['a11y', 'mobile-app/ui'], ['mobile-app/ui', 'a11y']]) {
-      const rule = within(screen.getByRole('list', { name: `Rules under ${tag}` }))
-        .getAllByRole('listitem')
-        .find(li => li.getAttribute('data-guidance-id') === 'tboth01');
-      expect(rule, tag).toBeDefined();
-      const tags = within(rule!).getByRole('list', { name: 'Also under, for Touch targets are 44px or larger' });
-      expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual(['Also under', other]);
-    }
+    const rule = within(screen.getByRole('list', { name: 'Rules under a11y' }))
+      .getAllByRole('listitem')
+      .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
+    expect(rule.textContent).toContain('Every tappable control is at least 44 by 44 pixels.');
+    const tags = within(rule).getByRole('list', { name: 'Also under, for Touch targets are 44px or larger' });
+    expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual(['Also under', 'mobile-app/ui']);
+
+    const rulesUnderUi = within(screen.getByRole('list', { name: 'Rules under mobile-app/ui' })).getAllByRole('listitem');
+    expect(rulesUnderUi.some(li => li.getAttribute('data-guidance-id') === 'tboth01')).toBe(false);
+    const pointer = within(screen.getByRole('list', { name: 'Also under mobile-app/ui, shown in full above' }))
+      .getAllByRole('listitem')
+      .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
+    expect(pointer.textContent).toContain('Touch targets are 44px or larger');
+    expect(pointer.textContent).toContain('shown in full under a11y');
+    expect(pointer.textContent).not.toContain('Every tappable control');
+    expect(within(pointer).queryAllByRole('button')).toEqual([]);
     const single = within(screen.getByRole('list', { name: 'Rules under mobile-app/ui' }))
       .getAllByRole('listitem')
       .find(li => li.getAttribute('data-guidance-id') === 't3iuo3i')!;
@@ -113,17 +126,15 @@ describe('the Guidance tab', () => {
     expect(tagRow('mobile-app/ui')!.querySelector('summary')!.textContent).toContain('2 rules');
   });
 
-  it('asks to confirm a multi-tag removal only under the tag it was clicked in', async () => {
+  it('asks to confirm a multi-tag removal once, where the rule shows in full', async () => {
     const both: BoardGuidanceEntry = { id: 'tboth01', tags: ['mobile-app/ui', 'a11y'], text: 'Touch targets\n44px.' };
     acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, both] });
     await nextTick();
-    const under = (tag: string) =>
-      within(screen.getByRole('list', { name: `Rules under ${tag}` }))
-        .getAllByRole('listitem')
-        .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
-    await fireEvent.click(within(under('a11y')).getByRole('button', { name: 'Remove' }));
-    expect(within(under('a11y')).getByRole('button', { name: 'Remove for good' })).toBeTruthy();
-    expect(within(under('mobile-app/ui')).queryByRole('button', { name: 'Remove for good' })).toBeNull();
+    const rule = within(screen.getByRole('list', { name: 'Rules under a11y' }))
+      .getAllByRole('listitem')
+      .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
+    await fireEvent.click(within(rule).getByRole('button', { name: 'Remove' }));
+    expect(screen.getAllByRole('button', { name: 'Remove for good' })).toHaveLength(1);
   });
 
   it('sends free-form words for an agent to split, shows them waiting, then lists the filed rule', async () => {

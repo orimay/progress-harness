@@ -12,10 +12,12 @@
     filterGuidance,
     GUIDANCE_SCOPES,
     type GuidanceFilter,
+    type GuidanceGroup,
     groupGuidance,
     guidanceEntries,
     guidanceFailure,
     guidanceStatus,
+    homeGroups,
     loadGuidance,
     ruleText,
     scopeLabel,
@@ -68,6 +70,11 @@
     { value: 'subject', label: SUBJECT_SCOPE.label, hint: SUBJECT_SCOPE.hint },
   ];
   const groups = computed(() => groupGuidance(filterGuidance(guidanceEntries.value, filter.value)));
+  const home = computed(() => homeGroups(groups.value));
+  /** A group's entries shown in full here, and those shown in full under an earlier group. */
+  const ownEntries = (g: GuidanceGroup) => g.entries.filter(e => home.value.get(e.id) === g.tag);
+  const elsewhereEntries = (g: GuidanceGroup) => g.entries.filter(e => home.value.get(e.id) !== g.tag);
+  const groupLabel = (tag: string) => scopeLabel(tag) ?? tag;
 
   const draft = ref('');
   /** Scope tags picked for the guidance being written; none = the agent files it by subject. */
@@ -255,6 +262,7 @@
       entryTags: 'flex flex-wrap gap-1',
       tag: 'text-[10px] font-mono text-zinc-300 bg-zinc-800 rounded px-1.5 py-0.5',
       alsoUnder: 'text-[10px] text-zinc-450 py-0.5',
+      elsewhere: 'flex items-baseline gap-2 rounded-lg bg-zinc-950/30 px-3 py-1.5',
       entryBody: `text-xs text-zinc-300 whitespace-pre-wrap ${PROSE_MEASURE}`,
       actions: 'flex items-center gap-2',
       remove: `${BTN.destructive} rounded-md text-[11px] px-2 py-1`,
@@ -448,7 +456,10 @@
           :key="g.tag"
           :data-guidance-tag="g.tag"
         >
-          <details :class="ui.group()">
+          <details
+            :class="ui.group()"
+            open
+          >
             <summary :class="ui.summary()">
               <span
                 :class="ui.tagName({ scope: !!scopeLabel(g.tag) })"
@@ -598,7 +609,7 @@
               :class="ui.entries()"
             >
               <li
-                v-for="e in g.entries"
+                v-for="e in ownEntries(g)"
                 :key="e.id"
                 :class="ui.entry()"
                 :data-guidance-id="e.id"
@@ -827,6 +838,22 @@
                     </button>
                   </template>
                 </div>
+              </li>
+            </ul>
+            <ul
+              v-if="elsewhereEntries(g).length > 0"
+              :aria-label="`Also under ${g.tag}, shown in full above`"
+              :class="ui.entries()"
+            >
+              <li
+                v-for="e in elsewhereEntries(g)"
+                :key="e.id"
+                :class="ui.elsewhere()"
+                :data-guidance-id="e.id"
+                :title="`Read, edit or remove it under “${groupLabel(home.get(e.id)!)}”.`"
+              >
+                <span :class="ui.entryTitle()">{{ entryTitle(e) }}</span>
+                <span :class="ui.alsoUnder()">shown in full under {{ groupLabel(home.get(e.id)!) }}</span>
               </li>
             </ul>
           </details>
