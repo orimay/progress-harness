@@ -767,9 +767,13 @@
       });
     const deferred = props.task.deferred;
     if (deferred) {
-      const until = deferred.until
-        ? new Date(deferred.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : undefined;
+      // A time alone reads as today: a deferral to 09:00 two days out looked overdue at 10:52.
+      const at = deferred.until ? new Date(deferred.until) : undefined;
+      const until = at?.toLocaleString([], {
+        ...(at.toDateString() === new Date().toDateString() ? {} : { month: 'short', day: 'numeric' }),
+        hour: '2-digit',
+        minute: '2-digit',
+      });
       const when = [until ? `until ${until}` : '', deferred.on ? `on ${deferred.on}` : '']
         .filter(Boolean)
         .join(' and ');

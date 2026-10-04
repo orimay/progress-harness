@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArgvKind } from './argv.ts';
+import { readBoard } from './db/board-read.ts';
 import { createMemDb } from './db/engine.ts';
 import { getTask, insertTask, listDeferred, nextLeaf, resumeTask, setTaskState } from './db/tasks.ts';
 import { shortId } from './display.ts';
@@ -66,6 +67,28 @@ describe('defer page', () => {
     const until = new Date(Date.now() - 1_000).toISOString();
     await step(db, { page: 'defer', task: shortId(task.id), until, reason: 'x', next: 'n' });
     expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
+  });
+
+  /**
+   * USER REPORT (msg 295y5cw8kalthwl7tgo8): a task deferred until a time must come back on its
+   * own once that time passes, in its original place, with nobody touching it.
+   */
+  it('serves a task again in its original order once its deferral expires, with no other write', async () => {
+    const titles = ['First', 'Second', 'Third'];
+    const tasks = [];
+    for (const title of titles) tasks.push(await insertTask(db, { title, summary: title }, { embedding: ZERO_EMBEDDING }));
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    await step(db, { page: 'defer', task: shortId(tasks[0].id), until, reason: 'x', next: 'n' });
+    expect((await nextLeaf(db))?.title).toBe('Second');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 2 * 3_600_000);
+      expect((await nextLeaf(db))?.title).toBe('First');
+      expect((await readBoard(db)).serveOrder.order).toEqual(tasks.map(t => t.id.toString()));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('holds a task deferred on a condition until it is cleared', async () => {

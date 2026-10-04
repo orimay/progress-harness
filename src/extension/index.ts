@@ -5976,6 +5976,8 @@ async function tendDeferred(s: FolderSession): Promise<void> {
         deferWakes.delete(s.root);
         if (s.closed) return;
         retryLanes(s);
+        // The board's deferral badge and order were read before the time passed.
+        void queueSnapshotPush();
         void tendDeferred(s);
       }, wait),
     );
