@@ -39,6 +39,7 @@ describe('readFinishedTasks', () => {
     expect(origins.get(child.id.toString())).toBe('user');
     expect(origins.get(byClaude.id.toString())).toBe('claude');
     expect(tasks.find(t => t.title === 'child')?.parent?.toString()).toBe(userParent.id.toString());
+    expect(tasks.find(t => t.title === 'child')?.created_at?.toString()).toBe(child.created_at.toString());
   });
 
   it('gives a done child of a LIVE user task the user origin', async () => {

@@ -1446,6 +1446,8 @@ export interface BoardFinishedTask {
   id: string;
   ask: string;
   summary?: string;
+  /** ISO stamp of when it was filed. */
+  createdAt?: string;
   /** ISO stamp of when it entered `done`. For a task finished before the tracker recorded that, its
    *  last write — normally the completion itself. */
   completedAt?: string;

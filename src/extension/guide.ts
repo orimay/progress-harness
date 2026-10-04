@@ -378,6 +378,7 @@ function finishedTaskOf(task: FinishedTaskRow, origins: Map<string, 'claude' | '
     origin: origins.get(task.id.toString()) ?? 'claude',
   };
   if (task.summary) row.summary = task.summary;
+  if (task.created_at) row.createdAt = task.created_at.toString();
   const completedAt = completionOf(task);
   if (completedAt) row.completedAt = completedAt;
   if (task.parent) row.parent = shortId(task.parent);

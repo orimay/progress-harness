@@ -62,7 +62,14 @@ const snapshot: BoardSnapshot = {
 };
 const finished: BoardFinishedTask[] = [
   { id: 'old', ask: 'Rename a helper', origin: 'claude', completedAt: '2026-08-01T00:00:00Z' },
-  { id: 'new', ask: 'Tidy the docs', origin: 'claude', completedAt: '2026-09-25T00:00:00Z', parent: 'old' },
+  {
+    id: 'new',
+    ask: 'Tidy the docs',
+    origin: 'claude',
+    createdAt: '2026-09-22T00:00:00Z',
+    completedAt: '2026-09-25T00:00:00Z',
+    parent: 'old',
+  },
 ];
 
 const rows = () =>
@@ -93,6 +100,19 @@ afterEach(() => {
 describe('the All tasks tab', () => {
   it('lists unfinished tasks first, then done ones by completion date, newest first', () => {
     expect(rows()).toEqual(['live1', 'live2', 'new', 'old']);
+  });
+
+  it('shows when each task was logged, and when each done one was completed', () => {
+    const times = (id: string) => [...document.querySelectorAll(`li[data-task-id="${id}"] time`)];
+    const stamps = (id: string) => times(id).map(t => t.getAttribute('datetime'));
+    const line = (id: string) => times(id)[0]?.parentElement?.textContent?.replace(/\s+/g, ' ').trim();
+    expect(stamps('live1')).toEqual(['2026-09-20T00:00:00Z']);
+    expect(line('live1')).toMatch(/^Logged \S+/);
+    expect(line('live1')).not.toContain('Completed');
+    expect(stamps('new')).toEqual(['2026-09-22T00:00:00Z', '2026-09-25T00:00:00Z']);
+    expect(line('new')).toMatch(/^Logged .+ · Completed \S+/);
+    expect(stamps('old')).toEqual(['2026-08-01T00:00:00Z']);
+    expect(line('old')).toMatch(/^Completed \S+/);
   });
 
   it('narrows by text', async () => {

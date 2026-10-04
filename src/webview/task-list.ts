@@ -13,6 +13,8 @@ export interface ListedTask {
   summary?: string;
   /** The tracker state, `done` for every finished row. */
   state: string;
+  /** ISO stamp of when it was filed. */
+  createdAt?: string;
   /** ISO stamp. Absent on a live task — it has not finished. */
   completedAt?: string;
   origin: 'claude' | 'user';
@@ -59,6 +61,7 @@ export function listTasks(
       ask: t.ask,
       summary: t.summary,
       state: t.stateRaw ?? t.state,
+      createdAt: t.createdAt,
       origin: t.origin ?? 'claude',
       parent: t.parent?.id,
       isParent: parents.has(t.id),

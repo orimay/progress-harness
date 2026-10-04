@@ -155,6 +155,14 @@
     return linked?.status === 'ready' ? linked.task : lean(t);
   };
 
+  /** Date and minute, in the reader's locale: a day alone cannot order two tasks filed the same day. */
+  const stampLabel = (at: string): string => {
+    const d = new Date(at);
+    return Number.isNaN(d.getTime())
+      ? at
+      : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
+
   /** Shown under an open done row while its full card is still on its way, or failed to come. */
   const fetchNote = (id: string) => {
     if (!expanded.value.includes(id) || props.snapshot.tasks.some(t => t.id === id)) return '';
@@ -178,6 +186,7 @@
       clear: `${BTN.secondary} rounded-md text-[11px] px-2 py-0.5 shrink-0`,
       list: 'space-y-1',
       note: 'px-3 pt-1 text-[11px] text-zinc-400',
+      times: 'px-3 pt-0.5 text-[11px] text-zinc-400 tabular-nums',
     },
     variants: {
       on: {
@@ -356,6 +365,18 @@
           @expand="expand(t.id)"
           @collapse="collapse(t.id)"
         />
+        <p
+          v-if="t.createdAt || t.completedAt"
+          :class="ui.times()"
+        >
+          <template v-if="t.createdAt">
+            Logged <time :datetime="t.createdAt">{{ stampLabel(t.createdAt) }}</time>
+          </template>
+          <template v-if="t.createdAt && t.completedAt"> · </template>
+          <template v-if="t.completedAt">
+            Completed <time :datetime="t.completedAt">{{ stampLabel(t.completedAt) }}</time>
+          </template>
+        </p>
         <p
           v-if="fetchNote(t.id)"
           :class="ui.note()"
