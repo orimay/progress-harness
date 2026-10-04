@@ -11,8 +11,8 @@ import type { BoardTask, WebviewIntent } from '../shared/protocol.ts';
 
 /** State first, because that is the order the lane serves work in. Equal numbers = one group. */
 const STATE_ORDER: Record<string, number> = {
-  in_progress: 0,
   validating: 1,
+  in_progress: 2,
   open: 2,
   blocked: 3,
   questions: 4,
@@ -39,7 +39,6 @@ export function taskGroup(t: BoardTask): number {
  * together: whoever changes the cut has to change the name in the same edit.
  */
 const GROUP_LABEL: Record<number, string> = {
-  0: 'Running',
   1: 'Checking',
   2: 'Open',
   3: 'Blocked',
@@ -53,9 +52,8 @@ const GROUP_LABEL: Record<number, string> = {
 const WITHIN_GROUP = 'Reorder arrows move a task within its own group only.';
 
 const GROUP_TITLE: Record<number, string> = {
-  0: `Picked up by a worker and being worked on right now. ${WITHIN_GROUP}`,
   1: `Its own worker called it finished — the validate lane is checking that independently, and it can still come back. ${WITHIN_GROUP}`,
-  2: `Ready to pick up: filed, not started, nothing in its way. ${WITHIN_GROUP}`,
+  2: `Being worked on now, or ready to pick up with nothing in its way, in the order the router serves them — a running task sits in its tree place, and the state pill on each row says which. ${WITHIN_GROUP}`,
   3: `Cannot proceed — waiting on another task to finish or on a condition being met. ${WITHIN_GROUP}`,
   4: `Waiting on the user: a question to answer, or feedback owed before the work goes on. ${WITHIN_GROUP}`,
   5: `Finished and verified, and anything archived out of the active list. ${WITHIN_GROUP}`,

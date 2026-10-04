@@ -118,3 +118,45 @@ describe('a new task queues behind existing work', () => {
     expect(foldServeOrder(forest, forest).order.map(id => id.replace(/^task:/, ''))).toEqual([older, newer, parent]);
   });
 });
+
+describe('a running task keeps its place in the serve order', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  it('places a running subtask after its finding and before its parent', async () => {
+    const parent = await capture(db, 'Parent');
+    const parentRow = await findTaskByShortId(db, parent);
+    const running = await insertTask(
+      db,
+      { title: 'Running', summary: 'Running', parent: parentRow!.id },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const finding = await insertTask(
+      db,
+      { title: 'Finding', summary: 'Finding', parent: running.id },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const other = await capture(db, 'Other');
+    await db.query("UPDATE $id SET state = 'in_progress'", { id: running.id });
+    const [forest] = await db.query<[TaskRecord[]]>('SELECT * OMIT embedding FROM task');
+    expect(foldServeOrder(forest, forest).order.map(id => id.replace(/^task:/, ''))).toEqual([
+      shortId(finding.id),
+      shortId(running.id),
+      parent,
+      other,
+    ]);
+  });
+});

@@ -58,17 +58,17 @@ describe('the Tasks view lists open work in the order the router serves it', () 
 
     const view = await tasksView();
 
-    // The router, replayed: running work lands first, then each pick is finished in turn.
-    await finish(running);
+    // The router, replayed: running work counts as open, so it lands where the router serves it,
+    // then each pick is finished in turn.
+    await db.query("UPDATE $id SET state = 'open'", { id: running.id });
     const served: string[] = [];
     for (let pick = await nextLeaf(db); pick; pick = await nextLeaf(db)) {
       served.push(pick.title);
       await finish(pick);
     }
 
-    expect(served).toEqual(['urgent', 'kid-1', 'plain-old', 'plain-new', 'kid-2', 'umbrella']);
+    expect(served).toEqual(['urgent', 'kid-1', 'running', 'plain-old', 'plain-new', 'kid-2', 'umbrella']);
     expect(view.find(g => g.label === 'Open')?.titles).toEqual(served);
-    expect(view.find(g => g.label === 'Running')?.titles).toEqual(['running']);
     // Never picked: parked on a question the user owes, and the open work under it.
     expect(view.find(g => g.label === 'Parked')?.titles).toEqual(['parked']);
     expect(view.find(g => g.label === 'Blocked')?.titles).toEqual(['parked-kid']);

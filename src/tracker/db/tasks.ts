@@ -1687,9 +1687,10 @@ export interface ServeOrder {
  * Not a walk but a REPLAY: `pickLeaf` is asked again and again over a copy of the forest, each pick
  * marked `done` before the next question. That is the only way to place a dependency-blocked task
  * honestly — it is served right after the pick that finishes its blocker, which no static sort can
- * know — and an umbrella parent lands right after its last child for the same reason. Running and
- * validating rows count as finished up front: they are ahead of everything, and a parent waiting on
- * one is served once it lands.
+ * know — and an umbrella parent lands right after its last child for the same reason. A running row
+ * replays as open, so it sits where the router serves it — after its open findings and children,
+ * before its parent — and the Tasks view shows it in its tree place among open work. Validating
+ * rows count as finished up front: a parent waiting on one is served once it lands.
  *
  * What the replay never picks is held by something only a person or the clock resolves — a
  * question, a defer, or an ancestor carrying one. Those follow in plain walk order, so they still
@@ -1698,9 +1699,14 @@ export interface ServeOrder {
  */
 export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): ServeOrder {
   const copies = new Map<string, TaskRecord>();
+  const inForest = new Set(forest.map(t => t.id.toString()));
   for (const t of [...blockers, ...forest]) {
-    const finishing = t.state === 'in_progress' || t.state === 'validating';
-    copies.set(t.id.toString(), finishing ? { ...t, state: 'done' } : { ...t });
+    const running = t.state === 'in_progress' && inForest.has(t.id.toString());
+    const finishing = (t.state === 'in_progress' && !running) || t.state === 'validating';
+    copies.set(
+      t.id.toString(),
+      finishing ? { ...t, state: 'done' } : running ? { ...t, state: 'open' } : { ...t },
+    );
   }
   const replay = forest.map(t => copies.get(t.id.toString()) as TaskRecord);
   const byParent = groupByParent(replay);

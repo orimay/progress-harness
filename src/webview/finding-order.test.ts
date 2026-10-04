@@ -85,6 +85,6 @@ describe('the board lists a triaged finding before older unstarted work', () => 
     if (!out.includes('AC 1 resolved')) throw new Error(`extract printed no receipt:\n${out}`);
 
     const open = await openTitles();
-    expect(open).toEqual(['Finding', 'Older']);
+    expect(open).toEqual(['Finding', 'Ongoing', 'Older']);
   });
 });

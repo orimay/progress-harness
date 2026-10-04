@@ -112,7 +112,7 @@ describe('narrowing removes rows from the groups the list already paints', () =>
 
   it('keeps the state groups and their order — it only drops rows', () => {
     const kept = filterTaskGroups(groups, { ...EMPTY_FILTER, query: 'model' });
-    expect(kept.map(g => g.label)).toEqual(['Running', 'Open', 'Done']);
+    expect(kept.map(g => g.label)).toEqual(['Open', 'Done']);
     expect(ids(kept)).toEqual(['running', 'open-a', 'done']);
   });
 
@@ -126,7 +126,7 @@ describe('narrowing removes rows from the groups the list already paints', () =>
     const openKey = groups.find(g => g.label === 'Open')?.key;
     const kept = filterTaskGroups(groups, { ...EMPTY_FILTER, group: openKey ?? -1 });
     expect(kept.map(g => g.label)).toEqual(['Open']);
-    expect(ids(kept)).toEqual(['open-a', 'open-b']);
+    expect(ids(kept)).toEqual(['running', 'open-a', 'open-b']);
   });
 
   it('answers with no groups at all when the filter hides everything', () => {

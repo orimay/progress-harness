@@ -139,8 +139,7 @@ describe('the list is painted as headed groups', () => {
       task({ id: 'open-two' }),
     ]);
     expect(groups.map(g => [g.label, g.tasks.length])).toEqual([
-      ['Running', 1],
-      ['Open', 2],
+      ['Open', 3],
       ['Done', 1],
     ]);
   });
@@ -242,7 +241,7 @@ describe('subtasks are drawn as a block that ends in their parent', () => {
     task({ id: 'umbrella', rank: 2, serveIndex: 3 }),
     task({ id: 'grandkid', rank: 0, parent: parentRef('kid-a'), serveIndex: 0 }),
     task({ id: 'kid-a', rank: 2.5, parent: parentRef('umbrella'), serveIndex: 1 }),
-    task({ id: 'running-kid', state: 'in_progress', parent: parentRef('umbrella'), serveIndex: 5 }),
+    task({ id: 'checking-kid', state: 'validating', parent: parentRef('umbrella'), serveIndex: 5 }),
   ];
 
   it('paints the serve order, children before the parent they lead into', () => {
@@ -276,8 +275,8 @@ describe('subtasks are drawn as a block that ends in their parent', () => {
   });
 
   it('leaves a child whose parent is in another group as a top-level row there', () => {
-    const running = groupTasksForList(tasks).find(g => g.label === 'Running')!;
-    expect(nestTasks(running.tasks)).toEqual([{ root: running.tasks[0], descendants: [] }]);
+    const checking = groupTasksForList(tasks).find(g => g.label === 'Checking')!;
+    expect(nestTasks(checking.tasks)).toEqual([{ root: checking.tasks[0], descendants: [] }]);
   });
 
   it('makes a child a root of its own when a filter hid its parent', () => {
@@ -308,6 +307,46 @@ describe('an open task the router cannot reach yet is painted under Blocked', ()
     expect(groups.map(g => [g.label, ids(g.tasks)])).toEqual([
       ['Open', ['ready']],
       ['Blocked', ['held-early', 'held-late']],
+    ]);
+  });
+});
+
+/**
+ * USER REPORT, 2026-10-04: running and open tasks were two sections, so a running task sat apart
+ * from its parent, its subtasks and its findings. One section now holds both, in serve order; the
+ * state pill on each row says which is running.
+ */
+describe('running and open tasks share one section', () => {
+  const parentRef = (id: string) => ({ id, summary: `task ${id}` });
+
+  it('paints a running task in its tree place, after its findings and before its parent', () => {
+    const groups = groupTasksForList([
+      task({ id: 'other', serveIndex: 4 }),
+      task({ id: 'epic', serveIndex: 3 }),
+      task({ id: 'running-sub', state: 'in_progress', parent: parentRef('epic'), serveIndex: 2 }),
+      task({ id: 'finding', parent: parentRef('running-sub'), serveIndex: 0 }),
+      task({ id: 'open-sub', parent: parentRef('epic'), serveIndex: 1 }),
+      task({ id: 'done-one', state: 'done' }),
+    ]);
+    expect(groups.map(g => [g.label, ids(g.tasks)])).toEqual([
+      ['Open', ['finding', 'open-sub', 'running-sub', 'epic', 'other']],
+      ['Done', ['done-one']],
+    ]);
+    const families = nestTasks(groups[0].tasks);
+    expect(families.map(f => [f.root.id, f.descendants.map(d => `${d.task.id}@${d.depth}`)])).toEqual([
+      ['epic', ['finding@2', 'open-sub@1', 'running-sub@1']],
+      ['other', []],
+    ]);
+  });
+
+  it('nests open subtasks under a running parent', () => {
+    const groups = groupTasksForList([
+      task({ id: 'running-parent', state: 'in_progress', serveIndex: 1 }),
+      task({ id: 'finding', parent: parentRef('running-parent'), serveIndex: 0 }),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(nestTasks(groups[0].tasks).map(f => [f.root.id, f.descendants.map(d => d.task.id)])).toEqual([
+      ['running-parent', ['finding']],
     ]);
   });
 });
