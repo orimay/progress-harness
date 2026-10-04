@@ -3644,6 +3644,11 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
       });
       return readTriageRun(s, runnable, String(message.id), triaged);
     },
+    // The message left the queue, so its last triage step landed — SIGTERM the worker's group
+    // before it spends a closing summary turn. Silent, same ruling as the task lane's `stopWorker`.
+    stopWorker: message => {
+      stopWorkersFor(String(message.id), 'triage');
+    },
     // The lane's own `skipped` wording is a guess about configuration; when the host knows the
     // real reason (an account out of budget until a stated time) it answers instead.
     skipReason: () => s.limitSkip.triage,

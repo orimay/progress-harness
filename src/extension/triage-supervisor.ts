@@ -101,6 +101,11 @@ export interface TriageSupervisorDeps {
    * better is known.
    */
   skipReason?: () => string | undefined;
+  /**
+   * Stop the worker running on this message — it has left the queue, so its triage is over. See
+   * `enforceClaim` below.
+   */
+  stopWorker?: (message: MessageRecord) => void;
 }
 
 export interface TriageSupervisor {
@@ -160,6 +165,29 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
   let laneRestUntil = 0;
   /** The pending "the wait is up, look again" timer, or null. */
   let wake: null | ReturnType<typeof setTimeout> = null;
+  /** The message a worker is running on RIGHT NOW, or null between spawns. */
+  let inFlight: null | MessageRecord = null;
+  /** The message already signalled, so a burst of live events stops its worker once. */
+  let signalled: null | string = null;
+
+  /**
+   * A TRIAGE WORKER ONLY RUNS WHILE ITS MESSAGE IS IN THE QUEUE — the task lane's `enforceClaim`,
+   * one lane earlier. Only the final triage verdict (done, zero-work, covered_by) stamps
+   * `processed_at`; per-AC extract/link leave the message the head. So the message leaving the
+   * queue IS the last triage step landing, and whatever the worker does after it is a closing
+   * summary turn nobody reads. AUDIT 2026-10-04: 26 of 29 triage runs spent that turn. Stopped
+   * silently, same ruling as the task lane: the verdict is the event, not the process ending.
+   */
+  const enforceClaim = async (db: Surreal): Promise<void> => {
+    const running = inFlight;
+    if (!running || signalled === String(running.id)) return;
+    const waiting = await listUnprocessedMessages(db).catch(() => undefined);
+    if (!waiting || waiting.some(m => String(m.id) === String(running.id))) return;
+    // Re-checked after the read: a burst of live events runs this concurrently.
+    if (inFlight !== running || signalled === String(running.id)) return;
+    signalled = String(running.id);
+    deps.stopWorker?.(running);
+  };
 
   const scheduleWake = (ms: number): void => {
     if (wake !== null || stopped) return;
@@ -194,8 +222,9 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       }
       // Unfiltered on purpose: a message can become eligible by UPDATE too (a triage run that
       // released it), and the authoritative answer is the SELECT `drain` runs, never the event.
+      // Claim first, then drain: a running worker absorbs `drain` into the in-flight promise.
       const watch = await watchTables(db, ['message'], () => {
-        void drain();
+        void enforceClaim(db).finally(() => void drain());
       });
       if (stopped) await watch.kill().catch(() => undefined);
       else attached = { db, watch };
@@ -304,7 +333,14 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
 
       attempted = key;
       setState(TriageState.working, `triage worker on ${key}`);
-      const outcome = await deps.spawn(next).catch(() => TriageSpawn.skipped);
+      inFlight = next;
+      const outcome = await deps
+        .spawn(next)
+        .catch(() => TriageSpawn.skipped)
+        .finally(() => {
+          inFlight = null;
+          signalled = null;
+        });
       // The worker is gone: a checkout it left on an unprocessed message is held by nobody, and
       // would otherwise keep the message "Being triaged" and refuse the next worker for the rest of
       // its lease (task scuy1v9jb68cjhx84dr4).

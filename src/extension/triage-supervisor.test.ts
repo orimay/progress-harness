@@ -314,6 +314,64 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
   });
 });
 
+describe('triage supervisor — a run ends when its last triage step lands', () => {
+  it('stops the worker once its message leaves the queue, before the run exits by itself', async () => {
+    const msg = await insertMessage(db, 'message the worker finishes');
+    const stops: string[] = [];
+    let release: () => void = () => undefined;
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async message => {
+        await markMessageProcessed(db, message.id);
+        // The closing summary turn: the run would sit here until something stops it.
+        await new Promise<void>(resolve => {
+          release = resolve;
+        });
+        return TriageSpawn.worked;
+      },
+      stopWorker: message => {
+        stops.push(String(message.id));
+        release();
+      },
+    });
+    sup.start();
+
+    await until(() => stops.length > 0);
+    expect(stops).toEqual([String(msg.id)]);
+    await until(() => sup.state() === TriageState.idle);
+    await sup.stop();
+  });
+
+  it('leaves the worker running while its message is still waiting (per-AC steps)', async () => {
+    const msg = await insertMessage(db, 'message mid-triage');
+    const stops: string[] = [];
+    let release: () => void = () => undefined;
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async () => {
+        await new Promise<void>(resolve => {
+          release = resolve;
+        });
+        return TriageSpawn.worked;
+      },
+      stopWorker: message => stops.push(String(message.id)),
+    });
+    sup.start();
+    await until(() => sup.state() === TriageState.working);
+
+    // A write on `message` that does not take the served one out of the queue.
+    await insertMessage(db, 'a later arrival');
+    await settle(500);
+    expect(stops).toEqual([]);
+
+    await markMessageProcessed(db, msg.id);
+    await until(() => stops.length > 0);
+    expect(stops).toEqual([String(msg.id)]);
+    release();
+    await sup.stop();
+  });
+});
+
 describe('triage supervisor — "Being triaged" counts only a checkout a worker still holds', () => {
   it('drops the checkout a worker left on a message it ended without processing', async () => {
     const left = await insertMessage(db, 'a message its worker gave up on');

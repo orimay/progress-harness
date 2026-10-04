@@ -76,11 +76,11 @@ Write asks standalone: decision, options, full context in plain user language, m
 
 Return when: message worked (task extracted/enriched or fulfillment resolved), wait timed out empty, decision parked, or tracker unreachable (do NOT fabricate).
 
-BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky infrastructure, missing affordances):
+FINAL TRIAGE CALL ENDS RUN. Harness stops you the moment message leaves queue — `"triage":"done"`, zero-work close, `covered_by`. No turn after it. So BEFORE you return — BEFORE that call — FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky infrastructure, missing affordances):
 
 - Near-neighbour task: `{"page":"enrich","task":"<id>","note":"<what happened>","role":"triage"}`
 - No existing task: `{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true,"role":"triage"}`
 
-Naming obstacle in final message does NOT discharge it. File first, THEN mention.
+Naming obstacle in final message does NOT discharge it. File first, THEN send final triage call.
 
-Report in markdown, plain words: one message converted (or empty timeout), what filed, what parked. Never check for second message.
+Run ending other way (empty queue, parked decision, tracker unreachable): report in markdown, plain words — what filed, what parked. Never check for second message.

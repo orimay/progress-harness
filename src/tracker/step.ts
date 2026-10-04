@@ -3082,9 +3082,10 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       );
     }
     console.log('');
-    // The TRIAGE lane does NOT stop on `complete` — it stops here, or on the router page this
-    // falls through to (the next message's triage page, or "Triage clear"), or on an empty
-    // `watch --role triage` timeout in index.ts. So the prompt is printed AFTER the router has
+    // The TRIAGE lane does NOT stop on `complete` — it stops here: the harness SIGTERMs the run
+    // once this write takes the message out of the queue (`enforceClaim` in triage-supervisor.ts),
+    // so the triage prompt tells workers to file obstacles before this call. A run the harness does
+    // not supervise still reads on, so the prompt is printed AFTER the router has
     // rendered, which is what makes it the last thing this lane reads. `printObstaclePrompt` is
     // once-per-request, so the router's own copy (the lane-clear branches) does not double it.
     const routed = await runRouter(db, state);
