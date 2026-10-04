@@ -791,11 +791,14 @@ async function briefText(
    * worker does not have (`WORKER_TOOLS`). So the brief says what that refusal means here.
    * No background builds: the 2026-10-04 audit found workers backgrounding a build or test, ending
    * the turn to wait, and losing it with the run — 9.9% of all tokens, redone by the next worker.
+   * Supervisor, 2026-10-04 (msg m3fbwej0): a worker still ended on a background 50x loop and
+   * "I'll pick up when it finishes", so the brief names that closing move outright.
    */
   const waitRule =
     'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint. ' +
     'ENDING YOUR TURN ENDS YOUR RUN: no turn comes back to collect a background job; it is killed, next worker redoes it. ' +
     'Long build or test: run in FOREGROUND, Bash `timeout` 600000, never in background. ' +
+    'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**
    * KEEP A PROCESS ON PURPOSE, OR SEE IT KILLED. User message, 2026-10-03 (msg akfrdnzix84sughamnkf):

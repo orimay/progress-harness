@@ -24,6 +24,10 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).not.toContain('run_in_background');
   });
 
+  it('forbids ending the turn on a background job or a promise to pick it up', () => {
+    expect(rule).toContain('Never end turn with background job still running or "I will pick up when it finishes"');
+  });
+
   it('is in the fresh and resume task briefs only', () => {
     expect(harness.match(/^\s+waitRule,$/gm)?.length).toBe(2);
   });
