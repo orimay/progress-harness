@@ -514,8 +514,6 @@ interface StepState {
   acknowledgeReview?: boolean;
   /** `moment` only: which moment's user rules are read — `start`, `progress` or `end`. */
   at?: string;
-  /** `moment` only: every picked rule is addressed. Recorded in the work log; `end` gates complete. */
-  done?: boolean;
   fulfilled?: boolean;
   /** `fulfillment` only: ONE entry per AC of the MESSAGE — which linked task covers it. The
    * message's unit of verification is its triage AC board, not one boolean for the whole ask, so
@@ -1278,7 +1276,7 @@ const PAGE_FIELDS = {
   'writes': ['actor'],
   'progress': ['task', 'text'],
   'handoff': ['task', 'text', 'files'],
-  'moment': ['task', 'at', 'tags', 'topicIds', 'done'],
+  'moment': ['task', 'at'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
@@ -6692,16 +6690,18 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
-  // END RULES — the user's `moment/end` guidance, addressed BEFORE the task can close: printed in a
-  // brief, it is read at start and forgotten by the end. No rule for this task = no stop.
-  if (!momentAddressed(task, 'end')) {
-    const menu = await momentLines(db, task, 'end');
-    if (menu.length > 0) {
+  // END RULES — the user's `moment/end` guidance, done BEFORE the task can close: printed in a
+  // brief, it is read at start and forgotten by the end. So the first complete of a run prints them
+  // in full and stops once; the re-send goes through. No rule for this task = no stop.
+  if (!momentShown(task, 'end')) {
+    const rules = await momentLines(db, task, 'end');
+    if (rules.length > 0) {
+      await appendWorkLog(db, task.id, `[${new Date().toISOString()}] [moment end] rules shown`);
       console.log(stepLine({ ...acEcho, ...(state.check ? { check: state.check } : {}) }));
       console.log('');
-      console.log(`✗ ${sid} NOT complete yet — user end rules not addressed this run.`);
-      for (const line of menu) console.log(line);
-      console.log('Addressed → re-send same complete.');
+      console.log(`✗ ${sid} NOT complete yet — user end rules first.`);
+      for (const line of rules) console.log(line);
+      console.log('Done → re-send same complete.');
       return 1;
     }
   }
@@ -12968,50 +12968,37 @@ function momentMeant(at: unknown): GuidanceMoment | undefined {
   return undefined;
 }
 
-interface MomentMenu {
-  /** Subject-free rules: reach every task at this moment. */
-  always: TopicRecord[];
-  /** Subject tag → its rules for this moment, in the order first filed. */
-  byTag: Map<string, TopicRecord[]>;
+/**
+ * The user's rules for one MOMENT of a task worker's run (`moment/*`, see `MOMENT_TAGS`) that fit
+ * this task: subject-free ones, and ones under a subject tag the task carries.
+ */
+async function momentRules(db: Surreal, task: TaskRecord, moment: GuidanceMoment): Promise<TopicRecord[]> {
+  const own = task.tags ?? [];
+  return (await listMomentEntries(db, moment, 'task')).filter(entry => {
+    const subjects = entry.tags.filter(tag => !isScopeTag(tag));
+    return subjects.length === 0 || subjects.some(tag => own.includes(tag));
+  });
 }
 
 /**
- * The user's rules for one MOMENT of a task worker's run (`moment/*`, see `MOMENT_TAGS`). None that
- * could fit this task — no subject-free rule and no subject tag the task carries → undefined, and
- * the moment asks nothing of the worker.
+ * A moment's rules in full, verbatim, on the page that IS the moment (start, progress, complete) —
+ * nothing to pick, read or acknowledge: the old tag menu cost ~1.75 extra turns a task (audit
+ * 9ptvq77m19ax5z6vxd5g: 112 moment turns = 3.9% of tokens). No rule fits → no lines.
  */
-async function momentMenu(db: Surreal, task: TaskRecord, moment: GuidanceMoment): Promise<MomentMenu | undefined> {
-  const entries = await listMomentEntries(db, moment, 'task');
-  const always: TopicRecord[] = [];
-  const byTag = new Map<string, TopicRecord[]>();
-  for (const entry of entries) {
-    const subjects = entry.tags.filter(tag => !isScopeTag(tag));
-    if (subjects.length === 0) always.push(entry);
-    for (const tag of subjects) byTag.set(tag, [...(byTag.get(tag) ?? []), entry]);
-  }
-  const own = task.tags ?? [];
-  if (always.length === 0 && ![...byTag.keys()].some(tag => own.includes(tag))) return undefined;
-  return { always, byTag };
-}
-
-/** The menu a moment's page prints: TAGS only, never rule text — the worker picks first. */
 async function momentLines(db: Surreal, task: TaskRecord, moment: GuidanceMoment): Promise<string[]> {
-  const menu = await momentMenu(db, task, moment);
-  if (!menu) return [];
-  const own = task.tags ?? [];
-  const tags = [...menu.byTag.keys()].map(tag => (own.includes(tag) ? `${tag}*` : tag));
+  const rules = await momentRules(db, task, moment);
+  if (rules.length === 0) return [];
   return [
-    `USER RULES, ${MOMENT_NAME[moment]} — ${menu.always.length} always apply.` +
-      (tags.length > 0 ? ` Tags with rules (* = on this task): ${tags.join(', ')}.` : ''),
-    `  Pick tags that fit, none → []: {"page":"moment","task":"${shortId(task.id)}","at":"${moment}","tags":[...]}`,
+    `USER RULES, ${MOMENT_NAME[moment]} — do each. Each covers only folder holding this .guide ("commit" = files under it):`,
+    ...rules.flatMap(topicEntryLines),
     '',
   ];
 }
 
-/** `[moment <at>] addressed` in the work log, written after this run started. */
-function momentAddressed(task: TaskRecord, moment: GuidanceMoment): boolean {
+/** `[moment <at>] rules shown` in the work log, written after this run started. */
+function momentShown(task: TaskRecord, moment: GuidanceMoment): boolean {
   const since = task.started_at ? msOf(task.started_at) : 0;
-  const mark = `] [moment ${moment}] addressed`;
+  const mark = `] [moment ${moment}] rules shown`;
   return (task.work_log ?? []).some(entry => {
     const at = entry.indexOf(mark);
     return at > 0 && entry.startsWith('[') && Date.parse(entry.slice(1, at)) >= since;
@@ -13019,10 +13006,8 @@ function momentAddressed(task: TaskRecord, moment: GuidanceMoment): boolean {
 }
 
 /**
- * `moment` — the user's rules for one moment, delivered in steps so the worker reads only what fits
- * (user note dx0744bd): the tag menu, then the titles under the picked tags plus the always-apply
- * ones, then the picked rules in full, then `done` — the acknowledgement, written to the work log.
- * `complete` looks for the `end` one (`momentAddressed`).
+ * `moment` — read-only: the user's rules for one moment, in full. The start, progress and complete
+ * pages already print them, so a worker never needs this page; it is for looking them up again.
  */
 async function runMoment(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
@@ -13048,64 +13033,11 @@ async function runMoment(db: Surreal, state: StepState): Promise<number> {
       usage,
     );
   }
-  const base = { page: 'moment', task: sid, at };
-  const menu = await momentMenu(db, task, at);
-  if (!menu) {
-    console.log(stepLine(base));
-    console.log('');
-    console.log(`No user rules, ${MOMENT_NAME[at]}, fit ${sid}. Go on.`);
-    return 0;
-  }
-  if (state.tags === undefined) {
-    console.log(stepLine(base));
-    console.log('');
-    for (const line of await momentLines(db, task, at)) console.log(line);
-    return 0;
-  }
-  const tags = normalizeList(state.tags);
-  const unknown = tags.filter(tag => !menu.byTag.has(tag));
-  if (unknown.length > 0)
-    return promptError(
-      { ...base, tags },
-      `no ${at} rules under ${unknown.map(t => `"${t}"`).join(', ')}.`,
-      `Pick from menu: {"page":"moment","task":"${sid}","at":"${at}"}`,
-      usage,
-    );
-  const rules = [...menu.always, ...tags.flatMap(tag => menu.byTag.get(tag) ?? [])].filter(
-    (rule, i, all) => all.findIndex(r => shortId(r.id) === shortId(rule.id)) === i,
-  );
-  const ids = normalizeList(state.topicIds);
-  const record = async (): Promise<number> => {
-    const entry = `[${new Date().toISOString()}] [moment ${at}] addressed: tags ${tags.join(', ') || 'none'}; read ${ids.join(', ') || 'none'}`;
-    await appendWorkLog(db, task.id, entry);
-    console.log(stepLine({ ...base, tags, ...(ids.length > 0 ? { topicIds: ids } : {}), done: true }));
-    console.log('');
-    console.log(`✓ ${MOMENT_NAME[at]} rules addressed — logged.${at === 'end' ? ' Now complete.' : ' Go on.'}`);
-    return 0;
-  };
-  if (rules.length === 0) return record();
-  const stray = ids.filter(id => !rules.some(r => shortId(r.id) === id));
-  if (stray.length > 0)
-    return promptError(
-      { ...base, tags, topicIds: ids },
-      `${stray.map(id => `"${id}"`).join(', ')} not among rules for these tags.`,
-      `List them: {"page":"moment","task":"${sid}","at":"${at}","tags":${JSON.stringify(tags)}}`,
-      usage,
-    );
-  if (state.done === true) return record();
-  const doneCall = JSON.stringify({ ...base, tags, ...(ids.length > 0 ? { topicIds: ids } : {}), done: true });
-  console.log(stepLine({ ...base, tags, ...(ids.length > 0 ? { topicIds: ids } : {}) }));
+  console.log(stepLine({ page: 'moment', task: sid, at }));
   console.log('');
-  if (ids.length > 0) {
-    console.log(`USER RULES, ${MOMENT_NAME[at]} — in full. Each covers only folder holding this .guide ("commit" = files under it):`);
-    for (const line of rules.filter(r => ids.includes(shortId(r.id))).flatMap(topicEntryLines)) console.log(line);
-    console.log(`Do each. All addressed → ${doneCall}`);
-    return 0;
-  }
-  console.log(`USER RULES, ${MOMENT_NAME[at]} — ${rules.length}, (+more) = has body:`);
-  for (const rule of rules)
-    console.log(`  [${shortId(rule.id)}] ${topicTitle(rule)}${topicTitle(rule) === rule.text.trim() ? '' : ' (+more)'}`);
-  console.log(`Read some in full → same call + "topicIds":["<id>",...]. All addressed → ${doneCall}`);
+  const lines = await momentLines(db, task, at);
+  if (lines.length === 0) console.log(`No user rules, ${MOMENT_NAME[at]}, fit ${sid}. Go on.`);
+  for (const line of lines) console.log(line);
   return 0;
 }
 
@@ -14199,7 +14131,7 @@ const HELP_TOPICS: Record<string, string> = {
     'banner), re-read it — {"page":"work"} or {"page":"start"} — then add\n' +
     '"acknowledgeReview": true once reconciled; complete refuses "done" until that flag is\n' +
     'cleared.\n' +
-    'User end rules ("USER RULES, TASK END")? Address them on {"page":"moment","at":"end"}, then re-send.',
+    'User end rules ("USER RULES, TASK END")? First complete of a run prints them and stops; do them, re-send.',
 
   'fulfillment':
     'YOU, THE WORKER, CALL IT once every linked task is done. Copy this — first read board, then verdict:\n' +
@@ -14673,12 +14605,8 @@ const HELP_TOPICS: Record<string, string> = {
     'capped at most recent entries and swept after seven days idle.',
 
   'moment':
-    'User rules for one moment of a task run. "at": "start" | "progress" | "end".\n' +
-    '  (task + at)                  menu: tags holding rules, * = on this task, + how many always apply\n' +
-    '  + "tags": [...]              tags that fit ([] = none) → titles of those rules + always-apply ones\n' +
-    '  + "topicIds": [...]          read those rules in full\n' +
-    '  + "done": true               every listed rule addressed → logged; "end" lets complete through\n' +
-    'Nothing listed after picking tags = addressed already.',
+    'Read-only: user rules for one moment of a task run, in full. "at": "start" | "progress" | "end".\n' +
+    'Start, progress and complete pages already print them — no need to call this.',
 
   'handoff':
     'End THIS session and continue task in fresh one, when your own context has grown too\n' +
@@ -15342,7 +15270,7 @@ function runHelp(state: StepState): number {
       ['show', 'Read-only: one task by id — body, ACs, and every note in append order'],
       ['progress', 'Log real work-done, for handoff'],
       ['handoff', 'Context too large: log your last steps, end this session, continue in fresh one'],
-      ['moment', 'User rules for task start, progress log, task end: pick tags, read, acknowledge'],
+      ['moment', 'Read-only: user rules for task start, progress log, task end (their pages print them)'],
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
