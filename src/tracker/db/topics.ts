@@ -9,8 +9,9 @@ import { newTopicId, type MessageRecord, type TopicRecord } from './schema.ts';
  *
  * Every read here is ordered `created_at ASC, id ASC` for the same reason `db/context.ts` pins its
  * own ordering: a bare `SELECT` returns rows in no defined order, and `created_at` alone resolves
- * to milliseconds, so two entries written inside one millisecond have nothing left to sort by.
- * Entries are read back in authoring order, which is the order a reader is told the rules in.
+ * to milliseconds, so two entries written inside one millisecond have nothing left to sort by —
+ * which is why `addTopicEntry` never lets two entries share one. Entries are read back in
+ * authoring order, which is the order a reader is told the rules in.
  */
 const TOPICS_OLDEST_FIRST = 'created_at ASC, id ASC';
 
@@ -231,13 +232,16 @@ export async function addTopicEntry(
     return { entry: rows?.[0] ?? duplicate, created: false };
   }
 
+  // `created_at` is stamped at least 1ms after the newest entry: `created_at` resolves to
+  // milliseconds and ids are random, so two entries filed inside one millisecond (one triage call
+  // filing several rules) would otherwise read back in a coin-flip order, not authoring order.
   const id = new RecordId('topic', newTopicId());
-  const [rows] = await db.query<[TopicRecord[]]>('CREATE $id SET tags = $tags, text = $text, source = $source', {
-    id,
-    tags,
-    text: fields.text,
-    source: fields.source,
-  });
+  const [, rows] = await db.query<[null, TopicRecord[]]>(
+    `LET $last = (SELECT VALUE created_at FROM topic ORDER BY created_at DESC LIMIT 1)[0];
+     CREATE $id SET tags = $tags, text = $text, source = $source,
+       created_at = IF $last = NONE THEN time::now() ELSE array::max([time::now(), $last + 1ms]) END`,
+    { id, tags, text: fields.text, source: fields.source },
+  );
   const created = rows?.[0];
   if (!created) throw new Error('addTopicEntry: CREATE returned no row');
   return { entry: created, created: true };

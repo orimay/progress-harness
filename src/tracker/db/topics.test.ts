@@ -1,7 +1,7 @@
 import { RecordId, type Surreal } from 'surrealdb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from './engine.ts';
-import { applySchema, type TaskRecord, type TopicRecord } from './schema.ts';
+import { applySchema, msOf, type TaskRecord, type TopicRecord } from './schema.ts';
 import { insertTask } from './tasks.ts';
 import { addTopicEntry, listTopicEntries, pickRuleTag, ruleTextProblem } from './topics.ts';
 
@@ -91,6 +91,18 @@ describe('tags and instructions are many-to-many', () => {
     expect((await listTopicEntries(db, 'a11y')).map(e => e.text)).toEqual([touch]);
     const [entry] = await listTopicEntries(db, 'a11y');
     expect(entry?.tags).toEqual(['ui', 'a11y']);
+  });
+});
+
+describe('entries read back in authoring order', () => {
+  it('entries filed back to back, inside one millisecond, keep the order they were filed in', async () => {
+    const texts = Array.from({ length: 20 }, (_, i) => `Rule ${i}\nFiled ${i}th.`);
+    for (const text of texts) await addTopicEntry(db, { tags: ['ui'], text });
+
+    const read = await listTopicEntries(db, 'ui');
+    expect(read.map(e => e.text)).toEqual(texts);
+    const stamps = read.map(e => msOf(e.created_at));
+    expect(new Set(stamps).size).toBe(texts.length);
   });
 });
 
