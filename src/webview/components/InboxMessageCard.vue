@@ -115,6 +115,11 @@
     emit('edit', props.message.id, text, held.value);
     editing.value = false;
   };
+  /** Drop the draft back to the saved words and close the box — the way out of an Edit with no change. */
+  const cancelEdit = () => {
+    draft.value = props.message.text;
+    editing.value = false;
+  };
 
   const ui = tv({
     slots: {
@@ -266,6 +271,16 @@
         @click="save"
       >
         {{ saveBusy ? 'Saving…' : held ? 'Save and send back' : 'Save' }}
+      </button>
+      <button
+        v-if="boxOpen"
+        type="button"
+        :class="ui.secondary()"
+        :disabled="busy"
+        title="Keep the words as they are saved."
+        @click="cancelEdit"
+      >
+        Cancel
       </button>
       <button
         v-if="held"

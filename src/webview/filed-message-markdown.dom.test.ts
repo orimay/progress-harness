@@ -59,6 +59,28 @@ describe('a message waiting for triage', () => {
     expect(view.emitted('edit')).toEqual([['m1', 'Fix the logout bug', false]]);
   });
 
+  it('cancels an Edit with nothing changed back to the rendered words', async () => {
+    // msg:tai1yw3oo813vsq4gtzb: "when I press edit and do no changes, I can't cancel edit".
+    const view = render(InboxMessageCard, { props: { message: message() } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    expect(box().value).toBe(WORDS);
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expectFormatted(card());
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy();
+    expect(view.emitted('edit')).toBeUndefined();
+  });
+
+  it('cancels a changed draft back to the saved words', async () => {
+    const view = render(InboxMessageCard, { props: { message: message() } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await fireEvent.update(box(), 'half typed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expectFormatted(card());
+    expect(view.emitted('edit')).toBeUndefined();
+  });
+
   it('saves a held message and sends it back', async () => {
     const view = render(InboxMessageCard, { props: { message: message({ state: 'held' }) } });
     await fireEvent.click(screen.getByRole('button', { name: 'Edit' }));

@@ -416,9 +416,9 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)', 'openTask(link.id)'],
   // Folding a section of an open task card: a view setting, nothing is sent.
   'CollapsibleSection.vue': ['open = !open'],
-  // Opening an untriaged message's words for editing. Save is the write, and reports it. Opening
-  // an attachment at full size paints bytes already fetched, as on TaskRow.
-  'InboxMessageCard.vue': ['editing = true', 'showFile(file)'],
+  // Opening and closing an untriaged message's words for editing. Save is the write, and reports
+  // it. Opening an attachment at full size paints bytes already fetched, as on TaskRow.
+  'InboxMessageCard.vue': ['editing = true', 'cancelEdit', 'showFile(file)'],
   // Asking once more before a guidance entry is removed, and backing out of it; opening and closing
   // an entry's edit mode, and a tag's rename and add-rule forms; the `Show` filter, a local ref over
   // the list already on screen. `remove(e.id)`, Save, Regenerate, Rename and Add rule are the
