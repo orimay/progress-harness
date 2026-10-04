@@ -6055,6 +6055,10 @@ async function lookedAtAttachments(
  * lane bound to a blind model is told to do the one thing it cannot do, with no fallback anywhere
  * on that path. Same ruling as the task lane's, same walk, same announcement.
  *
+ * A SIGHTED triage lane gets the side-run too (`alwaysDescribe`): an image triage Reads itself
+ * stays in its context for every later turn (token audit 9ptvq77m, msg c3xp4jj7). Triage gets the
+ * description only.
+ *
  * ONE DIFFERENCE, AND IT IS THE BLOCKED CASE. A message has no task to park a question on — that
  * machinery is the tracker's, and it is keyed by task. So when nothing configured can see, triage
  * RUNS: it files the task from the words it has, and the task lane's gate then holds THAT task on
@@ -6084,6 +6088,7 @@ async function describedForTriage(
       title: `Triage of a captured message (msg:${sid})`,
       originating: message.text,
     },
+    alwaysDescribe: true,
   });
   if (end.kind === 'blocked') {
     const line = `nothing configured can read the ${end.attachments.length === 1 ? 'file' : 'files'} on msg:${sid} — triage runs on its words, and the task it files is held on a description`;
@@ -6139,7 +6144,11 @@ function countVisionLook(sids: string[], profile: string, model: string): void {
 }
 
 /** The gate both lanes ask, over the capabilities and the fallback chain as they read right now. */
-function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): VisionGate {
+function visionGateFor(
+  assignment: WorkerAssignment,
+  rows: AttachmentRecord[],
+  alwaysDescribe = false,
+): VisionGate {
   const seeable = (profile: Profile, model: string, capability: 'vision') =>
     modelCan({
       capability,
@@ -6162,6 +6171,7 @@ function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): 
     assignment,
     attachments,
     capable: seeable,
+    alwaysDescribe,
     standIn: () =>
       pickFor({
         role: assignment.role,
@@ -6183,6 +6193,8 @@ function visionGateFor(assignment: WorkerAssignment, rows: AttachmentRecord[]): 
 interface VisionSubject {
   tag?: string;
   context: VisionContext;
+  /** Side-run even for a sighted lane — see `visionGate`'s `alwaysDescribe`. */
+  alwaysDescribe?: boolean;
 }
 
 /**
@@ -6224,7 +6236,7 @@ async function walkForDescriptions(
 ): Promise<VisionEnd> {
   let current = rows;
   for (let hop = 0; hop < MAX_VISION_HOPS; hop += 1) {
-    const gate = visionGateFor(assignment, current);
+    const gate = visionGateFor(assignment, current, subject.alwaysDescribe);
     if (gate.kind !== 'side-run') return gate;
     // Somebody is already looking at one of these — possibly a run whose silence the host gave up
     // waiting on. The lane waits for that answer rather than buying a second one.

@@ -64,6 +64,29 @@ describe('visionGate', () => {
     });
   });
 
+  // Token audit 9ptvq77m: triage that Reads an image itself carries it for the rest of its run.
+  it('sends a sighted lane to a side-run when told to always describe', () => {
+    const out = visionGate({
+      assignment: lane,
+      attachments: [img()],
+      capable: () => true,
+      standIn: () => standIn,
+      alwaysDescribe: true,
+    });
+    expect(out).toEqual({ kind: 'side-run', assignment: standIn, attachments: [img()] });
+  });
+
+  it('lets a sighted lane look itself when always-describe has no hop left', () => {
+    const out = visionGate({
+      assignment: lane,
+      attachments: [img()],
+      capable: () => true,
+      standIn: () => undefined,
+      alwaysDescribe: true,
+    });
+    expect(out).toEqual({ kind: 'clear' });
+  });
+
   it('blocks the task when no hop can see, with the question to park', () => {
     const out = gate([img()]);
     expect(out.kind).toBe('blocked');

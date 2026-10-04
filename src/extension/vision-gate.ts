@@ -59,12 +59,19 @@ export function visionGate(opts: {
   capable: (profile: Profile, model: string, capability: ModelCapability) => boolean;
   /** `pickFor({ need: 'vision' })`, already bound to the settings — `undefined` when no hop can. */
   standIn: () => undefined | WorkerAssignment;
+  /**
+   * Describe in a side-run even when the lane can see. Triage: an image it Reads stays in its
+   * context for every later turn; a describe-only run pays that once and hands triage words
+   * (token audit 9ptvq77m). No hop left to describe → the sighted lane looks itself.
+   */
+  alwaysDescribe?: boolean;
 }): VisionGate {
   const unseen = opts.attachments.filter(needsEyes);
   if (!unseen.length) return { kind: 'clear' };
-  if (opts.capable(opts.assignment.profile, opts.assignment.model, 'vision'))
-    return { kind: 'clear' };
+  const sees = opts.capable(opts.assignment.profile, opts.assignment.model, 'vision');
+  if (sees && !opts.alwaysDescribe) return { kind: 'clear' };
   const stand = opts.standIn();
+  if (sees && !stand) return { kind: 'clear' };
   if (stand) return { kind: 'side-run', assignment: stand, attachments: unseen };
   return { kind: 'blocked', ask: blockedAsk(unseen), attachments: unseen };
 }
