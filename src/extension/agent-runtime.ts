@@ -48,6 +48,8 @@ import {
 import { appendLogLine } from './log-file.ts';
 import {
   DESCENDANT_POLL_MS,
+  KEEP_FILE,
+  parseKeptPids,
   parseShellRecords,
   readProcessTable,
   RunDescendants,
@@ -55,6 +57,7 @@ import {
   type ShellRecord,
   shellGroupLeftovers,
   shellWrapper,
+  spareKept,
   stopLeftovers,
   strandedScratchDaemons,
 } from './run-descendants.ts';
@@ -354,6 +357,8 @@ export function planWorker(
     GUIDE_CONTEXT_FILE: contextFile,
     GUIDE_CONTEXT_HOOK: join(dir, CONTEXT_HOOK_FILE),
     GUIDE_SPAWN_FILE: spawnFile,
+    // Pids the task leaves running on purpose — see `spareKept`.
+    GUIDE_KEEP_FILE: join(dir, KEEP_FILE),
     ...(shell ? { SHELL: shell, CLAUDE_CODE_SHELL: shell } : {}),
     HARNESS_WORKER: brief.role,
     // What `guide mcp` logs its answers on: a task or validate run's subject is its task.
@@ -810,9 +815,10 @@ function watchRun(
     if (pid) releaseWorker(pid);
     // Read before the run dir goes. The worker's own group is one of them.
     const shells = readShells(run.dir);
+    const kept = readKept(run.dir);
     if (pid)
       void Promise.resolve(sampling).then(() =>
-        reapLeftovers(pid, descendants, [{ pid, at: run.started }, ...shells]),
+        reapLeftovers(pid, descendants, [{ pid, at: run.started }, ...shells], kept),
       );
     const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
     cleanup(run.dir);
@@ -905,16 +911,21 @@ async function reapLeftovers(
   root: number,
   descendants: RunDescendants,
   shells: ShellRecord[],
+  kept: number[],
 ): Promise<void> {
   const rows = await readProcessTable();
   if (!rows) return;
   const procs = new Map(
-    [
-      ...descendants.leftovers(root, rows),
-      ...shellGroupLeftovers(shells, rows),
-      // Scratch daemons any earlier test run stranded, swept on the same table.
-      ...strandedScratchDaemons(rows),
-    ]
+    spareKept(
+      [
+        ...descendants.leftovers(root, rows),
+        ...shellGroupLeftovers(shells, rows),
+        // Scratch daemons any earlier test run stranded, swept on the same table.
+        ...strandedScratchDaemons(rows),
+      ],
+      kept,
+      rows,
+    )
       .filter(proc => proc.pid !== root)
       .map(proc => [proc.pid, proc]),
   );
@@ -1284,6 +1295,14 @@ export function workerShell(env: NodeJS.ProcessEnv): string | undefined {
 function readShells(dir: string): ShellRecord[] {
   try {
     return parseShellRecords(readFileSync(join(dir, SHELLS_FILE), 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+function readKept(dir: string): number[] {
+  try {
+    return parseKeptPids(readFileSync(join(dir, KEEP_FILE), 'utf8'));
   } catch {
     return [];
   }

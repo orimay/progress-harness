@@ -1,13 +1,18 @@
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   outlivesRun,
+  parseKeptPids,
   parseProcessTable,
   parseShellRecords,
   type ProcRow,
+  readProcessTable,
   RunDescendants,
   shellGroupLeftovers,
+  spareKept,
+  stopLeftovers,
   STRANDED_SCRATCH_MS,
   strandedScratchDaemons,
 } from './run-descendants.ts';
@@ -144,5 +149,55 @@ describe('what a Bash call backgrounded is found by its process group', () => {
     const tracker = 'surreal start --bind 127.0.0.1:1 surrealkv:/Users/me/p/.guide/db';
     const rows = [member(500, 500, '/bin/zsh -c vitest', SHELL_AT), member(501, 500, tracker)];
     expect(shellGroupLeftovers([{ pid: 500, at }], rows, -1).map(r => r.pid)).toEqual([500]);
+  });
+});
+
+describe('a process the task declared kept outlives the reap', () => {
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = async (pid: number): Promise<boolean> => {
+    for (let i = 0; i < 50; i++) {
+      if (!alive(pid)) return true;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return false;
+  };
+
+  it('reads the pids the worker appended, one per line or space', () => {
+    expect(parseKeptPids('123\n456 789\n\nnot-a-pid\n')).toEqual([123, 456, 789]);
+  });
+
+  it('spares a kept pid and every process below it, and nothing else', () => {
+    const rows = [row(20, 10), row(21, 20), row(22, 21), row(30, 10), row(31, 30)];
+    expect(spareKept(rows, [20], rows).map(r => r.pid)).toEqual([30, 31]);
+  });
+
+  it('signals the undeclared leftover and leaves the declared one running', async () => {
+    const forever = ['-e', 'setInterval(() => {}, 1000)'];
+    const kept = spawn(process.execPath, forever, { stdio: 'ignore' });
+    const other = spawn(process.execPath, forever, { stdio: 'ignore' });
+    const pids = [kept.pid as number, other.pid as number];
+    try {
+      const rows = await readProcessTable();
+      expect(rows).not.toBeNull();
+      const run = new RunDescendants();
+      run.observe(process.pid, rows as ProcRow[]);
+      // Only the two this test started: the vitest worker's other children are not ours to stop.
+      const left = run.leftovers(process.pid, rows as ProcRow[]).filter(r => pids.includes(r.pid));
+      expect(left.map(r => r.pid).sort()).toEqual([...pids].sort());
+      const declared = parseKeptPids(`${kept.pid}\n`);
+      expect(stopLeftovers(spareKept(left, declared, rows as ProcRow[]))).toEqual([other.pid]);
+      expect(await gone(other.pid as number)).toBe(true);
+      expect(alive(kept.pid as number)).toBe(true);
+    } finally {
+      kept.kill('SIGKILL');
+      other.kill('SIGKILL');
+    }
   });
 });

@@ -791,6 +791,19 @@ async function briefText(
     'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint. ' +
     'Long command here (build, tests): run to end, Bash `run_in_background` if needed. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
+  /**
+   * KEEP A PROCESS ON PURPOSE, OR SEE IT KILLED. User message, 2026-10-03 (msg akfrdnzix84sughamnkf):
+   * a task may leave a process running past its run only if it waits on that result and no other
+   * task's change can disturb it; anything else is stopped at run end (`reapLeftovers`), and the
+   * worker is told so and confirms it. A pid in `$GUIDE_KEEP_FILE` is spared — `spareKept`.
+   */
+  const keepRule =
+    'WARNING: EVERY PROCESS YOU START IS KILLED AT RUN END (SIGTERM, children too). ' +
+    'Keep one alive ONLY if BOTH: task deliberately waits on its result (then defer, next run reads it), AND no code change from other tasks can disturb it. ' +
+    'Keep = `echo <pid> >> "$GUIDE_KEEP_FILE"`; its children kept with it. ' +
+    'May run unattended: ONLY what survives code changes — download, remote/CI job, job on own fixed copy of code. ' +
+    'NEVER keep: dev server, watcher, test run, build — anything reading working tree. ' +
+    'Anything else still running when you return gets killed: confirm first, in log — {"page":"progress","task":"<id>","text":"[decision] killed at run end, ok: <cmd>"}.';
   const tail =
     role === 'validate'
       ? [
@@ -867,6 +880,7 @@ async function briefText(
             imageRule,
             editRule,
             waitRule,
+            keepRule,
             'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
             'Park decisions as questions. Never ask user directly.',
           ].join('\n')
@@ -881,6 +895,7 @@ async function briefText(
             imageRule,
             editRule,
             waitRule,
+            keepRule,
             'Do ONE unit of work, return when done or blocked. Park decisions as questions.',
             'Never ask user directly.',
           ].join('\n');

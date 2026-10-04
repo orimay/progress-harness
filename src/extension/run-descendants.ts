@@ -302,3 +302,35 @@ export function shellGroupLeftovers(
       !outlivesRun(row.command),
   );
 }
+
+/**
+ * ── WHAT A TASK DELIBERATELY LEFT RUNNING ────────────────────────────────────────────────────────
+ *
+ * User message, 2026-10-03 (msg akfrdnzix84sughamnkf): a task may leave a process it started
+ * running past its run when it waits on that process's result and no other task's change can
+ * disturb it — a long benchmark, a download, a remote job. The worker appends the pid to
+ * `$GUIDE_KEEP_FILE` (`KEEP_FILE` in the run dir); everything else is still stopped. Only a pid the
+ * run itself left is ever in the reap's list, so a stale or foreign pid there spares nothing.
+ */
+export const KEEP_FILE = 'keep';
+
+export function parseKeptPids(text: string): number[] {
+  return text
+    .split(/\s+/)
+    .filter(word => /^\d+$/.test(word))
+    .map(Number);
+}
+
+/** `procs` without each kept pid and every process below one in `rows`. */
+export function spareKept(procs: ProcRow[], kept: number[], rows: ProcRow[]): ProcRow[] {
+  const spared = new Set(kept);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const row of rows)
+      if (!spared.has(row.pid) && spared.has(row.ppid)) {
+        spared.add(row.pid);
+        grew = true;
+      }
+  }
+  return procs.filter(proc => !spared.has(proc.pid));
+}

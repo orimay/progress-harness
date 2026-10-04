@@ -23,3 +23,24 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(harness.match(/^\s+waitRule,$/gm)?.length).toBe(2);
   });
 });
+
+describe('the task worker brief says which processes may outlive the run', () => {
+  const rule = /const keepRule =([\s\S]*?);\n/.exec(harness)?.[1] ?? '';
+
+  it('warns every process is killed, names the keep conditions and asks confirmation', () => {
+    expect(rule).toContain('EVERY PROCESS YOU START IS KILLED AT RUN END');
+    expect(rule).toContain('deliberately waits on its result');
+    expect(rule).toContain('no code change from other tasks can disturb it');
+    expect(rule).toContain('$GUIDE_KEEP_FILE');
+    expect(rule).toContain('[decision] killed at run end, ok');
+  });
+
+  it('names what may run unattended and what never', () => {
+    expect(rule).toContain('ONLY what survives code changes');
+    expect(rule).toContain('NEVER keep: dev server, watcher, test run, build');
+  });
+
+  it('is in the fresh and resume task briefs only', () => {
+    expect(harness.match(/^\s+keepRule,$/gm)?.length).toBe(2);
+  });
+});
