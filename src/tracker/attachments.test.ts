@@ -155,6 +155,21 @@ describe('the triage page tells the FIRST reader what came with the ask', () => 
     expect(text).toContain(`attachment open ${sid} --out`);
   });
 
+  it('hands a DESCRIBED image over as its description and forbids opening it', async () => {
+    const message = await insertMessage(db, 'make it look like this');
+    const [stored] = await captureAttachments(db, message.id, [
+      { name: 'clipboard-1.png', mime: 'image/png', data: PNG_1PX },
+    ]);
+    const sid = shortId(stored.id);
+    await describeAttachment(db, sid, 'Board list, 3 open tasks; finding sits below a plain task.');
+    const text = (
+      await step({ page: 'triage', message: shortId(message.id), role: 'triage' })
+    ).out.join('\n');
+    expect(text).toContain('Board list, 3 open tasks; finding sits below a plain task.');
+    expect(text).toContain('do NOT open or Read file');
+    expect(text).not.toContain(`attachment open ${sid} --out`);
+  });
+
   it('says nothing about attachments when the message came with none', async () => {
     const message = await insertMessage(db, 'just words, no picture');
     const text = (

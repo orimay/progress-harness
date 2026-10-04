@@ -260,7 +260,10 @@ export function cliInvocation(): string {
  * plus the command that writes the bytes to a file so they can actually be opened. Empty string
  * when there is nothing attached, so a caller can print it unconditionally.
  */
-export function attachmentListing(rows: AttachmentRecord[]): string {
+export function attachmentListing(
+  rows: AttachmentRecord[],
+  opts: { triage?: boolean } = {},
+): string {
   if (rows.length === 0) return '';
   const cmd = cliInvocation();
   const lines = [
@@ -276,6 +279,12 @@ export function attachmentListing(rows: AttachmentRecord[]): string {
       lines.push(`      ${cmd} attachment describe ${sid} "<everything you got from it>"`);
     } else {
       for (const line of described.split('\n')) lines.push(`    ${line}`);
+      // Triage writes task + ACs from words; an image Read there sits in context for every later
+      // turn of the run, and the description already holds what it shows (token audit 9ptvq77m).
+      if (opts.triage) {
+        lines.push('    described — do NOT open or Read file; work from description above.');
+        continue;
+      }
     }
     lines.push(`    open: ${cmd} attachment open ${sid} --out <path>   (then Read that path)`);
   }

@@ -2227,7 +2227,7 @@ async function renderTriagePage(
   // message, so a lane that cannot tell an image arrived extracts the words alone and the picture
   // is lost before any later page could offer it (user ruling q9ia45k: "they must be listed when
   // LLM asks about them"). Listed, never dumped — same describe-once listing every reader gets.
-  const msgAttachments = attachmentListing(await attachmentsForMessage(db, m));
+  const msgAttachments = attachmentListing(await attachmentsForMessage(db, m), { triage: true });
   if (msgAttachments !== '') console.log(msgAttachments);
   if (m.author === 'agent') await renderFindingProvenance(db, m);
   if (m.guidance) {
