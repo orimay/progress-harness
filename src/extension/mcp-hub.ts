@@ -104,6 +104,8 @@ export class McpHub {
   private readonly brokers = new Map<string, Broker>();
   /** Accounts whose last answer said they are signed out, until one answers again. */
   private readonly out = new Set<string>();
+  /** Each account's refresh still running: a second refresh joins it instead of probing again. */
+  private readonly refreshing = new Map<string, Promise<void>>();
   private cache: Cache;
 
   constructor(private readonly deps: HubDeps) {
@@ -224,7 +226,8 @@ export class McpHub {
   /**
    * Re-read every account's services and what each is for: one request per account, on its first
    * usable step. A broker that never ran asks twice — claude.ai connectors connect after the agent starts, so
-   * its first turn names only the ones that were quick.
+   * its first turn names only the ones that were quick. An account whose refresh is still running
+   * is not asked again: the call waits on that one.
    */
   async refresh(): Promise<void> {
     const steps = this.reconcile();
@@ -234,22 +237,30 @@ export class McpHub {
       first.set(step.profile, step);
     }
     await Promise.all(
-      [...first.values()].map(async step => {
-        const broker = this.broker(step);
-        const ping = () => broker.ask(DESCRIBE_PROMPT);
-        try {
-          const cold = broker.asked === 0;
-          let described = await ping();
-          if (cold) described = await ping();
-          this.remember(step.profile, broker, described);
-        } catch (err) {
-          const text = err instanceof Error ? err.message : String(err);
-          if (!this.noteSignedOut(step.profile, text)) this.deps.noteLimit(step.profile, step.model, text);
-          this.deps.log?.(`mcp ${step.profile}: list failed: ${text}`);
-        }
+      [...first.values()].map(step => {
+        const running = this.refreshing.get(step.profile);
+        if (running) return running;
+        const done = this.refreshOne(step).finally(() => this.refreshing.delete(step.profile));
+        this.refreshing.set(step.profile, done);
+        return done;
       }),
     );
     this.deps.onChange?.();
+  }
+
+  private async refreshOne(step: HubStep): Promise<void> {
+    const broker = this.broker(step);
+    const ping = () => broker.ask(DESCRIBE_PROMPT);
+    try {
+      const cold = broker.asked === 0;
+      let described = await ping();
+      if (cold) described = await ping();
+      this.remember(step.profile, broker, described);
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      if (!this.noteSignedOut(step.profile, text)) this.deps.noteLimit(step.profile, step.model, text);
+      this.deps.log?.(`mcp ${step.profile}: list failed: ${text}`);
+    }
   }
 
   /** What `{"list":true}` prints: every account, its services, and whether it is out. */

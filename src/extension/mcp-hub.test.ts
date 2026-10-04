@@ -194,6 +194,16 @@ describe('MCP hub services', () => {
     expect(asked.sort()).toEqual(['home', 'work']);
   });
 
+  it('merges refreshes that overlap: one probe per account', async () => {
+    const { h, asked } = hub({ work: { services: ['Jira'] }, home: { services: [] } });
+    await h.refresh();
+    asked.length = 0;
+    await Promise.all([h.refresh(), h.refresh(), h.refresh()]);
+    expect(asked.sort()).toEqual(['home', 'work']);
+    await h.refresh();
+    expect(asked.sort()).toEqual(['home', 'home', 'work', 'work']);
+  });
+
   it('learns what each service is for on refresh, and keeps it', async () => {
     const answer = (p: string) =>
       p === DESCRIBE_PROMPT ? '- `Jira` — tickets: read and update\nNotion — not this account' : 'x';
