@@ -147,6 +147,7 @@ import {
   answerTask,
   appendAcAliasToTask,
   appendAcToTask,
+  appendTaskQuestion,
   appendWorkLog,
   archiveAllDone,
   blockedByAncestor,
@@ -7498,17 +7499,13 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   const fromIndex = await resolveQuestionFromTopics(db, state, task, sid);
   if (fromIndex !== undefined) return fromIndex;
   const questionId = newQuestionId();
-  const questions = [
-    ...(task.questions ?? []),
-    {
-      ask: state.ask,
-      asked_at: new DateTime(),
-      id: questionId,
-      summary: state.summary,
-      verify: state.verify,
-    },
-  ];
-  await updateTaskFields(db, task.id, { questions });
+  await appendTaskQuestion(db, task.id, {
+    ask: state.ask,
+    asked_at: new DateTime(),
+    id: questionId,
+    summary: state.summary,
+    verify: state.verify,
+  });
   // No state write of our own. The questions[] write above already moved the task to 'questions'
   // (task_questions_state), which releases the in-progress lane exactly as pausing did. The
   // `setTaskState(db, task.id, 'open')` that used to sit right here was THE clobber behind the
@@ -7666,20 +7663,16 @@ async function settleQuestionFromTopic(
   const handle = shortId(answer.entry.id);
   const questionId = newQuestionId();
   const now = new DateTime();
-  const questions = [
-    ...(task.questions ?? []),
-    {
-      ask,
-      asked_at: now,
-      id: questionId,
-      settled: answer.entry.text,
-      settled_at: now,
-      settled_by: `topic "${answer.tag}" entry [${handle}] in index`,
-      summary: state.summary,
-      verify: state.verify,
-    },
-  ];
-  await updateTaskFields(db, task.id, { questions });
+  await appendTaskQuestion(db, task.id, {
+    ask,
+    asked_at: now,
+    id: questionId,
+    settled: answer.entry.text,
+    settled_at: now,
+    settled_by: `topic "${answer.tag}" entry [${handle}] in index`,
+    summary: state.summary,
+    verify: state.verify,
+  });
   console.log(stepLine({ page: 'question', task: sid }));
   console.log('');
   console.log(

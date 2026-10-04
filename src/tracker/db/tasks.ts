@@ -568,6 +568,22 @@ export async function appendWorkLog(
   await db.query('UPDATE $id SET work_log = array::append(work_log ?? [], $entry)', { id, entry });
 }
 
+/**
+ * Append one question to a task, server-side. Never `[...task.questions, q]` from a read the caller
+ * made earlier: parallel parks on one task each wrote their own stale copy, and only the last
+ * survived (4 parallel parks left 1).
+ */
+export async function appendTaskQuestion(
+  db: Surreal,
+  id: RecordId<'task'>,
+  question: TaskQuestion,
+): Promise<void> {
+  await db.query('UPDATE $id SET questions = array::append(questions ?? [], $question)', {
+    id,
+    question,
+  });
+}
+
 /** What a task waits for: a time, a condition the host clears, or both. */
 export interface Deferral {
   until?: Date;

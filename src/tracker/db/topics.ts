@@ -591,8 +591,24 @@ export interface TopicAnswer {
  * half is the only thing carrying the decision. 0.6 is "most of the tag's own subject words are in
  * the question", which for `mobile-app/ui` means the ask has to name at least two of mobile,
  * app, ui.
+ *
+ * The lexical half also needs at least TWO of the tag's words in the ask: a one-word tag scores 1
+ * on any ask that says it once, and `tracker` is said by every question in this repo, often only
+ * inside a path like `src/tracker/step.ts`. That settled 2 of task 9ptvq7's 4 questions from an
+ * unrelated `tracker` entry.
  */
 const TOPIC_ANSWER_BAR = 0.6;
+
+/**
+ * The cosine half's own bar. Measured 2026-10-04 with the real embedder: asks that an entry does
+ * NOT answer, but that share its codebase and vocabulary, scored 0.62-0.66 against it; genuine
+ * matches scored 0.35-0.71. 0.75 sits above every false match seen, so cosine alone settles only a
+ * near-restatement and everything else goes to the worker with the entries printed.
+ */
+const TOPIC_ANSWER_COSINE_BAR = 0.75;
+
+/** Fewest distinct tag words the ask must contain before the lexical half may answer. */
+const TOPIC_ANSWER_MIN_TAG_WORDS = 2;
 
 /**
  * DOES THE INDEX ALREADY ANSWER THIS? The closest entry filed under a tag the task CARRIES, if it
@@ -640,11 +656,15 @@ export async function findTopicAnswer(
       // say "question" is no closer to a `question` entry than one that does not.
       const [lexical, tag] = entry.tags
         .filter(t => wanted.has(t))
-        .map(t => [isScopeTag(t) ? 0 : tagWordHitRate(t, askWords), t] as const)
+        .map(t => {
+          const hits = new Set(wordsOf(t).filter(w => askWords.has(w))).size;
+          const named = !isScopeTag(t) && hits >= TOPIC_ANSWER_MIN_TAG_WORDS;
+          return [named ? tagWordHitRate(t, askWords) : 0, t] as const;
+        })
         .reduce((a, b) => (b[0] > a[0] ? b : a));
       return {
         entry,
-        relevance: Math.max(Number.isFinite(cosine) ? cosine : 0, lexical),
+        relevance: Math.max(cosine >= TOPIC_ANSWER_COSINE_BAR ? cosine : 0, lexical),
         tag,
       };
     })

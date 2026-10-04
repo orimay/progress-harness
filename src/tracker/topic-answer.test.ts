@@ -352,4 +352,41 @@ describe('findTopicAnswer', () => {
     const found = await findTopicAnswer(db, [PROSE_TAG], 'Is this tracker prose too long?');
     expect(found?.entry.text).toBe(PROSE_TEXT);
   });
+
+  it('never settles from a one-word tag the ask merely mentions (task 9ptvq7 lost 2 of 4 questions so)', async () => {
+    await addTopicEntry(db, {
+      tags: ['tracker'],
+      text: 'Size token-waste work by its measured share before building it',
+    });
+
+    // Every question in this repo names `tracker`, here only inside a file path.
+    const ask =
+      'Should standing context print each entry in full (src/tracker/step.ts:13041-13053), or titles only?';
+    expect(await findTopicAnswer(db, ['tracker'], ask, { semantic: false })).toBeUndefined();
+  });
+
+  it('keeps four parallel parks on one task as four open questions', async () => {
+    await addTopicEntry(db, {
+      tags: ['tracker'],
+      text: 'Size token-waste work by its measured share before building it',
+    });
+    const task = await seedTask({ tags: ['tracker'], state: 'in_progress' });
+    const asks = [
+      'Skills ruling and measurement in the tracker (src/extension/agent-runtime.ts:965-984)?',
+      'Context caps 100K soft / 160K hard for tracker workers (src/extension/context-cap.ts:22-26)?',
+      'MCP asks follow the account order (src/extension/mcp-hub.ts:5) — keep it in the tracker?',
+      'Standing context prints each entry in full (src/tracker/step.ts:13041-13053) — keep it?',
+    ];
+
+    await Promise.all(
+      asks.map(ask =>
+        step({ ask, escalate: true, page: 'question', role: 'task', task: shortId(task.id) }),
+      ),
+    );
+
+    const open = ((await reread(task)).questions ?? []).filter(isUnresolved);
+    expect(open.map(q => q.ask).sort()).toEqual([...asks].sort());
+    const { out } = await step({ page: 'questions' });
+    for (const ask of asks) expect(out).toContain(ask.slice(0, 40));
+  });
 });
