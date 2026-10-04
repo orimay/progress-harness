@@ -87,6 +87,8 @@ describe('lane discipline for harness workers', () => {
     expect(text).toContain('"page":"extend"');
     // The user's session gets the opposite instruction, and must keep getting it.
     expect(text).not.toContain('DISPATCH');
+    // The contract is printed once, in ASK at the top; the box does not repeat it.
+    expect(text.split('done-when: the row says so')).toHaveLength(2);
   });
 
   it("releases the parent when a worker files children, and ends that worker's round", async () => {

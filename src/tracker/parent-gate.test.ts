@@ -112,7 +112,6 @@ describe('a parent with unfinished children', () => {
     process.env.HARNESS_WORKER = 'task';
     const parent = await seed(db, 'the umbrella');
     const started = await step(db, { page: 'start', task: shortId(parent.id) });
-    expect(started.text).toContain('child scope is done ONLY in');
     expect(started.text).toContain(CHILD_SCOPE);
     expect(started.text).toContain(SUBTREE_OWNED);
   });

@@ -5807,22 +5807,18 @@ function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[
   if (harnessRole())
     return [
       '',
-      '▶ NO SUBAGENTS. You ARE fresh worker for this task, started for it alone and thrown away',
-      '  when it ends, so handing any part of it down adds hop, hides work from board, and',
-      '  dies with transcript. Where you would have briefed subagents, FILE THEM AS CHILD TASKS —',
-      '  one call per piece, exactly briefs you would have written:',
+      // The rule and its why are in the lane's system prompt (`noSubagentsRule` in harness.ts), and
+      // title, done-when and criteria are in ASK at the top of this page. Both used to be repeated
+      // here: 1.1% of all lane tokens, measured 2026-10-04 (task 9ptvq77m19ax5z6vxd5g).
+      '▶ NO SUBAGENTS — child task per piece; your run ends, task comes back after children:',
       `    {"page":"extend","task":"${sid}","ask":"<the piece>","verify":"<done-when>"}`,
-      '  That hands THIS task back to pool as [open] and YOUR RUN ENDS THERE — do not start or',
-      '  work child yourself, and do not do its scope in this task: child scope is done ONLY in',
-      '  the child. Children are served one at a time, before this task; once they are all',
-      '  done this task comes back to you (fresh worker, with their work logs) to gather the',
-      '  results — file another round of children if it needs one, or finish what only this task can',
-      '  do and send it for validation. This task stays open and stays yours whole way.',
-      '  Turned out to be several separate asks rather than one job with pieces? That is split:',
+      '  Several separate asks, not one job with pieces? Split:',
       `    {"page":"split","task":"${sid}","parts":[{"title":"...","verify":"..."}]}`,
       `  ${CHILD_SCOPE_LINE}`,
       `  ${SUBTREE_OWNED_LINE}`,
-      ...taskContractLines(sid, task, inherited),
+      ...mergeCheckLines(sid, task),
+      ...inherited,
+      ...answeredDecisions(task),
       '  Record what you did as you go, so resume (or validator) can read it:',
       `    {"page":"progress","task":"${sid}","text":"<what was actually accomplished>"} — append, never rewrite.`,
       '  When YOUR OWN work is verified, record YOUR evidence:',
