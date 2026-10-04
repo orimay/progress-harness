@@ -29,6 +29,33 @@ describe('the title on a task row', () => {
     expect(title.className).not.toMatch(/\btruncate\b/);
   });
 
+  // Clamp clips at the padding edge: bottom padding showed half of a third line.
+  it('keeps its spacing outside the clamp', () => {
+    render(TaskRow, {
+      props: { task: { id: 't1abcdef', ask: 'do it', summary: longTitle, state: 'open' } as BoardTask, send: () => {} },
+    });
+    expect(screen.getByText(longTitle).className).not.toMatch(/\b(p|py|pb)-\S+/);
+  });
+
+  // msg:us2mik8n6n16vlt76bu6: a running child task or finding shows its title in full.
+  it('shows in full, with no clamp or fixed height, on a running child row while collapsed', () => {
+    render(TaskRow, {
+      props: {
+        task: {
+          id: 't914jiab',
+          ask: 'do it',
+          summary: longTitle,
+          state: 'in_progress',
+          parent: { id: 'rjwmskab', summary: 'the parent' },
+        } as BoardTask,
+        send: () => {},
+      },
+    });
+    const title = screen.getByText(longTitle);
+    expect(title.textContent).toBe(longTitle);
+    expect(title.className).not.toMatch(/line-clamp|truncate|text-ellipsis|\b(max-)?h-/);
+  });
+
   it('shows in full, with no clamp, once the row is open', async () => {
     render(TaskRow, {
       props: { task: { id: 't1abcdef', ask: 'do it', summary: longTitle, state: 'open' } as BoardTask, send: () => {} },

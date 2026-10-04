@@ -891,7 +891,9 @@
       // list of tasks scanned as a column of coloured chips with grey text after them.
       // Clamped to two lines while the row is collapsed (msg:e4l0pqzzdwcaycmkpogi), in full once
       // it is open — see the `open` variant. Never `truncate`: one line hid what the task was.
-      title: 'px-3 pb-2 -mt-1 break-words text-sm font-semibold text-zinc-100',
+      // `mb-2`, not `pb-2`: the clamp clips at the padding edge, so bottom padding showed the
+      // top half of a third line (msg:us2mik8n6n16vlt76bu6).
+      title: 'px-3 mb-2 -mt-1 break-words text-sm font-semibold text-zinc-100',
       id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
       origin: 'shrink-0 text-[9px] leading-none',
       // 16px BETWEEN SECTIONS against 6px from a label to the text it names. The two used to be
@@ -1337,7 +1339,9 @@
            msg:dpm0m5y338yheyvgtoh4): beside them a long title was squeezed into a column a few
            characters wide. Outside the header button so it can span the card; the button's
            stretched `::after` still makes it the toggle. -->
-      <div :class="ui.title({ settled: settled, open })">{{ titleText }}</div>
+      <!-- A RUNNING TASK IS NEVER CLAMPED (msg:us2mik8n6n16vlt76bu6): it is the one being
+           watched, so its title shows in full even while the row is collapsed. -->
+      <div :class="ui.title({ settled: settled, open: open || task.state === 'in_progress' })">{{ titleText }}</div>
     </div>
 
     <div
