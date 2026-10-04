@@ -195,3 +195,81 @@ describe('findings are marked and served first', () => {
     expect(mark).toEqual({ 'Parent': undefined, 'Finding': true, 'Child plain': undefined });
   });
 });
+
+/**
+ * USER RULING (msg n9b6vi9bizns6bxt9ye7): findings are not task context; otherwise they behave
+ * exactly like child tasks. Only the mark and the serve-first order set them apart.
+ */
+describe('a finding is a plain child task, minus the context', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  let savedLane: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    savedLane = process.env.HARNESS_WORKER;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    delete process.env.HARNESS_WORKER;
+    ({ db } = await createMemDb(`finding_ctx_${Date.now()}_${Math.random().toString(36).slice(2)}`));
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+    if (savedLane === undefined) delete process.env.HARNESS_WORKER;
+    else process.env.HARNESS_WORKER = savedLane;
+  });
+
+  async function finish(title: string) {
+    await db.query("UPDATE task SET state = 'done' WHERE title = $title", { title });
+  }
+
+  it("leaves a finding out of its parent's brief, and lists it on show", async () => {
+    const parent = await capture(db, 'Parent');
+    await step(db, { page: 'start', task: parent });
+    await extend(db, parent, 'Child plain');
+    await extend(db, parent, 'Finding kid', true);
+    await finish('Child plain');
+    await finish('Finding kid');
+
+    const briefs = [
+      await step(db, { page: 'work', task: parent }),
+      await step(db, { page: 'start', task: parent }),
+      await step(db, { page: 'start', task: parent, qualityReview: 'polished' }),
+    ];
+    for (const brief of briefs) {
+      expect(brief).toContain('Subtasks: 1');
+      expect(brief).toContain('Child plain');
+      expect(brief).not.toContain('Finding kid');
+    }
+    const shown = await step(db, { page: 'show', task: parent });
+    expect(shown).toContain('Subtasks: 2');
+    expect(shown).toContain('Finding kid');
+  });
+
+  /** One parent with one child, walked through start, complete and the child's own completion. */
+  async function walk(finding: boolean): Promise<string[]> {
+    const parent = await capture(db, finding ? 'Parent F' : 'Parent P');
+    await extend(db, parent, finding ? 'Kid F' : 'Kid P', finding);
+    const kid = (await nextLeaf(db))!;
+    const seen = [
+      kid.title,
+      (await step(db, { page: 'start', task: parent })).includes('Quality gate') ? 'gate' : 'no gate',
+      // An open child blocks the parent the same way, whatever its mark.
+      /\[(\w+)\]/.exec(await step(db, { page: 'show', task: parent }))![1],
+    ];
+    await finish(kid.title);
+    seen.push((await nextLeaf(db))!.title);
+    await finish((await nextLeaf(db))!.title);
+    return seen.map(s => s.replace(/ [FP]$/, ''));
+  }
+
+  it('runs, blocks and frees its parent exactly like a plain child', async () => {
+    const plain = await walk(false);
+    const finding = await walk(true);
+    expect(plain).toEqual(['Kid', 'gate', 'blocked', 'Parent']);
+    expect(finding).toEqual(plain);
+  });
+});

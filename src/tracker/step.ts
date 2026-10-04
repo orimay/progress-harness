@@ -1612,6 +1612,13 @@ function taskRowFrom(t: TaskRecord, states: Map<string, EffectiveTaskState>): st
   return taskRow(t, shownState(t, states));
 }
 
+/** The subtasks a brief shows as the task's context. USER (msg n9b6vi9bizns6bxt9ye7): a finding is
+ * not task context — it is a child task run on its own, so the parent's brief leaves it out. `show`
+ * still lists every child. */
+function contextChildren(children: TaskRecord[]): TaskRecord[] {
+  return children.filter(c => !c.finding);
+}
+
 /** First line of a message, short enough to read at a glance — the notice points AT the message,
  * it does not replace reading it. */
 function clampNotice(text: string): string {
@@ -6148,10 +6155,11 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
 
   // Children + linked messages
   const children = await getChildren(db, task.id);
-  const states = await effectiveStatesFor(db, children);
-  if (children.length > 0) {
-    console.log(`Subtasks: ${children.length}`);
-    for (const c of children) console.log(taskRowFrom(c, states));
+  const shownChildren = contextChildren(children);
+  const states = await effectiveStatesFor(db, shownChildren);
+  if (shownChildren.length > 0) {
+    console.log(`Subtasks: ${shownChildren.length}`);
+    for (const c of shownChildren) console.log(taskRowFrom(c, states));
   }
   const msgs = await getMessagesForTask(db, task.id);
   if (msgs.length > 0) console.log(linkedMessages(msgs, state.allMessages === true));
@@ -6715,9 +6723,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     // Context: ancestors, children, messages
     const context = await loadRecursiveContext(db, task.id);
     for (const line of ancestryLines(context)) console.log(line);
-    if (children.length > 0) {
-      console.log(`Subtasks: ${children.length}`);
-      for (const c of children) console.log(taskRowFrom(c, states));
+    const shownChildren = contextChildren(children);
+    if (shownChildren.length > 0) {
+      console.log(`Subtasks: ${shownChildren.length}`);
+      for (const c of shownChildren) console.log(taskRowFrom(c, states));
     }
     const msgs = await getMessagesForTask(db, task.id);
     if (msgs.length > 0) console.log(linkedMessages(msgs, state.allMessages === true));
@@ -13642,7 +13651,7 @@ async function renderWorkPage(
   const context = await loadRecursiveContext(db, task.id);
   for (const line of ancestryLines(context)) console.log(line);
 
-  const children = await getChildren(db, task.id);
+  const children = contextChildren(await getChildren(db, task.id));
   const states = await effectiveStatesFor(db, children);
   if (children.length > 0) {
     console.log(`Subtasks: ${children.length}`);
@@ -13787,7 +13796,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
     }
     console.log(stepLine({ page: 'start', task: sid, ...lane }));
     console.log('');
-    const pickChildren = await getChildren(db, next.id);
+    const pickChildren = contextChildren(await getChildren(db, next.id));
     const pickStates = await effectiveStatesFor(db, [next, ...pickChildren]);
     console.log(`Pick: ${taskRowFrom(next, pickStates)}`);
     if (next.verify) console.log(`  verify: ${next.verify}`);
@@ -13849,7 +13858,7 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
       const context = await loadRecursiveContext(db, openTask.id);
       for (const line of ancestryLines(context)) console.log(line);
 
-      const children = await getChildren(db, openTask.id);
+      const children = contextChildren(await getChildren(db, openTask.id));
       if (children.length > 0) {
         console.log(`Subtasks: ${children.length}`);
         for (const c of children) console.log(taskRowFrom(c, states));
