@@ -8,6 +8,7 @@ import {
   moveNeighbour,
   nestTasks,
   sortTasksForList,
+  type TaskFamily,
 } from './task-order.ts';
 
 /**
@@ -26,6 +27,10 @@ const task = (over: Partial<BoardTask> & { id: string }): BoardTask => ({
 });
 
 const ids = (list: readonly BoardTask[]): string[] => list.map(t => t.id);
+
+/** A family's nested rows in painted order, each as `id@depth` under the family's root. */
+const nested = (f: TaskFamily, at = 0): string[] =>
+  f.children.flatMap(c => [...nested(c, at + c.depth), `${c.root.id}@${at + c.depth}`]);
 
 describe('the tasks list is painted in the order the lane serves', () => {
   it('sorts marked tasks by rank, ahead of unmarked ones', () => {
@@ -252,11 +257,11 @@ describe('subtasks are drawn as a block that ends in their parent', () => {
   it('cuts a group into families without moving a row, each subtask carrying its depth', () => {
     const open = groupTasksForList(tasks).find(g => g.label === 'Open')!;
     const families = nestTasks(open.tasks);
-    expect(families.map(f => [f.root.id, f.descendants.map(d => `${d.task.id}@${d.depth}`)])).toEqual([
+    expect(families.map(f => [f.root.id, nested(f)])).toEqual([
       ['umbrella', ['grandkid@2', 'kid-a@1', 'kid-b@1']],
       ['other', []],
     ]);
-    expect(families.flatMap(f => [...f.descendants.map(d => d.task.id), f.root.id])).toEqual(
+    expect(families.flatMap(f => [...nested(f).map(r => r.split('@')[0]), f.root.id])).toEqual(
       ids(open.tasks),
     );
   });
@@ -267,7 +272,7 @@ describe('subtasks are drawn as a block that ends in their parent', () => {
       task({ id: 'between', serveIndex: 1 }),
       task({ id: 'parent', serveIndex: 2 }),
     ];
-    expect(nestTasks(apart).map(f => [f.root.id, f.descendants.length])).toEqual([
+    expect(nestTasks(apart).map(f => [f.root.id, f.children.length])).toEqual([
       ['kid', 0],
       ['between', 0],
       ['parent', 0],
@@ -276,7 +281,7 @@ describe('subtasks are drawn as a block that ends in their parent', () => {
 
   it('leaves a child whose parent is in another group as a top-level row there', () => {
     const checking = groupTasksForList(tasks).find(g => g.label === 'Checking')!;
-    expect(nestTasks(checking.tasks)).toEqual([{ root: checking.tasks[0], descendants: [] }]);
+    expect(nestTasks(checking.tasks)).toEqual([{ root: checking.tasks[0], depth: 0, children: [] }]);
   });
 
   it('makes a child a root of its own when a filter hid its parent', () => {
@@ -333,7 +338,7 @@ describe('running and open tasks share one section', () => {
       ['Done', ['done-one']],
     ]);
     const families = nestTasks(groups[0].tasks);
-    expect(families.map(f => [f.root.id, f.descendants.map(d => `${d.task.id}@${d.depth}`)])).toEqual([
+    expect(families.map(f => [f.root.id, nested(f)])).toEqual([
       ['epic', ['finding@2', 'open-sub@1', 'running-sub@1']],
       ['other', []],
     ]);
@@ -345,7 +350,7 @@ describe('running and open tasks share one section', () => {
       task({ id: 'finding', parent: parentRef('running-parent'), serveIndex: 0 }),
     ]);
     expect(groups).toHaveLength(1);
-    expect(nestTasks(groups[0].tasks).map(f => [f.root.id, f.descendants.map(d => d.task.id)])).toEqual([
+    expect(nestTasks(groups[0].tasks).map(f => [f.root.id, f.children.map(c => c.root.id)])).toEqual([
       ['running-parent', ['finding']],
     ]);
   });

@@ -93,10 +93,17 @@ export function groupTasksForList(tasks: readonly BoardTask[]): TaskGroup[] {
   return groups;
 }
 
-/** One top-level row and everything drawn nested ABOVE it; `depth` 1 is a direct child. */
+/**
+ * One row and the families of its subtasks, drawn nested ABOVE it, each on its own rail inside
+ * this one — so every level of the tree reads as its own block. `depth` is the steps from `root`
+ * up to the row it nests under: 1 for a direct child, more when the parent between them was served
+ * apart from it (the gap is drawn as that many rails, so the row still sits at its true level);
+ * 0 for a top-level family.
+ */
 export interface TaskFamily {
   root: BoardTask;
-  descendants: { task: BoardTask; depth: number }[];
+  depth: number;
+  children: TaskFamily[];
 }
 
 /**
@@ -124,17 +131,14 @@ export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
   };
   const families: TaskFamily[] = [];
   for (const task of tasks) {
-    const descendants: TaskFamily['descendants'] = [];
+    const children: TaskFamily[] = [];
     for (let last = families.at(-1); last; last = families.at(-1)) {
       const depth = depthUnder(last.root, task);
       if (depth === undefined) break;
       families.pop();
-      descendants.unshift(
-        ...last.descendants.map(d => ({ task: d.task, depth: d.depth + depth })),
-        { task: last.root, depth },
-      );
+      children.unshift({ ...last, depth });
     }
-    families.push({ root: task, descendants });
+    families.push({ root: task, depth: 0, children });
   }
   return families;
 }

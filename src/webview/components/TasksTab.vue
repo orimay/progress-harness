@@ -41,6 +41,7 @@
   import InboxMessageCard from './InboxMessageCard.vue';
   import SelectionToggle from './SelectionToggle.vue';
   import SkeletonRows from './SkeletonRows.vue';
+  import TaskFamily from './TaskFamily.vue';
   import TaskRow from './TaskRow.vue';
 
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
@@ -495,20 +496,8 @@
       // between unrelated families, 16px between state groups — so the heading (8px) still sits
       // nearer its rows than anything else, and a family reads as one block without a border.
       families: 'space-y-3',
-      family: 'space-y-1',
-      // The rail is the relation drawn: indented above the parent it leads into and joined by one
-      // continuous line, so the eye follows it down from the first subtask served to the parent.
-      subtasks: 'ml-3 pl-2.5 border-l-2 border-zinc-700 space-y-1',
-      subtask: '',
     },
     variants: {
-      // Grandchildren step further in on the same rail; capped so a deep tree cannot squeeze a
-      // row out of a 360px sidebar.
-      depth: {
-        1: {},
-        2: { subtask: 'ml-4' },
-        3: { subtask: 'ml-8' },
-      },
       /**
        * A CHOSEN CHIP IS FILLED, not merely tinted: fill is the one difference that survives the
        * grayscale test, and which chips are on IS the reader's answer to "what is this list showing
@@ -524,11 +513,6 @@
   });
 
   const ui = uiFn();
-
-  /** The rail's indent step for a subtask, clamped to the deepest step the variant draws. */
-  function subtaskClass(depth: number): string {
-    return uiFn({ depth: depth >= 3 ? 3 : depth === 2 ? 2 : 1 }).subtask();
-  }
 </script>
 
 <template>
@@ -753,44 +737,25 @@
            Families stand further apart than the rows inside one, so what belongs together reads as
            one thing before any chip is read. -->
       <div :class="ui.families()">
-        <div
+        <TaskFamily
           v-for="f in nestTasks(g.tasks)"
           :key="f.root.id"
-          :class="ui.family()"
+          :family="f"
         >
-          <div
-            v-if="f.descendants.length > 0"
-            role="group"
-            :aria-label="`Subtasks of ${f.root.summary ?? f.root.ask}`"
-            :class="ui.subtasks()"
-          >
+          <template #row="{ task }">
             <TaskRow
-              v-for="d in f.descendants"
-              :key="d.task.id"
-              :class="subtaskClass(d.depth)"
-              :task="d.task"
-              :focused="d.task.id === focusedTaskId"
+              :task="task"
+              :focused="task.id === focusedTaskId"
               :send="props.send"
-              :can-move-up="canMove(d.task, -1)"
-              :can-move-down="canMove(d.task, 1)"
-              @move-up="move(d.task, -1)"
-              @move-down="move(d.task, 1)"
-              @move-top="move(d.task, -1, true)"
-              @move-bottom="move(d.task, 1, true)"
+              :can-move-up="canMove(task, -1)"
+              :can-move-down="canMove(task, 1)"
+              @move-up="move(task, -1)"
+              @move-down="move(task, 1)"
+              @move-top="move(task, -1, true)"
+              @move-bottom="move(task, 1, true)"
             />
-          </div>
-          <TaskRow
-            :task="f.root"
-            :focused="f.root.id === focusedTaskId"
-            :send="props.send"
-            :can-move-up="canMove(f.root, -1)"
-            :can-move-down="canMove(f.root, 1)"
-            @move-up="move(f.root, -1)"
-            @move-down="move(f.root, 1)"
-            @move-top="move(f.root, -1, true)"
-            @move-bottom="move(f.root, 1, true)"
-          />
-        </div>
+          </template>
+        </TaskFamily>
       </div>
     </section>
   </template>
