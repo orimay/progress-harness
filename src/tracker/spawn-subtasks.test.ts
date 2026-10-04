@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
- * SPAWNED TASKS ARE SUBTASKS, FINDINGS ARE NOT (message x294ur8hy8qk3do9dtji). Every path a running
- * task files work through — extend, split, capture "followUpOf" — creates the new task under it. A
- * finding parked during that task (a newly discovered bug) is not its work, so the task triage
- * files for it stays top-level.
+ * SPAWNED TASKS ARE SUBTASKS (message x294ur8hy8qk3do9dtji). Every path a running task files work
+ * through — extend, split, capture "followUpOf" — creates the new task under it. A finding parked
+ * during that task creates nothing until triage, which files it under that task as a finding
+ * (later rulings, messages h2enhrpjtm2m3ijqyd5z and c3xp4jj7hy6nyjo94ot6).
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
@@ -139,7 +139,7 @@ describe('a task spawned by a running task is its subtask', () => {
   );
 });
 
-describe('an unrelated finding is not made a subtask', () => {
+describe('a finding becomes a subtask only through triage', () => {
   it(
     'park of kind bug during a task creates no task under it',
     () => {
@@ -153,7 +153,7 @@ describe('an unrelated finding is not made a subtask', () => {
   );
 
   it(
-    'the task triage files for a bug found during a running task is top-level',
+    'the task triage files for a bug found during a running task is filed under it',
     () => {
       const { status, stdout } = step([
         '{"page":"findings","approve":["bugmsg01"],"fromUser":true}',
@@ -162,7 +162,7 @@ describe('an unrelated finding is not made a subtask', () => {
       ]);
       expect(status).toBe(0);
       expect(stdout).toContain('parked while working on task spawner01');
-      expect(byTitle(stdout, 'Fix foo crash').parent).toBeUndefined();
+      expect(byTitle(stdout, 'Fix foo crash').parent).toBe('task:spawner01');
     },
     TEST_TIMEOUT_MS,
   );

@@ -7,7 +7,9 @@ import { boardTaskOf, relationsOf } from '../extension/guide.ts';
 import { ArgvKind } from './argv.ts';
 import { readBoard } from './db/board-read.ts';
 import { createMemDb } from './db/engine.ts';
-import { nextLeaf } from './db/tasks.ts';
+import { approveFinding, parkFinding } from './db/messages.ts';
+import { findTaskByShortId, nextLeaf } from './db/tasks.ts';
+import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
 /**
@@ -121,6 +123,56 @@ describe('findings are marked and served first', () => {
     await extend(db, parent, 'Finding', true);
 
     expect(await served(db)).toEqual(['Finding', 'Other']);
+  });
+
+  /**
+   * USER REPORT (msg c3xp4jj7hy6nyjo94ot6): a finding parked while a task ran was triaged into a
+   * plain top-level task, queued behind a long-existing unstarted one. Triage files it as a
+   * finding under the task it was found during, so it runs before that task and all other work.
+   */
+  async function triageFinding(db: Surreal, during: string, text: string) {
+    const task = await findTaskByShortId(db, during);
+    const msg = await parkFinding(db, text, 'bug', task!.id);
+    await approveFinding(db, msg.id);
+    const message = shortId(msg.id);
+    await step(db, { page: 'triage', message, role: 'triage', acs: [`${text} is done`] });
+    const out = await step(db, {
+      page: 'triage',
+      message,
+      role: 'triage',
+      ac: 1,
+      triage: 'extract',
+      ask: text,
+      verify: `${text} is done`,
+      summary: text,
+      confirm: true,
+    });
+    if (!out.includes('AC 1 resolved')) throw new Error(`extract printed no receipt:\n${out}`);
+    await step(db, { page: 'triage', message, role: 'triage', triage: 'done' });
+  }
+
+  it('files a triaged finding under the running task it was found during, ahead of older work', async () => {
+    await capture(db, 'Older');
+    const ongoing = await capture(db, 'Ongoing');
+    await step(db, { page: 'start', task: ongoing });
+    await triageFinding(db, ongoing, 'Finding');
+
+    const board = await readBoard(db);
+    const finding = board.tasks.find(t => t.title === 'Finding');
+    expect(finding?.finding).toBe(true);
+    expect(shortId(finding!.parent!)).toBe(ongoing);
+    expect(await served(db)).toEqual(['Finding', 'Older']);
+  });
+
+  it('reopens a task finished before its finding was triaged, and serves the finding first', async () => {
+    await capture(db, 'Older');
+    const ongoing = await capture(db, 'Ongoing');
+    await db.query("UPDATE $id SET state = 'done'", {
+      id: (await findTaskByShortId(db, ongoing))!.id,
+    });
+    await triageFinding(db, ongoing, 'Finding');
+
+    expect(await served(db)).toEqual(['Finding', 'Ongoing', 'Older']);
   });
 
   it('marks a finding on the board, and only a finding', async () => {

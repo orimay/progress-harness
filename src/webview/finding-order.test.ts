@@ -1,10 +1,14 @@
 import type { Surreal } from 'surrealdb';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { boardTaskOf, relationsOf } from '../extension/guide.ts';
+import { ArgvKind } from '../tracker/argv.ts';
 import { readBoard } from '../tracker/db/board-read.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
+import { approveFinding, parkFinding } from '../tracker/db/messages.ts';
 import { insertTask } from '../tracker/db/tasks.ts';
+import { shortId } from '../tracker/display.ts';
+import { runStep } from '../tracker/step.ts';
 import { groupTasksForList } from './task-order.ts';
 
 /**
@@ -42,5 +46,45 @@ describe('the board lists a finding before its unstarted parent and other unstar
     await mk({ title: 'Finding', parent: parent.id, finding: true });
 
     expect(await openTitles()).toEqual(['Finding', 'Parent', 'Other child', 'Other']);
+  });
+});
+
+/**
+ * USER REPORT (msg c3xp4jj7hy6nyjo94ot6): a finding parked during the ongoing task was triaged
+ * into a top-level task and listed below a long-existing unstarted one.
+ */
+describe('the board lists a triaged finding before older unstarted work', () => {
+  async function step(payload: unknown): Promise<string> {
+    const out: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      out.push(args.map(a => String(a)).join(' '));
+    });
+    await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+    log.mockRestore();
+    return out.join('\n');
+  }
+
+  it('finding of the ongoing task, then the older task', async () => {
+    await mk({ title: 'Older' });
+    const ongoing = await mk({ title: 'Ongoing', state: 'in_progress' });
+    const msg = await parkFinding(db, 'Finding', 'bug', ongoing.id);
+    await approveFinding(db, msg.id);
+    const message = shortId(msg.id);
+    await step({ page: 'triage', message, role: 'triage', acs: ['Finding is done'] });
+    const out = await step({
+      page: 'triage',
+      message,
+      role: 'triage',
+      ac: 1,
+      triage: 'extract',
+      ask: 'Finding',
+      verify: 'Finding is done',
+      summary: 'Finding',
+      confirm: true,
+    });
+    if (!out.includes('AC 1 resolved')) throw new Error(`extract printed no receipt:\n${out}`);
+
+    const open = await openTitles();
+    expect(open).toEqual(['Finding', 'Older']);
   });
 });

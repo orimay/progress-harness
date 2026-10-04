@@ -3457,7 +3457,16 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   }
 
   const beforeTags = new Set((await tagFrequencies(db)).keys());
+  // USER REPORT (msg c3xp4jj7hy6nyjo94ot6): a parked finding belongs to the task it was found
+  // during — filed there as a finding, it runs before that task and before all other work. A
+  // finished task is reopened by `insertTask`; only an archived or deleted one leaves it top-level.
+  const [foundDuring] =
+    message.finding_kind && message.task_context
+      ? await getTasksByIds(db, [message.task_context.toString()])
+      : [];
+  const findingOf = foundDuring && foundDuring.state !== 'archived' ? foundDuring : undefined;
   const created = await insertTask(db, {
+    ...(findingOf ? { parent: findingOf.id, finding: true } : {}),
     title: state.ask!,
     summary: state.summary!,
     original: message.text,
