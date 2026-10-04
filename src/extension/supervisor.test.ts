@@ -284,6 +284,16 @@ describe('the case file and the judge’s own command line', () => {
     }
   });
 
+  // Supervisor message, 2026-10-03 (msg mo9gbsvkynacoxh2kgtw): workers backgrounded a long command,
+  // ended the turn, and the session exit killed it — twice in a row on one task.
+  it('has a note that names a long command say foreground with a long timeout, and why', () => {
+    for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
+      expect(prompt).toContain('run it in FOREGROUND, Bash `timeout` 600000');
+      expect(prompt).toContain('background job does not outlive run');
+      expect(prompt).not.toContain('run_in_background');
+    }
+  });
+
   // USER RULING, 2026-09-28: the judge is told WHY it must not change anything, so a judge that
   // still finds a change worth it (the task's outcome no longer matters) decides knowing the cost.
   it('tells both judges why they change nothing, and how to read the tracker', () => {

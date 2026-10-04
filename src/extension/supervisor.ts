@@ -481,6 +481,7 @@ const JUDGE_COMMAND_RULES = [
   `- Tracker read: \`${JUDGE_TRACKER_COMMAND} <task-id>\` (e.g. \`${JUDGE_TRACKER_COMMAND} task:abc123\`) — page, criteria, work log. Read-only.`,
   '- You READ. You change nothing. Write/Edit not loaded, `guide` denied, shell for reading. Why: worker still holds its task, still works in this tree. Your edit lands under it unannounced — its next check runs on tree it did not make, its commit carries your change as its own, nobody verifies it. Tracker write evicts worker from its task mid-run; host writes tracker once worker gone. Change still worth that cost (task outcome no longer matters, say)? Make it. Name what changed, and why, in "note".',
   '- No builds, no tests (`tsc`, `npm test`, `vitest`…). They outlast your time budget, write output into tree worker uses. Worker has the time — it runs them. Criterion needs one? Rule "release", exact command in "note". Never "stop" only because you did not run it.',
+  '- Note names long command (build, test run)? Tell worker: run it in FOREGROUND, Bash `timeout` 600000. Why: background job does not outlive run — worker ends its turn to wait, session exits, job is killed, next worker redoes it.',
 ];
 
 /**
