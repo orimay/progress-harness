@@ -1314,7 +1314,7 @@ const PAGE_FIELDS = {
 
 type StepPage = keyof typeof PAGE_FIELDS;
 
-/** Page spellings that are the SAME flow — `extract`/`link`/`no-work` all render `triage`, and
+/** Page spellings that are the SAME flow — `no-work` renders `triage`, and
  *  `all-clear` is the router's own echo — so ownership (and the page an error names) is stated
  *  once, on the page that owns the runner. */
 function canonicalPage(page: string): string {
@@ -13910,8 +13910,10 @@ const HELP_TOPICS: Record<string, string> = {
   'triage':
     'Process unprocessed messages one at a time, oldest first. Extract every Acceptance\n' +
     'Criterion (AC) message implies — each independently verifiable outcome — then resolve\n' +
-    'EVERY AC: new task ({"page":"extract"}) or link to existing one ({"page":"link"}). "done"\n' +
-    'finishes message only once all ACs are resolved.\n' +
+    'EVERY AC, one triage call each: new task\n' +
+    '({"page":"triage","message":"<id>","ac":<N>,"triage":"extract","ask":...,"verify":...,"summary":...,"confirm":true})\n' +
+    'or link to existing one ({"page":"triage","message":"<id>","ac":<N>,"triage":"link","tasks":["<id>"]}).\n' +
+    'Register the message\'s "acs" first. "done" finishes message only once all ACs are resolved.\n' +
     'ZERO WORK: {"acs":[],"no_work":true} — only after reading previous message and its linked\n' +
     'tasks.\n' +
     'STANDING RULE ("all testing must be black-box only"): add "rule": {"tags","text"} to any\n' +
@@ -15875,7 +15877,11 @@ async function withWriteLog(
   }
 }
 
-const TRIAGE_PAGES = new Set(['extract', 'link', 'no-work', 'triage']);
+// `extract`/`link` are NOT here: they are values of the `triage` FIELD, and `runTriage` never reads
+// `page`, so accepting them as pages re-printed the triage page and wrote nothing (task
+// f0nb5m3t0vhsbke0jpu3). They fall to the unknown-page refusal, which names the working shape.
+const TRIAGE_PAGES = new Set(['no-work', 'triage']);
+const TRIAGE_VERDICTS = new Set(['extract', 'link']);
 /** Pages that really read `message`/`triage` — everywhere else those fields are a typo. */
 const MESSAGE_FIELD_PAGES = new Set([
   ...TRIAGE_PAGES,
@@ -16128,6 +16134,9 @@ export async function runStep(
       `unknown page "${page}".`,
       `Pages: ${[...TRIAGE_PAGES, ...Object.keys(PAGE_HANDLERS)].join(', ')} — or send '{}' to be routed.`,
       '{"help":"pages"} = page reference.',
+      TRIAGE_VERDICTS.has(page)
+        ? `"${page}" is a triage verdict, not a page — send it as the "triage" field: {"page":"triage","message":"<id>","ac":<N>,"triage":"${page}",...} · {"help":"${page}"} = its fields.`
+        : undefined,
     );
   }
 

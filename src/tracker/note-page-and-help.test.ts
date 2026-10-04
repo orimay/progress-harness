@@ -86,6 +86,32 @@ describe('note page and help page routing', () => {
     TEST_TIMEOUT_MS,
   );
 
+  // Task f0nb5m3t0vhsbke0jpu3: `extract`/`link` are triage VERDICTS, yet both used to be accepted
+  // as page names and silently re-print the triage page, writing nothing.
+  it.each(['extract', 'link'])(
+    '{"page":"%s"} is refused with the page list and the working triage shape',
+    page => {
+      const { code, stdout, firstLine } = step({ page, confirm: true });
+      expect(code).toBe(1);
+      expect(firstLine).toContain(`unknown page "${page}"`);
+      expect(stdout).toContain('Pages: ');
+      expect(stdout).toContain(`"page":"triage","message":"<id>","ac":<N>,"triage":"${page}"`);
+      expect(stdout).not.toContain('Process unprocessed messages');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    '{"help":"triage"} names no page the CLI refuses',
+    () => {
+      const { stdout } = step({ help: 'triage' });
+      expect(stdout).not.toContain('{"page":"extract"}');
+      expect(stdout).not.toContain('{"page":"link"}');
+      expect(stdout).toContain('"triage":"extract"');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it(
     'control: a field the addressed page DOES accept gets no enrich redirect',
     () => {
