@@ -14,7 +14,13 @@ A change here does nothing the user sees until the bundle is rebuilt and the win
 
 ## Committing here
 
-Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path. The VCS recipe (jj, the fileset trap, the path-verifying helpers, signing) is the workspace's, in the workspace root `AGENTS.md`, _Committing_.
+Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path, in one command from this folder:
+
+```sh
+../../scripts/jj-commit -m '<message>' <path>...
+```
+
+It never opens an editor, verifies every path landed (exit 65 = partial), and ends with `jj status`, which shows the new change and what is left. No follow-up command needed. The rest of the VCS recipe (jj, the fileset trap, the path-verifying helpers, signing) is the workspace's, in the workspace root `AGENTS.md`, _Committing_.
 
 ## Watching the Board during development
 
