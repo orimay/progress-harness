@@ -5957,6 +5957,10 @@ async function precedenceRefusal(
  */
 const HOLDER_LIVENESS_MS = 30 * 60 * 1000;
 
+/** Longest a worker may go without a progress entry and still complete: the ~10 min of quiet after
+ *  which the brief says a supervisor starts looking into the run (`src/extension/harness.ts`). */
+const COMPLETE_SILENCE_MS = 10 * 60 * 1000;
+
 /**
  * The holder's last sign of life: its own `start` stamp, or a later `progress` entry.
  *
@@ -6930,6 +6934,21 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       );
     }
   }
+  // ─── Work done since the last log entry is logged before done ──────────────────────────────
+  // Measured 2026-10-04 (msg rebiwfoz): a worker logged at 01:45, worked 13 more minutes and
+  // completed at 01:58 — the validator had nothing on that stretch. The worker's own completion
+  // only; a task never started has no run to account for.
+  if (task.state === 'in_progress' && task.started_at) {
+    const silentMs = Date.now() - lastHolderBeat(task, msOf(task.started_at));
+    if (silentMs > COMPLETE_SILENCE_MS) {
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: ${Math.round(silentMs / 60000)} min since last progress log — that work is not in log, validator cannot see it.`,
+        `Log it first, then re-send complete: {"page":"progress","task":"${sid}","text":"<what you did since last entry, what you found>"}.`,
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+    }
+  }
   // Model-proof gate: a `check` command must be supplied AND pass. Prose can be faked; a passing
   // command cannot. See gate.ts. (msg g26av6u0: guardrails "regardless of how dumb the agent".)
   // Its presence is now settled above, by name, before the per-AC gate.
@@ -7030,11 +7049,20 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const skipStamp = skip
     ? `\nValidation ${skip.skip ? 'SKIPPED' : 'required'}: ${skip.reason}`
     : '';
+  // When the worker sent it, against its last log entry: the stretch between them is work the
+  // validator has no log of, so the receipt it reads says how long it was.
+  const lastLogAt = (task.work_log ?? []).at(-1)?.match(/^\[([^\]]+)\]/)?.[1];
+  const sentAt = new Date();
+  const logStamp = isValidationVerdict
+    ? ''
+    : lastLogAt && !Number.isNaN(Date.parse(lastLogAt))
+      ? `\nsent: ${sentAt.toISOString()} — ${Math.round((sentAt.getTime() - Date.parse(lastLogAt)) / 60000)} min after last log entry [${lastLogAt}]`
+      : `\nsent: ${sentAt.toISOString()} — no progress log entry`;
   const stamp = `${isValidationVerdict ? 'Validated (independent re-check)' : 'Verified'}: ${
     state.evidence
   }\ncheck: ${state.check} → exit 0 (${
     result.place === 'copy' ? 'run in clean copy of tree' : 'run in project root'
-  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}${footprintStamp}${skipStamp}`;
+  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}${footprintStamp}${skipStamp}${logStamp}`;
   // `completeTask`, NOT a bare `setTaskState(done)`. Completion is not deletion, so the finished
   // id has to be stripped from every dependent's `blocked_by` BY HAND, so the stored rows stay
   // tidy. This used to be the ONLY thing standing between a finished blocker and a dependent
