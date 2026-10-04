@@ -80,6 +80,7 @@ describe('a claude worker gets the standing rules as its system prompt', () => {
     const b = await spawn(claude, 'task', 'task:bbb222');
 
     expect(a.system).toContain('LOG PROGRESS AFTER EACH REAL CHUNK');
+    expect(a.system).toContain('Send progress call IN SAME MESSAGE as your next real tool call');
     expect(a.system).not.toContain('task:aaa111');
     // Whatever differs between two sessions would be written to the cache again in each of them.
     expect(b.system?.replace(/ph-brief-root-\w+/g, '')).toBe(
