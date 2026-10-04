@@ -786,10 +786,13 @@ async function briefText(
    * standalone sleep …, use Monitor …"), which no hook can change — PreToolUse, PostToolUse and
    * PostToolUseFailure all stay silent on it (probed 2026-10-03) — and it names Monitor, a tool a
    * worker does not have (`WORKER_TOOLS`). So the brief says what that refusal means here.
+   * No background builds: the 2026-10-04 audit found workers backgrounding a build or test, ending
+   * the turn to wait, and losing it with the run — 9.9% of all tokens, redone by the next worker.
    */
   const waitRule =
     'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint. ' +
-    'Long command here (build, tests): run to end, Bash `run_in_background` if needed. ' +
+    'ENDING YOUR TURN ENDS YOUR RUN: no turn comes back to collect a background job; it is killed, next worker redoes it. ' +
+    'Long build or test: run in FOREGROUND, Bash `timeout` 600000, never in background. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**
    * KEEP A PROCESS ON PURPOSE, OR SEE IT KILLED. User message, 2026-10-03 (msg akfrdnzix84sughamnkf):

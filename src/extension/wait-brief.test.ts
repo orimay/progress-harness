@@ -16,7 +16,12 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).toContain('Blocked: standalone sleep');
     expect(rule).toContain('ignore its Monitor hint');
     expect(rule).toContain('{"page":"defer","task":"<id>","until":"<ISO time>"');
-    expect(rule).toContain('run_in_background');
+  });
+
+  it('runs long builds in the foreground, because ending the turn ends the run', () => {
+    expect(rule).toContain('ENDING YOUR TURN ENDS YOUR RUN');
+    expect(rule).toContain('Long build or test: run in FOREGROUND, Bash `timeout` 600000, never in background');
+    expect(rule).not.toContain('run_in_background');
   });
 
   it('is in the fresh and resume task briefs only', () => {
