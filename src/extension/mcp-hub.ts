@@ -352,7 +352,8 @@ export function accountLine(a: HubAccount, now = Date.now()): string {
 /**
  * The services as a worker needs them, one "- " line each: what it is for, and whether it can be
  * asked now, is back at a time, or waits on the user. Which account holds which is the hub's to
- * route, so it is not said. `signedInOnly` drops the ones waiting on the user's sign-in.
+ * route, so it is not said. The ones waiting on the user's sign-in share one short line, which
+ * `signedInOnly` drops.
  */
 export function servicesLine(accounts: HubAccount[], now = Date.now(), signedInOnly = false): string {
   const about = new Map<string, string>();
@@ -371,12 +372,13 @@ export function servicesLine(accounts: HubAccount[], now = Date.now(), signedInO
     for (const name of a.services ?? []) state.set(name, soonest(state.get(name), at));
     for (const name of a.needsAuth ?? []) state.set(name, soonest(state.get(name), 'user'));
   }
-  const lines = [...state].filter(([, at]) => !signedInOnly || at !== 'user').map(([name, at]) => {
+  const lines = [...state].filter(([, at]) => at !== 'user').map(([name, at]) => {
     const what = about.has(name) ? ` — ${about.get(name)}` : '';
-    const when =
-      at === 'now' ? '' : at === 'user' ? ' (waits for user sign-in)' : ` (back ${clockAt(at, now)})`;
+    const when = typeof at === 'number' ? ` (back ${clockAt(at, now)})` : '';
     return `- ${name}${what}${when}`;
   });
+  const waiting = [...state].filter(([, at]) => at === 'user').map(([name]) => name);
+  if (!signedInOnly && waiting.length > 0) lines.push(`- waits for user sign-in: ${waiting.join(', ')}`);
   if (accounts.some(a => a.services === undefined)) lines.push('- more not listed yet');
   return lines.length > 0 ? lines.join('\n') : '- none connected';
 }

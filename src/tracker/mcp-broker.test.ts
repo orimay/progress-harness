@@ -206,7 +206,7 @@ describe('broker spec and brief', () => {
       { profile: 'opencode' },
     ]);
     expect(line).toContain('- Gmail — mail search and send\n- Calendar\n- Notion (back ');
-    expect(line).toContain('- Drive (waits for user sign-in)');
+    expect(line).toContain('- waits for user sign-in: Drive');
     expect(line).toContain('- more not listed yet');
     expect(line).not.toContain('work');
     expect(line).toContain('guide mcp');
@@ -228,15 +228,14 @@ describe('broker spec and brief', () => {
       expect(line).not.toContain('waits for user sign-in');
     }
     const task = mcpLine(accounts, 'task');
-    expect(task).toContain('- Drive (waits for user sign-in)');
-    expect(task).toContain('- Figma (waits for user sign-in)');
+    expect(task).toContain('- waits for user sign-in: Drive, Figma');
   });
 
   it('drops the line for triage and validate when every service waits on sign-in', () => {
     const accounts = [{ profile: 'lost', services: ['Drive'], signedOut: true }];
     expect(mcpLine(accounts, 'triage')).toBe('');
     expect(mcpLine(accounts, 'validate')).toBe('');
-    expect(mcpLine(accounts, 'task')).toContain('- Drive (waits for user sign-in)');
+    expect(mcpLine(accounts, 'task')).toContain('- waits for user sign-in: Drive');
   });
 
   it('says nothing when the mcp lane has no account', () => {
