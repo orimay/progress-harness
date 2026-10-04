@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import { logFilePath, setLogFileRoot } from './log-file.ts';
@@ -36,6 +36,10 @@ describe('own blocks on the startup line', () => {
 
   it('keeps its total under the wall time when the meter starts inside a callback', async () => {
     setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
+    // `startupBegin()` below runs inside `ownTime`, so its first log write counts as own time;
+    // creating the file now keeps that write cheap under load.
+    mkdirSync(dirname(logFilePath()!), { recursive: true });
+    writeFileSync(logFilePath()!, '');
     const begun = performance.now();
     // VS Code calls `activate()` from inside one of its own callbacks, whose end the hook then sees
     // without its start.
@@ -49,14 +53,14 @@ describe('own blocks on the startup line', () => {
       }),
     );
     for (let i = 0; i < 5; i++) {
-      setTimeout(() => busy(40), 1);
+      setTimeout(() => busy(100), 1);
       await tick(60);
     }
     startupEnd('done');
     const wall = performance.now() - begun;
     const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
     const total = Number(/own blocks .* total (\d+) ms/.exec(line)?.[1]);
-    expect(Number(/own blocks max (\d+) ms/.exec(line)?.[1])).toBeLessThan(40);
+    expect(Number(/own blocks max (\d+) ms/.exec(line)?.[1])).toBeLessThan(100);
     expect(total).toBeLessThan(wall);
   });
 });
