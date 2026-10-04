@@ -14,6 +14,7 @@
     type GuidanceFilter,
     type GuidanceGroup,
     groupGuidance,
+    groupHint,
     guidanceEntries,
     guidanceFailure,
     guidanceStatus,
@@ -23,7 +24,6 @@
     scopeLabel,
     SUBJECT_SCOPE,
     subjectTags,
-    tagOrigin,
   } from '../guidance';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { autoGrow } from '../textbox';
@@ -64,11 +64,16 @@
 
   /** Which scope the index shows — every entry, or only those one scope reaches. */
   const filter = ref<GuidanceFilter>('all');
-  const filters: { value: GuidanceFilter; label: string; hint: string }[] = [
-    { value: 'all', label: 'All', hint: 'Every rule agents are given.' },
-    ...GUIDANCE_SCOPES.map(s => ({ value: s.tag, label: s.label, hint: s.hint })),
-    { value: 'subject', label: SUBJECT_SCOPE.label, hint: SUBJECT_SCOPE.hint },
-  ];
+  /** Only the kinds that hold a rule, each with its count — an empty one has nothing to show. */
+  const filters = computed(() =>
+    [
+      { value: 'all' as GuidanceFilter, label: 'All', hint: 'Every rule agents are given.' },
+      ...GUIDANCE_SCOPES.map(s => ({ value: s.tag as GuidanceFilter, label: s.label, hint: s.hint })),
+      { value: 'subject' as GuidanceFilter, label: SUBJECT_SCOPE.label, hint: SUBJECT_SCOPE.hint },
+    ]
+      .map(f => ({ ...f, count: filterGuidance(guidanceEntries.value, f.value).length }))
+      .filter(f => f.value === 'all' || f.value === filter.value || f.count > 0),
+  );
   const groups = computed(() => groupGuidance(filterGuidance(guidanceEntries.value, filter.value)));
   const home = computed(() => homeGroups(groups.value));
   /** A group's entries shown in full here, and those shown in full under an earlier group. */
@@ -141,9 +146,6 @@
   const editWords = ref('');
   const saving = ref(false);
   const editFailure = ref<null | string>(null);
-
-  /** A rule's subject tags other than the panel it is listed in. */
-  const otherTags = (e: BoardGuidanceEntry, panelTag: string) => subjectTags(e.tags).filter(t => t !== panelTag);
 
   const startEdit = (key: string, e: BoardGuidanceEntry) => {
     editing.value = key;
@@ -238,7 +240,6 @@
       filterLabel: 'text-[11px] text-zinc-400 pr-1',
       filterButton: 'rounded-md text-[11px] px-2 py-0.5 border border-zinc-700 text-zinc-300 aria-pressed:bg-zinc-700 aria-pressed:text-zinc-100',
       scope: 'text-[10px] font-medium text-sky-100 bg-sky-900/60 rounded px-1.5 py-0.5',
-      subjectScope: 'text-[10px] font-medium text-zinc-300 bg-zinc-800/60 rounded px-1.5 py-0.5',
       submit: BTN.primary,
       alert: 'text-xs text-rose-200',
       pending: 'space-y-1.5',
@@ -248,18 +249,23 @@
       indexHeading: HEADING.panel,
       empty: 'text-xs text-zinc-450 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
       group: SURFACE.panel,
-      summary: 'cursor-pointer flex items-baseline gap-2 min-w-0',
-      tagName: 'text-sm font-semibold text-zinc-100 font-mono shrink-0',
-      count: 'text-[11px] text-zinc-400 shrink-0',
-      description: 'text-xs text-zinc-400 truncate',
-      origin: `text-[11px] text-zinc-400 pt-1 ${PROSE_MEASURE}`,
-      tagTools: 'space-y-2 pt-1',
+      explainer: `${SURFACE.panel} text-xs text-zinc-300`,
+      explainerBody: `space-y-2 pt-2 ${PROSE_MEASURE}`,
+      explainerList: 'list-disc pl-4 space-y-1.5',
+      summary: 'cursor-pointer',
+      summaryHead: 'inline-flex flex-wrap items-baseline gap-x-2',
+      tagKind: 'text-[11px] text-zinc-400',
+      tagName: 'text-sm font-semibold text-zinc-100 font-mono',
+      count: 'text-[11px] text-zinc-400',
+      description: `block text-xs text-zinc-400 pt-0.5 ${PROSE_MEASURE}`,
+      tagTools: 'space-y-2 pt-2',
       entries: 'space-y-2 pt-1',
       entry: 'rounded-lg bg-zinc-950/50 px-3 py-2 space-y-1',
       entryHead: 'flex items-start gap-2',
       entryTitle: 'text-[13px] font-medium text-zinc-100 flex-1',
       entryId: 'text-[10px] font-mono text-zinc-450 shrink-0 pt-0.5',
-      entryTags: 'flex flex-wrap gap-1',
+      entryTags: 'flex flex-wrap items-baseline gap-1',
+      toldLabel: 'text-[10px] text-zinc-450 pr-0.5',
       tag: 'text-[10px] font-mono text-zinc-300 bg-zinc-800 rounded px-1.5 py-0.5',
       alsoUnder: 'text-[10px] text-zinc-450 py-0.5',
       elsewhere: 'flex items-baseline gap-2 rounded-lg bg-zinc-950/30 px-3 py-1.5',
@@ -276,12 +282,57 @@
       save: `${BTN.primary} rounded-md text-[11px] px-2 py-1`,
     },
     variants: {
-      scope: { true: { tagName: 'font-sans text-sky-100' } },
+      scope: { true: { tagName: 'font-sans' } },
     },
   })();
 </script>
 
 <template>
+  <details
+    :class="ui.explainer()"
+    data-guidance-explainer
+    open
+  >
+    <summary :class="ui.heading({ class: 'cursor-pointer' })">
+      How guidance works
+    </summary>
+    <div :class="ui.explainerBody()">
+      <p>
+        A <strong>rule</strong> is a short instruction for the agents that work in this folder: a one-line title, and
+        the detail under it. Each rule says <strong>when</strong> agents are told it, in one of four ways:
+      </p>
+      <ul :class="ui.explainerList()">
+        <li>
+          <strong>In a brief</strong> — <em>Everywhere</em>, <em>Task workers</em>, <em>Triage</em>,
+          <em>Validators</em>. Given to that kind of agent when its run begins, and kept the whole run. For how to
+          work in general: “write prompts tersely”.
+        </li>
+        <li>
+          <strong>As a step of a task</strong> — <em>At task start</em>, <em>At each progress log</em>,
+          <em>At task end</em>. Shown to the task worker at that point as a checklist it must confirm before it goes
+          on; at task end it cannot finish until it has. For things to do then: “commit all work before finishing”.
+        </li>
+        <li>
+          <strong>On a topic</strong> — a name such as <code>webview</code> or <code>tests</code>, written in
+          <code>mono</code> below. Told only to workers whose task carries that topic. For knowledge about one part
+          of the project. An agent names a new topic when nothing fits.
+        </li>
+        <li>
+          <strong>On questions</strong> — read when an agent is about to ask you something. If a rule answers it,
+          the agent goes on without asking.
+        </li>
+      </ul>
+      <p>
+        <em>Task workers</em> or <em>At task start</em>? A <em>Task workers</em> rule is background the worker keeps
+        in mind all through the task. An <em>At task start</em> rule is a thing it must do, once, before it begins.
+      </p>
+      <p>
+        To add guidance, write it below in your own words. An agent splits it into rules, titles them and files
+        each under a topic. Tick a box under <em>When agents are told</em> to put it in a brief or make it a step.
+      </p>
+    </div>
+  </details>
+
   <form
     :class="ui.form()"
     aria-labelledby="guidance-add-title"
@@ -297,9 +348,7 @@
       id="guidance-add-hint"
       :class="ui.hint()"
     >
-      Write it the way you would say it. An agent splits it into rules, gives each a short title,
-      files it under an existing tag or a new one, and every worker whose task carries that tag
-      follows it. Pick where it applies to reach workers whatever their task.
+      Write it the way you would say it. With no box ticked, an agent files it under a topic.
     </p>
     <label
       for="guidance-text"
@@ -321,7 +370,7 @@
       @keydown.ctrl.enter.prevent="sendGuidance"
     />
     <fieldset :class="ui.scopePicker()">
-      <legend :class="ui.scopeLegend()">Where it applies</legend>
+      <legend :class="ui.scopeLegend()">When agents are told</legend>
       <label
         v-for="s in GUIDANCE_SCOPES"
         :key="s.tag"
@@ -393,13 +442,12 @@
     <h2
       id="guidance-index-title"
       :class="ui.indexHeading()"
-      title="Every tag that carries at least one rule, with its rules. A worker reads a tag before working on its subject."
     >
       What agents are told
     </h2>
     <div
       role="group"
-      aria-label="Show rules by where they apply"
+      aria-label="Show rules by when agents are told"
       :class="ui.filters()"
     >
       <span :class="ui.filterLabel()">Show</span>
@@ -408,11 +456,12 @@
         :key="f.value"
         type="button"
         :class="ui.filterButton()"
+        :aria-label="f.label"
         :aria-pressed="filter === f.value"
         :title="f.hint"
         @click="filter = f.value"
       >
-        {{ f.label }}
+        {{ f.label }} <span :class="ui.count()">{{ f.count }}</span>
       </button>
     </div>
     <SkeletonRows
@@ -461,24 +510,20 @@
             open
           >
             <summary :class="ui.summary()">
+              <span :class="ui.summaryHead()">
+                <span
+                  v-if="!scopeLabel(g.tag)"
+                  :class="ui.tagKind()"
+                >Topic</span>
+                <span :class="ui.tagName({ scope: !!scopeLabel(g.tag) })">{{ groupLabel(g.tag) }}</span>
+                <span :class="ui.count()">{{ g.entries.length }} {{ g.entries.length === 1 ? 'rule' : 'rules' }}</span>
+              </span>
               <span
-                :class="ui.tagName({ scope: !!scopeLabel(g.tag) })"
-                :title="tagOrigin(g)"
-              >{{ scopeLabel(g.tag) ?? g.tag }}</span>
-              <span
-                v-if="scopeLabel(g.tag)"
-                :class="ui.scope()"
-              >Built-in scope</span>
-              <span :class="ui.count()">{{ g.entries.length }} {{ g.entries.length === 1 ? 'rule' : 'rules' }}</span>
-              <span :class="ui.description()">{{ entryTitle(g.entries[0]) }}</span>
+                :class="ui.description()"
+                data-guidance-hint
+              >{{ groupHint(g.tag) }}</span>
             </summary>
             <div :class="ui.tagTools()">
-              <p
-                :class="ui.origin()"
-                data-guidance-origin
-              >
-                {{ tagOrigin(g) }}
-              </p>
               <form
                 v-if="tagAction?.tag === g.tag && tagAction.kind === 'rename'"
                 :class="ui.editPart()"
@@ -488,7 +533,7 @@
                 <label
                   :for="`guidance-rename-${g.tag}`"
                   :class="ui.fieldLabel()"
-                  >New tag name</label
+                  >New topic name</label
                 >
                 <input
                   :id="`guidance-rename-${g.tag}`"
@@ -592,7 +637,7 @@
                   :title="`Rename “${g.tag}”: every rule under it moves to the new name`"
                   @click="openTagAction(g.tag, 'rename')"
                 >
-                  Rename tag
+                  Rename topic
                 </button>
                 <button
                   type="button"
@@ -618,43 +663,35 @@
                   <span :class="ui.entryTitle()">{{ entryTitle(e) }}</span>
                   <span :class="ui.entryId()">{{ e.id }}</span>
                 </div>
-                <ul
-                  :aria-label="`Where ${entryTitle(e)} applies`"
-                  :class="ui.entryTags()"
-                >
-                  <li
-                    v-for="s in entryScopes(e)"
-                    :key="s.tag"
-                    :class="ui.scope()"
-                    :title="s.hint"
-                    :data-guidance-scope="s.tag"
+                <div :class="ui.entryTags()">
+                  <span
+                    :class="ui.toldLabel()"
+                    aria-hidden="true"
+                  >Told</span>
+                  <ul
+                    :aria-label="`When agents are told ${entryTitle(e)}`"
+                    :class="ui.entryTags()"
                   >
-                    {{ s.label }}
-                  </li>
-                  <li
-                    v-if="entryScopes(e).length === 0"
-                    :class="ui.subjectScope()"
-                    :title="SUBJECT_SCOPE.hint"
-                    data-guidance-scope="subject"
-                  >
-                    {{ SUBJECT_SCOPE.label }}
-                  </li>
-                </ul>
-                <ul
-                  v-if="otherTags(e, g.tag).length > 0"
-                  :aria-label="`Also under, for ${entryTitle(e)}`"
-                  :class="ui.entryTags()"
-                >
-                  <li :class="ui.alsoUnder()">Also under</li>
-                  <li
-                    v-for="t in otherTags(e, g.tag)"
-                    :key="t"
-                    :class="ui.tag()"
-                    :title="`Filed under “${t}”: every task carrying this tag is briefed with this rule.`"
-                  >
-                    {{ t }}
-                  </li>
-                </ul>
+                    <li
+                      v-for="s in entryScopes(e)"
+                      :key="s.tag"
+                      :class="ui.scope()"
+                      :title="s.hint"
+                      :data-guidance-scope="s.tag"
+                    >
+                      {{ s.label }}
+                    </li>
+                    <li
+                      v-for="t in subjectTags(e.tags)"
+                      :key="t"
+                      :class="ui.tag()"
+                      :title="groupHint(t)"
+                      data-guidance-scope="topic"
+                    >
+                      on topic {{ t }}
+                    </li>
+                  </ul>
+                </div>
                 <p
                   v-if="entryBody(e)"
                   :class="ui.entryBody()"
@@ -713,20 +750,20 @@
                     <label
                       :for="`guidance-tags-${e.id}`"
                       :class="ui.fieldLabel()"
-                      >This rule's tags, comma-separated</label
+                      >Topics, comma-separated</label
                     >
                     <input
                       :id="`guidance-tags-${e.id}`"
                       v-model="editTags"
                       :class="ui.field()"
-                      title="Every task carrying one of these tags is briefed with this rule."
+                      title="Workers whose task carries one of these topics are told this rule."
                     >
                     <p :class="ui.hint()">
-                      A rule can be filed under several tags and is listed under each.
-                      <template v-if="!scopeLabel(g.tag)">Take “{{ g.tag }}” out to move it off this one.</template>
+                      Workers on a task with any of these topics are told this rule. Leave empty to use only the boxes
+                      below.
                     </p>
                     <fieldset :class="ui.scopePicker()">
-                      <legend :class="ui.scopeLegend()">Where it applies</legend>
+                      <legend :class="ui.scopeLegend()">When agents are told</legend>
                       <label
                         v-for="s in GUIDANCE_SCOPES"
                         :key="s.tag"

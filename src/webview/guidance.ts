@@ -19,21 +19,33 @@ export const guidanceFailure = ref<null | string>(null);
  * none reaches the tasks carrying its subject tags.
  */
 export const GUIDANCE_SCOPES = [
-  { tag: 'all-work', label: 'Everywhere', hint: 'Every worker is briefed with it, on every task.' },
+  { tag: 'all-work', label: 'Everywhere', hint: 'In the brief of every agent, on every task.' },
   {
     tag: 'question',
     label: 'On questions',
-    hint: 'Read first when an agent raises a question, and can answer it without you.',
+    hint: 'Read when an agent is about to ask you something. If the rule answers it, the agent goes on without asking.',
   },
-  { tag: 'lane/task', label: 'Task workers', hint: 'Only workers doing tasks are briefed with it.' },
-  { tag: 'lane/triage', label: 'Triage', hint: 'Only workers triaging your messages are briefed with it.' },
-  { tag: 'lane/validate', label: 'Validators', hint: 'Only workers checking finished tasks are briefed with it.' },
-  { tag: 'moment/start', label: 'At task start', hint: 'Shown to a task worker when it starts a task.' },
-  { tag: 'moment/progress', label: 'At each progress log', hint: 'Shown to a task worker each time it logs progress.' },
+  {
+    tag: 'lane/task',
+    label: 'Task workers',
+    hint: 'In the brief every task worker reads when it picks up a task, kept for the whole task.',
+  },
+  { tag: 'lane/triage', label: 'Triage', hint: 'In the brief of every agent that turns your messages into tasks.' },
+  { tag: 'lane/validate', label: 'Validators', hint: 'In the brief of every agent that checks a finished task.' },
+  {
+    tag: 'moment/start',
+    label: 'At task start',
+    hint: 'A step before work begins: the task worker must do it and confirm, e.g. “commit leftover work”.',
+  },
+  {
+    tag: 'moment/progress',
+    label: 'At each progress log',
+    hint: 'A check each time the task worker logs progress: it confirms before going on.',
+  },
   {
     tag: 'moment/end',
     label: 'At task end',
-    hint: 'Shown to a task worker before it may complete a task, e.g. “commit all work”.',
+    hint: 'A step before a task may finish: the worker cannot complete until it confirms, e.g. “commit all work”.',
   },
 ] as const;
 
@@ -51,10 +63,10 @@ export function ruleText(title: string, rule: string): string {
   return rule.trim() === '' ? title.trim() : `${title.trim()}\n${rule.trim()}`;
 }
 
-/** What an entry with no scope tag shows, and the filter for those entries. */
+/** A tag that is not a scope names a TOPIC: the filter for entries reached by topic alone. */
 export const SUBJECT_SCOPE = {
-  label: 'By subject',
-  hint: 'Tasks carrying one of its tags are briefed with it.',
+  label: 'Topics only',
+  hint: 'Told only to workers whose task carries one of the rule’s topics.',
 } as const;
 
 /** The scope tags an entry carries, in `GUIDANCE_SCOPES` order. */
@@ -107,20 +119,11 @@ export function homeGroups(groups: readonly GuidanceGroup[]): Map<string, string
   return home;
 }
 
-/** Where a group's tag came from and what it does, in one sentence — the heading's explanation.
- *  Scope tags are built in; a subject tag was named by whoever filed its first rule. */
-export function tagOrigin(group: GuidanceGroup): string {
-  const scope = GUIDANCE_SCOPES.find(s => s.tag === group.tag);
-  if (scope) return `Built-in scope “${group.tag}”: ${scope.hint}`;
-  const n = group.entries.length;
-  const fromYou = group.entries.filter(e => e.source).length;
-  const origin =
-    fromYou === n
-      ? 'named by the agent that filed guidance you sent under it'
-      : fromYou === 0
-        ? 'its rules filed directly, by an agent on a task or by you here'
-        : `${fromYou} of its ${n} rules filed by an agent from guidance you sent, the rest directly`;
-  return `Tag “${group.tag}”, ${origin}. Tasks carrying it are briefed with its rules.`;
+/** When agents are told a group's rules, in one sentence — the line under its heading. */
+export function groupHint(tag: string): string {
+  return (
+    GUIDANCE_SCOPES.find(s => s.tag === tag)?.hint ?? `Told to workers whose task carries the topic “${tag}”.`
+  );
 }
 
 function scopeRank(tag: string): number {

@@ -39,12 +39,12 @@ const shownIds = () =>
   [...new Set([...document.querySelectorAll('[data-guidance-id]')].map(li => li.getAttribute('data-guidance-id')))];
 
 const scopeOf = (title: string) =>
-  within(screen.getAllByRole('list', { name: `Where ${title} applies` })[0])
+  within(screen.getAllByRole('list', { name: `When agents are told ${title}` })[0])
     .getAllByRole('listitem')
     .map(li => li.textContent?.trim());
 
 const showFilter = (name: string) =>
-  within(screen.getByRole('group', { name: 'Show rules by where they apply' })).getByRole('button', { name });
+  within(screen.getByRole('group', { name: 'Show rules by when agents are told' })).getByRole('button', { name });
 
 beforeEach(async () => {
   boardReady.value = true;
@@ -60,16 +60,11 @@ afterEach(() => {
 });
 
 describe('scope on the Guidance tab', () => {
-  it('shows where every entry applies; one with no scope applies by subject', () => {
+  it('shows when agents are told every entry: its scopes, then its topics', () => {
     expect(scopeOf('Write plain words')).toEqual(['Everywhere']);
     expect(scopeOf('Never add a dependency without asking')).toEqual(['On questions', 'Task workers']);
-    expect(scopeOf('Rerun every check you are shown')).toEqual(['Validators']);
-    expect(scopeOf('The mobile app uses the design system')).toEqual(['By subject']);
-    // Scope is shown apart from subject tags, never as one.
-    const tags = within(screen.getByRole('list', { name: 'Rules under lane/validate' })).getByRole('list', {
-      name: 'Also under, for Rerun every check you are shown',
-    });
-    expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual(['Also under', 'checks']);
+    expect(scopeOf('Rerun every check you are shown')).toEqual(['Validators', 'on topic checks']);
+    expect(scopeOf('The mobile app uses the design system')).toEqual(['on topic mobile-app/ui']);
   });
 
   it('lists scope groups first, in scope order, then subject tags', () => {
@@ -81,6 +76,20 @@ describe('scope on the Guidance tab', () => {
       .getAllByRole('listitem')
       .find(li => li.getAttribute('data-guidance-tag') === 'all-work')!;
     expect(row.querySelector('summary')!.textContent).toContain('Everywhere');
+  });
+
+  it('offers a filter only for the kinds that hold a rule, each with its count', () => {
+    const filters = within(screen.getByRole('group', { name: 'Show rules by when agents are told' }));
+    expect(filters.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual([
+      'All',
+      'Everywhere',
+      'On questions',
+      'Task workers',
+      'Validators',
+      'Topics only',
+    ]);
+    expect(showFilter('All').textContent).toContain('4');
+    expect(showFilter('Validators').textContent).toContain('1');
   });
 
   it('filters the index by scope', async () => {
@@ -95,11 +104,8 @@ describe('scope on the Guidance tab', () => {
     await fireEvent.click(showFilter('On questions'));
     expect(shownIds()).toEqual(['tquest1']);
 
-    await fireEvent.click(showFilter('By subject'));
+    await fireEvent.click(showFilter('Topics only'));
     expect(shownIds()).toEqual(['tsubj01']);
-
-    await fireEvent.click(showFilter('Triage'));
-    expect(screen.getByText('No rule applies there yet.')).toBeTruthy();
 
     await fireEvent.click(showFilter('All'));
     expect(shownIds()).toHaveLength(4);
@@ -107,7 +113,7 @@ describe('scope on the Guidance tab', () => {
 
   it('sends the scope picked for new guidance, and none when nothing is picked', async () => {
     const add = screen.getByRole('form', { name: 'Tell agents something' });
-    const picker = within(add).getByRole('group', { name: 'Where it applies' });
+    const picker = within(add).getByRole('group', { name: 'When agents are told' });
     await fireEvent.update(screen.getByLabelText('Guidance for agents'), 'never add a dependency without asking');
     await fireEvent.click(within(picker).getByLabelText('On questions'));
     await fireEvent.click(within(picker).getByLabelText('Task workers'));
@@ -138,8 +144,8 @@ describe('scope on the Guidance tab', () => {
     await fireEvent.click(within(rule).getByRole('button', { name: 'Edit' }));
 
     const form = screen.getByRole('form', { name: 'Edit Rerun every check you are shown' });
-    expect((within(form).getByLabelText('This rule\'s tags, comma-separated') as HTMLInputElement).value).toBe('checks');
-    const picker = within(form).getByRole('group', { name: 'Where it applies' });
+    expect((within(form).getByLabelText('Topics, comma-separated') as HTMLInputElement).value).toBe('checks');
+    const picker = within(form).getByRole('group', { name: 'When agents are told' });
     expect((within(picker).getByLabelText('Validators') as HTMLInputElement).checked).toBe(true);
     expect((within(picker).getByLabelText('Everywhere') as HTMLInputElement).checked).toBe(false);
 
@@ -159,7 +165,7 @@ describe('scope on the Guidance tab', () => {
 
     it('on the form that sends new guidance', async () => {
       const picker = within(screen.getByRole('form', { name: 'Tell agents something' })).getByRole('group', {
-        name: 'Where it applies',
+        name: 'When agents are told',
       });
       await fireEvent.click(within(picker).getByLabelText('On questions'));
       await fireEvent.click(within(picker).getByLabelText('Validators'));
@@ -178,7 +184,7 @@ describe('scope on the Guidance tab', () => {
         .find(li => li.getAttribute('data-guidance-id') === 'tquest1')!;
       await fireEvent.click(within(rule).getByRole('button', { name: 'Edit' }));
       const form = screen.getByRole('form', { name: 'Edit Never add a dependency without asking' });
-      const picker = within(form).getByRole('group', { name: 'Where it applies' });
+      const picker = within(form).getByRole('group', { name: 'When agents are told' });
       expect(checked(picker)).toEqual(['On questions', 'Task workers']);
 
       await fireEvent.click(within(picker).getByLabelText('Everywhere'));
@@ -228,7 +234,7 @@ describe('scope on the Guidance tab', () => {
 
     it('scope without subject tags, and subject tags without scope, both save', async () => {
       let form = await editForm('Rules under lane/validate', 'tvalid1', 'Rerun every check you are shown');
-      await fireEvent.update(within(form).getByLabelText('This rule\'s tags, comma-separated'), '');
+      await fireEvent.update(within(form).getByLabelText('Topics, comma-separated'), '');
       await fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
       expect(posted.at(-1)).toMatchObject({ type: 'editGuidance', entryId: 'tvalid1', tags: ['lane/validate'] });
       acceptHostMessage({ type: 'intentSettled', id: posted.at(-1)!.id });
@@ -236,7 +242,7 @@ describe('scope on the Guidance tab', () => {
       await nextTick();
 
       form = await editForm('Rules under lane/validate', 'tvalid1', 'Rerun every check you are shown');
-      await fireEvent.click(within(within(form).getByRole('group', { name: 'Where it applies' })).getByLabelText('Validators'));
+      await fireEvent.click(within(within(form).getByRole('group', { name: 'When agents are told' })).getByLabelText('Validators'));
       await fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
       expect(posted.at(-1)).toMatchObject({ type: 'editGuidance', entryId: 'tvalid1', tags: ['checks'] });
     });
@@ -257,7 +263,7 @@ describe('moment scopes on the Guidance tab', () => {
     expect(shownIds()).toEqual(['tend001']);
 
     const add = screen.getByRole('form', { name: 'Tell agents something' });
-    const picker = within(add).getByRole('group', { name: 'Where it applies' });
+    const picker = within(add).getByRole('group', { name: 'When agents are told' });
     for (const label of ['At task start', 'At each progress log', 'At task end'])
       expect(within(picker).getByLabelText(label)).toBeTruthy();
     await fireEvent.update(screen.getByLabelText('Guidance for agents'), 'make sure all work is jj committed');
