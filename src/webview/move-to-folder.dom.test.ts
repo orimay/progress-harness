@@ -10,6 +10,7 @@ vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => undefined }));
 const { default: InboxMessageCard } = await import('./components/InboxMessageCard.vue');
 const { controlKey, controlKeyFor } = await import('./in-flight');
 const { optimisticFor } = await import('./optimistic');
+const { acceptMedia, resetMedia } = await import('./attachment-media');
 
 /**
  * MOVE A TASK OR A MESSAGE TO ANOTHER FOLDER, from the board (user request
@@ -36,6 +37,30 @@ describe('the move control on an inbox message', () => {
     const view = render(InboxMessageCard, { props: { message: message({ state: 'triaging' }) } });
     await fireEvent.click(screen.getByRole('button', { name: 'Move to folder…' }));
     expect(view.emitted('move')).toEqual([['m1']]);
+  });
+});
+
+describe('the files on an inbox message', () => {
+  it('shows each attachment, and the image once its bytes arrive', async () => {
+    resetMedia();
+    render(InboxMessageCard, {
+      props: {
+        message: message({
+          attachments: [{ id: 'att1', name: 'shot.png', mime: 'image/png', size: 2048 }],
+        }),
+      },
+    });
+    expect(screen.getByRole('list', { name: 'Attachments (1)' }).textContent).toContain('shot.png');
+    expect(screen.getByText('loading the image…')).toBeTruthy();
+
+    acceptMedia({ type: 'attachment', id: 'att1', mime: 'image/png', data: 'AAAB' });
+    const open = await screen.findByRole('button', { name: 'Open shot.png at full size' });
+    expect(open.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAB');
+  });
+
+  it('paints no file list for a message without attachments', () => {
+    render(InboxMessageCard, { props: { message: message() } });
+    expect(screen.queryByRole('list', { name: /Attachments/ })).toBeNull();
   });
 });
 

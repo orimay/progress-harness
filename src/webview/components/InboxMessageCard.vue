@@ -3,11 +3,22 @@
   import { STATUS_TEXT } from '../status-palette';
   import { computed, ref, watch } from 'vue';
   import { BTN, PROSE_MEASURE, SURFACE } from '../hierarchy';
-  import type { BoardInboxMessage } from '../../shared/protocol.ts';
+  import type { BoardInboxMessage, BoardTaskAttachment } from '../../shared/protocol.ts';
+  import { mediaState, previewKind, requestMedia } from '../attachment-media';
+  import { openImagePreview } from '../image-preview';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
+  import { humanSize } from '../paste-images';
   import { autoGrow } from '../textbox';
-  import { FINDING_KIND_LABEL } from '../useBoard';
+  import {
+    ATTACHMENT_LOADING_TITLE,
+    attachmentAltText,
+    attachmentKindTitle,
+    attachmentOpenTitle,
+    attachmentPreviewFailedTitle,
+    attachmentPreviewTitle,
+    FINDING_KIND_LABEL,
+  } from '../useBoard';
 
   /**
    * ONE UNTRIAGED MESSAGE, editable until triage picks it up.
@@ -72,6 +83,32 @@
     return 'Waiting for triage';
   });
 
+  /** The files that came with the message, fetched as soon as the card shows: an inbox holds a
+   *  handful of messages, and the picture is often half of what was said. */
+  watch(
+    () => props.message.attachments ?? [],
+    files => {
+      for (const file of files) if (previewKind(file.mime)) requestMedia(file.id);
+    },
+    { immediate: true },
+  );
+  const mediaReady = (id: string): boolean => mediaState(id)?.status === 'ready';
+  const mediaSrc = (id: string): string => {
+    const state = mediaState(id);
+    return state?.status === 'ready' ? state.src : '';
+  };
+  const mediaFailure = (id: string): string | undefined => {
+    const state = mediaState(id);
+    return state?.status === 'failed' ? state.message : undefined;
+  };
+  const showFile = (file: BoardTaskAttachment): void => {
+    openImagePreview({
+      name: file.name,
+      src: mediaSrc(file.id),
+      alt: attachmentAltText(file.name, file.description),
+    });
+  };
+
   const save = () => {
     const text = draft.value.trim();
     if (text === '' || !dirty.value) return;
@@ -87,6 +124,15 @@
       status: 'text-zinc-450',
       prose: `md text-sm leading-relaxed text-zinc-100 ${PROSE_MEASURE}`,
       box: `w-full ${PROSE_MEASURE} px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-600 text-sm text-zinc-100 resize-none overflow-hidden read-only:opacity-60 read-only:cursor-not-allowed`,
+      files: 'space-y-2',
+      file: 'min-w-0',
+      fileHead: 'flex items-baseline gap-1.5 flex-wrap mb-0.5',
+      fileName: 'min-w-0 break-all text-[12px] font-medium text-zinc-200',
+      fileMeta: 'shrink-0 text-[10px] text-zinc-400',
+      imageOpen:
+        'block p-0 border-0 bg-transparent cursor-zoom-in rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/70',
+      fileImage:
+        'block max-h-64 max-w-full rounded border border-zinc-700 bg-zinc-900 object-contain',
       actions: 'flex flex-wrap gap-2',
       primary: `${BTN.primary} disabled:opacity-50 disabled:cursor-not-allowed`,
       secondary: `${BTN.secondary} disabled:opacity-50 disabled:cursor-not-allowed`,
@@ -122,6 +168,62 @@
       title="Change the words before triage turns them into a task."
       @input="autoGrow(box)"
     />
+    <ul
+      v-if="message.attachments?.length"
+      :class="ui.files()"
+      :aria-label="`Attachments (${message.attachments.length})`"
+    >
+      <li
+        v-for="file in message.attachments"
+        :key="file.id"
+        :class="ui.file()"
+      >
+        <div :class="ui.fileHead()">
+          <span :class="ui.fileName()">{{ file.name }}</span>
+          <span
+            :class="ui.fileMeta()"
+            :title="attachmentKindTitle(file.mime, humanSize(file.size))"
+            >{{ humanSize(file.size) }}</span
+          >
+        </div>
+        <template v-if="previewKind(file.mime)">
+          <button
+            v-if="previewKind(file.mime) === 'image' && mediaReady(file.id)"
+            type="button"
+            :class="ui.imageOpen()"
+            :title="attachmentOpenTitle(file.name)"
+            :aria-label="`Open ${file.name} at full size`"
+            @click="showFile(file)"
+          >
+            <img
+              :class="ui.fileImage()"
+              :src="mediaSrc(file.id)"
+              :alt="attachmentAltText(file.name, file.description)"
+            />
+          </button>
+          <video
+            v-else-if="previewKind(file.mime) === 'video' && mediaReady(file.id)"
+            :class="ui.fileImage()"
+            :src="mediaSrc(file.id)"
+            controls
+            preload="metadata"
+            :title="attachmentPreviewTitle(file.name, 'video')"
+          ></video>
+          <span
+            v-else-if="mediaFailure(file.id) !== undefined"
+            :class="ui.fileMeta()"
+            :title="attachmentPreviewFailedTitle(mediaFailure(file.id) ?? '')"
+            >cannot be shown — {{ mediaFailure(file.id) }}</span
+          >
+          <span
+            v-else
+            :class="ui.fileMeta()"
+            :title="ATTACHMENT_LOADING_TITLE"
+            >loading the {{ previewKind(file.mime) }}…</span
+          >
+        </template>
+      </li>
+    </ul>
     <div :class="ui.actions()">
       <button
         v-if="triaging"

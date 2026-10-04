@@ -1530,6 +1530,8 @@ export interface BoardInboxMessage {
   state: 'held' | 'triaging' | 'waiting';
   /** ISO timestamp string of when it was said. */
   createdAt?: string;
+  /** The files that came with it, without their bytes. Absent when there are none. */
+  attachments?: BoardTaskAttachment[];
 }
 
 export interface BoardFindingSettings {

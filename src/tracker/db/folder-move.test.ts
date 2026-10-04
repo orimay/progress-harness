@@ -1,7 +1,13 @@
 import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { TaskRecord } from './schema.ts';
-import { insertAttachment, attachToMessage } from './attachments.ts';
+import type { MessageRecord, TaskRecord } from './schema.ts';
+import {
+  attachmentListing,
+  attachmentsForMessage,
+  attachToMessage,
+  insertAttachment,
+} from './attachments.ts';
+import { readBoard } from './board-read.ts';
 import { createMemDb } from './engine.ts';
 import {
   collectMoveBundle,
@@ -160,6 +166,26 @@ describe('moving a message to another folder', () => {
     expect(await ids(target, 'message')).toEqual([shortId(first.id), shortId(second.id)].sort());
     expect(await ids(source, 'task')).toEqual([]);
     expect(await ids(source, 'message')).toEqual([]);
+  });
+
+  it('an untriaged message keeps its attachment in the target inbox', async () => {
+    const message = await insertMessage(source, 'see the screenshot');
+    const attachment = await insertAttachment(source, {
+      name: 'shot.png',
+      mime: 'image/png',
+      data: 'aGVsbG8=',
+    });
+    await attachToMessage(source, message.id, [attachment.id]);
+
+    await move({ message: message.id });
+
+    const board = await readBoard(target);
+    expect(board.inbox.map(m => shortId(m.id))).toEqual([shortId(message.id)]);
+    expect(
+      board.inboxAttachments.get(message.id.toString())?.map(a => [shortId(a.id), a.name]),
+    ).toEqual([[shortId(attachment.id), 'shot.png']]);
+    const [[moved]] = await target.query<[MessageRecord[]]>('SELECT * FROM $id', { id: message.id });
+    expect(attachmentListing(await attachmentsForMessage(target, moved))).toContain('shot.png');
   });
 
   it('keeps the source message chain whole around a moved message', async () => {

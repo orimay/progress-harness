@@ -99,6 +99,9 @@ export interface BoardRead {
   findingSettings: FindingSettings;
   /** Every untriaged message the user can still change (`INBOX_QUERY`), oldest first. */
   inbox: InboxMessageRow[];
+  /** The files each inbox message carries, by `message.id.toString()`, in capture order and
+   *  without their bytes. A message with none is absent. */
+  inboxAttachments: Map<string, AttachmentMeta[]>;
   /**
    * EVERY TASK ROW THIS READ TOUCHED, by `id.toString()` — the live set, the priority-marked set,
    * the whole ancestor closure above them, every blocker they point at and every task they name
@@ -171,13 +174,13 @@ LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
 LET $msgRefs = array::distinct(array::flatten(array::concat($live, $ancestors).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
 LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);
-LET $attRefs = array::distinct(array::flatten($messages.map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
+LET $inbox = (${INBOX_QUERY});
+LET $attRefs = array::distinct(array::flatten(array::concat($messages, $inbox).map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
 LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
 LET $findings = (${PARKED_FINDINGS_QUERY});
 LET $resolvedFindings = (${RESOLVED_FINDINGS_QUERY});
 LET $findingSettings = (${FINDING_SETTINGS_QUERY});
-LET $inbox = (${INBOX_QUERY});
 LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
 RETURN {
@@ -252,6 +255,20 @@ function keyById(sets: TaskRecord[][]): Map<string, TaskRecord> {
   return byId;
 }
 
+/** Each message's attachment rows, in its own `attachments` order; a message with none is absent. */
+function foldMessageAttachments(
+  messages: InboxMessageRow[],
+  attachments: AttachmentMeta[],
+): Map<string, AttachmentMeta[]> {
+  const byId = new Map(attachments.map(row => [row.id.toString(), row]));
+  const found = new Map<string, AttachmentMeta[]>();
+  for (const message of messages) {
+    const rows = (message.attachments ?? []).flatMap(ref => byId.get(ref.toString()) ?? []);
+    if (rows.length > 0) found.set(message.id.toString(), rows);
+  }
+  return found;
+}
+
 export async function readBoard(
   db: Surreal,
   answeredPage = ANSWERED_QUESTIONS_PAGE,
@@ -283,6 +300,7 @@ export async function readBoard(
     resolvedFindings: rows.resolvedFindings,
     findingSettings: foldFindingSettings(rows.findingSettings),
     inbox: rows.inbox,
+    inboxAttachments: foldMessageAttachments(rows.inbox, rows.attachments),
     related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers, rows.relatedTo]),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),

@@ -800,10 +800,12 @@ export interface InboxMessageRow {
   triage_started_at?: Timestamp;
   user_hold_at?: Timestamp;
   created_at?: Timestamp;
+  /** The files that came with the message — the card shows them, as triage reads them. */
+  attachments?: RecordId<'attachment'>[];
 }
 
 export const INBOX_QUERY =
-  'SELECT id, text, author, approved_at, finding_kind, guidance, triage_started_at, user_hold_at, created_at ' +
+  'SELECT id, text, author, approved_at, finding_kind, guidance, triage_started_at, user_hold_at, created_at, attachments ' +
   `FROM message WHERE ${INBOX_WHERE} ORDER BY created_at ASC, id ASC`;
 
 /** Where an untriaged message stands for the user: taken over by them, held by a live triage

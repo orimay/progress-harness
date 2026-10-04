@@ -220,17 +220,17 @@ function workLogOf(task: TaskRecord): BoardTask['workLog'] {
 }
 
 /**
- * A task's attachments for the board — absent, never an empty array, for the same reason `notesOf`
+ * A task's or an inbox message's attachments for the board — absent, never an empty array, for the same reason `notesOf`
  * is, and WITHOUT the bytes, which `readBoard` never read.
  *
  * The description is trimmed to `undefined` when it is blank: an attachment nobody has opened and
  * one described with whitespace are the same state, and the card says that state in words.
  */
 function attachmentsOf(
-  task: TaskRecord,
-  byTask: BoardRead['attachments'],
+  owner: { id: RecordId },
+  byOwner: BoardRead['attachments'],
 ): BoardTask['attachments'] {
-  const rows = byTask.get(task.id.toString()) ?? [];
+  const rows = byOwner.get(owner.id.toString()) ?? [];
   if (rows.length === 0) return undefined;
   return rows.map(row => ({
     id: shortId(row.id),
@@ -661,6 +661,7 @@ export async function getBoardData(root?: string): Promise<BoardData> {
         ...(m.guidance ? { guidance: true as const } : {}),
         state: inboxState(m),
         createdAt: m.created_at?.toString(),
+        attachments: attachmentsOf(m, board.inboxAttachments),
       })),
     };
   } catch (err) {
