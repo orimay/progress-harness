@@ -14,6 +14,7 @@
   import { createCaptureQueue } from '../capture-queue';
   import { selectionFlag } from '../editor-selection';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
+  import { finishedTasks, loadFinishedTasks } from '../finished-tasks';
   import { focusedTaskId } from '../nav';
   import { linkedTaskState, requestLinkedTask } from '../linked-task';
   import { renderMarkdown } from '../md';
@@ -35,7 +36,7 @@
     tagsInTasks,
     type TaskFilter,
   } from '../task-filter';
-  import { groupTasksForList, moveIntent, moveNeighbour, nestTasks } from '../task-order';
+  import { groupTasksForList, moveIntent, moveNeighbour, nestTasks, withDoneSubtasks } from '../task-order';
   import { anyLaneCanSee } from '../useBoard';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import InboxMessageCard from './InboxMessageCard.vue';
@@ -203,6 +204,44 @@
   });
   watch(offListId, id => id && requestLinkedTask(id), { immediate: true });
   const offList = computed(() => (offListId.value ? linkedTaskState(offListId.value) : undefined));
+
+  /**
+   * DONE SUBTASKS, painted under their parent (`withDoneSubtasks`). The snapshot carries no done
+   * task, so the done list is read as the All tasks tab reads it — again whenever the live set
+   * changes, since a task leaving it has just finished. A done row is the lean list entry until it
+   * is opened, which fetches the whole card once, like a link.
+   */
+  const liveIds = computed(() => props.snapshot.tasks.map(t => t.id).sort().join(' '));
+  watch(
+    [liveIds, boardReady, () => props.snapshot.root ?? null],
+    ([, ready, root]) => {
+      if (ready) loadFinishedTasks(root);
+    },
+    { immediate: true },
+  );
+  const doneSubtasks = computed(() => {
+    const titles = new Map(
+      [...props.snapshot.tasks, ...finishedTasks.value].map(t => [t.id, t.summary?.trim() || t.ask.trim()]),
+    );
+    return finishedTasks.value
+      .filter(t => t.parent && !t.archived)
+      .map<BoardTask>(t => {
+        const linked = linkedTaskState(t.id);
+        if (linked?.status === 'ready') return linked.task;
+        const parent = t.parent!;
+        return {
+          id: t.id,
+          ask: t.ask,
+          summary: t.summary,
+          state: 'done',
+          stateRaw: 'done',
+          origin: t.origin,
+          createdAt: t.createdAt,
+          parent: { id: parent, summary: titles.get(parent) ?? parent },
+        };
+      });
+  });
+  const isLive = (id: string) => props.snapshot.tasks.some(t => t.id === id);
 
   // Reordering is a write like any other, and one made against a list that has not been read is
   // made against `EMPTY_BOARD` — there is nothing to reorder and nowhere to file it.
@@ -738,7 +777,7 @@
            one thing before any chip is read. -->
       <div :class="ui.families()">
         <TaskFamily
-          v-for="f in nestTasks(g.tasks)"
+          v-for="f in withDoneSubtasks(nestTasks(g.tasks), doneSubtasks)"
           :key="f.root.id"
           :family="f"
         >
@@ -753,6 +792,7 @@
               @move-down="move(task, 1)"
               @move-top="move(task, -1, true)"
               @move-bottom="move(task, 1, true)"
+              @expand="isLive(task.id) || requestLinkedTask(task.id)"
             />
           </template>
         </TaskFamily>

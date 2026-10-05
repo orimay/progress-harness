@@ -149,6 +149,24 @@ export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
 }
 
 /**
+ * DONE SUBTASKS UNDER THE TASK THEY BELONG TO (msg:aoj9qpztfo307y3qcecy): "tasks should also list
+ * subtasks that were done (but it must be clear they are done)". The live list carries no done
+ * task, so each one in `done` is hung on the rail of the family whose row is its parent — at the
+ * TOP of that rail, since it finished before the open subtasks under it — with its own done
+ * subtasks under it in turn. A done task whose parent is not painted is left out. The row marks
+ * itself done (`TaskRow`'s `settled`).
+ */
+export function withDoneSubtasks(families: readonly TaskFamily[], done: readonly BoardTask[]): TaskFamily[] {
+  const doneUnder = (id: string): TaskFamily[] =>
+    done.filter(d => d.parent?.id === id).map(d => ({ root: d, depth: 1, children: doneUnder(d.id) }));
+  const hang = (f: TaskFamily): TaskFamily => ({
+    ...f,
+    children: [...doneUnder(f.root.id), ...f.children.map(hang)],
+  });
+  return families.map(hang);
+}
+
+/**
  * State group, then the ROUTER'S OWN SERVE ORDER (`serveIndex`, from `foldServeOrder`), then the
  * tracker's precedence rank, then newest first.
  *
