@@ -133,6 +133,36 @@ describe('a parent with unfinished children', () => {
     expect((await readTask(db, parent)).state).toBe('open');
   });
 
+  // User notes dxeaa58b, dx132f51 (task 1vz0lfjxysyykl7wk4mb): handing over with only the children
+  // known now is fine; known pieces must be filed first, later ones when the parent comes back.
+  it('extend reply demands every known piece filed and later ones filed on return', async () => {
+    process.env.HARNESS_WORKER = 'task';
+    const parent = await seed(db, 'the umbrella');
+    await setTaskState(db, parent.id, 'in_progress');
+    const extended = await step(db, { page: 'extend', task: shortId(parent.id), ask: 'a piece', verify: 'the piece is done' });
+    expect(extended.text).toContain('Every piece you KNOW now filed? Missing one → extend it before you stop.');
+    expect(extended.text).toContain('Pieces found later: file them when this task comes back.');
+  });
+
+  it('a parent coming back with every child done is told to check the whole ask is covered', async () => {
+    process.env.HARNESS_WORKER = 'task';
+    const parent = await seed(db, 'the umbrella');
+    const child = await seed(db, 'first round', parent);
+    await setTaskState(db, child.id, 'done');
+    const started = await step(db, { page: 'start', task: shortId(parent.id), qualityReview: 'polished' });
+    expect(started.text).toContain('▶ CAME BACK — 1 subtask(s) finished:');
+    expect(started.text).toContain(`${shortId(child.id)} [done] "first round"`);
+    expect(started.text).toContain('WHOLE ask (body, criteria, message) covered by your own work + these children?');
+    expect(started.text).toContain(`{"page":"extend","task":"${shortId(parent.id)}","ask":"<the missing piece>"`);
+  });
+
+  it('a leaf task gets no came-back block', async () => {
+    process.env.HARNESS_WORKER = 'task';
+    const leaf = await seed(db, 'a leaf');
+    const started = await step(db, { page: 'start', task: shortId(leaf.id) });
+    expect(started.text).not.toContain('CAME BACK');
+  });
+
   it('split reply says the same', async () => {
     process.env.HARNESS_WORKER = 'task';
     const parent = await seed(db, 'two asks in one');

@@ -6263,6 +6263,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   const why = await explainPick(db, task.id);
   if (why) console.log(explainPickLine(why));
   console.log(subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context)));
+  for (const line of returnedParentLines(sid, await getChildren(db, task.id))) console.log(line);
   // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
   // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
   const startAttachments = attachmentListing(await attachmentsForTask(db, task));
@@ -6541,7 +6542,32 @@ async function handBackToPool(db: Surreal, task: TaskRecord): Promise<string> {
     'child scope is done ONLY in the child. Children are served one at a time before this',
     'task, and this task comes back around on its own once they are all done — to gather their',
     'results, file another round if it needs one, or finish. Report what you filed and stop.',
+    HANDOVER_KNOWN_LINE,
   ].join('\n');
+}
+
+/** Handing over with only part of the children filed is allowed — nobody knows every child ahead
+ * (user notes dxeaa58b, dx132f51, task 1vz0lfjxysyykl7wk4mb). What must not happen is a piece the
+ * worker ALREADY knows staying unfiled, or a later piece never filed because the parent closed. */
+const HANDOVER_KNOWN_LINE =
+  'Every piece you KNOW now filed? Missing one → extend it before you stop. Pieces found later: file them when this task comes back.';
+
+/** The brief of a parent whose children are all finished: the moment it either finishes or files
+ * the next round. Without this it reads like any leaf and closes on its own slice of the ask —
+ * the screw-up the user named on dur4r3ivffwy1z33bdoc (1 child filed against ~194 auditors). */
+function returnedParentLines(sid: string, all: TaskRecord[]): string[] {
+  if (all.some(c => c.state !== 'done' && c.state !== 'archived')) return [];
+  const children = contextChildren(all);
+  if (children.length === 0) return [];
+  return [
+    '',
+    `▶ CAME BACK — ${children.length} subtask(s) finished:`,
+    ...children.map(c => `    ${shortId(c.id)} [${c.state}] "${orderText(c)}"`),
+    '  Before complete: WHOLE ask (body, criteria, message) covered by your own work + these children?',
+    '  Gap → work it here, or file next round and stop:',
+    `    {"page":"extend","task":"${sid}","ask":"<the missing piece>","verify":"<done-when>"}`,
+    '  Complete only when nothing is left.',
+  ];
 }
 
 /** `complete` — finish a task with evidence, then route to fulfillment checks for its messages. */
