@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { lockAuthors, mergeSkills, scanPlugins, skillsIn } from './agent-extras.ts';
+import { claudeSkills, lockAuthors, mergeSkills, scanPlugins, skillsIn } from './agent-extras.ts';
 import { type WorkerBrief, workerCommand } from './agent-runtime.ts';
 import { agentSettingsArgs, opencodeSpawnEnv, setAgentChoice } from './plugins.ts';
 
@@ -24,6 +24,14 @@ describe('skill and plugin choice', () => {
     expect(settings.enabledPlugins).not.toHaveProperty('progress-guide@x');
     expect(settings.skillOverrides).toEqual({ grilling: 'off' });
     expect(settings.hooks).toEqual({});
+  });
+
+  it('switches off built-in and claude.ai skills for the chosen folder', () => {
+    setAgentChoice({ skillsOff: { '/w': ['dataviz', 'anthropic-skills:pdf'] }, pluginsOn: [] });
+    expect(JSON.parse(agentSettingsArgs('/w/x')[1]).skillOverrides).toEqual({
+      dataviz: 'off',
+      'anthropic-skills:pdf': 'off',
+    });
   });
 
   it('allows paths outside cwd for opencode, keeps its loop going past a denial, and denies chosen-off skills', () => {
@@ -105,7 +113,35 @@ describe('skill and plugin discovery', () => {
         ['claude', [{ name: 's', description: '' }]],
         ['opencode', [{ name: 's', description: 'd' }]],
       ]),
-    ).toEqual([{ name: 's', description: 'd', from: ['claude', 'opencode'], author: '', scope: 'global' }]);
+    ).toEqual([
+      { name: 's', description: 'd', from: ['claude', 'opencode'], author: '', scope: 'global', origins: [], accounts: [] },
+    ]);
+  });
+
+  it("lists what each claude account's workers see, labelled by where it comes from", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'proj-'));
+    const cfg = mkdtempSync(join(tmpdir(), 'cfg-'));
+    skill(join(root, '.claude', 'skills'), 'own', 'name: own');
+    skill(join(cfg, 'skills'), 'mine', 'name: mine');
+    skill(join(cfg, 'skills', 'synced', 'bucket'), 'pdf', 'name: pdf');
+    const probed: string[] = [];
+    const probe = async (_bin: string, dir: string) => {
+      probed.push(dir);
+      return ['own', 'mine', 'anthropic-skills:pdf', 'dataviz', 'plug:s'];
+    };
+    const profiles = [
+      { name: 'work', backend: 'claude' as const, models: [], configDir: cfg },
+      { name: 'oc', backend: 'opencode' as const, models: [] },
+    ];
+    const skills = await claudeSkills('claude', root, profiles, probe);
+    expect(skills.map(s => [s.name, s.origin, s.accounts])).toEqual([
+      ['own', 'project', ['work']],
+      ['mine', 'account', ['work']],
+      ['anthropic-skills:pdf', 'claude.ai', ['work']],
+      ['dataviz', 'built-in', ['work']],
+    ]);
+    expect(skills.every(s => !s.location?.startsWith(join(homedir(), '.claude')))).toBe(true);
+    expect(probed).toEqual([cfg]);
   });
 
   it("marks the folder's own skills workspace, and fills authors the skill-lock file knows", () => {

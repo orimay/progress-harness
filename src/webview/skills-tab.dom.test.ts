@@ -29,7 +29,7 @@ const dev = {
   agentExtras: {
     root: '/work/a',
     skillsOff: [],
-    skills: [{ name: 'grilling', description: '', from: ['claude'], author: '', scope: 'global' }],
+    skills: [{ name: 'grilling', description: '', from: ['claude'], author: '', scope: 'global', origins: [], accounts: [] }],
     plugins: [],
     pluginsOn: [],
     scanning: false,

@@ -5,7 +5,7 @@ import { homedir } from 'os';
 import { join } from 'path';
 import type { AgentBackend, StoreQuery } from './types.ts';
 import { ClaudeSession } from '../../tracker/mcp-broker.ts';
-import { scanPlugins } from '../agent-extras.ts';
+import { claudeSkills, scanPlugins } from '../agent-extras.ts';
 import { probeAuthStatus } from '../auth-status.ts';
 import { startClaudeLogin } from '../claude-login.ts';
 import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS } from '../plugins.ts';
@@ -259,16 +259,7 @@ export const claudeBackend: AgentBackend = {
     ];
   },
 
-  /** User skills, each account's own, and the project's. */
-  skillDirs(root, profiles) {
-    const configDirs = profiles.flatMap(p =>
-      p.backend === 'claude' && p.configDir ? [p.configDir] : [],
-    );
-    return [
-      ...new Set([join(homedir(), '.claude'), ...configDirs].map(d => join(d, 'skills'))),
-      ...(root ? [join(root, '.claude', 'skills')] : []),
-    ];
-  },
+  listSkills: (bin, root, profiles) => claudeSkills(bin, root, profiles),
 
   plugins: root => scanPlugins(root),
 

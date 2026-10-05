@@ -3,18 +3,18 @@
  * (`plugins.ts` applies the choice). Read on start and on the tab's "Reload" button only: it walks
  * directories and runs `opencode debug skill`, too slow for every snapshot.
  *
- * Sources: claude skill folders (user, project, each account's config dir), opencode's own skill
+ * Sources: per claude account, what its workers see (`claudeSkills`), opencode's own skill
  * list (it also reads the claude folders, so names merge), and the claude plugins installed for the
  * user or for this project, each with its skills and whether it carries hooks.
  */
 import { execFile } from '../shared/low-priority.ts';
-import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
-import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
+import { homedir, tmpdir } from 'os';
+import { join, resolve, sep } from 'path';
 import type { PluginEntry, Profile, SkillEntry } from '../shared/protocol.ts';
 import { BACKENDS, findBin } from './backends/index.ts';
 import type { SkillInfo } from './backends/types.ts';
-import { pluginAllowed } from './plugins.ts';
+import { claudeSpawnEnv, pluginAllowed } from './plugins.ts';
 
 /** `name:`, `description:` and `author:` (top level or under `metadata:`) from a SKILL.md's
  *  frontmatter; the folder name when it has none. */
@@ -135,6 +135,78 @@ export function opencodeSkills(bin: null | string): Promise<SkillInfo[]> {
 }
 
 /**
+ * Every skill name a claude worker on the account in `configDir` is offered, from the CLI's own
+ * `system/init` event; none when it cannot be read. No CLI command lists its built-ins, and the
+ * init event only comes once a prompt is sent: a model the CLI does not know ends the run right
+ * after it, at no cost. Run in an empty folder, so no project skills mix in.
+ */
+export function probeClaudeSkills(bin: string, configDir: string): Promise<string[]> {
+  const cwd = mkdtempSync(join(tmpdir(), 'ph-skills-'));
+  return new Promise(done => {
+    execFile(
+      bin,
+      ['-p', '--strict-mcp-config', '--model', 'no-such-model', '--output-format', 'stream-json', '--verbose', 'hi'],
+      { cwd, env: { ...process.env, ...claudeSpawnEnv(configDir) }, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
+      (_err, out) => {
+        rmSync(cwd, { recursive: true, force: true });
+        try {
+          const init = (JSON.parse(String(out).split('\n')[0] ?? '') as { skills?: string[] }).skills;
+          done(Array.isArray(init) ? init : []);
+        } catch {
+          done([]);
+        }
+      },
+    ).stdin?.end();
+  });
+}
+
+/**
+ * The skills each claude account's workers see in `root`: the project's `.claude/skills`, the
+ * account's own `<config dir>/skills` (`synced/` holds its claude.ai skills, which workers are
+ * offered as `anthropic-skills:<name>`), and the CLI's built-ins. A profile with no config dir
+ * runs on `~/.claude`; one with a config dir never sees `~/.claude/skills`. Plugin skills
+ * (`plugin:skill`) are left to their plugin.
+ */
+export async function claudeSkills(
+  bin: string,
+  root: string | undefined,
+  profiles: Profile[],
+  probe = probeClaudeSkills,
+): Promise<SkillInfo[]> {
+  const accounts = new Map<string, string[]>();
+  for (const p of profiles) {
+    if (p.backend !== 'claude') continue;
+    const dir = p.configDir ?? '';
+    accounts.set(dir, [...(accounts.get(dir) ?? []), p.name]);
+  }
+  if (!accounts.size) return [];
+  const all = [...accounts.values()].flat();
+  const project: SkillInfo[] = (root ? skillsIn(join(root, '.claude', 'skills')) : []).map(s => ({
+    ...s,
+    origin: 'project',
+    accounts: all,
+  }));
+  const out = [...project];
+  const synced = `${sep}synced${sep}`;
+  for (const [dir, names] of accounts) {
+    const own: SkillInfo[] = skillsIn(join(dir || join(homedir(), '.claude'), 'skills')).map(s =>
+      s.location?.includes(synced)
+        ? { ...s, name: `anthropic-skills:${s.name}`, origin: 'claude.ai', accounts: names }
+        : { ...s, origin: 'account', accounts: names },
+    );
+    const known = new Set([...project, ...own].map(s => s.name));
+    for (const name of await probe(bin, dir)) {
+      if (known.has(name)) continue;
+      const fromClaudeAi = name.startsWith('anthropic-skills:');
+      if (name.includes(':') && !fromClaudeAi) continue;
+      own.push({ name, description: '', origin: fromClaudeAi ? 'claude.ai' : 'built-in', accounts: names });
+    }
+    out.push(...own);
+  }
+  return out;
+}
+
+/**
  * The owner each skill installed by the `skills` CLI came from (`~/.agents/.skill-lock.json`,
  * `source: "<owner>/<repo>"`), by skill name. Most skills name no author in their frontmatter;
  * this is where the rest of them say who wrote them.
@@ -175,11 +247,15 @@ export function mergeSkills(
         from: [],
         author: '',
         scope: 'global',
+        origins: [],
+        accounts: [],
       };
       if (!entry.description) entry.description = s.description;
       if (!entry.author && s.author) entry.author = s.author;
       if (here && s.location && resolve(s.location).startsWith(here)) entry.scope = 'workspace';
       if (!entry.from.includes(from)) entry.from.push(from);
+      if (s.origin && !entry.origins.includes(s.origin)) entry.origins.push(s.origin);
+      for (const a of s.accounts ?? []) if (!entry.accounts.includes(a)) entry.accounts.push(a);
       byName.set(s.name, entry);
     }
   }
@@ -199,8 +275,7 @@ export async function scanExtras(opts: {
     const bin = findBin(b);
     if (!bin) continue;
     plugins.push(...(b.plugins?.(opts.root) ?? []));
-    const listed = await (b.listSkills?.(bin) ?? Promise.resolve([]));
-    sources.push([b.id, [...(b.skillDirs?.(opts.root, opts.profiles) ?? []).flatMap(d => skillsIn(d)), ...listed]]);
+    sources.push([b.id, await (b.listSkills?.(bin, opts.root, opts.profiles) ?? Promise.resolve([]))]);
   }
   return { plugins, skills: mergeSkills(sources, opts.root, lockAuthors()) };
 }

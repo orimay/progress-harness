@@ -11,6 +11,7 @@ import type {
   ModelInfo,
   PluginEntry,
   Profile,
+  SkillOrigin,
 } from '../../shared/protocol.ts';
 import type { AuthStatus } from '../auth-status.ts';
 import type { LoginRun } from '../claude-login.ts';
@@ -91,12 +92,15 @@ export interface TranscriptQuery {
 export type StoreQuery = Pick<TranscriptQuery, 'configDir' | 'cwd' | 'home'>;
 
 export interface SkillInfo {
+  /** The claude profiles (`Profile.name`) whose workers see it. */
+  accounts?: string[];
   /** Who wrote it, from its frontmatter (`author:` or `metadata.author`); absent when it names nobody. */
   author?: string;
   description: string;
   /** Its SKILL.md, when the lister knows the file. */
   location?: string;
   name: string;
+  origin?: SkillOrigin;
 }
 
 /** A roster read off the installed CLI, and where it came from in the user's words. */
@@ -145,14 +149,13 @@ export interface AgentBackend {
   transcriptStore(q: StoreQuery): string;
   /** How a judge finds and reads one run's transcript; none when nothing is found. */
   transcriptHints(q: TranscriptQuery): string[];
-  /** Folders of `<skill>/SKILL.md` this CLI reads for agents run in `root` as any of `profiles`. */
-  skillDirs?(root: string | undefined, profiles: Profile[]): string[];
   /** Start a conversation the harness names, so the judge and the context meter find it exactly. */
   newSession?(ctx: { root: string; key: string; profile: Profile; home?: string }): NewSession;
   /** The context size of the latest turn in a chunk of this CLI's transcript (for the context cap). */
   contextOf?(chunk: string): number | undefined;
-  /** Skills only the CLI itself can list (its own built-ins and sources). */
-  listSkills?(bin: string): Promise<SkillInfo[]>;
+  /** Skills only the CLI itself can list (its own built-ins and sources), for agents run in `root`
+   *  as any of `profiles`. */
+  listSkills?(bin: string, root: string | undefined, profiles: Profile[]): Promise<SkillInfo[]>;
   /** Plugins this CLI can load, when it has any. */
   plugins?(root: string | undefined): PluginEntry[];
   /** The models the installed CLI offers; none when it cannot say. */

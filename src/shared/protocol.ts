@@ -23,13 +23,21 @@ export type NotificationKind = (typeof NotificationKind)[keyof typeof Notificati
 /** One switch per kind; `true` = notify. */
 export type NotificationSettings = Record<NotificationKind, boolean>;
 
+/** Where a claude worker's skill comes from: the CLI itself, the account's claude.ai sync
+ *  (`anthropic-skills:*`), the account's own skills folder, or the project's `.claude/skills`. */
+export type SkillOrigin = 'built-in' | 'claude.ai' | 'account' | 'project';
+
 /** A skill agents can be given; `from` says who offers it (`claude`, `opencode`). */
 export interface SkillEntry {
+  /** The claude profiles (`Profile.name`) whose workers see it. */
+  accounts: string[];
   /** Who wrote it; empty when nothing on disk says. */
   author: string;
   description: string;
   from: string[];
   name: string;
+  /** Where claude workers get it from; empty for a skill only opencode offers. */
+  origins: SkillOrigin[];
   /** `workspace` when it lives in the folder's own skill folder, else `global`. */
   scope: 'global' | 'workspace';
 }

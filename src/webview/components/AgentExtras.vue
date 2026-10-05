@@ -191,6 +191,18 @@
                 title="Which agent CLIs offer this skill"
                 >{{ s.from.join(', ') }}</span
               >
+              <span
+                v-if="s.origins.length"
+                :class="ui.tag()"
+                title="Where claude workers get it: the CLI itself, claude.ai, the account's skills folder, or this project"
+                >{{ s.origins.join(', ') }}</span
+              >
+              <span
+                v-if="s.accounts.length"
+                :class="ui.tag()"
+                title="Claude accounts whose workers see it"
+                >{{ s.accounts.join(', ') }}</span
+              >
               <span :class="ui.hint()">{{ s.description }}</span>
             </span>
           </label>

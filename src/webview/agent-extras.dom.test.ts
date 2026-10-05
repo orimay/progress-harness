@@ -16,8 +16,8 @@ const extrasOf = (root: string, skillsOff: string[]): AgentExtras => ({
   root,
   skillsOff,
   skills: [
-    { name: 'grilling', description: '', from: ['claude'], author: '', scope: 'global' },
-    { name: 'tdd', description: '', from: ['claude'], author: '', scope: 'global' },
+    { name: 'grilling', description: '', from: ['claude'], author: '', scope: 'global', origins: [], accounts: [] },
+    { name: 'tdd', description: '', from: ['claude'], author: '', scope: 'global', origins: [], accounts: [] },
   ],
   plugins: [],
   pluginsOn: [],
@@ -60,6 +60,8 @@ it('groups skills by scope, then by author, with unknown authors in their own gr
     from: ['claude'],
     scope,
     author,
+    origins: [],
+    accounts: [],
   });
   render(AgentExtrasPanel, {
     props: {
