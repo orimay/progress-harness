@@ -91,6 +91,6 @@ export function describeFilter(f: TaskFilter, groupLabel?: string): string {
   if (q) parts.push(`“${q}”`);
   if (f.group !== null) parts.push(`in ${groupLabel ?? 'that state'}`);
   if (f.tags.length > 0) parts.push(`tagged ${f.tags.join(' + ')}`);
-  if (f.origin !== null) parts.push(f.origin === 'user' ? 'made by you' : 'made by Claude');
+  if (f.origin !== null) parts.push(f.origin === 'user' ? 'made by you' : 'made by Harness');
   return parts.join(' · ');
 }

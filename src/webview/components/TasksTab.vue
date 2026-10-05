@@ -177,8 +177,8 @@
     { key: 'user', label: 'You', title: 'Show only tasks filed from a message you typed.' },
     {
       key: 'claude',
-      label: 'Claude',
-      title: 'Show only tasks Claude filed itself — findings it parked, work it split off.',
+      label: 'Harness',
+      title: 'Show only tasks the harness’s workers filed themselves — findings they parked, work they split off.',
     },
   ] as const;
   const toggleTag = (tag: string) => {
@@ -643,7 +643,7 @@
         </button>
       </div>
 
-      <!-- WHO FILED IT: the user, from a message they typed, or Claude. Picking the chosen one again
+      <!-- WHO FILED IT: the user, from a message they typed, or a harness worker. Picking the chosen one again
            puts the axis back to either. -->
       <div :class="ui.chips()">
         <span :class="ui.chipsLabel()">Made by</span>

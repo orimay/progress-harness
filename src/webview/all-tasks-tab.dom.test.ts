@@ -121,7 +121,7 @@ describe('the All tasks tab', () => {
   });
 
   it('narrows by who started the task', async () => {
-    await press('Started by', 'Claude');
+    await press('Started by', 'Harness');
     expect(rows()).toEqual(['new', 'old']);
     await press('Started by', 'You');
     expect(rows()).toEqual(['live1', 'live2']);

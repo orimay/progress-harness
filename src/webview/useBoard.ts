@@ -324,7 +324,7 @@ export const TASK_ID_TITLE =
 export function originTitle(origin: 'claude' | 'user'): string {
   return origin === 'user'
     ? 'From your message — you asked for this (a child task carries its parent’s origin).'
-    : 'From Claude — a finding a worker parked, or work Claude filed itself (a child task carries its parent’s origin).';
+    : 'From Harness — a finding a worker parked, or work a worker filed itself (a child task carries its parent’s origin).';
 }
 
 /** Hover sentence for each meta pill on an expanded task. They were bare words before. */

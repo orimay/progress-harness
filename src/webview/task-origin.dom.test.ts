@@ -23,9 +23,9 @@ describe('the origin mark on a task row', () => {
     expect(screen.getByTitle(originTitle('user')).textContent).toBe('●');
   });
 
-  it('names a task from Claude with a different glyph', () => {
+  it('names a task from the harness with a different glyph', () => {
     render(TaskRow, { props: { task: task('claude'), send: () => {} } });
-    expect(screen.getByRole('button', { name: /From Claude/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /From Harness/ })).toBeTruthy();
     expect(screen.getByTitle(originTitle('claude')).textContent).toBe('✦');
   });
 

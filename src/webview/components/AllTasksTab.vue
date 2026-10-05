@@ -95,12 +95,12 @@
   };
 
   const ORIGIN_CHIPS = [
-    { value: null, label: 'Anyone', title: 'Tasks started by you and tasks Claude filed.' },
+    { value: null, label: 'Anyone', title: 'Tasks started by you and tasks the harness filed.' },
     { value: 'user', label: 'You', title: 'Tasks filed from a message you typed, and their subtasks.' },
     {
       value: 'claude',
-      label: 'Claude',
-      title: 'Tasks Claude filed on its own: a finding it parked, or work it split off.',
+      label: 'Harness',
+      title: 'Tasks the harness’s workers filed on their own: a finding they parked, or work they split off.',
     },
   ] as const;
 

@@ -816,7 +816,7 @@
     const said = [`${open.value ? 'Collapse' : 'Expand'} task: ${titleText}`];
     if (props.task.origin)
       said.push(
-        props.task.origin === 'user' ? 'From your message' : 'From Claude',
+        props.task.origin === 'user' ? 'From your message' : 'From Harness',
       );
     for (const relation of relations.value) said.push(relation.spoken);
     if (!open.value && facetsSpoken.value) said.push(facetsSpoken.value);
