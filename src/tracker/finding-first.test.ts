@@ -1,4 +1,4 @@
-import type { Surreal } from 'surrealdb';
+import type { RecordId, Surreal } from 'surrealdb';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -130,11 +130,14 @@ describe('findings are marked and served first', () => {
    * plain top-level task, queued behind a long-existing unstarted one. Triage files it as a
    * finding under the task it was found during, so it runs before that task and all other work.
    */
-  async function triageFinding(db: Surreal, during: string, text: string) {
-    const task = await findTaskByShortId(db, during);
-    const msg = await parkFinding(db, text, 'bug', task!.id);
-    await approveFinding(db, msg.id);
-    const message = shortId(msg.id);
+  async function triageFinding(db: Surreal, during: string, text: string, parked?: RecordId<'message'>) {
+    let id = parked;
+    if (!id) {
+      const task = await findTaskByShortId(db, during);
+      id = (await parkFinding(db, text, 'bug', task!.id)).id;
+      await approveFinding(db, id);
+    }
+    const message = shortId(id);
     await step(db, { page: 'triage', message, role: 'triage', acs: [`${text} is done`] });
     const out = await step(db, {
       page: 'triage',
@@ -162,6 +165,49 @@ describe('findings are marked and served first', () => {
     expect(finding?.finding).toBe(true);
     expect(shortId(finding!.parent!)).toBe(ongoing);
     expect(await served(db)).toEqual(['Finding', 'Older']);
+  });
+
+  /**
+   * USER REPORT (msg emlwiugftlk3l8t8jqr6): the triage worker holding a parked finding filed it
+   * with `capture`, which put it at root, unlinked and unmarked, behind the parent's other work.
+   * The worker is refused there and sent to the triage verdict, which files it first inside.
+   */
+  it("refuses a triage worker's capture of the finding it holds, so it lands first inside its parent", async () => {
+    const savedLane = process.env.GUIDE_LANE;
+    process.env.GUIDE_LANE = 'finding-first-triage-lane';
+    try {
+      await capture(db, 'Older');
+      const parent = await capture(db, 'Parent');
+      await step(db, { page: 'start', task: parent });
+      await extend(db, parent, 'Child plain');
+      const msg = await parkFinding(db, 'Finding', 'bug', (await findTaskByShortId(db, parent))!.id);
+      await approveFinding(db, msg.id);
+      await step(db, { page: 'triage', message: shortId(msg.id), role: 'triage' });
+
+      process.env.HARNESS_WORKER = 'triage';
+      const refused = await step(db, {
+        page: 'capture',
+        ask: 'Finding',
+        verify: 'Finding is done',
+        summary: 'Finding',
+        checkDuplicates: false,
+        confirm: true,
+      });
+      delete process.env.HARNESS_WORKER;
+      expect(refused).not.toContain('✓ filed');
+      expect(refused).toContain(`msg:${shortId(msg.id)}`);
+      expect(refused).toContain(`child of task ${parent}`);
+
+      await triageFinding(db, parent, 'Finding', msg.id);
+      const finding = (await readBoard(db)).tasks.filter(t => t.title === 'Finding');
+      expect(finding).toHaveLength(1);
+      expect(finding[0].finding).toBe(true);
+      expect(shortId(finding[0].parent!)).toBe(parent);
+      expect(await served(db)).toEqual(['Finding', 'Child plain', 'Older']);
+    } finally {
+      if (savedLane === undefined) delete process.env.GUIDE_LANE;
+      else process.env.GUIDE_LANE = savedLane;
+    }
   });
 
   it('reopens a task finished before its finding was triaged, and serves the finding first', async () => {

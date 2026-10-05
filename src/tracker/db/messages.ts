@@ -783,6 +783,20 @@ export async function claimMessageForTriage(
   return { held: false, holder: holder?.triage_lane, since: holder?.triage_started_at };
 }
 
+/** The untriaged message this lane holds a live checkout on (`claimMessageForTriage`), if any. */
+export async function heldTriageMessage(
+  db: Surreal,
+  lane: string = triageLaneToken(),
+  leaseMs: number = TRIAGE_LEASE_MS,
+): Promise<MessageRecord | undefined> {
+  const [rows] = await db.query<[MessageRecord[]]>(
+    `SELECT * FROM message
+     WHERE processed_at = NONE AND triage_lane = $lane AND triage_started_at >= $stale LIMIT 1`,
+    { lane, stale: new Date(Date.now() - leaseMs) },
+  );
+  return rows?.[0];
+}
+
 /**
  * THE MESSAGES THE USER CAN STILL CHANGE — every untriaged one that is theirs or a worker's parked
  * finding (Claude's transcript notes are not asks and stay out), oldest first. The Tasks view

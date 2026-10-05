@@ -66,6 +66,7 @@ import {
   findMessageByShortId,
   getMessagesForTask,
   getTasksLinkingMessage,
+  heldTriageMessage,
   holdFinding,
   INBOX_QUERY,
   type InboxMessageRow,
@@ -5061,6 +5062,20 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   const carried: Record<string, unknown> = { page: 'capture' };
   for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'constraints', 'followUpOf'] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
+  }
+  // USER REPORT (msg emlwiugftlk3l8t8jqr6): a triage worker filed its parked finding with
+  // `capture`, so it landed at root, unlinked and unmarked, instead of first inside its parent.
+  const held = harnessRole() === 'triage' ? await heldTriageMessage(db) : undefined;
+  if (held) {
+    const under = held.task_context
+      ? ` It files finding as child of task ${shortId(held.task_context)}, served first.`
+      : '';
+    return promptError(
+      carried,
+      `You hold msg:${shortId(held.id)} in triage. capture files at ROOT, not linked to it.`,
+      `File its work with triage verdict: {"page":"triage","message":"${shortId(held.id)}"}.${under}`,
+      '{"help":"triage"} = how message becomes tasks.',
+    );
   }
   let origin: TaskRecord | undefined;
   if (state.followUpOf !== undefined) {
