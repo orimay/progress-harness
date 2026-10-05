@@ -1,6 +1,6 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { STATUS_PILL } from '../status-palette';
+  import { STATUS_PILL, STATUS_TEXT } from '../status-palette';
   import { computed, nextTick, ref, watch } from 'vue';
   import { HEADING, PROSE_MEASURE } from '../hierarchy';
   import {
@@ -812,6 +812,21 @@
    * are painted in both); the facet counts only while the row is shut, which is the only time they
    * are painted.
    */
+  /** A held row reads `blocked`, not the `open` it is stored as: it is not among the work to serve. */
+  const pillState = computed(() => {
+    const raw = props.task.stateRaw ?? props.task.state;
+    return props.task.held && raw === 'open' ? 'blocked' : raw;
+  });
+
+  /** What holds a `held` row and why, split so the id can be set in mono. */
+  const heldLine = computed(() => {
+    const by = props.task.held ? props.task.heldBy : undefined;
+    if (!by) return undefined;
+    if (by.via === 'self') return { lead: `Blocked: ${by.why}`, id: '', rest: '' };
+    const what = by.via === 'ancestor' ? 'parent' : by.via;
+    return { lead: `Blocked on ${what} `, id: by.id, rest: ` ${by.summary} — ${by.why}` };
+  });
+
   const headerLabel = computed(() => {
     const said = [`${open.value ? 'Collapse' : 'Expand'} task: ${titleText}`];
     if (props.task.origin)
@@ -819,6 +834,7 @@
         props.task.origin === 'user' ? 'From your message' : 'From Harness',
       );
     for (const relation of relations.value) said.push(relation.spoken);
+    if (heldLine.value) said.push(`${heldLine.value.lead}${heldLine.value.id}${heldLine.value.rest}`);
     if (!open.value && facetsSpoken.value) said.push(facetsSpoken.value);
     return said.join('. ');
   });
@@ -894,6 +910,8 @@
       // `mb-2`, not `pb-2`: the clamp clips at the padding edge, so bottom padding showed the
       // top half of a third line (msg:us2mik8n6n16vlt76bu6).
       title: 'px-3 mb-2 -mt-1 break-words text-sm font-semibold text-zinc-100',
+      held: `px-3 mb-2 -mt-1 break-words text-xs ${STATUS_TEXT.blocked}`,
+      heldId: 'font-mono',
       id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
       origin: 'shrink-0 text-[9px] leading-none',
       // 16px BETWEEN SECTIONS against 6px from a label to the text it names. The two used to be
@@ -1188,11 +1206,11 @@
               <span
                 :class="
                   ui.pill({
-                    tone: stateTone(props.task.stateRaw ?? props.task.state),
+                    tone: stateTone(pillState),
                   })
                 "
-                :title="stateTitle(props.task.stateRaw ?? props.task.state)"
-                >{{ stateLabel(props.task.stateRaw ?? props.task.state) }}</span
+                :title="stateTitle(pillState)"
+                >{{ stateLabel(pillState) }}</span
               >
               <span
                 v-if="props.task.finding"
@@ -1343,6 +1361,17 @@
       <!-- A RUNNING TASK IS NEVER CLAMPED (msg:us2mik8n6n16vlt76bu6): it is the one being
            watched, so its title shows in full even while the row is collapsed. -->
       <div :class="ui.title({ settled: settled, open: open || task.state === 'in_progress' })">{{ titleText }}</div>
+      <!-- WHO HOLDS THIS ONE AND WHY (msg:5zhpkgzhpmcqww6wro8h): under Blocked a parent waiting on
+           a held subtask, or a child under a deferred parent, carried no chip at all. Never clamped. -->
+      <div
+        v-if="heldLine"
+        :class="ui.held()"
+        >{{ heldLine.lead }}<span
+          v-if="heldLine.id"
+          :class="ui.heldId()"
+          >{{ heldLine.id }}</span
+        >{{ heldLine.rest }}</div
+      >
     </div>
 
     <div

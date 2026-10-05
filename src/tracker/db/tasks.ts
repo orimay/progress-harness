@@ -1694,6 +1694,85 @@ export interface ServeOrder {
   order: string[];
   /** The ids among `order` the router will serve: the successive picks. */
   served: Set<string>;
+  /** Every `open` row the replay never picks, keyed like `order`: what holds it and why. */
+  holds: Map<string, Hold>;
+}
+
+/**
+ * What keeps an open task out of the router's run. `via` says where the hold sits: on the task
+ * itself, on a task it is `blocked_by`, on an ancestor whose subtree is pruned, or on a subtask
+ * that must finish first. `by` is that task (the task itself for `self`).
+ */
+export interface Hold {
+  by: TaskRecord;
+  via: 'ancestor' | 'blocker' | 'self' | 'subtask';
+  why: string;
+}
+
+/** Why `task` holds its own subtree (`prunesSubtree`), in words; undefined when it does not. */
+function ownHoldReason(task: TaskRecord, byId: Map<string, TaskRecord>): string | undefined {
+  if (isDeferred(task)) {
+    const parts = ['deferred'];
+    if (task.deferred_until !== undefined && msOf(task.deferred_until) > Date.now()) {
+      const when = new Date(msOf(task.deferred_until)).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      parts.push(`until ${when}`);
+    }
+    if (task.deferred_on) parts.push(`on ${task.deferred_on}`);
+    const head = parts.join(' ');
+    return task.deferred_reason ? `${head}: ${task.deferred_reason}` : head;
+  }
+  if (hasOpenQuestion(task)) return 'waiting on your answer to its question';
+  const blocker = openBlockers(task, byId)[0];
+  if (blocker) {
+    const row = byId.get(blocker.toString());
+    return `waiting on ${shortId(blocker)}${row ? ` ${row.summary || row.title}` : ''}`;
+  }
+  return undefined;
+}
+
+/** The hold on open, unserved `task`, read against the post-replay rows (served picks are `done`). */
+function holdOf(
+  task: TaskRecord,
+  byId: Map<string, TaskRecord>,
+  byParent: Map<string, TaskRecord[]>,
+  priorities: Map<string, number>,
+  memo: Map<string, Hold>,
+): Hold {
+  const key = task.id.toString();
+  const known = memo.get(key);
+  if (known) return known;
+  const hold = ((): Hold => {
+    if (isDeferred(task) || hasOpenQuestion(task)) return { by: task, via: 'self', why: ownHoldReason(task, byId)! };
+    const blocker = openBlockers(task, byId)[0];
+    if (blocker) {
+      const row = byId.get(blocker.toString());
+      if (row) return { by: row, via: 'blocker', why: 'it must finish first' };
+      return { by: task, via: 'self', why: `waiting on ${shortId(blocker)}, which the board cannot see` };
+    }
+    for (let up = byId.get(parentKey(task)); up; up = byId.get(parentKey(up))) {
+      const why = ownHoldReason(up, byId);
+      if (why) return { by: up, via: 'ancestor', why };
+    }
+    const children = sortSiblings(byParent.get(key) ?? [], priorities);
+    const child = pendingChildren(children)[0];
+    if (child) {
+      if (child.state !== 'open' || hasOpenQuestion(child)) {
+        return { by: child, via: 'subtask', why: hasOpenQuestion(child) ? 'waiting on your answer to its question' : 'parked, waiting on you' };
+      }
+      const h = holdOf(child, byId, byParent, priorities, memo);
+      if (h.via === 'subtask') return h;
+      if (h.via === 'self') return { by: child, via: 'subtask', why: h.why };
+      return { by: child, via: 'subtask', why: `waiting on ${shortId(h.by.id)} ${h.by.summary || h.by.title}` };
+    }
+    return { by: task, via: 'self', why: 'the router cannot reach it' };
+  })();
+  memo.set(key, hold);
+  return hold;
 }
 
 /**
@@ -1742,7 +1821,15 @@ export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): Se
     if (!served.has(task.id.toString())) order.push(task.id.toString());
   };
   for (const root of sortSiblings(byParent.get(ROOT_KEY) ?? [], priorities)) walk(root);
-  return { order, served };
+  const holds = new Map<string, Hold>();
+  const memo = new Map<string, Hold>();
+  for (const t of forest) {
+    const key = t.id.toString();
+    if (t.state === 'open' && !served.has(key)) {
+      holds.set(key, holdOf(copies.get(key) as TaskRecord, copies, byParent, priorities, memo));
+    }
+  }
+  return { order, served, holds };
 }
 
 /**
