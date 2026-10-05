@@ -31,6 +31,8 @@ const UI_TAG = 'mobile-app/ui';
 const UI_TEXT = 'We strive for the best UI/UX/DX/AX ever possible';
 const PROSE_TAG = 'tracker/prose';
 const PROSE_TEXT = 'Every word earns its place.';
+const RULE_EVIDENCE = 'Why: three releases went out unreadable at night.\nThe audit in q3 counted 41 complaints.';
+const RULE_TEXT = `Dark mode ships with every screen\n\nNo screen merges without a dark variant. ${RULE_EVIDENCE}`;
 
 let db: Surreal;
 
@@ -77,13 +79,37 @@ describe('starting a task that carries a topic', () => {
     expect(out).toContain(UI_TEXT);
   });
 
-  it('prints the entry VERBATIM, every line of a multi-line rule', async () => {
-    const rule = 'Two rules, not one:\n  - never ship a screen without a dark mode\n  - AA contrast or it does not ship';
-    await addTopicEntry(db, { tags: [UI_TAG], text: rule });
+  it('prints title and rule sentence only, leaving the evidence out', async () => {
+    const entry = await addTopicEntry(db, { tags: [UI_TAG], text: RULE_TEXT });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
-    for (const line of rule.split('\n')) expect(out).toContain(line);
+    expect(out).toContain(`[${shortId(entry.entry.id)}] Dark mode ships with every screen  · tags: ${UI_TAG}`);
+    expect(out).toContain('    No screen merges without a dark variant.');
+    expect(out).not.toContain('three releases');
+    expect(out).not.toContain('41 complaints');
+  });
+
+  it('names one topicIds call for the cut entries, and that call prints them in full', async () => {
+    const cut = await addTopicEntry(db, { tags: [UI_TAG], text: RULE_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
+    const task = await seedTask({ tags: [UI_TAG] });
+
+    const { out } = await step({ page: 'start', task: shortId(task.id) });
+    const call = { page: 'topic', topicIds: [shortId(cut.entry.id)] };
+    expect(out.split(JSON.stringify(call))).toHaveLength(2);
+
+    const pulled = await step(call);
+    expect(pulled.code).toBe(0);
+    for (const line of RULE_TEXT.split('\n')) expect(pulled.out).toContain(line);
+  });
+
+  it('names no topicIds call when every entry is shown whole', async () => {
+    await addTopicEntry(db, { tags: [UI_TAG], text: UI_TEXT });
+    const task = await seedTask({ tags: [UI_TAG] });
+
+    const { out } = await step({ page: 'start', task: shortId(task.id) });
+    expect(out).not.toContain('"topicIds"');
   });
 
   it('injects only the topics the task carries, not the whole index', async () => {
@@ -220,7 +246,7 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
   it('the start brief shows the entry with all its tags, in the injection and the index listing', async () => {
     const task = await seedTask({ tags: [A11Y_TAG] });
     const { out } = await step({ page: 'start', task: shortId(task.id) });
-    expect(out).toMatch(new RegExp(`\\[t[a-z0-9]{6}\\] \\(tags: ${UI_TAG}, ${A11Y_TAG}\\)\\nTouch targets are 44px or larger`));
+    expect(out).toMatch(new RegExp(`\\[t[a-z0-9]{6}\\] Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}\\n    Every tappable`));
     expect(out).toMatch(new RegExp(`${A11Y_TAG}\\s+\\(on this task\\)\\s+·  Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`));
   });
 

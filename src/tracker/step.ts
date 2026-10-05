@@ -12946,6 +12946,22 @@ function topicEntryLines(entry: TopicRecord): string[] {
 }
 
 /**
+ * An entry as the task brief prints it: title, then the body's first sentence — the rule. The rest
+ * of the body is evidence (measured ~62% of entry text, `utix2iuuu1hbzv6mlzc3`), loaded on demand
+ * through `topicIds`. `full` says whether the two lines left anything out.
+ */
+function topicRuleLines(entry: TopicRecord): { lines: string[]; full: boolean } {
+  const text = entry.text.trim();
+  const [title = '', ...rest] = text.split('\n');
+  const paragraph = rest.join('\n').trim().split(/\n\s*\n/)[0]?.replace(/\s*\n\s*/g, ' ') ?? '';
+  const rule = paragraph.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? paragraph;
+  const lines = [`  [${shortId(entry.id)}] ${title.trim()}  · tags: ${entry.tags.join(', ')}`];
+  if (rule !== '') lines.push(`    ${rule}`);
+  const shown = `${title}${rule}`.replace(/\s/g, '');
+  return { lines, full: text.replace(/\s/g, '') === shown };
+}
+
+/**
  * `topic` — the per-tag INDEX of reusable context: rules, patterns, preferences and standing
  * answers, filed under the subject they are about (`ui`) instead of under a task.
  *
@@ -13053,8 +13069,9 @@ async function topicIndexListingLines(db: Surreal, task: TaskRecord): Promise<st
  * index and `runTopicForTask` is where it judges and tags; neither of them tells the next worker
  * anything, and the next worker is the one that would otherwise be told the rule again by hand.
  *
- * VERBATIM, never clamped, never summarised — see `topicEntryLines`. A rule paraphrased into a
- * brief is a different rule, and the worker has no way to tell which one it is being held to.
+ * Title and rule sentence only, cut from the authored text, never paraphrased — see
+ * `topicRuleLines`. A rule paraphrased into a brief is a different rule, and the worker has no way
+ * to tell which one it is being held to. The evidence behind each rule is one `topicIds` call away.
  *
  * Only tags the index HOLDS something under appear: a task's `tags` also carry whatever
  * `capture`/`triage`/`retag` wrote, and naming those here would print a header over nothing.
@@ -13157,12 +13174,23 @@ async function runMoment(db: Surreal, state: StepState): Promise<number> {
 async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLane): Promise<string[]> {
   const carried = await listTopicEntriesForTags(db, briefTopicTags(task.tags ?? [], lane), { lane });
   if (carried.length === 0) return [];
+  const cut = new Set<string>();
+  const blocks = carried.flatMap(({ tag, entries }) => [
+    `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
+    ...entries.flatMap(entry => {
+      const { lines, full } = topicRuleLines(entry);
+      if (!full) cut.add(shortId(entry.id));
+      return lines;
+    }),
+  ]);
   return [
     `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with (and "all-work", briefed on every task, and "${laneTag(lane)}", briefed to every ${lane} worker), and what index holds under them. These are rules, patterns and answers already given: act on them as part of ask, and do not ask to be told them again. Each covers only folder holding this .guide.`,
-    ...carried.flatMap(({ tag, entries }) => [
-      `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
-      ...entries.flatMap(topicEntryLines),
-    ]),
+    ...blocks,
+    ...(cut.size === 0
+      ? []
+      : [
+          `  Rules only. Why, examples, detail — load in full: {"page":"topic","topicIds":[${[...cut].map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
+        ]),
     '  One of them wrong or out of date? Fix INDEX rather than working around it, or every later task is taught same thing: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
     '',
   ];
