@@ -884,7 +884,10 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
             OR array::len((questions ?? []).filter(|$q| $q.id = NONE OR $q.id = '')) > 0
             OR (state != 'questions' AND state != 'done' AND state != 'archived'
                 AND array::len((questions ?? []).filter(|$q| !$q.answer AND !$q.settled)) > 0)
-         LIMIT 1)) > 0;
+         LIMIT 1)) > 0
+         OR array::len((SELECT VALUE id FROM task
+           WHERE state IN ['open', 'in_progress', 'feedback', 'questions', 'validating'] AND parent.state = 'done'
+           LIMIT 1)) > 0;
        -- The two marker-guarded backfills: pending exactly when their own guard would let them run.
        RETURN !(array::len((SELECT VALUE id FROM migration:linked_processed_backfill)) > 0
          OR array::len((SELECT VALUE id FROM message WHERE processed_at != NONE LIMIT 1)) > 0);
@@ -1145,6 +1148,24 @@ const SCHEMA_DDL = `
       UPDATE $after.id SET completed_at = time::now()
     ELSE IF $after.state != 'done' AND $after.state != 'archived' AND $after.completed_at != NONE THEN
       UPDATE $after.id SET completed_at = NONE
+    END;
+  };
+
+  -- A TASK WITH AN UNFINISHED CHILD IS NEVER DONE. USER RULING, 2026-10-05: "Have open children?
+  -- You are open." insertTask reopened done ancestors on create, but a child reopened, reparented
+  -- or moved under a done parent left that parent done, and the Tasks tab then lost the level it
+  -- stood for. Level-based on every write, from both ends: a live child reopens its done parent,
+  -- and a row written done while a live child sits under it goes back to open. The nested UPDATE
+  -- re-fires this event on the parent, so the reopen climbs the whole chain. Terminating: each
+  -- branch writes 'open', which matches neither branch's guard on the row it writes.
+  DEFINE EVENT OVERWRITE task_done_parent_reopens ON task WHEN $after != NONE THEN {
+    IF $after.state NOT IN ['done', 'archived'] AND $after.parent.state = 'done' THEN
+      UPDATE $after.parent SET state = 'open'
+    ELSE IF $after.state = 'done'
+      AND array::len((SELECT VALUE id FROM task
+        WHERE parent = $after.id AND state IN ['open', 'in_progress', 'feedback', 'questions', 'validating']
+        LIMIT 1)) > 0 THEN
+      UPDATE $after.id SET state = 'open'
     END;
   };
 
@@ -1596,6 +1617,14 @@ const SCHEMA_REPAIRS = `
   -- CONSTRUCTION, because after the first run no row matches state = 'clarify' ever again --
   -- nothing in the code can write that value back.
   UPDATE task SET state = 'feedback' WHERE state = 'clarify';
+
+  -- Repair pass for task_done_parent_reopens (defined above): rows done before the event existed
+  -- while a child stayed live. Reopening each such parent re-fires the event on it, which reopens
+  -- its own done parent in turn. Idempotent by construction like the sweeps above: the WHERE
+  -- matches only live rows whose parent is done, and none remain after one run.
+  UPDATE (SELECT VALUE parent FROM task
+    WHERE state IN ['open', 'in_progress', 'feedback', 'questions', 'validating'] AND parent.state = 'done')
+    SET state = 'open';
 `;
 
 /**

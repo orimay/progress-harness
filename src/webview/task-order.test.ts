@@ -289,6 +289,35 @@ describe('subtasks are drawn as a block that ends in their parent', () => {
     expect(nestTasks(shown).map(f => f.root.id)).toEqual(['kid-a']);
   });
 
+  /**
+   * USER REPORT, 2026-10-05: `Reset --leading-*` sits under FD3, which is done
+   * and so not in the Open list, under FOUNDATIONS, under the Storybook audit. It painted flat
+   * beside FOUNDATIONS because the walk up stopped at the absent FD3.
+   */
+  it('draws every row at its true depth when levels between it and a shown ancestor are absent', () => {
+    const open = groupTasksForList([
+      task({ id: 'reset', parent: parentRef('fd3'), ancestors: ['fd3', 'foundations', 'audit'], serveIndex: 0 }),
+      task({ id: 'fd12', parent: parentRef('foundations'), ancestors: ['foundations', 'audit'], serveIndex: 1 }),
+      task({ id: 'fd13', parent: parentRef('foundations'), ancestors: ['foundations', 'audit'], serveIndex: 2 }),
+      task({ id: 'foundations', parent: parentRef('audit'), ancestors: ['audit'], serveIndex: 3 }),
+      task({ id: 'audit', serveIndex: 4 }),
+    ]).find(g => g.label === 'Open')!;
+    expect(nestTasks(open.tasks).map(f => [f.root.id, nested(f)])).toEqual([
+      ['audit', ['reset@3', 'fd12@2', 'fd13@2', 'foundations@1']],
+    ]);
+  });
+
+  it('nests under the root at the full depth when the middle level is absent too', () => {
+    const open = groupTasksForList([
+      task({ id: 'reset', parent: parentRef('fd3'), ancestors: ['fd3', 'foundations', 'audit'], serveIndex: 0 }),
+      task({ id: 'fd12', parent: parentRef('foundations'), ancestors: ['foundations', 'audit'], serveIndex: 1 }),
+      task({ id: 'audit', serveIndex: 2 }),
+    ]).find(g => g.label === 'Open')!;
+    expect(nestTasks(open.tasks).map(f => [f.root.id, nested(f)])).toEqual([
+      ['audit', ['reset@3', 'fd12@2']],
+    ]);
+  });
+
   it('moves a task only among its siblings', () => {
     const sorted = groupTasksForList(tasks).flatMap(g => g.tasks);
     const byId = (id: string) => sorted.find(t => t.id === id)!;

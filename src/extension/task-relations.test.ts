@@ -76,6 +76,22 @@ describe('what a task is part of', () => {
   it('says nothing at all about a task that is a root', async () => {
     const root = await mk({ title: 'A task nobody filed under anything', state: 'open' });
     expect((await relations()).get(root.id.toString())?.parent).toBeUndefined();
+    expect((await relations()).get(root.id.toString())?.ancestors).toBeUndefined();
+  });
+
+  /** USER REPORT, 2026-10-05: the Tasks tab needs every level up to place a row whose parent it
+   *  does not show. */
+  it('carries the whole parent chain, parent first', async () => {
+    const audit = await mk({ title: 'Storybook UI audit', state: 'open' });
+    const foundations = await mk({ title: 'FOUNDATIONS', state: 'open', parent: audit.id });
+    const fd3 = await mk({ title: 'FD3', state: 'open', parent: foundations.id });
+    const reset = await mk({ title: 'Reset --leading-*', state: 'open', parent: fd3.id });
+
+    expect((await relations()).get(reset.id.toString())?.ancestors).toEqual([
+      fd3.id.id,
+      foundations.id.id,
+      audit.id.id,
+    ]);
   });
 });
 

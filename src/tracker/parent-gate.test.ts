@@ -205,15 +205,16 @@ describe('a parent with unfinished children', () => {
     expect((await readTask(db, parent)).state).toBe('validating');
   });
 
-  it('a grandchild open under a done child does not hold the grandparent', async () => {
-    // The child could only reach done through its own gate (or its own declared subtreeOwned),
-    // so the grandparent judges direct children only.
+  it('a grandchild open under a child cannot leave that child done, so it holds the grandparent', async () => {
+    // USER RULING, 2026-10-05: "Have open children? You are open." The done write on the child is
+    // undone by `task_done_parent_reopens`, so the grandparent still has an open child.
     const parent = await seed(db, 'the umbrella');
     const child = await seed(db, 'a piece', parent);
     await seed(db, 'a piece of the piece', child);
     await setTaskState(db, child.id, 'done');
+    expect((await readTask(db, child)).state).toBe('open');
     const finished = await step(db, complete(shortId(parent.id)));
-    expect(finished.code, finished.text).toBe(0);
+    expect(finished.code, finished.text).not.toBe(0);
   });
 
   it('subtreeOwned:false passes the gate and stamps the open children into dx_notes', async () => {

@@ -113,21 +113,26 @@ export interface TaskFamily {
  * parent that closes it. A row joins the family of the next row only when that row is its ancestor
  * in the same list and same group; a child served apart from its family (waiting on a blocker
  * elsewhere, or with its parent in another group) stays a top-level row at its served place. Read
- * off the list it is given (the filtered one), so a child whose parent a filter hid becomes a root
- * of its own rather than an indented row under nothing.
+ * off the list it is given (the filtered one): a row whose parent is not in it (done, or hidden by
+ * a filter) nests under the nearest ancestor that is, as many rails deep as the levels between
+ * them, and is a root of its own when none is.
  */
 export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
   const byId = new Map(tasks.map(t => [t.id, t]));
-  const parentOf = (t: BoardTask): BoardTask | undefined => {
-    const parent = t.parent && byId.get(t.parent.id);
-    return parent && taskGroup(parent) === taskGroup(t) ? parent : undefined;
+  /** `t`'s ancestors, parent first. The board ships the whole chain (`ancestors`); a row without
+   *  one walks the parents in this list. */
+  const chainOf = (t: BoardTask): string[] => {
+    if (t.ancestors) return t.ancestors;
+    const chain: string[] = [];
+    for (let p = t.parent; p && chain.length <= tasks.length; p = byId.get(p.id)?.parent) chain.push(p.id);
+    return chain;
   };
-  /** Steps from `t` up to `ancestor`, or undefined when `ancestor` is not on its chain. */
+  /** Steps from `t` up to `ancestor` — hidden levels between them included — or undefined when
+   *  `ancestor` is not on its chain or sits in another group. */
   const depthUnder = (t: BoardTask, ancestor: BoardTask): number | undefined => {
-    let depth = 1;
-    for (let p = parentOf(t); p && depth <= tasks.length; p = parentOf(p), depth++)
-      if (p.id === ancestor.id) return depth;
-    return undefined;
+    if (taskGroup(ancestor) !== taskGroup(t)) return undefined;
+    const at = chainOf(t).indexOf(ancestor.id);
+    return at < 0 ? undefined : at + 1;
   };
   const families: TaskFamily[] = [];
   for (const task of tasks) {

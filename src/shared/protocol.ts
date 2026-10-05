@@ -1400,6 +1400,15 @@ export interface BoardTask {
    */
   parent?: BoardTaskRef;
   /**
+   * THE WHOLE `parent` CHAIN, short ids, parent first and the root last. Absent exactly when
+   * `parent` is.
+   *
+   * USER REPORT, 2026-10-05: an FD task whose own parent was done painted flat beside FOUNDATIONS,
+   * its grandparent, because the list only knew the one step up and that step was not in it. The
+   * chain lets the Tasks tab count the levels through ancestors it does not show.
+   */
+  ancestors?: string[];
+  /**
    * HOW MANY OF THIS TASK'S CHILDREN ARE STILL UNFINISHED. Absent (never `0`) when none are: a
    * parent whose children have all landed is not waiting on anything, and a row saying `0 subtasks
    * left` spends a line to say nothing.

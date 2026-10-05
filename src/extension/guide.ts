@@ -313,7 +313,7 @@ function questionsOf(task: TaskRecord): BoardTask['questions'] {
 export function relationsOf(
   live: TaskRecord[],
   related: Map<string, TaskRecord>,
-): Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>> {
+): Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>> {
   // UNFINISHED CHILDREN, counted over `live` and nothing else. Every state in that set is still
   // work, so "is a child of this task and is in it" IS "is an unfinished child" — no state test of
   // its own, and no way for the two to come to disagree about what unfinished means.
@@ -327,7 +327,7 @@ export function relationsOf(
     openChildren.set(parent, siblings);
   }
 
-  const out = new Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>();
+  const out = new Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>();
   for (const task of live) {
     const parent = task.parent;
     // An edge whose row was NOT read is still an edge, and still worth saying: `ref` falls back to
@@ -336,8 +336,17 @@ export function relationsOf(
     const subtasks = openChildren.get(task.id.toString());
     // ABSENT, not `undefined` under a key — every other optional field on `BoardTask` is built
     // this way, and the delta diff compares tasks by their JSON.
-    const relations: Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'> = {};
-    if (parent) relations.parent = ref(parent, related);
+    const relations: Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'> = {};
+    if (parent) {
+      relations.parent = ref(parent, related);
+      // Up through `related`, which holds every ancestor of a live row; a step not read ends it.
+      const ancestors: string[] = [];
+      for (let up: RecordId<'task'> | undefined = parent; up && ancestors.length <= related.size; ) {
+        ancestors.push(shortId(up));
+        up = related.get(up.toString())?.parent;
+      }
+      relations.ancestors = ancestors;
+    }
     if (subtasks) {
       relations.children = subtasks.length;
       relations.subtasks = subtasks;
@@ -479,7 +488,7 @@ export function boardTaskOf(
   // `serveOrder` is absent on a single-task read (`readBoardTask`): a done or archived task has no
   // place in the run.
   board: Pick<BoardRead, 'attachments' | 'messages' | 'origins'> & Partial<Pick<BoardRead, 'serveOrder'>>,
-  relations: Map<string, Pick<BoardTask, 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>,
+  relations: Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>,
 ): BoardTask {
   return {
     id: shortId(t.id),
