@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SKIP = new Set(['node_modules', 'dist', '.jj', '.git', '.guide', '.tmp-fmtfix']);
+const SKIP = new Set(['node_modules', 'dist', '.jj', '.git', '.guide', '.tmp-fmtfix', '.vsix']);
 const TEXT = /\.(ts|mts|mjs|js|vue|json|md|sh|css|html)$|^[^.]+$/;
 
 function files(dir: string): string[] {
