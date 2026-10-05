@@ -233,9 +233,9 @@ describe('the row moves into the matching group once the user has said yes', () 
   it('says "parked" on the pill of a row the reader just parked', () => {
     // The tracker's word for that column is `feedback`, and painting it would have the row
     // disagreeing with both the button that moved it and the `Parked` heading it landed under.
-    // The two kinds of parked are still told apart in the sentence the pill carries on hover.
+    // A question-held row says why it is parked; the one the reader parked says only that.
     expect(stateLabel('feedback')).toBe('parked');
-    expect(stateLabel('feedback')).toBe(stateLabel('questions'));
+    expect(stateLabel('questions')).toBe('parked · needs your answer');
     expect(stateTitle('feedback')).not.toBe(stateTitle('questions'));
     expect(stateTitle('feedback')).toContain('until you reopen it');
   });

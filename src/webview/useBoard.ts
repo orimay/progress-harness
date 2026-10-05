@@ -55,12 +55,13 @@ export function backendOk(
  * `feedback` reads `parked`, the same word `questions` does, because that is what the reader did to
  * it: the board's Park control writes this state, and a pill answering a press of "Park" with the
  * tracker's internal word for the column would be the row disagreeing with the button and with the
- * `Parked` heading it just moved under. The two are still told apart where the difference is worth
- * a sentence — `STATE_TITLE` below says which kind of parked each one is.
+ * `Parked` heading it just moved under. `questions` keeps the word and adds why (msg:zitcru2k9c08l2c2y5dc:
+ * "parked status is not clear. it has questions, right?"): an open question holds it, and only
+ * an answer moves it on. `STATE_TITLE` below says the rest.
  */
 export const STATE_LABEL: Record<string, string> = {
   in_progress: 'running',
-  questions: 'parked',
+  questions: 'parked · needs your answer',
   feedback: 'parked',
   validating: 'checking',
 };
@@ -74,7 +75,7 @@ export const STATE_TITLE: Record<string, string> = {
     'Its own worker called it finished — the validate lane is checking that independently. Not done until it passes, and it can still come back.',
   archived: 'Task completed and archived from the active list',
   questions:
-    'Task paused waiting for a decision — answer the question to resume work',
+    'Parked on an open question — no worker picks it up until you answer it, here or on the Questions tab',
   feedback:
     'Set aside — no worker is given it until you reopen it. Also where feedback owed to the user lands: a decision or an answer is wanted before the work goes on.',
   blocked:
