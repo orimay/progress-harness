@@ -151,7 +151,8 @@ export const claudeBackend: AgentBackend = {
    * The broker is the one process on the account that DOES load MCP servers, so it gets none of
    * `NO_MCP_ARGS` and none of `claudeSpawnEnv`'s connector switch. `--disable-slash-commands` is
    * left off on purpose: it disables `/clear`, which is how every request gets a fresh context.
-   * No built-in tools — the broker answers from its MCP tools alone.
+   * Only `ToolSearch` among built-ins: MCP tool schemas stay deferred and load when searched.
+   * MEASURED 2026-10-04: ~243K input tokens per ask with every schema loaded, 11,756 deferred.
    */
   broker(profile, model, bin) {
     const configDir = configDirOf(profile);
@@ -168,7 +169,7 @@ export const claudeBackend: AgentBackend = {
         '--output-format',
         'stream-json',
         '--verbose',
-        '--tools=',
+        '--tools=ToolSearch',
         '--permission-mode',
         'bypassPermissions',
         '--exclude-dynamic-system-prompt-sections',

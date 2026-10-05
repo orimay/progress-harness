@@ -188,6 +188,7 @@ describe('broker spec and brief', () => {
     expect(s.args).not.toContain('--disable-slash-commands');
     expect(s.args).toContain('--exclude-dynamic-system-prompt-sections');
     expect(s.args).toContain('haiku');
+    expect(s.args).toContain('--tools=ToolSearch');
     expect(s.env).not.toHaveProperty('ENABLE_CLAUDEAI_MCP_SERVERS');
   });
 
