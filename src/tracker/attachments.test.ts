@@ -11,7 +11,9 @@ import {
   attachmentsForTask,
   answerWords,
   attachToAnswer,
+  attachToTask,
   captureAttachments,
+  contextWords,
   describeAttachment,
   insertAttachment,
 } from './db/attachments.ts';
@@ -203,6 +205,38 @@ describe('the show page tells a reader what came with the ask', () => {
       expect(answerWords('  ', [])).toBe('');
       const row = await answer(task, questionId, '  ', []);
       expect(row.questions?.[0].answer).toBeUndefined();
+    });
+  });
+
+  /**
+   * USER, 2026-10-05: _"can't add files to context"_. Replays the host's `addTaskContext`:
+   * `attachToTask`, then the `enrich` note with `contextWords`.
+   */
+  describe('files on a context note', () => {
+    it('hang on the task, listed by the CLI, the board and the show page', async () => {
+      const task = await insertTask(
+        db,
+        { title: 'fix the crash', summary: 'fix the crash' },
+        { embedding: ZERO_EMBEDDING },
+      );
+      const [stored] = await attachToTask(db, task.id, [{ name: 'run.log', mime: 'text/plain', data: 'bGluZQo=' }]);
+      const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+      expect(rows[0].attachments?.map(r => r.toString())).toEqual([stored.id.toString()]);
+      expect(attachmentListing(await attachmentsForTask(db, rows[0]))).toContain(`att:${shortId(stored.id)}`);
+      const board = (await readBoard(db)).attachments.get(task.id.toString());
+      expect(board?.map(r => shortId(r.id))).toEqual([shortId(stored.id)]);
+      const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
+      expect(text).toContain(`att:${shortId(stored.id)}`);
+      expect(text).toContain('run.log');
+    });
+
+    it('are named in the note words by handle, with or without words of the user', async () => {
+      const task = await insertTask(db, { title: 't', summary: 't' }, { embedding: ZERO_EMBEDDING });
+      const [stored] = await attachToTask(db, task.id, [{ name: 'run.log', mime: 'text/plain', data: 'bGluZQo=' }]);
+      const handle = `att:${shortId(stored.id)} run.log`;
+      expect(contextWords(' see the log ', [stored])).toBe(`see the log\n\nAttached file(s): ${handle}`);
+      expect(contextWords('  ', [stored])).toBe(`Attached file(s): ${handle}`);
+      expect(contextWords(' words ', [])).toBe('words');
     });
   });
 

@@ -21,9 +21,11 @@
    * THE FILES ON ONE ANSWER, before it is sent: the picker, the thumbnails and the refusal line of
    * the capture box (`TasksTab.vue`), for an answer box. The parent owns the list (`v-model`) so it
    * can send it with the answer and put it back on a refusal, and routes its textarea's paste and
-   * file drops here through `paste`, `dragOver` and `drop`. The host hangs the files on the answered question (`attachToAnswer`).
+   * file drops here through `paste`, `dragOver` and `drop`. The host hangs the files on the answered question (`attachToAnswer`),
+   * or, under the task card's context box (`noun` "note"), on the task (`attachToTask`).
    */
   const files = defineModel<CaptureAttachment[]>({ required: true });
+  const { noun = 'answer' } = defineProps<{ noun?: string }>();
 
   // Same gate as the capture box: an image no model in use can see is refused at the paste.
   const blind = computed(() => !anyLaneCanSee(board.value.dev));
@@ -106,14 +108,14 @@
       type="file"
       multiple
       class="hidden"
-      aria-label="Files to attach to this answer"
+      :aria-label="`Files to attach to this ${noun}`"
       @change="handlePicked"
     />
     <button
       type="button"
       :class="ui.attach()"
-      title="Attach files to this answer — a screenshot, a log, anything the worker should read. They are stored with the answer; pasting or dropping a file into the box attaches it too."
-      aria-label="Attach files to this answer"
+      :title="`Attach files to this ${noun} — a screenshot, a log, anything the worker should read. They are stored with the ${noun}; pasting or dropping a file into the box attaches it too.`"
+      :aria-label="`Attach files to this ${noun}`"
       @click="inputRef?.click()"
     >
       Attach
@@ -122,7 +124,7 @@
       v-for="(a, i) in files"
       :key="`${a.name}-${i}`"
       :class="ui.thumb()"
-      :title="`${a.name} — ${a.mime}, ${humanSize(a.data.length * 0.75)}. Stored with the answer when you send it.`"
+      :title="`${a.name} — ${a.mime}, ${humanSize(a.data.length * 0.75)}. Stored with the ${noun} when you send it.`"
     >
       <button
         v-if="isImage(a)"
@@ -148,8 +150,8 @@
       <button
         type="button"
         :class="ui.thumbDrop()"
-        :aria-label="`Remove ${a.name} from this answer`"
-        title="Take this file back off the answer."
+        :aria-label="`Remove ${a.name} from this ${noun}`"
+        :title="`Take this file back off the ${noun}.`"
         @click="remove(i)"
       >
         ✕

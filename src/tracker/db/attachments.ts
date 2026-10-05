@@ -152,6 +152,37 @@ export async function attachToAnswer(
 }
 
 /**
+ * Store files the user attached to a CONTEXT NOTE on a task and hang them on the task itself. A
+ * note is a line of text on the row, with no place for refs, so the files sit on the task beside it
+ * and `attachmentsForTask` lists them with the rest.
+ */
+export async function attachToTask(
+  db: Surreal,
+  task: RecordId<'task'>,
+  inputs: AttachmentInput[],
+): Promise<AttachmentRecord[]> {
+  if (inputs.length === 0) return [];
+  const rows: AttachmentRecord[] = [];
+  for (const input of inputs) rows.push(await insertAttachment(db, input));
+  await db.query('UPDATE $task SET attachments = array::concat(attachments ?? [], $rows)', {
+    task,
+    rows: rows.map(r => r.id),
+  });
+  return rows;
+}
+
+/**
+ * The words a context note is recorded with: the user's own, then the files that came with it by
+ * handle, so the worker the note is pushed to knows what to open. Files alone are a note too.
+ */
+export function contextWords(note: string, files: AttachmentRecord[]): string {
+  const words = note.trim();
+  if (files.length === 0) return words;
+  const named = `Attached file(s): ${files.map(f => `att:${shortId(f.id)} ${f.name}`).join(', ')}`;
+  return words === '' ? named : `${words}\n\n${named}`;
+}
+
+/**
  * The words an answer is recorded with. Files alone are an answer (user, 2026-10-05: _"can't send
  * message (answer question) with only files attached"_), but the `answer` page refuses empty
  * words, so a files-only answer is recorded as the names of what it attached.
@@ -162,9 +193,10 @@ export function answerWords(answer: string, files: { name: string }[]): string {
   return `Answered with attached file(s): ${files.map(f => f.name).join(', ')}`;
 }
 
-/** Every file the user attached to an answer on this task, in question order. */
-function answerAttachmentRefs(task: TaskRecord): RecordId<'attachment'>[] {
-  return (task.questions ?? []).flatMap(q => q.attachments ?? []);
+/** Every file the user attached on this task itself: to an answer, in question order, then to a
+ *  context note, in the order they were added. */
+function ownAttachmentRefs(task: TaskRecord): RecordId<'attachment'>[] {
+  return [...(task.questions ?? []).flatMap(q => q.attachments ?? []), ...(task.attachments ?? [])];
 }
 
 /** One attachment by its short id (the `att:<sid>` an agent reads off a listing). */
@@ -215,20 +247,20 @@ export async function attachmentsForMessage(
 
 /**
  * Every attachment reachable from a task: the ones on the messages it was extracted from, then the
- * ones the user attached to an answer on it. A task owns no bytes of its own — a file arrives WITH
- * an ask or WITH an answer — so this is the read every task-facing surface uses.
+ * ones the user attached to an answer or a context note on it. This is the read every task-facing
+ * surface uses.
  */
 export async function attachmentsForTask(
   db: Surreal,
   task: TaskRecord,
 ): Promise<AttachmentRecord[]> {
   const messages = task.messages ?? [];
-  const answered = answerAttachmentRefs(task);
-  if (messages.length === 0 && answered.length === 0) return [];
+  const own = ownAttachmentRefs(task);
+  if (messages.length === 0 && own.length === 0) return [];
   const [rows] = await db.query<[AttachmentRecord[]]>(
-    'SELECT * FROM attachment WHERE id IN array::concat((SELECT VALUE attachments FROM $messages).flatten(), $answered) ' +
+    'SELECT * FROM attachment WHERE id IN array::concat((SELECT VALUE attachments FROM $messages).flatten(), $own) ' +
       'ORDER BY created_at ASC',
-    { messages, answered },
+    { messages, own },
   );
   return rows ?? [];
 }
@@ -277,10 +309,10 @@ export function foldTaskAttachments(
   for (const task of tasks) {
     const seen = new Set<string>();
     const rows: AttachmentMeta[] = [];
-    // Files from the asks first, then the ones attached to answers — the order they arrived in.
+    // Files from the asks first, then the ones attached to answers and context notes.
     for (const ref of [
       ...(task.messages ?? []).flatMap(message => refsOf.get(message.toString()) ?? []),
-      ...answerAttachmentRefs(task).map(ref => ref.toString()),
+      ...ownAttachmentRefs(task).map(ref => ref.toString()),
     ]) {
       if (seen.has(ref)) continue;
       seen.add(ref);

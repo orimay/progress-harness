@@ -37,7 +37,9 @@ import {
   attachmentBySid,
   answerWords,
   attachToAnswer,
+  attachToTask,
   cliInvocation,
+  contextWords,
   describeAttachment,
 } from '../tracker/db/attachments.ts';
 import { openedConnection } from '../tracker/db/daemon.ts';
@@ -1304,7 +1306,7 @@ async function runIntent(
     case 'addAccount':
       return addAccount(msg.backend);
     case 'addTaskContext':
-      return addTaskContext(msg.taskId, msg.note).then(queueSnapshotPush);
+      return addTaskContext(msg.taskId, msg.note, msg.attachments ?? []).then(queueSnapshotPush);
     case 'correctTaskNote':
       return correctTaskNote(msg.taskId, msg.noteId, msg.text).then(queueSnapshotPush);
     case 'deleteTaskNote':
@@ -4203,13 +4205,28 @@ async function describeFromAnswer(s: FolderSession, taskId: string, answer: stri
  * that worker (see `notifyRunningAgent`). The host is neither a lane nor the holder, so without
  * this flag the user's note would land on the row and the agent already executing the task would
  * never hear about it — which is exactly the case the user asked for.
+ *
+ * Files are stored on the task FIRST, so the note can name them by `att:` handle and the worker it
+ * is pushed to knows what to open.
  */
-async function addTaskContext(taskId: string, note: string): Promise<void> {
-  const payload = JSON.stringify({ page: 'enrich', task: taskId, note, fromUser: true });
+async function addTaskContext(
+  taskId: string,
+  note: string,
+  attachments: CaptureAttachment[],
+): Promise<void> {
+  let stored: Awaited<ReturnType<typeof attachToTask>> = [];
+  if (attachments.length > 0) {
+    const db = await connectToRoot(activeSession());
+    const task = await findTaskByShortId(db, shortTaskId(taskId) ?? taskId);
+    if (!task) throw new TaskNotFound(taskId);
+    stored = await attachToTask(db, task.id, attachments);
+  }
+  const words = contextWords(note, stored);
+  const payload = JSON.stringify({ page: 'enrich', task: taskId, note: words, fromUser: true });
   await runGuide(['step', payload], { timeoutMs: 30_000, caller: 'user' });
   activeSession().activity.record({
     kind: 'system',
-    text: `you added context to ${shortTaskId(taskId)}: ${note}`,
+    text: `you added context to ${shortTaskId(taskId)}: ${words}`,
     taskId: shortTaskId(taskId),
   });
 }

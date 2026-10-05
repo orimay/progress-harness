@@ -20,18 +20,20 @@ describe('addTaskContext intent', () => {
 
   it("routes the note through the enrich page, marked as the user's own write", () => {
     expect(host).toContain(
-      "JSON.stringify({ page: 'enrich', task: taskId, note, fromUser: true })",
+      "JSON.stringify({ page: 'enrich', task: taskId, note: words, fromUser: true })",
     );
   });
 
   it('is wired to the webview intent', () => {
     expect(host).toContain("case 'addTaskContext':");
-    expect(host).toContain('addTaskContext(msg.taskId, msg.note)');
+    expect(host).toContain('addTaskContext(msg.taskId, msg.note, msg.attachments ?? [])');
   });
 
   it('is declared in the protocol the webview and host share', () => {
     const protocol = readFileSync(join(import.meta.dirname, '..', 'shared', 'protocol.ts'), 'utf8');
-    expect(protocol).toContain("{ type: 'addTaskContext'; taskId: string; note: string }");
+    expect(protocol).toMatch(
+      /type: 'addTaskContext';\s+taskId: string;\s+note: string;[\s\S]*?attachments\?: CaptureAttachment\[\];/,
+    );
   });
 
   it('is reachable from a task card, not just from the protocol', () => {

@@ -179,7 +179,8 @@ LET $msgRefs = array::distinct(array::flatten(array::concat($live, $ancestors).m
 LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);
 LET $inbox = (${INBOX_QUERY});
 LET $answerAtt = array::flatten(array::flatten(array::concat($live, $ancestors).map(|$t| ($t.questions ?? []).map(|$q| $q.attachments ?? []))));
-LET $attRefs = array::distinct(array::concat(array::flatten(array::concat($messages, $inbox).map(|$m| $m.attachments ?? [])), $answerAtt)).filter(|$a| $a != NONE);
+LET $taskAtt = array::flatten(array::concat($live, $ancestors).map(|$t| $t.attachments ?? []));
+LET $attRefs = array::distinct(array::concat(array::flatten(array::concat($messages, $inbox).map(|$m| $m.attachments ?? [])), $answerAtt, $taskAtt)).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
 LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
 LET $findings = (${PARKED_FINDINGS_QUERY});

@@ -413,18 +413,30 @@
    */
   const note = ref('');
   const noteBox = ref<HTMLTextAreaElement | null>(null);
+  const noteFiles = ref<CaptureAttachment[]>([]);
+  const noteFileBox = ref<InstanceType<typeof AnswerFiles> | null>(null);
   const sendNote = () => {
     const text = note.value.trim();
-    if (!text) return;
+    const files = noteFiles.value;
+    // Files alone are context too; the host names them as its words.
+    if (!text && files.length === 0) return;
     sendTyped(
-      { type: 'addTaskContext', taskId: props.task.id, note: text, ...selectionFlag() },
+      {
+        type: 'addTaskContext',
+        taskId: props.task.id,
+        note: text,
+        ...(files.length > 0 ? { attachments: files } : {}),
+        ...selectionFlag(),
+      },
       text,
       restored => {
         note.value = restored;
+        noteFiles.value = [...files, ...noteFiles.value];
         void nextTick(() => autoGrow(noteBox.value, true));
       },
     );
     note.value = '';
+    noteFiles.value = [];
     void nextTick(() => autoGrow(noteBox.value, true));
   };
   // The placeholder wraps with the box's width, so the box is fitted again whenever that changes —
@@ -2062,6 +2074,9 @@
             :title="noteTitle"
             @input="autoGrow(noteBox, true)"
             @keydown="onNoteKeydown"
+            @paste="noteFileBox?.paste($event)"
+            @dragover="noteFileBox?.dragOver($event)"
+            @drop="noteFileBox?.drop($event)"
           />
           <button
             type="button"
@@ -2079,6 +2094,11 @@
             {{ noteBusy ? 'Sending…' : 'Add' }}
           </button>
         </div>
+        <AnswerFiles
+          ref="noteFileBox"
+          v-model="noteFiles"
+          noun="note"
+        />
         <SelectionToggle class="mt-1" />
       </div>
 

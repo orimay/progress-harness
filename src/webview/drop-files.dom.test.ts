@@ -3,11 +3,13 @@ import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
 
-vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => undefined }));
+const posted: unknown[] = [];
+vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: (m: unknown) => posted.push(m) }));
 
 const { boardReady } = await import('./boot');
 const { default: TasksTab } = await import('./components/TasksTab.vue');
 const { default: QuestionCard } = await import('./components/QuestionCard.vue');
+const { default: TaskRow } = await import('./components/TaskRow.vue');
 
 /**
  * USER, 2026-10-05: _"can't drag files to add"_. A file dragged off the disk onto the capture box
@@ -65,6 +67,20 @@ describe('dropping a file', () => {
     const [[sent]] = emitted().answer as [[{ answer: string; attachments: { name: string }[] }]];
     expect(sent.answer).toBe('');
     expect(sent.attachments.map(f => f.name)).toEqual(['run.log']);
+  });
+
+  /** USER, 2026-10-05: _"can't add files to context"_ — the task card's Add context box takes files too. */
+  it('on the Add context box attaches it, and the note carries it', async () => {
+    render(TaskRow, {
+      props: { task: { id: 't1', ask: 'Fix it', summary: 'Fix it', state: 'open' }, focused: true, send: () => {} },
+    });
+    await dropOn(screen.getByRole('textbox', { name: 'Add context to this task' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove run.log from this note' })).toBeTruthy());
+    posted.length = 0;
+    await fireEvent.click(screen.getByRole('button', { name: 'Add this context to the task' }));
+    const sent = JSON.stringify(posted);
+    expect(sent).toContain('"type":"addTaskContext"');
+    expect(sent).toContain('"name":"run.log"');
   });
 
   it('leaves a text drag to the box', async () => {

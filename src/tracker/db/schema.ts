@@ -461,6 +461,9 @@ export interface TaskRecord {
   related_to?: RecordId<'task'>[];
   context_refs?: RecordId<'context'>[];
   messages?: RecordId<'message'>[];
+  /** Files the user attached WITH a context note from the board (`attachToTask` in
+   * `db/attachments.ts`). ABSENT on every task that carries none. */
+  attachments?: RecordId<'attachment'>[];
   questions?: TaskQuestion[];
   /**
    * The 384-d semantic vector (`task_embedding`, HNSW). ALWAYS stored — the index's `DIMENSION
@@ -1059,6 +1062,9 @@ const SCHEMA_DDL = `
     REFERENCE ON DELETE THEN { UPDATE $this SET messages -= $reference; };
     -- one user message can be linked from N tasks (one ask → several TODOs) and one task can
     -- accumulate N messages over time (later corrections/refinements) — see the message table below.
+    -- Files attached WITH a context note (see TaskRecord.attachments); attachmentsForTask lists them.
+  DEFINE FIELD IF NOT EXISTS attachments    ON task TYPE option<array<record<attachment>>>;
+  DEFINE FIELD IF NOT EXISTS attachments[*] ON task TYPE record<attachment>;
 
   DEFINE FIELD IF NOT EXISTS embedding   ON task TYPE array<float>;           -- title+summary+tags vector
   DEFINE FIELD OVERWRITE     created_at  ON task TYPE datetime VALUE $before OR $value OR time::now();

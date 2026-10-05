@@ -464,7 +464,13 @@ export type WebviewIntentBody =
    * tracker's `step.ts`, which is what makes the notice fire for a caller that is not a lane).
    */
   | { type: 'addAccount'; backend: ProfileBackend }
-  | ({ type: 'addTaskContext'; taskId: string; note: string } & SelectionFlag)
+  | ({
+      type: 'addTaskContext';
+      taskId: string;
+      note: string;
+      /** Files picked, pasted or dropped into the context box; the host hangs them on the task. */
+      attachments?: CaptureAttachment[];
+    } & SelectionFlag)
   /**
    * The USER rewrites or removes one context note on a task, addressed by the `dx……` handle
    * (`BoardTask.notes[].id`) — the tracker's `correct-note` and `delete-note` pages. A remove is
