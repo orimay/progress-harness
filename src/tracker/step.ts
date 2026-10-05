@@ -51,6 +51,8 @@ import {
 } from './db/folder-move.ts';
 import { hasGuideDir, ringChangeBell } from './db/guide-dir.ts';
 import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
+import { listSkills, listSkillTags, type SkillInput, storeSkillTags, syncSkills } from './db/skills.ts';
+import { allSkills, searchSkills, skillsBrief, skillsForTags } from './skills-page.ts';
 import {
   appendMessageToTask,
   claimMessageForTriage,
@@ -558,6 +560,18 @@ interface StepState {
   /** `topic` only: the entry handles to load IN FULL after reading a tag's titles — the second
    * half of the two-step lookup. */
   topicIds?: string | string[];
+  /** `skills` only: words to match over skill names and descriptions. */
+  search?: string;
+  /** `skills` only: print every skill's description. */
+  all?: boolean;
+  /** `skills` only: the skill names the caller's lane is offered; every read is narrowed to them. */
+  only?: string[];
+  /** `skills`, HOST ONLY: the skills on offer now, hashed — answers which are untagged. */
+  catalog?: SkillInput[];
+  /** `skills`, HOST ONLY: a tagging run's answer, per skill name. */
+  tagged?: Record<string, { tags: string[]; description?: string }>;
+  /** `skills`, HOST ONLY: the meaning of each tag that run coined. */
+  meanings?: Record<string, string>;
   /**
    * `question` only: "the topics this task carries do NOT answer this — park it for the user
    * anyway". The override on the topic-answer path (`resolveQuestionFromTopics`), and the reason
@@ -791,6 +805,26 @@ const StepSchema = Type.Object(
     noteId: Type.Optional(Type.String()),
     topicId: Type.Optional(Type.String()),
     topicIds: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    search: Type.Optional(Type.String()),
+    all: Type.Optional(Type.Boolean()),
+    only: Type.Optional(Type.Array(Type.String())),
+    catalog: Type.Optional(
+      Type.Array(
+        Type.Object({
+          name: Type.String(),
+          hash: Type.String(),
+          description: Type.String(),
+          location: Type.Optional(Type.String()),
+        }),
+      ),
+    ),
+    tagged: Type.Optional(
+      Type.Record(
+        Type.String(),
+        Type.Object({ tags: Type.Array(Type.String()), description: Type.Optional(Type.String()) }),
+      ),
+    ),
+    meanings: Type.Optional(Type.Record(Type.String(), Type.String())),
     escalate: Type.Optional(Type.Boolean()),
     acknowledge: Type.Optional(Type.Boolean()),
     to: Type.Optional(Type.String()),
@@ -1299,6 +1333,7 @@ const PAGE_FIELDS = {
   'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags', 'topicIds'],
   'questions': ['question'],
   'expiring': ['limit'],
+  'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings'],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
@@ -11388,6 +11423,34 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
 }
 
 /**
+ * `skills` — skills by tag (`skills-page.ts`). Workers read; the host writes the catalog and the
+ * tags its tagging run returned (`src/extension/skill-tags.ts`). The catalog sync answers in JSON,
+ * since its only reader is that host code.
+ */
+async function runSkills(db: Surreal, state: StepState): Promise<number> {
+  if (state.catalog) {
+    const untagged = await syncSkills(db, state.catalog);
+    console.log(JSON.stringify({ untagged, tags: await listSkillTags(db) }));
+    return 0;
+  }
+  if (state.tagged || state.meanings) {
+    const stored = await storeSkillTags(db, state.tagged ?? {}, state.meanings ?? {});
+    console.log(`✓ tagged ${stored} skill(s)`);
+    return 0;
+  }
+  const only = state.only ? new Set(state.only) : undefined;
+  const rows = (await listSkills(db)).filter(r => !only || only.has(r.name));
+  const tags = state.tags === undefined ? [] : [state.tags].flat();
+  console.log(stepLine({ page: 'skills', ...(tags.length ? { tags } : {}), ...(state.search ? { search: state.search } : {}), ...(state.all ? { all: true } : {}) }));
+  console.log('');
+  if (tags.length) console.log(skillsForTags(rows, tags, await listSkillTags(db)));
+  else if (state.search) console.log(searchSkills(rows, state.search));
+  else if (state.all) console.log(allSkills(rows));
+  else console.log(skillsBrief(rows) || 'No skills on file.');
+  return 0;
+}
+
+/**
  * `expiring` — the pre-warning the countdown never had: everything a deletion counter is running
  * out on, in ONE read-only listing, closest to expiry first.
  *
@@ -14922,6 +14985,16 @@ const HELP_TOPICS: Record<string, string> = {
     'resolution back. This page writes NOTHING: only USER answers ({"page":"answer"}), and\n' +
     'moving, revising or settling is {"page":"question"}.',
 
+  'skills':
+    'Skills by tag. Brief lists tags with skill names; this page prints full descriptions.\n' +
+    '  {"page":"skills"}                        tag line: every tag and its skills\n' +
+    '  "tags": ["<tag>", ...]                   skills under ANY listed tag (union). Unknown tag:\n' +
+    '                                           substring match over tag names, else nearest tags\n' +
+    '  "search": "<words>"                      skills whose name or description holds the words\n' +
+    '  "all": true                              every skill, full description\n' +
+    'Each hit: name, tags, description, SKILL.md path. Load it: Skill tool with the name; no\n' +
+    'Skill tool = Read SKILL.md. Read-only for workers; "catalog"/"tagged"/"meanings" are the host\'s.',
+
   'expiring':
     'Everything deletion COUNTDOWN is running out on, in one read-only listing, closest to\n' +
     'expiry first: archived tasks (counter stamped by {"page":"archive-done"}) and shared-context\n' +
@@ -15350,6 +15423,7 @@ function runHelp(state: StepState): number {
         'Read-only: every open question tracker-wide; resolve question id to its owning task',
       ],
       ['expiring', 'Read-only: what countdown is about to expire (archived + orphaned rows)'],
+      ['skills', 'Read-only: skills by tag, by words, or all — full description + SKILL.md path'],
       ['archive-done', 'Bulk archive done tasks'],
       ['move', 'Reparent task'],
       ['merge', 'Fold duplicate task into one that survives'],
@@ -15986,6 +16060,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'topic': runTopic,
   'questions': runQuestions,
   'expiring': runExpiring,
+  'skills': runSkills,
   'archive-done': runArchiveDone,
   'interrupt': runInterrupt,
   'move': runMove,

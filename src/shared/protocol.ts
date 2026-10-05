@@ -35,6 +35,8 @@ export interface SkillEntry {
   author: string;
   description: string;
   from: string[];
+  /** Its SKILL.md, when any copy's file is known; what the tag hash and a worker's read use. */
+  location?: string;
   name: string;
   /** Where claude workers get it from; empty for a skill only opencode offers. */
   origins: SkillOrigin[];

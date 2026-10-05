@@ -1514,6 +1514,17 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS value      ON setting TYPE string;
   DEFINE FIELD IF NOT EXISTS updated_at ON setting TYPE datetime VALUE time::now();
 
+  -- Skills agents are offered, tagged once per content hash (db/skills.ts), one row per skill:
+  -- skill:<name>. tags NONE = not tagged for this hash yet; the host's next sync tags it.
+  DEFINE TABLE IF NOT EXISTS skill SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS hash        ON skill TYPE string;
+  DEFINE FIELD IF NOT EXISTS description ON skill TYPE string;
+  DEFINE FIELD IF NOT EXISTS location    ON skill TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS tags        ON skill TYPE option<array<string>>;
+  -- Every tag a skill was given, with its one-line meaning, so later tagging reuses it: skill_tag:<tag>.
+  DEFINE TABLE IF NOT EXISTS skill_tag SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS meaning ON skill_tag TYPE string;
+
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.
   DEFINE TABLE IF NOT EXISTS migration SCHEMAFULL;

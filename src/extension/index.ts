@@ -204,7 +204,8 @@ import {
   otherFolderNotice,
 } from './notifications.ts';
 import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
-import { type AgentChoice, setAgentChoice } from './plugins.ts';
+import { type AgentChoice, setAgentChoice, setKnownSkills, skillsOnFor } from './plugins.ts';
+import { builtinDescriber, cliVersion, haikuAsk, tagInput, tagSkills } from './skill-tags.ts';
 import {
   activeProfile,
   ALL_ROLES,
@@ -2000,6 +2001,7 @@ function buildHarnessContext(
     ...trackerCli,
     projectRoot,
     mcpAccounts: () => mcpHub?.accounts() ?? [],
+    skillNames: profile => laneSkills(projectRoot, profile),
     workerIdleMs: cfg.get<number>('workerIdleMs', 600_000),
     // The judge runs its own lane's chain, else the VALIDATE lane's, else the task lane's
     // (`judgeAssignment`). With none bound there is no judge, and `superviseSilence` falls back to
@@ -5190,7 +5192,10 @@ async function reloadExtras(root = projectRootDir()): Promise<void> {
   invalidateConfigSection();
   void queueSnapshotPush();
   try {
-    extrasByRoot.set(root, await scanExtras({ root, profiles: loadProfiles() }));
+    const extras = await scanExtras({ root, profiles: loadProfiles() });
+    extrasByRoot.set(root, extras);
+    setKnownSkills(root, extras.skills.map(s => s.name));
+    void tagFolderSkills(root, extras.skills);
   } catch (err) {
     extrasByRoot.set(root, extrasByRoot.get(root) ?? { plugins: [], skills: [] });
     log(`could not read skills and plugins for ${root}: ${String(err)}`);
@@ -5198,6 +5203,38 @@ async function reloadExtras(root = projectRootDir()): Promise<void> {
     extrasScanning.delete(root);
     invalidateConfigSection();
     void queueSnapshotPush();
+  }
+}
+
+/** The skills a lane on `profile` is offered in `root`: its CLI lists them, the folder has them on.
+ *  Undefined before the folder's scan, so the brief's tag line is not narrowed to nothing. */
+function laneSkills(root: string, profile: Profile): string[] | undefined {
+  const skills = extrasByRoot.get(root)?.skills;
+  if (!skills?.length) return undefined;
+  const on = new Set(skillsOnFor(root));
+  return skills
+    .filter(s => on.has(s.name) && s.from.includes(profile.backend))
+    .filter(s => profile.backend !== 'claude' || s.accounts.includes(profile.name))
+    .map(s => s.name);
+}
+
+/** Tags the folder's new and changed skills with Haiku on the first claude account that answers
+ *  (`skill-tags.ts`). Nothing to tag with when no claude account or CLI is set up. */
+async function tagFolderSkills(root: string, skills: SkillEntry[]): Promise<void> {
+  const claude = BACKENDS.find(b => b.id === 'claude');
+  const bin = claude ? findBin(claude) : null;
+  const configDirs = [...new Set(loadProfiles().filter(p => p.backend === 'claude').map(p => p.configDir ?? ''))];
+  if (!bin || !configDirs.length) return;
+  try {
+    await tagSkills(tagInput(skills), {
+      step: payload => runGuide(['step', JSON.stringify(payload)], { root, timeoutMs: 60_000, caller: 'host' }),
+      ask: haikuAsk(bin, configDirs),
+      describe: builtinDescriber(bin, configDirs),
+      cliVersion: await cliVersion(bin),
+      log,
+    });
+  } catch (err) {
+    log(`could not tag skills for ${root}: ${String(err)}`);
   }
 }
 

@@ -981,7 +981,7 @@ describe('a worker reaches the tracker through the guide shell command', () => {
     expect(env).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
   });
 
-  it('lets an opencode worker touch paths outside its cwd and keep going past a denied call', () => {
+  it('lets an opencode worker touch paths outside its cwd, keep going past a denied call, and denies its skills', () => {
     const { env } = workerCommand(
       briefOf({
         guideCliBin: '/ext/dist/guide-cli.cjs',
@@ -989,7 +989,7 @@ describe('a worker reaches the tracker through the guide shell command', () => {
       }),
     );
     expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? '{}')).toEqual({
-      permission: { external_directory: 'allow' },
+      permission: { external_directory: 'allow', skill: { '*': 'deny' } },
       experimental: { continue_loop_on_deny: true },
     });
   });

@@ -24,15 +24,37 @@ export function setAgentChoice(next: AgentChoice): void {
   choice = { skillsOff: { ...next.skillsOff }, pluginsOn: [...next.pluginsOn] };
 }
 
-/** The skills switched off for the folder holding `cwd` — the deepest one, when folders nest.
- *  None without a cwd, or in a folder nobody chose for. */
-export function skillsOffFor(cwd?: string): string[] {
+/** Per folder root, every skill name the host's scan found there (`agent-extras.ts`). */
+let known: Record<string, string[]> = {};
+
+/** The host's scan of `root` finished: these are the skills agents run there are offered. */
+export function setKnownSkills(root: string, names: string[]): void {
+  known = { ...known, [root]: [...names] };
+}
+
+/** `byFolder`'s entry for the folder holding `cwd` — the deepest one, when folders nest. */
+function forFolder(byFolder: Record<string, string[]>, cwd?: string): string[] {
   if (!cwd) return [];
   const here = resolve(cwd) + sep;
-  const folder = Object.keys(choice.skillsOff)
+  const folder = Object.keys(byFolder)
     .filter(root => here.startsWith(resolve(root) + sep))
     .sort((a, b) => resolve(b).length - resolve(a).length)[0];
-  return folder ? choice.skillsOff[folder] : [];
+  return folder ? byFolder[folder] : [];
+}
+
+/** The skills switched off for the folder holding `cwd`. None without a cwd, or in a folder nobody
+ *  chose for. */
+export function skillsOffFor(cwd?: string): string[] {
+  return forFolder(choice.skillsOff, cwd);
+}
+
+/** The skills an agent in `cwd` is offered: what the scan found there, less the ones switched off.
+ *  None before the scan. A claude.ai skill switched off by its bare name (`docx` for
+ *  `anthropic-skills:docx`) is off too: the CLI reads an override under the full name first, so a
+ *  `name-only` there would switch it back on. */
+export function skillsOnFor(cwd?: string): string[] {
+  const off = new Set(skillsOffFor(cwd));
+  return forFolder(known, cwd).filter(name => !off.has(name) && !off.has(name.split(':').pop()!));
 }
 
 /** The tracker's own old plugin: its Stop hook blocks any turn while work is open. Never on. */
@@ -43,7 +65,10 @@ export function pluginAllowed(id: string): boolean {
 /**
  * `--settings` for a spawned claude: every plugin the workspace or the user enabled is OFF unless
  * chosen, chosen ones ON, and the skills chosen off for `cwd`'s folder hidden (`skillOverrides`; plugin skills ignore it,
- * so they follow their plugin).
+ * so they follow their plugin). Every other skill the scan found is `name-only`: listed without its
+ * description, still callable; the brief's tag line and the `skills` page stand in for the
+ * descriptions. MEASURED 2026-10-05, 25 skills: listing 7,750 -> 524 chars, -1,801 tokens per turn.
+ * Overrides are keyed by exact name (CLI 2.1.289 has no wildcard), so before the scan nothing is.
  *
  * Plugins are read from the same files the CLI reads (`<cwd>/.claude/settings*.json` and
  * `~/.claude/…`), because a plugin has to be named to be disabled — and the project file WINS over
@@ -70,12 +95,14 @@ export function agentSettingsArgs(cwd?: string, extra?: Record<string, unknown>)
   const on = new Set(choice.pluginsOn.filter(pluginAllowed));
   for (const id of on) names.add(id);
   const plugins = Object.fromEntries([...names].map(name => [name, on.has(name)]));
-  const off = skillsOffFor(cwd);
-  const skills = Object.fromEntries(off.map(name => [name, 'off']));
+  const skills = Object.fromEntries([
+    ...skillsOnFor(cwd).map(name => [name, 'name-only']),
+    ...skillsOffFor(cwd).map(name => [name, 'off']),
+  ]);
   const settings = {
     ...extra,
     ...(names.size > 0 ? { enabledPlugins: plugins } : {}),
-    ...(off.length > 0 ? { skillOverrides: skills } : {}),
+    ...(Object.keys(skills).length > 0 ? { skillOverrides: skills } : {}),
   };
   return Object.keys(settings).length === 0 ? [] : ['--settings', JSON.stringify(settings)];
 }
@@ -85,15 +112,12 @@ export function agentSettingsArgs(cwd?: string, extra?: Record<string, unknown>)
  * default, `opencode run` has nobody to answer, rejects the call and ends the session mid-turn.
  * Any other denied call keeps the loop going (`continue_loop_on_deny`): the model gets the
  * rejection as a tool error and carries on, where by default the run ends after that step.
- * The skills chosen off for `cwd`'s folder are denied, which drops them from its skill list.
+ * Every skill is denied, which drops the whole list from its prompt: OpenCode has no name-only
+ * listing, so its workers find skills through the brief's tag line and the `skills` page, and load
+ * one by reading the `SKILL.md` path that page prints.
  */
-export function opencodeSpawnEnv(cwd?: string): Record<string, string> {
-  const off = skillsOffFor(cwd);
-  const skill = Object.fromEntries(off.map(name => [name, 'deny']));
-  const permission = {
-    external_directory: 'allow',
-    ...(off.length > 0 ? { skill } : {}),
-  };
+export function opencodeSpawnEnv(): Record<string, string> {
+  const permission = { external_directory: 'allow', skill: { '*': 'deny' } };
   return {
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission, experimental: { continue_loop_on_deny: true } }),
   };

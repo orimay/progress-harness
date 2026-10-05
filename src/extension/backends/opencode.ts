@@ -73,7 +73,7 @@ export const opencodeBackend: AgentBackend = {
     // `worker-sessions.ts` could not find the session it had just recorded.
     if (run.cwd) args.push('--dir', run.cwd);
     if (run.sessionArgs) args.push(...run.sessionArgs);
-    return { cmd: bin, args, env: opencodeSpawnEnv(run.cwd) };
+    return { cmd: bin, args, env: opencodeSpawnEnv() };
   },
 
   broker: (_profile, model, bin) => ({

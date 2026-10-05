@@ -252,6 +252,7 @@ export function mergeSkills(
       };
       if (!entry.description) entry.description = s.description;
       if (!entry.author && s.author) entry.author = s.author;
+      if (!entry.location && s.location) entry.location = s.location;
       if (here && s.location && resolve(s.location).startsWith(here)) entry.scope = 'workspace';
       if (!entry.from.includes(from)) entry.from.push(from);
       if (s.origin && !entry.origins.includes(s.origin)) entry.origins.push(s.origin);

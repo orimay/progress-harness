@@ -95,6 +95,8 @@ export interface HarnessContext {
   projectRoot: string;
   /** The MCP accounts a worker can ask through `guide mcp`, as of its spawn (`mcp-hub.ts`). */
   mcpAccounts?: () => HubAccount[];
+  /** The skill names a lane on `profile` is offered, for its brief's tag line; undefined = all on file. */
+  skillNames?: (profile: Profile) => string[] | undefined;
   /** How often a QUIET worker is looked at — not a ceiling and not a deadline. See
    *  `WorkerBrief.idleMs` and `supervisor.ts`: nothing is stopped when it elapses. */
   workerIdleMs?: number;
@@ -180,6 +182,25 @@ async function readNext(root: string): Promise<string> {
 async function readHelpIndex(root: string): Promise<string> {
   try {
     return await runGuide(['step', JSON.stringify({ help: 'all' })], { root, timeoutMs: 30_000 });
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The task brief's skill block: one `tag: names` line and the `skills` page call, from the
+ * tracker's tags (`skill-tags.ts`), narrowed to the skills `only` names. A lane's CLI lists skills
+ * by name only (`plugins.ts`), so this is where it learns what each is for. Empty when nothing is
+ * on file yet.
+ */
+async function readSkills(root: string, only?: string[]): Promise<string> {
+  try {
+    const out = await runGuide(['step', JSON.stringify({ page: 'skills', ...(only ? { only } : {}) })], {
+      root,
+      timeoutMs: 30_000,
+    });
+    const at = out.indexOf('SKILLS —');
+    return at === -1 ? '' : out.slice(at).trim();
   } catch {
     return '';
   }
@@ -400,6 +421,7 @@ export async function runWorker(
     resume,
     onTask && resume === true,
     ctx.mcpAccounts?.() ?? [],
+    asg.profile,
   );
   const idleMs = ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS;
   let run: ReturnType<typeof planWorker>;
@@ -608,8 +630,10 @@ async function briefText(
   resume?: boolean,
   handedOff?: boolean,
   accounts: HubAccount[] = [],
+  profile?: Profile,
 ): Promise<{ system: string; prompt: string }> {
   const root = ctx.projectRoot;
+  const skills = role === 'task' ? await readSkills(root, profile && ctx.skillNames?.(profile)) : '';
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
   const index = role === 'task' || role === 'triage' ? await readHelpIndex(root) : '';
   const work = resume ? await readWorkPage(root, taskId) : '';
@@ -959,7 +983,7 @@ async function briefText(
   ]
     .filter(line => line !== '')
     .join('\n');
-  const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts, role), ...taskPart]
+  const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts, role), skills, ...taskPart]
     .filter(line => line !== '')
     .join('\n');
   return { system, prompt };

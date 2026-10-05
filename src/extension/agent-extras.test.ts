@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { claudeSkills, lockAuthors, mergeSkills, scanPlugins, skillsIn } from './agent-extras.ts';
 import { type WorkerBrief, workerCommand } from './agent-runtime.ts';
-import { agentSettingsArgs, opencodeSpawnEnv, setAgentChoice } from './plugins.ts';
+import { agentSettingsArgs, opencodeSpawnEnv, setAgentChoice, setKnownSkills } from './plugins.ts';
 
 function skill(dir: string, folder: string, front: string): void {
   mkdirSync(join(dir, folder), { recursive: true });
@@ -34,16 +34,26 @@ describe('skill and plugin choice', () => {
     });
   });
 
-  it('allows paths outside cwd for opencode, keeps its loop going past a denial, and denies chosen-off skills', () => {
-    const experimental = { continue_loop_on_deny: true };
+  it('allows paths outside cwd for opencode, keeps its loop going past a denial, and denies every skill', () => {
     expect(JSON.parse(opencodeSpawnEnv().OPENCODE_CONFIG_CONTENT)).toEqual({
-      permission: { external_directory: 'allow' },
-      experimental,
+      permission: { external_directory: 'allow', skill: { '*': 'deny' } },
+      experimental: { continue_loop_on_deny: true },
     });
-    setAgentChoice({ skillsOff: { '/p': ['grilling'] }, pluginsOn: [] });
-    expect(JSON.parse(opencodeSpawnEnv('/p').OPENCODE_CONFIG_CONTENT)).toEqual({
-      permission: { external_directory: 'allow', skill: { grilling: 'deny' } },
-      experimental,
+  });
+
+  it('keeps a claude.ai skill off when it was switched off by its bare name', () => {
+    setKnownSkills('/b', ['anthropic-skills:docx', 'dataviz']);
+    setAgentChoice({ skillsOff: { '/b': ['docx'] }, pluginsOn: [] });
+    expect(JSON.parse(agentSettingsArgs('/b')[1]).skillOverrides).toEqual({ dataviz: 'name-only', docx: 'off' });
+  });
+
+  it('lists every skill the scan found name-only for claude, and keeps chosen-off ones off', () => {
+    setKnownSkills('/n', ['dataviz', 'grilling', 'anthropic-skills:pdf']);
+    setAgentChoice({ skillsOff: { '/n': ['grilling'] }, pluginsOn: [] });
+    expect(JSON.parse(agentSettingsArgs('/n/x')[1]).skillOverrides).toEqual({
+      dataviz: 'name-only',
+      'anthropic-skills:pdf': 'name-only',
+      grilling: 'off',
     });
   });
 });
@@ -66,7 +76,7 @@ describe('skills are chosen per folder', () => {
   };
   /** What an opencode worker in `root` is denied. */
   const opencodeOff = (root: string) =>
-    JSON.parse(workerCommand(briefOf(root, 'opencode')).env.OPENCODE_CONFIG_CONTENT).permission.skill ?? {};
+    JSON.parse(workerCommand(briefOf(root, 'opencode')).env.OPENCODE_CONFIG_CONTENT).permission.skill;
 
   it("gives each folder's worker only its own folder's selection", () => {
     const a = mkdtempSync(join(tmpdir(), 'folder-a-'));
@@ -74,8 +84,16 @@ describe('skills are chosen per folder', () => {
     setAgentChoice({ skillsOff: { [a]: ['grilling'], [b]: ['tdd', 'dataviz'] }, pluginsOn: [] });
     expect(claudeOff(a)).toEqual({ grilling: 'off' });
     expect(claudeOff(b)).toEqual({ tdd: 'off', dataviz: 'off' });
-    expect(opencodeOff(a)).toEqual({ grilling: 'deny' });
-    expect(opencodeOff(b)).toEqual({ tdd: 'deny', dataviz: 'deny' });
+    expect(opencodeOff(a)).toEqual({ '*': 'deny' });
+    expect(opencodeOff(b)).toEqual({ '*': 'deny' });
+  });
+
+  it("lists a claude worker's skills name-only and denies an opencode worker's every skill", () => {
+    const a = mkdtempSync(join(tmpdir(), 'folder-a-'));
+    setKnownSkills(a, ['dataviz', 'grilling']);
+    setAgentChoice({ skillsOff: { [a]: ['grilling'] }, pluginsOn: [] });
+    expect(claudeOff(a)).toEqual({ dataviz: 'name-only', grilling: 'off' });
+    expect(opencodeOff(a)).toEqual({ '*': 'deny' });
   });
 
   it('gives every skill to a worker in a folder nobody chose for', () => {
@@ -83,7 +101,6 @@ describe('skills are chosen per folder', () => {
     const other = mkdtempSync(join(tmpdir(), 'folder-other-'));
     setAgentChoice({ skillsOff: { [a]: ['grilling'] }, pluginsOn: [] });
     expect(claudeOff(other)).toEqual({});
-    expect(opencodeOff(other)).toEqual({});
   });
 
   it('follows the deepest chosen folder when one folder sits inside another', () => {
