@@ -1503,6 +1503,23 @@ export function answeredNewestFirst<T extends { id: string; answeredAt?: string 
   return [...list].sort((a, b) => ms(b.answeredAt) - ms(a.answeredAt) || a.id.localeCompare(b.id));
 }
 
+/** Answered cards per page on the Questions tab (user, 2026-10-05: _"… paginated"_). */
+export const ANSWERED_PAGE_SIZE = 10;
+
+/**
+ * One page of `list`, 0-based. `page` is clamped into range, so a list that shrank under the reader
+ * (a snapshot with fewer answers) lands on its last page instead of an empty one.
+ */
+export function pageOf<T>(
+  list: readonly T[],
+  page: number,
+  size = ANSWERED_PAGE_SIZE,
+): { items: T[]; page: number; pages: number } {
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  const at = Math.min(Math.max(0, Math.floor(page)), pages - 1);
+  return { items: list.slice(at * size, (at + 1) * size), page: at, pages };
+}
+
 /** The link on a worker row and on a feed line. Says where it goes BEFORE it is clicked. */
 export function taskLinkTitle(taskId: string, summary?: string): string {
   return summary

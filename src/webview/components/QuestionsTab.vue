@@ -1,13 +1,13 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { computed } from 'vue';
+  import { computed, ref } from 'vue';
   import type { BoardAnsweredQuestion, BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { sendTyped } from '../board-store';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { selectionFlag } from '../editor-selection';
-  import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
+  import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { renderMarkdown } from '../md';
-  import { answeredNewestFirst } from '../useBoard';
+  import { answeredNewestFirst, pageOf } from '../useBoard';
   import QuestionCard from './QuestionCard.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
@@ -35,6 +35,8 @@
       label: HEADING.group,
       prose: `md text-sm leading-relaxed text-zinc-200 ${PROSE_MEASURE}`,
       retracted: 'line-through opacity-60',
+      pager: 'mt-3 flex items-center gap-2 text-[11px] text-zinc-450',
+      pageBtn: BTN.secondary,
     },
   });
 
@@ -81,6 +83,13 @@
   const taskById = computed(() => new Map(props.snapshot.tasks.map(t => [t.id, t])));
 
   const answered = computed(() => answeredNewestFirst(props.snapshot.answeredQuestions ?? []));
+
+  /** Reader's page of the answered list. Clamped by `pageOf`, so a shrinking list never paints empty. */
+  const answeredAt = ref(0);
+  const answeredView = computed(() => pageOf(answered.value, answeredAt.value));
+  const turnPage = (by: number) => {
+    answeredAt.value = answeredView.value.page + by;
+  };
 
   /** Date and minute, in the reader's locale: two answers on the same day still need an order. */
   const stampLabel = (at: string): string => {
@@ -137,7 +146,7 @@
     </h3>
     <ul :class="ui.list()">
       <li
-        v-for="q in answered"
+        v-for="q in answeredView.items"
         :key="q.id"
         :class="ui.answered()"
       >
@@ -164,5 +173,30 @@
         />
       </li>
     </ul>
+    <nav
+      v-if="answeredView.pages > 1"
+      :class="ui.pager()"
+      aria-label="Pages of answered questions"
+    >
+      <button
+        type="button"
+        :class="ui.pageBtn()"
+        :disabled="answeredView.page === 0"
+        title="Show newer answered questions"
+        @click="turnPage(-1)"
+      >
+        Newer
+      </button>
+      <span>Page {{ answeredView.page + 1 }} of {{ answeredView.pages }}</span>
+      <button
+        type="button"
+        :class="ui.pageBtn()"
+        :disabled="answeredView.page === answeredView.pages - 1"
+        title="Show older answered questions"
+        @click="turnPage(1)"
+      >
+        Older
+      </button>
+    </nav>
   </template>
 </template>

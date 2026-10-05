@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { foldAnsweredByUser } from '../tracker/db/tasks.ts';
-import { answeredNewestFirst, NAV_TABS, tabBadge } from './useBoard.ts';
+import { ANSWERED_PAGE_SIZE, answeredNewestFirst, NAV_TABS, pageOf, tabBadge } from './useBoard.ts';
 
 /**
  * THE BOARD SHOWS CLAUDE'S ANSWERS TO THE USER, AND NOT THE USER'S OWN ANSWERS BACK AT THEM.
@@ -75,6 +75,27 @@ describe('the user’s answered questions are on the Questions tab, newest answe
     expect(answeredNewestFirst(cards).map(q => q.id)).toEqual(['qnew', 'qmid', 'qold', 'qnone']);
     // A copy: the snapshot the tab was given is not reordered under it.
     expect(cards[0].id).toBe('qold');
+  });
+
+  it('paints one page of answered cards, and Newer/Older turn it (user: _"… paginated"_)', () => {
+    const tab = read('src/webview/components/QuestionsTab.vue');
+    expect(tab).toContain('pageOf(answered.value, answeredAt.value)');
+    expect(tab).toContain('v-for="q in answeredView.items"');
+    expect(tab).not.toContain('v-for="q in answered"');
+    expect(tab).toContain('@click="turnPage(-1)"');
+    expect(tab).toContain('@click="turnPage(1)"');
+
+    const list = Array.from({ length: ANSWERED_PAGE_SIZE * 2 + 3 }, (_, i) => i);
+    const first = pageOf(list, 0);
+    expect(first).toEqual({ items: list.slice(0, ANSWERED_PAGE_SIZE), page: 0, pages: 3 });
+    // Older = next page, Newer = previous.
+    const next = pageOf(list, first.page + 1);
+    expect(next.items).toEqual(list.slice(ANSWERED_PAGE_SIZE, ANSWERED_PAGE_SIZE * 2));
+    expect(pageOf(list, next.page - 1).items).toEqual(first.items);
+    // Clamped: past the end lands on the last page, before the start on the first.
+    expect(pageOf(list, 9)).toEqual({ items: list.slice(ANSWERED_PAGE_SIZE * 2), page: 2, pages: 3 });
+    expect(pageOf(list, -1).page).toBe(0);
+    expect(pageOf([], 0)).toEqual({ items: [], page: 0, pages: 1 });
   });
 
   it('folds every question the user answered, newest first, and nothing else', () => {
