@@ -96,7 +96,7 @@ describe('the preview fixture', () => {
     );
     const openList = fixture.slice(
       fixture.indexOf('    questions: noroot'),
-      fixture.indexOf('    notes: noroot'),
+      fixture.indexOf('    answeredQuestions: noroot'),
     );
     expect(openList).not.toBe('');
     const parkedOn = [...openList.matchAll(/taskId: '([0-9a-z]{20})',/g)].map(m => m[1]);

@@ -2231,6 +2231,29 @@ export function foldAnsweredUnacknowledged(
 }
 
 /**
+ * Every question the USER answered — their own words recorded, retracted or not — newest answer
+ * first. The Questions tab's history list (user, 2026-10-05: _"questions section should have my
+ * answered questions in desc datetime order"_). A question settled on evidence alone carries no
+ * words of theirs, so it is not here; acknowledgement does not filter either, the board has no
+ * acknowledge control left.
+ */
+export function foldAnsweredByUser(rows: TaskRecord[]): AnsweredQuestion[] {
+  const out: AnsweredQuestion[] = [];
+  for (const task of rows) {
+    (task.questions ?? []).forEach((question, index) => {
+      if (question.answer !== undefined) out.push({ task, index, question });
+    });
+  }
+  const answeredMs = (q: TaskQuestion): number => (q.answered_at ? msOf(q.answered_at) : 0);
+  return out.sort(
+    (a, b) =>
+      answeredMs(b.question) - answeredMs(a.question) ||
+      a.task.id.toString().localeCompare(b.task.id.toString()) ||
+      a.index - b.index,
+  );
+}
+
+/**
  * Everything the user has already acknowledged — off the board, still readable. THE read-back
  * route that makes acknowledging visibly not a delete (the same role `listAcknowledgedNotes` plays
  * for the other direction), so nothing has to be taken on trust.

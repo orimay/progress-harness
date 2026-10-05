@@ -14,6 +14,7 @@ import type {
   BoardResolvedFinding,
   BoardInboxMessage,
   BoardNote,
+  BoardAnsweredQuestion,
   BoardQuestion,
   BoardTask,
   BoardTaskLink,
@@ -142,6 +143,8 @@ export interface BoardData {
   counts: GuideCounts | null;
   tasks: BoardTask[];
   questions: BoardQuestion[];
+  /** Every question the user answered, newest answer first. Absent when the tracker was not read. */
+  answeredQuestions?: BoardAnsweredQuestion[];
   /** Answered-but-unacknowledged Mechanism B notes — what the user still has to clear. */
   notes: BoardNote[];
   /** Parked findings waiting for the user's approval. */
@@ -633,6 +636,16 @@ export async function getBoardData(root?: string): Promise<BoardData> {
         ask: q.question.ask,
         verify: q.question.verify,
         askedAt: q.question.asked_at?.toString(),
+      })),
+      answeredQuestions: board.answeredByUser.map(({ task, question }) => ({
+        id: question.id,
+        taskId: shortId(task.id),
+        taskTitle: task.summary || task.title,
+        ask: question.ask,
+        // Non-null by the fold: `foldAnsweredByUser` keeps only questions with `answer` set.
+        answer: question.answer ?? '',
+        answeredAt: question.answered_at?.toString(),
+        answerRetractedTo: question.answer_retracted_to,
       })),
       notes: owed.map(n => ({
         id: shortId(n.id),

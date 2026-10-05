@@ -502,6 +502,29 @@
     // acknowledged (`claude_note`). This is the direction the user said they were waiting on
     // (2026-09-22), so the preview has to be able to paint it — one long answer and one short,
     // because the card's reading measure is only testable against prose that overruns it.
+    // The user's own answered questions, under the open queue on the Questions tab. Listed OLDEST
+    // first here on purpose: the tab orders newest first itself, so the browser run shows that.
+    answeredQuestions: noroot
+      ? []
+      : [
+          {
+            id: 'qp05wxa',
+            taskId: 'av16v05lkh9s53os690h',
+            taskTitle: 'Task view leads with the long description; rework the layout',
+            ask: 'Which tab should the context notes live on?',
+            answer: 'Give them their own tab beside Questions.',
+            answeredAt: '2026-09-15T17:02:00.000Z',
+            answerRetractedTo: 'The notes are on the task card itself — one task is read in one place.',
+          },
+          {
+            id: 'qh82vce',
+            taskId: 'av16v05lkh9s53os690h',
+            taskTitle: 'Task view leads with the long description; rework the layout',
+            ask: 'Should the full body stay on the card at all once the summary leads it?',
+            answer: 'Keep it, but folded. I still read it — I just should not have to scroll past it every time.',
+            answeredAt: '2026-09-16T14:30:00.000Z',
+          },
+        ],
     notes: noroot
       ? []
       : [

@@ -28,6 +28,7 @@ import {
   type AnsweredQuestion,
   assembleSelectionForest,
   dedupeById,
+  foldAnsweredByUser,
   foldAnsweredUnacknowledged,
   foldCounts,
   foldNextLeaf,
@@ -89,6 +90,8 @@ export interface BoardRead {
   origins: Map<string, TaskOrigin>;
   questions: OpenQuestion[];
   answered: { page: AnsweredQuestion[]; total: number };
+  /** Every question the user answered, newest answer first (`foldAnsweredByUser`). */
+  answeredByUser: AnsweredQuestion[];
   notes: ClaudeNoteRecord[];
   /** Findings a worker parked that wait for the user's approval (`listParkedFindings`' set), oldest
    *  first, each with the one-liner of the task it was found during. */
@@ -295,6 +298,7 @@ export async function readBoard(
     origins: foldTaskOrigins([...rows.live, ...rows.ancestors], rows.messages),
     questions: foldOpenQuestions(rows.openQuestions),
     answered: foldAnsweredUnacknowledged(rows.questioned, answeredPage),
+    answeredByUser: foldAnsweredByUser(rows.questioned),
     notes: rows.notes,
     findings: rows.findings,
     resolvedFindings: rows.resolvedFindings,

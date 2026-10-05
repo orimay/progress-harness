@@ -1,27 +1,26 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed } from 'vue';
-  import type { BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import type { BoardAnsweredQuestion, BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
   import { sendTyped } from '../board-store';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { selectionFlag } from '../editor-selection';
+  import { HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
+  import { renderMarkdown } from '../md';
+  import { answeredNewestFirst } from '../useBoard';
   import QuestionCard from './QuestionCard.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
   /**
-   * ONE DIRECTION ONLY: questions a worker parked FOR the user, still waiting on them.
+   * THE OPEN QUEUE FIRST, THEN THE USER'S OWN ANSWERED QUESTIONS.
    *
-   * USER, 2026-09-22: _"I don't need to see what I answered here, and don't need to acknowledge
-   * that."_ This tab used to carry two more lists under the queue: Claude's replies to things the
-   * user had asked, and — under a heading of its own — every resolution of Claude's own questions
-   * the user had not acknowledged, each with an Acknowledge button. The second was the complaint: a
-   * decision the user had already made was handed back as a fresh item to clear, beside decisions
-   * that actually needed making, and it outnumbered them. It is gone from the board entirely — the
-   * questions and the answers are still on their tasks, where `TaskRow.vue` shows every one of them
-   * in the state the terminal prints. The first list moved to its own tab (`AnswersTab.vue`).
-   *
-   * So everything on this tab is now a thing a worker is stopped on. There is no second rung left
-   * to compete with it, which is why the queue no longer needs one.
+   * The queue is questions a worker parked FOR the user, still waiting on them — each one a worker
+   * stopped on, so it leads. Under it, read-only, every question the user already answered, newest
+   * answer first (user, 2026-10-05: _"questions section should have my answered questions in desc
+   * datetime order"_), so they can find their own response. That reverses the 2026-09-22 removal of
+   * the answered list only in part: what the user objected to then was having to ACKNOWLEDGE their
+   * own answers, and there is still no acknowledge control here. Claude's replies to things the user
+   * asked live on their own tab (`AnswersTab.vue`).
    */
   const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
 
@@ -29,6 +28,13 @@
     slots: {
       empty: 'text-xs text-zinc-450 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
       list: 'space-y-3',
+      heading: `${HEADING.panel} mt-5 mb-2`,
+      answered: SURFACE.quiet,
+      answeredHead: 'flex items-baseline gap-2 text-[11px] text-zinc-450',
+      answeredTask: 'min-w-0 flex-1 truncate text-zinc-400',
+      label: HEADING.group,
+      prose: `md text-sm leading-relaxed text-zinc-200 ${PROSE_MEASURE}`,
+      retracted: 'line-through opacity-60',
     },
   });
 
@@ -73,6 +79,19 @@
    * given: a task with an open question is live, so it is on the same snapshot as the question.
    */
   const taskById = computed(() => new Map(props.snapshot.tasks.map(t => [t.id, t])));
+
+  const answered = computed(() => answeredNewestFirst(props.snapshot.answeredQuestions ?? []));
+
+  /** Date and minute, in the reader's locale: two answers on the same day still need an order. */
+  const stampLabel = (at: string): string => {
+    const d = new Date(at);
+    return Number.isNaN(d.getTime())
+      ? at
+      : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
+
+  const answerLabel = (q: BoardAnsweredQuestion): string =>
+    q.answerRetractedTo ? 'Your answer — retracted' : 'Your answer';
 </script>
 
 <template>
@@ -108,4 +127,42 @@
       @answer="onAnswer"
     />
   </div>
+
+  <template v-if="boardReady && answered.length > 0">
+    <h3
+      :class="ui.heading()"
+      title="Every question you answered, newest answer first. Read-only: a recorded answer is never rewritten."
+    >
+      Answered questions
+    </h3>
+    <ul :class="ui.list()">
+      <li
+        v-for="q in answered"
+        :key="q.id"
+        :class="ui.answered()"
+      >
+        <div :class="ui.answeredHead()">
+          <span
+            :class="ui.answeredTask()"
+            :title="`Task ${q.taskId}`"
+          >{{ q.taskTitle }}</span>
+          <time
+            v-if="q.answeredAt"
+            :datetime="q.answeredAt"
+          >{{ stampLabel(q.answeredAt) }}</time>
+        </div>
+        <div
+          :class="ui.prose()"
+          v-html="renderMarkdown(q.ask)"
+        />
+        <div :class="ui.label()">
+          {{ answerLabel(q) }}
+        </div>
+        <div
+          :class="[ui.prose(), q.answerRetractedTo ? ui.retracted() : '']"
+          v-html="renderMarkdown(q.answer)"
+        />
+      </li>
+    </ul>
+  </template>
 </template>

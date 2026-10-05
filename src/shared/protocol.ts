@@ -993,6 +993,9 @@ export interface BoardSnapshot {
   counts: BoardCounts;
   tasks: BoardTask[];
   questions: BoardQuestion[];
+  /** Every question the USER answered, newest answer first — the Questions tab's history under
+   *  the open queue. Absent = not read. */
+  answeredQuestions?: BoardAnsweredQuestion[];
   /** Answers CLAUDE owes the USER (Mechanism B, the `claude_note` table) that the user has not
    *  acknowledged yet — the INVERSE direction from `questions`. Acknowledging one takes it off
    *  this list without deleting the row. */
@@ -1468,6 +1471,23 @@ export interface BoardQuestion {
   verify?: string;
   /** ISO timestamp string of when the question was parked (for ordering oldest-first). */
   askedAt?: string;
+}
+
+/** A question the USER answered, with their words — one row of `BoardSnapshot.answeredQuestions`. */
+export interface BoardAnsweredQuestion {
+  /** The `TaskQuestion.id`. */
+  id: string;
+  /** Short id of the task it was parked on. */
+  taskId: string;
+  /** That task's one-liner: a done task is not on `tasks`, so the card cannot look it up there. */
+  taskTitle: string;
+  ask: string;
+  /** The user's answer, verbatim. */
+  answer: string;
+  /** ISO timestamp of the answer (orders the list newest first). */
+  answeredAt?: string;
+  /** Set when the answer was retracted as wrong: what it was retracted into. */
+  answerRetractedTo?: string;
 }
 
 /** One thing the USER asked CLAUDE, already answered and still waiting to be acknowledged. */

@@ -1,11 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DateTime, RecordId } from 'surrealdb';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_BOARD } from '../shared/empty-board.ts';
-import { NAV_TABS, tabBadge } from './useBoard.ts';
+import type { TaskRecord } from '../tracker/db/schema.ts';
+import { foldAnsweredByUser } from '../tracker/db/tasks.ts';
+import { answeredNewestFirst, NAV_TABS, tabBadge } from './useBoard.ts';
 
 /**
  * THE BOARD SHOWS CLAUDE'S ANSWERS TO THE USER, AND NOT THE USER'S OWN ANSWERS BACK AT THEM.
+ *
+ * SUPERSEDED IN PART, user 2026-10-05 (msg:vv39y7eogv7rn3jdbr70): _"questions section should have
+ * my answered questions in desc datetime order"_. The user's answered questions are back on the
+ * Questions tab, read-only, newest answer first. What stays gone is the ACKNOWLEDGE flow the
+ * 2026-09-22 complaint was about.
  *
  * USER, 2026-09-22: _"On harness I see questions that I answered. I was expecting to see (and
  * acknowledge) YOUR ANSWERS TO MY QUESTIONS, not the other way round. … I don't need to see what
@@ -31,19 +39,14 @@ import { NAV_TABS, tabBadge } from './useBoard.ts';
 const root = resolve(import.meta.dirname, '../..');
 const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf8');
 
-describe('the user’s own past answers are off the board', () => {
-  it('is not projected onto the snapshot by the host', () => {
+describe('the user’s answered questions are on the Questions tab, newest answer first', () => {
+  it('is projected onto the snapshot by the host', () => {
     const guide = read('src/extension/guide.ts');
-    expect(guide).not.toContain('answeredQuestions:');
-    expect(guide).not.toContain('answeredQuestionsMore:');
-  });
-
-  it('is not on the wire at all, so no surface can grow one back', () => {
-    const protocol = read('src/shared/protocol.ts');
-    expect(protocol).not.toContain('export interface BoardAnsweredQuestion');
-    expect(protocol).not.toContain('answeredQuestions:');
+    expect(guide).toContain('answeredQuestions: board.answeredByUser.map(');
+    expect(read('src/extension/index.ts')).toContain('...(answeredQuestions ? { answeredQuestions } : {})');
+    expect(read('src/shared/protocol.ts')).toContain('export interface BoardAnsweredQuestion');
+    // Optional on the wire: absent = not read, so the empty board carries none.
     expect(EMPTY_BOARD).not.toHaveProperty('answeredQuestions');
-    expect(EMPTY_BOARD).not.toHaveProperty('answeredQuestionsMore');
   });
 
   it('has no acknowledge intent left in the component, the protocol or the host', () => {
@@ -54,13 +57,41 @@ describe('the user’s own past answers are off the board', () => {
     expect(read('src/webview/in-flight.ts')).not.toContain('acknowledgeQuestion');
   });
 
-  it('leaves the Questions tab as the open queue and nothing else', () => {
+  it('paints the open queue first, then the answered list in the tab’s own order', () => {
     const tab = read('src/webview/components/QuestionsTab.vue');
-    expect(tab).not.toContain('Answered questions');
-    expect(tab).not.toContain('settled on evidence — not your words');
-    // One list, one heading-free rendering: `QuestionCard` per open question, nothing under it.
     expect(tab).toContain('<QuestionCard');
-    expect(tab).not.toContain('ui.heading()');
+    expect(tab).toContain('Answered questions');
+    expect(tab).toContain('answeredNewestFirst(props.snapshot.answeredQuestions');
+    expect(tab.indexOf('<QuestionCard')).toBeLessThan(tab.indexOf('Answered questions\n'));
+  });
+
+  it('orders answered cards by answeredAt descending', () => {
+    const cards = [
+      { id: 'qold', answeredAt: '2026-09-15T17:02:00.000Z' },
+      { id: 'qnone' },
+      { id: 'qnew', answeredAt: '2026-10-05T07:26:17.660Z' },
+      { id: 'qmid', answeredAt: '2026-09-16T14:30:00.000Z' },
+    ];
+    expect(answeredNewestFirst(cards).map(q => q.id)).toEqual(['qnew', 'qmid', 'qold', 'qnone']);
+    // A copy: the snapshot the tab was given is not reordered under it.
+    expect(cards[0].id).toBe('qold');
+  });
+
+  it('folds every question the user answered, newest first, and nothing else', () => {
+    const at = (iso: string) => new DateTime(new Date(iso));
+    const task = (id: string, questions: TaskRecord['questions']) =>
+      ({ id: new RecordId('task', id), questions }) as unknown as TaskRecord;
+    const rows = [
+      task('a', [
+        { id: 'qold', ask: 'old', answer: 'yes', answered_at: at('2026-09-01T00:00:00Z') },
+        { id: 'qopen', ask: 'still open' },
+      ]),
+      task('b', [
+        { id: 'qnew', ask: 'new', answer: 'no', answered_at: at('2026-10-01T00:00:00Z') },
+        { id: 'qsettled', ask: 'settled', settled: 'evidence says so' },
+      ]),
+    ] as TaskRecord[];
+    expect(foldAnsweredByUser(rows).map(r => r.question.id)).toEqual(['qnew', 'qold']);
   });
 });
 
@@ -148,7 +179,7 @@ describe('Claude’s answers to the user have a tab of their own', () => {
     const fixture = read('src/webview/preview/snapshot.js');
     expect(fixture).toContain('notes: noroot');
     expect(fixture).toContain('answeredAt:');
-    expect(fixture).not.toContain('answeredQuestions');
+    expect(fixture).toContain('answeredQuestions: noroot');
   });
 });
 

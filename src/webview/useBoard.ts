@@ -1493,6 +1493,16 @@ export function taskTitleOf(task: { ask: string; summary?: string }): string {
   return (task.summary?.trim() || task.ask).trim();
 }
 
+/**
+ * The user's answered questions, newest answer first — the Questions tab's history order (user,
+ * 2026-10-05). The host already sends them this way; re-sorted here like the open queue is, so the
+ * order holds whatever built the snapshot. No `answeredAt` sorts last; ties break on question id.
+ */
+export function answeredNewestFirst<T extends { id: string; answeredAt?: string }>(list: readonly T[]): T[] {
+  const ms = (at?: string): number => (at ? new Date(at).getTime() || 0 : 0);
+  return [...list].sort((a, b) => ms(b.answeredAt) - ms(a.answeredAt) || a.id.localeCompare(b.id));
+}
+
 /** The link on a worker row and on a feed line. Says where it goes BEFORE it is clicked. */
 export function taskLinkTitle(taskId: string, summary?: string): string {
   return summary
