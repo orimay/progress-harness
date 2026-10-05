@@ -126,6 +126,36 @@ export async function captureAttachments(
   return rows;
 }
 
+/**
+ * Store files the user attached to their ANSWER and hang them on that question. An answer makes no
+ * message, so the files cannot ride the message walk a capture uses; they sit on the question
+ * instead, beside the words they came with, and `attachmentsForTask` lists them from there.
+ */
+export async function attachToAnswer(
+  db: Surreal,
+  task: RecordId<'task'>,
+  questionId: string,
+  inputs: AttachmentInput[],
+): Promise<AttachmentRecord[]> {
+  if (inputs.length === 0) return [];
+  const [found] = await db.query<[TaskRecord[]]>('SELECT * FROM $task', { task });
+  const questions = found?.[0]?.questions ?? [];
+  const index = questions.findIndex(q => q.id === questionId);
+  if (index === -1) throw new Error(`attachToAnswer: no question ${questionId} on ${task.toString()}`);
+  const rows: AttachmentRecord[] = [];
+  for (const input of inputs) rows.push(await insertAttachment(db, input));
+  const updated = [...questions];
+  const target = updated[index];
+  updated[index] = { ...target, attachments: [...(target.attachments ?? []), ...rows.map(r => r.id)] };
+  await db.query('UPDATE $task SET questions = $questions', { task, questions: updated });
+  return rows;
+}
+
+/** Every file the user attached to an answer on this task, in question order. */
+function answerAttachmentRefs(task: TaskRecord): RecordId<'attachment'>[] {
+  return (task.questions ?? []).flatMap(q => q.attachments ?? []);
+}
+
 /** One attachment by its short id (the `att:<sid>` an agent reads off a listing). */
 export async function attachmentBySid(db: Surreal, sid: string): Promise<AttachmentRecord | null> {
   const id = sid.replace(/^att(achment)?:/, '');
@@ -173,20 +203,21 @@ export async function attachmentsForMessage(
 }
 
 /**
- * Every attachment reachable from a task: the ones on the messages it was extracted from. A task
- * owns no bytes of its own — the image arrived WITH an ask, and the ask is the message — so this
- * is the read every task-facing surface uses.
+ * Every attachment reachable from a task: the ones on the messages it was extracted from, then the
+ * ones the user attached to an answer on it. A task owns no bytes of its own — a file arrives WITH
+ * an ask or WITH an answer — so this is the read every task-facing surface uses.
  */
 export async function attachmentsForTask(
   db: Surreal,
   task: TaskRecord,
 ): Promise<AttachmentRecord[]> {
   const messages = task.messages ?? [];
-  if (messages.length === 0) return [];
+  const answered = answerAttachmentRefs(task);
+  if (messages.length === 0 && answered.length === 0) return [];
   const [rows] = await db.query<[AttachmentRecord[]]>(
-    'SELECT * FROM attachment WHERE id IN (SELECT VALUE attachments FROM $messages).flatten() ' +
+    'SELECT * FROM attachment WHERE id IN array::concat((SELECT VALUE attachments FROM $messages).flatten(), $answered) ' +
       'ORDER BY created_at ASC',
-    { messages },
+    { messages, answered },
   );
   return rows ?? [];
 }
@@ -235,15 +266,17 @@ export function foldTaskAttachments(
   for (const task of tasks) {
     const seen = new Set<string>();
     const rows: AttachmentMeta[] = [];
-    for (const message of task.messages ?? []) {
-      for (const ref of refsOf.get(message.toString()) ?? []) {
-        if (seen.has(ref)) continue;
-        seen.add(ref);
-        const row = byId.get(ref);
-        // A ref with no row is a file the caller did not read, or one deleted under it. Skipped,
-        // never a placeholder: naming a file nobody can open is worse than not naming it.
-        if (row) rows.push(row);
-      }
+    // Files from the asks first, then the ones attached to answers — the order they arrived in.
+    for (const ref of [
+      ...(task.messages ?? []).flatMap(message => refsOf.get(message.toString()) ?? []),
+      ...answerAttachmentRefs(task).map(ref => ref.toString()),
+    ]) {
+      if (seen.has(ref)) continue;
+      seen.add(ref);
+      const row = byId.get(ref);
+      // A ref with no row is a file the caller did not read, or one deleted under it. Skipped,
+      // never a placeholder: naming a file nobody can open is worse than not naming it.
+      if (row) rows.push(row);
     }
     if (rows.length > 0) found.set(task.id.toString(), rows);
   }

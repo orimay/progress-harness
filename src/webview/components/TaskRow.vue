@@ -8,6 +8,7 @@
     type BoardTask,
     type BoardTaskAttachment,
     type BoardTaskQuestion,
+    type CaptureAttachment,
     type WebviewIntent,
   } from '../../shared/protocol.ts';
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
@@ -83,6 +84,7 @@
     taskTitleOf,
   } from '../useBoard';
   import { openTask } from '../nav';
+  import AnswerFiles from './AnswerFiles.vue';
   import CollapsibleSection from './CollapsibleSection.vue';
   import IdChip from './IdChip.vue';
   import SelectionToggle from './SelectionToggle.vue';
@@ -348,10 +350,16 @@
   const setAnswerBox = (questionId: string, el: unknown) => {
     answerBoxes.value[questionId] = (el as HTMLTextAreaElement | null) ?? null;
   };
+  const answerFiles = ref<Record<string, CaptureAttachment[]>>({});
+  const answerFileBoxes: Record<string, InstanceType<typeof AnswerFiles> | null> = {};
+  const setAnswerFiles = (questionId: string, el: unknown) => {
+    answerFileBoxes[questionId] = (el as InstanceType<typeof AnswerFiles> | null) ?? null;
+  };
   const answerBusy = (questionId: string) => isBusy(controlKey('parkAnswer', questionId));
   const sendAnswer = (questionId: string) => {
     const text = (answerDrafts.value[questionId] ?? '').trim();
     if (!text) return;
+    const files = answerFiles.value[questionId] ?? [];
     // `restore` puts the words back in THIS box if the host refuses them — the same contract the
     // question card on the queue has, so a refusal never costs the user what they typed.
     sendTyped(
@@ -360,6 +368,7 @@
         taskId: props.task.id,
         questionId,
         answer: text,
+        ...(files.length > 0 ? { attachments: files } : {}),
         // Fixed at the press: the host may handle it after a folder switch.
         ...(board.value.root ? { root: board.value.root } : {}),
         ...selectionFlag(),
@@ -367,10 +376,12 @@
       text,
       restored => {
         answerDrafts.value[questionId] = restored;
+        answerFiles.value[questionId] = [...files, ...(answerFiles.value[questionId] ?? [])];
         void nextTick(() => autoGrow(answerBoxes.value[questionId]));
       },
     );
     answerDrafts.value[questionId] = '';
+    answerFiles.value[questionId] = [];
     void nextTick(() => autoGrow(answerBoxes.value[questionId]));
   };
   const onAnswerKeydown = (e: KeyboardEvent, questionId: string) => {
@@ -1716,6 +1727,7 @@
                     :title="`Answer in your own words — a sentence is enough. It is recorded on this question and the task becomes workable again. ${chord} sends it, Enter starts a new line.`"
                     @input="autoGrow(answerBoxes[q.id])"
                     @keydown="e => onAnswerKeydown(e, q.id)"
+                    @paste="e => answerFileBoxes[q.id]?.paste(e)"
                   />
                   <button
                     type="button"
@@ -1737,6 +1749,11 @@
                     {{ answerBusy(q.id) ? 'Recording…' : 'Answer' }}
                   </button>
                 </div>
+                <AnswerFiles
+                  :ref="el => setAnswerFiles(q.id, el)"
+                  :model-value="answerFiles[q.id] ?? []"
+                  @update:model-value="v => (answerFiles[q.id] = v)"
+                />
                 <div
                   :class="ui.answerHint()"
                   :title="`${chord} records the answer; Enter adds a line, so a longer answer can be written out first.`"

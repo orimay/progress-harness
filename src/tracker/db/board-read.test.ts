@@ -1,7 +1,7 @@
 import { RecordId, type Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TaskRecord } from './schema.ts';
-import { attachmentsForTask, captureAttachments } from './attachments.ts';
+import { attachToAnswer, attachmentsForTask, captureAttachments } from './attachments.ts';
 import { readBoard } from './board-read.ts';
 import { createMemDb } from './engine.ts';
 import {
@@ -251,6 +251,26 @@ describe('readBoard: the attachments on each task', () => {
     );
 
     expect(await listed(task)).toEqual([sid]);
+  });
+
+  it('lists a file attached to an ANSWER after the ones from the ask, same as the per-task reader', async () => {
+    const task = await mk({
+      title: 'answered with a screenshot',
+      state: 'open',
+      questions: [{ id: 'qatt001', ask: 'which layout?', answer: 'this one', answered_at: new Date() }],
+    } as never);
+    const fromAsk = await attach(task, ['ask.png']);
+    const fromAnswer = (
+      await attachToAnswer(db, task.id, 'qatt001', [
+        { name: 'answer.png', mime: 'image/png', data: PNG_1PX },
+      ])
+    ).map(r => shortId(r.id));
+
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+    expect((await attachmentsForTask(db, rows[0])).map(r => shortId(r.id)).sort()).toEqual(
+      [...fromAsk, ...fromAnswer].sort(),
+    );
+    expect(await listed(task)).toEqual([...fromAsk, ...fromAnswer]);
   });
 
   it('never reads the bytes, so the board does not carry a megabyte per screenshot', async () => {

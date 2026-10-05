@@ -1,7 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed, ref } from 'vue';
-  import type { BoardAnsweredQuestion, BoardSnapshot, WebviewIntent } from '../../shared/protocol.ts';
+  import type { BoardAnsweredQuestion, BoardSnapshot, CaptureAttachment, WebviewIntent } from '../../shared/protocol.ts';
   import { sendTyped } from '../board-store';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { selectionFlag } from '../editor-selection';
@@ -59,6 +59,7 @@
     questionId: string;
     taskId: string;
     answer: string;
+    attachments: CaptureAttachment[];
     restore: (text: string) => void;
   }) =>
     sendTyped(
@@ -67,6 +68,7 @@
         taskId: payload.taskId,
         questionId: payload.questionId,
         answer: payload.answer,
+        ...(payload.attachments.length > 0 ? { attachments: payload.attachments } : {}),
         // Fixed at the press: the host may handle it after a folder switch.
         ...(props.snapshot.root ? { root: props.snapshot.root } : {}),
         ...selectionFlag(),

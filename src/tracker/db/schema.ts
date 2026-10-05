@@ -157,6 +157,10 @@ export interface TaskQuestion {
    * must never change whether a question holds its task.
    */
   acknowledged_at?: Timestamp;
+  /** Files the user attached WITH their answer (paste or picker in the board's answer box) — see
+   * `attachToAnswer` in `db/attachments.ts`. Kept here, next to the words, rather than in `answer`,
+   * which holds the user's text and nothing else. ABSENT on every answer that carried none. */
+  attachments?: RecordId<'attachment'>[];
   /** Superseded ask/verify/summary texts, oldest first — `revisions[0]` is the ORIGINAL wording.
    * A question written from a diagnosis that was later disproved has to be correctable in place:
    * the alternatives were parking a SECOND question (asking the user twice) or moving the stale
@@ -1003,6 +1007,9 @@ const SCHEMA_DDL = `
     -- TaskQuestion.acknowledged_at). Never a delete, and never part of the resolved predicate the
     -- event below evaluates: acknowledging must not change whether a question holds its task.
   DEFINE FIELD IF NOT EXISTS questions[*].acknowledged_at ON task TYPE option<datetime>;
+    -- Files attached WITH the answer (see TaskQuestion.attachments); attachmentsForTask lists them.
+  DEFINE FIELD IF NOT EXISTS questions[*].attachments    ON task TYPE option<array<record<attachment>>>;
+  DEFINE FIELD IF NOT EXISTS questions[*].attachments[*] ON task TYPE record<attachment>;
     -- Superseded wordings, oldest first (see TaskQuestion.revisions) — a corrected ask never
     -- destroys the one it replaced.
   DEFINE FIELD IF NOT EXISTS questions[*].revisions  ON task TYPE option<array<object>>;

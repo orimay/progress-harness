@@ -636,6 +636,8 @@ export type WebviewIntentBody =
       taskId: string;
       questionId: string;
       answer: string;
+      /** Files pasted or picked into the answer box; the host hangs them on the answered question. */
+      attachments?: CaptureAttachment[];
       /** The folder the answer was typed in. The host records it there even after a tab switch. */
       root?: string;
     } & SelectionFlag)

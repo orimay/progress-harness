@@ -34,7 +34,8 @@ LET $relatedRefs = array::distinct(array::flatten($rows.map(|$t| $t.related_to ?
 LET $relatedTo = (SELECT * OMIT embedding FROM $relatedRefs);
 LET $msgRefs = array::distinct(array::flatten(array::concat($rows, $ancestors).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
 LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);
-LET $attRefs = array::distinct(array::flatten($messages.map(|$m| $m.attachments ?? []))).filter(|$a| $a != NONE);
+LET $answerAtt = array::flatten(array::flatten(array::concat($rows, $ancestors).map(|$t| ($t.questions ?? []).map(|$q| $q.attachments ?? []))));
+LET $attRefs = array::distinct(array::concat(array::flatten($messages.map(|$m| $m.attachments ?? [])), $answerAtt)).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
 RETURN { rows: $rows, children: $children, ancestors: $ancestors, blockers: $blockers, relatedTo: $relatedTo, messages: $messages, attachments: $attachments };
 COMMIT;`;

@@ -16,7 +16,7 @@ describe('parkAnswer -> the folder the answer was typed in', () => {
   it('resolves the folder from the intent, not the active one', () => {
     const handled = body("case 'parkAnswer': {", "case 'parkTask':");
     expect(handled).toContain('sessions.get(msg.root)');
-    expect(handled).toContain('parkAnswer(target, msg.taskId, msg.questionId, msg.answer)');
+    expect(handled).toContain('parkAnswer(target, msg.taskId, msg.questionId, msg.answer, msg.attachments ?? [])');
   });
 
   it('runs the answer page in that folder, and reads only that folder', () => {

@@ -21,6 +21,7 @@ import {
   NotificationKind,
   type NotificationSettings,
   type AgentExtras,
+  type CaptureAttachment,
   type PluginEntry,
   type SkillEntry,
   Ownership,
@@ -34,6 +35,7 @@ import {
   attachmentsForMessage,
   attachmentsForTask,
   attachmentBySid,
+  attachToAnswer,
   cliInvocation,
   describeAttachment,
 } from '../tracker/db/attachments.ts';
@@ -1431,7 +1433,9 @@ async function runIntent(
       const target =
         msg.root === undefined || msg.root === s.root ? s : sessions.get(msg.root);
       if (!target) throw new Error(`the folder ${msg.root} is no longer open — nothing was answered`);
-      return parkAnswer(target, msg.taskId, msg.questionId, msg.answer).then(queueSnapshotPush);
+      return parkAnswer(target, msg.taskId, msg.questionId, msg.answer, msg.attachments ?? []).then(
+        queueSnapshotPush,
+      );
     }
     case 'parkTask':
       return parkTask(msg.taskId, msg.id, sender).then(queueSnapshotPush);
@@ -4091,10 +4095,12 @@ async function parkAnswer(
   taskId: string,
   questionId: string,
   answer: string,
+  attachments: CaptureAttachment[],
 ): Promise<void> {
   // Dropped or merged since the board painted it: the re-read removes the stale card.
   const db = await connectToRoot(s);
-  if (!(await findTaskByShortId(db, shortTaskId(taskId) ?? taskId))) throw new TaskNotFound(taskId);
+  const task = await findTaskByShortId(db, shortTaskId(taskId) ?? taskId);
+  if (!task) throw new TaskNotFound(taskId);
   // ASKED BEFORE IT IS ANSWERED, because answering closes the question this has to recognise.
   const held = await isVisionHold(s, questionId);
   const payload = JSON.stringify({
@@ -4104,6 +4110,16 @@ async function parkAnswer(
     answer,
   });
   await runGuide(['step', payload], { root: s.root, timeoutMs: 30_000 });
+  // The answer already landed, so a file that fails to store is reported, never a lost answer.
+  if (attachments.length > 0) {
+    try {
+      await attachToAnswer(db, task.id, questionId, attachments);
+    } catch (err) {
+      void vscode.window.showWarningMessage(
+        `Progress: the answer was sent, but ${attachments.length} attached file(s) were not stored — ${String(err)}`,
+      );
+    }
+  }
   if (held) await describeFromAnswer(s, taskId, answer);
 }
 

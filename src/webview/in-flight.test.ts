@@ -452,6 +452,9 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
     'toggleTag(tag)',
     'pickOrigin(c.key)',
   ],
+  // Picking, previewing and removing files on an answer that has not been sent: all webview-local,
+  // the files reach the host only with the answer, whose button reports.
+  'AnswerFiles.vue': ['handlePicked', 'inputRef?.click()', 'show(a, i)', 'remove(i)'],
   // Paging the answered questions: a local ref over the list already on screen, nothing is sent.
   'QuestionsTab.vue': ['turnPage(-1)', 'turnPage(1)'],
 };

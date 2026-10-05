@@ -9,6 +9,7 @@ import {
   attachmentListing,
   attachmentsForMessage,
   attachmentsForTask,
+  attachToAnswer,
   captureAttachments,
   describeAttachment,
   insertAttachment,
@@ -124,6 +125,44 @@ describe('the show page tells a reader what came with the ask', () => {
     const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
     expect(text).toContain('A dark board with three columns; middle is empty.');
     expect(text).not.toContain('not described yet');
+  });
+
+  it('lists a file the user attached to their ANSWER, which made no message', async () => {
+    const task = await insertTask(
+      db,
+      { title: 'which layout?', summary: 'pick a layout' },
+      { embedding: ZERO_EMBEDDING },
+    );
+    await db.query('UPDATE $id SET questions = [$q]', {
+      id: task.id,
+      q: { id: 'qatt001', ask: 'which layout?', answer: 'this one', answered_at: new Date() },
+    });
+    const [stored] = await attachToAnswer(db, task.id, 'qatt001', [
+      { name: 'answer.png', mime: 'image/png', data: PNG_1PX },
+    ]);
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+    expect(rows[0].questions?.[0].attachments?.map(r => r.toString())).toEqual([
+      stored.id.toString(),
+    ]);
+    expect((await attachmentsForTask(db, rows[0])).map(r => shortId(r.id))).toEqual([
+      shortId(stored.id),
+    ]);
+    const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
+    expect(text).toContain(`att:${shortId(stored.id)}`);
+    expect(text).toContain('answer.png');
+  });
+
+  it('refuses to attach to a question the task does not have', async () => {
+    const task = await insertTask(
+      db,
+      { title: 'no questions here', summary: 'none' },
+      { embedding: ZERO_EMBEDDING },
+    );
+    await expect(
+      attachToAnswer(db, task.id, 'qnope01', [
+        { name: 'answer.png', mime: 'image/png', data: PNG_1PX },
+      ]),
+    ).rejects.toThrow('no question qnope01');
   });
 
   it('says nothing at all about attachments on a task that has none', async () => {

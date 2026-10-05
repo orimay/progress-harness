@@ -3,12 +3,13 @@
   import { STATUS_PILL } from '../status-palette';
   import { computed, nextTick, ref } from 'vue';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
-  import type { BoardQuestion, BoardTask } from '../../shared/protocol.ts';
+  import type { BoardQuestion, BoardTask, CaptureAttachment } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { previewOf, renderMarkdown } from '../md';
   import { openTask } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import { offBoardRefTitle, taskLinkTitle, taskTitleOf } from '../useBoard';
+  import AnswerFiles from './AnswerFiles.vue';
   import IdChip from './IdChip.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
@@ -31,6 +32,7 @@
         questionId: string;
         taskId: string;
         answer: string;
+        attachments: CaptureAttachment[];
         restore: (text: string) => void;
       },
     ];
@@ -39,20 +41,26 @@
   const expanded = ref(false);
   const answer = ref('');
   const answerRef = ref<HTMLTextAreaElement | null>(null);
+  const files = ref<CaptureAttachment[]>([]);
+  const filesRef = ref<InstanceType<typeof AnswerFiles> | null>(null);
 
   const submit = () => {
     const text = answer.value.trim();
     if (!text) return;
+    const sent = files.value;
     emit('answer', {
       questionId: props.question.id,
       taskId: props.question.taskId,
       answer: text,
+      attachments: sent,
       restore: restored => {
         answer.value = restored;
+        files.value = [...sent, ...files.value];
         nextTick(() => autoGrow(answerRef.value));
       },
     });
     answer.value = '';
+    files.value = [];
     nextTick(() => autoGrow(answerRef.value));
   };
 
@@ -224,6 +232,7 @@
         :title="`Answer in your own words — a sentence is enough. It is recorded on the question and the task it holds becomes workable again. ${chord} sends it, Enter starts a new line.`"
         @input="autoGrow(answerRef)"
         @keydown="handleKeydown"
+        @paste="filesRef?.paste($event)"
       />
       <button
         :class="ui.button()"
@@ -244,6 +253,11 @@
         {{ busy ? 'Recording…' : 'Answer' }}
       </button>
     </div>
+
+    <AnswerFiles
+      ref="filesRef"
+      v-model="files"
+    />
 
     <div
       :class="ui.replyHint()"
