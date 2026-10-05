@@ -75,6 +75,10 @@ export interface BrokerReply {
   needsUser?: string[];
 }
 
+/** The line a broker answers when the asked data lives in another account's workspace; the hub
+ *  then asks the next account that has the service. */
+export const NOT_HERE = 'NOT IN THIS WORKSPACE:';
+
 /** What the broker agent reads before every request. */
 export function brokerPrompt(req: BrokerRequest): string {
   const mode = req.write
@@ -88,6 +92,7 @@ export function brokerPrompt(req: BrokerRequest): string {
       'No preamble, no method, no offers, no recap. Person may read it: plain words, markdown ' +
       '("- " lists, `code` for ids and paths), no wall of text.',
     'Cannot do it: one line, FAILED: <reason>. No fitting tool: FAILED: no tool for this; have <your services>.',
+    `Asked thing (channel, ticket, thread, mail, page) not found in your account: one line, ${NOT_HERE} <what is missing>.`,
     '',
     'REQUEST:',
     req.ask ?? '',

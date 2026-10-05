@@ -10,6 +10,7 @@ import {
   type BrokerSpec,
   brokerPrompt,
   ClaudeSession,
+  NOT_HERE,
   serveRequests,
 } from './mcp-broker.ts';
 
@@ -63,6 +64,7 @@ describe('MCP broker', () => {
     expect(brokerPrompt({ ask: 'x', write: true })).toContain('WRITE ALLOWED');
     expect(brokerPrompt({ ask: 'x', write: true })).not.toContain('READ ONLY');
     expect(brokerPrompt({ ask: 'x' })).toContain('FAILED: <reason>');
+    expect(brokerPrompt({ ask: 'x' })).toContain(`${NOT_HERE} <what is missing>`);
   });
 
   it('carries a request and its reply over the socket', async () => {

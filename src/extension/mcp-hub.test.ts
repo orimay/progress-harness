@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AgentSession, BrokerSpec } from '../tracker/mcp-broker.ts';
+import { type AgentSession, type BrokerSpec, NOT_HERE } from '../tracker/mcp-broker.ts';
 import { DESCRIBE_PROMPT, type HubStep, McpHub } from './mcp-hub.ts';
 
 const LIMIT = "You've hit your limit";
@@ -78,6 +78,60 @@ describe('MCP hub routing', () => {
     });
     expect(await h.route({ ask: 'x' })).toMatchObject({ ok: true, via: 'home' });
     expect(holds.has('work')).toBe(true);
+  });
+
+  it('asks personal first when it has the service, whatever the chain order', async () => {
+    const { h, asked } = hub({ work: { services: ['Slack'] }, personal: { services: ['Slack'] } }, ['work', 'personal']);
+    await h.refresh();
+    asked.length = 0;
+    expect(await h.route({ ask: 'x', service: 'slack' })).toMatchObject({ ok: true, via: 'personal' });
+    expect(asked).toEqual(['personal']);
+  });
+
+  it('keeps chain order when personal lacks the service', async () => {
+    const { h, asked } = hub({ work: { services: ['Jira'] }, personal: { services: ['Slack'] } }, ['work', 'personal']);
+    await h.refresh();
+    asked.length = 0;
+    expect(await h.route({ ask: 'x', service: 'jira' })).toMatchObject({ ok: true, via: 'work' });
+    expect(asked).toEqual(['work']);
+  });
+
+  it('asks the next account when personal says the data is not in its workspace', async () => {
+    const { h, asked } = hub(
+      {
+        work: { services: ['Slack'], answer: () => 'messages from #eng' },
+        personal: { services: ['Slack'], answer: () => `${NOT_HERE} channel #eng` },
+      },
+      ['work', 'personal'],
+      ['big', 'small'],
+    );
+    expect(await h.route({ ask: 'x' })).toEqual({ ok: true, text: 'messages from #eng', via: 'work' });
+    expect(asked).toEqual(['personal', 'work']);
+  });
+
+  it('hands over every reason, never the marker, when no account has the data', async () => {
+    const { h } = hub(
+      {
+        work: { services: ['Slack'], answer: () => `${NOT_HERE} channel #x` },
+        personal: { services: ['Slack'], answer: () => `${NOT_HERE} no channel #x` },
+      },
+      ['work', 'personal'],
+    );
+    const reply = await h.route({ ask: 'x' });
+    expect(reply).toMatchObject({ ok: false, via: 'work' });
+    expect(reply.text).toBe('FAILED: personal: not found — no channel #x; work: not found — channel #x');
+    expect(reply.text).not.toContain(NOT_HERE);
+  });
+
+  it('defers on a held account when personal did not have the data', async () => {
+    const { h, holds } = hub(
+      { work: { services: ['Slack'] }, personal: { services: ['Slack'], answer: () => `${NOT_HERE} #eng` } },
+      ['work', 'personal'],
+    );
+    holds.set('work', Date.now() + 60_000);
+    const reply = await h.route({ ask: 'x', task: 't' });
+    expect(reply.ok).toBe(false);
+    expect(reply.text).toContain('"page":"defer"');
   });
 
   it('routes by service to the account that has it, once the lists are known', async () => {

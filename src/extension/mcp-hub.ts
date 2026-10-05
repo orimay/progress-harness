@@ -7,7 +7,12 @@
  * - Each account's connected services are cached on disk, refreshed from every answer and by the
  *   board's reload button, so a worker's brief can name them before any broker has run.
  * - A request goes to the first step that is not held (out of tokens) and has the service asked
- *   for. A cap met on the way is recorded like any lane's, and the next step is tried.
+ *   for, the `personal` account's steps ahead of the chain order: its broker loads far fewer
+ *   connector tools than work's (31K tokens against 243K, measured 2026-10-04). A cap met on the
+ *   way is recorded like any lane's, and the next step is tried.
+ * - The accounts see different workspaces. An answer saying the data is not in its workspace
+ *   (`NOT_HERE`) is not handed over: the next account is asked. When none has it, the worker gets
+ *   each account's reason.
  * - When nothing can answer, the reply says when the soonest account that has the service frees
  *   up, over every account and model, and hands the worker the `defer` call for that time: the
  *   task waits in the tracker, never in a sleeping worker. A signed-out account or a connector
@@ -23,6 +28,7 @@ import {
   type BrokerRequest,
   brokerPrompt,
   type BrokerSpec,
+  NOT_HERE,
 } from '../tracker/mcp-broker.ts';
 import { backendOf } from './backends/index.ts';
 import type { McpAccount } from '../shared/protocol.ts';
@@ -93,6 +99,15 @@ const SIGNED_OUT = /not logged in|please run \/login|invalid api key|oauth token
  *  the next request then starts a broker that has the new set. */
 const stepKey = (s: HubStep) =>
   `${s.profile}\0${s.model}\0${JSON.stringify([s.spec.args, s.spec.env])}`;
+
+/** The account asked first when it has the service. */
+const PERSONAL = 'personal';
+
+/** The broker's not-in-this-workspace line, anywhere in its answer; the reason after it. */
+function notHere(text: string): string | undefined {
+  const at = text.indexOf(NOT_HERE);
+  return at < 0 ? undefined : text.slice(at + NOT_HERE.length).split('\n')[0].trim() || 'not found';
+}
 
 /** Case-insensitive, either way round: "jira" finds "claude.ai Atlassian Jira". */
 function hasService(services: string[], wanted: string): boolean {
@@ -295,9 +310,16 @@ export class McpHub {
         return { ok: false, text: `FAILED: no account has "${wanted}".\n${this.listing(now)}` };
       }
     }
+    candidates = [
+      ...candidates.filter(s => s.profile === PERSONAL),
+      ...candidates.filter(s => s.profile !== PERSONAL),
+    ];
     const held: { profile: string; until: number }[] = [];
     const failed: string[] = [];
+    const missing = new Map<string, string>();
     for (const step of candidates) {
+      // Another model on the same account sees the same workspace.
+      if (missing.has(step.profile)) continue;
       if (this.isOut(step.profile)) {
         needsUser.add(signInAction(step.profile));
         continue;
@@ -311,6 +333,11 @@ export class McpHub {
       try {
         const text = await broker.ask(brokerPrompt(req));
         this.remember(step.profile, broker);
+        const reason = notHere(text);
+        if (reason !== undefined) {
+          missing.set(step.profile, reason);
+          continue;
+        }
         return { ok: !/^FAILED:/.test(text.trim()), text: text.trim(), via: step.profile };
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err);
@@ -326,9 +353,14 @@ export class McpHub {
     }
     const actions = [...needsUser];
     if (actions.length > 0) this.deps.onNeedsUser?.(actions);
+    const missingText = [...missing].map(([profile, reason]) => `${profile}: not found — ${reason}`);
     if (failed.length > 0) {
       const heldText = held.map(h => `${h.profile} until ${clockAt(h.until, now)} (out of tokens)`);
-      return { ok: false, text: `FAILED: ${[...failed, ...heldText, ...actions].join('; ')}` };
+      return { ok: false, text: `FAILED: ${[...failed, ...missingText, ...heldText, ...actions].join('; ')}` };
+    }
+    // An account still to come back may have the data: the task waits for it.
+    if (missing.size > 0 && held.length === 0 && actions.length === 0) {
+      return { ok: false, text: `FAILED: ${missingText.join('; ')}`, via: [...missing.keys()].at(-1) };
     }
     return unavailable(req, held, actions, now);
   }
