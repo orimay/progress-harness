@@ -8,7 +8,7 @@ import type {
 } from './schema.ts';
 import { cosineSimilarity, embed, embeddingText } from '../embed.ts';
 import { CONTEXT_ORPHAN_COUNTER } from './context.ts';
-import { isUnresolved, msOf, shortId } from './schema.ts';
+import { isUnresolved, msOf, ROOT_FINDING_WHERE, shortId } from './schema.ts';
 
 /**
  * Optional TaskRecord keys that must be OMITTED from CREATE when absent (NULL ≠ NONE).
@@ -2912,6 +2912,46 @@ export async function getAncestors(db: Surreal, id: RecordId<'task'>): Promise<T
   return chain;
 }
 
+/**
+ * Where a finding found during `origin` is filed. USER RULING (msg mf3yopx5oky7o3yb0rif): a finding
+ * is never a root task — it belongs to a user ticket at some depth. The nearest non-archived task
+ * on the origin's chain, the origin included; a chain archived to the top files it under the
+ * origin, which is reopened. `undefined` only when the origin no longer exists.
+ */
+export async function findingHome(
+  db: Surreal,
+  origin: RecordId<'task'>,
+): Promise<TaskRecord | undefined> {
+  const self = await getTask(db, origin);
+  if (!self) return undefined;
+  const live = [self, ...(await getAncestors(db, origin)).reverse()].find(t => t.state !== 'archived');
+  if (live) return live;
+  await setTaskState(db, self.id, 'open');
+  return (await getTask(db, origin)) ?? undefined;
+}
+
+/**
+ * Repair for trackers written before triage always nested a finding: every root task born from a
+ * parked finding moves under `findingHome` of the task it was found during and is marked a
+ * finding. Run by `applySchema` when its probe sees one; a finding whose origin is gone stays.
+ */
+export async function rehomeRootFindings(db: Surreal): Promise<void> {
+  const [rows] = await db.query<[{ id: RecordId<'task'>; origin: RecordId<'task'> }[]]>(
+    `SELECT id, messages[WHERE finding_kind != NONE][0].task_context AS origin FROM task WHERE ${ROOT_FINDING_WHERE}`,
+  );
+  for (const { id, origin } of rows ?? []) {
+    const home = await findingHome(db, origin);
+    if (!home) continue;
+    try {
+      await moveTask(db, id, home.id);
+    } catch (err) {
+      if (err instanceof CycleError) continue;
+      throw err;
+    }
+    await db.query('UPDATE $id SET finding = true', { id });
+  }
+}
+
 /** Recursive context: task + linked messages + parent task + parent messages, upward.
  * `parent` is the SAME shape, so callers can walk `ctx.parent.parent…` to the root. */
 export interface RecursiveContext {
@@ -3984,6 +4024,13 @@ export async function deleteTaskDeep(db: Surreal, id: RecordId<'task'>): Promise
     }
   }
 
+  // `message.task_context` has no REFERENCE clause: a parked finding of a deleted task would point
+  // at nothing, and its triage would have no ticket to file it under. It moves to the surviving
+  // parent; a deleted root leaves it homeless, which triage refuses to file at root.
+  await db.query('UPDATE message SET task_context = $parent WHERE task_context IN $ids', {
+    parent: self.parent ?? undefined,
+    ids: subtreeIds,
+  });
   const deleted = await deleteRecursive(db, id);
 
   // A candidate only unblocks if the delete cascade emptied its `blocked_by` entirely — it may

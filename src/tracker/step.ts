@@ -185,6 +185,7 @@ import {
   getTasksByIds,
   groupUnderNewParent,
   hasOpenQuestion,
+  findingHome,
   insertTask,
   isBlocked,
   listAcknowledgedQuestions,
@@ -3439,6 +3440,23 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   const filesRefused = filesOutsideRootRefusal(carried, state.files);
   if (filesRefused !== undefined) return filesRefused;
 
+  // USER REPORT (msg c3xp4jj7hy6nyjo94ot6): a parked finding belongs to the task it was found
+  // during — filed there as a finding, it runs before that task and before all other work. USER
+  // RULING (msg mf3yopx5oky7o3yb0rif): it NEVER lands at root. An archived origin hands it to the
+  // nearest live ancestor (`findingHome`); a finding with no task left to sit under is refused.
+  const findingOf =
+    message.finding_kind && message.task_context
+      ? await findingHome(db, message.task_context)
+      : undefined;
+  if (message.finding_kind && !findingOf) {
+    return promptError(
+      carried,
+      `msg:${msgSid} is a parked finding with no task it was found during — a finding is never filed at root.`,
+      'Link it to the user ticket it belongs to ("triage":"link","tasks":["<id>"]) or close it with "no_work": true and a "reason".',
+      '{"help":"extract"} = per-AC fields.',
+    );
+  }
+
   const tags = normalizeList(state.tags);
   const type = state.type ?? 'task';
 
@@ -3465,14 +3483,6 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   }
 
   const beforeTags = new Set((await tagFrequencies(db)).keys());
-  // USER REPORT (msg c3xp4jj7hy6nyjo94ot6): a parked finding belongs to the task it was found
-  // during — filed there as a finding, it runs before that task and before all other work. A
-  // finished task is reopened by `insertTask`; only an archived or deleted one leaves it top-level.
-  const [foundDuring] =
-    message.finding_kind && message.task_context
-      ? await getTasksByIds(db, [message.task_context.toString()])
-      : [];
-  const findingOf = foundDuring && foundDuring.state !== 'archived' ? foundDuring : undefined;
   const created = await insertTask(db, {
     ...(findingOf ? { parent: findingOf.id, finding: true } : {}),
     title: state.ask!,
@@ -11727,6 +11737,15 @@ async function runMove(db: Surreal, state: StepState): Promise<number> {
       { page: 'move', task: sid },
       `parent "${newParentId}" not found — ${sid} was NOT moved (still under ${currentParent}).`,
       'Check short id ({"page":"chain"} browses tree), or send "parent": null to move to root.',
+      '{"help":"move"} = reparent task.',
+    );
+  }
+  if (!newParent && task.finding) {
+    // USER RULING (msg mf3yopx5oky7o3yb0rif): a finding belongs to a user ticket at some depth.
+    return promptError(
+      { page: 'move', task: sid },
+      `${sid} is a finding — a finding never sits at root. It was NOT moved.`,
+      'Name the user ticket it belongs to as "parent".',
       '{"help":"move"} = reparent task.',
     );
   }

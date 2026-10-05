@@ -805,6 +805,8 @@ export async function applySchema(
   await serializeRepairs(async () => {
     await db.query(SCHEMA_REPAIRS);
     if (root) await db.query(CREATOR_BACKFILL, { root });
+    // Imported here, not at the top: tasks.ts imports this module.
+    await (await import('./tasks.ts')).rehomeRootFindings(db);
   });
 }
 
@@ -891,7 +893,10 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
          LIMIT 1)) > 0
          OR array::len((SELECT VALUE id FROM task
            WHERE state IN ['open', 'in_progress', 'feedback', 'questions', 'validating'] AND parent.state = 'done'
-           LIMIT 1)) > 0;
+           LIMIT 1)) > 0
+         -- No LIMIT here: with it this WHERE (a filter over linked messages) intermittently
+         -- matched nothing on @surrealdb/wasm while the unlimited SELECT found the row.
+         OR array::len((SELECT VALUE id FROM task WHERE ${ROOT_FINDING_WHERE})) > 0;
        -- The two marker-guarded backfills: pending exactly when their own guard would let them run.
        RETURN !(array::len((SELECT VALUE id FROM migration:linked_processed_backfill)) > 0
          OR array::len((SELECT VALUE id FROM message WHERE processed_at != NONE LIMIT 1)) > 0);
@@ -905,6 +910,14 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
     return true;
   }
 }
+
+/**
+ * A root task born from a parked finding whose origin task still exists — what
+ * `rehomeRootFindings` (db/tasks.ts) moves under the user ticket it was found during. Triage filed
+ * these top-level before the finding was always nested (USER RULING, msg mf3yopx5oky7o3yb0rif).
+ */
+export const ROOT_FINDING_WHERE =
+  'parent = NONE AND messages[WHERE finding_kind != NONE][0].task_context.id != NONE';
 
 /**
  * DDL only — no task row is written here. Split out of the old single batch so the write half
@@ -1173,6 +1186,17 @@ const SCHEMA_DDL = `
         WHERE parent = $after.id AND state IN ['open', 'in_progress', 'feedback', 'questions', 'validating']
         LIMIT 1)) > 0 THEN
       UPDATE $after.id SET state = 'open'
+    END;
+  };
+
+  -- A FINDING NEVER SITS AT ROOT. USER RULING (msg mf3yopx5oky7o3yb0rif): every finding belongs to
+  -- a user ticket at some depth. The backstop under every writer (extract, move, extend, delete):
+  -- a write that MAKES a row a root finding is refused. Only the transition — a legacy root
+  -- finding with no home left (db/tasks.ts rehomeRootFindings) stays writable.
+  DEFINE EVENT OVERWRITE task_finding_never_root ON task WHEN $after != NONE THEN {
+    IF $after.finding = true AND $after.parent = NONE
+      AND ($before = NONE OR $before.finding != true OR $before.parent != NONE) THEN
+      THROW 'a finding never sits at root: file it under the user ticket it was found during'
     END;
   };
 
