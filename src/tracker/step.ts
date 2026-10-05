@@ -9292,6 +9292,39 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
+/**
+ * USER RULING (msg zt3zxe5iilinn6qrul6l): "if I add context to task, it must go to open."
+ *
+ * Whatever the task was — done, archived, validating, deferred, held on a question — the user's
+ * note puts it back in the pool. In-progress is the one exception: it is already being worked, and
+ * `notifyRunningAgent` hands the note to that worker; flipping it would orphan the live run.
+ *
+ * An unresolved question would hold the task on 'questions' through the `task_questions_state`
+ * event, so each is SETTLED, naming the note — never answered: the note is the user's words, but
+ * not a reply to that question. Done/validating lose their per-AC checks as `state` reopening does.
+ * Returns the state it left, or undefined when nothing moved.
+ */
+async function reopenForUserContext(
+  db: Surreal,
+  task: TaskRecord,
+  noteHandle: string,
+): Promise<TaskState | undefined> {
+  const deferred = task.deferred_until !== undefined || task.deferred_on !== undefined;
+  if (task.state === 'in_progress' || (task.state === 'open' && !deferred)) return undefined;
+  for (const q of (task.questions ?? []).filter(isUnresolved))
+    await settleQuestion(
+      db,
+      task.id,
+      q.id,
+      'The user added context to the task instead of answering; the task went back to open.',
+      `note [${noteHandle}]`,
+    );
+  await setTaskState(db, task.id, 'open');
+  if (task.state === 'done' || task.state === 'validating')
+    await updateTaskFields(db, task.id, { ac_checks: undefined });
+  return task.state;
+}
+
 /** `enrich` — append a note to a task's dx_notes (context-only text, no new subtask). */
 async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
@@ -9362,6 +9395,10 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     ...(files.length > task.files.length ? { files } : {}),
     ...(state.premise === 'holds' ? { premise_at: Date.now() } : {}),
   });
+  const reopenedFrom =
+    state.fromUser === true || CLI.caller === 'user'
+      ? await reopenForUserContext(db, task, appended.handle)
+      : undefined;
   await notifyRunningAgent(
     db,
     task,
@@ -9379,6 +9416,7 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     state.fromUser === true || CLI.caller === 'supervisor',
   );
   console.log(clampVerdict(`✓ enriched ${shortId(task.id)} "${orderText(task)}".`));
+  if (reopenedFrom) console.log(`  reopened: was [${reopenedFrom}], now [open].`);
   // The handle, HERE, because not printing it is what forced an extra `show` on the caller who
   // then wanted to retire the note this one replaces (ydck9z4l71x3xmtgdros): `correct-note` and
   // `supersede-note` address notes by handle, and until now the only surface that printed one was
