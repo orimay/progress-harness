@@ -117,6 +117,14 @@ describe('the task card paints them', () => {
     expect(row).toContain("Determined by: {{ q.settledBy || '(unrecorded)' }}");
   });
 
+  it('labels "Your answer" right beside the settled-on-evidence note', () => {
+    const pair = /<div :class="ui\.settledPair\(\)">[\s\S]*?\n {16}<\/div>/.exec(row)?.[0] ?? '';
+    expect(pair).toContain('Settled on evidence — not your words');
+    expect(pair).toMatch(/Settled on evidence — not your words[\s\S]*Your answer/);
+    expect(pair).toContain('renderMarkdown(q.answer)');
+    expect(pair).toContain("'None given'");
+  });
+
   it('marks a RETRACTED answer as one not to act on, and names what stands instead', () => {
     expect(row).toContain('Your answer — retracted');
     expect(row).toContain('Replaced by: {{ q.answerRetractedTo }}');

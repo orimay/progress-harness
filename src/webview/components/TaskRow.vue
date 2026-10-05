@@ -927,6 +927,7 @@
       questionBlock: 'mt-1 border-l-2 border-zinc-700 pl-2',
       questionLabel: `${HEADING.group} mb-0.5`,
       questionEvidence: 'mt-0.5 text-[11px] text-zinc-400',
+      settledPair: 'grid grid-cols-2 gap-3',
       // The answer box for an OPEN question, styled as the card's other input (`noteRow`) rather
       // than as the queue's: it sits inside a question list inside a task card, and a box at the
       // queue's weight there would outrank the task's own controls.
@@ -1722,7 +1723,7 @@
                    stands. Colour does none of that work on its own: the pill above says
                    "answer retracted" and the replacement is named right below. -->
               <div
-                v-if="q.answer"
+                v-if="q.answer && !(q.settled && !q.answerRetractedTo)"
                 :class="ui.questionBlock()"
               >
                 <div
@@ -1763,21 +1764,46 @@
                 v-if="q.settled"
                 :class="ui.questionBlock()"
               >
-                <div
-                  :class="ui.questionLabel()"
-                  :title="QUESTION_SETTLED_TITLE"
-                >
-                  Settled on evidence — not your words
-                </div>
-                <div
-                  :class="ui.prose()"
-                  v-html="renderMarkdown(q.settled)"
-                />
-                <div
-                  :class="ui.questionEvidence()"
-                  :title="questionSettledByTitle(q.settledBy ?? '')"
-                >
-                  Determined by: {{ q.settledBy || '(unrecorded)' }}
+                <div :class="ui.settledPair()">
+                  <div>
+                    <div
+                      :class="ui.questionLabel()"
+                      :title="QUESTION_SETTLED_TITLE"
+                    >
+                      Settled on evidence — not your words
+                    </div>
+                    <div
+                      :class="ui.prose()"
+                      v-html="renderMarkdown(q.settled)"
+                    />
+                    <div
+                      :class="ui.questionEvidence()"
+                      :title="questionSettledByTitle(q.settledBy ?? '')"
+                    >
+                      Determined by: {{ q.settledBy || '(unrecorded)' }}
+                    </div>
+                  </div>
+                  <!-- Beside the settlement, so the user finds their own words without hunting
+                       (user report, 2026-10-05). A retracted answer keeps its own block above. -->
+                  <div>
+                    <div
+                      :class="ui.questionLabel()"
+                      :title="QUESTION_ANSWERED_TITLE"
+                    >
+                      Your answer
+                    </div>
+                    <div
+                      v-if="q.answer && !q.answerRetractedTo"
+                      :class="ui.prose()"
+                      v-html="renderMarkdown(q.answer)"
+                    />
+                    <div
+                      v-else
+                      :class="ui.questionEvidence()"
+                    >
+                      {{ q.answerRetractedTo ? 'Retracted — shown above' : 'None given' }}
+                    </div>
+                  </div>
                 </div>
               </div>
             </li>
