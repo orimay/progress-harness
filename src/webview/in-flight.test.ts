@@ -452,6 +452,8 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
     'toggleTag(tag)',
     'pickOrigin(c.key)',
   ],
+  // Paging the answered questions: a local ref over the list already on screen, nothing is sent.
+  'QuestionsTab.vue': ['turnPage(-1)', 'turnPage(1)'],
 };
 
 /**
