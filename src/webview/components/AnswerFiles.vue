@@ -8,6 +8,7 @@
   import {
     attachableFilesFrom,
     attachmentsFromFiles,
+    dragsFiles,
     fileBadge,
     humanSize,
     isImage,
@@ -19,8 +20,8 @@
   /**
    * THE FILES ON ONE ANSWER, before it is sent: the picker, the thumbnails and the refusal line of
    * the capture box (`TasksTab.vue`), for an answer box. The parent owns the list (`v-model`) so it
-   * can send it with the answer and put it back on a refusal, and routes its textarea's paste here
-   * through `paste`. The host hangs the files on the answered question (`attachToAnswer`).
+   * can send it with the answer and put it back on a refusal, and routes its textarea's paste and
+   * file drops here through `paste`, `dragOver` and `drop`. The host hangs the files on the answered question (`attachToAnswer`).
    */
   const files = defineModel<CaptureAttachment[]>({ required: true });
 
@@ -49,6 +50,20 @@
     await addFiles(picked);
   };
 
+  /** Files dragged onto the answer box: `dragOver` lets the drop land, `drop` attaches them. */
+  const dragOver = (e: DragEvent) => {
+    if (!dragsFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = 'copy';
+  };
+
+  const drop = async (e: DragEvent) => {
+    const picked = Array.from(e.dataTransfer?.files ?? []);
+    if (picked.length === 0) return;
+    e.preventDefault();
+    await addFiles(picked);
+  };
+
   const handlePicked = async (e: Event) => {
     const input = e.target as HTMLInputElement;
     const picked = Array.from(input.files ?? []);
@@ -64,7 +79,7 @@
   const show = (a: CaptureAttachment, index: number) =>
     openImagePreview({ name: a.name, src: previewUrl(a), alt: `Attached image ${index + 1}: ${a.name}` });
 
-  defineExpose({ paste });
+  defineExpose({ paste, dragOver, drop });
 
   const ui = tv({
     slots: {
@@ -97,7 +112,7 @@
     <button
       type="button"
       :class="ui.attach()"
-      title="Attach files to this answer — a screenshot, a log, anything the worker should read. They are stored with the answer; pasting a file into the box attaches it too."
+      title="Attach files to this answer — a screenshot, a log, anything the worker should read. They are stored with the answer; pasting or dropping a file into the box attaches it too."
       aria-label="Attach files to this answer"
       @click="inputRef?.click()"
     >

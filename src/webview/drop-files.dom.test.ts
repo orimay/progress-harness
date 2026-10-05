@@ -1,0 +1,58 @@
+// @vitest-environment happy-dom
+import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_BOARD } from '../shared/empty-board.ts';
+
+vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => undefined }));
+
+const { boardReady } = await import('./boot');
+const { default: TasksTab } = await import('./components/TasksTab.vue');
+const { default: QuestionCard } = await import('./components/QuestionCard.vue');
+
+/**
+ * USER, 2026-10-05: _"can't drag files to add"_. A file dragged off the disk onto the capture box
+ * or an answer box is attached, same as the Attach button; text dragged in is left to the box.
+ */
+const files = () => ({ types: ['Files'], files: [new File(['line one\n'], 'run.log', { type: 'text/plain' })] });
+
+/** Fires one drag event and answers whether the box took it over (`preventDefault`). */
+const drag = async (kind: 'dragOver' | 'drop', box: HTMLElement, dataTransfer: object) => {
+  const e = createEvent[kind](box, { dataTransfer });
+  await fireEvent(box, e);
+  return e.defaultPrevented;
+};
+
+const dropOn = async (box: HTMLElement) => {
+  expect(await drag('dragOver', box, files()), 'dragover must be cancelled, or the drop never lands').toBe(true);
+  expect(await drag('drop', box, files())).toBe(true);
+};
+
+const captureBox = () => {
+  boardReady.value = true;
+  render(TasksTab, { props: { snapshot: EMPTY_BOARD, send: () => undefined } });
+  return screen.getByRole('textbox', { name: /^New task/ });
+};
+
+afterEach(() => {
+  cleanup();
+  boardReady.value = false;
+});
+
+describe('dropping a file', () => {
+  it('on the capture box attaches it', async () => {
+    await dropOn(captureBox());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove run.log from this task' })).toBeTruthy());
+  });
+
+  it('on an answer box attaches it to the answer', async () => {
+    render(QuestionCard, { props: { question: { id: 'q1', taskId: 't1', ask: 'Which log?' } } });
+    await dropOn(screen.getByRole('textbox', { name: 'Your answer to this question' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Remove run.log from this answer' })).toBeTruthy(),
+    );
+  });
+
+  it('leaves a text drag to the box', async () => {
+    expect(await drag('dragOver', captureBox(), { types: ['text/plain'], files: [] })).toBe(false);
+  });
+});

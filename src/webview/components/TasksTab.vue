@@ -23,6 +23,7 @@
   import {
     attachableFilesFrom,
     attachmentsFromFiles,
+    dragsFiles,
     fileBadge,
     humanSize,
     isImage,
@@ -384,6 +385,20 @@
     const files = attachableFilesFrom(e.clipboardData);
     if (files.length === 0) return;
     // Only once a file is actually there: a text paste must reach the textarea untouched.
+    e.preventDefault();
+    await addFiles(files);
+  };
+
+  /** Files dragged onto the box: `handleDragOver` lets the drop land, `handleDrop` attaches them. */
+  const handleDragOver = (e: DragEvent) => {
+    if (!dragsFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = 'copy';
+  };
+
+  const handleDrop = async (e: DragEvent) => {
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length === 0) return;
     e.preventDefault();
     await addFiles(files);
   };
@@ -902,6 +917,8 @@
         @input="autoResize"
         @keydown="handleKeydown"
         @paste="handlePaste"
+        @dragover="handleDragOver"
+        @drop="handleDrop"
       />
       <!-- THE PICKER. A paste only reaches what is on the clipboard; the thing a worker usually
            needs — yesterday's log, the PDF of the spec — is a file on disk, and this is the only
@@ -1017,7 +1034,7 @@
       :class="ui.captureHint()"
       :title="`${chord} files the task straight away; Enter adds a line, so a longer description can be typed out first and the box grows to fit it.`"
     >
-      <b>{{ chord }}</b> files it · <b>Enter</b> starts a new line · <b>paste</b> or <b>Attach</b> adds a file for the worker to read{{ blind ? ' (images aside — no model in use can read one)' : '' }}
+      <b>{{ chord }}</b> files it · <b>Enter</b> starts a new line · <b>paste</b>, <b>drop</b> or <b>Attach</b> adds a file for the worker to read{{ blind ? ' (images aside — no model in use can read one)' : '' }}
     </div>
   </div>
 </template>

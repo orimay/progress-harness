@@ -30,6 +30,12 @@ import type { CaptureAttachment } from '../shared/protocol.ts';
  */
 export const PASTE_MAX_BYTES = 12 * 1024 * 1024;
 
+/**
+ * A drag that carries files off the disk. User 2026-10-05: _"can't drag files to add"_. Text
+ * dragged around the page carries no `Files` type, so it is left to drop into the box as words.
+ */
+export const dragsFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
 /** Every file on a clipboard, in paste order. Text pastes answer with an empty array. */
 export function attachableFilesFrom(data: DataTransfer | null | undefined): File[] {
   const items = data?.items;

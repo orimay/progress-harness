@@ -233,6 +233,8 @@
         @input="autoGrow(answerRef)"
         @keydown="handleKeydown"
         @paste="filesRef?.paste($event)"
+        @dragover="filesRef?.dragOver($event)"
+        @drop="filesRef?.drop($event)"
       />
       <button
         :class="ui.button()"

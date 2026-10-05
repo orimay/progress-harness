@@ -1728,6 +1728,8 @@
                     @input="autoGrow(answerBoxes[q.id])"
                     @keydown="e => onAnswerKeydown(e, q.id)"
                     @paste="e => answerFileBoxes[q.id]?.paste(e)"
+                    @dragover="e => answerFileBoxes[q.id]?.dragOver(e)"
+                    @drop="e => answerFileBoxes[q.id]?.drop(e)"
                   />
                   <button
                     type="button"
