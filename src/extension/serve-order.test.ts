@@ -68,7 +68,9 @@ describe('the Tasks view lists open work in the order the router serves it', () 
     }
 
     expect(served).toEqual(['urgent', 'kid-1', 'running', 'plain-old', 'plain-new', 'kid-2', 'umbrella']);
-    expect(view.find(g => g.label === 'Open')?.titles).toEqual(served);
+    // The running task heads its own group (msg:sanpyhqka2a8umzrkhe9); the rest keep the pick order.
+    expect(view.find(g => g.label === 'In progress')?.titles).toEqual(['running']);
+    expect(view.find(g => g.label === 'Open')?.titles).toEqual(served.filter(t => t !== 'running'));
     // Never picked: parked on a question the user owes, and the open work under it.
     expect(view.find(g => g.label === 'Parked')?.titles).toEqual(['parked']);
     expect(view.find(g => g.label === 'Blocked')?.titles).toEqual(['parked-kid']);

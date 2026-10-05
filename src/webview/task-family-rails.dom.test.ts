@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { h } from 'vue';
 import type { BoardTask } from '../shared/protocol.ts';
 import TaskFamily from './components/TaskFamily.vue';
-import { groupTasksForList, nestTasks } from './task-order.ts';
+import { taskTree } from './task-order.ts';
 
 /**
  * USER REPORT, 2026-10-04: "Subtasks are under task line. But subtask of a subtask is not under
@@ -20,11 +20,11 @@ const parentRef = (id: string) => ({ id, summary: `task ${id}` });
 
 afterEach(cleanup);
 
-/** Paints the one family `tasks` cut into, each row a `<p>` named by its task id. */
+/** Paints the one family `tasks` make, every branch open, each row a `<p>` named by its task id. */
 function paint(tasks: BoardTask[]): HTMLElement {
-  const [family] = nestTasks(groupTasksForList(tasks)[0].tasks);
+  const [family] = taskTree(tasks);
   const view = render(TaskFamily, {
-    props: { family },
+    props: { family, isOpen: () => true, toggle: () => undefined },
     slots: { row: ({ task: t }: { task: BoardTask }) => h('p', { 'data-id': t.id }, t.id) },
   });
   return view.container as HTMLElement;

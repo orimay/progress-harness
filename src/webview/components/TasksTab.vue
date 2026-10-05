@@ -36,7 +36,17 @@
     tagsInTasks,
     type TaskFilter,
   } from '../task-filter';
-  import { groupTasksForList, moveIntent, moveNeighbour, nestTasks, withDoneSubtasks } from '../task-order';
+  import {
+    flattenTree,
+    groupTasksForList,
+    holdsInProgress,
+    holdsTask,
+    moveIntent,
+    moveNeighbour,
+    taskTree,
+    withDoneSubtasks,
+    type TaskFamily as Family,
+  } from '../task-order';
   import { anyLaneCanSee } from '../useBoard';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import InboxMessageCard from './InboxMessageCard.vue';
@@ -127,11 +137,31 @@
   // the group a task belongs to are still `task-order.ts`'s answer and cannot drift from it.
   const taskGroups = computed(() => filterTaskGroups(allGroups.value, filter.value));
 
-  // The flat list the arrows are computed against IS the painted groups read in order: derived
-  // from them rather than sorted a second time, so the two can never answer differently. Under a
+  // ONE TREE over every painted row (msg:sanpyhqka2a8umzrkhe9): a blocked subtask stays under the
+  // running task it holds up instead of leaving for a section of its own — see `taskTree`.
+  const tree = computed(() => taskTree(taskGroups.value.flatMap(g => g.tasks)));
+
+  // The flat list the arrows are computed against IS the painted tree read top to bottom: derived
+  // from it rather than sorted a second time, so the two can never answer differently. Under a
   // filter that means the arrows anchor on the VISIBLE neighbour — which is the honest instruction,
   // since `moveIntent` sends "land before/after that task" and never a number.
-  const sortedTasks = computed(() => taskGroups.value.flatMap(g => g.tasks));
+  const sortedTasks = computed(() => flattenTree(tree.value));
+
+  /**
+   * WHICH BRANCHES ARE OPEN (msg:sanpyhqka2a8umzrkhe9): "keep them hidden by default, except the in
+   * progress one". A branch also opens on its own when it holds the task a link sent the reader to,
+   * or while a filter is on — a match folded away in a closed branch reads as no match. A press on
+   * the chevron overrides the default for that branch until the tab is reloaded.
+   */
+  const opened = ref<Record<string, boolean>>({});
+  const isOpen = (f: Family): boolean =>
+    opened.value[f.root.id] ??
+    (holdsInProgress(f) ||
+      (!!focusedTaskId.value && holdsTask(f, focusedTaskId.value)) ||
+      filterActive.value);
+  const toggle = (f: Family) => {
+    opened.value = { ...opened.value, [f.root.id]: !isOpen(f) };
+  };
 
   /**
    * One chip per state group the tracker actually holds, carrying how many of its tasks survive
@@ -746,40 +776,29 @@
       </button>
     </div>
 
-    <!-- ONE HEADING PER RUN OF ROWS SHARING A STATE, with the number of tasks under it. The list was
-         sorted into these six groups all along and painted as one undifferentiated column, so
-         finished work sat among work that is ready to pick up — and an arrow that goes dead at a
-         group edge looked broken, because nothing on screen drew the edge it stops at.
+    <!-- ONE TREE, NOT ONE SECTION PER STATE (msg:sanpyhqka2a8umzrkhe9). Trees holding in-progress
+         work come first, then open, blocked, parked, checking and done (`taskTree`); the filter chips
+         carry the per-state counts. A blocked subtask sits under the running task it holds up, so
+         the reader sees why that task is not moving.
 
-         `focused` is the task a link on another tab sent the reader to: it opens expanded and
-         scrolls itself into view, so following a worker's task never lands on a closed row halfway
-         down a long list. -->
+         `focused` is the task a link on another tab sent the reader to: its branch opens, and the
+         row opens expanded and scrolls itself into view, so following a worker's task never lands
+         on a closed row halfway down a long list. -->
     <section
-      v-for="g in taskGroups"
-      :key="g.key"
+      v-if="sortedTasks.length > 0"
       :class="ui.group()"
-      :aria-label="`${g.label} — ${g.tasks.length} task${g.tasks.length === 1 ? '' : 's'}`"
+      :aria-label="`Tasks — ${sortedTasks.length}`"
     >
-      <h2
-        :class="ui.groupHead()"
-        :title="g.title"
-      >
-        {{ g.label }}
-        <span
-          :class="ui.groupCount()"
-          aria-hidden="true"
-          >{{ g.tasks.length }}</span
-        >
-      </h2>
-      <!-- ONE BLOCK PER FAMILY: a task and the subtasks served right before it, indented on a rail
-           ABOVE it — the router finishes the children first, so the parent closes its block.
-           Families stand further apart than the rows inside one, so what belongs together reads as
-           one thing before any chip is read. -->
+      <!-- ONE BLOCK PER FAMILY: a task with its subtasks on a rail UNDER it, folded behind the
+           chevron unless the branch holds work in progress. Families stand further apart than the
+           rows inside one, so what belongs together reads as one thing before any chip is read. -->
       <div :class="ui.families()">
         <TaskFamily
-          v-for="f in withDoneSubtasks(nestTasks(g.tasks), doneSubtasks)"
+          v-for="f in withDoneSubtasks(tree, doneSubtasks)"
           :key="f.root.id"
           :family="f"
+          :is-open="isOpen"
+          :toggle="toggle"
         >
           <template #row="{ task }">
             <TaskRow

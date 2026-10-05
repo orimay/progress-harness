@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from '@testing-library/vue';
+import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import type { BoardSnapshot } from '../shared/protocol.ts';
@@ -60,12 +60,18 @@ describe('done subtasks on the Tasks tab', () => {
     });
     await nextTick();
 
+    // No task in this branch is running, so it starts folded (msg:sanpyhqka2a8umzrkhe9).
+    expect(screen.queryByRole('group', { name: 'Subtasks of Ship the release' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand 2 subtasks of Ship the release' }));
+
     const rail = screen.getByRole('group', { name: 'Subtasks of Ship the release' });
     const open = card('Write the changelog');
     const done = card('Bump the version');
     expect(rail.contains(open)).toBe(true);
     expect(rail.contains(done)).toBe(true);
     expect(rail.contains(card('Ship the release'))).toBe(false);
+    // Done goes to the end of the rail, out of the way of the open work.
+    expect(open.compareDocumentPosition(done) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Expand task: Old unrelated work/ })).toBeNull();
 
     // The done marker: its state pill reads done and the card steps back; the open one has neither.

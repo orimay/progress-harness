@@ -84,7 +84,9 @@ describe('the board lists a triaged finding before older unstarted work', () => 
     });
     if (!out.includes('AC 1 resolved')) throw new Error(`extract printed no receipt:\n${out}`);
 
+    // The ongoing task heads its own In progress group (msg:sanpyhqka2a8umzrkhe9); among the open
+    // work the finding still comes first.
     const open = await openTitles();
-    expect(open).toEqual(['Finding', 'Ongoing', 'Older']);
+    expect(open).toEqual(['Finding', 'Older']);
   });
 });

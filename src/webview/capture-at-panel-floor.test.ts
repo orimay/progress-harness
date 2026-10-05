@@ -23,7 +23,7 @@ const template = source.slice(source.indexOf('<template>'));
 
 describe('the Tasks-tab capture box', () => {
   it('is painted after the task list, not before it', () => {
-    const list = template.indexOf('v-for="g in taskGroups"');
+    const list = template.indexOf('v-for="f in withDoneSubtasks(tree');
     const box = template.indexOf('aria-label="New task');
     expect(list).toBeGreaterThan(-1);
     expect(box).toBeGreaterThan(-1);

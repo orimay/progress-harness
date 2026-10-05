@@ -413,6 +413,8 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // Closing a context note's edit box writes nothing; Edit, Save and Remove report their writes.
   // Opening a parent, subtask or linked task only moves the view to that task on the Tasks tab
   // (`nav.ts`).
+  // Folding a branch is view state kept in the tab: nothing crosses to the host.
+  'TaskFamily.vue': ['toggle(family)'],
   'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)', 'openTask(link.id)'],
   // Folding a section of an open task card: a view setting, nothing is sent.
   'CollapsibleSection.vue': ['open = !open'],

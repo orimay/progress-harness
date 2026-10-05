@@ -9,55 +9,62 @@ import type { BoardTask, WebviewIntent } from '../shared/protocol.ts';
  * instruction if the same function decided both.
  */
 
-/** State first, because that is the order the lane serves work in. Equal numbers = one group. */
+/**
+ * State first, because that is the order the reader asks in (msg:sanpyhqka2a8umzrkhe9): "in
+ * progress -> open -> blocked -> done". Questions and checking sit between blocked and done: both
+ * wait on someone else, and checking is one step from done. Equal numbers = one group.
+ */
 const STATE_ORDER: Record<string, number> = {
-  validating: 1,
-  in_progress: 2,
+  in_progress: 1,
   open: 2,
   blocked: 3,
   questions: 4,
   feedback: 4,
-  done: 5,
-  archived: 5,
+  validating: 5,
+  done: 6,
+  archived: 6,
 };
 
 export function taskGroup(t: BoardTask): number {
   // Open, but out of the router's reach until a question, a defer or an ancestor's hold resolves:
-  // it is not the next work, whatever its raw state says.
-  if (t.held) return STATE_ORDER.blocked;
-  return STATE_ORDER[t.stateRaw ?? t.state] ?? 6;
+  // it is not the next work, whatever its raw state says. A running task stays in progress — a
+  // worker is on it, whatever its subtasks wait on.
+  if (t.held && (t.stateRaw ?? t.state) !== 'in_progress') return STATE_ORDER.blocked;
+  return STATE_ORDER[t.stateRaw ?? t.state] ?? 7;
 }
 
 /**
- * THE NAME A GROUP IS PAINTED UNDER, and the sentence that explains it — one entry per NUMBER in
- * `STATE_ORDER`, not one per state.
+ * THE NAME A GROUP IS CALLED BY on the filter chips, and the sentence that explains it — one entry
+ * per NUMBER in `STATE_ORDER`, not one per state.
  *
  * Keyed by the group number because that is the only cut a reader can act on: `questions` and
- * `feedback` are one group, `done` and `archived` are another, and a heading drawn between two
- * states that share a number would promise a boundary the arrows do not stop at. Here rather than
- * with the pill vocabulary in `useBoard.ts` for the same reason the sort and the arrows live
- * together: whoever changes the cut has to change the name in the same edit.
+ * `feedback` are one group, `done` and `archived` are another, and a chip drawn between two states
+ * that share a number would promise a boundary the arrows do not stop at. Here rather than with the
+ * pill vocabulary in `useBoard.ts` for the same reason the sort and the arrows live together:
+ * whoever changes the cut has to change the name in the same edit.
  */
 const GROUP_LABEL: Record<number, string> = {
-  1: 'Checking',
+  1: 'In progress',
   2: 'Open',
   3: 'Blocked',
   4: 'Parked',
-  5: 'Done',
-  6: 'Other',
+  5: 'Checking',
+  6: 'Done',
+  7: 'Other',
 };
 
-/** Why the arrows stop here is said on EVERY heading: an arrow that goes dead at a group edge is
- *  the complaint this grouping exists to answer, and the edge is now a thing on screen to hover. */
-const WITHIN_GROUP = 'Reorder arrows move a task within its own group only.';
+/** Why the arrows stop where they do is said on every chip: an arrow that goes dead next to a row
+ *  in another state is the complaint the grouping exists to answer. */
+const WITHIN_GROUP = 'Reorder arrows move a task among its siblings in the same state only.';
 
 const GROUP_TITLE: Record<number, string> = {
-  1: `Its own worker called it finished — the validate lane is checking that independently, and it can still come back. ${WITHIN_GROUP}`,
-  2: `Being worked on now, or ready to pick up with nothing in its way, in the order the router serves them — a running task sits in its tree place, and the state pill on each row says which. ${WITHIN_GROUP}`,
+  1: `A worker is on it now. ${WITHIN_GROUP}`,
+  2: `Ready to pick up with nothing in its way, in the order the router serves them. ${WITHIN_GROUP}`,
   3: `Cannot proceed — waiting on another task to finish or on a condition being met. ${WITHIN_GROUP}`,
   4: `Waiting on the user: a question to answer, or feedback owed before the work goes on. ${WITHIN_GROUP}`,
-  5: `Finished and verified, and anything archived out of the active list. ${WITHIN_GROUP}`,
-  6: `In a state this board has no ordering rule for, so it is served last. ${WITHIN_GROUP}`,
+  5: `Its own worker called it finished — the validate lane is checking that independently, and it can still come back. ${WITHIN_GROUP}`,
+  6: `Finished and verified, and anything archived out of the active list. ${WITHIN_GROUP}`,
+  7: `In a state this board has no ordering rule for, so it is served last. ${WITHIN_GROUP}`,
 };
 
 /** One run of rows sharing a state group, with the words its heading is painted from. */
@@ -94,11 +101,11 @@ export function groupTasksForList(tasks: readonly BoardTask[]): TaskGroup[] {
 }
 
 /**
- * One row and the families of its subtasks, drawn nested ABOVE it, each on its own rail inside
- * this one — so every level of the tree reads as its own block. `depth` is the steps from `root`
- * up to the row it nests under: 1 for a direct child, more when the parent between them was served
- * apart from it (the gap is drawn as that many rails, so the row still sits at its true level);
- * 0 for a top-level family.
+ * One row and the families of its subtasks, drawn nested UNDER it, each on its own rail inside this
+ * one — so every level of the tree reads as its own block. `depth` is the steps from `root` up to
+ * the row it nests under: 1 for a direct child, more when the parent between them is not painted
+ * (the gap is drawn as that many rails, so the row still sits at its true level); 0 for a
+ * top-level family.
  */
 export interface TaskFamily {
   root: BoardTask;
@@ -107,17 +114,19 @@ export interface TaskFamily {
 }
 
 /**
- * THE PAINTED GROUP CUT INTO FAMILIES — what the tab spaces apart — WITHOUT MOVING A ROW.
+ * THE TASKS TAB'S ONE TREE (msg:sanpyhqka2a8umzrkhe9): "I can't see why the current task is not
+ * progressing, since blocked subitems are moved out to a separate list".
  *
- * The router serves a parent after its children, so a family reads as its subtasks followed by the
- * parent that closes it. A row joins the family of the next row only when that row is its ancestor
- * in the same list and same group; a child served apart from its family (waiting on a blocker
- * elsewhere, or with its parent in another group) stays a top-level row at its served place. Read
- * off the list it is given (the filtered one): a row whose parent is not in it (done, or hidden by
- * a filter) nests under the nearest ancestor that is, as many rails deep as the levels between
- * them, and is a root of its own when none is.
+ * Every row nests under its nearest ancestor in `tasks`, WHATEVER STATE EITHER IS IN, so a blocked
+ * subtask stays under the running task it holds up. A row whose parent is not in the list (done, or
+ * hidden by a filter) nests under the nearest ancestor that is, as many rails deep as the levels
+ * between them, and is a root of its own when none is.
+ *
+ * Siblings, roots included, are ordered by the first `sortTasksForList` place anywhere in their
+ * subtree: a tree holding in-progress work comes before one that is only open, and so on down to
+ * done, with the router's serve order inside each state.
  */
-export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
+export function taskTree(tasks: readonly BoardTask[]): TaskFamily[] {
   const byId = new Map(tasks.map(t => [t.id, t]));
   /** `t`'s ancestors, parent first. The board ships the whole chain (`ancestors`); a row without
    *  one walks the parents in this list. */
@@ -127,41 +136,58 @@ export function nestTasks(tasks: readonly BoardTask[]): TaskFamily[] {
     for (let p = t.parent; p && chain.length <= tasks.length; p = byId.get(p.id)?.parent) chain.push(p.id);
     return chain;
   };
-  /** Steps from `t` up to `ancestor` — hidden levels between them included — or undefined when
-   *  `ancestor` is not on its chain or sits in another group. */
-  const depthUnder = (t: BoardTask, ancestor: BoardTask): number | undefined => {
-    if (taskGroup(ancestor) !== taskGroup(t)) return undefined;
-    const at = chainOf(t).indexOf(ancestor.id);
-    return at < 0 ? undefined : at + 1;
-  };
-  const families: TaskFamily[] = [];
-  for (const task of tasks) {
-    const children: TaskFamily[] = [];
-    for (let last = families.at(-1); last; last = families.at(-1)) {
-      const depth = depthUnder(last.root, task);
-      if (depth === undefined) break;
-      families.pop();
-      children.unshift({ ...last, depth });
+  const place = new Map(sortTasksForList(tasks).map((t, i) => [t.id, i]));
+  const nodes = new Map(tasks.map(t => [t.id, { root: t, depth: 0, children: [] as TaskFamily[] }]));
+  const roots: TaskFamily[] = [];
+  for (const node of nodes.values()) {
+    const chain = chainOf(node.root);
+    const at = chain.findIndex(id => nodes.has(id));
+    if (at < 0) roots.push(node);
+    else {
+      node.depth = at + 1;
+      nodes.get(chain[at])!.children.push(node);
     }
-    families.push({ root: task, depth: 0, children });
   }
-  return families;
+  const first = (f: TaskFamily): number =>
+    Math.min(place.get(f.root.id)!, ...f.children.map(first));
+  const order = (fs: TaskFamily[]): TaskFamily[] => {
+    for (const f of fs) order(f.children);
+    const key = new Map(fs.map(f => [f, first(f)]));
+    return fs.sort((a, b) => key.get(a)! - key.get(b)!);
+  };
+  return order(roots);
+}
+
+/** The tree read top to bottom, a parent before its subtasks — the order the rows are painted in,
+ *  and so the list the reorder arrows are computed against. */
+export function flattenTree(families: readonly TaskFamily[]): BoardTask[] {
+  return families.flatMap(f => [f.root, ...flattenTree(f.children)]);
+}
+
+/** Whether `f` or any task under it is being worked on now — such a branch is painted open. */
+export function holdsInProgress(f: TaskFamily): boolean {
+  return (f.root.stateRaw ?? f.root.state) === 'in_progress' || f.children.some(holdsInProgress);
+}
+
+/** Whether task `id` is `f` or under it. */
+export function holdsTask(f: TaskFamily, id: string): boolean {
+  return f.root.id === id || f.children.some(c => holdsTask(c, id));
 }
 
 /**
  * DONE SUBTASKS UNDER THE TASK THEY BELONG TO (msg:aoj9qpztfo307y3qcecy): "tasks should also list
  * subtasks that were done (but it must be clear they are done)". The live list carries no done
  * task, so each one in `done` is hung on the rail of the family whose row is its parent — at the
- * TOP of that rail, since it finished before the open subtasks under it — with its own done
- * subtasks under it in turn. A done task whose parent is not painted is left out. The row marks
- * itself done (`TaskRow`'s `settled`).
+ * END of that rail, where done sorts in the tree (msg:sanpyhqka2a8umzrkhe9: done goes last "to not
+ * stand in the way") — with its own done subtasks under it in turn. A done task whose parent is not
+ * painted is left out. The row marks itself done (`TaskRow`'s `settled`).
  */
 export function withDoneSubtasks(families: readonly TaskFamily[], done: readonly BoardTask[]): TaskFamily[] {
   const doneUnder = (id: string): TaskFamily[] =>
     done.filter(d => d.parent?.id === id).map(d => ({ root: d, depth: 1, children: doneUnder(d.id) }));
   const hang = (f: TaskFamily): TaskFamily => ({
     ...f,
-    children: [...doneUnder(f.root.id), ...f.children.map(hang)],
+    children: [...f.children.map(hang), ...doneUnder(f.root.id)],
   });
   return families.map(hang);
 }
@@ -189,8 +215,9 @@ export function sortTasksForList(tasks: readonly BoardTask[]): BoardTask[] {
 /**
  * The row a move would land next to: the nearest SIBLING in the painted list — same state group,
  * same `parent`. Siblings are the only rows the router orders against each other (`sortSiblings`),
- * so a placement next to anything else is one nothing honours; past the first or last sibling there
- * is no neighbour and the arrow is offered disabled rather than offered and then undone.
+ * so a placement next to anything else is one nothing honours; past the first or last sibling, or at
+ * a sibling in another state, there is no neighbour and the arrow is offered disabled rather than
+ * offered and then undone. Rows between two siblings (a subtree in the tree) are stepped over.
  *
  * `far` = the FARTHEST sibling that way instead of the nearest: the anchor of a move all the way to
  * the top or bottom of the group.
@@ -206,8 +233,8 @@ export function moveNeighbour(
   let found: BoardTask | undefined;
   for (let j = i + step; j >= 0 && j < sorted.length; j += step) {
     const next = sorted[j];
-    if (taskGroup(next) !== taskGroup(task)) break;
     if (next.parent?.id !== task.parent?.id) continue;
+    if (taskGroup(next) !== taskGroup(task)) break;
     found = next;
     if (!far) break;
   }
