@@ -147,7 +147,10 @@ describe('a worker whose session grows past the caps', () => {
       hard: CONTEXT_HARD_CAP,
     });
     const log = readFileSync(join(root, '.guide', 'harness.log'), 'utf8');
-    expect(log).toContain('context cap: worker task on task:long at 110K tokens (soft cap 100K)');
+    const soft = CONTEXT_SOFT_CAP / 1000;
+    expect(log).toContain(
+      `context cap: worker task on task:long at ${soft + 10}K tokens (soft cap ${soft}K)`,
+    );
     expect(log).toContain(
       'context cap: worker task on task:long at 170K tokens (hard cap 160K) — stopped; the next worker starts a fresh session from the work log',
     );
