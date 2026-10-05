@@ -46,8 +46,9 @@
 
   const submit = () => {
     const text = answer.value.trim();
-    if (!text) return;
     const sent = files.value;
+    // Files alone are an answer too; the host names them as its words.
+    if (!text && sent.length === 0) return;
     emit('answer', {
       questionId: props.question.id,
       taskId: props.question.taskId,

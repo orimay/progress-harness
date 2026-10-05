@@ -9,11 +9,13 @@ import {
   attachmentListing,
   attachmentsForMessage,
   attachmentsForTask,
+  answerWords,
   attachToAnswer,
   captureAttachments,
   describeAttachment,
   insertAttachment,
 } from './db/attachments.ts';
+import { readBoard } from './db/board-read.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertMessage } from './db/messages.ts';
 import { insertTask } from './db/tasks.ts';
@@ -150,6 +152,58 @@ describe('the show page tells a reader what came with the ask', () => {
     const text = (await step({ page: 'show', task: shortId(task.id) })).out.join('\n');
     expect(text).toContain(`att:${shortId(stored.id)}`);
     expect(text).toContain('answer.png');
+  });
+
+  /**
+   * USER, 2026-10-05: _"can't send message (answer question) with only files attached, text is
+   * required"_. Replays the host's `parkAnswer`: the `answer` page with `answerWords`, then
+   * `attachToAnswer`.
+   */
+  describe('an answer of files alone', () => {
+    const files = [{ name: 'layout.png', mime: 'image/png', data: PNG_1PX }];
+    const parked = async () => {
+      const task = await insertTask(
+        db,
+        { title: 'which layout?', summary: 'pick a layout' },
+        { embedding: ZERO_EMBEDDING },
+      );
+      await step({
+        page: 'question',
+        task: shortId(task.id),
+        ask: 'which layout?',
+        verify: 'the user picked one',
+        summary: 'which layout',
+      });
+      const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+      return { task, questionId: rows[0].questions?.[0].id ?? '' };
+    };
+    const answer = async (task: TaskRecord, questionId: string, text: string, sent: typeof files) => {
+      await step({ page: 'answer', task: shortId(task.id), question: questionId, answer: answerWords(text, sent) });
+      const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+      return rows[0];
+    };
+
+    it('answers the question and stores the files on it, listed by the CLI and the board', async () => {
+      const { task, questionId } = await parked();
+      const row = await answer(task, questionId, '  ', files);
+      expect(row.questions?.[0].answer).toBe('Answered with attached file(s): layout.png');
+      const [stored] = await attachToAnswer(db, task.id, questionId, files);
+
+      const [after] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+      // `guide attachment list <task>` prints `attachmentListing(attachmentsForTask(...))`.
+      const listing = attachmentListing(await attachmentsForTask(db, after[0]));
+      expect(listing).toContain(`att:${shortId(stored.id)}`);
+      expect(listing).toContain('layout.png');
+      const board = (await readBoard(db)).attachments.get(task.id.toString());
+      expect(board?.map(r => shortId(r.id))).toEqual([shortId(stored.id)]);
+    });
+
+    it('still records nothing when there are neither words nor files', async () => {
+      const { task, questionId } = await parked();
+      expect(answerWords('  ', [])).toBe('');
+      const row = await answer(task, questionId, '  ', []);
+      expect(row.questions?.[0].answer).toBeUndefined();
+    });
   });
 
   it('refuses to attach to a question the task does not have', async () => {

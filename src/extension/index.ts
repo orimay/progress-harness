@@ -35,6 +35,7 @@ import {
   attachmentsForMessage,
   attachmentsForTask,
   attachmentBySid,
+  answerWords,
   attachToAnswer,
   cliInvocation,
   describeAttachment,
@@ -4107,7 +4108,7 @@ async function parkAnswer(
     page: 'answer',
     task: taskId,
     question: questionId,
-    answer,
+    answer: answerWords(answer, attachments),
   });
   await runGuide(['step', payload], { root: s.root, timeoutMs: 30_000 });
   // The answer already landed, so a file that fails to store is reported, never a lost answer.

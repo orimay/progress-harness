@@ -151,6 +151,17 @@ export async function attachToAnswer(
   return rows;
 }
 
+/**
+ * The words an answer is recorded with. Files alone are an answer (user, 2026-10-05: _"can't send
+ * message (answer question) with only files attached"_), but the `answer` page refuses empty
+ * words, so a files-only answer is recorded as the names of what it attached.
+ */
+export function answerWords(answer: string, files: { name: string }[]): string {
+  const words = answer.trim();
+  if (words !== '' || files.length === 0) return words;
+  return `Answered with attached file(s): ${files.map(f => f.name).join(', ')}`;
+}
+
 /** Every file the user attached to an answer on this task, in question order. */
 function answerAttachmentRefs(task: TaskRecord): RecordId<'attachment'>[] {
   return (task.questions ?? []).flatMap(q => q.attachments ?? []);

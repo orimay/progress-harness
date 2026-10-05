@@ -52,6 +52,21 @@ describe('dropping a file', () => {
     );
   });
 
+  /** USER, 2026-10-05: _"can't send message (answer question) with only files attached"_. */
+  it('sends an answer of files alone, and nothing when the box is empty', async () => {
+    const { emitted } = render(QuestionCard, { props: { question: { id: 'q1', taskId: 't1', ask: 'Which log?' } } });
+    const answer = screen.getByRole('button', { name: /^Answer/ });
+    await fireEvent.click(answer);
+    expect(emitted().answer).toBeUndefined();
+
+    await dropOn(screen.getByRole('textbox', { name: 'Your answer to this question' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove run.log from this answer' })).toBeTruthy());
+    await fireEvent.click(answer);
+    const [[sent]] = emitted().answer as [[{ answer: string; attachments: { name: string }[] }]];
+    expect(sent.answer).toBe('');
+    expect(sent.attachments.map(f => f.name)).toEqual(['run.log']);
+  });
+
   it('leaves a text drag to the box', async () => {
     expect(await drag('dragOver', captureBox(), { types: ['text/plain'], files: [] })).toBe(false);
   });

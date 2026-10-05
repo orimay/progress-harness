@@ -26,6 +26,11 @@ describe('parkAnswer -> the folder the answer was typed in', () => {
     expect(fn).not.toContain('activeSession()');
   });
 
+  it('records a files-only answer as the names of its files', () => {
+    const fn = body('async function parkAnswer(', '\n}\n');
+    expect(fn).toContain('answer: answerWords(answer, attachments)');
+  });
+
   it('marks a task the tracker does not hold, so the board keeps it off the banner', () => {
     const handled = body('async function handleIntent(', '\n}\n');
     expect(handled).toContain("type: 'intentFailed', id: msg.id, message, taskGone: true");

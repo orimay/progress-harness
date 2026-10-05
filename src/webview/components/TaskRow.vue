@@ -358,8 +358,9 @@
   const answerBusy = (questionId: string) => isBusy(controlKey('parkAnswer', questionId));
   const sendAnswer = (questionId: string) => {
     const text = (answerDrafts.value[questionId] ?? '').trim();
-    if (!text) return;
     const files = answerFiles.value[questionId] ?? [];
+    // Files alone are an answer too; the host names them as its words.
+    if (!text && files.length === 0) return;
     // `restore` puts the words back in THIS box if the host refuses them — the same contract the
     // question card on the queue has, so a refusal never costs the user what they typed.
     sendTyped(
