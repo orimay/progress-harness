@@ -72,6 +72,25 @@ describe('openTask on the Tasks tab', () => {
     expect(last?.arg).toMatchObject({ block: 'start' });
   });
 
+  // msg:y70wdv12v1cyc8l8vkrh: a blue ring with no reason on it reads as a bug. The ringed card says
+  // why, and the ring means nothing but "a link opened this".
+  it('labels the blue-ringed card as opened from a link, and rings no other card', async () => {
+    openTask('live2');
+    await nextTick();
+    await nextTick();
+
+    const cards = Array.from(document.querySelectorAll('article'));
+    const ringed = cards.filter(c => c.className.includes('border-sky-500'));
+    expect(ringed).toHaveLength(1);
+    expect(ringed[0]?.contains(header('Write the docs') ?? null)).toBe(true);
+    const pill = within(ringed[0] as HTMLElement).getByText('from link');
+    expect(pill.getAttribute('title')).toMatch(/Opened from a link .* ringed blue/);
+    expect(header('Write the docs')?.getAttribute('aria-label')).toContain('Opened from a link');
+
+    const other = cards.find(c => c.contains(header('Fix the login bug') ?? null)) as HTMLElement;
+    expect(within(other).queryByText('from link')).toBeNull();
+  });
+
   const offList: [string, BoardTask][] = [
     ['done', { id: 'done1', ask: 'Rename a helper', state: 'done', stateRaw: 'done', origin: 'claude' }],
     ['archived', { id: 'arch1', ask: 'Old umbrella', state: 'done', stateRaw: 'archived', origin: 'claude' }],

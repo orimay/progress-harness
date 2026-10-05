@@ -340,6 +340,10 @@ export function priorityTitle(priority: string): string {
 export const FINDING_TITLE =
   'Finding — filed while its parent task was worked. Served before the parent’s other subtasks, then the parent, then other work.';
 
+/** Why a card is ringed blue: the ring marks the task a link opened, and nothing else. */
+export const FOCUSED_TITLE =
+  'Opened from a link — that is why this card is ringed blue. The ring goes when you switch tabs.';
+
 export function linkedTitle(linked: number): string {
   return `${linked} linked item${linked === 1 ? '' : 's'} — messages or other tasks this one was filed from or refers to.`;
 }

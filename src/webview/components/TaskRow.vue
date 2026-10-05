@@ -58,6 +58,7 @@
     noteRetiredTitle,
     NOTES_TITLE,
     FINDING_TITLE,
+    FOCUSED_TITLE,
     notesCountTitle,
     originTitle,
     parentTitle,
@@ -853,6 +854,7 @@
 
   const headerLabel = computed(() => {
     const said = [`${open.value ? 'Collapse' : 'Expand'} task: ${titleText}`];
+    if (props.focused) said.push('Opened from a link');
     if (props.task.origin)
       said.push(
         props.task.origin === 'user' ? 'From your message' : 'From Harness',
@@ -1241,6 +1243,14 @@
                 :class="ui.pill({ tone: 'question' })"
                 :title="FINDING_TITLE"
                 >finding</span
+              >
+              <!-- THE BLUE RING SAYS WHY (msg:y70wdv12v1cyc8l8vkrh): it is kept across reloads, so
+                   the reader may not remember following the link that set it. -->
+              <span
+                v-if="props.focused"
+                :class="ui.pill({ tone: 'open' })"
+                :title="FOCUSED_TITLE"
+                >from link</span
               >
               <!-- WHO THIS CAME FROM: a quiet glyph, not a pill — it must never compete with the state
                    pill or the title. Its words are in the header's aria-label. -->
