@@ -169,6 +169,21 @@ export function holdsInProgress(f: TaskFamily): boolean {
   return (f.root.stateRaw ?? f.root.state) === 'in_progress' || f.children.some(holdsInProgress);
 }
 
+function holdsBlocked(f: TaskFamily): boolean {
+  return taskGroup(f.root) === STATE_ORDER.blocked || f.children.some(holdsBlocked);
+}
+
+/**
+ * WHAT A BRANCH'S CHEVRON SAYS IS INSIDE IT (msg:zitcru2k9c08l2c2y5dc): "highlight the arrow that
+ * expands the list if it has the running task inside. And if it has blockers and not running inside,
+ * then make it yellow". Subtasks only: the row's own pill already says its state.
+ */
+export function branchTone(f: TaskFamily): 'active' | 'blocked' | undefined {
+  if (f.children.some(holdsInProgress)) return 'active';
+  if (f.children.some(holdsBlocked)) return 'blocked';
+  return undefined;
+}
+
 /** Whether task `id` is `f` or under it. */
 export function holdsTask(f: TaskFamily, id: string): boolean {
   return f.root.id === id || f.children.some(c => holdsTask(c, id));

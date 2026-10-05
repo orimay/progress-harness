@@ -1,7 +1,8 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import type { BoardTask } from '../../shared/protocol';
-  import type { TaskFamily as Family } from '../task-order';
+  import { STATUS_TEXT } from '../status-palette';
+  import { branchTone, type TaskFamily as Family } from '../task-order';
 
   /**
    * ONE ROW AND ITS SUBTASKS, EACH LEVEL ON ITS OWN RAIL.
@@ -36,6 +37,13 @@
       // levels apart — and a 360px sidebar loses only 22px per level.
       rail: 'ml-3 pl-2.5 border-l-2 border-zinc-700 space-y-1',
     },
+    variants: {
+      // `branchTone`: green while a subtask runs, yellow while only blocked ones wait inside.
+      tone: {
+        active: { chevron: `${STATUS_TEXT.active} font-bold` },
+        blocked: { chevron: STATUS_TEXT.blocked },
+      },
+    },
   })();
 
   const titleOf = (t: BoardTask): string => t.summary ?? t.ask;
@@ -64,7 +72,7 @@
       <button
         v-if="family.children.length > 0"
         type="button"
-        :class="[ui.chevron(), ui.toggle()]"
+        :class="[ui.chevron({ tone: branchTone(family) }), ui.toggle()]"
         :aria-expanded="isOpen(family)"
         :aria-label="`${isOpen(family) ? 'Collapse' : 'Expand'} ${family.children.length} subtasks of ${titleOf(family.root)}`"
         :title="`${isOpen(family) ? 'Collapse' : 'Expand'} ${family.children.length} subtasks of ${titleOf(family.root)}`"
