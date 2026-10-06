@@ -32,6 +32,8 @@ describe('own blocks on the startup line', () => {
     expect(max).toBeGreaterThanOrEqual(60);
     expect(max).toBeLessThan(300);
     expect(line).toMatch(/event loop delay max \d+ ms/);
+    // The longest own block is named: the timer that ran it and the function the profile caught in it.
+    expect(line).toMatch(/max block \d+ ms in Timeout — self .*; own frame busy startup-timing\.test\.ts:\d+ \d+ ms/);
   });
 
   it('keeps its total under the wall time when the meter starts inside a callback', async () => {

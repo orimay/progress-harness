@@ -14,8 +14,15 @@
  * `ownTime` — activation, view resolve, webview messages — and every timer, promise and I/O
  * callback descending from it) is timed from start to return. Callbacks VS Code calls on us that
  * do not go through `ownTime` are not counted.
+ *
+ * THE LONGEST OWN BLOCK IS NAMED. A count says one callback held the host 0.8–1.7 s (2026-10-05/06)
+ * but not which; a headless run never shows it. So a CPU profile runs in-process for the same span,
+ * and the line names the async resource that ran that block and the functions sampled inside it.
+ * A stack at `before` could not: a promise continuation's stack is empty there.
  */
-import { AsyncLocalStorage, createHook } from 'node:async_hooks';
+import { AsyncLocalStorage, createHook, executionAsyncResource } from 'node:async_hooks';
+import { Session } from 'node:inspector';
+import { basename } from 'node:path';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { appendLogLine } from './log-file.ts';
 
@@ -29,6 +36,19 @@ let depth = 0;
 /** Depth of the outermost own callback running now, -1 when none. */
 let ownDepth = -1;
 let ownStart = 0;
+/** The longest own block so far: when it ran (performance.now() ms) and what ran it. */
+let longest = { ms: -1, start: 0, end: 0, kind: '' };
+const recordBlock = (start: number, kind: () => string): void => {
+  const end = performance.now();
+  ownBlocks.push(end - start);
+  if (end - start > longest.ms) longest = { ms: end - start, start, end, kind: kind() };
+};
+/** `Timeout setupTimers`, `Promise`, `FSReqCallback` — the resource whose callback is running. */
+const resourceKind = (): string => {
+  const resource = executionAsyncResource() as { constructor?: { name?: string }; _onTimeout?: { name?: string } };
+  const type = resource.constructor?.name || 'unknown';
+  return resource._onTimeout?.name ? `${type} ${resource._onTimeout.name}` : type;
+};
 const ownHook = createHook({
   before() {
     depth++;
@@ -39,7 +59,7 @@ const ownHook = createHook({
   },
   after() {
     if (depth === ownDepth) {
-      ownBlocks.push(performance.now() - ownStart);
+      recordBlock(ownStart, resourceKind);
       ownDepth = -1;
     }
     // The hook is enabled inside VS Code's callback that calls `activate()`, so it sees that
@@ -60,7 +80,7 @@ export function ownTime<T>(fn: () => T): T {
   try {
     return ours.run(true, fn);
   } finally {
-    if (!done && origin !== null) ownBlocks.push(performance.now() - start);
+    if (!done && origin !== null) recordBlock(start, () => 'ownTime');
   }
 }
 
@@ -71,11 +91,16 @@ export function startupBegin(): void {
   loop.reset();
   loop.enable();
   ownBlocks.length = 0;
+  longest = { ms: -1, start: 0, end: 0, kind: '' };
   depth = 0;
   ownDepth = -1;
   ownHook.enable();
+  profileStart();
   setTimeout(() => {
-    if (!done) ownHook.disable();
+    if (done) return;
+    ownHook.disable();
+    profiler?.disconnect();
+    profiler = null;
   }, OWN_METER_MAX_MS).unref();
   appendLogLine('STARTUP +0 activating');
 }
@@ -94,10 +119,10 @@ export function startupEnd(step: string): void {
   loop.disable();
   ownHook.disable();
   const ms = (ns: number) => Math.round(ns / 1e6);
-  startupMark(
-    `${step} — event loop delay max ${ms(loop.max)} ms, p99 ${ms(loop.percentile(99))} ms, mean ${ms(loop.mean)} ms; ${ownSummary()}`,
-  );
+  const line = `STARTUP +${Math.round(performance.now() - origin)} ${step} — event loop delay max ${ms(loop.max)} ms, p99 ${ms(loop.percentile(99))} ms, mean ${ms(loop.mean)} ms; ${ownSummary()}`;
+  const block = longest;
   done = true;
+  profileStop(profile => appendLogLine(`${line}; ${blockSummary(block, profile)}`));
 }
 
 /** `own blocks max X ms, p99 Y ms, total Z ms in N` — this extension's share of the loop. */
@@ -106,4 +131,73 @@ function ownSummary(): string {
   const at = (q: number) => Math.round(sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0);
   const total = Math.round(sorted.reduce((sum, b) => sum + b, 0));
   return `own blocks max ${at(1)} ms, p99 ${at(0.99)} ms, total ${total} ms in ${sorted.length}`;
+}
+
+interface CpuProfile {
+  nodes: { id: number; callFrame: { functionName: string; url: string; lineNumber: number }; children?: number[] }[];
+  startTime: number;
+  samples?: number[];
+  timeDeltas?: number[];
+}
+let profiler: null | Session = null;
+/** performance.now() when the profile started — its `startTime`, in our clock. */
+let profileOrigin = 0;
+
+function profileStart(): void {
+  profiler?.disconnect();
+  try {
+    profiler = new Session();
+    profiler.connect();
+    profiler.post('Profiler.enable');
+    profiler.post('Profiler.setSamplingInterval', { interval: 1000 });
+    profiler.post('Profiler.start');
+    profileOrigin = performance.now();
+  } catch {
+    profiler = null;
+  }
+}
+
+function profileStop(done: (profile: CpuProfile | null) => void): void {
+  const session = profiler;
+  profiler = null;
+  if (!session) return done(null);
+  session.post('Profiler.stop', (err, result) => {
+    session.disconnect();
+    done(err ? null : (result.profile as CpuProfile));
+  });
+}
+
+/**
+ * `max block 836 ms in Promise — self parseRows extension.cjs:120 610 ms, …; own frame readBoard
+ * extension.cjs:900 790 ms` — what ran the longest own block: the resource whose callback it was,
+ * the functions sampled on top of the stack inside it, and the innermost frame of our bundle.
+ */
+function blockSummary(block: typeof longest, profile: CpuProfile | null): string {
+  const head = `max block ${Math.round(block.ms)} ms in ${block.kind || 'nothing'}`;
+  if (!profile?.samples || !profile.timeDeltas || block.ms < 0) return `${head} — no profile`;
+  const byId = new Map(profile.nodes.map(n => [n.id, n]));
+  const parent = new Map<number, number>();
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+  const label = (id: number) => {
+    const { functionName, url, lineNumber } = byId.get(id)!.callFrame;
+    return `${functionName || '(anonymous)'}${url ? ` ${basename(url)}:${lineNumber + 1}` : ''}`;
+  };
+  const self = new Map<string, number>();
+  const own = new Map<string, number>();
+  let at = profileOrigin;
+  profile.samples.forEach((id, i) => {
+    const step = (profile.timeDeltas![i] ?? 0) / 1000;
+    at += step;
+    if (at < block.start || at > block.end) return;
+    self.set(label(id), (self.get(label(id)) ?? 0) + step);
+    for (let n: number | undefined = id; n !== undefined; n = parent.get(n)) {
+      const { url } = byId.get(n)!.callFrame;
+      if (!url.includes('progress-harness') || url.includes('node_modules')) continue;
+      own.set(label(n), (own.get(label(n)) ?? 0) + step);
+      break;
+    }
+  });
+  const top = (m: Map<string, number>, k: number) =>
+    [...m].sort((a, b) => b[1] - a[1]).slice(0, k).map(([name, t]) => `${name} ${Math.round(t)} ms`).join(', ') || 'none';
+  return `${head} — self ${top(self, 3)}; own frame ${top(own, 2)}`;
 }
