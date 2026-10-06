@@ -5192,6 +5192,9 @@ async function reloadExtras(root = projectRootDir()): Promise<void> {
   invalidateConfigSection();
   void queueSnapshotPush();
   try {
+    // The scan starts with sync readdir/stat/readFile; run it after the caller (the config read
+    // inside activate) returns, so it does not lengthen that block.
+    await new Promise<void>(r => setImmediate(r));
     const extras = await scanExtras({ root, profiles: loadProfiles() });
     extrasByRoot.set(root, extras);
     setKnownSkills(root, extras.skills.map(s => s.name));
