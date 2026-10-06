@@ -6,7 +6,7 @@ import { contextCapBanner } from '../tracker/context-cap.ts';
 import { planWorker, type WorkerBrief } from './agent-runtime.ts';
 import { contextOfTranscript } from './backends/claude.ts';
 import { CONTEXT_HARD_CAP, CONTEXT_SOFT_CAP } from './context-cap.ts';
-import { setLogFileRoot } from './log-file.ts';
+import { flushLogLines, setLogFileRoot } from './log-file.ts';
 
 /** One assistant turn as the claude CLI writes it into its transcript. */
 const turn = (input: number, read: number, write: number) =>
@@ -146,6 +146,7 @@ describe('a worker whose session grows past the caps', () => {
       soft: CONTEXT_SOFT_CAP,
       hard: CONTEXT_HARD_CAP,
     });
+    flushLogLines();
     const log = readFileSync(join(root, '.guide', 'harness.log'), 'utf8');
     const soft = CONTEXT_SOFT_CAP / 1000;
     expect(log).toContain(

@@ -11,7 +11,8 @@
  * loses the line. A log that can take the extension host down is worse than no log.
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFile, mkdir, rename, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 /** Rolled at 2 MB into ONE previous file: enough to hold the run before the one being debugged,
  *  bounded enough that it can never quietly eat a project folder. */
@@ -30,22 +31,76 @@ export function logFilePath(): null | string {
   return file;
 }
 
+/**
+ * QUEUED, WRITTEN ONCE PER TICK OFF THE EVENT LOOP. A stat, a mkdir and an append per line, all
+ * blocking, cost ~10 ms a line in the real window and 251 ms of `activate()` (harness.log,
+ * 2026-10-06). The line keeps the time it was logged; `flushLogLines` writes the rest on exit.
+ */
+const pending: { file: string; text: string }[] = [];
+let writing = false;
+
 export function appendLogLine(line: string): void {
   if (!file) return;
-  try {
-    rollIfBig(file);
-    mkdirSync(join(file, '..'), { recursive: true });
-    appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
-  } catch {
-    // Deliberately silent — see the file comment.
+  pending.push({ file, text: `${new Date().toISOString()} ${line}\n` });
+  if (!writing) {
+    writing = true;
+    setImmediate(() => void writePending());
   }
 }
 
-function rollIfBig(path: string): void {
+/** Write every queued line now, blocking — for process exit and for tests that read the file. */
+export function flushLogLines(): void {
+  for (const [path, text] of takePending()) {
+    try {
+      rollIfBigSync(path);
+      mkdirSync(dirname(path), { recursive: true });
+      appendFileSync(path, text);
+    } catch {
+      // Deliberately silent — see the file comment.
+    }
+  }
+}
+process.on('exit', flushLogLines);
+
+async function writePending(): Promise<void> {
+  try {
+    for (let batch = takePending(); batch.size > 0; batch = takePending()) {
+      for (const [path, text] of batch) {
+        try {
+          await rollIfBig(path);
+          await mkdir(dirname(path), { recursive: true });
+          await appendFile(path, text);
+        } catch {
+          // Deliberately silent — see the file comment.
+        }
+      }
+    }
+  } finally {
+    writing = false;
+  }
+}
+
+/** The queued text per file, in logged order, and the queue emptied. */
+function takePending(): Map<string, string> {
+  const byFile = new Map<string, string>();
+  for (const { file: path, text } of pending.splice(0)) byFile.set(path, (byFile.get(path) ?? '') + text);
+  return byFile;
+}
+
+async function rollIfBig(path: string): Promise<void> {
+  try {
+    if ((await stat(path)).size < MAX_BYTES) return;
+    await rename(path, `${path}.1`);
+  } catch {
+    // No file yet (the normal first call), or no permission to roll: either way, just append.
+  }
+}
+
+function rollIfBigSync(path: string): void {
   try {
     if (statSync(path).size < MAX_BYTES) return;
     renameSync(path, `${path}.1`);
   } catch {
-    // No file yet (the normal first call), or no permission to roll: either way, just append.
+    // As `rollIfBig`.
   }
 }

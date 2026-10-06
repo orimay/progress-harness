@@ -303,8 +303,11 @@ import {
   inRoot,
   hostStateDir,
   INSTANCE_ID,
+  judgeRegistryPath,
+  processSnapshot,
   reapForeignWorkers,
   reapOnReload,
+  registryPath,
   stopAllWorkers,
   stopWorkersFor,
   type WorkerClaim,
@@ -875,7 +878,8 @@ function activateOwn(context: vscode.ExtensionContext): void {
   // there is a tracker connection to release them in.
   // ADOPTED FIRST: a live worker with a run dir to follow is re-claimed under this host, so it is
   // neither stranded nor reaped below — its task stays `in_progress` and keeps running.
-  const adopted = adoptForeignWorkers();
+  const processes = processSnapshot([registryPath(), judgeRegistryPath()]);
+  const adopted = adoptForeignWorkers(processes);
   for (const worker of adopted) {
     log(
       `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} in ${worker.root ?? 'its folder'} left running by a previous window`,
@@ -883,14 +887,14 @@ function activateOwn(context: vscode.ExtensionContext): void {
   }
   // A worker the reap signalled that is still winding down keeps its claim, and its task stays
   // held until a later sweep finds its pid gone — the task lane's live-worker guard sees it meanwhile.
-  const reload = reapOnReload();
+  const reload = reapOnReload(processes);
   strandedSubjects = reload.stranded;
   const orphans = reload.signalled.map(
     orphan =>
       `stopped an orphaned ${orphan.role} worker (pid ${orphan.pid}) left running by a previous window`,
   );
   for (const line of orphans) log(line);
-  for (const judge of reapOrphanedJudges()) {
+  for (const judge of reapOrphanedJudges(processes)) {
     log(`stopped an orphaned judge (pid ${judge.pid}) left running by a previous window`);
   }
   void reapStrandedScratchDaemons().then(pids => {

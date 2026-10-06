@@ -580,6 +580,22 @@ function liveCommands(pids: number[]): Map<number, string> {
   return commands;
 }
 
+/**
+ * `alive` and `commandOf` for every pid and host the given registries list, from ONE `ps` call.
+ * Activation sweeps both registries four times (adopt, holds, reap, judges), and one blocking `ps`
+ * per pid per sweep held the host ~0.5 s (harness.log, 2026-10-06). A worker signalled during the
+ * sweeps still reads alive here, so it is kept as `stoppedAt` until a later sweep finds it gone.
+ */
+export function processSnapshot(files: string[]): Pick<ReapDeps, 'alive' | 'commandOf'> {
+  const pids = new Set<number>();
+  for (const claim of files.flatMap(read)) {
+    pids.add(claim.pid);
+    if (claim.host !== undefined) pids.add(claim.host);
+  }
+  const live = liveCommands([...pids]);
+  return { alive: pid => live.has(pid), commandOf: pid => live.get(pid) };
+}
+
 /** The workers the registry lists that are STILL running — what "are they gone yet?" reads. */
 export function aliveClaims(deps: ReapDeps = {}): WorkerClaim[] {
   const claims = read(deps.file ?? registryPath());

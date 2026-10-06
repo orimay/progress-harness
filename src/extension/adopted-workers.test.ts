@@ -292,7 +292,7 @@ describe('the host wiring', () => {
   });
 
   it('reaps at activation through reapOnReload, so a still-running stopped worker keeps its task', () => {
-    expect(body('function activateOwn')).toContain('const reload = reapOnReload();');
+    expect(body('function activateOwn')).toContain('const reload = reapOnReload(processes);');
     expect(body('function activateOwn')).toContain('strandedSubjects = reload.stranded;');
   });
 });

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
-import { logFilePath, setLogFileRoot } from './log-file.ts';
+import { flushLogLines, logFilePath, setLogFileRoot } from './log-file.ts';
 import { ownTime, startupBegin, startupEnd } from './startup-timing.ts';
 
 const busy = (ms: number) => {
@@ -27,6 +27,7 @@ describe('own blocks on the startup line', () => {
     setTimeout(() => busy(300), 1);
     await tick(450);
     startupEnd('done');
+    flushLogLines();
     const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
     const max = Number(/own blocks max (\d+) ms/.exec(line)?.[1]);
     expect(max).toBeGreaterThanOrEqual(60);
@@ -59,6 +60,7 @@ describe('own blocks on the startup line', () => {
       await tick(60);
     }
     startupEnd('done');
+    flushLogLines();
     const wall = performance.now() - begun;
     const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
     const total = Number(/own blocks .* total (\d+) ms/.exec(line)?.[1]);
