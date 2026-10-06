@@ -21,10 +21,9 @@ import { capBannerText } from '../tracker/context-cap.ts';
 
 /** Past this, the tracker tells the worker to log and hand off. Turn-1 median is ~36K (brief +
  *  system prompt), so this leaves ~60K of reading and work before a restart pays for itself.
- *  EXPERIMENT (task `0ol71ekahx37ekem82ku`), built 2026-10-05T07:49Z: 70K for ~24h against the
- *  100K baseline, tokens per finished task measured by `scripts/cap-experiment.py`. Stays 70K until
- *  the user picks keep, revert to 100K, or another value. */
-export const CONTEXT_SOFT_CAP = 70_000;
+ *  A day at 70K (task `0ol71ekahx37ekem82ku`, `scripts/cap-experiment.py`) cost 8% more tokens per
+ *  finished task and 6x the handoffs; the user chose 100K, 2026-10-06. */
+export const CONTEXT_SOFT_CAP = 100_000;
 /** Past this, the harness stops the run: the worker was told and kept going. */
 export const CONTEXT_HARD_CAP = 160_000;
 
