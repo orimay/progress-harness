@@ -292,6 +292,8 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let attached: null | { db: Surreal; watch: TableWatch } = null;
   let attaching = false;
   let draining: null | Promise<void> = null;
+  /** A `drain()` call absorbed by the in-flight pass — it may carry a write that pass never read. */
+  let drainAgain = false;
   /**
    * THE ONE VARIABLE THIS LANE REACTS TO: the task it would serve right now, or null for "nothing".
    *
@@ -636,7 +638,18 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * absorbed by the in-flight promise, which is the one-at-a-time invariant.
    */
   const drain = (): Promise<void> => {
-    if (draining) return draining;
+    // ABSORBED, NOT DROPPED. USER REPORT, 2026-10-06: focus-assistant sat idle beside a task the
+    // router would serve. The validator's `reject` sets the task `open` as its LAST write; the
+    // event for it arrived while the pass started by its earlier writes was still concluding
+    // "nothing servable", and with no further write nothing ever looked again. So a call that
+    // lands mid-pass buys one more pass after a pass that ended idle — still one pass at a time.
+    // Only idle: a held pass is waiting on purpose (a timer, `retry`), and its own claim/unclaim
+    // writes would otherwise re-arm this into a spin.
+    if (draining) {
+      drainAgain = true;
+      return draining;
+    }
+    drainAgain = false;
     // A FAILED PASS IS REPORTED HERE, because every caller hands this promise to the floor
     // (`void drain()` on the live event and in `attachAndSelect`). USER REPORT, 2026-09-15:
     // "i clicked continue work on harness, but no worker started" — and the board said nothing.
@@ -655,6 +668,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       })
       .finally(() => {
         draining = null;
+        if (drainAgain && !stopped && state === TaskState.idle) void drain();
       });
     return draining;
   };

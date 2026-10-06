@@ -20,6 +20,7 @@ import {
   appendWorkLog,
   getTask,
   insertTask,
+  LIVE_TASKS_QUERY,
   nextLeaf,
   resumableTask,
   updateTaskFields,
@@ -1059,6 +1060,56 @@ describe('a lane that fails mid-drain says so instead of going quiet', () => {
     expect(held?.detail).toContain('tracker read failed');
     process.off('unhandledRejection', onRejection);
     expect(rejections).toEqual([]);
+    await sup.stop();
+  });
+});
+
+/**
+ * USER REPORT, 2026-10-06 (task ldus1mcnfsyr6cu0ac93): "focus-assistant has open tasks but isn't
+ * willing to work on them". The validator's `reject` writes the gaps and the log line first and
+ * sets the task `open` LAST. The early writes start a drain while the task is still `validating`;
+ * the `open` event landed while that drain was still counting why nothing is servable, was
+ * absorbed by the in-flight promise, and nothing ever woke the lane again — idle beside a task the
+ * router would serve.
+ */
+describe('an event that lands mid-drain is not lost', () => {
+  it('serves a task that became servable while the lane was concluding nothing was', async () => {
+    const task = await insertTask(
+      db,
+      { title: 'sent back by the validator', summary: 'rejected', state: 'validating' },
+      NO_EMBED,
+    );
+    // The count after an empty pick (`whyNothingServable`) is the only reader of this exact query.
+    // Held once, it is the window the `open` write falls into.
+    let armed = false;
+    const gated = new Proxy(db, {
+      get(target, prop: string | symbol) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (prop === 'query')
+          return async (sql: string, ...rest: unknown[]) => {
+            if (armed && sql === LIVE_TASKS_QUERY) {
+              armed = false;
+              await updateTaskFields(db, task.id, { state: 'open' }, NO_EMBED);
+              await settle();
+            }
+            return (value as (...a: unknown[]) => unknown).call(target, sql, ...rest);
+          };
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+    const rec = recorder();
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(gated), spawn: rec.spawn });
+    sup.start();
+    await until(() => sup.state() === TaskState.idle);
+    expect(rec.seen).toEqual([]);
+
+    // The reject's first write: the task is still `validating` when the drain it starts picks.
+    armed = true;
+    await appendWorkLog(db, task.id, '[validation] sent back');
+
+    await until(() => rec.seen.length === 1);
+    expect(rec.seen).toEqual([String(task.id)]);
+    expect(rec.maxInFlight).toBe(1);
     await sup.stop();
   });
 });
