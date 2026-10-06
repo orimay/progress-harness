@@ -646,7 +646,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * absorbed by the in-flight promise, which is the one-at-a-time invariant.
    */
   const drain = (): Promise<void> => {
-    // ABSORBED, NOT DROPPED. USER REPORT, 2026-10-06: focus-assistant sat idle beside a task the
+    // ABSORBED, NOT DROPPED. USER REPORT, 2026-10-06: a project lane sat idle beside a task the
     // router would serve. The validator's `reject` sets the task `open` as its LAST write; the
     // event for it arrived while the pass started by its earlier writes was still concluding
     // "nothing servable", and with no further write nothing ever looked again. So a call that

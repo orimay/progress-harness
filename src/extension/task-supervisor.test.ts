@@ -1065,7 +1065,7 @@ describe('a lane that fails mid-drain says so instead of going quiet', () => {
 });
 
 /**
- * USER REPORT, 2026-10-06 (task ldus1mcnfsyr6cu0ac93): "focus-assistant has open tasks but isn't
+ * USER REPORT, 2026-10-06 (task ldus1mcnfsyr6cu0ac93): "<project> has open tasks but isn't
  * willing to work on them". The validator's `reject` writes the gaps and the log line first and
  * sets the task `open` LAST. The early writes start a drain while the task is still `validating`;
  * the `open` event landed while that drain was still counting why nothing is servable, was
