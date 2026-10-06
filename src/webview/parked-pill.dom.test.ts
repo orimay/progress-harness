@@ -11,7 +11,7 @@ const { default: TaskRow } = await import('./components/TaskRow.vue');
  * Parked is two tracker states: `questions` (an open question holds it) and `feedback` (the
  * reader pressed Park). The pill says which.
  */
-const task = (stateRaw: string): BoardTask => ({ id: 't1abcdef', ask: 'do it', state: 'open', stateRaw });
+const task = (stateRaw: BoardTask['stateRaw']): BoardTask => ({ id: 't1abcdef', ask: 'do it', state: 'open', stateRaw });
 
 afterEach(cleanup);
 
