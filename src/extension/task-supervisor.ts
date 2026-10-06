@@ -493,6 +493,14 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
     'not start — a second worker on one task means two agents editing one checkout, so none is ' +
     'being dispatched. The lane looks again when that process exits.';
 
+  const countChildren = async (db: Surreal, task: TaskRecord): Promise<number> => {
+    const [n] = await db.query<[number]>(
+      'RETURN array::len((SELECT VALUE id FROM task WHERE parent = $id))',
+      { id: task.id },
+    );
+    return n;
+  };
+
   const claimForDispatch = async (db: Surreal, task: TaskRecord): Promise<TaskRecord> => {
     if (task.state === 'in_progress') return task;
     await setTaskState(db, task.id, 'in_progress');
@@ -810,6 +818,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       dispatched.add(key);
       dispatchTimes.set(key, [...(dispatchTimes.get(key) ?? []), Date.now()]);
       const claimed = await claimForDispatch(db, next);
+      const childrenBefore = await countChildren(db, next);
       let outcome: TaskSpawn;
       inFlight = claimed;
       signalled = null;
@@ -833,6 +842,10 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         dispatchTimes.get(key)?.pop();
         continue;
       }
+      // A run that filed a subtask handed work to a child; it is not a spin. Counted, a parent
+      // working through one child per run hits the cap and the lane idles beside it
+      // (msg:yvd20empoeq6fpe0h7ld).
+      if ((await countChildren(db, next)) > childrenBefore) dispatchTimes.get(key)?.pop();
       if (outcome === TaskSpawn.skipped) {
         await unclaim(db, claimed, next);
         setState(

@@ -1588,6 +1588,44 @@ describe('one task is dispatched at most a set number of times per hour', () => 
     await sup.stop();
   });
 
+  it('keeps serving a parent that files one subtask per run, past the cap', async () => {
+    // msg:yvd20empoeq6fpe0h7ld, 2026-10-06: a parent task (task:kbuyah…) filed one child per
+    // run and came back after each; the sixth come-back hit the cap and the lane sat idle beside it.
+    const parent = await insertTask(db, { title: 'one child per run', summary: 'parent' }, NO_EMBED);
+    const seen: string[] = [];
+    const states: TaskState[] = [];
+    let filed = 0;
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        seen.push(String(next.id));
+        if (String(next.id) !== String(parent.id)) {
+          await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        } else if (filed < 4) {
+          filed += 1;
+          await insertTask(
+            db,
+            { title: `child ${filed}`, summary: 'child', parent: parent.id },
+            NO_EMBED,
+          );
+          await updateTaskFields(db, next.id, { state: 'open' }, NO_EMBED);
+        } else {
+          await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        }
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 2, windowMs: 3_600_000 },
+      onState: state => void states.push(state),
+    });
+    sup.start();
+    await until(() => seen.filter(id => id === String(parent.id)).length === 5);
+    await settle();
+    expect(seen.filter(id => id === String(parent.id))).toHaveLength(5);
+    expect(states).not.toContain(TaskState.supervised);
+    expect((await getTask(db, parent.id))?.state).toBe('done');
+    await sup.stop();
+  });
+
   it('does not count a capped run that was rerouted, so the stand-in gets the claimed task', async () => {
     // msg:s1qauhbehh4hfueqvqco, 2026-10-06: the account cap rerouted the sixth dispatch of
     // task:54l2s0…, the cap then hid it from the stand-in, and it sat `in_progress` with no worker.
