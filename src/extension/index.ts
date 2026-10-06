@@ -4785,16 +4785,39 @@ function connectToRoot(s: FolderSession): ReturnType<typeof connectGuide> {
   return connectGuide(s.root);
 }
 
-/** The picker's list, enumerated from the current folder each snapshot so a folder created or
- *  removed on disk shows up without a reload. Never throws: a failed scan offers the current
- *  folder alone rather than losing the board. */
+/** The last finished scan per folder; `at: 0` asks for a fresh one on the next read. */
+const rootScans = new Map<string, { at: number; roots?: TrackerRootOption[]; scanning?: boolean }>();
+
+/** The picker's list from the last scan of the current folder, rescanned off the host thread once
+ *  it is older than the config TTL so a folder created or removed on disk shows up without a
+ *  reload; a scan that changes the list repaints. Never throws: before the first scan lands, or
+ *  when it fails, the current folder alone is offered rather than losing the board. */
 function trackerRoots(): TrackerRootOption[] {
   const root = projectRootDir();
-  try {
-    return enumerateRoots(root, fsScanIo(hasGuideDir));
-  } catch (err) {
-    log(`root scan failed under ${root}: ${err instanceof Error ? err.message : String(err)}`);
-    return [
+  const scan = rootScans.get(root) ?? { at: 0 };
+  rootScans.set(root, scan);
+  if (!scan.scanning && Date.now() - scan.at >= CONFIG_TTL_MS) {
+    scan.at = Date.now();
+    scan.scanning = true;
+    void enumerateRoots(root, fsScanIo(guideDirPath))
+      .then(
+        roots => {
+          const changed = JSON.stringify(roots) !== JSON.stringify(scan.roots);
+          scan.roots = roots;
+          if (!changed) return;
+          configSection.invalidate();
+          void queueSnapshotPush();
+        },
+        (err: unknown) => {
+          log(`root scan failed under ${root}: ${err instanceof Error ? err.message : String(err)}`);
+        },
+      )
+      .finally(() => {
+        scan.scanning = false;
+      });
+  }
+  return (
+    scan.roots ?? [
       {
         dir: root,
         kind: 'current',
@@ -4803,8 +4826,8 @@ function trackerRoots(): TrackerRootOption[] {
         label: root,
         rel: '.',
       },
-    ];
-  }
+    ]
+  );
 }
 
 /**
@@ -5302,6 +5325,7 @@ const configSection = cachedFor(CONFIG_TTL_MS, readConfigSection);
 /** Re-read the settings half on the next snapshot. Called wherever the host CHANGES it. */
 export function invalidateConfigSection(): void {
   configSection.invalidate();
+  for (const scan of rootScans.values()) scan.at = 0;
 }
 
 /** Build the ACTIVE folder's dashboard snapshot by querying the vendored tracker in-process. */

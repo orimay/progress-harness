@@ -199,5 +199,5 @@ function blockSummary(block: typeof longest, profile: CpuProfile | null): string
   });
   const top = (m: Map<string, number>, k: number) =>
     [...m].sort((a, b) => b[1] - a[1]).slice(0, k).map(([name, t]) => `${name} ${Math.round(t)} ms`).join(', ') || 'none';
-  return `${head} — self ${top(self, 3)}; own frame ${top(own, 2)}`;
+  return `${head} — self ${top(self, 5)}; own frame ${top(own, 8)}`;
 }

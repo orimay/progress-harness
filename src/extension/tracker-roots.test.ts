@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -40,8 +40,8 @@ describe('enumerateRoots', () => {
     '/w/packages/core': ['src'],
   };
 
-  it('offers the current folder first even when it holds no tracker', () => {
-    const roots = enumerateRoots('/w/apps', fakeIo(tree, ['/w']));
+  it('offers the current folder first even when it holds no tracker', async () => {
+    const roots = await enumerateRoots('/w/apps', fakeIo(tree, ['/w']));
     expect(roots[0]).toMatchObject({
       dir: '/w/apps',
       kind: TrackerRootKind.current,
@@ -51,18 +51,18 @@ describe('enumerateRoots', () => {
     });
   });
 
-  it('lists parents that hold a tracker, nearest first, and skips those that do not', () => {
+  it('lists parents that hold a tracker, nearest first, and skips those that do not', async () => {
     const io = fakeIo(tree, ['/w', '/a']);
     // `/a` is not an ancestor of `/w/apps/web/app`; `/w` is, three levels up.
-    const roots = enumerateRoots('/w/apps/web/app', io);
+    const roots = await enumerateRoots('/w/apps/web/app', io);
     const parents = roots.filter(r => r.kind === TrackerRootKind.parent);
     expect(parents.map(p => [p.dir, p.distance])).toEqual([['/w', 3]]);
     expect(roots.some(r => r.dir === '/a')).toBe(false);
   });
 
-  it('orders several tracker-holding parents by ascending distance', () => {
+  it('orders several tracker-holding parents by ascending distance', async () => {
     const io = fakeIo(tree, ['/w', '/w/apps', '/w/apps/web']);
-    const roots = enumerateRoots('/w/apps/web/app', io);
+    const roots = await enumerateRoots('/w/apps/web/app', io);
     expect(roots.filter(r => r.kind === TrackerRootKind.parent).map(p => p.dir)).toEqual([
       '/w/apps/web',
       '/w/apps',
@@ -70,9 +70,9 @@ describe('enumerateRoots', () => {
     ]);
   });
 
-  it('lists children that hold a tracker by ascending depth, alphabetically within a depth', () => {
+  it('lists children that hold a tracker by ascending depth, alphabetically within a depth', async () => {
     const io = fakeIo(tree, ['/w/packages/server', '/w/packages/core', '/w/apps']);
-    const roots = enumerateRoots('/w', io);
+    const roots = await enumerateRoots('/w', io);
     const children = roots.filter(r => r.kind === TrackerRootKind.child);
     expect(children.map(c => [c.dir, c.distance])).toEqual([
       ['/w/apps', 1],
@@ -81,9 +81,9 @@ describe('enumerateRoots', () => {
     ]);
   });
 
-  it('puts the three groups in picker order: current, then parents, then children', () => {
+  it('puts the three groups in picker order: current, then parents, then children', async () => {
     const io = fakeIo(tree, ['/w', '/w/apps/web']);
-    const roots = enumerateRoots('/w/apps', io);
+    const roots = await enumerateRoots('/w/apps', io);
     expect(roots.map(r => r.kind)).toEqual([
       TrackerRootKind.current,
       TrackerRootKind.parent,
@@ -91,7 +91,7 @@ describe('enumerateRoots', () => {
     ]);
   });
 
-  it('never descends into node_modules or a dot-directory', () => {
+  it('never descends into node_modules or a dot-directory', async () => {
     const visited: string[] = [];
     const io: RootScanIo = {
       hasTracker: () => false,
@@ -100,14 +100,14 @@ describe('enumerateRoots', () => {
         return tree[dir] ?? [];
       },
     };
-    enumerateRoots('/w', io);
+    await enumerateRoots('/w', io);
     expect(visited).toContain('/w/apps');
     expect(visited.some(v => v.includes('node_modules'))).toBe(false);
     expect(visited.some(v => v.includes('/.git'))).toBe(false);
     expect(SKIP_CHILD_DIRS.has('node_modules')).toBe(true);
   });
 
-  it('stops at the depth bound', () => {
+  it('stops at the depth bound', async () => {
     const deep: Record<string, string[]> = {
       '/w': ['a'],
       '/w/a': ['b'],
@@ -116,7 +116,7 @@ describe('enumerateRoots', () => {
       '/w/a/b/c/d': [],
     };
     const io = fakeIo(deep, ['/w/a/b/c', '/w/a/b/c/d']);
-    const roots = enumerateRoots('/w', io);
+    const roots = await enumerateRoots('/w', io);
     // Depth 3 reaches `/w/a/b/c` and never `/w/a/b/c/d`.
     expect(CHILD_SCAN_DEPTH).toBe(3);
     expect(roots.filter(r => r.kind === TrackerRootKind.child).map(c => c.dir)).toEqual([
@@ -124,9 +124,9 @@ describe('enumerateRoots', () => {
     ]);
   });
 
-  it('carries a relative path per row so two same-named folders are distinguishable', () => {
+  it('carries a relative path per row so two same-named folders are distinguishable', async () => {
     const io = fakeIo(tree, ['/w/packages/core', '/w/apps/web']);
-    const rows = enumerateRoots('/w', io);
+    const rows = await enumerateRoots('/w', io);
     expect(rows.find(r => r.dir === '/w/packages/core')?.rel).toBe('packages/core');
     expect(rows.find(r => r.dir === '/w/packages/core')?.label).toBe('core');
   });
@@ -143,23 +143,23 @@ describe('enumerateRoots over a real directory tree', () => {
   mkdirSync(join(base, 'repo', 'packages', 'lib', '.guide'), { recursive: true });
   mkdirSync(join(base, 'repo', 'node_modules', 'junk', '.guide'), { recursive: true });
 
-  const io = fsScanIo(dir => existsSync(join(dir, '.guide')));
+  const io = fsScanIo(dir => join(dir, '.guide'));
 
-  it('finds the repo-root tracker as a parent and the package tracker as a child', () => {
-    const rows = enumerateRoots(join(base, 'repo', 'apps'), io);
+  it('finds the repo-root tracker as a parent and the package tracker as a child', async () => {
+    const rows = await enumerateRoots(join(base, 'repo', 'apps'), io);
     expect(rows[0].dir).toBe(join(base, 'repo', 'apps'));
     expect(rows[0].hasTracker).toBe(false);
     expect(rows.filter(r => r.kind === TrackerRootKind.parent).map(r => r.dir)).toContain(
       join(base, 'repo'),
     );
-    const fromRepo = enumerateRoots(join(base, 'repo'), io);
+    const fromRepo = await enumerateRoots(join(base, 'repo'), io);
     expect(fromRepo.filter(r => r.kind === TrackerRootKind.child).map(r => r.dir)).toEqual([
       join(base, 'repo', 'packages', 'lib'),
     ]);
   });
 
-  it('does not offer a tracker buried in node_modules', () => {
-    const rows = enumerateRoots(join(base, 'repo'), io);
+  it('does not offer a tracker buried in node_modules', async () => {
+    const rows = await enumerateRoots(join(base, 'repo'), io);
     expect(rows.some(r => r.dir.includes('node_modules'))).toBe(false);
   });
 });

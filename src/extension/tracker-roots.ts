@@ -19,7 +19,7 @@
  * Nothing here creates anything: `hasTracker` is a read. Creating a tracker is a separate,
  * explicit act (see `createGuideDir` and the createTask path in `index.ts`).
  */
-import { readdirSync } from 'node:fs';
+import { access, readdir } from 'node:fs/promises';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { TrackerRootKind, type TrackerRootOption } from '../shared/protocol.ts';
 
@@ -53,18 +53,23 @@ export const SKIP_CHILD_DIRS: ReadonlySet<string> = new Set([
 /** The filesystem reads this module needs, injected so the enumeration can be asserted directly. */
 export interface RootScanIo {
   /** True when `dir` already holds a `.guide/` tracker. A read — never a create. */
-  hasTracker: (dir: string) => boolean;
+  hasTracker: (dir: string) => boolean | Promise<boolean>;
   /** Immediate subdirectory NAMES of `dir`. Returns `[]` when the folder cannot be read. */
-  subdirs: (dir: string) => string[];
+  subdirs: (dir: string) => Promise<string[]> | string[];
 }
 
-/** The real filesystem. Unreadable folders (permissions, a race) count as empty, never as a throw:
- *  one denied directory must not cost the user the whole picker. */
-export const fsScanIo = (hasTracker: (dir: string) => boolean): RootScanIo => ({
-  hasTracker,
-  subdirs: dir => {
+/** The real filesystem, read without blocking: the sync walk held the extension host 84–124 ms on
+ *  every config read (harness.log, 2026-10-06). Unreadable folders (permissions, a race) count as
+ *  empty, never as a throw: one denied directory must not cost the user the whole picker. */
+export const fsScanIo = (guideDirPath: (dir: string) => string): RootScanIo => ({
+  hasTracker: dir =>
+    access(guideDirPath(dir)).then(
+      () => true,
+      () => false,
+    ),
+  subdirs: async dir => {
     try {
-      return readdirSync(dir, { withFileTypes: true })
+      return (await readdir(dir, { withFileTypes: true }))
         .filter(e => e.isDirectory())
         .map(e => e.name);
     } catch {
@@ -89,17 +94,17 @@ function describe(
  * the current folder, then ancestors holding a tracker nearest-first, then descendants holding one
  * nearest-first (alphabetical within one depth, so the list is stable between snapshots).
  */
-export function enumerateRoots(
+export async function enumerateRoots(
   current: string,
   io: RootScanIo,
   opts?: { childDepth?: number },
-): TrackerRootOption[] {
+): Promise<TrackerRootOption[]> {
   const out: TrackerRootOption[] = [
     {
       dir: current,
       kind: TrackerRootKind.current,
       distance: 0,
-      hasTracker: io.hasTracker(current),
+      hasTracker: await io.hasTracker(current),
       ...describe(current, current, TrackerRootKind.current),
     },
   ];
@@ -109,7 +114,7 @@ export function enumerateRoots(
   for (let dir = dirname(current); dir !== current; dir = dirname(dir)) {
     distance += 1;
     const parent = dirname(dir);
-    if (io.hasTracker(dir))
+    if (await io.hasTracker(dir))
       out.push({
         dir,
         kind: TrackerRootKind.parent,
@@ -127,11 +132,11 @@ export function enumerateRoots(
   for (let level = 1; level <= depth && frontier.length; level += 1) {
     const next: string[] = [];
     for (const dir of frontier) {
-      for (const name of io.subdirs(dir).sort()) {
+      for (const name of (await io.subdirs(dir)).sort()) {
         if (name.startsWith('.') || SKIP_CHILD_DIRS.has(name)) continue;
         const child = join(dir, name);
         next.push(child);
-        if (io.hasTracker(child))
+        if (await io.hasTracker(child))
           out.push({
             dir: child,
             kind: TrackerRootKind.child,
