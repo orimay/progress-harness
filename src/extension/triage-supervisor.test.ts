@@ -8,6 +8,7 @@ import {
   listUnprocessedMessages,
   markMessageProcessed,
   TRIAGE_LEASE_MS,
+  TRIAGE_QUEUE_WHERE,
 } from '../tracker/db/messages.ts';
 import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-supervisor.ts';
 
@@ -190,10 +191,11 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     });
     sup.start();
 
-    await until(() => sup.state() === TriageState.idle, 5_000);
+    await until(() => sup.state() === TriageState.supervised, 5_000);
     await settle(500);
-    // Each was tried once and then left alone — not one extra worker between them.
-    expect(rec.seen.length).toBe(2);
+    // Each was tried twice (the first come-back is served again at once) and then left
+    // alone — not one extra worker between them.
+    expect(rec.seen.length).toBe(4);
     expect(new Set(rec.seen).size).toBe(2);
     expect(said.at(-1)).toMatch(/c[oa]me back unprocessed/);
 
@@ -217,9 +219,10 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     });
     sup.start();
 
-    await until(() => sup.state() === TriageState.idle, 5_000);
+    await until(() => sup.state() === TriageState.supervised, 5_000);
     await settle(500);
-    expect(rec.seen.length).toBe(2);
+    // Two messages, each served twice: the immediate re-serve does not count toward the streak.
+    expect(rec.seen.length).toBe(4);
     expect(said.at(-1)).toContain('in a row');
 
     await sup.stop();
@@ -243,11 +246,35 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
     });
     sup.start();
 
-    await until(() => sup.state() === TriageState.idle);
+    await until(() => sup.state() === TriageState.supervised);
     const later = await insertMessage(db, 'a message behind the stuck one');
 
     await until(() => processed.includes(String(later.id)), 8_000);
     expect(processed).toEqual([String(later.id)]);
+
+    await sup.stop();
+  });
+
+  it('serves a message again at once after its first come-back, then says it is retrying — never idle', async () => {
+    // Reported 2026-10-05: "Triage lane — watching for work — 1 waiting", the message one minute
+    // into its wait after coming back once. The user: pick it into work, do not wait on it; and a
+    // lane with a message waiting is not watching for work.
+    await insertMessage(db, 'a message nobody manages to process');
+    const rec = recorder({ work: false, delayMs: 10 });
+    const said: string[] = [];
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      retryWaitMs: 60_000,
+      onState: (_state, detail) => said.push(detail),
+    });
+    sup.start();
+
+    await until(() => sup.state() === TriageState.supervised, 5_000);
+    await settle(300);
+    expect(rec.seen.length).toBe(2);
+    expect(sup.state()).toBe(TriageState.supervised);
+    expect(said.at(-1)).toContain('trying it again in 1m');
 
     await sup.stop();
   });
@@ -405,5 +432,52 @@ describe('triage supervisor — "Being triaged" counts only a checkout a worker 
     await claimMessageForTriage(db, live.id, 'live-lane');
 
     expect(await countTriagingMessages(db)).toBe(1);
+  });
+});
+
+/**
+ * The task lane's lost wakeup (task ldus1mcnfsyr6cu0ac93), on this lane: a message whose event
+ * lands while a pass is concluding "no unprocessed messages" was absorbed by the in-flight promise,
+ * and with no later write the lane sat idle beside it.
+ */
+describe('triage supervisor — an event that lands mid-drain is not lost', () => {
+  /** The read `listUnprocessedMessages` sends — `requeueUntaskedMessages` shares its prefix. */
+  const QUEUE_QUERY = `SELECT * FROM message WHERE ${TRIAGE_QUEUE_WHERE} ORDER BY created_at ASC, id ASC`;
+
+  it('serves a message that arrived while the lane was concluding the queue was empty', async () => {
+    let armed = true;
+    let arrived = '';
+    const gated = new Proxy(db, {
+      get(target, prop: string | symbol) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (prop === 'query')
+          return async (sql: string, ...rest: unknown[]) => {
+            const result = await (value as (...a: unknown[]) => Promise<unknown>).call(
+              target,
+              sql,
+              ...rest,
+            );
+            // The queue read already came back empty; the message lands before the pass sees it.
+            if (armed && sql === QUEUE_QUERY) {
+              armed = false;
+              arrived = String((await insertMessage(db, 'arrived mid-pass')).id);
+              await settle();
+            }
+            return result;
+          };
+        return typeof value === 'function' ? (value as () => unknown).bind(target) : value;
+      },
+    });
+    const rec = recorder();
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(gated),
+      spawn: rec.spawn,
+    });
+    sup.start();
+
+    await until(() => rec.seen.length === 1);
+    expect(rec.seen).toEqual([arrived]);
+    expect(rec.maxInFlight).toBe(1);
+    await sup.stop();
   });
 });

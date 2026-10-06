@@ -74,6 +74,12 @@ export const TriageState = {
   /** Nothing can be spawned AT ALL — an unconfigured lane, a tracker that cannot be watched. Never
    *  an attempt count: a message that keeps coming back is waited on, not given up on. */
   held: 'held',
+  /**
+   * MESSAGES WAITING, NEXT WORKER ON A TIMER — a message (or the lane) is serving out its wait
+   * after coming back unprocessed. The task lane's `supervised` twin. Separate from `idle` since
+   * 2026-10-05: the board painted "watching for work" beside "1 waiting".
+   */
+  supervised: 'supervised',
 } as const;
 export type TriageState = (typeof TriageState)[keyof typeof TriageState];
 
@@ -133,6 +139,8 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
   let attached: null | { db: Surreal; watch: TableWatch } = null;
   let attaching = false;
   let draining: null | Promise<void> = null;
+  /** A `drain()` call absorbed by the in-flight pass — it may carry a write that pass never read. */
+  let drainAgain = false;
   /**
    * THE ONE VARIABLE THIS LANE REACTS TO: the messages waiting to be triaged right now.
    *
@@ -201,7 +209,10 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
   // SELECT and lands on the same annotation repeatedly; replaying idle/held would spam the log AND
   // re-push a snapshot the Board already has. A NEW task line (`triage worker on <id>`) still emits, because
   // its detail differs.
-  let last: { state: TriageState; detail: string } = { state: TriageState.stopped, detail: '' };
+  let last: { state: TriageState; detail: string } = {
+    state: TriageState.stopped,
+    detail: '',
+  };
   const setState = (next: TriageState, detail: string): void => {
     if (last.state === next && last.detail === detail) return;
     last = { state: next, detail };
@@ -240,7 +251,15 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
    * absorbed by the in-flight promise, which is the one-at-a-time invariant.
    */
   const drain = (): Promise<void> => {
-    if (draining) return draining;
+    // ABSORBED, NOT DROPPED — the task lane's twin, same lost wakeup: a message event landing while
+    // a pass concludes "no unprocessed messages" bought nothing, and with no later write the lane
+    // sat idle beside it. One more pass after a pass that ended idle; a supervised pass is waiting
+    // on its own timer.
+    if (draining) {
+      drainAgain = true;
+      return draining;
+    }
+    drainAgain = false;
     // See the task lane's twin: every caller discards this promise (`void drain()`), so a pass that
     // throws is reported here or nowhere at all — and "nowhere at all" is a lane that silently
     // starts nothing while the board keeps painting the state it was already in.
@@ -255,6 +274,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       })
       .finally(() => {
         draining = null;
+        if (drainAgain && !stopped && state === TriageState.idle) void drain();
       });
     return draining;
   };
@@ -289,9 +309,17 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
         const stillWaiting = queue.some(m => String(m.id) === attempted);
         if (stillWaiting) {
           const count = (resting.get(attempted)?.count ?? 0) + 1;
-          resting.set(attempted, { count, until: Date.now() + waitFor });
-          unprocessedInARow += 1;
-          if (unprocessedInARow >= 2) laneRestUntil = Date.now() + waitFor;
+          // FIRST COME-BACK IS SERVED AGAIN AT ONCE (user, 2026-10-05: "pick it into work, not wait
+          // for a message already waiting"). A run that stopped mid-triage leaves the message the
+          // head; the next worker carries on. Only a second come-back rests it, and only that
+          // counts toward the lane's streak — so a dead lane still costs four runs a minute.
+          if (count === 1) {
+            resting.set(attempted, { count, until: 0 });
+          } else {
+            resting.set(attempted, { count, until: Date.now() + waitFor });
+            unprocessedInARow += 1;
+            if (unprocessedInARow >= 2) laneRestUntil = Date.now() + waitFor;
+          }
         } else {
           // It was processed (or deleted). Whatever it earned before, it is answered now.
           resting.delete(attempted);
@@ -310,7 +338,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       const at = Date.now();
       if (laneRestUntil > at) {
         setState(
-          TriageState.idle,
+          TriageState.supervised,
           `${queue.length} unprocessed — the last ${unprocessedInARow} runs came back unprocessed in a row, so the lane, not the message, is failing — next worker in ${waitInWords(laneRestUntil - at)}`,
         );
         scheduleWake(laneRestUntil - at);
@@ -323,7 +351,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
           .map(m => ({ key: String(m.id), rest: resting.get(String(m.id)) }))
           .find(m => m.rest?.until === soonest);
         setState(
-          TriageState.idle,
+          TriageState.supervised,
           `${queue.length} unprocessed — ${worst?.key ?? 'the next one'} has come back unprocessed ${worst?.rest?.count ?? 1}× — trying it again in ${waitInWords(soonest - at)}`,
         );
         scheduleWake(soonest - at);
