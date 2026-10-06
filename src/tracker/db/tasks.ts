@@ -2672,8 +2672,17 @@ export function foldCounts(
   // tasks. The tally half is a GROUP BY and cannot double-count; only this fold could.
   const rows = dedupeById(liveRows);
   const states = effectiveStates([...rows, ...blockers]);
+  // `effectiveState` never looks UP, so an open child of a question-parked, blocked or deferred
+  // ancestor read as `open` — "Ready to work" on the Flow tab — while the router prunes it and the
+  // task lane sat idle beside it (task ernq3rsptyxo1nlvhapq). Such a row — and one deferred
+  // itself, which the router skips too — is waiting, so it is `blocked`. Every pruning ancestor is
+  // live, hence already among `rows`.
+  const { unreachable } = selectionView([...indexById([...rows, ...blockers]).values()]);
   for (const task of rows) {
-    const effective = states.get(task.id.toString());
+    const id = task.id.toString();
+    const derived = states.get(id);
+    const waiting = unreachable.has(id) || isDeferred(task);
+    const effective = derived === 'open' && waiting ? 'blocked' : derived;
     // Guarded, not indexed blindly: an unguarded lookup buckets any row outside `TaskState` under
     // the literal key `undefined`, which then reaches the `--json` surface as `"undefined": null`
     // (NaN). An unknown state stays in `remaining` and in no bucket — exactly what it did before

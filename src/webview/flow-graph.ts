@@ -101,7 +101,7 @@ export const FLOW_STOPS: FlowStop[] = [
     label: 'Waiting on other tasks',
     hint: 'children or blockers first',
     title:
-      'Tasks that cannot be picked up yet because something else has to finish first — an unfinished task they are blocked by, or their own children (a parent is blocked by its children, always). Nothing is wrong with them and they are not waiting on you: they become ready on their own as the work under them finishes.',
+      'Tasks that cannot be picked up yet because something else has to finish first — an unfinished task they are blocked by, their own children (a parent is blocked by its children, always), a parent parked on a question, or a defer. Nothing is wrong with them and they are not waiting on you: they become ready on their own as the work under them finishes.',
     tone: 'blocked',
     step: 2,
     branch: -1,
@@ -541,8 +541,9 @@ export function stopOfTask(task: BoardTask): keyof BoardCounts | null {
   if (raw === 'done') return 'doneSession';
   if (raw === 'archived') return null;
   // `blocked` is a BOARD state, never a tracker one: the tracker says `open` and the board works
-  // out that something is in the way. Both spellings land here.
-  if (task.state === 'blocked') return 'blocked';
+  // out that something is in the way. Both spellings land here, and so does an open row the router
+  // holds back (an ancestor's question, a defer) — the same rule the Tasks view paints it by.
+  if (task.state === 'blocked' || task.held) return 'blocked';
   return 'open';
 }
 

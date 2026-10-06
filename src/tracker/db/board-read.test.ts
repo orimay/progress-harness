@@ -111,6 +111,20 @@ describe('readBoard', () => {
     );
   });
 
+  it('counts an open task under a question-parked parent as blocked, not ready', async () => {
+    const parent = await mk({
+      title: 'parked parent',
+      state: 'open',
+      questions: [{ id: 'q000003', ask: 'which way?', asked_at: new Date() }],
+    } as never);
+    await mk({ title: 'child', state: 'open', parent: parent.id });
+    await mk({ title: 'deferred', state: 'open', deferred_until: new Date(Date.now() + 3_600_000) } as never);
+
+    const tally = await counts(db);
+    expect(await nextLeaf(db)).toBeNull();
+    expect(tally).toMatchObject({ open: 0, blocked: 2, parked: 1 });
+  });
+
   it('serves an empty tracker without inventing anything', async () => {
     const board = await readBoard(db);
     expect(board.counts).toEqual(await counts(db));

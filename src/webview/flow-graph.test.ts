@@ -161,6 +161,10 @@ describe('where a task is standing', () => {
     expect(stopOfTask(task({ id: 'h', state: 'done', stateRaw: 'archived' }))).toBeNull();
   });
 
+  it('puts an open task the router holds back at Blocked, not Ready', () => {
+    expect(stopOfTask(task({ id: 'a', state: 'open', held: true }))).toBe('blocked');
+  });
+
   it('names a stop that exists for every task the board can carry', () => {
     const keys = new Set<string>(FLOW_STOPS.map(s => s.key));
     for (const state of ['open', 'blocked', 'in_progress', 'validating', 'done'] as const) {
