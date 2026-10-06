@@ -812,8 +812,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       }
       inFlight = null;
       if (stopped) return;
-      // Kept claimed: the stand-in picks the same task up as the in-progress one, first.
-      if (outcome === TaskSpawn.rerouted) continue;
+      // Kept claimed: the stand-in picks the same task up as the in-progress one, first. The capped
+      // run got no turn, so it is not a dispatch: counted, it can put the task at the cap and hide
+      // it from the stand-in, leaving an `in_progress` claim nobody holds (msg:s1qauhbehh4hfueqvqco).
+      if (outcome === TaskSpawn.rerouted) {
+        dispatchTimes.get(key)?.pop();
+        continue;
+      }
       if (outcome === TaskSpawn.skipped) {
         await unclaim(db, claimed, next);
         setState(

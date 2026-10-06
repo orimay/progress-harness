@@ -1536,6 +1536,27 @@ describe('one task is dispatched at most a set number of times per hour', () => 
     expect(seen).toEqual([String(stuck.id), String(stuck.id), String(stuck.id)]);
     await sup.stop();
   });
+
+  it('does not count a capped run that was rerouted, so the stand-in gets the claimed task', async () => {
+    // msg:s1qauhbehh4hfueqvqco, 2026-10-06: the account cap rerouted the sixth dispatch of
+    // task:54l2s0…, the cap then hid it from the stand-in, and it sat `in_progress` with no worker.
+    const task = await insertTask(db, { title: 'capped account', summary: 'capped' }, NO_EMBED);
+    const seen: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        seen.push(String(next.state));
+        if (seen.length === 1) return TaskSpawn.rerouted;
+        await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 1, windowMs: 3_600_000 },
+    });
+    sup.start();
+    await until(() => seen.length === 2);
+    expect(seen).toEqual(['open', 'in_progress']);
+    await sup.stop();
+  });
 });
 
 /**
