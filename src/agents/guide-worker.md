@@ -57,6 +57,16 @@ REVISE — premises disproved/stale: `{"page":"question","task":"<id>","question
 
 Write asks standalone: decision, options, full context in plain user language, markdown. Same for every text you write — user and later agents read it: `{"help":"writing"}`.
 
+## Answers
+
+Something the user asked, and the reply is yours to give? It goes through the NOTE page — it lands on their Answers tab, and nothing else reaches them:
+
+`step '{"page":"note","ask":"<what they asked>","answer":"<your reply>"}'`
+
+Answer later instead: `step '{"page":"note","noteId":"<id>","answer":"<your reply>"}'`.
+
+An `enrich` note is context for agents — dx_notes, which the user never reads. A reply written there is a reply they do not get; a decision that is theirs is the question page above, on their Questions tab.
+
 ## Return
 
 Return when: task complete (evidence recorded), question/blocker parked, or tracker unreachable (do NOT fabricate).

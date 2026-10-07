@@ -13795,6 +13795,11 @@ async function renderWorkPage(
       `Done working it? {"page":"complete","task":"${sid}","evidence":"...","check":"<shell cmd, exit 0 = done>"} — "page":"work" only displays, it never changes state.`,
     );
   }
+  console.log(
+    'Reply to user → {"page":"note","ask":"<what they asked>","answer":"<the reply>"} (their Answers tab) · ' +
+      `decision for them → {"page":"question","task":"${sid}","ask":"<decision, options, context>","verify":"<what an answer unblocks>","summary":"<~10 words>"} (their Questions tab) · ` +
+      '{"page":"enrich"} is context for agents — the user never reads it.',
+  );
   console.log('{"help":"ops"} = available pages · {"help":"contract"} = rules');
   return 0;
 }
@@ -14509,6 +14514,9 @@ const HELP_TOPICS: Record<string, string> = {
     'INVERSE of {"page":"question"} (decision Claude needs FROM user). "ask": "<what they\n' +
     'asked>", optional "answer": "<your answer>" (address it right away — preferred) and optional\n' +
     '"task": "<short-id>" for context. Answer later with "noteId": "<id>" and "answer": "...".\n' +
+    'THIS IS THE ROUTE FOR A REPLY THAT HAS TO REACH THEM: an answered note sits on the user\'s\n' +
+    'Answers tab until they acknowledge it. A reply written to dx_notes through {"page":"enrich"}\n' +
+    'is context for agents — the user never opens it, so an answer left there never arrives.\n' +
     "Never blocks, never gates any task's completion — every answered note is simply listed ONCE\n" +
     'in end-of-session report ("guide report") and then marked reported.\n' +
     'NEVER use this for genuine user-facing product/architecture decision — use {"page":"question"}\n' +
@@ -14584,6 +14592,10 @@ const HELP_TOPICS: Record<string, string> = {
   'enrich':
     "Append freeform CONTEXT to task's dx_notes — background, nuance, findings; never something\n" +
     'task is verified against. "task": "<short-id>", "note": "<text>".\n' +
+    'AGENT CONTEXT, NEVER DELIVERY TO THE USER: dx_notes is read by agents, never shown to the\n' +
+    'user. A reply they must see is {"page":"note","ask":"<what they asked>","answer":"<the\n' +
+    'reply>"} (their Answers tab); a decision only they can make is {"page":"question"} (their\n' +
+    'Questions tab). An answer left here is one they never receive.\n' +
     'Add "premise": "holds" when note records that you checked task\'s problem against current\n' +
     'code and it is still there — it stamps task, so start stops asking until one of its files\n' +
     'moves. "files": [...] adds files you read for it to that watched list.\n' +

@@ -837,6 +837,24 @@ async function briefText(
     'May run unattended: ONLY what survives code changes — download, remote/CI job, job on own fixed copy of code. ' +
     'NEVER keep: dev server, watcher, test run, build — anything reading working tree. ' +
     'Anything else still running when you return gets killed: confirm first, in log — {"page":"progress","task":"<id>","text":"[decision] killed at run end, ok: <cmd>"}.';
+  /**
+   * WHERE A REPLY GOES, WHERE A DECISION GOES, AND THE PAGE THAT REACHES NEITHER.
+   *
+   * Three user notes on k8j9965jo8vubd6an15r (dx0eaa2c, dx224631, dxc57a36, all 2026-10-07) report
+   * the same loss: the worker wrote its answer into an `enrich` note and the user never received
+   * it. `enrich` appends to `dx_notes`, which the board paints for agents; `note` writes the row
+   * `listAnsweredUnacknowledgedNotes` feeds `board.notes`, the Answers tab (`AnswersTab.vue`).
+   * Nothing in this brief named either route, so a worker used the one page it already knew.
+   * The payload shapes ride with the rule because naming the right page without the call still
+   * costs the navigation the rule exists to save.
+   */
+  const answerRule =
+    'ANSWER TO USER AND DECISION FOR USER TAKE TWO ROUTES, NEVER ENRICH. ' +
+    'Reply to what user asked → note page, lands on their Answers tab: ' +
+    '{"page":"note","ask":"<what they asked>","answer":"<your reply>"} (answer later: "noteId":"<id>" with "answer"). ' +
+    'Decision only they can make → question page, lands on their Questions tab and parks the task until answered: ' +
+    '{"page":"question","task":"<id>","ask":"<decision, options, context>","verify":"<what an answer unblocks>","summary":"<~10 words>"}. ' +
+    'ENRICH NOTES ARE CONTEXT FOR AGENTS, NOT SOMETHING THE USER READS: {"page":"enrich"} writes dx_notes — an answer left there is one they never get.';
   const tail =
     role === 'validate'
       ? [
@@ -907,6 +925,7 @@ async function briefText(
             acHonestyRule,
             criteriaRule,
             writingRule,
+            answerRule,
             noSubagentsRule,
             handoffRule,
             parkRule,
@@ -922,6 +941,7 @@ async function briefText(
             acHonestyRule,
             criteriaRule,
             writingRule,
+            answerRule,
             noSubagentsRule,
             handoffRule,
             parkRule,
