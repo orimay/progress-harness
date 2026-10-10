@@ -513,7 +513,12 @@
         // backlog otherwise reads as "nothing to do" when the opposite is true.
         queue: laneQueue(role, props.counts, props.lane.validatePending),
         chain,
-        phaseTitle: phase === LanePhase.held ? heldTitle(reason) : PHASE_TITLE[phase],
+        phaseTitle:
+          phase === LanePhase.held
+            ? heldTitle(reason)
+            : phase === LanePhase.supervised && role === 'triage'
+              ? 'A message came back unprocessed more than once, so the lane waits before serving it again. The line below says which message and when — it is not lost.'
+              : PHASE_TITLE[phase],
         // `held` is the only yellow one: a lane under supervision or waiting on work is not blocked.
         reasonTone: phase === LanePhase.held ? 'fault' : 'plain',
         agents: painted.value.byRole[copy.role],
