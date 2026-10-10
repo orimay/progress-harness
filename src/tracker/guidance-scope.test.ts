@@ -213,10 +213,13 @@ describe('moment rules land on the moment scope (at9608tsqu7dvy6c9eo9)', () => {
 
     const split = await triageRule(sid, [{ tags: ['moment', 'start'], text: START_RULE }]);
     expect(split.code).not.toBe(0);
+    expect(split.out).toContain('"moment/start"');
+    expect(split.out).toContain('"moment/end"');
     expect(await listTopicEntriesFromSource(db, message.id)).toEqual([]);
 
     const ended = await triageRule(sid, [{ tags: ['end'], text: END_RULE }]);
     expect(ended.code).not.toBe(0);
+    expect(ended.out).toContain('scope the rule "moment/end"');
 
     expect(
       (
@@ -233,6 +236,8 @@ describe('moment rules land on the moment scope (at9608tsqu7dvy6c9eo9)', () => {
   it('the topic page refuses "moment" + "end" too', async () => {
     const page = await step({ page: 'topic', tags: ['moment', 'end'], text: END_RULE });
     expect(page.code).not.toBe(0);
+    expect(page.out).toContain('"moment/start"');
+    expect(page.out).toContain('"moment/end"');
     expect((await step({ page: 'topic', tag: 'end' })).out).toContain('nothing is filed under "end"');
   });
 });
