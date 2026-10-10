@@ -108,6 +108,12 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp }[] = [
 
 /** `resets_at` as the API reports it: unix seconds (or ms, which is why the width is measured). */
 const RESET_EPOCH = /\bresets?_at"?\s*[:=]\s*"?(\d{10,13})\b/i;
+/**
+ * `resets Oct 10 at 12am (Europe/Amsterdam)` — the weekly cap's form, MEASURED 2026-10-07 in
+ * `.guide/harness.log`. Missing it held claude:personal 15m at a time for two days, retrying.
+ */
+const RESET_DATED =
+  /\b(?:resets?|will reset)(?:\s+on)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:,?(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?\s*(?:\(([^)]{1,40})\))?/i;
 /** `resets 1:20am (Europe/Amsterdam)` / `resets at 3pm` / `will reset at 15:00`. */
 const RESET_CLOCK =
   /\b(?:resets?|will reset)(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([^)]{1,40})\))?/i;
@@ -212,6 +218,19 @@ function readReset(flat: string, now: number): { resetsAt?: number; resetLabel?:
       resetLabel: `in ${relative[1]} ${relative[2]}s`,
     };
   }
+  const dated = RESET_DATED.exec(flat);
+  if (dated) {
+    const at = datedWallClock(now, {
+      month: MONTHS.indexOf(dated[1].toLowerCase()),
+      day: Number(dated[2]),
+      hour: dated[3] ? Number(dated[3]) : 0,
+      minute: dated[4] ? Number(dated[4]) : 0,
+      meridiem: dated[5]?.toLowerCase(),
+      zone: dated[6],
+    });
+    const label = dated[0].replace(/^\b(?:resets?|will reset)(?:\s+on)?\s+/i, '').trim();
+    return at === undefined ? { resetLabel: label } : { resetsAt: at, resetLabel: label };
+  }
   const clock = RESET_CLOCK.exec(flat);
   if (clock) {
     const at = nextWallClock(now, {
@@ -255,6 +274,70 @@ function nextWallClock(
   // Exactly now reads as "the next one", a day out: a cap that says it resets at the current minute
   // has not reset, or the lane would not have been told.
   return now + (ahead === 0 ? 1440 : ahead) * 60_000;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/**
+ * THE INSTANT IT IS `month day, hour:minute` IN THAT ZONE. The message names no year: it is this
+ * year in that zone, or next year when that is more than half a year behind (`Jan 2` read on
+ * Dec 30). Unknown zone = local time, as in `nextWallClock`.
+ */
+function datedWallClock(
+  now: number,
+  at: { month: number; day: number; hour: number; minute: number; meridiem?: string; zone?: string },
+): number | undefined {
+  let hour = at.hour;
+  if (at.meridiem === 'pm' && hour < 12) hour += 12;
+  if (at.meridiem === 'am' && hour === 12) hour = 0;
+  if (at.month < 0 || at.day < 1 || at.day > 31 || hour > 23 || at.minute > 59) return undefined;
+  const year = zoneParts(now, at.zone).year;
+  const instant = (y: number): number => {
+    const wall = Date.UTC(y, at.month, at.day, hour, at.minute);
+    // Two passes: the offset at the first guess can sit across a DST switch from the answer.
+    const first = wall - zoneOffset(wall, at.zone);
+    return wall - zoneOffset(first, at.zone);
+  };
+  const thisYear = instant(year);
+  return thisYear < now - 183 * 86_400_000 ? instant(year + 1) : thisYear;
+}
+
+/** `zone`'s wall clock at `at`, minus `at` itself: its UTC offset then, in ms. */
+function zoneOffset(at: number, zone?: string): number {
+  const p = zoneParts(at, zone);
+  return Date.UTC(p.year, p.month, p.day, p.hour, p.minute) - Math.floor(at / 60_000) * 60_000;
+}
+
+/** Calendar parts of `at` in `zone` (local when it is absent or unknown to the runtime). */
+function zoneParts(
+  at: number,
+  zone?: string,
+): { year: number; month: number; day: number; hour: number; minute: number } {
+  if (zone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: 'numeric',
+      }).formatToParts(new Date(at));
+      const get = (type: string) => Number(parts.find(p => p.type === type)?.value);
+      return { year: get('year'), month: get('month') - 1, day: get('day'), hour: get('hour'), minute: get('minute') };
+    } catch {
+      // An unknown zone name: fall through to local time.
+    }
+  }
+  const local = new Date(at);
+  return {
+    year: local.getFullYear(),
+    month: local.getMonth(),
+    day: local.getDate(),
+    hour: local.getHours(),
+    minute: local.getMinutes(),
+  };
 }
 
 /** Minutes since midnight at `now`, in `zone` (local when it is absent or unknown to the runtime). */

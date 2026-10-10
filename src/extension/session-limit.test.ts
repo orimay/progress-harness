@@ -99,6 +99,34 @@ describe('detectSessionLimit', () => {
       expect(limit?.resetsAt).toBe(now + (22 * 60 + 36) * 60_000); // next 21:00 there
     });
 
+    it('holds a weekly cap until its stated date, not the 15-minute fallback', () => {
+      // Verbatim from `.guide/harness.log`, 2026-10-07T18:35Z. 12am Oct 10 Amsterdam (CEST) = 22:00Z Oct 9.
+      const weekly = "You've hit your weekly limit · resets Oct 10 at 12am (Europe/Amsterdam)";
+      const now = Date.parse('2026-10-07T18:35:01Z');
+      const limit = detectSessionLimit(weekly, now);
+      expect(limit?.kind).toBe('weekly');
+      expect(limit?.resetsAt).toBe(Date.parse('2026-10-09T22:00:00Z'));
+      expect(limit?.resetLabel).toBe('Oct 10 at 12am (Europe/Amsterdam)');
+      expect(limitWaitMs(limit!, now)).toBe(
+        Date.parse('2026-10-09T22:00:00Z') + RESET_MARGIN_MS - now,
+      );
+      expect(limitWaitMs(limit!, now)).not.toBe(LIMIT_WAIT_UNKNOWN_MS);
+    });
+
+    it('reads a dated reset across a DST switch and a year end', () => {
+      // 1:30pm Nov 2 Amsterdam is CET (+1), though the cap is read in CEST.
+      const autumn = detectSessionLimit(
+        "You've hit your weekly limit · resets Nov 2, 1:30pm (Europe/Amsterdam)",
+        Date.parse('2026-10-20T10:00:00Z'),
+      );
+      expect(autumn?.resetsAt).toBe(Date.parse('2026-11-02T12:30:00Z'));
+      const newYear = detectSessionLimit(
+        "You've hit your weekly limit · resets Jan 2 at 9am (Europe/Amsterdam)",
+        Date.parse('2026-12-30T10:00:00Z'),
+      );
+      expect(newYear?.resetsAt).toBe(Date.parse('2027-01-02T08:00:00Z'));
+    });
+
     it('takes an epoch from the API error, in seconds or ms', () => {
       const secs = detectSessionLimit('rate_limit_error resets_at: 1790000000');
       expect(secs?.resetsAt).toBe(1_790_000_000_000);
