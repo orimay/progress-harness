@@ -11,7 +11,7 @@
  * loses the line. A log that can take the extension host down is worse than no log.
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
-import { appendFile, mkdir, rename, stat } from 'node:fs/promises';
+import { mkdir, rename, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /** Rolled at 2 MB into ONE previous file: enough to hold the run before the one being debugged,
@@ -76,8 +76,10 @@ async function writePending(): Promise<void> {
           await mkdir(dirname(path), { recursive: true });
           const text = held.get(path);
           if (text === undefined) continue; // A flush wrote it meanwhile.
+          // Taken and written in one synchronous step: an awaited append would leave the batch in
+          // neither `held` nor the file, where a flush can neither see it nor wait for it.
           held.delete(path);
-          await appendFile(path, text);
+          appendFileSync(path, text);
         } catch {
           // Deliberately silent — see the file comment.
         }
