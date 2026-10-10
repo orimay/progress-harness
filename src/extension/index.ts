@@ -205,7 +205,7 @@ import {
 } from './notifications.ts';
 import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
 import { type AgentChoice, setAgentChoice, setKnownSkills, skillsOnFor } from './plugins.ts';
-import { builtinDescriber, cliVersion, haikuAsk, tagInput, tagSkills } from './skill-tags.ts';
+import { builtinDescriber, cliVersion, syncSkillCatalog, tagInput } from './skill-tags.ts';
 import {
   activeProfile,
   ALL_ROLES,
@@ -5248,19 +5248,17 @@ function laneSkills(root: string, profile: Profile): string[] | undefined {
     .map(s => s.name);
 }
 
-/** Tags the folder's new and changed skills with Haiku on the first claude account that answers
- *  (`skill-tags.ts`). Nothing to tag with when no claude account or CLI is set up. */
+/** Syncs the folder's skills to its tracker, which files a tagging task for new and changed ones
+ *  (`skill-tags.ts`). Built-in descriptions are read on the first claude account that answers. */
 async function tagFolderSkills(root: string, skills: SkillEntry[]): Promise<void> {
   const claude = BACKENDS.find(b => b.id === 'claude');
   const bin = claude ? findBin(claude) : null;
   const configDirs = [...new Set(loadProfiles().filter(p => p.backend === 'claude').map(p => p.configDir ?? ''))];
-  if (!bin || !configDirs.length) return;
   try {
-    await tagSkills(tagInput(skills), {
+    await syncSkillCatalog(tagInput(skills), {
       step: payload => runGuide(['step', JSON.stringify(payload)], { root, timeoutMs: 60_000, caller: 'host' }),
-      ask: haikuAsk(bin, configDirs),
-      describe: builtinDescriber(bin, configDirs),
-      cliVersion: await cliVersion(bin),
+      ...(bin && configDirs.length ? { describe: builtinDescriber(bin, configDirs) } : {}),
+      cliVersion: bin ? await cliVersion(bin) : '',
       log,
     });
   } catch (err) {

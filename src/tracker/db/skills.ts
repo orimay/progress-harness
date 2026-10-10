@@ -2,9 +2,9 @@ import { RecordId, type Surreal } from 'surrealdb';
 
 /**
  * `skill` and `skill_tag` tables — the skills agents are offered and the tags they are found by
- * (`skills` page, `skills-page.ts`). The HOST writes them: it hashes each skill, syncs the list
- * here, tags whatever comes back untagged with one Haiku call, and stores the answer. A lane only
- * reads.
+ * (`skills` page, `skills-page.ts`). The HOST syncs the list (hashed) and fills built-in
+ * descriptions; a TASK-LANE worker tags what is untagged, through one `skill-tagging` task the sync
+ * files. Other lanes only read.
  */
 
 /** One skill as the host sees it. `hash` is whatever the host decides changes its tags. */
@@ -16,8 +16,20 @@ export interface SkillInput {
 }
 
 export interface SkillRow extends SkillInput {
-  /** Absent = not tagged for this hash yet. */
+  /** Absent = not tagged for this hash yet. Empty = the model is never offered it: hidden. */
   tags?: string[];
+}
+
+/** The tag every skill-tagging task carries, so a sync files no second one while it is open. */
+export const TAGGING_TASK_TAG = 'skill-tagging';
+
+/** The open skill-tagging task's id, if any. */
+export async function openTaggingTask(db: Surreal): Promise<RecordId | undefined> {
+  const [rows] = await db.query<[{ id: RecordId }[]]>(
+    "SELECT id FROM task WHERE tags CONTAINS $tag AND state NOT IN ['done', 'archived'] LIMIT 1",
+    { tag: TAGGING_TASK_TAG },
+  );
+  return rows?.[0]?.id;
 }
 
 export async function listSkills(db: Surreal): Promise<SkillRow[]> {
@@ -68,11 +80,11 @@ export async function syncSkills(db: Surreal, catalog: SkillInput[]): Promise<st
   return untagged;
 }
 
-/** Stores a tagging run's answer: each skill's tags (and description, when the run read one the
- *  host had not), and the meaning of every tag it coined. Unknown skill names are ignored. */
+/** Stores each skill's tags and/or description (the host fills built-in descriptions, a worker
+ *  the tags), and the meaning of every tag coined. Unknown skill names are ignored. */
 export async function storeSkillTags(
   db: Surreal,
-  tagged: Record<string, { tags: string[]; description?: string }>,
+  tagged: Record<string, { tags?: string[]; description?: string }>,
   meanings: Record<string, string>,
 ): Promise<number> {
   const known = new Set((await listSkills(db)).map(s => s.name));
@@ -80,8 +92,8 @@ export async function storeSkillTags(
   for (const [name, { tags, description }] of Object.entries(tagged)) {
     if (!known.has(name)) continue;
     const id = new RecordId('skill', name);
-    if (description) await db.query('UPDATE $id SET tags = $tags, description = $description', { id, tags, description });
-    else await db.query('UPDATE $id SET tags = $tags', { id, tags });
+    if (tags) await db.query('UPDATE $id SET tags = $tags', { id, tags });
+    if (description) await db.query('UPDATE $id SET description = $description', { id, description });
     stored++;
   }
   for (const [tag, meaning] of Object.entries(meanings)) {

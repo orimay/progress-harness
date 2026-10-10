@@ -51,8 +51,16 @@ import {
 } from './db/folder-move.ts';
 import { hasGuideDir, ringChangeBell } from './db/guide-dir.ts';
 import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
-import { listSkills, listSkillTags, type SkillInput, storeSkillTags, syncSkills } from './db/skills.ts';
-import { allSkills, searchSkills, skillsBrief, skillsForTags } from './skills-page.ts';
+import {
+  listSkills,
+  listSkillTags,
+  openTaggingTask,
+  type SkillInput,
+  storeSkillTags,
+  syncSkills,
+  TAGGING_TASK_TAG,
+} from './db/skills.ts';
+import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
   claimMessageForTriage,
@@ -568,10 +576,14 @@ interface StepState {
   only?: string[];
   /** `skills`, HOST ONLY: the skills on offer now, hashed — answers which are untagged. */
   catalog?: SkillInput[];
-  /** `skills`, HOST ONLY: a tagging run's answer, per skill name. */
-  tagged?: Record<string, { tags: string[]; description?: string }>;
-  /** `skills`, HOST ONLY: the meaning of each tag that run coined. */
+  /** `skills`: tags (the tagging worker) and/or a description (the host, for built-ins), per skill. */
+  tagged?: Record<string, { tags?: string[]; description?: string }>;
+  /** `skills`: the meaning of each tag the tagging worker coined. */
   meanings?: Record<string, string>;
+  /** `skills`: the tagging worker's view — rules, tags in use, every untagged skill. */
+  untagged?: boolean;
+  /** `skills`, HOST ONLY: file one skill-tagging task when skills are untagged and none is open. */
+  fileTagTask?: boolean;
   /**
    * `question` only: "the topics this task carries do NOT answer this — park it for the user
    * anyway". The override on the topic-answer path (`resolveQuestionFromTopics`), and the reason
@@ -821,10 +833,15 @@ const StepSchema = Type.Object(
     tagged: Type.Optional(
       Type.Record(
         Type.String(),
-        Type.Object({ tags: Type.Array(Type.String()), description: Type.Optional(Type.String()) }),
+        Type.Object({
+          tags: Type.Optional(Type.Array(Type.String())),
+          description: Type.Optional(Type.String()),
+        }),
       ),
     ),
     meanings: Type.Optional(Type.Record(Type.String(), Type.String())),
+    untagged: Type.Optional(Type.Boolean()),
+    fileTagTask: Type.Optional(Type.Boolean()),
     escalate: Type.Optional(Type.Boolean()),
     acknowledge: Type.Optional(Type.Boolean()),
     to: Type.Optional(Type.String()),
@@ -1333,7 +1350,7 @@ const PAGE_FIELDS = {
   'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags', 'topicIds'],
   'questions': ['question'],
   'expiring': ['limit'],
-  'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings'],
+  'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings', 'untagged', 'fileTagTask'],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
@@ -11461,9 +11478,9 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
 }
 
 /**
- * `skills` — skills by tag (`skills-page.ts`). Workers read; the host writes the catalog and the
- * tags its tagging run returned (`src/extension/skill-tags.ts`). The catalog sync answers in JSON,
- * since its only reader is that host code.
+ * `skills` — skills by tag (`skills-page.ts`). Workers read; the host writes the catalog and
+ * built-in descriptions (`src/extension/skill-tags.ts`) and asks for a tagging task; the task-lane
+ * worker on that task writes the tags. Host calls answer in JSON, since only host code reads them.
  */
 async function runSkills(db: Surreal, state: StepState): Promise<number> {
   if (state.catalog) {
@@ -11471,13 +11488,32 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
     console.log(JSON.stringify({ untagged, tags: await listSkillTags(db) }));
     return 0;
   }
+  if (state.fileTagTask) {
+    const count = (await listSkills(db)).filter(r => !r.tags).length;
+    const open = await openTaggingTask(db);
+    if (count === 0 || open) {
+      console.log(JSON.stringify({ task: count && open ? shortId(open) : null }));
+      return 0;
+    }
+    const created = await insertTask(db, { ...taggingTask(count), state: 'open', tags: [TAGGING_TASK_TAG] });
+    console.log(JSON.stringify({ task: shortId(created.id) }));
+    return 0;
+  }
   if (state.tagged || state.meanings) {
     const stored = await storeSkillTags(db, state.tagged ?? {}, state.meanings ?? {});
-    console.log(`✓ tagged ${stored} skill(s)`);
+    const left = (await listSkills(db)).filter(r => !r.tags).length;
+    console.log(`✓ wrote ${stored} skill(s). Untagged left: ${left}.`);
     return 0;
   }
   const only = state.only ? new Set(state.only) : undefined;
-  const rows = (await listSkills(db)).filter(r => !only || only.has(r.name));
+  // `tags: []` = the model is never offered the skill: no lane can use it, so no read shows it.
+  const rows = (await listSkills(db)).filter(r => (!only || only.has(r.name)) && r.tags?.length !== 0);
+  if (state.untagged) {
+    console.log(stepLine({ page: 'skills', untagged: true }));
+    console.log('');
+    console.log(untaggedSkills(rows, await listSkillTags(db)));
+    return 0;
+  }
   const tags = state.tags === undefined ? [] : [state.tags].flat();
   console.log(stepLine({ page: 'skills', ...(tags.length ? { tags } : {}), ...(state.search ? { search: state.search } : {}), ...(state.all ? { all: true } : {}) }));
   console.log('');
@@ -15067,8 +15103,10 @@ const HELP_TOPICS: Record<string, string> = {
     '                                           substring match over tag names, else nearest tags\n' +
     '  "search": "<words>"                      skills whose name or description holds the words\n' +
     '  "all": true                              every skill, full description\n' +
+    '  "untagged": true                         tagging task only: rules + skills to tag\n' +
+    '  "tagged": {"<skill>":{"tags":[..]}}, "meanings": {"<tag>":"<meaning>"}   tagging task\'s write\n' +
     'Each hit: name, tags, description, SKILL.md path. Load it: Skill tool with the name; no\n' +
-    'Skill tool = Read SKILL.md. Read-only for workers; "catalog"/"tagged"/"meanings" are the host\'s.',
+    'Skill tool = Read SKILL.md. "catalog"/"fileTagTask" are the host\'s.',
 
   'expiring':
     'Everything deletion COUNTDOWN is running out on, in one read-only listing, closest to\n' +
