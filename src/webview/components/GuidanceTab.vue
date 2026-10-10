@@ -12,13 +12,11 @@
     filterGuidance,
     GUIDANCE_SCOPES,
     type GuidanceFilter,
-    type GuidanceGroup,
     groupGuidance,
     groupHint,
     guidanceEntries,
     guidanceFailure,
     guidanceStatus,
-    homeGroups,
     loadGuidance,
     ruleText,
     scopeLabel,
@@ -75,11 +73,36 @@
       .filter(f => f.value === 'all' || f.value === filter.value || f.count > 0),
   );
   const groups = computed(() => groupGuidance(filterGuidance(guidanceEntries.value, filter.value)));
-  const home = computed(() => homeGroups(groups.value));
-  /** A group's entries shown in full here, and those shown in full under an earlier group. */
-  const ownEntries = (g: GuidanceGroup) => g.entries.filter(e => home.value.get(e.id) === g.tag);
-  const elsewhereEntries = (g: GuidanceGroup) => g.entries.filter(e => home.value.get(e.id) !== g.tag);
+  /** The index in two parts: groups by role or step (scope tags), then groups by topic. */
+  const sections = computed(() =>
+    [
+      {
+        key: 'scope',
+        title: 'By role and step',
+        hint: 'Told by who the agent is, or at a step of a task.',
+        groups: groups.value.filter(g => scopeLabel(g.tag)),
+      },
+      {
+        key: 'topic',
+        title: 'By topic',
+        hint: 'Told only to workers whose task carries the topic.',
+        groups: groups.value.filter(g => !scopeLabel(g.tag)),
+      },
+    ].filter(s => s.groups.length > 0),
+  );
   const groupLabel = (tag: string) => scopeLabel(tag) ?? tag;
+  /** Groups the user folded shut; every group starts open. */
+  const collapsed = ref(new Set<string>());
+  const toggleGroup = (tag: string, open: boolean) => {
+    const next = new Set(collapsed.value);
+    if (open) next.delete(tag);
+    else next.add(tag);
+    collapsed.value = next;
+  };
+  const allCollapsed = computed(() => groups.value.every(g => collapsed.value.has(g.tag)));
+  const toggleAll = () => {
+    collapsed.value = allCollapsed.value ? new Set() : new Set(groups.value.map(g => g.tag));
+  };
 
   const draft = ref('');
   /** Scope tags picked for the guidance being written; none = the agent files it by subject. */
@@ -237,6 +260,7 @@
       scopeLegend: 'text-[11px] font-medium text-zinc-300 pr-1',
       scopeOption: 'inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer',
       filters: 'flex flex-wrap items-center gap-1',
+      foldAll: `${BTN.secondary} rounded-md text-[11px] px-2 py-0.5`,
       filterLabel: 'text-[11px] text-zinc-400 pr-1',
       filterButton: 'rounded-md text-[11px] px-2 py-0.5 border border-zinc-700 text-zinc-300 aria-pressed:bg-zinc-700 aria-pressed:text-zinc-100',
       scope: 'text-[10px] font-medium text-sky-100 bg-sky-900/60 rounded px-1.5 py-0.5',
@@ -248,7 +272,8 @@
       index: 'space-y-2',
       indexHeading: HEADING.panel,
       empty: 'text-xs text-zinc-450 bg-zinc-900/40 border border-zinc-800/70 rounded-xl p-3',
-      group: SURFACE.panel,
+      group: `${SURFACE.panel} border-l-2 border-l-sky-700`,
+      sectionHeading: 'text-xs font-semibold uppercase tracking-wide text-zinc-300 pt-2',
       explainer: `${SURFACE.panel} text-xs text-zinc-300`,
       explainerBody: `space-y-2 pt-2 ${PROSE_MEASURE}`,
       explainerList: 'list-disc pl-4 space-y-1.5',
@@ -267,8 +292,6 @@
       entryTags: 'flex flex-wrap items-baseline gap-1',
       toldLabel: 'text-[10px] text-zinc-450 pr-0.5',
       tag: 'text-[10px] font-mono text-zinc-300 bg-zinc-800 rounded px-1.5 py-0.5',
-      alsoUnder: 'text-[10px] text-zinc-450 py-0.5',
-      elsewhere: 'flex items-baseline gap-2 rounded-lg bg-zinc-950/30 px-3 py-1.5',
       entryBody: `text-xs text-zinc-300 whitespace-pre-wrap ${PROSE_MEASURE}`,
       actions: 'flex items-center gap-2',
       remove: `${BTN.destructive} rounded-md text-[11px] px-2 py-1`,
@@ -283,6 +306,7 @@
     },
     variants: {
       scope: { true: { tagName: 'font-sans' } },
+      topic: { true: { group: 'border-l-violet-500 bg-violet-950/20' } },
     },
   })();
 </script>
@@ -313,8 +337,8 @@
           on; at task end it cannot finish until it has. For things to do then: “commit all work before finishing”.
         </li>
         <li>
-          <strong>On a topic</strong> — a name such as <code>webview</code> or <code>tests</code>, written in
-          <code>mono</code> below. Told only to workers whose task carries that topic. For knowledge about one part
+          <strong>On a topic</strong> — a name such as <code>webview</code> or <code>tests</code>, listed under
+          <em>By topic</em> below, in violet. Told only to workers whose task carries that topic. For knowledge about one part
           of the project. An agent names a new topic when nothing fits.
         </li>
         <li>
@@ -464,6 +488,15 @@
         {{ f.label }} <span :class="ui.count()">{{ f.count }}</span>
       </button>
     </div>
+    <button
+      v-if="groups.length > 0"
+      type="button"
+      :class="ui.foldAll()"
+      :title="allCollapsed ? 'Open every group to read its rules.' : 'Fold every group shut to its heading.'"
+      @click="toggleAll"
+    >
+      {{ allCollapsed ? 'Expand all' : 'Collapse all' }}
+    </button>
     <SkeletonRows
       v-if="guidanceStatus === 'idle' || (guidanceStatus === 'loading' && groups.length === 0)"
       :count="2"
@@ -501,399 +534,397 @@
         :class="ui.index()"
       >
         <li
-          v-for="g in groups"
-          :key="g.tag"
-          :data-guidance-tag="g.tag"
+          v-for="s in sections"
+          :key="s.key"
+          :data-guidance-section="s.key"
         >
-          <details
-            :class="ui.group()"
-            open
+          <h3 :class="ui.sectionHeading()">{{ s.title }}</h3>
+          <p :class="ui.hint()">{{ s.hint }}</p>
+          <ul
+            :aria-label="s.title"
+            :class="ui.index()"
           >
-            <summary :class="ui.summary()">
-              <span :class="ui.summaryHead()">
-                <span
-                  v-if="!scopeLabel(g.tag)"
-                  :class="ui.tagKind()"
-                >Topic</span>
-                <span :class="ui.tagName({ scope: !!scopeLabel(g.tag) })">{{ groupLabel(g.tag) }}</span>
-                <span :class="ui.count()">{{ g.entries.length }} {{ g.entries.length === 1 ? 'rule' : 'rules' }}</span>
-              </span>
-              <span
-                :class="ui.description()"
-                data-guidance-hint
-              >{{ groupHint(g.tag) }}</span>
-            </summary>
-            <div :class="ui.tagTools()">
-              <form
-                v-if="tagAction?.tag === g.tag && tagAction.kind === 'rename'"
-                :class="ui.editPart()"
-                :aria-label="`Rename ${g.tag}`"
-                @submit.prevent="renameTag(g.tag)"
-              >
-                <label
-                  :for="`guidance-rename-${g.tag}`"
-                  :class="ui.fieldLabel()"
-                  >New topic name</label
-                >
-                <input
-                  :id="`guidance-rename-${g.tag}`"
-                  v-model="renameTo"
-                  :class="ui.field()"
-                  title="Lowercase words joined by hyphens, no “/”. An existing tag merges the rules into it."
-                >
-                <p
-                  v-if="tagFailure"
-                  role="alert"
-                  :class="ui.alert()"
-                >
-                  {{ tagFailure }}
-                </p>
-                <div :class="ui.actions()">
-                  <button
-                    type="submit"
-                    :class="ui.save()"
-                    :disabled="tagSaving || renameTo.trim() === ''"
-                    :aria-busy="tagSaving"
-                    :title="`Move all ${g.entries.length} rules under “${g.tag}” to the new name`"
-                  >
-                    Rename
-                  </button>
-                  <button
-                    type="button"
-                    :class="ui.keep()"
-                    :disabled="tagSaving"
-                    title="Close without renaming"
-                    @click="closeTagAction"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-              <form
-                v-else-if="tagAction?.tag === g.tag && tagAction.kind === 'add'"
-                :class="ui.editPart()"
-                :aria-label="`Add a rule under ${g.tag}`"
-                @submit.prevent="addRule(g.tag)"
-              >
-                <label
-                  :for="`guidance-new-title-${g.tag}`"
-                  :class="ui.fieldLabel()"
-                  >New rule title</label
-                >
-                <input
-                  :id="`guidance-new-title-${g.tag}`"
-                  v-model="newTitle"
-                  :class="ui.field()"
-                  title="One short declarative line, 100 characters at most."
-                >
-                <label
-                  :for="`guidance-new-rule-${g.tag}`"
-                  :class="ui.fieldLabel()"
-                  >New rule</label
-                >
-                <textarea
-                  :id="`guidance-new-rule-${g.tag}`"
-                  v-model="newRule"
-                  :class="ui.field()"
-                  title="What to do and when it applies."
-                  rows="3"
-                />
-                <p
-                  v-if="tagFailure"
-                  role="alert"
-                  :class="ui.alert()"
-                >
-                  {{ tagFailure }}
-                </p>
-                <div :class="ui.actions()">
-                  <button
-                    type="submit"
-                    :class="ui.save()"
-                    :disabled="tagSaving || newTitle.trim() === ''"
-                    :aria-busy="tagSaving"
-                    :title="`File this rule under “${g.tag}” as written. No agent re-files it.`"
-                  >
-                    Add rule
-                  </button>
-                  <button
-                    type="button"
-                    :class="ui.keep()"
-                    :disabled="tagSaving"
-                    title="Close without adding"
-                    @click="closeTagAction"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-              <div
-                v-else
-                :class="ui.actions()"
-              >
-                <button
-                  v-if="!scopeLabel(g.tag)"
-                  type="button"
-                  :class="ui.edit()"
-                  :title="`Rename “${g.tag}”: every rule under it moves to the new name`"
-                  @click="openTagAction(g.tag, 'rename')"
-                >
-                  Rename topic
-                </button>
-                <button
-                  type="button"
-                  :class="ui.edit()"
-                  :title="`Write a rule of your own under “${g.tag}”`"
-                  @click="openTagAction(g.tag, 'add')"
-                >
-                  Add rule
-                </button>
-              </div>
-            </div>
-            <ul
-              :aria-label="`Rules under ${g.tag}`"
-              :class="ui.entries()"
+            <li
+              v-for="g in s.groups"
+              :key="g.tag"
+              :data-guidance-tag="g.tag"
             >
-              <li
-                v-for="e in ownEntries(g)"
-                :key="e.id"
-                :class="ui.entry()"
-                :data-guidance-id="e.id"
+              <details
+                :class="ui.group({ topic: !scopeLabel(g.tag) })"
+                :open="!collapsed.has(g.tag)"
+                @toggle="toggleGroup(g.tag, ($event.target as HTMLDetailsElement).open)"
               >
-                <div :class="ui.entryHead()">
-                  <span :class="ui.entryTitle()">{{ entryTitle(e) }}</span>
-                  <span :class="ui.entryId()">{{ e.id }}</span>
-                </div>
-                <div :class="ui.entryTags()">
+                <summary :class="ui.summary()">
+                  <span :class="ui.summaryHead()">
+                    <span
+                      v-if="!scopeLabel(g.tag)"
+                      :class="ui.tagKind()"
+                    >Topic</span>
+                    <span :class="ui.tagName({ scope: !!scopeLabel(g.tag) })">{{ groupLabel(g.tag) }}</span>
+                    <span :class="ui.count()">{{ g.entries.length }} {{ g.entries.length === 1 ? 'rule' : 'rules' }}</span>
+                  </span>
                   <span
-                    :class="ui.toldLabel()"
-                    aria-hidden="true"
-                  >Told</span>
-                  <ul
-                    :aria-label="`When agents are told ${entryTitle(e)}`"
-                    :class="ui.entryTags()"
-                  >
-                    <li
-                      v-for="s in entryScopes(e)"
-                      :key="s.tag"
-                      :class="ui.scope()"
-                      :title="s.hint"
-                      :data-guidance-scope="s.tag"
-                    >
-                      {{ s.label }}
-                    </li>
-                    <li
-                      v-for="t in subjectTags(e.tags)"
-                      :key="t"
-                      :class="ui.tag()"
-                      :title="groupHint(t)"
-                      data-guidance-scope="topic"
-                    >
-                      on topic {{ t }}
-                    </li>
-                  </ul>
-                </div>
-                <p
-                  v-if="entryBody(e)"
-                  :class="ui.entryBody()"
-                >
-                  {{ entryBody(e) }}
-                </p>
-                <div
-                  v-if="editing === `${g.tag} ${e.id}`"
-                  :class="ui.editor()"
-                >
-                  <section
-                    v-if="e.source"
-                    :class="ui.editPart()"
-                    :aria-label="`Original guidance for ${entryTitle(e)}`"
-                  >
-                    <label
-                      :for="`guidance-words-${e.id}`"
-                      :class="ui.fieldLabel()"
-                      >Your original words</label
-                    >
-                    <textarea
-                      :id="`guidance-words-${e.id}`"
-                      v-model="editWords"
-                      :class="ui.field()"
-                      title="The guidance you wrote. Change it and regenerate to have an agent file it again."
-                      rows="3"
-                    />
-                    <p :class="ui.hint()">Regenerating removes these rules and an agent splits your adjusted words again:</p>
-                    <ul
-                      aria-label="Rules from this guidance"
-                      :class="ui.siblingList()"
-                    >
-                      <li
-                        v-for="other in siblings(e)"
-                        :key="other.id"
-                      >
-                        {{ entryTitle(other) }}
-                      </li>
-                    </ul>
-                    <button
-                      type="button"
-                      :class="ui.save()"
-                      :disabled="saving || editWords.trim() === ''"
-                      :aria-busy="saving"
-                      title="Remove every rule above and send your adjusted words to an agent to file again"
-                      @click="regenerate(e)"
-                    >
-                      Regenerate
-                    </button>
-                  </section>
+                    :class="ui.description()"
+                    data-guidance-hint
+                  >{{ groupHint(g.tag) }}</span>
+                </summary>
+                <div :class="ui.tagTools()">
                   <form
+                    v-if="tagAction?.tag === g.tag && tagAction.kind === 'rename'"
                     :class="ui.editPart()"
-                    :aria-label="`Edit ${entryTitle(e)}`"
-                    @submit.prevent="saveEntry(e)"
+                    :aria-label="`Rename ${g.tag}`"
+                    @submit.prevent="renameTag(g.tag)"
                   >
                     <label
-                      :for="`guidance-tags-${e.id}`"
+                      :for="`guidance-rename-${g.tag}`"
                       :class="ui.fieldLabel()"
-                      >Topics, comma-separated</label
+                      >New topic name</label
                     >
                     <input
-                      :id="`guidance-tags-${e.id}`"
-                      v-model="editTags"
+                      :id="`guidance-rename-${g.tag}`"
+                      v-model="renameTo"
                       :class="ui.field()"
-                      title="Workers whose task carries one of these topics are told this rule."
+                      title="Lowercase words joined by hyphens, no “/”. An existing tag merges the rules into it."
                     >
-                    <p :class="ui.hint()">
-                      Workers on a task with any of these topics are told this rule. Leave empty to use only the boxes
-                      below.
-                    </p>
-                    <fieldset :class="ui.scopePicker()">
-                      <legend :class="ui.scopeLegend()">When agents are told</legend>
-                      <label
-                        v-for="s in GUIDANCE_SCOPES"
-                        :key="s.tag"
-                        :class="ui.scopeOption()"
-                        :title="s.hint"
-                      >
-                        <input
-                          v-model="editScope"
-                          type="checkbox"
-                          :value="s.tag"
-                          :title="s.hint"
-                        >
-                        {{ s.label }}
-                      </label>
-                    </fieldset>
-                    <label
-                      :for="`guidance-title-${e.id}`"
-                      :class="ui.fieldLabel()"
-                      >Title</label
-                    >
-                    <input
-                      :id="`guidance-title-${e.id}`"
-                      v-model="editTitle"
-                      :class="ui.field()"
-                      title="One short declarative line, 100 characters at most."
-                    >
-                    <label
-                      :for="`guidance-rule-${e.id}`"
-                      :class="ui.fieldLabel()"
-                      >Rule</label
-                    >
-                    <textarea
-                      :id="`guidance-rule-${e.id}`"
-                      v-model="editRule"
-                      :class="ui.field()"
-                      title="What to do and when it applies."
-                      rows="3"
-                    />
                     <p
-                      v-if="editFailure"
+                      v-if="tagFailure"
                       role="alert"
                       :class="ui.alert()"
                     >
-                      {{ editFailure }}
+                      {{ tagFailure }}
                     </p>
                     <div :class="ui.actions()">
                       <button
                         type="submit"
                         :class="ui.save()"
-                        :disabled="saving"
-                        :aria-busy="saving"
-                        title="Save this rule as written. No agent re-files it."
+                        :disabled="tagSaving || renameTo.trim() === ''"
+                        :aria-busy="tagSaving"
+                        :title="`Move all ${g.entries.length} rules under “${g.tag}” to the new name`"
                       >
-                        Save
+                        Rename
                       </button>
                       <button
                         type="button"
                         :class="ui.keep()"
-                        :disabled="saving"
-                        title="Close without saving"
-                        @click="stopEdit"
+                        :disabled="tagSaving"
+                        title="Close without renaming"
+                        @click="closeTagAction"
                       >
                         Cancel
                       </button>
                     </div>
                   </form>
-                </div>
-                <div
-                  v-else
-                  :class="ui.actions()"
-                >
-                  <template v-if="confirming === `${g.tag} ${e.id}`">
-                    <button
-                      type="button"
-                      :class="ui.remove()"
-                      :disabled="removing === e.id"
-                      :aria-busy="removing === e.id"
-                      :title="`Remove “${entryTitle(e)}” now. No worker is briefed with it after this.`"
-                      @click="remove(e.id)"
+                  <form
+                    v-else-if="tagAction?.tag === g.tag && tagAction.kind === 'add'"
+                    :class="ui.editPart()"
+                    :aria-label="`Add a rule under ${g.tag}`"
+                    @submit.prevent="addRule(g.tag)"
+                  >
+                    <label
+                      :for="`guidance-new-title-${g.tag}`"
+                      :class="ui.fieldLabel()"
+                      >New rule title</label
                     >
-                      {{ removing === e.id ? 'Removing…' : 'Remove for good' }}
-                    </button>
-                    <button
-                      type="button"
-                      :class="ui.keep()"
-                      :disabled="removing === e.id"
-                      title="Keep this rule"
-                      @click="confirming = null"
+                    <input
+                      :id="`guidance-new-title-${g.tag}`"
+                      v-model="newTitle"
+                      :class="ui.field()"
+                      title="One short declarative line, 100 characters at most."
                     >
-                      Keep
+                    <label
+                      :for="`guidance-new-rule-${g.tag}`"
+                      :class="ui.fieldLabel()"
+                      >New rule</label
+                    >
+                    <textarea
+                      :id="`guidance-new-rule-${g.tag}`"
+                      v-model="newRule"
+                      :class="ui.field()"
+                      title="What to do and when it applies."
+                      rows="3"
+                    />
+                    <p
+                      v-if="tagFailure"
+                      role="alert"
+                      :class="ui.alert()"
+                    >
+                      {{ tagFailure }}
+                    </p>
+                    <div :class="ui.actions()">
+                      <button
+                        type="submit"
+                        :class="ui.save()"
+                        :disabled="tagSaving || newTitle.trim() === ''"
+                        :aria-busy="tagSaving"
+                        :title="`File this rule under “${g.tag}” as written. No agent re-files it.`"
+                      >
+                        Add rule
+                      </button>
+                      <button
+                        type="button"
+                        :class="ui.keep()"
+                        :disabled="tagSaving"
+                        title="Close without adding"
+                        @click="closeTagAction"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                  <div
+                    v-else
+                    :class="ui.actions()"
+                  >
+                    <button
+                      v-if="!scopeLabel(g.tag)"
+                      type="button"
+                      :class="ui.edit()"
+                      :title="`Rename “${g.tag}”: every rule under it moves to the new name`"
+                      @click="openTagAction(g.tag, 'rename')"
+                    >
+                      Rename topic
                     </button>
-                  </template>
-                  <template v-else>
                     <button
                       type="button"
                       :class="ui.edit()"
-                      :title="e.source ? `Edit “${entryTitle(e)}”, or adjust the guidance it came from` : `Edit “${entryTitle(e)}”`"
-                      @click="startEdit(`${g.tag} ${e.id}`, e)"
+                      :title="`Write a rule of your own under “${g.tag}”`"
+                      @click="openTagAction(g.tag, 'add')"
                     >
-                      Edit
+                      Add rule
                     </button>
-                    <button
-                      type="button"
-                      :class="ui.remove()"
-                      :title="`Remove “${entryTitle(e)}” from ${e.tags.join(', ')}. Asks once more before it goes.`"
-                      @click="confirming = `${g.tag} ${e.id}`"
-                    >
-                      Remove
-                    </button>
-                  </template>
+                  </div>
                 </div>
-              </li>
-            </ul>
-            <ul
-              v-if="elsewhereEntries(g).length > 0"
-              :aria-label="`Also under ${g.tag}, shown in full above`"
-              :class="ui.entries()"
-            >
-              <li
-                v-for="e in elsewhereEntries(g)"
-                :key="e.id"
-                :class="ui.elsewhere()"
-                :data-guidance-id="e.id"
-                :title="`Read, edit or remove it under “${groupLabel(home.get(e.id)!)}”.`"
-              >
-                <span :class="ui.entryTitle()">{{ entryTitle(e) }}</span>
-                <span :class="ui.alsoUnder()">shown in full under {{ groupLabel(home.get(e.id)!) }}</span>
-              </li>
-            </ul>
-          </details>
+                <ul
+                  :aria-label="`Rules under ${g.tag}`"
+                  :class="ui.entries()"
+                >
+                  <li
+                    v-for="e in g.entries"
+                    :key="e.id"
+                    :class="ui.entry()"
+                    :data-guidance-id="e.id"
+                  >
+                    <div :class="ui.entryHead()">
+                      <span :class="ui.entryTitle()">{{ entryTitle(e) }}</span>
+                      <span :class="ui.entryId()">{{ e.id }}</span>
+                    </div>
+                    <div :class="ui.entryTags()">
+                      <span
+                        :class="ui.toldLabel()"
+                        aria-hidden="true"
+                      >Told</span>
+                      <ul
+                        :aria-label="`When agents are told ${entryTitle(e)}`"
+                        :class="ui.entryTags()"
+                      >
+                        <li
+                          v-for="s in entryScopes(e)"
+                          :key="s.tag"
+                          :class="ui.scope()"
+                          :title="s.hint"
+                          :data-guidance-scope="s.tag"
+                        >
+                          {{ s.label }}
+                        </li>
+                        <li
+                          v-for="t in subjectTags(e.tags)"
+                          :key="t"
+                          :class="ui.tag()"
+                          :title="groupHint(t)"
+                          data-guidance-scope="topic"
+                        >
+                          on topic {{ t }}
+                        </li>
+                      </ul>
+                    </div>
+                    <p
+                      v-if="entryBody(e)"
+                      :class="ui.entryBody()"
+                    >
+                      {{ entryBody(e) }}
+                    </p>
+                    <div
+                      v-if="editing === `${g.tag} ${e.id}`"
+                      :class="ui.editor()"
+                    >
+                      <section
+                        v-if="e.source"
+                        :class="ui.editPart()"
+                        :aria-label="`Original guidance for ${entryTitle(e)}`"
+                      >
+                        <label
+                          :for="`guidance-words-${e.id}`"
+                          :class="ui.fieldLabel()"
+                          >Your original words</label
+                        >
+                        <textarea
+                          :id="`guidance-words-${e.id}`"
+                          v-model="editWords"
+                          :class="ui.field()"
+                          title="The guidance you wrote. Change it and regenerate to have an agent file it again."
+                          rows="3"
+                        />
+                        <p :class="ui.hint()">Regenerating removes these rules and an agent splits your adjusted words again:</p>
+                        <ul
+                          aria-label="Rules from this guidance"
+                          :class="ui.siblingList()"
+                        >
+                          <li
+                            v-for="other in siblings(e)"
+                            :key="other.id"
+                          >
+                            {{ entryTitle(other) }}
+                          </li>
+                        </ul>
+                        <button
+                          type="button"
+                          :class="ui.save()"
+                          :disabled="saving || editWords.trim() === ''"
+                          :aria-busy="saving"
+                          title="Remove every rule above and send your adjusted words to an agent to file again"
+                          @click="regenerate(e)"
+                        >
+                          Regenerate
+                        </button>
+                      </section>
+                      <form
+                        :class="ui.editPart()"
+                        :aria-label="`Edit ${entryTitle(e)}`"
+                        @submit.prevent="saveEntry(e)"
+                      >
+                        <label
+                          :for="`guidance-tags-${e.id}`"
+                          :class="ui.fieldLabel()"
+                          >Topics, comma-separated</label
+                        >
+                        <input
+                          :id="`guidance-tags-${e.id}`"
+                          v-model="editTags"
+                          :class="ui.field()"
+                          title="Workers whose task carries one of these topics are told this rule."
+                        >
+                        <p :class="ui.hint()">
+                          Workers on a task with any of these topics are told this rule. Leave empty to use only the boxes
+                          below.
+                        </p>
+                        <fieldset :class="ui.scopePicker()">
+                          <legend :class="ui.scopeLegend()">When agents are told</legend>
+                          <label
+                            v-for="s in GUIDANCE_SCOPES"
+                            :key="s.tag"
+                            :class="ui.scopeOption()"
+                            :title="s.hint"
+                          >
+                            <input
+                              v-model="editScope"
+                              type="checkbox"
+                              :value="s.tag"
+                              :title="s.hint"
+                            >
+                            {{ s.label }}
+                          </label>
+                        </fieldset>
+                        <label
+                          :for="`guidance-title-${e.id}`"
+                          :class="ui.fieldLabel()"
+                          >Title</label
+                        >
+                        <input
+                          :id="`guidance-title-${e.id}`"
+                          v-model="editTitle"
+                          :class="ui.field()"
+                          title="One short declarative line, 100 characters at most."
+                        >
+                        <label
+                          :for="`guidance-rule-${e.id}`"
+                          :class="ui.fieldLabel()"
+                          >Rule</label
+                        >
+                        <textarea
+                          :id="`guidance-rule-${e.id}`"
+                          v-model="editRule"
+                          :class="ui.field()"
+                          title="What to do and when it applies."
+                          rows="3"
+                        />
+                        <p
+                          v-if="editFailure"
+                          role="alert"
+                          :class="ui.alert()"
+                        >
+                          {{ editFailure }}
+                        </p>
+                        <div :class="ui.actions()">
+                          <button
+                            type="submit"
+                            :class="ui.save()"
+                            :disabled="saving"
+                            :aria-busy="saving"
+                            title="Save this rule as written. No agent re-files it."
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            :class="ui.keep()"
+                            :disabled="saving"
+                            title="Close without saving"
+                            @click="stopEdit"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+                    <div
+                      v-else
+                      :class="ui.actions()"
+                    >
+                      <template v-if="confirming === `${g.tag} ${e.id}`">
+                        <button
+                          type="button"
+                          :class="ui.remove()"
+                          :disabled="removing === e.id"
+                          :aria-busy="removing === e.id"
+                          :title="`Remove “${entryTitle(e)}” now. No worker is briefed with it after this.`"
+                          @click="remove(e.id)"
+                        >
+                          {{ removing === e.id ? 'Removing…' : 'Remove for good' }}
+                        </button>
+                        <button
+                          type="button"
+                          :class="ui.keep()"
+                          :disabled="removing === e.id"
+                          title="Keep this rule"
+                          @click="confirming = null"
+                        >
+                          Keep
+                        </button>
+                      </template>
+                      <template v-else>
+                        <button
+                          type="button"
+                          :class="ui.edit()"
+                          :title="e.source ? `Edit “${entryTitle(e)}”, or adjust the guidance it came from` : `Edit “${entryTitle(e)}”`"
+                          @click="startEdit(`${g.tag} ${e.id}`, e)"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          :class="ui.remove()"
+                          :title="`Remove “${entryTitle(e)}” from ${e.tags.join(', ')}. Asks once more before it goes.`"
+                          @click="confirming = `${g.tag} ${e.id}`"
+                        >
+                          Remove
+                        </button>
+                      </template>
+                    </div>
+                  </li>
+                </ul>
+              </details>
+            </li>
+          </ul>
         </li>
       </ul>
     </template>

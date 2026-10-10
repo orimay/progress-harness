@@ -107,7 +107,7 @@ describe('the Guidance tab', () => {
       expect(tagRow(tag)!.querySelector('details')!.open, tag).toBe(true);
   });
 
-  it('shows an entry filed under two tags in full under the first, and points there from the other', async () => {
+  it('shows an entry filed under two tags in full under each', async () => {
     const both: BoardGuidanceEntry = {
       id: 'tboth01',
       tags: ['mobile-app/ui', 'a11y'],
@@ -116,31 +116,24 @@ describe('the Guidance tab', () => {
     acceptGuidance({ type: 'guidance', root: ROOT, entries: [...index, both] });
     await nextTick();
 
-    const rule = within(screen.getByRole('list', { name: 'Rules under a11y' }))
-      .getAllByRole('listitem')
-      .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
-    expect(rule.textContent).toContain('Every tappable control is at least 44 by 44 pixels.');
-    const tags = within(rule).getByRole('list', { name: 'When agents are told Touch targets are 44px or larger' });
-    expect(within(tags).getAllByRole('listitem').map(li => li.textContent?.trim())).toEqual([
-      'on topic mobile-app/ui',
-      'on topic a11y',
-    ]);
-
-    const rulesUnderUi = within(screen.getByRole('list', { name: 'Rules under mobile-app/ui' })).getAllByRole('listitem');
-    expect(rulesUnderUi.some(li => li.getAttribute('data-guidance-id') === 'tboth01')).toBe(false);
-    const pointer = within(screen.getByRole('list', { name: 'Also under mobile-app/ui, shown in full above' }))
-      .getAllByRole('listitem')
-      .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
-    expect(pointer.textContent).toContain('Touch targets are 44px or larger');
-    expect(pointer.textContent).toContain('shown in full under a11y');
-    expect(pointer.textContent).not.toContain('Every tappable control');
-    expect(within(pointer).queryAllByRole('button')).toEqual([]);
-    const single = within(screen.getByRole('list', { name: 'Rules under mobile-app/ui' }))
-      .getAllByRole('listitem')
-      .find(li => li.getAttribute('data-guidance-id') === 't3iuo3i')!;
-    expect(within(single).queryByRole('list', { name: /^Also under/ })).toBeNull();
+    for (const tag of ['a11y', 'mobile-app/ui']) {
+      const rule = within(screen.getByRole('list', { name: `Rules under ${tag}` }))
+        .getAllByRole('listitem')
+        .find(li => li.getAttribute('data-guidance-id') === 'tboth01')!;
+      expect(rule.textContent, tag).toContain('Every tappable control is at least 44 by 44 pixels.');
+      expect(within(rule).getByRole('button', { name: 'Remove' }), tag).toBeDefined();
+    }
+    expect(screen.queryByText(/shown in full under/)).toBeNull();
     expect(tagRow('a11y')!.querySelector('summary')!.textContent).toContain('1 rule');
     expect(tagRow('mobile-app/ui')!.querySelector('summary')!.textContent).toContain('2 rules');
+  });
+
+  it('collapses every group at once, and opens them again', async () => {
+    const opened = () => [...document.querySelectorAll<HTMLDetailsElement>('[data-guidance-tag] details')].map(d => d.open);
+    await fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+    expect(opened()).toEqual([false, false]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
+    expect(opened()).toEqual([true, true]);
   });
 
   it('asks to confirm a multi-tag removal once, where the rule shows in full', async () => {

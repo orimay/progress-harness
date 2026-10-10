@@ -111,14 +111,6 @@ export function groupGuidance(entries: readonly BoardGuidanceEntry[]): GuidanceG
     .sort((a, b) => scopeRank(a.tag) - scopeRank(b.tag) || a.tag.localeCompare(b.tag));
 }
 
-/** Each entry's HOME — the first group listing it, where it shows in full. Every later group lists
- *  it as one line pointing there, so a rule filed under three tags is not read three times. */
-export function homeGroups(groups: readonly GuidanceGroup[]): Map<string, string> {
-  const home = new Map<string, string>();
-  for (const group of groups) for (const entry of group.entries) if (!home.has(entry.id)) home.set(entry.id, group.tag);
-  return home;
-}
-
 /** When agents are told a group's rules, in one sentence — the line under its heading. */
 export function groupHint(tag: string): string {
   return (

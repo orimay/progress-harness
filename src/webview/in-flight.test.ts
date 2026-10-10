@@ -423,7 +423,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   'InboxMessageCard.vue': ['editing = true', 'cancelEdit', 'showFile(file)'],
   // Asking once more before a guidance entry is removed, and backing out of it; opening and closing
   // an entry's edit mode, and a tag's rename and add-rule forms; the `Show` filter, a local ref over
-  // the list already on screen. `remove(e.id)`, Save, Regenerate, Rename and Add rule are the
+  // the list already on screen; *Collapse all* folds the groups on screen. `remove(e.id)`, Save, Regenerate, Rename and Add rule are the
   // writes, and report them.
   'GuidanceTab.vue': [
     'filter = f.value',
@@ -434,6 +434,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
     "openTagAction(g.tag, 'rename')",
     "openTagAction(g.tag, 'add')",
     'closeTagAction',
+    'toggleAll',
   ],
   // Taking a pasted image back off a capture that has not been filed, and the four controls of the
   // refine strip at the head of the list. The refine reaches nothing: it is a `computed` over the

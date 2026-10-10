@@ -71,6 +71,20 @@ describe('scope on the Guidance tab', () => {
     expect(groupTags()).toEqual(['all-work', 'question', 'lane/task', 'lane/validate', 'checks', 'mobile-app/ui']);
   });
 
+  it('splits scope groups from topic groups, under their own headings, topics set apart', () => {
+    const tagsIn = (name: string) =>
+      within(screen.getByRole('list', { name }))
+        .getAllByRole('listitem')
+        .map(li => li.getAttribute('data-guidance-tag'))
+        .filter(Boolean);
+    expect(screen.getByRole('heading', { name: 'By role and step' })).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'By topic' })).toBeDefined();
+    expect(tagsIn('By role and step')).toEqual(['all-work', 'question', 'lane/task', 'lane/validate']);
+    expect(tagsIn('By topic')).toEqual(['checks', 'mobile-app/ui']);
+    const look = (tag: string) => document.querySelector(`[data-guidance-tag="${tag}"] details`)!.className;
+    expect(look('checks')).not.toBe(look('all-work'));
+  });
+
   it('heads a group filed under a scope tag with its label', () => {
     const row = within(screen.getByRole('list', { name: 'Guidance by tag' }))
       .getAllByRole('listitem')
