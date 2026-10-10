@@ -41,6 +41,8 @@
     model: [model: string];
     effort: [{ model: string; effort: string }];
     off: [off: boolean];
+    /** Switch this account back on for every lane (`setProfileEnabled`). */
+    account: [name: string];
     move: [to: number];
     remove: [];
   }>();
@@ -58,6 +60,13 @@
   const accountOff = computed(
     () => !!profileName.value && props.switchedOff.includes(profileName.value),
   );
+
+  /** THE BUTTONS AGREE WITH THE PILL. A row on a switched-off account says it is off without its
+   *  own `off` being set, and keying the pair off `step.off` alone left Off live and On dead under
+   *  a pill saying "account switched off" (msg:xwq7t2fr7bzyx3ki081u). Off then marks the state,
+   *  and On switches the account back on — the one thing that makes this row run again. */
+  const rowOff = computed(() => !!props.step?.off || accountOff.value);
+  const accountBusy = computed(() => isBusy(controlKey('setProfileEnabled', profileName.value)));
 
   const standing = computed(() =>
     stepStanding({
@@ -106,7 +115,7 @@
       caption: 'text-[11px] font-medium text-zinc-400 w-12 shrink-0',
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap shrink-0',
       tools: 'ml-auto flex items-center gap-1 shrink-0',
-      tool: 'px-1.5 py-0.5 rounded-md border border-zinc-700 bg-zinc-800 text-[11px] text-zinc-300 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed',
+      tool: 'px-1.5 py-0.5 rounded-md border border-zinc-700 bg-zinc-800 text-[11px] text-zinc-300 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed aria-pressed:bg-zinc-600 aria-pressed:text-zinc-100 aria-pressed:border-zinc-500 aria-pressed:disabled:opacity-100 aria-pressed:disabled:cursor-default',
     },
     variants: {
       tone: {
@@ -161,22 +170,35 @@
         <button
           :class="ui.tool()"
           :aria-busy="held"
-          :disabled="held || !!step.off"
+          :disabled="held || rowOff"
           :aria-label="`Switch row ${index + 1} of the ${lane} chain off`"
-          :aria-pressed="!step.off"
+          :aria-pressed="rowOff"
           title="Switch this row off. It stays in the chain, in this position, and the lane steps over it."
           @click="emit('off', true)"
         >
           off
         </button>
         <button
+          v-if="step.off || !accountOff"
           :class="ui.tool()"
           :aria-busy="held"
-          :disabled="held || !step.off"
+          :disabled="held || !rowOff"
           :aria-label="`Switch row ${index + 1} of the ${lane} chain back on`"
-          :aria-pressed="!!step.off"
+          :aria-pressed="!rowOff"
           title="Switch this row back on, in the position it already has."
           @click="emit('off', false)"
+        >
+          on
+        </button>
+        <button
+          v-else
+          :class="ui.tool()"
+          :aria-busy="accountBusy"
+          :disabled="held || accountBusy"
+          :aria-label="`Switch row ${index + 1} of the ${lane} chain back on, by switching its account on`"
+          :aria-pressed="false"
+          title="Switch this row's account back on. It is switched off for every lane, so this turns it on for every lane, and each step naming it runs again."
+          @click="emit('account', profileName)"
         >
           on
         </button>

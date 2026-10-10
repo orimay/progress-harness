@@ -151,6 +151,7 @@
         @model="(model: string) => onModel(r.index, model)"
         @effort="(eff: { model: string; effort: string }) => onEffort(r.index, eff)"
         @off="(off: boolean) => onOff(r.index, off)"
+        @account="(name: string) => send({ type: 'setProfileEnabled', profile: name, enabled: true })"
         @move="(to: number) => onMove(r.index, to)"
         @remove="onRemove(r.index)"
       />
