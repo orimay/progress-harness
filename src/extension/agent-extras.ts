@@ -7,12 +7,14 @@
  * list (it also reads the claude folders, so names merge), and the claude plugins installed for the
  * user or for this project, each with its skills and whether it carries hooks.
  */
+import { randomUUID } from 'crypto';
 import { execFile } from '../shared/low-priority.ts';
 import { mkdtempSync, readFileSync } from 'fs';
 import { access, readdir, readFile, rm, stat } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
-import { join, resolve, sep } from 'path';
+import { dirname, join, resolve, sep } from 'path';
 import type { PluginEntry, Profile, SkillEntry } from '../shared/protocol.ts';
+import { claudeTranscriptPath } from './backends/claude.ts';
 import { BACKENDS, findBin } from './backends/index.ts';
 import type { SkillInfo } from './backends/types.ts';
 import { claudeSpawnEnv, pluginAllowed } from './plugins.ts';
@@ -146,28 +148,61 @@ export function opencodeSkills(bin: null | string): Promise<SkillInfo[]> {
 
 /**
  * Every skill name a claude worker on the account in `configDir` is offered, from the CLI's own
- * `system/init` event; none when it cannot be read. No CLI command lists its built-ins, and the
- * init event only comes once a prompt is sent: a model the CLI does not know ends the run right
- * after it, at no cost. Run in an empty folder, so no project skills mix in.
+ * `system/init` event and the `skill_listing` its transcript records (the init event leaves out
+ * some the model is offered, `init` and `security-review` among them); none when neither can be
+ * read. No CLI command lists its built-ins, and both only come once a prompt is sent: a model the
+ * CLI does not know ends the run right after them, at no cost. Run in an empty folder, so no
+ * project skills mix in.
  */
 export function probeClaudeSkills(bin: string, configDir: string): Promise<string[]> {
   const cwd = mkdtempSync(join(tmpdir(), 'ph-skills-'));
+  const sessionId = randomUUID();
   return new Promise(done => {
     execFile(
       bin,
-      ['-p', '--strict-mcp-config', '--model', 'no-such-model', '--output-format', 'stream-json', '--verbose', 'hi'],
+      [
+        '-p',
+        '--strict-mcp-config',
+        '--model',
+        'no-such-model',
+        '--session-id',
+        sessionId,
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        'hi',
+      ],
       { cwd, env: { ...process.env, ...claudeSpawnEnv(configDir) }, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
       (_err, out) => {
-        void rm(cwd, { recursive: true, force: true }).catch(() => {});
+        const transcript = claudeTranscriptPath(configDir, cwd, sessionId);
+        let listed = '';
         try {
-          const init = (JSON.parse(String(out).split('\n')[0] ?? '') as { skills?: string[] }).skills;
-          done(Array.isArray(init) ? init : []);
-        } catch {
-          done([]);
-        }
+          listed = readFileSync(transcript, 'utf8');
+        } catch {}
+        void rm(dirname(transcript), { recursive: true, force: true }).catch(() => {});
+        void rm(cwd, { recursive: true, force: true }).catch(() => {});
+        done(probedSkillNames(String(out), listed));
       },
     ).stdin?.end();
   });
+}
+
+/** The skill names in a probe's `system/init` event (first line of `out`) and in the `skill_listing`
+ *  attachment of its `transcript`, init's first. */
+export function probedSkillNames(out: string, transcript: string): string[] {
+  const names: string[] = [];
+  try {
+    const init = (JSON.parse(out.split('\n')[0] ?? '') as { skills?: string[] }).skills;
+    if (Array.isArray(init)) names.push(...init);
+  } catch {}
+  for (const line of transcript.split('\n')) {
+    if (!line.includes('"skill_listing"')) continue;
+    try {
+      const listed = (JSON.parse(line) as { attachment?: { names?: string[] } }).attachment?.names;
+      if (Array.isArray(listed)) names.push(...listed);
+    } catch {}
+  }
+  return [...new Set(names)];
 }
 
 /**

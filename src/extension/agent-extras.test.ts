@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { claudeSkills, lockAuthors, mergeSkills, scanPlugins, skillsIn } from './agent-extras.ts';
+import { claudeSkills, lockAuthors, mergeSkills, probedSkillNames, scanPlugins, skillsIn } from './agent-extras.ts';
 import { type WorkerBrief, workerCommand } from './agent-runtime.ts';
 import { agentSettingsArgs, opencodeSpawnEnv, setAgentChoice, setKnownSkills } from './plugins.ts';
 
@@ -159,6 +159,25 @@ describe('skill and plugin discovery', () => {
     ]);
     expect(skills.every(s => !s.location?.startsWith(join(homedir(), '.claude')))).toBe(true);
     expect(probed).toEqual([cfg]);
+  });
+
+  it('takes skill names the init event leaves out from the skill_listing attachment', () => {
+    const out = `${JSON.stringify({ type: 'system', subtype: 'init', skills: ['batch', 'dataviz'] })}\n[error]`;
+    const transcript = [
+      JSON.stringify({ type: 'user' }),
+      JSON.stringify({
+        type: 'attachment',
+        attachment: {
+          type: 'skill_listing',
+          names: ['dataviz', 'keybindings-help', 'init', 'security-review'],
+          content: '- dataviz: charts',
+        },
+      }),
+    ].join('\n');
+    const names = probedSkillNames(out, transcript);
+    expect(names).toEqual(['batch', 'dataviz', 'keybindings-help', 'init', 'security-review']);
+    expect(probedSkillNames(out, '')).toEqual(['batch', 'dataviz']);
+    expect(probedSkillNames('', transcript)).toEqual(['dataviz', 'keybindings-help', 'init', 'security-review']);
   });
 
   it("marks the folder's own skills workspace, and fills authors the skill-lock file knows", () => {
