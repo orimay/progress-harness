@@ -1230,15 +1230,22 @@ function groupByParent(tasks: TaskRecord[]): Map<string, TaskRecord[]> {
   return map;
 }
 
-/** The `blocked_by` edges that still WAIT on something: an edge pointing at a `done`/`archived`
- * row is finished work and holds nothing. Resolution needs the blockers themselves, so pass
+/** A blocker in this state holds nothing: its work is finished. `validating` counts — the first
+ * completion lands there and frees dependants (see `completeTask`); a rejection sends it back to a
+ * live state, and the edge, which completion keeps, blocks them again. */
+export function blockerFinished(blocker: Pick<TaskRecord, 'state'>): boolean {
+  return blocker.state === 'done' || blocker.state === 'archived' || blocker.state === 'validating';
+}
+
+/** The `blocked_by` edges that still WAIT on something: an edge pointing at a finished row
+ * (`blockerFinished`) holds nothing. Resolution needs the blockers themselves, so pass
  * `byId` (keyed by `id.toString()`); an id missing from it is treated as unfinished — the
  * conservative read for a partial SELECT, since "not in the rows I was given" is not evidence
  * that the blocker landed. */
 export function openBlockers(task: TaskRecord, byId?: Map<string, TaskRecord>): RecordId<'task'>[] {
   return (task.blocked_by ?? []).filter(ref => {
     const blocker = byId?.get(ref.toString());
-    return !blocker || (blocker.state !== 'done' && blocker.state !== 'archived');
+    return !blocker || !blockerFinished(blocker);
   });
 }
 
@@ -1246,8 +1253,8 @@ export function openBlockers(task: TaskRecord, byId?: Map<string, TaskRecord>): 
  * at each blocker's state, so a wait on a finished task is no wait at all. Without `byId` it
  * degrades to pure array membership — which is exactly the bug that made 3gm3s1vrdo4jwk0e6cv2
  * (and its whole subtree) unservable for four sessions after its blocker finished, so every
- * SELECTION path must pass the map. `completeTask` still strips finished ids by hand; that keeps
- * the STORED rows tidy, this keeps a missed strip from being permanent. */
+ * SELECTION path must pass the map. Completion keeps the edge (a reopened blocker blocks again),
+ * so this derivation is the only thing that frees a dependant. */
 export function isBlocked(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
   return openBlockers(task, byId).length > 0;
 }
@@ -3092,25 +3099,23 @@ export async function getBlockedBy(db: Surreal, id: RecordId<'task'>): Promise<T
 }
 
 /**
- * Manual unblock strip (completion is NOT deletion — the REFERENCE cascade only fires on
- * DELETE). Strips `targetId` from every referencing task's `blocked_by` and returns the tasks
- * whose array became empty (= newly unblocked, since blockedness is derived).
+ * The tasks waiting on `targetId` that wait on nothing else unfinished — newly unblocked by its
+ * completion. Reads only: completion keeps the edge, so a reopened `targetId` blocks them again.
  */
-async function stripBlockerAndReport(
-  db: Surreal,
-  targetId: RecordId<'task'>,
-): Promise<TaskRecord[]> {
-  const blockerIds = await findBlockers(db, targetId);
-  const emptied: TaskRecord[] = [];
-  for (const blockerId of blockerIds) {
-    const [rows] = await db.query<[TaskRecord[]]>('UPDATE $id SET blocked_by -= $target', {
-      id: blockerId,
-      target: targetId,
-    });
-    const updated = rows?.[0];
-    if (updated && (updated.blocked_by ?? []).length === 0) emptied.push(updated);
-  }
-  return emptied;
+async function newlyUnblocked(db: Surreal, targetId: RecordId<'task'>): Promise<TaskRecord[]> {
+  const dependants = await getTasksByIds(
+    db,
+    (await findBlockers(db, targetId)).map(ref => ref.toString()),
+  );
+  const byId = indexById(await withBlockers(db, dependants));
+  return dependants.filter(t => !isBlocked(t, byId));
+}
+
+/** Archive removes the edges onto `ids` — completion keeps them so a reopen re-blocks, but an
+ * archived row is not coming back as live work. */
+async function stripArchivedBlockers(db: Surreal, ids: RecordId<'task'>[]): Promise<void> {
+  if (ids.length === 0) return;
+  await db.query('UPDATE task SET blocked_by -= $ids WHERE blocked_by CONTAINSANY $ids', { ids });
 }
 
 /**
@@ -3307,7 +3312,7 @@ async function deleteRecursive(db: Surreal, id: RecordId<'task'>): Promise<strin
  *   2. The second completion — the validator re-sending the check after verifying it itself — is
  *      the verdict, and THAT is what lands `done`.
  *
- * The side effects (stripping this id from every `blocked_by`, the root-completion counter
+ * The side effects (reporting dependants it freed, the root-completion counter
  * decrement) run on the FIRST completion only: the work really is finished at that point, so
  * dependents are free to start, and running the decrement pass twice for one completion would
  * double-tick every countdown. The second call therefore returns an empty result — nothing new was
@@ -3325,7 +3330,7 @@ export async function completeTask(
     /**
      * Land on `done` instead of `validating` — the caller has established that nothing is left for
      * a validator to judge (see tracker/skip-validation.ts). The rest of the landing is unchanged:
-     * blockers are still stripped and countdowns still tick, because this is a completion, just
+     * freed dependants are still reported and countdowns still tick, because this is a completion, just
      * one that needs no second pass.
      */
     landDone?: boolean;
@@ -3372,7 +3377,7 @@ export async function completeTask(
   // them — the same clearing the validator's verdict does above.
   if (options.landDone === true) await clearAcGaps(db, id);
 
-  const unblocked = await stripBlockerAndReport(db, id);
+  const unblocked = await newlyUnblocked(db, id);
 
   const expiring: ExpiringItem[] = [];
   if (self.parent === undefined) {
@@ -4670,6 +4675,7 @@ export async function setTaskState(
   const [rows] = await db.query<[TaskRecord[]]>(`UPDATE $id SET ${setClauses.join(', ')}`, params);
   const row = rows?.[0];
   if (!row) throw new Error(`setTaskState: task ${id.toString()} not found`);
+  if (state === 'archived') await stripArchivedBlockers(db, [id]);
   return { task: row, otherInProgress };
 }
 
@@ -4813,6 +4819,7 @@ export async function archiveAllDone(db: Surreal): Promise<TaskRecord[]> {
   const [rows] = await db.query<[TaskRecord[]]>(
     "UPDATE task SET state = 'archived', archive_counter = 100, started_at = NONE WHERE state = 'done'",
   );
+  await stripArchivedBlockers(db, (rows ?? []).map(t => t.id));
   return rows ?? [];
 }
 

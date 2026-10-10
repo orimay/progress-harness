@@ -216,7 +216,10 @@ describe('the page the Finish button sends', () => {
       ]);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('unblocked');
-      expect(task(result.stdout ?? '', 'tskfinish006').blocked_by ?? []).toEqual([]);
+      // The edge stays, so reopening the blocker blocks the dependent again.
+      expect(task(result.stdout ?? '', 'tskfinish006').blocked_by ?? []).toEqual([
+        'task:tskfinish005',
+      ]);
     },
     TEST_TIMEOUT_MS,
   );

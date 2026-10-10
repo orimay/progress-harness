@@ -162,6 +162,7 @@ import {
   appendWorkLog,
   archiveAllDone,
   blockedByAncestor,
+  blockerFinished,
   clearPriority,
   completeTask,
   countCountingDownTasks,
@@ -10163,6 +10164,11 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
   const sid = shortId(task.id);
   const children = await getChildren(db, task.id);
   const states = await effectiveStatesFor(db, [task, ...children]);
+  // Completion keeps an edge onto finished work; it is shown apart, since it waits on nothing
+  // until that blocker is reopened.
+  const blockers = await getTasksByIds(db, (task.blocked_by ?? []).map(String));
+  const waiting = blockers.filter(b => !blockerFinished(b));
+  const finished = blockers.filter(blockerFinished);
   for (const line of justCloseLines(task.dx_notes)) console.log(line);
   console.log(stepLine({ page: 'show', task: sid }));
   console.log('');
@@ -10170,8 +10176,11 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
     `[${shownState(task, states)}]`,
     ...(task.priority !== undefined ? [`rank ${task.priority}`] : ['unranked']),
     ...(task.tags.length > 0 ? [`tags: ${task.tags.join(', ')}`] : []),
-    ...(task.blocked_by && task.blocked_by.length > 0
-      ? [`blocked by ${task.blocked_by.map(id => shortId(id)).join(', ')}`]
+    ...(waiting.length > 0 ? [`blocked by ${waiting.map(b => shortId(b.id)).join(', ')}`] : []),
+    ...(finished.length > 0
+      ? [
+          `blocks again if reopened: ${finished.map(b => `${shortId(b.id)} [${b.state}]`).join(', ')}`,
+        ]
       : []),
     ...(task.parent ? [`parent ${shortId(task.parent)}`] : []),
   ];
@@ -12133,18 +12142,11 @@ function orderSkipReason(
   // The rows the view was derived over — the row's own chain and the blockers it points at, which
   // is everything this function has to NAME. It used to take the whole table for the same job.
   const byId = view.byId;
-  /** A `blocked_by` edge, named — and flagged when it points at a row that is already finished.
-   * Completion strips these BY HAND (the REFERENCE cascade only fires on DELETE) and `depends`
-   * will happily add one to a done task, so a wait on finished work is a real, silent state: the
-   * row is pruned forever by an edge nothing will ever clear on its own. */
+  /** The edges that still wait, named. Completion keeps an edge onto finished work, and that
+   * edge holds nothing until its blocker is reopened, so it is not a current wait. */
   const waitOn = (holder: TaskRecord): string =>
-    (holder.blocked_by ?? [])
-      .map(ref => {
-        const row = byId.get(ref.toString());
-        if (!row) return shortId(ref);
-        const finished = row.state === 'done' || row.state === 'archived';
-        return `${shortId(row.id)}${finished ? ` (already ${row.state} — stale wait)` : ''}`;
-      })
+    openBlockers(holder, byId)
+      .map(ref => shortId(ref))
       .join(', ');
 
   if (view.unreachable.has(key)) {
@@ -12637,8 +12639,8 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
     // reopened. It used to be refused; the user ruled it written (msg:fzzesfztfh16wt54fnwk): a
     // task may assign blockers it expects to reopen, and an inert edge hurts nobody. The receipt
     // names the finished half so the agent knows those waits hold nothing right now.
-    const finished = resolved.filter(t => t.state === 'done' || t.state === 'archived');
-    const pending = resolved.filter(t => t.state !== 'done' && t.state !== 'archived');
+    const finished = resolved.filter(blockerFinished);
+    const pending = resolved.filter(t => !blockerFinished(t));
     console.log(stepLine({ page: 'depends', task: sid, on: resolved.map(t => shortId(t.id)) }));
     console.log('');
     await addBlockers(
