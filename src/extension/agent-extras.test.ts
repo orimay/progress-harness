@@ -114,11 +114,11 @@ describe('skills are chosen per folder', () => {
 });
 
 describe('skill and plugin discovery', () => {
-  it('reads skills a level deep, by frontmatter name, with the author they name', () => {
+  it('reads skills a level deep, by frontmatter name, with the author they name', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'skills-'));
     skill(dir, 'one', 'name: one\ndescription: "does one"\nmetadata:\n  author: vercel');
     skill(join(dir, 'synced', 'x'), 'two', 'description: does two');
-    expect(skillsIn(dir).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
+    expect((await skillsIn(dir)).sort((a, b) => a.name.localeCompare(b.name))).toEqual([
       { name: 'one', description: 'does one', author: 'vercel', location: join(dir, 'one', 'SKILL.md') },
       { name: 'two', description: 'does two', location: join(dir, 'synced', 'x', 'two', 'SKILL.md') },
     ]);
@@ -189,7 +189,7 @@ describe('skill and plugin discovery', () => {
     ]);
   });
 
-  it('lists user plugins and this project\'s, with skills and hooks, never the old tracker plugin', () => {
+  it('lists user plugins and this project\'s, with skills and hooks, never the old tracker plugin', async () => {
     const home = mkdtempSync(join(tmpdir(), 'claude-'));
     const install = (name: string, manifest: object) => {
       const path = join(home, 'cache', name);
@@ -210,7 +210,7 @@ describe('skill and plugin discovery', () => {
         },
       }),
     );
-    expect(scanPlugins('/p/sub', home)).toEqual([
+    expect(await scanPlugins('/p/sub', home)).toEqual([
       { id: 'here@m', description: '', skills: ['here-skill'], hooks: false },
       { id: 'hooky@m', description: 'h', skills: ['hooky-skill'], hooks: true },
     ]);

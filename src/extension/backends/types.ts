@@ -157,7 +157,7 @@ export interface AgentBackend {
    *  as any of `profiles`. */
   listSkills?(bin: string, root: string | undefined, profiles: Profile[]): Promise<SkillInfo[]>;
   /** Plugins this CLI can load, when it has any. */
-  plugins?(root: string | undefined): PluginEntry[];
+  plugins?(root: string | undefined): Promise<PluginEntry[]>;
   /** The models the installed CLI offers; none when it cannot say. */
   discoverModels(bin: string): Promise<Roster>;
   /** Every account this CLI can run as on this machine, in panel order. */

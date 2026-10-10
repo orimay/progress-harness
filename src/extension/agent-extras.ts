@@ -8,7 +8,8 @@
  * user or for this project, each with its skills and whether it carries hooks.
  */
 import { execFile } from '../shared/low-priority.ts';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs';
+import { mkdtempSync, readFileSync } from 'fs';
+import { access, readdir, readFile, rm, stat } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
 import { join, resolve, sep } from 'path';
 import type { PluginEntry, Profile, SkillEntry } from '../shared/protocol.ts';
@@ -16,12 +17,18 @@ import { BACKENDS, findBin } from './backends/index.ts';
 import type { SkillInfo } from './backends/types.ts';
 import { claudeSpawnEnv, pluginAllowed } from './plugins.ts';
 
+const exists = (path: string) => access(path).then(
+  () => true,
+  () => false,
+);
+
 /** `name:`, `description:` and `author:` (top level or under `metadata:`) from a SKILL.md's
- *  frontmatter; the folder name when it has none. */
-export function readSkill(file: string, fallback: string): SkillInfo {
+ *  frontmatter; the folder name when it has none. Async: a machine with many skills held the
+ *  host for 0.6 s reading them one by one. */
+export async function readSkill(file: string, fallback: string): Promise<SkillInfo> {
   let text = '';
   try {
-    text = readFileSync(file, 'utf8');
+    text = await readFile(file, 'utf8');
   } catch {
     return { name: fallback, description: '', location: file };
   }
@@ -38,28 +45,28 @@ export function readSkill(file: string, fallback: string): SkillInfo {
 }
 
 /** Every `<dir>/**\/SKILL.md` a few levels down (synced skills sit one folder deeper). */
-export function skillsIn(dir: string, depth = 3): SkillInfo[] {
-  if (depth === 0 || !existsSync(dir)) return [];
-  const out: SkillInfo[] = [];
+export async function skillsIn(dir: string, depth = 3): Promise<SkillInfo[]> {
+  if (depth === 0) return [];
   let entries: string[] = [];
   try {
-    entries = readdirSync(dir);
+    entries = await readdir(dir);
   } catch {
-    return out;
+    return [];
   }
-  for (const entry of entries) {
-    if (entry === 'node_modules' || entry.startsWith('.')) continue;
-    const path = join(dir, entry);
-    try {
-      if (!statSync(path).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    const file = join(path, 'SKILL.md');
-    if (existsSync(file)) out.push(readSkill(file, entry));
-    else out.push(...skillsIn(path, depth - 1));
-  }
-  return out;
+  const found = await Promise.all(
+    entries.map(async (entry): Promise<SkillInfo[]> => {
+      if (entry === 'node_modules' || entry.startsWith('.')) return [];
+      const path = join(dir, entry);
+      try {
+        if (!(await stat(path)).isDirectory()) return [];
+      } catch {
+        return [];
+      }
+      const file = join(path, 'SKILL.md');
+      return (await exists(file)) ? [await readSkill(file, entry)] : skillsIn(path, depth - 1);
+    }),
+  );
+  return found.flat();
 }
 
 interface Installed {
@@ -69,11 +76,14 @@ interface Installed {
 }
 
 /** Claude plugins installed for the user, or for `root` (or a folder above it). */
-export function scanPlugins(root: string | undefined, claudeDir = join(homedir(), '.claude')): PluginEntry[] {
+export async function scanPlugins(
+  root: string | undefined,
+  claudeDir = join(homedir(), '.claude'),
+): Promise<PluginEntry[]> {
   let installed: Record<string, Installed[]> = {};
   try {
     installed = (
-      JSON.parse(readFileSync(join(claudeDir, 'plugins', 'installed_plugins.json'), 'utf8')) as {
+      JSON.parse(await readFile(join(claudeDir, 'plugins', 'installed_plugins.json'), 'utf8')) as {
         plugins?: Record<string, Installed[]>;
       }
     ).plugins ?? {};
@@ -91,10 +101,10 @@ export function scanPlugins(root: string | undefined, claudeDir = join(homedir()
           (here && i.projectPath && (here + '/').startsWith(resolve(i.projectPath) + '/'))),
     );
     const install = fits.at(-1)?.installPath;
-    if (!install || !existsSync(install)) continue;
+    if (!install || !(await exists(install))) continue;
     let manifest: { description?: string; hooks?: unknown; skills?: string | string[] } = {};
     try {
-      manifest = JSON.parse(readFileSync(join(install, '.claude-plugin', 'plugin.json'), 'utf8'));
+      manifest = JSON.parse(await readFile(join(install, '.claude-plugin', 'plugin.json'), 'utf8'));
     } catch {
       // No manifest: the plugin still loads from its default folders.
     }
@@ -103,8 +113,8 @@ export function scanPlugins(root: string | undefined, claudeDir = join(homedir()
     out.push({
       id,
       description: manifest.description ?? '',
-      skills: skillDirs.flatMap(d => skillsIn(d, 2)).map(s => s.name),
-      hooks: !!manifest.hooks || existsSync(join(install, 'hooks', 'hooks.json')),
+      skills: (await Promise.all(skillDirs.map(d => skillsIn(d, 2)))).flat().map(s => s.name),
+      hooks: !!manifest.hooks || (await exists(join(install, 'hooks', 'hooks.json'))),
     });
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
@@ -148,7 +158,7 @@ export function probeClaudeSkills(bin: string, configDir: string): Promise<strin
       ['-p', '--strict-mcp-config', '--model', 'no-such-model', '--output-format', 'stream-json', '--verbose', 'hi'],
       { cwd, env: { ...process.env, ...claudeSpawnEnv(configDir) }, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 },
       (_err, out) => {
-        rmSync(cwd, { recursive: true, force: true });
+        void rm(cwd, { recursive: true, force: true }).catch(() => {});
         try {
           const init = (JSON.parse(String(out).split('\n')[0] ?? '') as { skills?: string[] }).skills;
           done(Array.isArray(init) ? init : []);
@@ -181,7 +191,7 @@ export async function claudeSkills(
   }
   if (!accounts.size) return [];
   const all = [...accounts.values()].flat();
-  const project: SkillInfo[] = (root ? skillsIn(join(root, '.claude', 'skills')) : []).map(s => ({
+  const project: SkillInfo[] = (root ? await skillsIn(join(root, '.claude', 'skills')) : []).map(s => ({
     ...s,
     origin: 'project',
     accounts: all,
@@ -189,7 +199,7 @@ export async function claudeSkills(
   const out = [...project];
   const synced = `${sep}synced${sep}`;
   for (const [dir, names] of accounts) {
-    const own: SkillInfo[] = skillsIn(join(dir || join(homedir(), '.claude'), 'skills')).map(s =>
+    const own: SkillInfo[] = (await skillsIn(join(dir || join(homedir(), '.claude'), 'skills'))).map(s =>
       s.location?.includes(synced)
         ? { ...s, name: `anthropic-skills:${s.name}`, origin: 'claude.ai', accounts: names }
         : { ...s, origin: 'account', accounts: names },
@@ -275,7 +285,7 @@ export async function scanExtras(opts: {
   for (const b of BACKENDS) {
     const bin = findBin(b);
     if (!bin) continue;
-    plugins.push(...(b.plugins?.(opts.root) ?? []));
+    plugins.push(...((await b.plugins?.(opts.root)) ?? []));
     sources.push([b.id, await (b.listSkills?.(bin, opts.root, opts.profiles) ?? Promise.resolve([]))]);
   }
   return { plugins, skills: mergeSkills(sources, opts.root, lockAuthors()) };
