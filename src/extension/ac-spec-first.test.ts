@@ -44,6 +44,13 @@ describe('the doctrine itself', () => {
     expect(step).toContain('MIS-SCOPED');
   });
 
+  it('makes an ordering criterion check the named tasks\' state before demanding edges', () => {
+    // The Storybook audit ACs demanded depends-edges over a whole planned graph without looking
+    // at which nodes had already finished, so the tracker refused half of them.
+    expect(step).toContain('AN AC THAT ORDERS WORK');
+    expect(step).toContain('name the already-done ones as satisfied up front');
+  });
+
   it('is listed in the page index every task and triage brief already carries', () => {
     expect(step).toContain(
       "['criteria', 'Acceptance criteria as spec: written first, appended when discovered']",
@@ -58,6 +65,9 @@ describe('the stages that point at it', () => {
     expect(harness.match(/^\s+criteriaRule,$/gm)).toHaveLength(2);
     expect(harness).toContain('ACCEPTANCE CRITERIA ARE SPEC, AND THEY COME FIRST');
     expect(harness).toContain('Full rule, including what "acDrops" is actually for');
+    // The ordering half: a criterion naming tasks to wait on has to know which are already done.
+    expect(harness).toContain('An AC that ORDERS work');
+    expect(harness).toContain('a wait on an already-done task is refused');
   });
 
   it('keeps the brief a pointer rather than a copy of the topic', () => {

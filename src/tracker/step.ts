@@ -14905,6 +14905,12 @@ const HELP_TOPICS: Record<string, string> = {
     'EACH ONE is single checkable statement that names what would PROVE it — command to run,\n' +
     'file+lines to read, surface to look at. Criterion nobody can check is not\n' +
     'criterion: rewrite it until it says how it would be SEEN to be met.\n' +
+    'AN AC THAT ORDERS WORK — a wait, a {"page":"depends"} edge — must read the state of\n' +
+    'every task it names FIRST: a wait on an already-finished task is no wait at all, and the\n' +
+    'page refuses to write it (blockedness comes from the blocker\'s CURRENT state, and\n' +
+    'completion strips dead edges anyway). So word the criterion over OPEN blockers only, or\n' +
+    'name the already-done ones as satisfied up front — never demand edges the tracker will\n' +
+    'refuse.\n' +
     'NEW ONES GET DISCOVERED WHILE WORK HAPPENS, and that is expected, not failure of\n' +
     'filing — code shows edge case, second caller, another surface same fix has to\n' +
     'reach. APPEND it the moment you see it: same revise call, whose "acs" is append-only and\n' +

@@ -741,6 +741,8 @@ async function briefText(
     'Work reveals demand they miss (edge case, other caller, second surface)? ' +
     'ADD it: {"page":"revise","task":"<id>","acs":["<new criterion>"]} — appends, dedupes, loses nothing agreed. ' +
     'Log why it appeared; satisfy now or file that piece as child task. From then on: contract. ' +
+    'An AC that ORDERS work (a {"page":"depends"} edge)? Read each named task\'s state FIRST — ' +
+    'a wait on an already-done task is refused, so word it over OPEN blockers only, or name the finished ones as satisfied up front. ' +
     'NEVER drop criterion to make completion pass. ' +
     'Full rule, including what "acDrops" is actually for: {"help":"criteria"}.';
   /**
