@@ -187,6 +187,39 @@ describe('a limit phrase in a code span is quoted, not said', () => {
   });
 });
 
+describe('a cap sentence quoted inside echoed brief text is not said', () => {
+  // The triage brief opencode echoed on 2026-10-08/10 (a workspace `.guide/harness.log`):
+  // an attachment whose description quotes the weekly cap, indented under its `att:` line.
+  const WEEKLY = "You've hit your weekly limit · resets Oct 10 at 12am (Europe/Amsterdam)";
+  const ECHOED = [
+    'Attachments (1) — DESCRIPTION FIRST: re-open the file only when the description',
+    '  does not answer what you need (that is the point of storing it).',
+    '  att:b1h7  clipboard-1.png (image/png, 24 KB)',
+    `    ${WEEKLY}`,
+    '    described — do NOT open or Read file; work from description above.',
+    'Linked tasks so far:',
+  ].join('\n');
+  const now = Date.parse('2026-10-08T08:22:46Z');
+
+  it('raises no cap, from stderr or stdout', () => {
+    expect(detectSessionLimit(ECHOED, now)).toBeUndefined();
+    expect(limitInLog(ECHOED, now)).toBeUndefined();
+    expect(limitInLog(`level=INFO message=prompt\n${ECHOED}`, now)).toBeUndefined();
+    expect(limitInStdout(ECHOED, { backend: 'opencode', code: 0 }, now)).toBeUndefined();
+  });
+
+  it('raises no cap when prose quotes the sentence mid-line', () => {
+    expect(detectSessionLimit(`the CLI said ${WEEKLY} on that run`, now)).toBeUndefined();
+  });
+
+  it('the genuine sentence on its own line still holds until its date', () => {
+    expect(detectSessionLimit(`${ECHOED}\n${WEEKLY}`, now)?.resetsAt).toBe(
+      Date.parse('2026-10-09T22:00:00Z'),
+    );
+    expect(limitInLog(WEEKLY, now)?.kind).toBe('weekly');
+  });
+});
+
 describe('limitInStdout', () => {
   // The answer that held `claude:work` / `claude-sonnet-5-5` on 2026-09-30, quoted raw.
   const ANSWER =

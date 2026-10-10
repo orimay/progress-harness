@@ -84,12 +84,16 @@ export interface SessionLimit {
  * its own message. opencode is covered by the same two generic forms — it prints the provider's
  * error, which is where `rate_limit_error` comes from in the first place.
  */
-const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp }[] = [
-  { kind: 'session', re: /\byou(?:'|’)?ve hit your session limit\b/i },
-  { kind: 'weekly', re: /\byou(?:'|’)?ve hit your weekly limit\b/i },
-  { kind: 'monthly', re: /\byou(?:'|’)?ve hit your monthly limit\b/i },
-  { kind: 'fast', re: /\byou(?:'|’)?ve hit your fast limit\b/i },
-  { kind: 'usage', re: /\byou(?:'|’)?ve hit your (?:usage )?limit\b/i },
+const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp; opensLine?: true }[] = [
+  // THE CLAUDE CLI PRINTS ITS CAP SENTENCE AS A LINE OF ITS OWN, so only a line it opens counts.
+  // MEASURED 2026-10-08/10 (a workspace `.guide/harness.log`): opencode echoed a triage
+  // brief whose attachment description, indented under `att:b1h7`, quoted `You've hit your weekly
+  // limit · resets Oct 10 at 12am`, and OC plus its whole fallback chain held on the quote.
+  { kind: 'session', re: /\byou(?:'|’)?ve hit your session limit\b/i, opensLine: true },
+  { kind: 'weekly', re: /\byou(?:'|’)?ve hit your weekly limit\b/i, opensLine: true },
+  { kind: 'monthly', re: /\byou(?:'|’)?ve hit your monthly limit\b/i, opensLine: true },
+  { kind: 'fast', re: /\byou(?:'|’)?ve hit your fast limit\b/i, opensLine: true },
+  { kind: 'usage', re: /\byou(?:'|’)?ve hit your (?:usage )?limit\b/i, opensLine: true },
   { kind: 'session', re: /\bsession limit reached\b/i },
   { kind: 'weekly', re: /\bweekly limit reached\b/i },
   { kind: 'usage', re: /\b(?:claude (?:ai )?)?usage limit reached\b/i },
@@ -145,11 +149,12 @@ export function detectSessionLimit(text: string, now = Date.now()): SessionLimit
   // A PHRASE IN A CODE SPAN IS QUOTED, NOT SAID. User report, 2026-10-01: a task's own text about
   // `Rate limit exceeded` held claude:personal and the notice quoted it mid-sentence. No CLI wraps
   // its cap line in backticks; prose and task text about caps do.
-  const flat = text
-    .replace(/`[^`\n]*`/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const hit = LIMIT_PATTERNS.find(p => p.re.test(flat));
+  const unquoted = text.replace(/`[^`\n]*`/g, ' ');
+  const lines = unquoted.split('\n');
+  const flat = unquoted.replace(/\s+/g, ' ').trim();
+  const hit = LIMIT_PATTERNS.find(p =>
+    p.opensLine ? lines.some(line => line.search(p.re) === 0) : p.re.test(flat),
+  );
   if (!hit) return undefined;
   const { resetsAt, resetLabel } = readReset(flat, now);
   return { kind: hit.kind, raw: quoteAround(flat, hit.re), resetsAt, resetLabel };
