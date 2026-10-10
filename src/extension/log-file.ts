@@ -38,6 +38,9 @@ export function logFilePath(): null | string {
  */
 const pending: { file: string; text: string }[] = [];
 let writing = false;
+/** The batch the async writer took and has not started appending yet. `flushLogLines` writes it
+ *  too: a line taken off `pending` would otherwise be invisible to a flush until its await ends. */
+let held = new Map<string, string>();
 
 export function appendLogLine(line: string): void {
   if (!file) return;
@@ -50,7 +53,9 @@ export function appendLogLine(line: string): void {
 
 /** Write every queued line now, blocking — for process exit and for tests that read the file. */
 export function flushLogLines(): void {
-  for (const [path, text] of takePending()) {
+  const taken = [...held, ...takePending()];
+  held.clear();
+  for (const [path, text] of taken) {
     try {
       rollIfBigSync(path);
       mkdirSync(dirname(path), { recursive: true });
@@ -64,11 +69,14 @@ process.on('exit', flushLogLines);
 
 async function writePending(): Promise<void> {
   try {
-    for (let batch = takePending(); batch.size > 0; batch = takePending()) {
-      for (const [path, text] of batch) {
+    for (held = takePending(); held.size > 0; held = takePending()) {
+      for (const path of [...held.keys()]) {
         try {
           await rollIfBig(path);
           await mkdir(dirname(path), { recursive: true });
+          const text = held.get(path);
+          if (text === undefined) continue; // A flush wrote it meanwhile.
+          held.delete(path);
           await appendFile(path, text);
         } catch {
           // Deliberately silent — see the file comment.
