@@ -9553,15 +9553,17 @@ function briefNoteLines(notes: string | undefined, sid: string): string[] {
  * The line ABOVE a note list that says which note governs — printed once, and only when there are
  * two live notes to disagree. USER RULING, 2026-09-28: a newer note outranks an older one, a
  * contradiction is settled without the user where it can be, and an agent that disagrees with the
- * user says so once, with every reason, then does what the user answers.
+ * user says so once, with every reason, then does what the user answers. USER RULING, 2026-10-07: a
+ * USER note the agent agrees with is acted on, not parked, even when it contradicts current code.
  */
 function notePrecedenceLines(notes: string | undefined): string[] {
   if (taskNotes(notes).filter(n => !n.supersededBy).length < 2) return [];
   return [
     '  Precedence: newer outranks older, and USER note outranks agent and supervisor notes. ' +
-      'Two notes conflict? Retire loser with {"page":"supersede-note"}. Ask user (ONE ' +
-      'question, every reason at once) only when USER note conflicts with another USER note, ' +
-      'code, or ruling — and then do what they answer.',
+      'Two notes conflict? Retire loser with {"page":"supersede-note"}. USER note proposes ' +
+      'change you agree with, even against code or calling itself architectural? Do it, log ' +
+      '[decision]. Ask user (ONE question, every reason at once) only when USER note conflicts ' +
+      'with another USER note or ruling, or you disagree with it — and then do what they answer.',
   ];
 }
 

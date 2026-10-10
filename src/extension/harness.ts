@@ -857,6 +857,14 @@ async function briefText(
     'Decision only they can make → question page, lands on their Questions tab and parks the task until answered: ' +
     '{"page":"question","task":"<id>","ask":"<decision, options, context>","verify":"<what an answer unblocks>","summary":"<~10 words>"}. ' +
     'ENRICH NOTES ARE CONTEXT FOR AGENTS, NOT SOMETHING THE USER READS: {"page":"enrich"} writes dx_notes — an answer left there is one they never get.';
+  /**
+   * USER RULING, 2026-10-07 (kd8xrs7f6we5ykucfdlb): a worker parked `qpbcaa3` as a question though
+   * one option was plainly better and it agreed with the user's note. The bare park line read as
+   * "every decision is the user's". Only real preference calls are.
+   */
+  const decideRule =
+    'Park decisions as questions ONLY for real preference calls (taste, priority, user\'s own machine) — or when you disagree with user. ' +
+    'One option clearly best UX for user and agents, or USER note proposes change you agree with (even against current code, even "architectural"): do it, log [decision] with why.';
   const tail =
     role === 'validate'
       ? [
@@ -936,7 +944,8 @@ async function briefText(
             waitRule,
             keepRule,
             'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
-            'Park decisions as questions. Never ask user directly.',
+            decideRule,
+            'Never ask user directly.',
           ].join('\n')
         : [
             progressRule,
@@ -951,7 +960,8 @@ async function briefText(
             editRule,
             waitRule,
             keepRule,
-            'Do ONE unit of work, return when done or blocked. Park decisions as questions.',
+            'Do ONE unit of work, return when done or blocked.',
+            decideRule,
             'Never ask user directly.',
           ].join('\n');
   /** What only this session is told: which task, what the services say now, where it starts. */

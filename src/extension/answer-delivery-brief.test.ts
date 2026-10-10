@@ -203,3 +203,51 @@ describe('the agent doc a delegated worker is spawned with', () => {
     expect(text).toContain('## Questions');
   });
 });
+
+/**
+ * WHEN A WORKER DECIDES AND WHEN IT ASKS. A worker parked `qpbcaa3` as a question though it agreed
+ * with the user's note and one option was plainly better (kd8xrs7f6we5ykucfdlb): the brief said
+ * "Park decisions as questions." with no condition, and the note precedence line sent every
+ * USER-note-vs-code conflict to the user. Both now keep the question for real preference calls.
+ */
+describe('the decide-or-ask rule', () => {
+  const claude: Profile = { name: 'claude:default', backend: 'claude', models: [] };
+
+  it('the task brief parks only preference calls and acts on an agreed USER note', async () => {
+    const { system } = await spawn(claude, 'task', 'task:ddd444');
+    expect(system).not.toContain('Park decisions as questions.');
+    expect(system).toContain('Park decisions as questions ONLY for real preference calls');
+    expect(system).toContain('USER note proposes change you agree with');
+    expect(system).toContain('log [decision]');
+  }, 30_000);
+
+  it('the note precedence line acts on an agreed USER note instead of asking', async () => {
+    process.env.GUIDE_PROJECT_ROOT = mkdtempSync(join(tmpdir(), 'ph-decide-show-root-'));
+    const { db } = await createMemDb();
+    try {
+      const task = await insertTask(
+        db,
+        {
+          title: 'a task with two notes',
+          summary: 'precedence line prints',
+          acs: ['the worker reads which note governs'],
+          state: 'in_progress',
+          dx_notes: 'first note\nsecond note',
+        },
+        { embedding: ZERO_EMBEDDING },
+      );
+      const out: string[] = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+        out.push(args.map(a => String(a)).join(' '));
+      });
+      await runStep(db, JSON.stringify({ page: 'show', task: shortId(task.id) }), ArgvKind.requests);
+      log.mockRestore();
+      const text = out.join('\n');
+      expect(text).toContain('Precedence:');
+      expect(text).toContain('change you agree with, even against code');
+      expect(text).not.toContain('code, or ruling');
+    } finally {
+      await db.close();
+    }
+  }, 30_000);
+});
