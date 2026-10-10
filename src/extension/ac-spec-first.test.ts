@@ -67,7 +67,7 @@ describe('the stages that point at it', () => {
     expect(harness).toContain('Full rule, including what "acDrops" is actually for');
     // The ordering half: a criterion naming tasks to wait on has to know which are already done.
     expect(harness).toContain('An AC that ORDERS work');
-    expect(harness).toContain('a wait on an already-done task is refused');
+    expect(harness).toContain('a wait on an already-done task holds nothing until it reopens');
   });
 
   it('keeps the brief a pointer rather than a copy of the topic', () => {

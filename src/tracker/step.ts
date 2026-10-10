@@ -12504,9 +12504,9 @@ async function showDependencies(db: Surreal, task: TaskRecord): Promise<number> 
  * that lands"), or lift that (`"clear": true`). With only a task and nothing else it READS the
  * current chain instead (`showDependencies`) and writes nothing. Stored as `blocked_by` edges, which selection
  * already prunes: a waiting task and its whole subtree stay out of the router until every task it
- * names is done. A blocker that is ALREADY done/archived is refused (or, in a mixed list, named
- * and skipped) — blockedness is derived from the blocker's state, so such an edge would prune
- * nothing and the receipt would promise a wait that does not exist. The wait is TRANSITIVE — the page renders the full chain back so the agent
+ * names is done. A blocker that is ALREADY done/archived is written too and flagged in the
+ * receipt — blockedness is derived from the blocker's state, so that edge prunes nothing until the
+ * blocker is reopened. The wait is TRANSITIVE — the page renders the full chain back so the agent
  * can see what it is actually waiting on rather than just its immediate neighbour.
  */
 async function runDepends(db: Surreal, state: StepState): Promise<number> {
@@ -12596,35 +12596,27 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
     await removeBlockers(db, task.id, toRemove);
     console.log(`✓ ${sid} "${orderText(task)}" no longer waits on ${toRemove.length} task(s).`);
   } else {
-    // The WRITE side of the derivation `isBlocked` reads: since 0folhc0mofi18k1j3vcf it looks at
-    // each blocker's STATE, so an edge onto a `done`/`archived` row prunes nothing — storing one
-    // buys an inert row AND a false receipt ("stays out of the router until those are done", of
-    // work that is already done). Measured on the live tracker (145giyixpoznzh806qsa, 3111 rows):
-    // 6 of 14 stored edges point at already-`done` rows, all written through this page. So the
-    // finished half is named and dropped, not silently accepted.
+    // `isBlocked` reads each blocker's STATE (0folhc0mofi18k1j3vcf), so an edge onto a
+    // `done`/`archived` row prunes nothing today — but it starts to hold the moment that row is
+    // reopened. It used to be refused; the user ruled it written (msg:fzzesfztfh16wt54fnwk): a
+    // task may assign blockers it expects to reopen, and an inert edge hurts nobody. The receipt
+    // names the finished half so the agent knows those waits hold nothing right now.
     const finished = resolved.filter(t => t.state === 'done' || t.state === 'archived');
     const pending = resolved.filter(t => t.state !== 'done' && t.state !== 'archived');
-    const finishedList = finished.map(t => `${shortId(t.id)} [${t.state}]`).join(', ');
-    if (pending.length === 0)
-      return promptError(
-        { page: 'depends', task: sid },
-        `${finishedList} — already finished, and wait on finished work is no wait at all (blockedness is derived from blocker's state), so nothing was written.`,
-        `Name task that is still open, or read what ${sid} already waits on: {"page":"depends","task":"${sid}"}`,
-        help,
-      );
-    console.log(stepLine({ page: 'depends', task: sid, on: pending.map(t => shortId(t.id)) }));
+    console.log(stepLine({ page: 'depends', task: sid, on: resolved.map(t => shortId(t.id)) }));
     console.log('');
     await addBlockers(
       db,
       task.id,
-      pending.map(t => t.id),
+      resolved.map(t => t.id),
     );
-    console.log(
-      `✓ ${sid} "${orderText(task)}" waits on ${pending.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
-    );
+    if (pending.length > 0)
+      console.log(
+        `✓ ${sid} "${orderText(task)}" waits on ${pending.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
+      );
     if (finished.length > 0)
       console.log(
-        `⚠ skipped ${finishedList} — already finished, so edge onto it would prune nothing; not written.`,
+        `⚠ ${sid} "${orderText(task)}" waits on ${finished.map(t => `${shortId(t.id)} [${t.state}]`).join(', ')} — already finished, so that wait holds nothing until it is reopened; edge written.`,
       );
   }
 
@@ -14906,11 +14898,10 @@ const HELP_TOPICS: Record<string, string> = {
     'file+lines to read, surface to look at. Criterion nobody can check is not\n' +
     'criterion: rewrite it until it says how it would be SEEN to be met.\n' +
     'AN AC THAT ORDERS WORK — a wait, a {"page":"depends"} edge — must read the state of\n' +
-    'every task it names FIRST: a wait on an already-finished task is no wait at all, and the\n' +
-    'page refuses to write it (blockedness comes from the blocker\'s CURRENT state, and\n' +
-    'completion strips dead edges anyway). So word the criterion over OPEN blockers only, or\n' +
-    'name the already-done ones as satisfied up front — never demand edges the tracker will\n' +
-    'refuse.\n' +
+    'every task it names FIRST: a wait on an already-finished task is no wait at all. The\n' +
+    'page writes it and flags it, but it holds nothing until that task is reopened\n' +
+    '(blockedness comes from the blocker\'s CURRENT state). So word the criterion over OPEN\n' +
+    'blockers only, or name the already-done ones as satisfied up front.\n' +
     'NEW ONES GET DISCOVERED WHILE WORK HAPPENS, and that is expected, not failure of\n' +
     'filing — code shows edge case, second caller, another surface same fix has to\n' +
     'reach. APPEND it the moment you see it: same revise call, whose "acs" is append-only and\n' +
