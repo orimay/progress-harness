@@ -213,6 +213,7 @@ import {
   createAccountDir,
   deleteProfile,
   discoverAccounts,
+  invalidateAccounts,
   loadDisabledProfiles,
   loadLaneChains,
   loadObservedIncapable,
@@ -305,6 +306,7 @@ import {
   INSTANCE_ID,
   judgeRegistryPath,
   processSnapshot,
+  type ReapDeps,
   reapForeignWorkers,
   reapOnReload,
   registryPath,
@@ -836,16 +838,17 @@ async function stopOtherSessions(s: FolderSession): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
+  // The root's own log, before anything else: the first lines of a run are the ones that explain a
+  // board that never filled, and `buildSnapshot` — which also points it at the picked root — may be
+  // seconds away. The meter starts outside `ownTime`: its profiler setup (110 ms in a real window,
+  // 2026-10-10) is the measuring, not this extension's work.
+  setLogFileRoot(projectRootDir());
+  startupBegin();
   ownTime(() => activateOwn(context));
 }
 
 function activateOwn(context: vscode.ExtensionContext): void {
   hostContext = context;
-  // The root's own log, before anything else: the first lines of a run are the ones that explain a
-  // board that never filled, and `buildSnapshot` — which also points it at the picked root — may be
-  // seconds away.
-  setLogFileRoot(projectRootDir());
-  startupBegin();
   log('activating');
   stopHeartbeat = startHeartbeat(join(hostStateDir(), 'heartbeats'), INSTANCE_ID, projectRootDir());
   // Real vectors for anything this host writes or searches — a board capture must embed with the
@@ -878,25 +881,9 @@ function activateOwn(context: vscode.ExtensionContext): void {
   // there is a tracker connection to release them in.
   // ADOPTED FIRST: a live worker with a run dir to follow is re-claimed under this host, so it is
   // neither stranded nor reaped below — its task stays `in_progress` and keeps running.
-  const processes = processSnapshot([registryPath(), judgeRegistryPath()]);
-  const adopted = adoptForeignWorkers(processes);
-  for (const worker of adopted) {
-    log(
-      `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} in ${worker.root ?? 'its folder'} left running by a previous window`,
-    );
-  }
-  // A worker the reap signalled that is still winding down keeps its claim, and its task stays
-  // held until a later sweep finds its pid gone — the task lane's live-worker guard sees it meanwhile.
-  const reload = reapOnReload(processes);
-  strandedSubjects = reload.stranded;
-  const orphans = reload.signalled.map(
-    orphan =>
-      `stopped an orphaned ${orphan.role} worker (pid ${orphan.pid}) left running by a previous window`,
-  );
-  for (const line of orphans) log(line);
-  for (const judge of reapOrphanedJudges(processes)) {
-    log(`stopped an orphaned judge (pid ${judge.pid}) left running by a previous window`);
-  }
+  // The `ps` behind it runs off the host thread; until the sweep lands no folder's lanes start
+  // (`opensRunning` is still false), so none spawns beside a worker it should take over.
+  const sweep = processSnapshot([registryPath(), judgeRegistryPath()]);
   void reapStrandedScratchDaemons().then(pids => {
     if (pids.length) log(`stopped ${pids.length} stranded scratch tracker daemon(s): ${pids.join(', ')}`);
   });
@@ -1062,21 +1049,14 @@ function activateOwn(context: vscode.ExtensionContext): void {
     read: (claim, result) => readAdoptedRun(context, claim, result),
     alive: pidAlive,
   });
-  adoptedWorkers.adopt(adopted);
-  for (const worker of adopted) {
-    sessions.get(worker.root ?? projectRootDir())?.activity.record({
-      kind: 'system',
-      text: `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} left running by a previous window`,
-      taskId: worker.subject,
+  const workers = adoptedWorkers;
+  void sweep
+    .then(processes => ownTime(() => sweepPreviousWindow(processes, workers)))
+    .catch((err: unknown) => {
+      reportBoardIssue(
+        `could not sweep the previous window's workers: ${err instanceof Error ? err.message : String(err)}`,
+      );
     });
-  }
-  for (const line of orphans)
-    sessions.get(projectRootDir())?.activity.record({ kind: 'system', text: line });
-  // Every folder open at activation starts running unless its stop sentinel says it was paused —
-  // see `pausedAtActivation` — and so does one opened from here on (a new tab, a root picked on
-  // the board), from `openSession`.
-  opensRunning = true;
-  for (const s of sessions.values()) applyOpeningSwitch(s, adoptedWorkers);
 
   vscode.commands.executeCommand('setContext', 'progressHarness.active', true);
   log('activated');
@@ -1086,6 +1066,55 @@ function activateOwn(context: vscode.ExtensionContext): void {
       `initial snapshot failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   });
+}
+
+/**
+ * The previous window's workers, once activation's `ps` is back: adopted, reaped or left, then
+ * every open folder gets its opening switch. Their held tasks are released in the folder the first
+ * attach would have used — it ran before the sweep, with nothing to release yet.
+ */
+function sweepPreviousWindow(
+  processes: Pick<ReapDeps, 'alive' | 'commandOf'>,
+  workers: AdoptedWorkers,
+): void {
+  try {
+    const adopted = adoptForeignWorkers(processes);
+    for (const worker of adopted) {
+      log(
+        `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} in ${worker.root ?? 'its folder'} left running by a previous window`,
+      );
+    }
+    // A worker the reap signalled that is still winding down keeps its claim, and its task stays
+    // held until a later sweep finds its pid gone — the task lane's live-worker guard sees it meanwhile.
+    const reload = reapOnReload(processes);
+    strandedSubjects = reload.stranded;
+    const orphans = reload.signalled.map(
+      orphan =>
+        `stopped an orphaned ${orphan.role} worker (pid ${orphan.pid}) left running by a previous window`,
+    );
+    for (const line of orphans) log(line);
+    for (const judge of reapOrphanedJudges(processes)) {
+      log(`stopped an orphaned judge (pid ${judge.pid}) left running by a previous window`);
+    }
+    workers.adopt(adopted);
+    for (const worker of adopted) {
+      sessions.get(worker.root ?? projectRootDir())?.activity.record({
+        kind: 'system',
+        text: `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} left running by a previous window`,
+        taskId: worker.subject,
+      });
+    }
+    for (const line of orphans)
+      sessions.get(projectRootDir())?.activity.record({ kind: 'system', text: line });
+    const first = sessions.values().next().value;
+    if (first) void releaseStrandedHolds(first);
+  } finally {
+    // Every folder open at activation starts running unless its stop sentinel says it was paused —
+    // see `pausedAtActivation` — and so does one opened from here on (a new tab, a root picked on
+    // the board), from `openSession`.
+    opensRunning = true;
+    for (const s of sessions.values()) applyOpeningSwitch(s, workers);
+  }
 }
 
 /**
@@ -5323,6 +5352,7 @@ const configSection = cachedFor(CONFIG_TTL_MS, readConfigSection);
 /** Re-read the settings half on the next snapshot. Called wherever the host CHANGES it. */
 export function invalidateConfigSection(): void {
   configSection.invalidate();
+  invalidateAccounts();
   for (const scan of rootScans.values()) scan.at = 0;
 }
 

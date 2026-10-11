@@ -40,10 +40,13 @@ export function startHeartbeat(dir: string, instance: string, workspace: string)
       // A missed stamp only makes the watchdog look sooner; it must never break the host.
     }
   };
-  stamp();
+  // The first stamp in a callback of its own: in activation's one long block it was 32 ms of disk
+  // writes (harness.log, 2026-10-10).
+  const first = setImmediate(stamp);
   const timer = setInterval(stamp, HEARTBEAT_MS);
   timer.unref();
   return () => {
+    clearImmediate(first);
     clearInterval(timer);
     rmSync(file, { force: true });
   };

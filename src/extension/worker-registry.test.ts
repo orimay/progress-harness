@@ -13,6 +13,7 @@ import {
   claimWorker,
   INSTANCE_ID,
   listClaims,
+  processSnapshot,
   reapForeignWorkers,
   registryPath,
   releaseWorker,
@@ -315,6 +316,19 @@ describe('“are they gone yet?”', () => {
     seed([foreign()]);
     aliveClaims({ file, alive: () => false, commandOf: () => undefined });
     expect(listClaims(file)).toHaveLength(1);
+  });
+});
+
+describe('the process snapshot activation sweeps on', () => {
+  it('reads the listed pids from one ps, and asks about a pid listed later on its own', async () => {
+    // 99999 is past the highest pid macOS hands out, so it never runs.
+    seed([foreign({ pid: process.pid, host: 99_999 })]);
+    const snap = await processSnapshot([file]);
+    expect(snap.alive?.(process.pid)).toBe(true);
+    expect(snap.commandOf?.(process.pid)).toContain('node');
+    expect(snap.alive?.(99_999)).toBe(false);
+    // Not in the ps that ran: answered live, so the parent of this test reads as running.
+    expect(snap.alive?.(process.ppid)).toBe(true);
   });
 });
 

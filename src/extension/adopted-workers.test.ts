@@ -288,11 +288,12 @@ describe('the host wiring', () => {
   });
 
   it('starts watching the taken-over workers at activation, whatever the pause switch says', () => {
-    expect(body('function activateOwn')).toContain('adoptedWorkers.adopt(adopted);');
+    expect(body('function activateOwn')).toContain('sweepPreviousWindow(processes, workers)');
+    expect(body('function sweepPreviousWindow')).toContain('workers.adopt(adopted);');
   });
 
   it('reaps at activation through reapOnReload, so a still-running stopped worker keeps its task', () => {
-    expect(body('function activateOwn')).toContain('const reload = reapOnReload(processes);');
-    expect(body('function activateOwn')).toContain('strandedSubjects = reload.stranded;');
+    expect(body('function sweepPreviousWindow')).toContain('const reload = reapOnReload(processes);');
+    expect(body('function sweepPreviousWindow')).toContain('strandedSubjects = reload.stranded;');
   });
 });

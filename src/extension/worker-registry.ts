@@ -26,10 +26,11 @@
  * The registry is a FILE, not extension state, because the reaper has to see entries written by a
  * host process that no longer exists (and may have died without running any teardown at all).
  */
-import { execFileSync } from '../shared/low-priority.ts';
+import { execFile, execFileSync } from '../shared/low-priority.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
+import { promisify } from 'util';
 
 /** One spawned worker, as the registry records it. */
 export interface WorkerClaim {
@@ -571,29 +572,56 @@ function liveCommands(pids: number[]): Map<number, string> {
       const stdout = (err as { stdout?: unknown }).stdout;
       out = typeof stdout === 'string' ? stdout : '';
     }
-    for (const line of out.split('\n')) {
-      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (m) commands.set(Number(m[1]), m[2].trim());
-    }
+    parsePs(out, commands);
   }
   liveCommandsCache = { key, at: now, commands };
   return commands;
 }
 
+function parsePs(out: string, commands: Map<number, string>): void {
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m) commands.set(Number(m[1]), m[2].trim());
+  }
+}
+
 /**
- * `alive` and `commandOf` for every pid and host the given registries list, from ONE `ps` call.
- * Activation sweeps both registries four times (adopt, holds, reap, judges), and one blocking `ps`
- * per pid per sweep held the host ~0.5 s (harness.log, 2026-10-06). A worker signalled during the
- * sweeps still reads alive here, so it is kept as `stoppedAt` until a later sweep finds it gone.
+ * `alive` and `commandOf` for every pid and host the given registries list, from ONE `ps` call
+ * that does not hold the host while it runs: activation's blocking `ps` was 238 ms of a 610 ms own
+ * block (harness.log, 2026-10-10). Activation sweeps both registries four times (adopt, holds,
+ * reap, judges) on this one answer. A worker signalled during the sweeps still reads alive here, so
+ * it is kept as `stoppedAt` until a later sweep finds it gone. A pid first listed after the `ps` ran
+ * (another window claimed a worker meanwhile) is asked about on its own, never read as gone.
  */
-export function processSnapshot(files: string[]): Pick<ReapDeps, 'alive' | 'commandOf'> {
+export async function processSnapshot(files: string[]): Promise<Pick<ReapDeps, 'alive' | 'commandOf'>> {
+  const pids = registryPids(files);
+  const live = new Map<number, string>();
+  if (pids.length > 0) {
+    let out = '';
+    try {
+      out = (await promisify(execFile)('ps', ['-o', 'pid=,command=', '-p', pids.join(',')], {
+        encoding: 'utf8',
+        timeout: 2000,
+      })).stdout;
+    } catch (err) {
+      // `ps` exits non-zero when any listed pid is gone, yet still prints the live ones.
+      const stdout = (err as { stdout?: unknown }).stdout;
+      out = typeof stdout === 'string' ? stdout : '';
+    }
+    parsePs(out, live);
+  }
+  const asked = new Set(pids);
+  const commandOf = (pid: number) => (asked.has(pid) ? live.get(pid) : liveCommand(pid));
+  return { alive: pid => commandOf(pid) !== undefined, commandOf };
+}
+
+function registryPids(files: string[]): number[] {
   const pids = new Set<number>();
   for (const claim of files.flatMap(read)) {
     pids.add(claim.pid);
     if (claim.host !== undefined) pids.add(claim.host);
   }
-  const live = liveCommands([...pids]);
-  return { alive: pid => live.has(pid), commandOf: pid => live.get(pid) };
+  return [...pids];
 }
 
 /** The workers the registry lists that are STILL running — what "are they gone yet?" reads. */

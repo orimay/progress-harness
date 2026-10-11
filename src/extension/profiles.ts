@@ -24,6 +24,7 @@ import type {
 } from '../shared/protocol.ts';
 import { accountDirName, adoptStoredProfile, storedProfile } from './accounts.ts';
 import { BACKENDS, backendOf, findBin } from './backends/index.ts';
+import { cachedFor } from './config-cache.ts';
 import { switchedOffAt } from './session-limit.ts';
 import type { ObservedIncapability } from './model-capability.ts';
 import {
@@ -402,7 +403,17 @@ export function createAccountDir(backend: string, name: string): null | string {
 /** Every account this machine can run workers as, in panel order: the installed CLIs in registry
  *  order. A CLI that is not installed contributes nothing — the panel then has no group for it. */
 export function discoverAccounts(): DiscoveredAccount[] {
-  return BACKENDS.filter(b => findBin(b) !== null).flatMap(b => b.accounts());
+  return accounts.read();
+}
+
+/** One second: `loadProfiles` asks on every call, and activation alone calls it enough times that
+ *  re-reading every account's `.claude.json` each time held the host ~100 ms (harness.log,
+ *  2026-10-11). A sign-in or a new account directory is seen on the next second's read. */
+const accounts = cachedFor(1_000, () => BACKENDS.filter(b => findBin(b) !== null).flatMap(b => b.accounts()));
+
+/** Read the accounts afresh on the next ask — after this host signs one in or adds one. */
+export function invalidateAccounts(): void {
+  accounts.invalidate();
 }
 
 /** A profile stored while the account directory was still called `claudeConfigDir`. */

@@ -21,9 +21,10 @@ function watchdog(dir: string): string {
 }
 
 describe('host heartbeat', () => {
-  it('stamps a file naming this host and its parent, and removes it on stop', () => {
+  it('stamps a file naming this host and its parent, and removes it on stop', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-beat-'));
     const stop = startHeartbeat(dir, 'hx', '/ws');
+    await new Promise(resolve => setImmediate(resolve));
     const written = JSON.parse(readFileSync(join(dir, 'hx.json'), 'utf8'));
     expect(written).toMatchObject({ instance: 'hx', host: process.pid, editor: process.ppid, workspace: '/ws' });
     stop();
