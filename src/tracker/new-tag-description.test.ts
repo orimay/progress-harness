@@ -128,6 +128,27 @@ describe('a tag description is opt-in on read', () => {
   });
 });
 
+/** EVERY TAG IS SHOWN (task g96d7ofopdhcl8u5fydl): a tagger reuses only tags it sees, so the
+ *  extract/capture list has no top-30 cap and keeps tags used once. */
+describe('the tag list shows every tag', () => {
+  it('capture and triage list all 35 tags, singletons included', async () => {
+    const tags = Array.from({ length: 35 }, (_, i) => `area-${'abcdefghijklmnopqrstuvwxyz'[i % 26]!.repeat(3)}${i < 26 ? '' : 'x'}`);
+    for (const tag of tags) await capture([tag]);
+    await capture(['webview']);
+    await capture(['webview'], { ask: 'Fix the board footer', summary: 'Board footer fix' });
+
+    const cap = await step({ page: 'capture', ask: 'Fix the header' });
+    const line = cap.out.split('\n').find(l => l.startsWith('Tags (by usage): '))!;
+    expect(line.startsWith('Tags (by usage): webview(2), ')).toBe(true);
+    for (const tag of tags) expect(line).toContain(`${tag}(1)`);
+
+    const msgSid = shortId((await insertMessage(db, 'the board header is cut off')).id);
+    await step({ page: 'triage', message: msgSid, role: 'triage', acs: ['Header shows in full'] });
+    const tri = await step({ page: 'triage', message: msgSid, role: 'triage', ac: 1, triage: 'extract' });
+    expect(tri.out).toContain(line);
+  });
+});
+
 /**
  * A TAG IS A SHARED TOPIC (task cumqe5yznfpmkwyfiiav). A new tag shaped like one task's label — an
  * id, a number, a test name, three words — is refused on extract, capture and retag even when

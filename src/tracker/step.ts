@@ -15842,11 +15842,11 @@ function runHelp(state: StepState): number {
 
 // ─── tag helpers (module-level, used by extract/capture inside runTriage and runCapture) ──
 
-/** Render existing tags sorted by frequency for agent prompt; descriptions only when asked for. */
+/** Render every existing tag sorted by frequency for agent prompt; descriptions only when asked for.
+ *  No cap: a tagger reuses only tags it sees (task g96d7ofopdhcl8u5fydl). */
 async function renderTagFreq(db: Surreal, withDescriptions = false): Promise<string> {
   const freqs = await tagFrequencies(db);
-  const sorted = [...freqs.entries()].sort((a, b) => b[1] - a[1]);
-  const filtered = sorted.filter(([, n]) => n >= 2).slice(0, 30);
+  const filtered = [...freqs.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   if (filtered.length === 0) return '';
   if (!withDescriptions) return `Tags (by usage): ${filtered.map(([t, n]) => `${t}(${n})`).join(', ')}`;
   // One per line with its meaning: a bare name let two taggers read one tag as two subjects.
