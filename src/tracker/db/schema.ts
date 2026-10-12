@@ -1121,7 +1121,11 @@ const SCHEMA_DDL = `
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;
-  DEFINE INDEX IF NOT EXISTS task_tags      ON task FIELDS tags[*];
+  -- No index on tags: an element index (FIELDS tags[*]) never matches a record<tag> value, in the
+  -- server (3.2.4) and the wasm engine alike, so the planner's IndexScan for 'tags CONTAINS
+  -- tag:x' returned no row for any tag. A table scan returns the right rows. Same for context
+  -- and topic below.
+  REMOVE INDEX IF EXISTS task_tags ON task;
   DEFINE INDEX IF NOT EXISTS task_legacy    ON task FIELDS legacy_id;
   DEFINE INDEX IF NOT EXISTS task_creator   ON task FIELDS creator;
   -- Priority marks are RARE (21 of 3,503 rows) and read on every router pick: selectionForest
@@ -1264,7 +1268,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD OVERWRITE     created_at  ON context TYPE datetime VALUE $before OR $value OR time::now();
   DEFINE FIELD IF NOT EXISTS updated_at  ON context TYPE datetime VALUE time::now();
 
-  DEFINE INDEX IF NOT EXISTS context_tags      ON context FIELDS tags[*];
+  REMOVE INDEX IF EXISTS context_tags ON context;
   -- The "expiring" review pool reads counter on every pass (db/context.ts
   -- listCountingDownContexts); 63 of 126 rows carry one.
   DEFINE INDEX IF NOT EXISTS context_counter   ON context FIELDS counter;
@@ -1287,9 +1291,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD OVERWRITE     created_at ON topic TYPE datetime VALUE $before OR $value OR time::now();
   DEFINE FIELD IF NOT EXISTS updated_at ON topic TYPE datetime VALUE time::now();
 
-  -- Not UNIQUE: a tag accumulates entries (one rule per row), which is what makes authoring
-  -- append-only — a second entry never silently overwrites the first.
-  DEFINE INDEX IF NOT EXISTS topic_tags ON topic FIELDS tags[*];
+  REMOVE INDEX IF EXISTS topic_tags ON topic;
 
   -- Migration of the single-tag shape (one string field 'tag'): each such row becomes the same
   -- entry under a one-element 'tags' list, then the old field and its index go. Relaxed to an
@@ -1312,10 +1314,6 @@ const SCHEMA_DDL = `
   UPDATE topic SET tags = fn::tag_refs(array::distinct(array::flatten(tags.map(|$t|
       IF type::is_record($t) OR string::starts_with($t, 'lane/') OR string::starts_with($t, 'moment/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') }))))
     WHERE array::any(tags.filter(|$t| type::is_string($t)), |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/') AND !string::starts_with($t, 'moment/'));
-  -- Measured: an index defined in the same transaction as rows written before it stays EMPTY for
-  -- them, and 'tags CONTAINS' then finds nothing. Rebuilt from the rows on every DDL apply — the
-  -- table holds a handful of rules, so it costs nothing.
-  REBUILD INDEX IF EXISTS topic_tags ON topic;
 
   -- =====================================================================
   -- claude_note table (see ClaudeNoteRecord) — Mechanism B: something the USER asked CLAUDE,
@@ -1582,8 +1580,6 @@ const SCHEMA_DDL = `
     WHERE array::any(tags, |$t| $t.name = 'moment') AND array::any(tags, |$t| $t.name IN ['start', 'progress', 'end']);
   DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE time::now();
   UPDATE skill SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
-  REBUILD INDEX IF EXISTS context_tags ON context;
-  REBUILD INDEX IF EXISTS topic_tags ON topic;
 
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.
@@ -1639,7 +1635,6 @@ const SCHEMA_REPAIRS = `
   DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE $value;
   UPDATE task SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
   DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE time::now();
-  REBUILD INDEX IF EXISTS task_tags ON task;
 
   -- One-time backfill for rows created before the lifecycle fields existed: any message a task
   -- already links was, by definition, triaged when it was linked. Runs at most ONCE, guarded by

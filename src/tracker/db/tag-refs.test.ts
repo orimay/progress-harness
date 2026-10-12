@@ -137,3 +137,20 @@ test('the moment fold strips the word tags from tasks once and deletes their row
   await applySchema(db);
   expect(await aliasesOf(db, 'start')).toEqual([]);
 });
+
+test('a tag id finds its task, context and topic rows through `tags CONTAINS`, as a full scan does', async () => {
+  await insertTask(db, { title: 'Restyle', summary: 's', tags: ['ui'] }, { embedding: ZERO_EMBEDDING });
+  await insertContext(db, { text: 'Panel uses tokens', tags: ['ui'] }, { embedding: ZERO_EMBEDDING });
+  await addTopicEntry(db, { tags: ['ui'], text: 'Touch targets are 44px\nEvery control.' });
+  const [[ui]] = await db.query<[string[]]>("SELECT VALUE <string> id FROM tag WHERE name = 'ui'");
+
+  for (const table of ['task', 'context', 'topic']) {
+    // The literal id is what the engine plans an index read for; a param would hide the bug.
+    const [indexed, scanned] = await db.query<[unknown[], unknown[]]>(
+      `SELECT id FROM ${table} WHERE tags CONTAINS ${ui};
+       SELECT id FROM ${table} WHERE array::any(tags, |$t| $t = ${ui});`,
+    );
+    expect(scanned).toHaveLength(1);
+    expect(indexed).toEqual(scanned);
+  }
+});

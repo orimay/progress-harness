@@ -73,8 +73,8 @@ test('a store from the single-tag build keeps every topic entry, each under a on
   expect(rows[0]).not.toHaveProperty('tag');
   const [info] = await db.query<[TableInfo & { indexes: Record<string, string> }]>('INFO FOR TABLE topic');
   expect(Object.keys(info.fields)).not.toContain('tag');
-  expect(Object.keys(info.indexes)).toEqual(['topic_tags']);
-  // Read back through the tag index, the way every brief reads it.
+  expect(Object.keys(info.indexes)).toEqual([]);
+  // Read back by tag, the way every brief reads it.
   expect((await listTopicEntries(db, 'test')).map(e => e.text)).toEqual(['Tests are black-box only\nNo internals.']);
   expect(await listTopicEntriesForTags(db, ['test'])).toHaveLength(1);
 });
