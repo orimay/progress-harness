@@ -110,3 +110,33 @@ describe('an opencode worker, which has no system prompt flag', () => {
     expect(o.stdin).toContain('LOG PROGRESS AFTER EACH REAL CHUNK');
   });
 });
+
+/**
+ * A worker copies the `complete` sample it was shown. MEASURED 2026-10-12 (token audit under
+ * 9ptvq77m19ax5z6vxd5g): 9 completes refused for a missing `check`, copied from a sample that had
+ * none. So every `complete` sample a task worker reads carries `check` and `acChecks`.
+ */
+describe('every complete sample in the worker brief is a completion the tracker accepts', () => {
+  const samples = (text: string): string[] =>
+    text.split('\n').filter(line => line.includes('{"page":"complete","task":"<id>"'));
+
+  it('in the system prompt', async () => {
+    const { system } = await spawn(claude, 'task', 'task:aaa111');
+    const found = samples(system ?? '');
+    expect(found.length).toBeGreaterThan(0);
+    for (const line of found) {
+      expect(line).toContain('"check":');
+      expect(line).toContain('"acChecks":');
+    }
+  });
+
+  it('in the agent doc', () => {
+    const doc = readFileSync(join(import.meta.dirname, '..', 'agents', 'guide-worker.md'), 'utf8');
+    const found = samples(doc);
+    expect(found.length).toBeGreaterThan(1);
+    for (const line of found) {
+      expect(line).toContain('"check":');
+      expect(line).toContain('"acChecks":');
+    }
+  });
+});

@@ -1014,7 +1014,7 @@ async function briefText(
     // it writes its first evidence field — not only in the refusal it gets after losing one.
     'Payload whose prose (evidence/result/ask/note/answer) may hold apostrophe or backtick → STDIN instead; no shell quoting, no escaping:\n' +
       "  guide step - <<'JSON'\n" +
-      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met"}\n' +
+      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met","check":"<command>","acChecks":[{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>"}]}\n' +
       '  JSON\n' +
       "  Quoted <<'JSON' required (stops shell expanding $ and backticks); payload still ONE JSON object.",
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare
