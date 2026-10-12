@@ -36,6 +36,9 @@ let depth = 0;
 /** Depth of the outermost own callback running now, -1 when none. */
 let ownDepth = -1;
 let ownStart = 0;
+/** `ownTime`'s synchronous part is running: it is the block, so a callback run inside it is not
+ *  another one — counted twice, own blocks could total more than the time that passed. */
+let inOwnTime = false;
 /** The longest own block so far: when it ran (performance.now() ms) and what ran it. */
 let longest = { ms: -1, start: 0, end: 0, kind: '' };
 const recordBlock = (start: number, kind: () => string): void => {
@@ -52,7 +55,7 @@ const resourceKind = (): string => {
 const ownHook = createHook({
   before() {
     depth++;
-    if (ownDepth < 0 && ours.getStore()) {
+    if (ownDepth < 0 && !inOwnTime && ours.getStore()) {
       ownDepth = depth;
       ownStart = performance.now();
     }
@@ -77,9 +80,11 @@ const OWN_METER_MAX_MS = 120_000;
 export function ownTime<T>(fn: () => T): T {
   if (ours.getStore() || ownDepth >= 0) return fn();
   const start = performance.now();
+  inOwnTime = true;
   try {
     return ours.run(true, fn);
   } finally {
+    inOwnTime = false;
     if (!done && origin !== null) recordBlock(start, () => 'ownTime');
   }
 }

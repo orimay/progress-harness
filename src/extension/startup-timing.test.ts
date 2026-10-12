@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,5 +63,17 @@ describe('own blocks on the startup line', () => {
     const total = Number(/own blocks .* total (\d+) ms/.exec(line)?.[1]);
     expect(Number(/own blocks max (\d+) ms/.exec(line)?.[1])).toBeLessThan(100);
     expect(total).toBeLessThan(wall);
+  });
+
+  it('counts a callback run synchronously inside ownTime once', () => {
+    setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
+    const begun = performance.now();
+    startupBegin();
+    ownTime(() => new AsyncResource('nested').runInAsyncScope(() => busy(50)));
+    startupEnd('done');
+    flushLogLines();
+    const wall = performance.now() - begun;
+    const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
+    expect(Number(/own blocks .* total (\d+) ms/.exec(line)?.[1])).toBeLessThan(wall);
   });
 });
