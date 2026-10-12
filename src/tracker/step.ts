@@ -247,7 +247,6 @@ import {
 } from './db/write-log.ts';
 import {
   linkedMessages,
-  messageRowFull,
   progressSince,
   questionsBlock,
   shortId,
@@ -5606,7 +5605,7 @@ function askFirstLines(sid: string, task: TaskRecord): string[] {
   const verify = task.verify?.trim() ?? '';
   return [
     `ASK — ${sid}: ${ask === '' ? '(no title recorded)' : ask}`,
-    ...fullBodyReadLine(sid, task, '  '),
+    ...fullBodyLines(task, '  '),
     `  done-when: ${verify === '' ? '(none recorded — set one before you build)' : verify}`,
     ...acceptanceCriteria(task, '  '),
     '',
@@ -5679,9 +5678,8 @@ function ancestryLines(
 
 /**
  * The dispatch brief's INHERITED block: a subtask carries neither ACs nor a linked message of its
- * own — both live on the ancestor the user's message was extracted into — so without this the
- * `  ↑ <id> "<title>" [1 msg]` pointer was all a cold worker on a subtask ever saw of what the
- * user asked for.
+ * own — both live on the ancestor the user's message was extracted into. The ACs print in full;
+ * the message prints as one line naming the call that reads it.
  *
  * NEAREST-owner, not immediate-parent: extraction can sit any number of levels up (a 4-deep chain
  * is ordinary here), and immediate-parent-only would leave the deep worker exactly as blind.
@@ -5707,13 +5705,13 @@ async function ancestryInheritedLines(
     );
   }
   if (msgOwner) {
-    // Oldest only, verbatim and fenced — the same one-message policy `linkedMessages` applies to
-    // the task's own messages, so the inherited block cannot grow into a wall.
+    // A POINTER, never the text. Triage already extracted what this task needs into its own body,
+    // and the verbatim message was most of a start page (73KB of 81KB on one audited run), re-read
+    // every turn. User ruling: not part of the context, fetchable when a worker wants to check.
     const [oldest] = await getMessagesForTask(db, msgOwner.task.id);
     if (oldest)
       lines.push(
-        `    INHERITED from ancestor ${shortId(msgOwner.task.id)} "${orderText(msgOwner.task)}" — user message it was extracted from, NOT this task's own brief:`,
-        messageRowFull(oldest),
+        `    Ancestor ${shortId(msgOwner.task.id)} was extracted from user message msg:${shortId(oldest.id)} — read it only to check something: {"page":"chain","message":"msg:${shortId(oldest.id)}","depth":0}`,
       );
   }
   return lines;
@@ -5770,10 +5768,19 @@ function fullBodyReadLine(sid: string, task: TaskRecord, indent = '    '): strin
   ];
 }
 
+/**
+ * The WHOLE filing, printed on `start` under the clamped ASK line. Pointing at `show` instead
+ * (`fullBodyReadLine`) sent workers to `show` on their own task 57 times in one audited 10h —
+ * a round-trip per start for text the page already had. Silent when the title is unclamped.
+ */
+function fullBodyLines(task: TaskRecord, indent: string): string[] {
+  if (orderText(task) === task.title) return [];
+  return [`${indent}body:`, ...task.title.split('\n').map(line => `${indent}  ${line}`)];
+}
+
 function taskContractLines(sid: string, task: TaskRecord, inherited: string[] = []): string[] {
   return [
     `    task:      ${sid} "${orderText(task)}"`,
-    ...fullBodyReadLine(sid, task),
     `    done-when: ${task.verify ?? '(none — set one before dispatching)'}`,
     ...acceptanceCriteria(task),
     // BEFORE the inherited block and the answered decisions: settling a nomination can mean this
