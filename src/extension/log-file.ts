@@ -10,6 +10,7 @@
  * It is a diagnostic, not a feature: it never throws, and a filesystem that refuses the write just
  * loses the line. A log that can take the extension host down is worse than no log.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { mkdir, rename, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -41,13 +42,17 @@ let writing = false;
 /** The batch the async writer took and has not started appending yet. `flushLogLines` writes it
  *  too: a line taken off `pending` would otherwise be invisible to a flush until its await ends. */
 let held = new Map<string, string>();
+/** The async context this module loaded in, which no caller's work has entered. The writer runs in
+ *  it: scheduled in the caller's, it would be timed as that caller's own block (startup-timing.ts),
+ *  and a preempted `appendFileSync` under CPU load read as 112 ms of the extension's code. */
+const outside = AsyncLocalStorage.snapshot();
 
 export function appendLogLine(line: string): void {
   if (!file) return;
   pending.push({ file, text: `${new Date().toISOString()} ${line}\n` });
   if (!writing) {
     writing = true;
-    setImmediate(() => void writePending());
+    outside(() => setImmediate(() => void writePending()));
   }
 }
 

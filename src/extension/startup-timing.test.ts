@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import { flushLogLines, logFilePath, setLogFileRoot } from './log-file.ts';
@@ -39,10 +39,6 @@ describe('own blocks on the startup line', () => {
 
   it('keeps its total under the wall time when the meter starts inside a callback', async () => {
     setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
-    // `startupBegin()` below runs inside `ownTime`, so its first log write counts as own time;
-    // creating the file now keeps that write cheap under load.
-    mkdirSync(dirname(logFilePath()!), { recursive: true });
-    writeFileSync(logFilePath()!, '');
     const begun = performance.now();
     // VS Code calls `activate()` from inside one of its own callbacks, whose end the hook then sees
     // without its start.
