@@ -10,8 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 # $ per 1M tokens: input, output, cache read. Cache writes: 2x input (1h), 1.25x input (5m).
 PRICES = {
-    "opus-5-5": (4.0, 20.0, 0.20),
-    "sonnet-5-5": (2.0, 10.0, 0.20),
+    "opus-5": (4.0, 20.0, 0.20),  # substring: claude-opus-5 and claude-opus-5-5 alike
+    "sonnet-5": (2.0, 10.0, 0.20),
     "fable-5-1": (10.0, 50.0, 0.25),
     "haiku-4-5": (1.0, 5.0, 0.10),
 }
@@ -31,9 +31,15 @@ files = [f for r in roots for f in glob.glob(r + "/**/*.jsonl", recursive=True)
          if os.path.getmtime(f) > start.timestamp()]
 
 
+unpriced = collections.Counter()  # model -> turns with tokens but no PRICES key
+
+
 def price(model, u):
     key = next((k for k in PRICES if model and k in model), None)
     if key is None:
+        if any(u.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                  "cache_creation_input_tokens")):
+            unpriced[model or "?"] += 1
         return 0.0
     inp, out, cr = PRICES[key]
     cc = u.get("cache_creation") or {}
@@ -146,3 +152,5 @@ for kind, ss in sorted(by_kind.items(), key=lambda kv: -sum(s["cost"] for s in k
     print(f"{kind:<22}{len(ss):>9}{sum(s['turns'] for s in ss):>8}{cost:>10.2f}{cost / len(ss):>13.2f}  {top}")
     total_n += len(ss); total_cost += cost
 print(f"{'Total':<22}{total_n:>9}{'':>8}{total_cost:>10.2f}")
+for m, n in unpriced.most_common():
+    print(f"UNPRICED {m}: {n} turns counted at $0 (no PRICES key matches)")
