@@ -152,3 +152,62 @@ describe('a new tag needs a description', () => {
     expect((await step({ page: 'skills', tagged: { pdf: { tags: ['make-chart'] } } })).out).toContain('✓ wrote 1 skill(s).');
   });
 });
+
+/**
+ * A TAG IS A SHARED TOPIC (task cumqe5yznfpmkwyfiiav). A new tag shaped like one task's label — an
+ * id, a number, a test name, three words — is refused on extract, capture and retag even when
+ * described, with the shape to send.
+ */
+describe('a new tag that names one task is refused', () => {
+  function expectTaskUnique(res: { out: string }, tag: string): void {
+    expect(res.out).toContain(`new tag "${tag}" names one task, not a topic.`);
+    expect(res.out).toContain('one or two lowercase words, hyphen between, no digits');
+  }
+
+  it('capture refuses an id-, test- or phrase-shaped new tag, described or not, and files a topic tag', async () => {
+    for (const tag of ['cumqe5yznfpmkwyfiiav', 'z_propagation_test', 'fix-line-42', 'retag-test-ax', 'Board', 'b']) {
+      expectTaskUnique(await capture([tag], { tagDescriptions: { [tag]: 'one task' } }), tag);
+    }
+    expect(await listAllTasks(db)).toEqual([]);
+
+    const res = await capture(['board-layout'], { tagDescriptions: { 'board-layout': 'how the board is laid out' } });
+    expect(res.out).not.toContain('not a topic');
+    expect((await listAllTasks(db))[0]!.tags).toEqual(['board-layout']);
+  });
+
+  it('retag refuses a task-unique new tag, and an existing tag of any shape still applies', async () => {
+    await capture(['webview'], { tagDescriptions: { webview: 'the board UI' } });
+    const sid = shortId((await listAllTasks(db))[0]!.id);
+
+    expectTaskUnique(await step({ page: 'retag', tag: 'ax-test-retag', tasks: [sid], tagDescriptions: { 'ax-test-retag': 'x' } }), 'ax-test-retag');
+    expect((await listAllTasks(db))[0]!.tags).toEqual(['webview']);
+
+    await db.query("CREATE tag SET name = 'step-page-protocol', description = 'legacy three-word tag'");
+    expect((await step({ page: 'retag', tag: 'step-page-protocol', tasks: [sid] })).out).toContain('✓ tag "step-page-protocol" applied');
+  });
+
+  it('extract refuses a task-unique new tag', async () => {
+    const msgSid = shortId((await insertMessage(db, 'the board header is cut off')).id);
+    await step({ page: 'triage', message: msgSid, role: 'triage', acs: ['Header shows in full'] });
+    const res = await step({
+      page: 'triage',
+      message: msgSid,
+      role: 'triage',
+      ac: 1,
+      triage: 'extract',
+      ask: 'Show the board header in full',
+      verify: 'A test renders it',
+      summary: 'Board header shows in full',
+      tags: ['header-msg-dni1'],
+      tagDescriptions: { 'header-msg-dni1': 'x' },
+      confirm: true,
+    });
+    expectTaskUnique(res, 'header-msg-dni1');
+    expect(await listAllTasks(db)).toEqual([]);
+  });
+
+  it('the extract and capture tag lines say a tag is a reusable topic', async () => {
+    const res = await step({ page: 'capture', ask: 'Fix the header' });
+    expect(res.out).toContain('Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail.');
+  });
+});

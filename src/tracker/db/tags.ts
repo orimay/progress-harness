@@ -45,6 +45,28 @@ export async function undescribedNewTags(
   return asked.filter(n => !have.has(n));
 }
 
+/**
+ * The names in `names` that would be NEW tags shaped like one task's label, not a topic later
+ * tasks share: a tag is one or two lowercase words ("webview", "worker-registry"); an id, a number,
+ * a test probe name or a three-word phrase is not. Left unchecked, taggers made 90 of 150 tags in
+ * this folder single-use (task cumqe5yznfpmkwyfiiav). Existing tags pass: rename-tag merges those.
+ */
+export async function taskUniqueNewTags(db: Surreal, names: readonly string[]): Promise<string[]> {
+  const odd = [...new Set(names)].filter(n => !isScopeTag(n) && !/^[a-z]{2,}(-[a-z]{2,})?$/.test(n));
+  if (odd.length === 0) return [];
+  const [known] = await db.query<[string[]]>(`SELECT VALUE name FROM tag WHERE name IN $names`, { names: odd });
+  const have = new Set(known ?? []);
+  return odd.filter(n => !have.has(n));
+}
+
+/** The refusal text for `taskUniqueNewTags`: a tag names a shared topic, and the shape to send. */
+export function taskUniqueTagRefusal(odd: readonly string[]): { problem: string; fix: string } {
+  return {
+    problem: `new tag${odd.length === 1 ? '' : 's'} ${odd.map(n => `"${n}"`).join(', ')} name${odd.length === 1 ? 's' : ''} one task, not a topic. Tag = reusable topic many tasks share — never task, id, test name or one-off detail. Nothing was written.`,
+    fix: 'Reuse an existing tag, or send a topic: one or two lowercase words, hyphen between, no digits — "webview", "worker-registry". No topic fits? Send no tag.',
+  };
+}
+
 /** The refusal text for `undescribedNewTags`: which names, and the exact field to send. */
 export function newTagRefusal(missing: readonly string[]): { problem: string; fix: string } {
   const example = JSON.stringify(Object.fromEntries(missing.map(n => [n, '<what this tag means, one line>'])));

@@ -59,7 +59,7 @@ import {
   syncSkills,
   TAGGING_TASK_TAG,
 } from './db/skills.ts';
-import { aliasesOf, describeTags, editTagAliases, listTagDescriptions, newTagRefusal, renameTag, tagAliases, undescribedNewTags } from './db/tags.ts';
+import { aliasesOf, describeTags, editTagAliases, listTagDescriptions, newTagRefusal, renameTag, tagAliases, taskUniqueNewTags, taskUniqueTagRefusal, undescribedNewTags } from './db/tags.ts';
 import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
@@ -3540,7 +3540,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       console.log(prompt);
       const tagLine = await renderTagFreq(db);
       if (tagLine) console.log(tagLine);
-      console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit — describe it: "tagDescriptions": {"<tag>":"<one line>"}. Zero OK.');
+      console.log('Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"), described: "tagDescriptions": {"<tag>":"<one line>"}. Zero OK.');
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
         'Optional: "type" ("task"|"feedback"), "tags" (["tag-a", "tag-b"]), "constraints" — then "confirm": true.',
@@ -3573,7 +3573,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
 
   const tags = normalizeList(state.tags);
   const type = state.type ?? 'task';
-  const tagsRefused = await newTagRefused(db, carried, tags, state.tagDescriptions, '{"help":"extract"} = per-AC fields.');
+  const tagsRefused = await newTaskTagRefused(db, carried, tags, state.tagDescriptions, '{"help":"extract"} = per-AC fields.');
   if (tagsRefused !== undefined) return tagsRefused;
 
   if (state.confirm !== true) {
@@ -5244,7 +5244,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       console.log(performed(state, ['ask', 'verify', 'summary', 'type', 'tags', 'constraints']));
       const tagLine = await renderTagFreq(db);
       if (tagLine) console.log(tagLine);
-      console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit — describe it: "tagDescriptions": {"<tag>":"<one line>"}. Zero OK.');
+      console.log('Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"), described: "tagDescriptions": {"<tag>":"<one line>"}. Zero OK.');
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
         'Required: "ask","verify","summary". Optional: "type","tags","constraints". Then "confirm":true.',
@@ -5455,7 +5455,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   if (capFilesRefused !== undefined) return capFilesRefused;
 
   const capTags = normalizeList(state.tags);
-  const capTagsRefused = await newTagRefused(db, carried, capTags, state.tagDescriptions, '{"help":"capture"} = free-form task creation.');
+  const capTagsRefused = await newTaskTagRefused(db, carried, capTags, state.tagDescriptions, '{"help":"capture"} = free-form task creation.');
   if (capTagsRefused !== undefined) return capTagsRefused;
   const capBeforeTags = new Set((await tagFrequencies(db)).keys());
   const created = await insertTask(db, {
@@ -15469,7 +15469,8 @@ const HELP_TOPICS: Record<string, string> = {
   'retag':
     'YOU, THE WORKER, CALL IT to tag tasks. Copy this:\n' +
     'guide step \'{"page":"retag","tag":"tracker-help","tasks":["<id>"]}\'\n' +
-    'Apply tag to one or more tasks. "tag": "<lowercase-hyphenated>", "tasks": ["<short-id>", ...].\n' +
+    'Apply tag to one or more tasks. "tag": "<topic>", "tasks": ["<short-id>", ...].\n' +
+    'Tag = reusable topic, one or two lowercase words; new tag naming one task is refused.\n' +
     'Typically surfaced automatically when new tag is created via extract/capture.\n' +
     'New tag (none carries it yet) needs "tagDescriptions": {"<tag>":"<one line>"}.',
 
@@ -15718,7 +15719,9 @@ const HELP_TOPICS: Record<string, string> = {
 
   'tags':
     'Tag rules for extract/capture:\n' +
-    '  · lowercase-hyphenated — "error-handling", "surrealdb-migration". No spaces/camelCase.\n' +
+    '  · Tag = reusable TOPIC future tasks share. Never task, id, test name or one-off detail.\n' +
+    '  · One or two lowercase words, hyphen between, no digits — "error-handling", "webview".\n' +
+    '    New tag of other shape is refused on extract, capture and retag.\n' +
     '  · REUSE existing tags (shown sorted by usage). New when none fit task.\n' +
     '  · NEW tag needs one-line description: "tagDescriptions": {"<tag>":"<what it means>"} —\n' +
     '    extract, capture, retag, topic and skills refuse new tag without one.\n' +
@@ -15865,6 +15868,21 @@ async function renderTagFreq(db: Surreal): Promise<string> {
   ].join('\n');
 }
 
+/** Refuses a task-tagging page (extract, capture, retag) a new tag shaped like one task's label,
+ *  not a shared topic (task cumqe5yznfpmkwyfiiav), then one nobody described (`newTagRefused`). */
+async function newTaskTagRefused(
+  db: Surreal,
+  carried: Record<string, unknown>,
+  tags: readonly string[],
+  descriptions: Record<string, string> | undefined,
+  help: string,
+): Promise<number | undefined> {
+  const odd = await taskUniqueNewTags(db, tags);
+  if (odd.length === 0) return newTagRefused(db, carried, tags, descriptions, help);
+  const { problem, fix } = taskUniqueTagRefusal(odd);
+  return promptError(carried, problem, fix, help);
+}
+
 /** Refuses a page that would create a tag nobody described (task upp0m65dlluhqv36pnik): the
  *  refusal names the tags and the exact `tagDescriptions` map to send. Undefined = go ahead. */
 async function newTagRefused(
@@ -15994,7 +16012,7 @@ async function runRetag(db: Surreal, state: StepState): Promise<number> {
       '{"help":"retag"} = bulk tag tasks.',
     );
   }
-  const retagRefused = await newTagRefused(
+  const retagRefused = await newTaskTagRefused(
     db,
     { page: 'retag', tag, tasks: taskIds },
     [tag],
