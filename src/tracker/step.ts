@@ -6716,6 +6716,36 @@ function returnedParentLines(sid: string, all: TaskRecord[]): string[] {
   ];
 }
 
+/**
+ * The user's latest word on the task when it ASKS something and nothing was parked after it — the
+ * follow-up `complete` must not close over. Latest = newest of their question answers and their
+ * live notes; asks = holds a `?`. A question parked at or after it (answered, open or settled)
+ * is the reply that holds the task. Measured on 9ptvq77m19ax5z6vxd5g: closed while the follow-ups
+ * in answer `qd3cb4h` had only Answers-tab notes, which never hold a task.
+ */
+function openUserFollowUp(task: TaskRecord): { where: string; text: string } | undefined {
+  const questions = task.questions ?? [];
+  const said = [
+    ...questions.flatMap(q =>
+      q.answer && q.answered_at
+        ? [{ where: `answer to ${q.id}`, text: q.answer, ms: msOf(q.answered_at) }]
+        : [],
+    ),
+    ...taskNotes(task.dx_notes).flatMap(n =>
+      n.author === 'user' && n.at && !n.supersededBy
+        ? [{ where: `USER note [${n.id}]`, text: n.text, ms: Date.parse(n.at) }]
+        : [],
+    ),
+  ];
+  const latest = said.reduce<(typeof said)[number] | undefined>(
+    (a, b) => (!a || b.ms > a.ms ? b : a),
+    undefined,
+  );
+  if (!latest || !latest.text.includes('?')) return undefined;
+  const replied = questions.some(q => q.asked_at && msOf(q.asked_at) >= latest.ms);
+  return replied ? undefined : latest;
+}
+
 /** `complete` — finish a task with evidence, then route to fulfillment checks for its messages. */
 async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
@@ -6759,6 +6789,17 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       `${sid} has ${openQuestions} unanswered question(s) — completing would lose decision.`,
       `Answer first: {"page":"answer","task":"${sid}","question":"<id shown in questions block>","answer":"<their words>"}.`,
       `Wrong task? Move it, never delete it: {"page":"question","task":"${sid}","question":"<id>","move_to":"<the task it is really about>"}.`,
+    );
+  }
+  const followUp = openUserFollowUp(task);
+  if (followUp) {
+    return promptError(
+      { page: 'complete', task: sid },
+      `${sid} has open user follow-up (${followUp.where}) with no question parked after it — closing now would leave it unanswered:\n` +
+        `  "${clampNotice(followUp.text)}"`,
+      `Answers-tab note does not hold task. Their decision? park it: {"page":"question","task":"${sid}","ask":"<decision, options, context>","verify":"<what answer unblocks>","summary":"<~10 words>"}.\n` +
+        `Code or evidence already answers it? park it as above, then settle it: {"page":"question","task":"${sid}","question":"<new id>","settled":"<the answer>","evidence":"<what determined it>"}.`,
+      '{"help":"question"} = park USER decision on task.',
     );
   }
   // Parent gate: split is documented as all-or-nothing (see {"help":"split"}) — a task with
