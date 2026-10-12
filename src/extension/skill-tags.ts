@@ -14,13 +14,36 @@ import { createHash, randomUUID } from 'crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { SkillEntry } from '../shared/protocol.ts';
+import type { LaneChain, LaneRole, Profile, SkillEntry } from '../shared/protocol.ts';
 import { execFile } from '../shared/low-priority.ts';
 import { claudeTranscriptPath } from './backends/claude.ts';
 import { claudeSpawnEnv } from './plugins.ts';
 
-/** The built-in describer's model: its run only says "ok", the listing is what it reads. */
-export const DESCRIBE_MODEL = 'claude-haiku-4-5';
+/** One account and model the built-in describer may run as. */
+export interface DescribeRun {
+  configDir: string;
+  model: string;
+}
+
+/** Lanes in the order the describer borrows from: the judge lane first, the one the user fills
+ *  with a cheap model (its run only says "ok", the listing is what it reads). */
+const DESCRIBE_LANES: LaneRole[] = ['judge', 'triage', 'validate', 'task', 'mcp'];
+
+/** Every claude step the lanes config binds, in lane order, minus switched-off steps and accounts.
+ *  Empty = no lane uses claude, so no describer runs. */
+export function describeRuns(profiles: Profile[], chains: LaneChain[], disabled: string[] = []): DescribeRun[] {
+  const byName = new Map(profiles.map(p => [p.name, p]));
+  const runs: DescribeRun[] = [];
+  for (const role of DESCRIBE_LANES) {
+    for (const step of chains.find(c => c.role === role)?.steps ?? []) {
+      const profile = byName.get(step.profile);
+      if (!profile || profile.backend !== 'claude' || step.off || disabled.includes(profile.name)) continue;
+      const run = { configDir: profile.configDir ?? '', model: step.model };
+      if (!runs.some(r => r.configDir === run.configDir && r.model === run.model)) runs.push(run);
+    }
+  }
+  return runs;
+}
 
 /** What the tracker stores of one skill. */
 export interface TagSkill {
@@ -137,12 +160,12 @@ async function inEmptyFolder<T>(work: (cwd: string) => Promise<T>): Promise<T> {
   }
 }
 
-/** `work` on each account in turn until one answers: a capped account fails, the next may not. */
-async function onAnyAccount<T>(configDirs: string[], work: (configDir: string) => Promise<T>): Promise<T> {
+/** `work` on each run in turn until one answers: a capped account fails, the next may not. */
+async function onAnyRun<T>(runs: DescribeRun[], work: (run: DescribeRun) => Promise<T>): Promise<T> {
   let last: unknown = new Error('no claude account');
-  for (const dir of configDirs) {
+  for (const r of runs) {
     try {
-      return await work(dir);
+      return await work(r);
     } catch (err) {
       last = err;
     }
@@ -151,16 +174,16 @@ async function onAnyAccount<T>(configDirs: string[], work: (configDir: string) =
 }
 
 /**
- * Built-in skill descriptions, which no file holds: one short Haiku run with the `Skill` tool and
+ * Built-in skill descriptions, which no file holds: one short run with the `Skill` tool and
  * the CLI's default listing, read back from its transcript's `skill_listing` attachment
  * (~9.6K input tokens, MEASURED 2026-10-05 with 25 skills).
  */
 export function builtinDescriber(
   bin: string,
-  configDirs: string[],
+  runs: DescribeRun[],
 ): (names: string[]) => Promise<Record<string, string>> {
   return names =>
-    onAnyAccount(configDirs, configDir =>
+    onAnyRun(runs, ({ configDir, model }) =>
       inEmptyFolder(async cwd => {
         const sessionId = randomUUID();
         await run(
@@ -168,7 +191,7 @@ export function builtinDescriber(
           [
             '-p',
             '--model',
-            DESCRIBE_MODEL,
+            model,
             '--tools=Skill',
             '--strict-mcp-config',
             '--session-id',

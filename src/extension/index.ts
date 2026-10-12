@@ -205,7 +205,7 @@ import {
 } from './notifications.ts';
 import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
 import { type AgentChoice, setAgentChoice, setKnownSkills, skillsOnFor } from './plugins.ts';
-import { builtinDescriber, cliVersion, syncSkillCatalog, tagInput } from './skill-tags.ts';
+import { builtinDescriber, cliVersion, describeRuns, syncSkillCatalog, tagInput } from './skill-tags.ts';
 import {
   activeProfile,
   ALL_ROLES,
@@ -5278,15 +5278,15 @@ function laneSkills(root: string, profile: Profile): string[] | undefined {
 }
 
 /** Syncs the folder's skills to its tracker, which files a tagging task for new and changed ones
- *  (`skill-tags.ts`). Built-in descriptions are read on the first claude account that answers. */
+ *  (`skill-tags.ts`). Built-in descriptions are read on the first claude lane step that answers. */
 async function tagFolderSkills(root: string, skills: SkillEntry[]): Promise<void> {
   const claude = BACKENDS.find(b => b.id === 'claude');
   const bin = claude ? findBin(claude) : null;
-  const configDirs = [...new Set(loadProfiles().filter(p => p.backend === 'claude').map(p => p.configDir ?? ''))];
+  const runs = describeRuns(loadProfiles(), loadLaneChains(), loadDisabledProfiles());
   try {
     await syncSkillCatalog(tagInput(skills), {
       step: payload => runGuide(['step', JSON.stringify(payload)], { root, timeoutMs: 60_000, caller: 'host' }),
-      ...(bin && configDirs.length ? { describe: builtinDescriber(bin, configDirs) } : {}),
+      ...(bin && runs.length ? { describe: builtinDescriber(bin, runs) } : {}),
       cliVersion: bin ? await cliVersion(bin) : '',
       log,
     });
