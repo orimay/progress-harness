@@ -4,6 +4,7 @@ import { insertContext, listContexts } from './context.ts';
 import { createMemDb } from './engine.ts';
 import { applySchema } from './schema.ts';
 import { getTask, insertTask } from './tasks.ts';
+import { aliasesOf } from './tags.ts';
 import { addTopicEntry, listAllTopicEntries, listTopicEntries } from './topics.ts';
 
 /**
@@ -110,4 +111,29 @@ test('a moment tag split into its words folds back, and survives a later schema 
   });
   expect((await listTopicEntries(db, 'moment/start')).map(e => e.id)).toEqual([split.entry.id]);
   expect((await getTask(db, task.id as RecordId<'task'>))?.tags).toEqual(['moment/end', 'mobile-app', 'ui']);
+});
+
+test('the moment fold strips the word tags from tasks once and deletes their rows, keeping other tags', async () => {
+  await addTopicEntry(db, { tags: ['moment', 'start'], text: 'Commit leftover work before starting' });
+  await addTopicEntry(db, { tags: ['moment', 'end'], text: 'Commit all work before completing' });
+  const task = await insertTask(db, { title: 'T', summary: 's', tags: ['start', 'end', 'ui'] }, { embedding: ZERO_EMBEDDING });
+  await db.query(`UPSERT tag SET name = 'vcs', aliases = ['jj'] WHERE name = 'vcs'`);
+  const [before] = await rawRows('task');
+
+  await db.query('DELETE schema_version:current; DELETE migration:moment_word_tags');
+  await applySchema(db);
+
+  expect(await aliasesOf(db, 'moment')).toBeUndefined();
+  expect(await aliasesOf(db, 'start')).toBeUndefined();
+  expect(await aliasesOf(db, 'end')).toBeUndefined();
+  expect(await aliasesOf(db, 'vcs')).toEqual(['jj']);
+  expect((await getTask(db, task.id as RecordId<'task'>))?.tags).toEqual(['ui']);
+  expect((await rawRows('task'))[0]?.updated).toBe(before?.updated);
+  expect((await listTopicEntries(db, 'moment/end')).map(e => e.text)).toEqual(['Commit all work before completing']);
+
+  // Once run, a task naming 'start' later keeps it, and its row stays.
+  await insertTask(db, { title: 'U', summary: 's', tags: ['start'] }, { embedding: ZERO_EMBEDDING });
+  await db.query('DELETE schema_version:current');
+  await applySchema(db);
+  expect(await aliasesOf(db, 'start')).toEqual([]);
 });

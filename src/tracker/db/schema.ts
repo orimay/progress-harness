@@ -1591,6 +1591,27 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ran_at ON migration TYPE datetime VALUE $before OR time::now();
     -- $before wins, so the stamp records the FIRST run (same idiom as message.created_at).
 
+  -- Tasks tagged while the split moment rows sat in the topic index carry the words as subjects
+  -- ('start', 'end'), which name none: strip them ONCE, so a subject someone names later stays.
+  -- updated_at held, as in the task tag pass of SCHEMA_REPAIRS. Rows still holding names convert
+  -- there.
+  IF array::len((SELECT VALUE id FROM migration:moment_word_tags)) = 0 {
+    DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE $value;
+    UPDATE task SET tags = tags.filter(|$t| $t.name NOT IN ['moment', 'start', 'progress', 'end'])
+      WHERE array::all(tags ?? [], |$t| type::is_record($t))
+        AND array::any(tags ?? [], |$t| $t.name IN ['moment', 'start', 'progress', 'end']);
+    DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE time::now();
+    UPSERT migration:moment_word_tags SET ran_at = time::now();
+  };
+  -- The moment fold leaves the word tags' rows behind with nothing pointing at them, and
+  -- tag-alias still answers for them (msg t2m71whzvv5lzd9iee79). Delete those no task, context,
+  -- topic or skill row references. Only these words: an unreferenced tag elsewhere may be one the
+  -- user described or aliased on purpose (the seeded 'ui', 'vcs', 'test').
+  LET $tag_refs = array::flatten([
+    (SELECT VALUE tags FROM task), (SELECT VALUE tags FROM context),
+    (SELECT VALUE tags FROM topic), (SELECT VALUE tags ?? [] FROM skill)]);
+  DELETE tag WHERE name IN ['moment', 'start', 'progress', 'end'] AND id NOTINSIDE array::flatten($tag_refs);
+
   -- The tag aliases topics.ts once hardcoded, seeded ONCE as data: after that the
   -- tag-alias page owns them, and an alias the user removed must stay removed on the next apply.
   IF array::len((SELECT VALUE id FROM migration:tag_alias_seed)) = 0 {
