@@ -8,7 +8,7 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { getTask, insertTask } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
+import { PROGRESS_SAME_TURN, runStep } from './step.ts';
 
 /**
  * `progress` keeps the harness's own events out of a task's work log: a board switch echoed into
@@ -63,8 +63,9 @@ describe('progress page and routine events', () => {
   it('logs work done that mentions a board switch', async () => {
     const task = await seed();
     const text = 'fixed the board switched to <path> line in `index.ts`';
-    const { code } = await step(db, { page: 'progress', task: shortId(task.id), text });
+    const { code, out } = await step(db, { page: 'progress', task: shortId(task.id), text });
     expect(code).toBe(0);
+    expect(out.trimEnd().split('\n').at(-1)).toBe(PROGRESS_SAME_TURN);
     expect((await getTask(db, task.id))?.work_log?.at(-1)).toMatch(/\] fixed the board switched/);
   });
 });

@@ -652,7 +652,8 @@ async function briefText(
     '{"page":"progress","task":"<id>","text":"<what got done>"}. Append-only. Concrete ("built X, wired Y, verified Z"), one per real step. ' +
     // Token audit 9ptvq77m19ax5z6vxd5g, 2026-10-04: 172 turns holding only a progress call = 10.5% of
     // 91.4M tokens; each such turn re-reads the whole context for one line of log.
-    'Send progress call IN SAME MESSAGE as your next real tool call (parallel calls, one turn) — never turn of its own. ' +
+    'Send progress call IN SAME MESSAGE as your next real tool call (parallel calls, one turn) — never turn of its own: ' +
+    'every turn re-reads whole context, so turn holding only progress log costs full turn for one line. ' +
     // The cadence is what makes the board's quiet warning mean something.
     'NO time limit. Slow fine; nothing stops you for it. ' +
     // WORDED AROUND A PROVIDER FILTER, 2026-09-21: an earlier wording that named the worker's own
