@@ -1,4 +1,5 @@
-import type { Surreal } from 'surrealdb';
+import type { RecordId, Surreal } from 'surrealdb';
+import { embed, embeddingText } from '../embed.ts';
 import { isScopeTag } from './topics.ts';
 
 /**
@@ -93,4 +94,60 @@ export async function editTagAliases(
   const aliases = [...new Set([...current.filter(a => !remove.includes(a)), ...add])];
   await db.query('UPDATE tag SET aliases = $aliases WHERE name = $name', { name, aliases });
   return { aliases };
+}
+
+/** A name only code gives: the closed scope tags, and anything under their `lane/`/`moment/` prefixes. */
+function isScopeName(name: string): boolean {
+  return isScopeTag(name) || name.startsWith('lane/') || name.startsWith('moment/');
+}
+
+/**
+ * Renames the tag `from` to `to`. A free `to` renames the one `tag` row — every row links it by id,
+ * so nothing else is written. A `to` that is already a tag merges onto it: task, context, topic and
+ * skill rows repoint from the loser id to the survivor, which keeps its description (or takes the
+ * loser's when it had none) and gains the loser's aliases; the loser row goes. One transaction.
+ * Every task carrying the tag afterwards is re-embedded, since its tag names are embedding text.
+ * Refused, writing nothing: a scope tag on either side, no tag `from`, `from` = `to`, or a `to`
+ * that is another tag's alias.
+ */
+export async function renameTag(
+  db: Surreal,
+  from: string,
+  to: string,
+  embedFn: (text: string) => Promise<number[]> = embed,
+): Promise<{ merged: boolean; reembedded: number } | { refused: string }> {
+  for (const name of [from, to])
+    if (isScopeName(name)) return { refused: `"${name}" is a scope tag — code names it, it is never renamed.` };
+  if (from === to) return { refused: `"${from}" is already that name.` };
+  if ((await aliasesOf(db, from)) === undefined) return { refused: `no tag "${from}".` };
+  const owner = (await tagAliases(db))[to];
+  if (owner && owner !== from)
+    return { refused: `"${to}" is an alias of "${owner}" — rename onto "${owner}", or remove the alias first.` };
+  const merged = (await aliasesOf(db, to)) !== undefined;
+  const ref = { from, to };
+  await db.query(
+    merged
+      ? `BEGIN TRANSACTION;
+         LET $loser = (SELECT * FROM tag WHERE name = $from)[0];
+         LET $winner = (SELECT * FROM tag WHERE name = $to)[0];
+         LET $swap = |$tags| array::distinct($tags.map(|$t| IF $t = $loser.id { $winner.id } ELSE { $t }));
+         UPDATE task SET tags = $swap(tags) WHERE tags CONTAINS $loser.id;
+         UPDATE context SET tags = $swap(tags) WHERE tags CONTAINS $loser.id;
+         UPDATE topic SET tags = $swap(tags) WHERE tags CONTAINS $loser.id;
+         UPDATE skill SET tags = $swap(tags) WHERE tags CONTAINS $loser.id;
+         DELETE $loser.id;
+         UPDATE $winner.id SET description = description ?? $loser.description,
+           aliases = array::union(aliases, $loser.aliases);
+         COMMIT TRANSACTION;`
+      : `UPDATE tag SET name = $to, aliases = aliases.filter(|$a| $a != $to) WHERE name = $from`,
+    ref,
+  );
+  const [tasks] = await db.query<
+    [{ id: RecordId<'task'>; title: string; summary: string; tags: string[]; acs?: string[]; dx_notes?: string }[]]
+  >('SELECT id, title, summary, tags, acs, dx_notes FROM task WHERE tags.name CONTAINS $to', ref);
+  for (const task of tasks ?? []) {
+    const embedding = await embedFn(embeddingText(task));
+    await db.query('UPDATE $id SET embedding = $embedding', { id: task.id, embedding });
+  }
+  return { merged, reembedded: (tasks ?? []).length };
 }

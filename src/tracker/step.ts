@@ -59,7 +59,7 @@ import {
   syncSkills,
   TAGGING_TASK_TAG,
 } from './db/skills.ts';
-import { aliasesOf, describeTags, editTagAliases, listTagDescriptions, newTagRefusal, tagAliases, undescribedNewTags } from './db/tags.ts';
+import { aliasesOf, describeTags, editTagAliases, listTagDescriptions, newTagRefusal, renameTag, tagAliases, undescribedNewTags } from './db/tags.ts';
 import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
@@ -605,6 +605,8 @@ interface StepState {
    * already been acknowledged, which is the read-back route that keeps acknowledging from being a
    * delete. One field rather than two because the page already keys every branch on `noteId`. */
   acknowledge?: boolean;
+  /** `rename-tag` only: the tag's current name (`to` = its new one). */
+  from?: string;
   to?: string;
   query?: string;
   move_children?: boolean;
@@ -856,6 +858,7 @@ const StepSchema = Type.Object(
     fileTagTask: Type.Optional(Type.Boolean()),
     escalate: Type.Optional(Type.Boolean()),
     acknowledge: Type.Optional(Type.Boolean()),
+    from: Type.Optional(Type.String()),
     to: Type.Optional(Type.String()),
     query: Type.Optional(Type.String()),
     move_children: Type.Optional(Type.Boolean()),
@@ -1378,6 +1381,7 @@ const PAGE_FIELDS = {
   'search': ['query'],
   'retag': ['message', 'tag', 'tasks', 'tagDescriptions'],
   'tag-alias': ['tag', 'add', 'remove'],
+  'rename-tag': ['from', 'to'],
   'batch': ['task', 'template', 'targets', 'confirm'],
   'thoughts': ['query', 'limit'],
 } as const satisfies Record<string, readonly (keyof StepState)[]>;
@@ -15445,6 +15449,15 @@ const HELP_TOPICS: Record<string, string> = {
     'Refused, nothing written: unknown tag, scope tag, word that is tag itself, or word\n' +
     'another tag already holds.',
 
+  'rename-tag':
+    'YOU, THE WORKER, CALL IT to rename a tag. Copy this:\n' +
+    'guide step \'{"page":"rename-tag","from":"ux","to":"ui"}\'\n' +
+    'Rows link tags by id, so rename writes only tag row. "to" already a tag = merge: every\n' +
+    'task, context, rule and skill moves onto it, its description stays, "from" is deleted.\n' +
+    'Tasks carrying tag are re-embedded.\n' +
+    'Refused, nothing written: unknown "from", scope tag (lane/*, moment/*, all-work,\n' +
+    'question), same name, or "to" that is alias of another tag.',
+
   'chain':
     'Read-only context: walk previous messages (prev links) starting from current\n' +
     'unprocessed message. Each fenced with its linked tasks. "depth": N to go further back.\n' +
@@ -15760,6 +15773,7 @@ function runHelp(state: StepState): number {
       ['search', 'Semantic search'],
       ['retag', 'Apply tag to tasks (manual; auto-propagation covers new tags)'],
       ['tag-alias', "Read or edit tag's aliases — words filed under that tag instead"],
+      ['rename-tag', 'Rename tag, or merge it onto existing one'],
       ['batch', 'Apply template of work to multiple targets'],
       ['tags', 'Tag rules and best practices'],
       ['chain', 'Read message context; also message→task provenance (dup-check for "extend X")'],
@@ -15904,6 +15918,24 @@ async function runTagAlias(db: Surreal, state: StepState): Promise<number> {
     edited.aliases.length
       ? `✓ "${name}" aliases: ${edited.aliases.map(a => `"${a}"`).join(', ')}.`
       : `✓ "${name}" has no aliases.`,
+  );
+  return 0;
+}
+
+/** `rename-tag` — rename one tag, or merge it onto an existing one (`renameTag`). */
+async function runRenameTag(db: Surreal, state: StepState): Promise<number> {
+  const help = '{"help":"rename-tag"} = rename or merge a tag.';
+  const from = state.from?.trim();
+  const to = state.to?.trim();
+  if (!from || !to)
+    return promptError({ page: 'rename-tag' }, 'no tag given.', 'Add "from": "<existing tag>", "to": "<new name>".', help);
+  const echo = { page: 'rename-tag', from, to };
+  const renamed = await renameTag(db, from, to);
+  if ('refused' in renamed) return promptError(echo, `${renamed.refused} Nothing was written.`, 'Fix the name and resend.', help);
+  console.log(stepLine(echo));
+  console.log(
+    `✓ ${renamed.merged ? `merged "${from}" into "${to}"` : `renamed "${from}" to "${to}"`}; ` +
+      `${renamed.reembedded} task(s) re-embedded.`,
   );
   return 0;
 }
@@ -16456,6 +16488,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'search': runSearch,
   'retag': runRetag,
   'tag-alias': runTagAlias,
+  'rename-tag': runRenameTag,
   'batch': runBatch,
   'thoughts': runThoughts,
 };
