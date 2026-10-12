@@ -687,6 +687,14 @@ async function briefText(
     'EVERY text you write (task fields, evidence, notes, log lines, questions, answers, defer reason/next, MCP asks, final report) is read by USER and later agents: MARKDOWN, plain words, context. ' +
     'Read {"help":"writing"} before first one — rules there.';
   /**
+   * USER REPORT (msg ibuhz1qi3gg43918u7ha): tasks filed with a prose `summary` showed as a wall of
+   * bold text on the board. Filing pages refuse it (`summaryRefusal`, `src/tracker/step.ts`); the
+   * brief says it first so a filing lands right the first time.
+   */
+  const titleRule =
+    'TASK "summary" = SHORT TITLE: one line, ~10 words, carries the idea, max 220 chars — board shows it as card heading. ' +
+    'Long text, detail, context → "ask" (task body). Longer or multi-line summary is refused, nothing written.';
+  /**
    * WHAT A FINISHED CRITERION HAS TO SAY, and why the worker is ASKED for the truth rather than
    * policed into it.
    *
@@ -935,6 +943,7 @@ async function briefText(
             acHonestyRule,
             criteriaRule,
             writingRule,
+            titleRule,
             answerRule,
             noSubagentsRule,
             handoffRule,
@@ -952,6 +961,7 @@ async function briefText(
             acHonestyRule,
             criteriaRule,
             writingRule,
+            titleRule,
             answerRule,
             noSubagentsRule,
             handoffRule,

@@ -1872,6 +1872,26 @@ function filesOutsideRootRefusal(state: Record<string, unknown>, files: readonly
   );
 }
 
+/** Longest `summary` a filing page accepts — the board paints it as the card's one bold line. */
+export const SUMMARY_MAX = 220;
+
+/**
+ * USER REPORT (msg ibuhz1qi3gg43918u7ha): `summary` filed as multi-paragraph prose turned card
+ * titles into an unreadable bold wall. Every filing page refuses it through here, before writing,
+ * so the wording stays identical.
+ */
+function summaryRefusal(state: Record<string, unknown>, summary: string | undefined): number | undefined {
+  if (summary === undefined) return undefined;
+  const multiLine = /[\r\n]/.test(summary);
+  if (!multiLine && summary.length <= SUMMARY_MAX) return undefined;
+  return promptError(
+    state,
+    `"summary" ${multiLine ? 'has a line break' : `is ${summary.length} chars (max ${SUMMARY_MAX})`}. Nothing was written.`,
+    '"summary" is the short one-line title (~10 words) the board shows as the card heading. ' +
+      'Put the long text in "ask" — the task body, which workers read as context.',
+  );
+}
+
 function promptError(
   state: Record<string, unknown>,
   error: string,
@@ -3490,6 +3510,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     }
   }
 
+  const summaryRefused = summaryRefusal(carried, state.summary);
+  if (summaryRefused !== undefined) return summaryRefused;
   const filesRefused = filesOutsideRootRefusal(carried, state.files);
   if (filesRefused !== undefined) return filesRefused;
 
@@ -4862,6 +4884,11 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
         '{"help":"fulfillment"} = contract.',
       );
     }
+    const summaryRefused = summaryRefusal(
+      { page: 'fulfillment', message: msgSid, fulfilled: false },
+      gap.summary,
+    );
+    if (summaryRefused !== undefined) return summaryRefused;
     filledGaps.push({ ask: gap.ask, verify: gap.verify, summary: gap.summary });
   }
 
@@ -5192,6 +5219,8 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       return 0;
     }
   }
+  const summaryRefused = summaryRefusal(carried, state.summary);
+  if (summaryRefused !== undefined) return summaryRefused;
   if (state.confirm !== true) {
     console.log(stepLine(carried));
     console.log('');
@@ -6417,6 +6446,11 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
     console.log('──────────────────────');
   }
 
+  // Before the gate holds them, so a bad title is refused on the call that sent it.
+  for (const part of state.parts ?? []) {
+    const summaryRefused = summaryRefusal({ page: 'split', task: sid }, part.summary);
+    if (summaryRefused !== undefined) return summaryRefused;
+  }
   // Research gate: ask if splitting requires research first
   if (state.researchGate === undefined) {
     // The echo is what was RECEIVED (see resendLine's docblock) — this one used to print a
@@ -6453,6 +6487,8 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       );
       return 0;
     }
+    const summaryRefused = summaryRefusal({ page: 'split', task: sid, researchGate: 'yes' }, state.summary);
+    if (summaryRefused !== undefined) return summaryRefused;
     // Create research subtask
     const research = await insertTask(db, {
       title: state.ask,
@@ -8955,6 +8991,8 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
+  const summaryRefused = summaryRefusal({ page: 'extend', task: sid }, state.summary);
+  if (summaryRefused !== undefined) return summaryRefused;
   // Criteria are recorded at filing, one per outcome: explicit "acs" when sent, else the done-when's
   // clauses when it names more than one. Stored, not left to the `taskCriteria` fallback, so a
   // later `revise` "acs" APPENDS to them instead of replacing the whole done-when as the criterion.
@@ -9096,6 +9134,8 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
     state.acDrops !== undefined ? [...new Set(state.acDrops)].sort((a, b) => a - b) : undefined;
   // `body` is the honest name; `title` is the deprecated alias that caused the loss. `body` wins
   // if both are sent, so a caller migrating cannot half-migrate into an ambiguous call.
+  const summaryRefused = summaryRefusal({ page: 'revise', task: sid }, state.summary);
+  if (summaryRefused !== undefined) return summaryRefused;
   const bodyInput = state.body ?? state.title;
   const viaAlias = state.body === undefined && state.title !== undefined;
   const fields: Partial<TaskRecord> = {};

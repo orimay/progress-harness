@@ -1,0 +1,145 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * A task's `summary` is its short one-line title (USER REPORT, msg ibuhz1qi3gg43918u7ha): the
+ * board paints it as the card heading, so a multi-paragraph summary became a wall of bold text.
+ * Every filing page refuses one over 220 chars or with a line break, before writing anything.
+ */
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
+const SPAWN_TIMEOUT_MS = 25_000;
+const TEST_TIMEOUT_MS = 30_000;
+
+const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), 'harness-summary-title-root-'));
+mkdirSync(join(ISOLATED_ROOT, '.guide'), { recursive: true });
+
+const { HARNESS_WORKER: _lane, ...PARENT_ENV } = process.env;
+
+const SEED = [{ title: 'Existing parent task body', summary: 'Existing parent', fixedId: 'parent01', state: 'open' }];
+
+function step(requests: string[]) {
+  const seedPath = join(mkdtempSync(join(tmpdir(), 'harness-summary-title-seed-')), 'seed.json');
+  writeFileSync(seedPath, JSON.stringify(SEED));
+  const result = spawnSync('bun', [CLI, 'step', ...requests], {
+    encoding: 'utf8',
+    timeout: SPAWN_TIMEOUT_MS,
+    env: {
+      ...PARENT_ENV,
+      GUIDE_ENGINE: 'mem',
+      GUIDE_EMBEDDER: 'zero',
+      GUIDE_PROJECT_ROOT: ISOLATED_ROOT,
+      GUIDE_SEED: seedPath,
+    },
+  });
+  return { status: result.status, stdout: result.stdout ?? '' };
+}
+
+interface DumpedTask {
+  id: string;
+  title: string;
+  summary?: string;
+}
+
+function tasks(stdout: string): DumpedTask[] {
+  const line = stdout.split('\n').find(l => l.startsWith('TASKS_JSON:'));
+  if (!line) throw new Error(`no TASKS_JSON line in stdout:\n${stdout}`);
+  return JSON.parse(line.slice('TASKS_JSON:'.length)) as DumpedTask[];
+}
+
+const ASK = 'Wire the feature into the dashboard';
+const LONG = 'x'.repeat(221);
+const MULTI_LINE = 'Audit the focus assistant\n\nThen list every gap';
+
+function capture(summary: string): string {
+  return JSON.stringify({
+    page: 'capture',
+    ask: ASK,
+    verify: 'The dashboard shows feature X',
+    summary,
+    confirm: true,
+    ignoreDuplicates: true,
+  });
+}
+
+function expectRefused(stdout: string, reason: string) {
+  expect(stdout).toContain(`"summary" ${reason}. Nothing was written.`);
+  expect(stdout).toContain('"summary" is the short one-line title');
+  expect(stdout).toContain('Put the long text in "ask" — the task body');
+}
+
+describe('filing pages refuse a prose summary', () => {
+  it(
+    'capture refuses a summary over 220 chars and writes nothing',
+    () => {
+      const { stdout } = step([capture(LONG)]);
+      expectRefused(stdout, 'is 221 chars (max 220)');
+      expect(tasks(stdout).find(t => t.title === ASK)).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'capture refuses a summary with a line break and writes nothing',
+    () => {
+      const { stdout } = step([capture(MULTI_LINE)]);
+      expectRefused(stdout, 'has a line break');
+      expect(tasks(stdout).find(t => t.title === ASK)).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'capture files a summary of exactly 220 chars',
+    () => {
+      const { stdout } = step([capture('y'.repeat(220))]);
+      expect(tasks(stdout).find(t => t.title === ASK)?.summary).toBe('y'.repeat(220));
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'revise refuses a long summary and keeps the old one',
+    () => {
+      const { stdout } = step([JSON.stringify({ page: 'revise', task: 'parent01', summary: LONG })]);
+      expectRefused(stdout, 'is 221 chars (max 220)');
+      expect(tasks(stdout).find(t => t.id === 'task:parent01')?.summary).toBe('Existing parent');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'extend refuses a multi-line summary and creates no child',
+    () => {
+      const { stdout } = step([
+        JSON.stringify({ page: 'extend', task: 'parent01', ask: ASK, verify: 'done', summary: MULTI_LINE }),
+      ]);
+      expectRefused(stdout, 'has a line break');
+      expect(tasks(stdout).find(t => t.title === ASK)).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'split refuses a part with a long summary and creates no part',
+    () => {
+      const { stdout } = step([
+        JSON.stringify({
+          page: 'split',
+          task: 'parent01',
+          parts: [
+            { title: 'Part one', verify: 'one done', summary: 'Part one' },
+            { title: 'Part two', verify: 'two done', summary: LONG },
+          ],
+        }),
+      ]);
+      expectRefused(stdout, 'is 221 chars (max 220)');
+      expect(tasks(stdout).find(t => t.title === 'Part one')).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+});

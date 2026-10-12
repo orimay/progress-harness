@@ -81,6 +81,8 @@ FINAL TRIAGE CALL ENDS RUN. Harness stops you the moment message leaves queue �
 - Near-neighbour task: `{"page":"enrich","task":"<id>","note":"<what happened>","role":"triage"}`
 - No existing task: `{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true,"role":"triage"}`
 
+`"summary"` = SHORT TITLE: one line, ~10 words, max 220 chars — board shows it as card heading. Long text goes in `"ask"` (task body). Longer or multi-line summary is refused, nothing written.
+
 Naming obstacle in final message does NOT discharge it. File first, THEN send final triage call.
 
 Run ending other way (empty queue, parked decision, tracker unreachable): report in markdown, plain words — what filed, what parked. Never check for second message.

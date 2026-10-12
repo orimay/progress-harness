@@ -76,6 +76,8 @@ BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky
 - Near-neighbour task: `{"page":"enrich","task":"<id>","note":"<what happened>"}`
 - No existing task: `{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true}`
 
+`"summary"` = SHORT TITLE: one line, ~10 words, max 220 chars — board shows it as card heading. Long text goes in `"ask"` (task body). Longer or multi-line summary is refused, nothing written.
+
 Follow-up work user's request still needs is not obstacle: file it with `"followUpOf":"<your task id>"` on capture, so it stays linked to your task's messages and their fulfillment waits for it.
 
 Naming obstacle in final message does NOT discharge it. File first, THEN mention.
