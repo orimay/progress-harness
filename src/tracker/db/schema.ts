@@ -1521,9 +1521,33 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS description ON skill TYPE string;
   DEFINE FIELD IF NOT EXISTS location    ON skill TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS tags        ON skill TYPE option<array<string>>;
-  -- Every tag a skill was given, with its one-line meaning, so later tagging reuses it: skill_tag:<tag>.
+
+  -- Every tag in the tracker, one row per name (db/tags.ts), so a tag says what it means beside
+  -- its name and a tagger cannot read "ui" as two subjects (msg pab9et8nduedkmteg2y0). Generated
+  -- id, not tag:<name>: a rename touches this one row. description NONE = nobody described it yet.
+  DEFINE TABLE IF NOT EXISTS tag SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS name        ON tag TYPE string ASSERT string::len($value) > 0;
+  DEFINE FIELD IF NOT EXISTS description ON tag TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS aliases     ON tag TYPE array<string> DEFAULT [];
+  DEFINE INDEX IF NOT EXISTS tag_name    ON tag FIELDS name UNIQUE;
+  -- skill_tag:<tag> held skill tags' meanings; they move to tag.description and the table goes.
+  -- Defined first so a store that never had it reads empty instead of failing; idempotent, since
+  -- the table is gone after the first run, before any tag row could take one of its names.
+  -- INSERT, not FOR: the wasm engine refuses 'FOR $x IN (SELECT ...)' ("Cannot execute statement
+  -- using value: NONE").
   DEFINE TABLE IF NOT EXISTS skill_tag SCHEMAFULL;
   DEFINE FIELD IF NOT EXISTS meaning ON skill_tag TYPE string;
+  INSERT INTO tag (SELECT record::id(id) AS name, meaning AS description FROM skill_tag);
+  REMOVE TABLE IF EXISTS skill_tag;
+  -- One row for every name already on a task, context, topic or skill row. Re-run on each DDL
+  -- apply; matches only names with no row yet.
+  FOR $name IN array::distinct(array::flatten(array::concat(
+      (SELECT VALUE tags FROM task WHERE tags != NONE),
+      (SELECT VALUE tags FROM context WHERE tags != NONE),
+      (SELECT VALUE tags FROM topic WHERE tags != NONE),
+      (SELECT VALUE tags FROM skill WHERE tags != NONE)))) {
+    IF array::len((SELECT VALUE id FROM tag WHERE name = $name)) = 0 { CREATE tag SET name = $name; };
+  };
 
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.

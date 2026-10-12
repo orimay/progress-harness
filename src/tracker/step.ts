@@ -53,13 +53,13 @@ import { hasGuideDir, ringChangeBell } from './db/guide-dir.ts';
 import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
 import {
   listSkills,
-  listSkillTags,
   openTaggingTask,
   type SkillInput,
   storeSkillTags,
   syncSkills,
   TAGGING_TASK_TAG,
 } from './db/skills.ts';
+import { listTagDescriptions } from './db/tags.ts';
 import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
@@ -11584,7 +11584,7 @@ async function runContext(db: Surreal, state: StepState): Promise<number> {
 async function runSkills(db: Surreal, state: StepState): Promise<number> {
   if (state.catalog) {
     const untagged = await syncSkills(db, state.catalog);
-    console.log(JSON.stringify({ untagged, tags: await listSkillTags(db) }));
+    console.log(JSON.stringify({ untagged, tags: await listTagDescriptions(db) }));
     return 0;
   }
   if (state.fileTagTask) {
@@ -11610,13 +11610,13 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
   if (state.untagged) {
     console.log(stepLine({ page: 'skills', untagged: true }));
     console.log('');
-    console.log(untaggedSkills(rows, await listSkillTags(db)));
+    console.log(untaggedSkills(rows, await listTagDescriptions(db)));
     return 0;
   }
   const tags = state.tags === undefined ? [] : [state.tags].flat();
   console.log(stepLine({ page: 'skills', ...(tags.length ? { tags } : {}), ...(state.search ? { search: state.search } : {}), ...(state.all ? { all: true } : {}) }));
   console.log('');
-  if (tags.length) console.log(skillsForTags(rows, tags, await listSkillTags(db)));
+  if (tags.length) console.log(skillsForTags(rows, tags, await listTagDescriptions(db)));
   else if (state.search) console.log(searchSkills(rows, state.search));
   else if (state.all) console.log(allSkills(rows));
   else console.log(skillsBrief(rows) || 'No skills on file.');
@@ -15693,7 +15693,12 @@ async function renderTagFreq(db: Surreal): Promise<string> {
   const sorted = [...freqs.entries()].sort((a, b) => b[1] - a[1]);
   const filtered = sorted.filter(([, n]) => n >= 2).slice(0, 30);
   if (filtered.length === 0) return '';
-  return 'Tags (by usage): ' + filtered.map(([t, n]) => `${t}(${n})`).join(' · ');
+  // One per line with its meaning: a bare name let two taggers read one tag as two subjects.
+  const described = await listTagDescriptions(db);
+  return [
+    'Tags (by usage):',
+    ...filtered.map(([t, n]) => `  ${t}(${n}) — ${described[t] ?? '(no description yet)'}`),
+  ].join('\n');
 }
 
 interface PropagationMatch {

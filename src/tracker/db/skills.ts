@@ -1,8 +1,9 @@
 import { RecordId, type Surreal } from 'surrealdb';
+import { describeTags } from './tags.ts';
 
 /**
- * `skill` and `skill_tag` tables — the skills agents are offered and the tags they are found by
- * (`skills` page, `skills-page.ts`). The HOST syncs the list (hashed) and fills built-in
+ * `skill` table — the skills agents are offered and the tags they are found by (`skills` page,
+ * `skills-page.ts`); each tag's meaning lives in the `tag` table (`tags.ts`). The HOST syncs the list (hashed) and fills built-in
  * descriptions; a TASK-LANE worker tags what is untagged, through one `skill-tagging` task the sync
  * files. Other lanes only read.
  */
@@ -37,12 +38,6 @@ export async function listSkills(db: Surreal): Promise<SkillRow[]> {
   return (rows ?? [])
     .map(({ id, ...row }) => ({ ...row, name: String(id.id) }))
     .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** Every tag with its one-line meaning. */
-export async function listSkillTags(db: Surreal): Promise<Record<string, string>> {
-  const [rows] = await db.query<[{ id: RecordId; meaning: string }[]]>('SELECT * FROM skill_tag');
-  return Object.fromEntries((rows ?? []).map(r => [String(r.id.id), r.meaning]));
 }
 
 /**
@@ -96,8 +91,6 @@ export async function storeSkillTags(
     if (description) await db.query('UPDATE $id SET description = $description', { id, description });
     stored++;
   }
-  for (const [tag, meaning] of Object.entries(meanings)) {
-    await db.query('UPSERT $id SET meaning = $meaning', { id: new RecordId('skill_tag', tag), meaning });
-  }
+  await describeTags(db, meanings);
   return stored;
 }
