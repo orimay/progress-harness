@@ -76,6 +76,11 @@ function stateMarker(task: TaskRecord): string {
  * way to name a question (positions shift against the filtered lists the user actually reads).
  * Empty string when the task has no questions — callers omit the block entirely.
  *
+ * `compact` (the `start` page): resolved questions print ONE line each — id, summary, the answer
+ * clamped — plus one footer line naming `show` for the full text. A start page printing every
+ * answered body in full was 75KB for a task with 11 questions, re-read every turn
+ * (task dy1azeli5eu79dvz05cu). Open questions still print in full: they are what needs acting on.
+ *
  * TASK -> QUESTION NAVIGATION. Listing the ids was only half of it: an entry gave you an id and
  * prose but no call to act on THAT one. Every UNRESOLVED entry now carries its own ready-to-send
  * step JSON for the two ways out (answer / settle), already addressed by this question's id and
@@ -83,12 +88,26 @@ function stateMarker(task: TaskRecord): string {
  * entries — answered, settled, and answered-then-retracted (a retraction leaves `q.answer` set, so
  * `isUnresolved` is false) — render exactly as before: there is nothing left to act on there.
  */
-export function questionsBlock(task: TaskRecord): string {
+export function questionsBlock(task: TaskRecord, options: { compact?: boolean } = {}): string {
   const questions = task.questions ?? [];
   if (questions.length === 0) return '';
   const sid = shortId(task.id);
   const lines = [`Questions: ${questions.length}`];
+  const oneLine = (text: string): string => truncate(text.replace(/\s+/g, ' ').trim());
   for (const q of questions) {
+    if (options.compact && !isUnresolved(q)) {
+      const what = oneLine(q.summary ?? q.ask);
+      if (q.settled)
+        lines.push(
+          `  [=] ${q.id}: ${what} → settled on evidence (NOT user's words): ${oneLine(q.settled)}`,
+        );
+      else if (q.answer_retracted_to)
+        lines.push(
+          `  [✗] ${q.id}: ${what} → answer RETRACTED, do not act on it; replaced by: ${oneLine(q.answer_retracted_to)}`,
+        );
+      else lines.push(`  [✓] ${q.id}: ${what} → answer: ${oneLine(q.answer ?? '')}`);
+      continue;
+    }
     if (q.settled) {
       lines.push(`  [=] ${q.id}: ${q.ask}`);
       lines.push(`      settled on evidence (NOT user's words): ${q.settled}`);
@@ -125,6 +144,11 @@ export function questionsBlock(task: TaskRecord): string {
   if (questions.some(isUnresolved)) {
     lines.push(
       `  Wrong task for one of them? {"page":"question","task":"${sid}","question":"<id above>","move_to":"<the task it is really about>"}.`,
+    );
+  }
+  if (options.compact && !questions.every(isUnresolved)) {
+    lines.push(
+      `  Resolved ones clamped to one line — full ask and answer: {"page":"show","task":"${sid}"}.`,
     );
   }
   return lines.join('\n');
@@ -387,9 +411,7 @@ export function linkedMessages(msgs: MessageRecord[], showAll: boolean): string 
     lines.push(messageRowFull(m));
   });
   if (!showAll && msgs.length > 1) {
-    lines.push(
-      `  (+${msgs.length - 1} more — add "allMessages": true and re-send to view rest)`,
-    );
+    lines.push(`  (+${msgs.length - 1} more — add "allMessages": true and re-send to view rest)`);
   }
   return lines.join('\n');
 }

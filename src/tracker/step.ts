@@ -5717,22 +5717,15 @@ async function ancestryInheritedLines(
   return lines;
 }
 
-/** Brief lines for the questions the user has already answered — `ask → answer`, in question
- * order. Empty when the task has none. */
+/** Brief line for the questions already resolved: ONE pointer, never the text. Every caller is on
+ * the `start` page, whose Questions block already prints each one (compact), so restating them
+ * here printed every ask and answer twice — ~65KB of a 75KB page on an 11-question task
+ * (dy1azeli5eu79dvz05cu). Empty when the task has none. */
 function answeredDecisions(task: TaskRecord): string[] {
   const answered = (task.questions ?? []).filter(q => !isUnresolved(q));
   if (answered.length === 0) return [];
   return [
-    '    decisions:',
-    ...answered.map(
-      q =>
-        `      [${q.id}] ${q.ask} → ${q.answer}` +
-        // Inline here for the same reason as in `questionsBlock`: a retracted answer read on its
-        // own is a wrong instruction, and this block is what a dispatched worker reads first.
-        (q.answer_retracted_to
-          ? ` [ANSWER RETRACTED — do not act on it; replaced by: ${q.answer_retracted_to}]`
-          : ''),
-    ),
+    `    decisions: ${answered.length} resolved question(s) (${answered.map(q => q.id).join(', ')}) — one line each in Questions block above; full text: {"page":"show","task":"${shortId(task.id)}"}`,
   ];
 }
 
@@ -6285,7 +6278,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   }
   const msgs = await getMessagesForTask(db, task.id);
   if (msgs.length > 0) console.log(linkedMessages(msgs, state.allMessages === true));
-  const questionLines = questionsBlock(task);
+  const questionLines = questionsBlock(task, { compact: true });
   if (questionLines) console.log(questionLines);
   // Handoff log: real work already logged on THIS task, in its own words — never reconstructed or
   // fabricated by whoever resumes it. Shown unconditionally (not gated behind the quality-review
