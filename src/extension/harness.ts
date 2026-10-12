@@ -763,13 +763,22 @@ async function briefText(
    * already has the mechanism for "too big for one go", and it leaves rows behind: decomposition.
    * `{"page":"start"}` says the same thing (`subagentDispatchBlock`); the brief says it first,
    * because the Agent tool is reached for before the first page is ever read.
+   *
+   * FINDINGS IN ONE COMMAND PER PASS. The first `extend` hands the task back and the lane stops the
+   * worker (`enforceClaim`), so a finding filed in a later tool call never lands in this run.
+   * MEASURED 2026-10-12 (task 9ptvq77m19ax5z6vxd5g): Storybook audit workers filed one finding per
+   * run, 3-7 restarts per task, 16.7% of all tokens in 10h; one run (session 7f709ff9) chained five
+   * `guide step -` calls in one Bash command and all five landed.
    */
   const noSubagentsRule =
     'NO subagents (Agent/Task tool). You are fresh agent for this unit. ' +
     'Would-be subagent briefs become CHILD TASKS, one call each: ' +
     '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
     'Returns your task to pool, ENDS YOUR RUN. Children run first, one at a time; ' +
-    'then task comes back — gather results, file another round, or finish.';
+    'then task comes back — gather results, file another round, or finish. ' +
+    'FINDINGS: finish whole pass first, then file EVERY finding of it in ONE Bash command — ' +
+    'one `guide step -` extend per finding, chained in that command. ' +
+    'First extend stops run: finding left for later call costs whole restart of task.';
   /** The agent-initiated handoff: the one way a worker trades a context grown too large for a fresh one. */
   // USER, 2026-09-26: restart every time a finding is logged and the agent is done elaborating on
   // it — the log is the whole context a successor needs. The context caps are the backstop.

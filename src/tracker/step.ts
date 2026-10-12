@@ -14672,6 +14672,9 @@ const HELP_TOPICS: Record<string, string> = {
     'to those messages goes to {"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
     'FINDING made while working parent (gap, bug it owns) → add "finding": true: child is\n' +
     'marked finding, served before parent\'s other subtasks, then parent, then other work.\n' +
+    'FINDINGS OF ONE PASS GO IN ONE BASH COMMAND: finish pass first, then chain one\n' +
+    '`guide step -` extend per finding in that command. First extend stops your run —\n' +
+    'finding left for later call costs whole restart of parent.\n' +
     'Before calling this on "extend X" ask: resolve X to task(s) it already has, don\'t\n' +
     'guess new one. If you know (or can find) message that first raised X, check what it\n' +
     'already spawned: {"page":"chain","message":"<that msg id>","depth":0} lists its linked\n' +
