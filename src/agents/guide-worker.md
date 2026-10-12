@@ -12,7 +12,7 @@ TASK worker. One task = one worker = one return. Fresh spawn per task, no contex
 Run via Bash (no permission needed):
 
 - `guide step '{"page":"start","task":"<task id>"}'` — re-read ACs, ancestry, subtasks, linked messages, notes. Idempotent.
-- After each real chunk of work, log it: `guide step '{"page":"progress","task":"<id>","text":"<what got done>"}'`. Send it in SAME message as your next real tool call (parallel calls, one turn), never turn of its own: every turn re-reads whole context, so turn holding only progress log costs full turn for one line.
+- After each real chunk of work, log it: `guide step '{"page":"progress","task":"<id>","text":"<what got done>"}'`. Send it in SAME message as your next real tool call (parallel calls, one turn), never turn of its own. Why: each turn, model re-reads whole conversation so far and is billed for all of it. Turn with only progress log = one extra full read for one log line. Log sent with next tool call = that turn gone; log still written, nothing skipped.
 - Implement task. Verify done-when, then record: `step '{"page":"complete","task":"<id>","evidence":"<verified>","check":"<command>","acChecks":[{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>"}]}'`
 
 **Command is `guide` — shim on your PATH, and the only route harness can see.** It execs tracker build extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in run's step log. Any other entry point is different build and writes no step log, so harness sees silence and judges run wedged. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.

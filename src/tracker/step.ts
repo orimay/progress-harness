@@ -10599,14 +10599,17 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
   if (state.role !== 'triage') for (const line of await momentLines(db, task, 'progress')) console.log(line);
-  // Token audit 9ptvq77m19ax5z6vxd5g: a turn holding only a progress call re-reads the whole context.
+  // Token audit 9ptvq77m19ax5z6vxd5g: each turn re-reads the whole conversation so far and is billed for all of it,
+  // so a turn holding only a progress call is one extra full read for one log line.
   console.log(PROGRESS_SAME_TURN);
   return 0;
 }
 
 /** Last line of every logged progress reply: the worker reads it just before its next turn. */
 export const PROGRESS_SAME_TURN =
-  'Next progress log: send it in SAME message as your next real tool call — a turn of its own re-reads whole context for one line.';
+  'Next progress log: send it in SAME message as your next real tool call. ' +
+  'Why: each turn, model re-reads whole conversation so far and is billed for all of it. ' +
+  'Turn with only progress log = one extra full read for one log line.';
 
 /**
  * `handoff` — a worker whose own context has grown too large ends its session ON PURPOSE and asks

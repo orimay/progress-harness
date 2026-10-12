@@ -652,7 +652,7 @@ async function briefText(
     '{"page":"progress","task":"<id>","text":"<what got done>"}. Append-only. Concrete ("built X, wired Y, verified Z"), one per real step. ' +
     // Token audit 9ptvq77m19ax5z6vxd5g, 2026-10-04: 172 turns holding only a progress call = 10.5% of
     // 91.4M tokens; each such turn re-reads the whole context for one line of log.
-    // Plain wording per note nbqo4eq, 2026-10-12: "re-reads whole context" alone was unclear to the user.
+    // Plain wording per note nbqo4eq, 2026-10-12: the bare "whole context" re-read wording was unclear to the user.
     'Send progress call IN SAME MESSAGE as your next real tool call (parallel calls, one turn) — never turn of its own. ' +
     'Why: each turn, model re-reads whole conversation so far and is billed for all of it. ' +
     'Turn with only progress log = one extra full read for one log line. ' +
