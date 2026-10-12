@@ -219,14 +219,15 @@ export async function writeBundle(
   // Context rows may already be there (copied by an earlier move): IGNORE keeps the target's.
   // Every other table must not collide — an id already present means this bundle already moved,
   // and the transaction fails rather than overwrite a row that has lived on in the target.
+  // Rows were read with tag names; the target has its own `tag` ids, so names map back there.
   await target.query(
     [
       'BEGIN TRANSACTION;',
       'INSERT INTO attachment $attachment;',
       'INSERT INTO message $message;',
-      'INSERT INTO task $task;',
+      'INSERT INTO task $task.map(|$r| object::extend($r, { tags: fn::tag_refs($r.tags) }));',
       'INSERT INTO claude_note $claude_note;',
-      'INSERT IGNORE INTO context $context;',
+      'INSERT IGNORE INTO context $context.map(|$r| object::extend($r, { tags: fn::tag_refs($r.tags) }));',
       THREAD_BY_TIME,
       'COMMIT TRANSACTION;',
     ].join('\n'),

@@ -37,12 +37,7 @@ export async function undescribedNewTags(
   const asked = [...new Set(names)].filter(n => !isScopeTag(n) && !descriptions[n]?.trim());
   if (asked.length === 0) return [];
   const [known] = await db.query<[string[]]>(
-    `array::distinct(array::flatten(array::concat(
-       (SELECT VALUE name FROM tag WHERE name IN $names),
-       (SELECT VALUE tags FROM task WHERE tags CONTAINSANY $names),
-       (SELECT VALUE tags FROM context WHERE tags CONTAINSANY $names),
-       (SELECT VALUE tags FROM topic WHERE tags CONTAINSANY $names),
-       (SELECT VALUE tags FROM skill WHERE tags CONTAINSANY $names))))`,
+    `SELECT VALUE name FROM tag WHERE name IN $names`,
     { names: asked },
   );
   const have = new Set(known ?? []);

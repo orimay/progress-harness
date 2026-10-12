@@ -19,6 +19,7 @@ import { ensureGuideDir } from './guide-dir.ts';
 import { readOrCreateNamespace, readRecordedPort, writeRecordedPort } from './project-registry.ts';
 import { applySchema } from './schema.ts';
 import { migrateLegacyStateFiles } from './session-state.ts';
+import { readTagNames } from './tag-names.ts';
 
 // The port a FIRST guide-cli daemon on this machine prefers, and the port every existing hook
 // script and the opencode plugin default `GUIDE_DB_URL` to.
@@ -1465,6 +1466,7 @@ export async function connectDb(root: string): Promise<Surreal> {
   await db.signin({ username: 'root', password: 'root' });
   keepRootAuth(db);
   await db.use({ namespace, database: DB_NAME });
+  readTagNames(db);
   noteOpenedConnection(root, port, namespace);
   // Retried because it can still write (definitions, when the store's recorded DDL hash is not
   // this build's — see `applySchema`), and its REPAIR half — the only part that

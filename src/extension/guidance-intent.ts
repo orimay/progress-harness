@@ -71,7 +71,7 @@ export async function renameGuidanceTag(db: Surreal, from: string, to: string): 
   if ('refused' in picked) throw new Error(`Not renamed: ${picked.refused}`);
   if (picked.tag === old) return;
   for (const e of entries)
-    await db.query('UPDATE $id SET tags = $tags', {
+    await db.query('UPDATE $id SET tags = fn::tag_refs($tags)', {
       id: e.id,
       tags: [...new Set(e.tags.map(t => (t === old ? picked.tag : t)))],
     });

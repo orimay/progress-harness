@@ -48,7 +48,7 @@ test('a seed alias removed stays removed when the schema is applied again', asyn
 test('an alias added on the page is refused as a new tag, naming the tag, with no code change', async () => {
   expect((await fileRule('test')).code).toBe(0);
   expect((await fileRule('testing')).code).toBe(0);
-  await db.query('DELETE topic WHERE tags CONTAINS "testing"; DELETE tag WHERE name = "testing"');
+  await db.query('DELETE topic WHERE tags.name CONTAINS "testing"; DELETE tag WHERE name = "testing"');
 
   const added = await step({ page: 'tag-alias', tag: 'test', add: ['testing'] });
   expect(added.code).toBe(0);

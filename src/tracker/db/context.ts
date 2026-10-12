@@ -61,7 +61,7 @@ export async function insertContext(
   const embedding =
     options.embedding ?? (await embed(contextEmbeddingText({ text: fields.text, tags })));
   const [rows] = await db.query<[ContextRecord[]]>(
-    'CREATE context SET text = $text, tags = $tags, embedding = $embedding',
+    'CREATE context SET text = $text, tags = fn::tag_refs($tags), embedding = $embedding',
     { text: fields.text, tags, embedding },
   );
   const row = rows?.[0];

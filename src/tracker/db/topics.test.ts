@@ -55,15 +55,18 @@ describe('a new tag is one flat subject', () => {
 describe('legacy slashed tags migrate to flat ones', () => {
   it('splits `mobile-app/ui` into its parts on topics and tasks, keeping every rule and lane tag', async () => {
     const rule = 'Touch targets are 44px or larger\nEvery tappable control.';
-    await db.query('CREATE $id SET tags = $tags, text = $text', {
-      id: new RecordId('topic', 'tlegacy'),
-      tags: ['mobile-app/ui', 'lane/task', 'ui'],
-      text: rule,
-    });
     const task = await insertTask(
       db,
       { title: 'Restyle the panel', summary: 's', tags: ['mobile-app/ui', 'lane/task'] },
       { embedding: ZERO_EMBEDDING },
+    );
+    // That build stored tag names, not `tag` ids.
+    await db.query(
+      `DEFINE FIELD OVERWRITE tags ON task TYPE array<string> DEFAULT [];
+       UPDATE task SET tags = tags.name;
+       DEFINE FIELD OVERWRITE tags ON topic TYPE array<string>;
+       CREATE $id SET tags = $tags, text = $text`,
+      { id: new RecordId('topic', 'tlegacy'), tags: ['mobile-app/ui', 'lane/task', 'ui'], text: rule },
     );
 
     // A store defined by the build before this one: its recorded DDL hash differs.

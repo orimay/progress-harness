@@ -879,8 +879,9 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
     const [taskRepairs, linkedBackfill, creatorBackfill] = await db.query<
       [boolean, boolean, boolean]
     >(
-      `-- One scan, seven conditions: the legacy 'question' state, the legacy 'flagged' state, the
-       -- legacy 'clarify' state (renamed 'feedback'), the started_at invariant, a slashed tag, a
+      `-- One scan, eight conditions: the legacy 'question' state, the legacy 'flagged' state, the
+       -- legacy 'clarify' state (renamed 'feedback'), the started_at invariant, a tag still held
+       -- as a name, a slashed tag, a
        -- question missing its id, and the task_questions_state sweep. Each disjunct is the WHERE of the pass that
        -- would fix it, so "matches nothing" means "nothing to write" by construction rather than
        -- by a claim kept in a second place.
@@ -889,7 +890,8 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
             OR state = 'flagged'
             OR state = 'clarify'
             OR (state != 'in_progress' AND started_at != NONE)
-            OR array::any(tags ?? [], |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'))
+            OR array::any(tags ?? [], |$t| type::is_string($t))
+            OR array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/'))
             OR array::len((questions ?? []).filter(|$q| $q.id = NONE OR $q.id = '')) > 0
             OR (state != 'questions' AND state != 'done' AND state != 'archived'
                 AND array::len((questions ?? []).filter(|$q| !$q.answer AND !$q.settled)) > 0)
@@ -927,6 +929,33 @@ export const ROOT_FINDING_WHERE =
  * below can be skipped; the statements and their comments are unchanged.
  */
 const SCHEMA_DDL = `
+  -- Every tag in the tracker, one row per name (db/tags.ts), so a tag says what it means beside
+  -- its name and a tagger cannot read "ui" as two subjects (msg pab9et8nduedkmteg2y0). Generated
+  -- id, not tag:<name>: task, context, topic and skill rows hold record<tag> links, so a rename
+  -- touches this one row. description NONE = nobody described it yet. Defined FIRST: the tables
+  -- below link to it, and their migrations create rows in it.
+  DEFINE TABLE IF NOT EXISTS tag SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS name        ON tag TYPE string ASSERT string::len($value) > 0;
+  DEFINE FIELD IF NOT EXISTS description ON tag TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS aliases     ON tag TYPE array<string> DEFAULT [];
+  DEFINE INDEX IF NOT EXISTS tag_name    ON tag FIELDS name UNIQUE;
+  -- Names → tag ids, creating the row for a name that has none; an id passes through. Every write
+  -- of a tags field goes through it: the field's TYPE is checked before any VALUE clause runs, so
+  -- the field itself cannot take a name.
+  DEFINE FUNCTION OVERWRITE fn::tag_refs($tags: option<array>) -> array<record<tag>> {
+    RETURN array::distinct(($tags ?? []).map(|$t| IF type::is_record($t) { $t } ELSE {
+      (SELECT VALUE id FROM tag WHERE name = $t)[0] ?? (CREATE ONLY tag SET name = $t RETURN VALUE id) }));
+  };
+  -- skill_tag:<tag> held skill tags' meanings; they move to tag.description and the table goes.
+  -- Defined first so a store that never had it reads empty instead of failing; idempotent, since
+  -- the table is gone after the first run. Runs before any fn::tag_refs below, which would
+  -- otherwise create a row under one of its names first. INSERT, not FOR: the wasm engine refuses
+  -- 'FOR $x IN (SELECT ...)' ("Cannot execute statement using value: NONE").
+  DEFINE TABLE IF NOT EXISTS skill_tag SCHEMAFULL;
+  DEFINE FIELD IF NOT EXISTS meaning ON skill_tag TYPE string;
+  INSERT INTO tag (SELECT record::id(id) AS name, meaning AS description FROM skill_tag);
+  REMOVE TABLE IF EXISTS skill_tag;
+
   -- =====================================================================
   -- task table
   -- =====================================================================
@@ -962,7 +991,7 @@ const SCHEMA_DDL = `
     REFERENCE ON DELETE UNSET;   -- safety net; in practice children are deleted recursively by the db.ts helper first
   DEFINE FIELD IF NOT EXISTS sort_order  ON task TYPE int DEFAULT 0;          -- tasks.ts assigns creation time in ms on insert
   DEFINE FIELD IF NOT EXISTS summary     ON task TYPE string;                 -- ~10 words; display + embedding
-  DEFINE FIELD IF NOT EXISTS tags        ON task TYPE array<string> DEFAULT [];
+  DEFINE FIELD OVERWRITE     tags        ON task TYPE array<record<tag>> DEFAULT [];  -- names → fn::tag_refs; rows still holding names convert in SCHEMA_REPAIRS
   DEFINE FIELD IF NOT EXISTS original    ON task TYPE option<string>;         -- verbatim user message
   DEFINE FIELD IF NOT EXISTS verify      ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS acs         ON task TYPE option<array<string>>;  -- AC texts this task was extracted for / linked to (see TaskRecord.acs)
@@ -1213,7 +1242,7 @@ const SCHEMA_DDL = `
   DEFINE TABLE IF NOT EXISTS context SCHEMAFULL;
 
   DEFINE FIELD IF NOT EXISTS text        ON context TYPE string;
-  DEFINE FIELD IF NOT EXISTS tags        ON context TYPE array<string> DEFAULT [];
+  DEFINE FIELD OVERWRITE     tags        ON context TYPE array<record<tag>> DEFAULT [];
   DEFINE FIELD IF NOT EXISTS supersedes  ON context TYPE option<record<context>>
     REFERENCE ON DELETE UNSET;  -- superseded entry deleted → field auto-unsets (verified)
 
@@ -1248,8 +1277,7 @@ const SCHEMA_DDL = `
 
   DEFINE TABLE IF NOT EXISTS topic SCHEMAFULL;
 
-  DEFINE FIELD IF NOT EXISTS tags       ON topic TYPE array<string>
-    ASSERT array::len($value) > 0 AND array::all($value, |$t| string::len($t) > 0);
+  DEFINE FIELD OVERWRITE     tags       ON topic TYPE array<record<tag>> ASSERT array::len($value) > 0;
   DEFINE FIELD IF NOT EXISTS text       ON topic TYPE string ASSERT string::len($value) > 0;
   DEFINE FIELD IF NOT EXISTS source     ON topic TYPE option<record<message>>;
   DEFINE FIELD OVERWRITE     created_at ON topic TYPE datetime VALUE $before OR $value OR time::now();
@@ -1264,16 +1292,21 @@ const SCHEMA_DDL = `
   -- option first so the row can drop it. Idempotent: once no row holds 'tag', the UPDATE matches
   -- nothing, and this block re-runs only when SCHEMA_DDL's hash changes.
   DEFINE FIELD OVERWRITE tag ON topic TYPE option<string>;
-  UPDATE topic SET tags = [tag], tag = NONE WHERE tag != NONE;
+  -- The wasm engine evaluates SET on rows the WHERE rejects too: '[tag]' would be '[NONE]' there,
+  -- and fn::tag_refs would create a nameless tag row.
+  UPDATE topic SET tags = fn::tag_refs([tag].filter(|$n| $n != NONE)), tag = NONE WHERE tag != NONE;
   REMOVE INDEX IF EXISTS topic_tag ON topic;
   REMOVE FIELD IF EXISTS tag ON topic;
   -- Tags are FLAT (user message up7ub4paip4c2bgs3akv): an old '<area>/<subject>' tag becomes its
   -- parts, so 'mobile-app/ui' is filed under 'mobile-app' and 'ui' and no rule is lost.
   -- Tasks carrying the old tag get the same parts in SCHEMA_REPAIRS. Lane tags ('lane/task') are
   -- code's scope tags and stay. Idempotent: once no tag holds '/', the UPDATE matches nothing.
-  UPDATE topic SET tags = array::distinct(array::flatten(tags.map(|$t|
-      IF string::starts_with($t, 'lane/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') })))
-    WHERE array::any(tags, |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'));
+  -- Reads names: it runs before the record<tag> conversion below, and only rows still holding
+  -- names can carry a slashed one. An id passes through: the wasm engine evaluates SET on rows the
+  -- WHERE rejects too, and those may already hold ids.
+  UPDATE topic SET tags = fn::tag_refs(array::distinct(array::flatten(tags.map(|$t|
+      IF type::is_record($t) OR string::starts_with($t, 'lane/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') }))))
+    WHERE array::any(tags.filter(|$t| type::is_string($t)), |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'));
   -- Measured: an index defined in the same transaction as rows written before it stays EMPTY for
   -- them, and 'tags CONTAINS' then finds nothing. Rebuilt from the rows on every DDL apply — the
   -- table holds a handful of rules, so it costs nothing.
@@ -1520,34 +1553,21 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS hash        ON skill TYPE string;
   DEFINE FIELD IF NOT EXISTS description ON skill TYPE string;
   DEFINE FIELD IF NOT EXISTS location    ON skill TYPE option<string>;
-  DEFINE FIELD IF NOT EXISTS tags        ON skill TYPE option<array<string>>;
+  DEFINE FIELD OVERWRITE     tags        ON skill TYPE option<array<record<tag>>>;
 
-  -- Every tag in the tracker, one row per name (db/tags.ts), so a tag says what it means beside
-  -- its name and a tagger cannot read "ui" as two subjects (msg pab9et8nduedkmteg2y0). Generated
-  -- id, not tag:<name>: a rename touches this one row. description NONE = nobody described it yet.
-  DEFINE TABLE IF NOT EXISTS tag SCHEMAFULL;
-  DEFINE FIELD IF NOT EXISTS name        ON tag TYPE string ASSERT string::len($value) > 0;
-  DEFINE FIELD IF NOT EXISTS description ON tag TYPE option<string>;
-  DEFINE FIELD IF NOT EXISTS aliases     ON tag TYPE array<string> DEFAULT [];
-  DEFINE INDEX IF NOT EXISTS tag_name    ON tag FIELDS name UNIQUE;
-  -- skill_tag:<tag> held skill tags' meanings; they move to tag.description and the table goes.
-  -- Defined first so a store that never had it reads empty instead of failing; idempotent, since
-  -- the table is gone after the first run, before any tag row could take one of its names.
-  -- INSERT, not FOR: the wasm engine refuses 'FOR $x IN (SELECT ...)' ("Cannot execute statement
-  -- using value: NONE").
-  DEFINE TABLE IF NOT EXISTS skill_tag SCHEMAFULL;
-  DEFINE FIELD IF NOT EXISTS meaning ON skill_tag TYPE string;
-  INSERT INTO tag (SELECT record::id(id) AS name, meaning AS description FROM skill_tag);
-  REMOVE TABLE IF EXISTS skill_tag;
-  -- One row for every name already on a task, context, topic or skill row. Re-run on each DDL
-  -- apply; matches only names with no row yet.
-  FOR $name IN array::distinct(array::flatten(array::concat(
-      (SELECT VALUE tags FROM task WHERE tags != NONE),
-      (SELECT VALUE tags FROM context WHERE tags != NONE),
-      (SELECT VALUE tags FROM topic WHERE tags != NONE),
-      (SELECT VALUE tags FROM skill WHERE tags != NONE)))) {
-    IF array::len((SELECT VALUE id FROM tag WHERE name = $name)) = 0 { CREATE tag SET name = $name; };
-  };
+  -- Rows from before tags were record<tag> links still hold names: each becomes the tag's id,
+  -- creating the tag row a name lacks. updated_at is held for the pass — a format change is not
+  -- an edit. Task rows convert in SCHEMA_REPAIRS (this half writes no task row). Idempotent: the
+  -- WHERE matches only rows still holding a name.
+  DEFINE FIELD OVERWRITE updated_at ON context TYPE datetime VALUE $value;
+  UPDATE context SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
+  DEFINE FIELD OVERWRITE updated_at ON context TYPE datetime VALUE time::now();
+  DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE $value;
+  UPDATE topic SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
+  DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE time::now();
+  UPDATE skill SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
+  REBUILD INDEX IF EXISTS context_tags ON context;
+  REBUILD INDEX IF EXISTS topic_tags ON topic;
 
   -- Where one-time migrations record that they ran. Without this the backfill below cannot tell
   -- a pre-lifecycle row from one a human deliberately sent back for re-processing.
@@ -1574,6 +1594,16 @@ const SCHEMA_DDL_HASH = createHash('sha256').update(SCHEMA_DDL).digest('hex');
  * them again (after a probe that cannot be perfectly certain) safe.
  */
 const SCHEMA_REPAIRS = `
+  -- Task rows from before tags were record<tag> links still hold names: each becomes the tag's id
+  -- (fn::tag_refs, in SCHEMA_DDL), the twin of the context/topic/skill pass there. updated_at is
+  -- held for the pass — a format change is not an edit, and validation and finished-task order
+  -- read it. FIRST among the task passes: until a row converts, any write to it fails the
+  -- record<tag> type. Idempotent: the WHERE matches only rows still holding a name.
+  DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE $value;
+  UPDATE task SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
+  DEFINE FIELD OVERWRITE updated_at ON task TYPE datetime VALUE time::now();
+  REBUILD INDEX IF EXISTS task_tags ON task;
+
   -- One-time backfill for rows created before the lifecycle fields existed: any message a task
   -- already links was, by definition, triaged when it was linked. Runs at most ONCE, guarded by
   -- the marker below — this file is re-applied on EVERY process start, and re-running it undid
@@ -1642,9 +1672,9 @@ const SCHEMA_REPAIRS = `
   -- Flat tags on tasks, the twin of the topic migration in SCHEMA_DDL: a task still carrying
   -- 'mobile-app/ui' gets 'mobile-app' and 'ui', the tags its guidance now sits under.
   -- Lane tags stay. Idempotent: the WHERE matches only tasks still holding a slashed tag.
-  UPDATE task SET tags = array::distinct(array::flatten((tags ?? []).map(|$t|
-      IF string::starts_with($t, 'lane/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') })))
-    WHERE array::any(tags ?? [], |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'));
+  UPDATE task SET tags = fn::tag_refs(array::distinct(array::flatten((tags ?? []).map(|$t|
+      IF string::starts_with($t.name, 'lane/') { [$t.name] } ELSE { string::split($t.name, '/').filter(|$p| $p != '') }))))
+    WHERE array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/'));
 
   -- Repair pass for task_questions_state (defined above), for rows the event cannot reach on its
   -- own: it re-derives on every WRITE, but a task nobody writes to keeps whatever wrong state a

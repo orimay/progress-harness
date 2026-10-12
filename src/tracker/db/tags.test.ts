@@ -10,6 +10,7 @@ test('a store from the skill_tag build moves each meaning onto a tag row, adds a
     DEFINE TABLE skill_tag SCHEMAFULL;
     DEFINE FIELD meaning ON skill_tag TYPE string;
     CREATE skill_tag:\`make-chart\` SET meaning = 'draw chart or dashboard';
+    DEFINE FIELD OVERWRITE tags ON topic TYPE array<string>;
     CREATE topic SET tags = ['ui', 'make-chart'], text = 'Charts follow the house style';
     UPSERT schema_version:current SET hash = 'older-build';
   `);

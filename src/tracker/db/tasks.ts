@@ -345,7 +345,7 @@ export function taskCreateSet(
     'summary = $summary',
     'state = $state',
     'sort_order = $sort_order',
-    'tags = $tags',
+    'tags = fn::tag_refs($tags)',
     'files = $files',
     'embedding = $embedding',
   ];
@@ -495,7 +495,7 @@ export async function updateTaskFields(
     if (value === undefined) {
       setClauses.push(`${key} = NONE`);
     } else {
-      setClauses.push(`${key} = $${key}`);
+      setClauses.push(key === 'tags' ? 'tags = fn::tag_refs($tags)' : `${key} = $${key}`);
       params[key] = value;
     }
   }

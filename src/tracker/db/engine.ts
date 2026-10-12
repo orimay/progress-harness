@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Surreal } from 'surrealdb';
 import { applySchema } from './schema.ts';
+import { readTagNames } from './tag-names.ts';
 
 let dbCounter = 0;
 
@@ -68,6 +69,7 @@ export async function createMemDb(dbName?: string): Promise<{ db: Surreal; dbNam
   });
   await db.connect('mem://');
   await db.use({ namespace: 'agent', database: name });
+  readTagNames(db);
   await applySchema(db);
   return { db, dbName: name };
 }

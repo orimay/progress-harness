@@ -210,14 +210,14 @@ export async function addTopicEntry(
   const tags = normalizeTopicTags(fields.tags);
   if (tags.length === 0) throw new Error('addTopicEntry: no tag given');
   const [same] = await db.query<[TopicRecord[]]>(
-    `SELECT * FROM topic WHERE text = $text AND tags CONTAINSANY $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    `SELECT * FROM topic WHERE text = $text AND tags CONTAINSANY (SELECT VALUE id FROM tag WHERE name IN $tags) ORDER BY ${TOPICS_OLDEST_FIRST}`,
     { tags, text: fields.text },
   );
   const duplicate = same?.[0];
   if (duplicate) {
     const missing = tags.filter(tag => !duplicate.tags.includes(tag));
     if (missing.length === 0) return { entry: duplicate, created: false };
-    const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = array::union(tags, $missing)', {
+    const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = array::union(tags, fn::tag_refs($missing))', {
       id: duplicate.id,
       missing,
     });
@@ -230,7 +230,7 @@ export async function addTopicEntry(
   const id = new RecordId('topic', newTopicId());
   const [, rows] = await db.query<[null, TopicRecord[]]>(
     `LET $last = (SELECT VALUE created_at FROM topic ORDER BY created_at DESC LIMIT 1)[0];
-     CREATE $id SET tags = $tags, text = $text, source = $source,
+     CREATE $id SET tags = fn::tag_refs($tags), text = $text, source = $source,
        created_at = IF $last = NONE THEN time::now() ELSE array::max([time::now(), $last + 1ms]) END`,
     { id, tags, text: fields.text, source: fields.source },
   );
@@ -248,7 +248,7 @@ export async function listTopicEntries(
   const wanted = normalizeTopicTags(typeof tags === 'string' ? [tags] : tags);
   if (wanted.length === 0) return [];
   const [rows] = await db.query<[TopicRecord[]]>(
-    `SELECT * FROM topic WHERE tags CONTAINSANY $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    `SELECT * FROM topic WHERE tags CONTAINSANY (SELECT VALUE id FROM tag WHERE name IN $tags) ORDER BY ${TOPICS_OLDEST_FIRST}`,
     { tags: wanted },
   );
   return rows ?? [];
@@ -338,7 +338,7 @@ export async function editTopicEntry(
   }
   const problem = ruleTextProblem(fields.text);
   if (problem) return { refused: problem };
-  const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = $tags, text = $text', {
+  const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = fn::tag_refs($tags), text = $text', {
     id,
     tags,
     text: fields.text,
@@ -527,7 +527,7 @@ export async function listTopicEntriesForTags(
   const wanted = normalizeTopicTags(tags);
   if (wanted.length === 0) return [];
   const [rows] = await db.query<[TopicRecord[]]>(
-    `SELECT * FROM topic WHERE tags CONTAINSANY $tags ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    `SELECT * FROM topic WHERE tags CONTAINSANY (SELECT VALUE id FROM tag WHERE name IN $tags) ORDER BY ${TOPICS_OLDEST_FIRST}`,
     { tags: wanted },
   );
   const byTag = new Map<string, TopicRecord[]>();
@@ -553,7 +553,7 @@ export async function listMomentEntries(
   lane: GuidanceLane,
 ): Promise<TopicRecord[]> {
   const [rows] = await db.query<[TopicRecord[]]>(
-    `SELECT * FROM topic WHERE tags CONTAINS $tag ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    `SELECT * FROM topic WHERE tags CONTAINSANY (SELECT VALUE id FROM tag WHERE name = $tag) ORDER BY ${TOPICS_OLDEST_FIRST}`,
     { tag: momentTag(moment) },
   );
   return (rows ?? []).filter(r => entryFitsLane(r, lane));
