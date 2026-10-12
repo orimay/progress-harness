@@ -26,26 +26,6 @@ export async function describeTags(db: Surreal, descriptions: Record<string, str
 }
 
 /**
- * The names in `names` that would be NEW tags with no description: no `tag` row, on no task,
- * context, topic or skill row, and absent from `descriptions`. A page refuses these, so every tag
- * says what it means from the moment it exists. Scope tags (`isScopeTag`) are named by code only.
- */
-export async function undescribedNewTags(
-  db: Surreal,
-  names: readonly string[],
-  descriptions: Record<string, string> = {},
-): Promise<string[]> {
-  const asked = [...new Set(names)].filter(n => !isScopeTag(n) && !descriptions[n]?.trim());
-  if (asked.length === 0) return [];
-  const [known] = await db.query<[string[]]>(
-    `SELECT VALUE name FROM tag WHERE name IN $names`,
-    { names: asked },
-  );
-  const have = new Set(known ?? []);
-  return asked.filter(n => !have.has(n));
-}
-
-/**
  * The names in `names` that would be NEW tags shaped like one task's label, not a topic later
  * tasks share: a tag is one or two lowercase words ("webview", "worker-registry"); an id, a number,
  * a test probe name or a three-word phrase is not. Left unchecked, taggers made 90 of 150 tags in
@@ -64,15 +44,6 @@ export function taskUniqueTagRefusal(odd: readonly string[]): { problem: string;
   return {
     problem: `new tag${odd.length === 1 ? '' : 's'} ${odd.map(n => `"${n}"`).join(', ')} name${odd.length === 1 ? 's' : ''} one task, not a topic. Tag = reusable topic many tasks share — never task, id, test name or one-off detail. Nothing was written.`,
     fix: 'Reuse an existing tag, or send a topic: one or two lowercase words, hyphen between, no digits — "webview", "worker-registry". No topic fits? Send no tag.',
-  };
-}
-
-/** The refusal text for `undescribedNewTags`: which names, and the exact field to send. */
-export function newTagRefusal(missing: readonly string[]): { problem: string; fix: string } {
-  const example = JSON.stringify(Object.fromEntries(missing.map(n => [n, '<what this tag means, one line>'])));
-  return {
-    problem: `new tag${missing.length === 1 ? '' : 's'} ${missing.map(n => `"${n}"`).join(', ')} without a description. Nothing was written.`,
-    fix: `Reuse an existing tag, or describe each new one: add "tagDescriptions": ${example}.`,
   };
 }
 

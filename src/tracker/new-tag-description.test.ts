@@ -13,9 +13,9 @@ import { listTopicTags } from './db/topics.ts';
 import { runStep } from './step.ts';
 
 /**
- * A NEW TAG SAYS WHAT IT MEANS FROM THE START (task upp0m65dlluhqv36pnik). Extract, capture,
- * retag, topic and skills refuse a tag nobody carries yet unless the call describes it in
- * "tagDescriptions"; the description lands in the `tag` table. A tag already in use needs none.
+ * TAG DESCRIPTIONS ARE OPT-IN (task h8c999dtsugqklajbx4m). Write: extract, capture, retag, topic
+ * and skills take a new tag bare; "tagDescriptions" stores one in the `tag` table when sent. Read:
+ * the extract/capture tag list shows names and counts; "showTagDescriptions": true adds meanings.
  */
 
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-new-tag-root-'));
@@ -46,12 +46,6 @@ function capture(tags: string[], extra: Record<string, unknown> = {}): Promise<{
   });
 }
 
-/** The refusal names the tag and the exact map to send. */
-function expectRefused(res: { out: string }, tag: string): void {
-  expect(res.out).toContain(`new tag "${tag}" without a description. Nothing was written.`);
-  expect(res.out).toContain(`"tagDescriptions": {"${tag}":"<what this tag means, one line>"}`);
-}
-
 beforeEach(async () => {
   savedEnv = Object.fromEntries(ENV_KEYS.map(k => [k, process.env[k]]));
   for (const k of ENV_KEYS) delete process.env[k];
@@ -68,8 +62,8 @@ afterEach(async () => {
   }
 });
 
-describe('a new tag needs a description', () => {
-  it('extract refuses an undescribed new tag, files it described, and takes an existing tag bare', async () => {
+describe('a tag description is opt-in on write', () => {
+  it('extract files a new tag bare, and stores a description when sent', async () => {
     const msgSid = shortId((await insertMessage(db, 'the board header is cut off')).id);
     await step({ page: 'triage', message: msgSid, role: 'triage', acs: ['Header shows in full', 'Footer shows in full'] });
     const extract = (ac: number, extra: Record<string, unknown>) =>
@@ -86,70 +80,51 @@ describe('a new tag needs a description', () => {
         ...extra,
       });
 
-    expectRefused(await extract(1, { tags: ['board-layout'] }), 'board-layout');
-    expect(await listAllTasks(db)).toEqual([]);
+    await extract(1, { tags: ['board-layout'] });
+    expect((await listAllTasks(db)).filter(t => t.tags.includes('board-layout'))).toHaveLength(1);
+    expect(await listTagDescriptions(db)).toEqual({});
 
-    await extract(1, { tags: ['board-layout'], tagDescriptions: { 'board-layout': 'how the board is laid out' } });
-    expect(await listTagDescriptions(db)).toEqual({ 'board-layout': 'how the board is laid out' });
-
-    const res = await extract(2, { tags: ['board-layout'] });
-    expect(res.out).not.toContain('without a description');
-    expect((await listAllTasks(db)).filter(t => t.tags.includes('board-layout'))).toHaveLength(2);
+    await extract(2, { tags: ['board-footer'], tagDescriptions: { 'board-footer': 'the board footer' } });
+    expect(await listTagDescriptions(db)).toEqual({ 'board-footer': 'the board footer' });
   });
 
-  it('capture refuses an undescribed new tag, files it described, and takes an existing tag bare', async () => {
-    expectRefused(await capture(['webview']), 'webview');
-    expect(await listAllTasks(db)).toEqual([]);
-
-    await capture(['webview'], { tagDescriptions: { webview: 'the board UI' } });
-    expect(await listTagDescriptions(db)).toEqual({ webview: 'the board UI' });
-
-    expect((await capture(['webview', 'webview'])).out).not.toContain('without a description');
-    expect(await listAllTasks(db)).toHaveLength(2);
-  });
-
-  it('retag refuses an undescribed new tag, applies it described, and takes an existing tag bare', async () => {
-    await capture(['webview'], { tagDescriptions: { webview: 'the board UI' } });
-    const [task] = await listAllTasks(db);
-    const sid = shortId(task!.id);
-
-    expectRefused(await step({ page: 'retag', tag: 'perf', tasks: [sid] }), 'perf');
+  it('capture files a new tag bare, and stores a description when sent', async () => {
+    expect((await capture(['webview'])).out).not.toContain('description');
     expect((await listAllTasks(db))[0]!.tags).toEqual(['webview']);
 
-    await step({ page: 'retag', tag: 'perf', tasks: [sid], tagDescriptions: { perf: 'speed and memory' } });
+    await capture(['board-layout'], { tagDescriptions: { 'board-layout': 'how the board is laid out' } });
+    expect(await listTagDescriptions(db)).toEqual({ 'board-layout': 'how the board is laid out' });
+  });
+
+  it('retag applies a new tag bare', async () => {
+    await capture(['webview']);
+    const sid = shortId((await listAllTasks(db))[0]!.id);
+    expect((await step({ page: 'retag', tag: 'perf', tasks: [sid] })).out).toContain('✓ tag "perf" applied');
     expect((await listAllTasks(db))[0]!.tags).toEqual(['webview', 'perf']);
-    expect((await listTagDescriptions(db)).perf).toBe('speed and memory');
-
-    expect((await step({ page: 'retag', tag: 'webview', tasks: [sid] })).out).toContain('✓ tag "webview" applied');
   });
 
-  it('topic refuses filing under an undescribed new tag, files it described, and takes an existing tag bare', async () => {
-    expectRefused(await step({ page: 'topic', tag: 'surreal', text: 'Rule one', rule: 'Follow it.' }), 'surreal');
-    expect(await listTopicTags(db)).toEqual([]);
-
-    await step({ page: 'topic', tag: 'surreal', text: 'Rule one', rule: 'Follow it.', tagDescriptions: { surreal: 'the SurrealDB store' } });
-    expect((await listTagDescriptions(db)).surreal).toBe('the SurrealDB store');
-
-    expect((await step({ page: 'topic', tag: 'surreal', text: 'Rule two', rule: 'Follow it.' })).out).toContain('✓ filed under');
-    expect((await listTopicTags(db)).find(t => t.tag === 'surreal')?.entries).toBe(2);
+  it('topic files under a new tag bare', async () => {
+    expect((await step({ page: 'topic', tag: 'surreal', text: 'Rule one', rule: 'Follow it.' })).out).toContain('✓ filed under');
+    expect((await listTopicTags(db)).find(t => t.tag === 'surreal')?.entries).toBe(1);
   });
 
-  it('skills refuses an undescribed new tag, stores it described, and takes an existing tag bare', async () => {
-    await step({
-      page: 'skills',
-      catalog: [
-        { name: 'dataviz', hash: 'a', description: 'charts' },
-        { name: 'pdf', hash: 'b', description: 'pdf files' },
-      ],
-    });
+  it('skills stores a new tag bare', async () => {
+    await step({ page: 'skills', catalog: [{ name: 'dataviz', hash: 'a', description: 'charts' }] });
+    expect((await step({ page: 'skills', tagged: { dataviz: { tags: ['make-chart'] } } })).out).toContain('✓ wrote 1 skill(s).');
+  });
+});
 
-    expectRefused(await step({ page: 'skills', tagged: { dataviz: { tags: ['make-chart'] } } }), 'make-chart');
-    expect((await step({ page: 'skills', tags: ['make-chart'] })).out).not.toContain('dataviz');
+describe('a tag description is opt-in on read', () => {
+  it('the capture tag list shows names and counts, and meanings only when asked', async () => {
+    await capture(['webview'], { tagDescriptions: { webview: 'the board UI' } });
+    await capture(['webview', 'webview']);
 
-    await step({ page: 'skills', tagged: { dataviz: { tags: ['make-chart'] } }, tagDescriptions: { 'make-chart': 'draw a chart' } });
-    expect((await listTagDescriptions(db))['make-chart']).toBe('draw a chart');
+    const bare = await step({ page: 'capture', ask: 'Fix the header' });
+    expect(bare.out).toContain('Tags (by usage): webview(2)');
+    expect(bare.out).not.toContain('the board UI');
 
-    expect((await step({ page: 'skills', tagged: { pdf: { tags: ['make-chart'] } } })).out).toContain('✓ wrote 1 skill(s).');
+    const described = await step({ page: 'capture', ask: 'Fix the header', showTagDescriptions: true });
+    expect(described.out).toContain('  webview(2) — the board UI');
   });
 });
 

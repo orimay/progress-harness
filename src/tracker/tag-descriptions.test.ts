@@ -12,8 +12,8 @@ import { describeTags } from './db/tags.ts';
 import { insertTask } from './db/tasks.ts';
 import { runStep } from './step.ts';
 
-/** The triage and capture tag lists print each tag's description beside its name, so a tagger reads
- *  what a tag means instead of guessing from the name (msg pab9et8nduedkmteg2y0). */
+/** Asked with "showTagDescriptions": true, the triage and capture tag lists print each tag's description
+ *  beside its name (msg pab9et8nduedkmteg2y0); bare lists are `new-tag-description.test.ts`. */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-tag-desc-root-'));
@@ -35,7 +35,7 @@ it('capture lists each used tag with its description, and says when it has none'
       CLI,
       'step',
       JSON.stringify({ page: 'skills', tagged: {}, meanings: { ui: 'what the user sees and clicks' } }),
-      JSON.stringify({ page: 'capture' }),
+      JSON.stringify({ page: 'capture', showTagDescriptions: true }),
     ],
     {
       encoding: 'utf8',
@@ -64,7 +64,7 @@ it('the triage extract step lists each used tag with its description, and says w
   const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     lines.push(args.map(a => String(a)).join(' '));
   });
-  await runStep(db, JSON.stringify({ page: 'triage', message: msgSid, role: 'triage', ac: 1, triage: 'extract' }), ArgvKind.requests);
+  await runStep(db, JSON.stringify({ page: 'triage', message: msgSid, role: 'triage', ac: 1, triage: 'extract', showTagDescriptions: true }), ArgvKind.requests);
   log.mockRestore();
   await db.close();
   if (saved === undefined) delete process.env.GUIDE_PROJECT_ROOT;
