@@ -251,3 +251,28 @@ describe('the decide-or-ask rule', () => {
     }
   }, 30_000);
 });
+
+/**
+ * `summary` IS A SHORT TITLE (msg ibuhz1qi3gg43918u7ha): prose summaries became walls of bold text
+ * on the board. Filing pages refuse them; the briefs say so first, so a filing lands right.
+ */
+describe('the short-title rule for "summary"', () => {
+  const claude: Profile = { name: 'claude:default', backend: 'claude', models: [] };
+
+  for (const role of ['task', 'triage'] as const) {
+    it(`the ${role} brief states it`, async () => {
+      const { system } = await spawn(claude, role, 'task:eee555');
+      expect(system).toContain('TASK "summary" = SHORT TITLE: one line');
+      expect(system).toContain('max 220 chars');
+      expect(system).toContain('"ask" (task body)');
+    }, 30_000);
+  }
+
+  for (const doc of ['guide-worker.md', 'guide-triage-worker.md']) {
+    it(`${doc} states it`, () => {
+      const text = readFileSync(new URL(`../agents/${doc}`, import.meta.url), 'utf8');
+      expect(text).toContain('`"summary"` = SHORT TITLE: one line');
+      expect(text).toContain('Long text goes in `"ask"` (task body)');
+    });
+  }
+});

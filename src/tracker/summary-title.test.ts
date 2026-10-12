@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ArgvKind } from './argv.ts';
+import { createMemDb } from './db/engine.ts';
+import { insertMessage } from './db/messages.ts';
+import { shortId } from './db/schema.ts';
+import { listAllTasks } from './db/tasks.ts';
+import { runStep } from './step.ts';
 
 /**
  * A task's `summary` is its short one-line title (USER REPORT, msg ibuhz1qi3gg43918u7ha): the
@@ -142,4 +148,40 @@ describe('filing pages refuse a prose summary', () => {
     },
     TEST_TIMEOUT_MS,
   );
+});
+
+describe('triage extract refuses a prose summary', () => {
+  it('writes no task and states the same rule', async () => {
+    const saved = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ISOLATED_ROOT;
+    const { db } = await createMemDb();
+    try {
+      const lines: string[] = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+        lines.push(args.map(a => String(a)).join(' '));
+      });
+      const send = (payload: unknown) => runStep(db, JSON.stringify(payload), ArgvKind.requests);
+      const msgSid = shortId((await insertMessage(db, 'titles are walls of bold text')).id);
+      await send({ page: 'triage', message: msgSid, role: 'triage', acs: ['Card titles stay one short line'] });
+      const code = await send({
+        page: 'triage',
+        message: msgSid,
+        role: 'triage',
+        ac: 1,
+        triage: 'extract',
+        ask: ASK,
+        verify: 'done',
+        summary: MULTI_LINE,
+        confirm: true,
+      });
+      log.mockRestore();
+      expect(code).not.toBe(0);
+      expectRefused(lines.join('\n'), 'has a line break');
+      expect(await listAllTasks(db)).toEqual([]);
+    } finally {
+      await db.close();
+      if (saved === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+      else process.env.GUIDE_PROJECT_ROOT = saved;
+    }
+  }, TEST_TIMEOUT_MS);
 });
