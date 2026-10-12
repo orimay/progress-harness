@@ -150,8 +150,10 @@ function profileStart(): void {
     profiler.connect();
     profiler.post('Profiler.enable');
     profiler.post('Profiler.setSamplingInterval', { interval: 1000 });
-    profiler.post('Profiler.start');
+    // Read before the call: the profile's `startTime` is when it began, and the call itself takes
+    // 10–20 ms, which read after would shift every sample late into the next block's window.
     profileOrigin = performance.now();
+    profiler.post('Profiler.start');
   } catch {
     profiler = null;
   }
