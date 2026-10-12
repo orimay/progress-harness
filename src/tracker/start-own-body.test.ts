@@ -44,7 +44,7 @@ describe('start page of a descendant task', () => {
     vi.restoreAllMocks();
   });
 
-  async function seed(): Promise<{ sid: string; msgSid: string }> {
+  async function seed(): Promise<{ sid: string; msgSid: string; rootSid: string; midSid: string }> {
     const message = await insertMessage(db, MESSAGE);
     const root = await insertTask(
       db,
@@ -68,7 +68,12 @@ describe('start page of a descendant task', () => {
       },
       { embedding: ZERO_EMBEDDING },
     );
-    return { sid: shortId(leaf.id), msgSid: shortId(message.id) };
+    return {
+      sid: shortId(leaf.id),
+      msgSid: shortId(message.id),
+      rootSid: shortId(root.id),
+      midSid: shortId(mid.id),
+    };
   }
 
   it('holds no ancestor message text, only one line naming how to read it', async () => {
@@ -88,5 +93,17 @@ describe('start page of a descendant task', () => {
     expect(out).toContain('Leaf first line');
     expect(out).toContain(BODY_TAIL);
     expect(out).not.toContain('read ask IN FULL');
+  });
+
+  // Task 2o8mxqmkkrhw19y80wts: parents shown with id and title under a header, like subtasks.
+  it('names each parent by id and title, under the ask', async () => {
+    const { sid, rootSid, midSid } = await seed();
+    const { out } = await step(db, { page: 'start', task: sid });
+    const lines = out.split('\n');
+
+    const header = lines.indexOf('Parents: 2 (root first)');
+    expect(header).toBeGreaterThan(lines.findIndex(l => l.startsWith(`ASK — ${sid}`)));
+    expect(lines[header + 1]).toBe(`  ↑ ${rootSid} "Root ask" [1 msg]`);
+    expect(lines[header + 2]).toBe(`  ↑ ${midSid} "Middle"`);
   });
 });

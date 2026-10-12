@@ -5701,13 +5701,15 @@ function ancestryLines(
   context: null | RecursiveContext | undefined,
   options: { messageCount?: boolean } = {},
 ): string[] {
-  return ancestors(context)
+  const rows = ancestors(context)
     .map(a => {
       const count = a.linkedMessageIds?.length ?? 0;
       const suffix = options.messageCount && count > 0 ? ` [${count} msg]` : '';
       return `  ↑ ${shortId(a.task.id)} "${orderText(a.task)}"${suffix}`;
     })
     .reverse();
+  // Headed like the `Subtasks: N` block, so a parent reads as plainly as a child does.
+  return rows.length === 0 ? [] : [`Parents: ${rows.length} (root first)`, ...rows];
 }
 
 /**
@@ -6285,6 +6287,9 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // worker already has, which is the order that survives a caller handing back only the head of
   // this page.
   for (const line of askFirstLines(sid, task)) console.log(line);
+  // Where the task sits, right under what it asks — before the unbounded sections below.
+  const context = await loadRecursiveContext(db, task.id);
+  for (const line of ancestryLines(context, { messageCount: true })) console.log(line);
 
   // THE STANDING RULES FOR THIS ASK, immediately after it and before every other section, because
   // this page has four exits (the quality gate, the review checklist, the validator's read-only
@@ -6297,10 +6302,6 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // Whether the code this task names moved since its premise was last confirmed — see
   // tracker/premise.ts. Not for the validator: it checks the artifact, not the ask.
   if (!readOnly) for (const line of premiseLines(sid, premiseMoved(stepProjectRoot(), task))) console.log(line);
-
-  // Load and display recursive context
-  const context = await loadRecursiveContext(db, task.id);
-  for (const line of ancestryLines(context, { messageCount: true })) console.log(line);
 
   // Children + linked messages
   const children = await getChildren(db, task.id);
