@@ -270,6 +270,7 @@ import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from '.
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
 import { changedFiles, skipValidation } from './skip-validation.ts';
+import { typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
 
@@ -7209,6 +7210,30 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
   }
   const root = stepProjectRoot();
+  // ─── Uncommitted work and a failing typecheck stop a builder here ──────────────────────────
+  // Both are mechanical, so a validator run spent finding them is wasted (validate lane audit,
+  // chwmwb8o86nc9tgm7x0n): the builder fixes them now, in the same run. See tracker/tree-gate.ts.
+  if (task.state !== 'validating') {
+    const uncommitted = uncommittedFiles(root);
+    if (uncommitted && uncommitted.length > 0) {
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: ${uncommitted.length} file(s) under ${root} not committed:\n` +
+          uncommitted.map(f => `  ${f}`).join('\n'),
+        'Commit them (or revert ones that are not this task), then re-send complete.',
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+    }
+    const typecheck = typecheckFailure(root, CHECK_TIMEOUT_MS);
+    if (typecheck) {
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: folder's typecheck (\`npm run typecheck\`) exited ${typecheck.exitCode ?? 'without code'}:\n  ${typecheck.firstError}`,
+        'Fix it, commit, then re-send complete.',
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+    }
+  }
   // WHERE it runs is decided for it — see checkspace.ts. An ordinary check runs in a private copy
   // of the tree, so a worker editing the real one cannot turn its own half-finished state into a
   // red that means nothing; a check that reaches outside (docker, a port, a database) runs in the
@@ -7276,11 +7301,20 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // that would fail, in a change that does not touch the tests those commands run, has already
   // been judged by the machine — see tracker/skip-validation.ts for why that and only that skips
   // the lane. Never consulted on the validator's own verdict: that IS the second pass.
+  // Since the task's earliest known moment of work — its first log entry or this run's start — so
+  // a test committed by an earlier run of a resumed task still counts.
+  const workSince = [
+    ...(task.started_at ? [msOf(task.started_at)] : []),
+    ...[(task.work_log ?? [])[0]?.match(/^\[([^\]]+)\]/)?.[1]]
+      .map(t => (t ? Date.parse(t) : Number.NaN))
+      .filter(ms => !Number.isNaN(ms)),
+  ];
   const skip = isValidationVerdict
     ? null
     : skipValidation(
         criteria.map((_, i) => verified.get(i + 1)?.checked),
-        changedFiles(root),
+        // A second earlier: git's commit dates are whole seconds.
+        changedFiles(root, workSince.length > 0 ? new Date(Math.min(...workSince) - 1000) : undefined),
       );
   // THE TREE, AS IT STANDS FOR THIS CLAIM. Taken on both completions: the builder's is stored on
   // the row and the validator's is compared against it, so the receipt can say whether the second

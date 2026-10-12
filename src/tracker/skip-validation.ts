@@ -90,12 +90,21 @@ function ask(cmd: string, args: string[], cwd: string): null | string {
  * It is the working copy, not a per-task diff: the tracker records no file ownership, and with the
  * lanes running in parallel the working copy is a SUPERSET of what this task touched. A superset
  * is the safe direction — it can only send a task to a validator that might have skipped it.
+ *
+ * `since` adds every file of every commit made after it: a builder's `complete` is refused while
+ * work is uncommitted (tracker/tree-gate.ts), so by then the working copy is clean and the task's
+ * own test, if it wrote one, is in a commit. Commits by other lanes in that window widen the
+ * superset, the same safe direction.
  */
-export function changedFiles(root: string): null | string[] {
+export function changedFiles(root: string, since?: Date): null | string[] {
   const tracked = ask('git', ['diff', '--name-only', 'HEAD'], root);
   if (tracked === null) return null;
   const untracked = ask('git', ['ls-files', '--others', '--exclude-standard'], root) ?? '';
-  return [...lines(tracked), ...lines(untracked)];
+  const committed = since
+    ? ask('git', ['log', `--since=${since.toISOString()}`, '--name-only', '--format='], root)
+    : '';
+  if (committed === null) return null;
+  return [...new Set([...lines(tracked), ...lines(untracked), ...lines(committed)])];
 }
 
 function lines(out: string): string[] {

@@ -12,8 +12,8 @@ import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
 /**
- * The skip rule where it actually fires: a completion in a real repo, routed by what the working
- * copy shows. The two cases are the rule's two halves — a change that only moved source lands
+ * The skip rule where it actually fires: a completion in a real repo, routed by what the task
+ * committed — `complete` refuses uncommitted work, so each case commits after `start`. The two cases are the rule's two halves — a change that only moved source lands
  * done, and the same change with a test file in it goes to a validator.
  */
 
@@ -25,6 +25,12 @@ execFileSync('git', ['config', 'user.name', 'test'], { cwd: ROOT });
 writeFileSync(join(ROOT, 'thing.ts'), 'export const a = 1;\n');
 execFileSync('git', ['add', '.'], { cwd: ROOT });
 execFileSync('git', ['commit', '-qm', 'base'], { cwd: ROOT });
+const BASE = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+
+function commit(): void {
+  execFileSync('git', ['add', '.'], { cwd: ROOT });
+  execFileSync('git', ['commit', '-qm', 'work'], { cwd: ROOT });
+}
 
 afterAll(() => {
   rmSync(ROOT, { recursive: true, force: true });
@@ -75,8 +81,8 @@ describe('the skip-the-validator rule, end to end', () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    // Each case sets its own working copy, so the rule is decided on what THIS test changed.
-    execFileSync('git', ['checkout', '-q', '--', '.'], { cwd: ROOT });
+    // Each case starts from the base commit, so the rule is decided on what THIS test changed.
+    execFileSync('git', ['reset', '-q', '--hard', BASE], { cwd: ROOT });
     execFileSync('git', ['clean', '-qfd'], { cwd: ROOT });
   });
 
@@ -90,6 +96,7 @@ describe('the skip-the-validator rule, end to end', () => {
     const task = await seedTask(db);
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
+    commit();
     const { out } = await step(db, complete(sid));
     expect(await stateOf(db, task)).toBe('done');
     expect(out.join('\n')).toContain('DONE without validator');
@@ -101,6 +108,7 @@ describe('the skip-the-validator rule, end to end', () => {
     const task = await seedTask(db);
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
+    commit();
     const { out } = await step(db, complete(sid));
     expect(await stateOf(db, task)).toBe('validating');
     expect(out.join('\n')).toContain('AWAITING VALIDATION');
@@ -111,6 +119,7 @@ describe('the skip-the-validator rule, end to end', () => {
     const task = await seedTask(db);
     const sid = shortId(task.id);
     await step(db, { page: 'start', task: sid });
+    commit();
     await step(db, complete(sid));
     const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
     expect(rows?.[0]?.dx_notes ?? '').toContain('Validation SKIPPED:');
