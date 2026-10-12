@@ -110,6 +110,7 @@ import {
   insertNote,
   listAcknowledgedNotes,
   listAnsweredUnacknowledgedNotes,
+  listOpenNotesForTask,
   listPendingNotes,
   listUnreportedAnsweredNotes,
   markNotesReported,
@@ -1318,7 +1319,7 @@ const PAGE_FIELDS = {
     'topicId',
     'escalate',
   ],
-  'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge'],
+  'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge', 'confirm'],
   'discovery': ['task', 'text'],
   'state': ['task', 'to', 'fromUser'],
   'reject': ['task', 'acGaps', 'reason'],
@@ -8513,6 +8514,26 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
         '{"help":"note"} = accumulate-and-report Claude-owed answers.',
       );
     taskId = task.id;
+    // One ask, one note: a rephrased repeat of an ask already on the user's board would land as
+    // a second Answers-tab entry answering the same thing (task u8alffegotos3xqovmsx).
+    const open = await listOpenNotesForTask(db, task.id);
+    const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+    const same = open.find(n => norm(n.ask) === norm(state.ask!));
+    if (same || (open.length > 0 && state.confirm !== true)) {
+      const sid = shortId(task.id);
+      const listed = open
+        .map(n => `[${shortId(n.id)}] ${n.answer === undefined ? 'unanswered' : 'answered'}: ${n.ask}`)
+        .join('\n    ');
+      return promptError(
+        { page: 'note', task: sid, ask: state.ask },
+        same
+          ? `same ask already on user's board as note [${shortId(same.id)}] — not added.`
+          : `${sid} already has note(s) on user's board — not added:\n    ${listed}`,
+        'Same ask reworded? Unanswered note: answer it, {"page":"note","noteId":"<id>","answer":"..."}. Answered note: already on their Answers tab, nothing to add.' +
+          (same ? '' : ' Genuinely different ask? Re-send with "confirm": true.'),
+        '{"help":"note"} = accumulate-and-report Claude-owed answers.',
+      );
+    }
   }
   const note = await insertNote(db, { ask: state.ask, answer: state.answer, task: taskId });
   console.log(
@@ -14613,6 +14634,8 @@ const HELP_TOPICS: Record<string, string> = {
     'INVERSE of {"page":"question"} (decision Claude needs FROM user). "ask": "<what they\n' +
     'asked>", optional "answer": "<your answer>" (address it right away — preferred) and optional\n' +
     '"task": "<short-id>" for context. Answer later with "noteId": "<id>" and "answer": "...".\n' +
+    'One ask, one note: task already holding note on user\'s board refuses new one (lists it);\n' +
+    'same ask reworded = answer existing one. Genuinely different ask: add "confirm": true.\n' +
     'THIS IS THE ROUTE FOR A REPLY THAT HAS TO REACH THEM: an answered note sits on the user\'s\n' +
     'Answers tab until they acknowledge it. A reply written to dx_notes through {"page":"enrich"}\n' +
     'is context for agents — the user never opens it, so an answer left there never arrives.\n' +

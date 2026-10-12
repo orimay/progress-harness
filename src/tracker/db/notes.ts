@@ -133,6 +133,18 @@ export async function listAnsweredUnacknowledgedNotes(db: Surreal): Promise<Clau
   return rows ?? [];
 }
 
+/** Notes on `task` still on the user's board — pending, or answered and not acknowledged. */
+export async function listOpenNotesForTask(
+  db: Surreal,
+  task: RecordId<'task'>,
+): Promise<ClaudeNoteRecord[]> {
+  const [rows] = await db.query<[ClaudeNoteRecord[]]>(
+    'SELECT * FROM claude_note WHERE task = $task AND acknowledged_at = NONE ORDER BY created_at, id',
+    { task },
+  );
+  return rows ?? [];
+}
+
 /** Everything the user has already acknowledged — off the board, still readable. */
 export async function listAcknowledgedNotes(db: Surreal): Promise<ClaudeNoteRecord[]> {
   const [rows] = await db.query<[ClaudeNoteRecord[]]>(
