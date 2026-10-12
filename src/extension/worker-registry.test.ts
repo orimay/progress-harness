@@ -330,6 +330,26 @@ describe('the process snapshot activation sweeps on', () => {
     // Not in the ps that ran: answered live, so the parent of this test reads as running.
     expect(snap.alive?.(process.ppid)).toBe(true);
   });
+
+  it('asks each pid on its own when the one ps times out, never reading a live pid as gone', async () => {
+    seed([foreign({ pid: process.pid, host: 99_999 })]);
+    // What execFile rejects with when its timeout kills `ps`: no numeric exit code, no output.
+    const timedOut = Object.assign(new Error('ps timed out'), { killed: true, code: null, stdout: '' });
+    const snap = await processSnapshot([file], () => Promise.reject(timedOut));
+    expect(snap.alive?.(process.pid)).toBe(true);
+    expect(snap.alive?.(99_999)).toBe(false);
+  });
+
+  it('still reads a listed pid as gone when ps exits non-zero for it', async () => {
+    seed([foreign({ pid: process.pid, host: 99_999 })]);
+    const goneOne = Object.assign(new Error('exit 1'), {
+      code: 1,
+      stdout: `${process.pid} node test\n`,
+    });
+    const snap = await processSnapshot([file], () => Promise.reject(goneOne));
+    expect(snap.commandOf?.(process.pid)).toBe('node test');
+    expect(snap.alive?.(99_999)).toBe(false);
+  });
 });
 
 describe('the signal the reaper sends', () => {

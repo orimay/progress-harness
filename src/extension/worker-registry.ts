@@ -591,26 +591,35 @@ function parsePs(out: string, commands: Map<number, string>): void {
  * block (harness.log, 2026-10-10). Activation sweeps both registries four times (adopt, holds,
  * reap, judges) on this one answer. A worker signalled during the sweeps still reads alive here, so
  * it is kept as `stoppedAt` until a later sweep finds it gone. A pid first listed after the `ps` ran
- * (another window claimed a worker meanwhile) is asked about on its own, never read as gone.
+ * (another window claimed a worker meanwhile) is asked about on its own, never read as gone. So is
+ * every pid when the `ps` itself failed (timed out under load, or did not spawn): its empty output
+ * says nothing about which pids run.
  */
-export async function processSnapshot(files: string[]): Promise<Pick<ReapDeps, 'alive' | 'commandOf'>> {
+export async function processSnapshot(
+  files: string[],
+  ps: (pidList: string) => Promise<string> = async pidList =>
+    (await promisify(execFile)('ps', ['-o', 'pid=,command=', '-p', pidList], {
+      encoding: 'utf8',
+      timeout: 2000,
+    })).stdout,
+): Promise<Pick<ReapDeps, 'alive' | 'commandOf'>> {
   const pids = registryPids(files);
   const live = new Map<number, string>();
+  let answered = true;
   if (pids.length > 0) {
     let out = '';
     try {
-      out = (await promisify(execFile)('ps', ['-o', 'pid=,command=', '-p', pids.join(',')], {
-        encoding: 'utf8',
-        timeout: 2000,
-      })).stdout;
+      out = await ps(pids.join(','));
     } catch (err) {
-      // `ps` exits non-zero when any listed pid is gone, yet still prints the live ones.
-      const stdout = (err as { stdout?: unknown }).stdout;
-      out = typeof stdout === 'string' ? stdout : '';
+      // `ps` exits non-zero when any listed pid is gone, yet still prints the live ones. Any other
+      // failure (killed on timeout, spawn error) has no numeric exit code and answers nothing.
+      const { code, stdout } = err as { code?: unknown; stdout?: unknown };
+      answered = typeof code === 'number';
+      out = answered && typeof stdout === 'string' ? stdout : '';
     }
     parsePs(out, live);
   }
-  const asked = new Set(pids);
+  const asked = new Set(answered ? pids : []);
   const commandOf = (pid: number) => (asked.has(pid) ? live.get(pid) : liveCommand(pid));
   return { alive: pid => commandOf(pid) !== undefined, commandOf };
 }
