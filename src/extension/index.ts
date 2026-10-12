@@ -1455,11 +1455,11 @@ async function runIntent(
         .then(queueSnapshotPush)
         .then(() => sendGuidance(sender));
     case 'editGuidance':
-      return editGuidanceEntry(msg.entryId, msg.tags, msg.text).then(() => sendGuidance(sender));
+      return editGuidanceEntry(msg.entryId, msg.tags, msg.text, msg.rule).then(() => sendGuidance(sender));
     case 'renameGuidanceTag':
       return renameGuidanceTagIn(msg.from, msg.to).then(() => sendGuidance(sender));
     case 'addGuidanceRule':
-      return addGuidanceRuleUnder(msg.tag, msg.text).then(() => sendGuidance(sender));
+      return addGuidanceRuleUnder(msg.tag, msg.text, msg.rule).then(() => sendGuidance(sender));
     case 'lookAgain':
       return lookAgain(s, msg.role);
     case 'moveTask':
@@ -1703,8 +1703,8 @@ async function regenerateGuidance(
   });
 }
 
-async function editGuidanceEntry(entryId: string, tags: string[], text: string): Promise<void> {
-  await editGuidance(await connectGuide(), entryId, tags, text);
+async function editGuidanceEntry(entryId: string, tags: string[], text: string, rule: string): Promise<void> {
+  await editGuidance(await connectGuide(), entryId, tags, text, rule);
   activeSession().activity.record({ kind: 'system', text: `you edited guidance entry ${entryId}` });
 }
 
@@ -1716,8 +1716,8 @@ async function renameGuidanceTagIn(from: string, to: string): Promise<void> {
   });
 }
 
-async function addGuidanceRuleUnder(tag: string, text: string): Promise<void> {
-  await addGuidanceRule(await connectGuide(), tag, text);
+async function addGuidanceRuleUnder(tag: string, text: string, rule: string): Promise<void> {
+  await addGuidanceRule(await connectGuide(), tag, text, rule);
   activeSession().activity.record({
     kind: 'system',
     text: `you added a guidance rule under ${tag}`,

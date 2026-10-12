@@ -85,7 +85,7 @@ describe('guidance split from one message', () => {
 
   it('throws the refusal of a direct edit, for the tab to show', async () => {
     const { entry } = await addTopicEntry(db, { tags: ['test'], text: 'Tests are black-box\nOnly observable behaviour.' });
-    await expect(editGuidance(db, shortId(entry.id), ['tdd'], entry.text)).rejects.toThrow(
+    await expect(editGuidance(db, shortId(entry.id), ['tdd'], entry.text, 'Test only behaviour.')).rejects.toThrow(
       'Not saved: "tdd" is the same subject as the existing tag "test" — reuse it.',
     );
   });
@@ -110,14 +110,15 @@ describe('a tag the user manages from the tab', () => {
 
   it('files a rule straight under it, no triage, a title alone being a whole rule, and refuses an empty one', async () => {
     await addTopicEntry(db, { tags: ['phone-app/ui'], text: 'Thumb reach\nPrimary controls sit low.' });
-    await addGuidanceRule(db, 'phone-app/ui', 'Dark mode first\nEvery screen is designed dark.');
-    await addGuidanceRule(db, 'phone-app/ui', 'Title only');
-    expect((await readGuidanceEntries(db)).map(e => [e.tags, e.text])).toEqual([
-      [['phone-app/ui'], 'Thumb reach\nPrimary controls sit low.'],
-      [['phone-app/ui'], 'Dark mode first\nEvery screen is designed dark.'],
-      [['phone-app/ui'], 'Title only'],
+    await addGuidanceRule(db, 'phone-app/ui', 'Dark mode first\nEvery screen is designed dark.', 'Design every screen dark.');
+    await addGuidanceRule(db, 'phone-app/ui', 'Title only', 'Do the title.');
+    expect((await readGuidanceEntries(db)).map(e => [e.tags, e.text, e.rule])).toEqual([
+      [['phone-app/ui'], 'Thumb reach\nPrimary controls sit low.', undefined],
+      [['phone-app/ui'], 'Dark mode first\nEvery screen is designed dark.', 'Design every screen dark.'],
+      [['phone-app/ui'], 'Title only', 'Do the title.'],
     ]);
     expect(await listUnprocessedMessages(db)).toEqual([]);
-    await expect(addGuidanceRule(db, 'phone-app/ui', ' ')).rejects.toThrow('Not added: the rule text is empty.');
+    await expect(addGuidanceRule(db, 'phone-app/ui', ' ', 'x')).rejects.toThrow('Not added: the rule text is empty.');
+    await expect(addGuidanceRule(db, 'phone-app/ui', 'No brief', ' ')).rejects.toThrow('Not added: no "rule" given');
   });
 });

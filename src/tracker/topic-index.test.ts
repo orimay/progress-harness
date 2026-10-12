@@ -66,7 +66,7 @@ describe('AC1 — context is authored and read back under a tag, independent of 
     const [before] = await db.query<[unknown[]]>('SELECT * FROM task');
     expect(before).toEqual([]);
 
-    const write = await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
+    const write = await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
     expect(write.code).toBe(0);
 
     const read = await step({ page: 'topic', tag: UI_TAG });
@@ -82,7 +82,7 @@ describe('AC1 — context is authored and read back under a tag, independent of 
 
   it('keeps a multi-line entry verbatim — every line, in order, untouched', async () => {
     const rule = "Two rules:\n  · never guess the user's intent\n  · say `why`, not just what";
-    await step({ page: 'topic', tag: 'tracker/prose', text: rule });
+    await step({ page: 'topic', tag: 'tracker/prose', text: rule, rule: 'Follow it.' });
     const titles = await step({ page: 'topic', tag: 'tracker/prose' });
     const handle = handleOf(titles.out, 'Two rules:');
     const { out } = await step({ page: 'topic', tag: 'tracker/prose', topicIds: [handle] });
@@ -96,7 +96,7 @@ describe('AC1 — context is authored and read back under a tag, independent of 
       { title: 'style the settings screen', summary: 'settings screen', verify: 'it looks right' },
       { embedding: ZERO_EMBEDDING },
     );
-    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
+    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
     await db.query('DELETE $id', { id: task.id });
 
     const { out } = await step({ page: 'topic', tag: UI_TAG });
@@ -104,7 +104,7 @@ describe('AC1 — context is authored and read back under a tag, independent of 
   });
 
   it('files under a tag spelled exactly as tasks spell it — no re-casing, no re-punctuation', async () => {
-    await step({ page: 'topic', tag: '  Mobile-App/UI  ', text: UI_TEXT });
+    await step({ page: 'topic', tag: '  Mobile-App/UI  ', text: UI_TEXT, rule: 'Follow it.' });
     const entries = await listAllTopicEntries(db);
     // Trimmed (the shell and the author both add whitespace), never otherwise rewritten: the key
     // has to match `TaskRecord.tags`, which retag/capture/triage store verbatim.
@@ -114,9 +114,9 @@ describe('AC1 — context is authored and read back under a tag, independent of 
 
 describe('AC2 — the index enumerates itself', () => {
   it('lists every tag that has context, with how much each carries', async () => {
-    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
-    await step({ page: 'topic', tag: UI_TAG, text: 'Touch targets are at least 44px.' });
-    await step({ page: 'topic', tag: 'tracker/prose', text: 'Every word earns its place.' });
+    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
+    await step({ page: 'topic', tag: UI_TAG, text: 'Touch targets are at least 44px.', rule: 'Follow it.' });
+    await step({ page: 'topic', tag: 'tracker/prose', text: 'Every word earns its place.', rule: 'Follow it.' });
 
     const { code, out } = await step({ page: 'topic' });
     expect(code).toBe(0);
@@ -141,9 +141,9 @@ describe('AC2 — the index enumerates itself', () => {
 
 describe('AC3 — a wrong entry is removable by its handle', () => {
   it('previews without writing, then removes only the named entry on confirm', async () => {
-    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
+    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
     const wrong = 'Ship it ugly, nobody looks at settings.';
-    const written = await step({ page: 'topic', tag: UI_TAG, text: wrong });
+    const written = await step({ page: 'topic', tag: UI_TAG, text: wrong, rule: 'Follow it.' });
     const handle = handleOf(await readTag(UI_TAG), wrong);
     expect(written.code).toBe(0);
 
@@ -167,7 +167,7 @@ describe('AC3 — a wrong entry is removable by its handle', () => {
   });
 
   it('refuses "clear" with no handle rather than clearing a whole tag by accident', async () => {
-    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
+    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
     const { code, out } = await step({ page: 'topic', clear: true });
     expect(code).toBe(1);
     expect(out).toContain('no entry named');
@@ -177,9 +177,9 @@ describe('AC3 — a wrong entry is removable by its handle', () => {
 
 describe('writing appends — it never overwrites and never doubles', () => {
   it('keeps both entries when a second rule is filed under the same tag', async () => {
-    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
+    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
     const second = 'Prefer a real empty state over a spinner.';
-    await step({ page: 'topic', tag: UI_TAG, text: second });
+    await step({ page: 'topic', tag: UI_TAG, text: second, rule: 'Follow it.' });
 
     const out = await readTag(UI_TAG);
     expect(out).toContain(UI_TEXT);
@@ -189,15 +189,15 @@ describe('writing appends — it never overwrites and never doubles', () => {
   });
 
   it('writes nothing twice when the identical text is re-sent (a retrying agent)', async () => {
-    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
-    const again = await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT });
+    await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
+    const again = await step({ page: 'topic', tag: UI_TAG, text: UI_TEXT, rule: 'Follow it.' });
     expect(again.out).toContain('already filed');
     expect(await listAllTopicEntries(db)).toHaveLength(1);
   });
 
   it('refuses a twin of an existing tag, filing nothing, and names the tag to reuse', async () => {
-    await step({ page: 'topic', tag: 'test', text: 'Run the suite before completing.' });
-    const twin = await step({ page: 'topic', tag: 'tdd', text: 'Name each spec after its AC.' });
+    await step({ page: 'topic', tag: 'test', text: 'Run the suite before completing.', rule: 'Follow it.' });
+    const twin = await step({ page: 'topic', tag: 'tdd', text: 'Name each spec after its AC.', rule: 'Follow it.' });
     expect(twin.code).not.toBe(0);
     expect(twin.out).toContain('the same subject as the existing tag "test"');
     expect(await listAllTopicEntries(db)).toHaveLength(1);
@@ -221,7 +221,7 @@ describe('the page is reachable the way every other page is', () => {
     const { code, out } = await step({ page: 'topic', tag: UI_TAG, note: 'wrong page' });
     expect(code).toBe(1);
     expect(out).toContain('the "topic" page does not accept "note"');
-    expect(out).toContain('"topic" accepts: tag, text, topicId, clear, confirm');
+    expect(out).toContain('"topic" accepts: tag, text, rule, topicId, clear, confirm');
     // Refused at the door, so the tag it names is untouched.
     expect(await listAllTopicEntries(db)).toHaveLength(0);
   });
@@ -238,7 +238,7 @@ describe('two-step lookup — a tag read lists titles, a follow-up loads the cho
   const THIRD = 'One idea per sentence';
 
   async function fileThree(): Promise<Record<string, string>> {
-    for (const text of [FIRST, SECOND, THIRD]) await step({ page: 'topic', tag: TAG, text });
+    for (const text of [FIRST, SECOND, THIRD]) await step({ page: 'topic', tag: TAG, text, rule: 'Follow it.' });
     const { out } = await step({ page: 'topic', tag: TAG });
     return {
       first: handleOf(out, 'Plain words only'),
@@ -272,7 +272,7 @@ describe('two-step lookup — a tag read lists titles, a follow-up loads the cho
 
   it('refuses an id that is unknown or filed under another tag, loading nothing', async () => {
     const ids = await fileThree();
-    await step({ page: 'topic', tag: 'other/subject', text: 'Elsewhere' });
+    await step({ page: 'topic', tag: 'other/subject', text: 'Elsewhere', rule: 'Follow it.' });
     const other = handleOf((await step({ page: 'topic', tag: 'other/subject' })).out, 'Elsewhere');
 
     const unknown = await step({ page: 'topic', tag: TAG, topicIds: [ids.first, 'tzzzzzz'] });

@@ -52,7 +52,7 @@ async function triageRule(msgSid: string, rule: { tags: string[]; text: string }
     acs: [],
     no_work: true,
     reason: 'standing rule, filed to the topic index',
-    rule,
+    rule: Array.isArray(rule) ? rule.map(r => ({ rule: 'Follow it.', ...r })) : { rule: 'Follow it.', ...rule },
   });
 }
 
@@ -217,8 +217,8 @@ describe('guidance the user wrote on the Harness Guidance tab', () => {
 
 describe('entries split from one guidance message stay linked to it', () => {
   const RULES = [
-    { tags: ['test'], text: 'Tests are black-box only\nAssert what a caller observes, never internals.' },
-    { tags: ['a11y'], text: 'Every button has a label\nAn icon-only button carries an accessible name.' },
+    { tags: ['test'], text: 'Tests are black-box only\nAssert what a caller observes, never internals.', rule: 'Assert only what a caller observes.' },
+    { tags: ['a11y'], text: 'Every button has a label\nAn icon-only button carries an accessible name.', rule: 'Give every button an accessible name.' },
   ];
 
   /** Files RULES from one guidance message, the way a triage worker does, and returns it. */

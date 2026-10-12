@@ -25,7 +25,7 @@ async function step(payload: Record<string, unknown>): Promise<{ code: number; o
 }
 
 const fileRule = (tag: string) =>
-  step({ page: 'topic', tag, text: `Rule under ${tag}`, tagDescriptions: { [tag]: `about ${tag}` } });
+  step({ page: 'topic', tag, text: `Rule under ${tag}`, rule: 'Follow it.', tagDescriptions: { [tag]: `about ${tag}` } });
 
 beforeEach(async () => {
   ({ db } = await createMemDb());

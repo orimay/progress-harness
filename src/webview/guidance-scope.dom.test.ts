@@ -225,16 +225,23 @@ describe('scope on the Guidance tab', () => {
       expect(posted.at(-1)).toMatchObject({ type: 'editGuidance', text: 'We strive for the best UI ever possible' });
     });
 
-    it('a new rule under a tag needs only its title', async () => {
+    it('a new rule under a tag needs only its title and brief line', async () => {
       const group = within(screen.getByRole('list', { name: 'Guidance by tag' }))
         .getAllByRole('listitem')
         .find(li => li.getAttribute('data-guidance-tag') === 'checks')!;
       await fireEvent.click(within(group).getByRole('button', { name: 'Add rule' }));
       await fireEvent.update(within(group).getByLabelText('New rule title'), 'Checks are reproducible');
       const add = within(group).getByRole('button', { name: 'Add rule' }) as HTMLButtonElement;
+      expect(add.disabled).toBe(true);
+      await fireEvent.update(within(group).getByLabelText('Brief line'), 'Make every check rerunnable.');
       expect(add.disabled).toBe(false);
       await fireEvent.click(add);
-      expect(posted.at(-1)).toMatchObject({ type: 'addGuidanceRule', tag: 'checks', text: 'Checks are reproducible' });
+      expect(posted.at(-1)).toMatchObject({
+        type: 'addGuidanceRule',
+        tag: 'checks',
+        text: 'Checks are reproducible',
+        rule: 'Make every check rerunnable.',
+      });
     });
 
     it('a title-only rule is listed with its title and no body', async () => {

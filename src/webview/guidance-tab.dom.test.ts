@@ -332,11 +332,13 @@ describe('the Guidance tab', () => {
       await fireEvent.click(within(group()).getByRole('button', { name: 'Add rule' }));
       await fireEvent.update(within(group()).getByLabelText('New rule title'), 'Dark mode first');
       await fireEvent.update(within(group()).getByLabelText('New rule'), 'Every screen is designed dark.');
+      await fireEvent.update(within(group()).getByLabelText('Brief line'), 'Design every screen dark.');
       await fireEvent.click(within(group()).getByRole('button', { name: 'Add rule' }));
       expect(posted.at(-1)).toMatchObject({
         type: 'addGuidanceRule',
         tag: 'phone-app/ui',
         text: 'Dark mode first\nEvery screen is designed dark.',
+        rule: 'Design every screen dark.',
       });
     });
 

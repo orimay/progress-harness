@@ -13,6 +13,7 @@ import {
   normalizeTopicTag,
   pickRuleTag,
   regenerateGuidance,
+  ruleLineProblem,
   ruleTextProblem,
 } from '../tracker/db/topics.ts';
 
@@ -40,14 +41,21 @@ export async function readGuidanceEntries(db: Surreal): Promise<BoardGuidanceEnt
       id: shortId(e.id),
       tags: e.tags,
       text: e.text,
+      ...(e.rule ? { rule: e.rule } : {}),
       ...(e.source && text !== undefined ? { source: { id: shortId(e.source), text } } : {}),
     };
   });
 }
 
 /** Edit ONE entry directly. Throws the tracker's refusal, which the tab shows inline. */
-export async function editGuidance(db: Surreal, entryId: string, tags: string[], text: string): Promise<void> {
-  const result = await editTopicEntry(db, new RecordId('topic', entryId.replace(/^topic:/, '')), { tags, text });
+export async function editGuidance(
+  db: Surreal,
+  entryId: string,
+  tags: string[],
+  text: string,
+  rule: string,
+): Promise<void> {
+  const result = await editTopicEntry(db, new RecordId('topic', entryId.replace(/^topic:/, '')), { tags, text, rule });
   if ('refused' in result) throw new Error(`Not saved: ${result.refused}`);
 }
 
@@ -78,10 +86,10 @@ export async function renameGuidanceTag(db: Surreal, from: string, to: string): 
 }
 
 /** File the user's own rule under `tag`, no triage. Throws the tracker's refusal of the text. */
-export async function addGuidanceRule(db: Surreal, tag: string, text: string): Promise<void> {
-  const problem = ruleTextProblem(text);
+export async function addGuidanceRule(db: Surreal, tag: string, text: string, rule: string): Promise<void> {
+  const problem = ruleTextProblem(text) ?? ruleLineProblem(rule);
   if (problem) throw new Error(`Not added: ${problem}`);
   const picked = pickRuleTag(tag, (await listTopicTags(db)).map(t => t.tag), await tagAliases(db));
   if ('refused' in picked) throw new Error(`Not added: ${picked.refused}`);
-  await addTopicEntry(db, { tags: [picked.tag], text: text.trim() });
+  await addTopicEntry(db, { tags: [picked.tag], text: text.trim(), rule });
 }

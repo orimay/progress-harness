@@ -629,14 +629,14 @@ export type WebviewIntentBody =
   | { type: 'regenerateGuidance'; messageId: string; text: string }
   /** The user's direct edit of ONE entry's tags and text, no triage. A refused tag or title fails
    *  the intent with the tracker's reason. Answered by a fresh `guidance` frame. */
-  | { type: 'editGuidance'; entryId: string; tags: string[]; text: string }
+  | { type: 'editGuidance'; entryId: string; tags: string[]; text: string; rule: string }
   /** Move every entry filed under tag `from` to tag `to`, held to the checks triage coins tags by.
    *  A refused name fails the intent with the tracker's reason. Answered by a fresh `guidance` frame. */
   | { type: 'renameGuidanceTag'; from: string; to: string }
   /** The user's own rule filed straight under `tag`, no triage: `text` is the title line, then the
    *  rule. A refused text fails the intent with the tracker's reason. Answered by a fresh `guidance`
    *  frame. */
-  | { type: 'addGuidanceRule'; tag: string; text: string }
+  | { type: 'addGuidanceRule'; tag: string; text: string; rule: string }
   | { type: 'lookAgain'; role: WorkerRole }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
   | ({
@@ -1470,6 +1470,8 @@ export interface BoardGuidanceEntry {
   tags: string[];
   /** The whole rule: its first non-blank line is the title. */
   text: string;
+  /** The one line every task brief prints under the title. Absent only on entries filed before it existed. */
+  rule?: string;
   /** The guidance message triage split it from — its short id and the user's original words.
    *  Absent on entries filed any other way. */
   source?: { id: string; text: string };

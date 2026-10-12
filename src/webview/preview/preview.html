@@ -38,7 +38,7 @@
             answerGuidance(m);
           }
           if (m.type === 'addGuidanceRule') {
-            GUIDANCE.push({ id: `tadd${GUIDANCE.length}`, tags: [m.tag], text: m.text });
+            GUIDANCE.push({ id: `tadd${GUIDANCE.length}`, tags: [m.tag], text: m.text, rule: m.rule });
             answerGuidance(m);
           }
         },

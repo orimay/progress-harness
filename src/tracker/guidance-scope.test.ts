@@ -185,7 +185,7 @@ describe('scope picked on the Guidance tab', () => {
       acs: [],
       no_work: true,
       reason: 'standing guidance, filed to the topic index',
-      rule: { tags: ['checks'], text: 'Rerun every check\nValidators rerun every check they are shown.' },
+      rule: { tags: ['checks'], text: 'Rerun every check\nValidators rerun every check they are shown.', rule: 'Rerun every check.' },
     });
     const [filed] = await listTopicEntriesFromSource(db, message.id);
     expect(filed.tags).toEqual(expect.arrayContaining(['checks', 'lane/validate']));
@@ -211,21 +211,21 @@ describe('moment rules land on the moment scope (at9608tsqu7dvy6c9eo9)', () => {
     const message = await captureGuidance(db, 'commit leftovers before starting, commit your work before completing');
     const sid = shortId(message.id);
 
-    const split = await triageRule(sid, [{ tags: ['moment', 'start'], text: START_RULE }]);
+    const split = await triageRule(sid, [{ tags: ['moment', 'start'], text: START_RULE, rule: 'Commit first.' }]);
     expect(split.code).not.toBe(0);
     expect(split.out).toContain('"moment/start"');
     expect(split.out).toContain('"moment/end"');
     expect(await listTopicEntriesFromSource(db, message.id)).toEqual([]);
 
-    const ended = await triageRule(sid, [{ tags: ['end'], text: END_RULE }]);
+    const ended = await triageRule(sid, [{ tags: ['end'], text: END_RULE, rule: 'Commit first.' }]);
     expect(ended.code).not.toBe(0);
     expect(ended.out).toContain('scope the rule "moment/end"');
 
     expect(
       (
         await triageRule(sid, [
-          { tags: ['moment/start'], text: START_RULE },
-          { tags: ['moment/end'], text: END_RULE },
+          { tags: ['moment/start'], text: START_RULE, rule: 'Commit first.' },
+          { tags: ['moment/end'], text: END_RULE, rule: 'Commit first.' },
         ])
       ).code,
     ).toBe(0);
@@ -234,7 +234,7 @@ describe('moment rules land on the moment scope (at9608tsqu7dvy6c9eo9)', () => {
   });
 
   it('the topic page refuses "moment" + "end" too', async () => {
-    const page = await step({ page: 'topic', tags: ['moment', 'end'], text: END_RULE });
+    const page = await step({ page: 'topic', tags: ['moment', 'end'], text: END_RULE, rule: 'Commit first.' });
     expect(page.code).not.toBe(0);
     expect(page.out).toContain('"moment/start"');
     expect(page.out).toContain('"moment/end"');

@@ -124,13 +124,13 @@ describe('a new tag needs a description', () => {
   });
 
   it('topic refuses filing under an undescribed new tag, files it described, and takes an existing tag bare', async () => {
-    expectRefused(await step({ page: 'topic', tag: 'surreal', text: 'Rule one' }), 'surreal');
+    expectRefused(await step({ page: 'topic', tag: 'surreal', text: 'Rule one', rule: 'Follow it.' }), 'surreal');
     expect(await listTopicTags(db)).toEqual([]);
 
-    await step({ page: 'topic', tag: 'surreal', text: 'Rule one', tagDescriptions: { surreal: 'the SurrealDB store' } });
+    await step({ page: 'topic', tag: 'surreal', text: 'Rule one', rule: 'Follow it.', tagDescriptions: { surreal: 'the SurrealDB store' } });
     expect((await listTagDescriptions(db)).surreal).toBe('the SurrealDB store');
 
-    expect((await step({ page: 'topic', tag: 'surreal', text: 'Rule two' })).out).toContain('✓ filed under');
+    expect((await step({ page: 'topic', tag: 'surreal', text: 'Rule two', rule: 'Follow it.' })).out).toContain('✓ filed under');
     expect((await listTopicTags(db)).find(t => t.tag === 'surreal')?.entries).toBe(2);
   });
 

@@ -188,6 +188,16 @@ export function ruleTextProblem(text: string): string | undefined {
   return undefined;
 }
 
+/** Why `rule` cannot be an entry's rule line, or `undefined` when it is one non-empty line. The
+ *  task brief prints it under the title, so it is stated by whoever files the entry — never guessed
+ *  from the body, whose first sentence is often background (`We strive for…`). */
+export function ruleLineProblem(rule: string | undefined): string | undefined {
+  if (rule === undefined || rule.trim() === '')
+    return 'no "rule" given — send "rule": "<one line: what to do>", the line every task brief prints under the title.';
+  if (rule.trim().includes('\n')) return '"rule" is one line — move the detail into "text".';
+  return undefined;
+}
+
 /** Trimmed, blanks dropped, each tag once, in the order given. */
 export function normalizeTopicTags(tags: readonly string[]): string[] {
   return [...new Set(tags.map(normalizeTopicTag))].filter(tag => tag !== '');
@@ -205,7 +215,7 @@ export function normalizeTopicTags(tags: readonly string[]): string[] {
  */
 export async function addTopicEntry(
   db: Surreal,
-  fields: { tags: readonly string[]; text: string; source?: RecordId<'message'> },
+  fields: { tags: readonly string[]; text: string; rule?: string; source?: RecordId<'message'> },
 ): Promise<{ entry: TopicRecord; created: boolean }> {
   const tags = normalizeTopicTags(fields.tags);
   if (tags.length === 0) throw new Error('addTopicEntry: no tag given');
@@ -216,11 +226,13 @@ export async function addTopicEntry(
   const duplicate = same?.[0];
   if (duplicate) {
     const missing = tags.filter(tag => !duplicate.tags.includes(tag));
-    if (missing.length === 0) return { entry: duplicate, created: false };
-    const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = array::union(tags, fn::tag_refs($missing))', {
-      id: duplicate.id,
-      missing,
-    });
+    // A refiling that states the rule line the old row lacks gives it one.
+    const rule = duplicate.rule === undefined ? fields.rule?.trim() : undefined;
+    if (missing.length === 0 && rule === undefined) return { entry: duplicate, created: false };
+    const [rows] = await db.query<[TopicRecord[]]>(
+      'UPDATE $id SET tags = array::union(tags, fn::tag_refs($missing)), rule = $rule ?? rule',
+      { id: duplicate.id, missing, rule },
+    );
     return { entry: rows?.[0] ?? duplicate, created: false };
   }
 
@@ -230,9 +242,9 @@ export async function addTopicEntry(
   const id = new RecordId('topic', newTopicId());
   const [, rows] = await db.query<[null, TopicRecord[]]>(
     `LET $last = (SELECT VALUE created_at FROM topic ORDER BY created_at DESC LIMIT 1)[0];
-     CREATE $id SET tags = fn::tag_refs($tags), text = $text, source = $source,
+     CREATE $id SET tags = fn::tag_refs($tags), text = $text, rule = $rule, source = $source,
        created_at = IF $last = NONE THEN time::now() ELSE array::max([time::now(), $last + 1ms]) END`,
-    { id, tags, text: fields.text, source: fields.source },
+    { id, tags, text: fields.text, rule: fields.rule?.trim(), source: fields.source },
   );
   const created = rows?.[0];
   if (!created) throw new Error('addTopicEntry: CREATE returned no row');
@@ -323,7 +335,7 @@ export async function listTopicEntriesFromSource(
 export async function editTopicEntry(
   db: Surreal,
   id: RecordId<'topic'>,
-  fields: { tags: readonly string[]; text: string },
+  fields: { tags: readonly string[]; text: string; rule?: string },
 ): Promise<{ entry: TopicRecord } | { refused: string }> {
   const asked = normalizeTopicTags(fields.tags);
   if (asked.length === 0) return { refused: 'give at least one tag.' };
@@ -338,11 +350,13 @@ export async function editTopicEntry(
   }
   const problem = ruleTextProblem(fields.text);
   if (problem) return { refused: problem };
-  const [rows] = await db.query<[TopicRecord[]]>('UPDATE $id SET tags = fn::tag_refs($tags), text = $text', {
-    id,
-    tags,
-    text: fields.text,
-  });
+  // An edit that leaves the rule line out keeps the stored one; one that sends it is held to it.
+  const ruleProblem = fields.rule === undefined ? undefined : ruleLineProblem(fields.rule);
+  if (ruleProblem) return { refused: ruleProblem };
+  const [rows] = await db.query<[TopicRecord[]]>(
+    'UPDATE $id SET tags = fn::tag_refs($tags), text = $text, rule = $rule ?? rule',
+    { id, tags, text: fields.text, rule: fields.rule?.trim() },
+  );
   const entry = rows?.[0];
   if (!entry) return { refused: `no entry ${String(id.id)} in the index.` };
   return { entry };

@@ -772,6 +772,9 @@ export interface TopicRecord {
   tags: string[];
   /** The context itself, exactly as authored — what a reader of this tag is told. */
   text: string;
+  /** The ONE line the task brief prints under the title — the rule itself, stated by whoever filed
+   *  the entry. Absent only on entries filed before it existed; the brief then prints the title alone. */
+  rule?: string;
   /** The guidance message triage split this entry from (user note dx25c50c). Every entry from one
    *  message carries the same one, which is what lets the Guidance tab show them together and
    *  regenerate them all from an adjusted message. Absent on entries filed any other way. */
@@ -1280,6 +1283,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD OVERWRITE     tags       ON topic TYPE array<record<tag>> ASSERT array::len($value) > 0;
   DEFINE FIELD IF NOT EXISTS text       ON topic TYPE string ASSERT string::len($value) > 0;
   DEFINE FIELD IF NOT EXISTS source     ON topic TYPE option<record<message>>;
+  DEFINE FIELD IF NOT EXISTS rule       ON topic TYPE option<string>;
   DEFINE FIELD OVERWRITE     created_at ON topic TYPE datetime VALUE $before OR $value OR time::now();
   DEFINE FIELD IF NOT EXISTS updated_at ON topic TYPE datetime VALUE time::now();
 

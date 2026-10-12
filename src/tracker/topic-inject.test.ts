@@ -79,8 +79,8 @@ describe('starting a task that carries a topic', () => {
     expect(out).toContain(UI_TEXT);
   });
 
-  it('prints title and rule sentence only, leaving the evidence out', async () => {
-    const entry = await addTopicEntry(db, { tags: [UI_TAG], text: RULE_TEXT });
+  it('prints title and stored rule only, leaving the evidence out', async () => {
+    const entry = await addTopicEntry(db, { tags: [UI_TAG], text: RULE_TEXT, rule: 'No screen merges without a dark variant.' });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
@@ -88,6 +88,16 @@ describe('starting a task that carries a topic', () => {
     expect(out).toContain('    No screen merges without a dark variant.');
     expect(out).not.toContain('three releases');
     expect(out).not.toContain('41 complaints');
+  });
+
+  it('prints the stored rule when the body opens with background, not the rule', async () => {
+    const text = 'Size token-waste work by share\n\nWorkers spend context on many things. Fix the largest measured share first.';
+    await addTopicEntry(db, { tags: [UI_TAG], text, rule: 'Fix the largest measured share of token waste first.' });
+    const task = await seedTask({ tags: [UI_TAG] });
+
+    const { out } = await step({ page: 'start', task: shortId(task.id) });
+    expect(out).toContain('    Fix the largest measured share of token waste first.');
+    expect(out).not.toContain('Workers spend context on many things.');
   });
 
   it('names one topicIds call for the cut entries, and that call prints them in full', async () => {
@@ -218,7 +228,7 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
   const BOTH_TEXT = 'Touch targets are 44px or larger\nEvery tappable control is at least 44 by 44 pixels.';
 
   beforeEach(async () => {
-    await addTopicEntry(db, { tags: [UI_TAG, A11Y_TAG], text: BOTH_TEXT });
+    await addTopicEntry(db, { tags: [UI_TAG, A11Y_TAG], text: BOTH_TEXT, rule: 'Every tappable control is at least 44 by 44 pixels.' });
   });
 
   it.each([[[UI_TAG]], [[A11Y_TAG]], [[UI_TAG, A11Y_TAG]]])(
@@ -287,7 +297,7 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
       acs: [],
       no_work: true,
       reason: 'standing rule',
-      rule: { tags: [UI_TAG, A11Y_TAG], text },
+      rule: { tags: [UI_TAG, A11Y_TAG], text, rule: 'Label every control.' },
     });
     expect(res.code).toBe(0);
     expect(res.out).toContain(`existing tag "${UI_TAG}" + existing tag "${A11Y_TAG}"`);
@@ -297,9 +307,10 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
 
 describe('a rule filed under the all-work trigger tag (heczd4c1ch7s5a7hnla7)', () => {
   const TDD_TEXT = 'Tests come first for every feature and bug fix\nWrite the failing test, then the change that makes it pass.';
+  const TDD_RULE = 'Write the failing test, then the change that makes it pass.';
 
   it('briefs a worker on a task that carries none of its tags', async () => {
-    await addTopicEntry(db, { tags: ['all-work'], text: TDD_TEXT });
+    await addTopicEntry(db, { tags: ['all-work'], text: TDD_TEXT, rule: TDD_RULE });
     const task = await seedTask({ tags: [UI_TAG] });
 
     const { code, out } = await step({ page: 'start', task: shortId(task.id) });
@@ -309,7 +320,7 @@ describe('a rule filed under the all-work trigger tag (heczd4c1ch7s5a7hnla7)', (
   });
 
   it('briefs a worker on a task with no tags at all', async () => {
-    await addTopicEntry(db, { tags: ['all-work'], text: TDD_TEXT });
+    await addTopicEntry(db, { tags: ['all-work'], text: TDD_TEXT, rule: TDD_RULE });
     const task = await seedTask();
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });

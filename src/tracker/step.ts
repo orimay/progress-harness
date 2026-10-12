@@ -142,6 +142,7 @@ import {
   type GuidanceLane,
   type GuidanceMoment,
   rankTopicsFor,
+  ruleLineProblem,
   ruleTextProblem,
   topicTitle,
   topicTitleWithTags,
@@ -461,8 +462,8 @@ interface StepState {
    * (each an existing tag, or a new one that follows `{"help":"topic"}`) with `text` opening on a short
    * title line. Rides along with any verdict on the pinned head — a rule-only message pairs it
    * with the zero-work close. An ARRAY files several: one message may state several rules, and
-   * they are filed all-or-nothing. */
-  rule?: TriageRule | TriageRule[];
+   * they are filed all-or-nothing. `topic` only: the entry's one-line rule, a plain string. */
+  rule?: string | TriageRule | TriageRule[];
   /** `triage` only: the RECORDING EXIT for a message that is not the queue head — the short id of
    * the earlier message (or the task) that already covers it. Writes the link and dispositions the
    * message, so a worker that can SEE its item is already covered says so in one call instead of
@@ -713,8 +714,9 @@ const $TriageRule = Type.Object({
   tags: Type.Optional(Type.Array(Type.String())),
   tag: Type.Optional(Type.String()),
   text: Type.Optional(Type.String()),
+  rule: Type.Optional(Type.String()),
 });
-type TriageRule = { tags?: string[]; tag?: string; text?: string };
+type TriageRule = { tags?: string[]; tag?: string; text?: string; rule?: string };
 
 const $PartDraft = Type.Object({
   summary: Type.Optional(Type.String()),
@@ -791,7 +793,7 @@ const StepSchema = Type.Object(
     template: Type.Optional(Type.Array($PartDraft)),
     targets: Type.Optional(Type.Array(Type.String())),
     no_work: Type.Optional(Type.Boolean()),
-    rule: Type.Optional(Type.Union([$TriageRule, Type.Array($TriageRule)])),
+    rule: Type.Optional(Type.Union([Type.String(), $TriageRule, Type.Array($TriageRule)])),
     covered_by: Type.Optional(Type.String()),
     depth: Type.Optional(Type.Integer({ minimum: 0 })),
     messages: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
@@ -1359,7 +1361,7 @@ const PAGE_FIELDS = {
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
-  'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags', 'tagDescriptions', 'topicIds'],
+  'topic': ['tag', 'text', 'rule', 'topicId', 'clear', 'confirm', 'task', 'tags', 'tagDescriptions', 'topicIds'],
   'questions': ['question'],
   'expiring': ['limit'],
   'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings', 'tagDescriptions', 'untagged', 'fileTagTask'],
@@ -2466,8 +2468,9 @@ async function triageRuleLines(db: Surreal, msgSid: string): Promise<string[]> {
   return [
     'States STANDING RULE (convention for all later work, e.g. "all testing must be black-box only")?',
     'File it into topic index on any triage call — rule-only message pairs it with zero-work close:',
-    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"standing rule, filed to topic index","rule":{"tags":["<tag>"],"text":"<Short declarative title>\\n<the full rule>"}}`,
-    '  Several rules in one message: send "rule" as array, one {"tags","text"} each.',
+    `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"standing rule, filed to topic index","rule":{"tags":["<tag>"],"text":"<Short declarative title>\\n<the full rule>","rule":"<one line: what to do>"}}`,
+    '  "rule" inside is the ONE line every task brief prints under title — required.',
+    '  Several rules in one message: send "rule" as array, one {"tags","text","rule"} each.',
     'Rule needs TRACKER or CODE to change before it can hold (new mark, new order, new check)?',
     'Then it is ALSO work: file task for that change as usual, send "rule" on same call. Zero-work',
     'close only when agents can follow rule with what exists today.',
@@ -2544,9 +2547,11 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '    = commit files under it.',
     '  TITLE — first line, 100 characters at most: rule itself as declarative statement',
     '    ("Tests are black-box only"), never heading ("Testing", "About tests").',
-    '  RULE — lines under title: what to do and when it applies, with user\'s reason',
+    '  BODY — lines under title: what to do and when it applies, with user\'s reason',
     '    when they gave one. Imperative and checkable, in user\'s terms; add nothing they did',
     '    not say. One rule once: same instruction split over two entries is one entry.',
+    '  "rule" — ONE line, required: what to do, imperative. Task briefs print title + this line',
+    '    only, never body — so never background ("We strive for…"), always instruction.',
     tags.length === 0
       ? '  Index has no tags yet — every tag you send is new.'
       : '  Tags in index — entries · first title:',
@@ -2698,15 +2703,17 @@ async function fileTriageRule(
       `Resend with "message": "${msgSid}".`,
       help,
     );
+  if (typeof state.rule === 'string')
+    return promptError(echo, '"rule" on triage is an object, not a line — nothing was filed.', 'Send one {"tags","text","rule"} per rule.', help);
   const rules = state.rule === undefined ? [] : Array.isArray(state.rule) ? state.rule : [state.rule];
   if (rules.length === 0)
-    return promptError(echo, '"rule" is empty list — nothing was filed.', 'Send one {"tags","text"} per rule, or leave "rule" out.', help);
+    return promptError(echo, '"rule" is empty list — nothing was filed.', 'Send one {"tags","text","rule"} per rule, or leave "rule" out.', help);
   const existing = (await listTopicTags(db)).map(t => t.tag);
   // Every rule is checked before any is filed: a refusal on the third must not leave the first two
   // in the index while the message stays open, to be filed again on the retry.
   const known = [...existing];
   const aliases = await tagAliases(db);
-  const checked: { tags: string[]; text: string }[] = [];
+  const checked: { tags: string[]; text: string; rule: string }[] = [];
   for (const [i, rule] of rules.entries()) {
     const which = rules.length > 1 ? `rule ${i + 1}: ` : '';
     // The scope the user picked on the Guidance tab rides on every entry split from the message.
@@ -2732,13 +2739,15 @@ async function fileTriageRule(
     const problem = ruleTextProblem(text);
     if (problem)
       return promptError(echo, `${which}${problem} Nothing was filed.`, 'Send "text" as "<Title line>\n<the full rule>".', help);
-    checked.push({ tags, text });
+    const lineProblem = ruleLineProblem(rule.rule);
+    if (lineProblem) return promptError(echo, `${which}${lineProblem} Nothing was filed.`, 'Each rule is {"tags","text","rule"}.', help);
+    checked.push({ tags, text, rule: rule.rule ?? '' });
   }
-  for (const { tags, text } of checked) {
+  for (const { tags, text, rule } of checked) {
     // Guidance keeps its link to the message it was split from, so the Guidance tab can show the
     // entries together and regenerate them from adjusted words.
     const source = message.guidance ? message.id : undefined;
-    const { entry, created } = await addTopicEntry(db, { tags, text, source });
+    const { entry, created } = await addTopicEntry(db, { tags, text, rule, source });
     const where = tags
       .map(tag =>
         existing.includes(tag)
@@ -13132,19 +13141,18 @@ function topicEntryLines(entry: TopicRecord): string[] {
 }
 
 /**
- * An entry as the task brief prints it: title, then the body's first sentence — the rule. The rest
- * of the body is evidence (measured ~62% of entry text, `utix2iuuu1hbzv6mlzc3`), loaded on demand
- * through `topicIds`. `full` says whether the two lines left anything out.
+ * An entry as the task brief prints it: title, then its stored one-line `rule`. The body is
+ * evidence (measured ~62% of entry text, `utix2iuuu1hbzv6mlzc3`), loaded on demand through
+ * `topicIds`. `full` says whether the two lines left anything out.
  */
 function topicRuleLines(entry: TopicRecord): { lines: string[]; full: boolean } {
   const text = entry.text.trim();
   const [title = '', ...rest] = text.split('\n');
-  const paragraph = rest.join('\n').trim().split(/\n\s*\n/)[0]?.replace(/\s*\n\s*/g, ' ') ?? '';
-  const rule = paragraph.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? paragraph;
+  const rule = entry.rule?.trim() ?? '';
   const lines = [`  [${shortId(entry.id)}] ${title.trim()}  · tags: ${entry.tags.join(', ')}`];
   if (rule !== '') lines.push(`    ${rule}`);
-  const shown = `${title}${rule}`.replace(/\s/g, '');
-  return { lines, full: text.replace(/\s/g, '') === shown };
+  const body = rest.join('\n').replace(/\s/g, '');
+  return { lines, full: body === '' || body === rule.replace(/\s/g, '') };
 }
 
 /**
@@ -13453,9 +13461,9 @@ async function assignTopicTags(
       { page: 'topic', task: sid, tags: wanted },
       `nothing is filed under ${unknown.map(t => `"${t}"`).join(', ')} — no tag was applied.`,
       indexed.length === 0
-        ? 'Index is empty. File context first: {"page":"topic","tag":"<subject>","text":"<the rule>"}.'
+        ? 'Index is empty. File context first: {"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}.'
         : `Index carries: ${indexed.map(t => t.tag).join(', ')}. File context under new ` +
-          'subject first ({"page":"topic","tag":"<subject>","text":"<the rule>"}), or apply a ' +
+          'subject first ({"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}), or apply a ' +
           'plain tag that carries none with {"page":"retag"}.',
       '{"help":"topic"} = per-tag index of reusable context.',
     );
@@ -13491,7 +13499,7 @@ async function showTopicCandidates(db: Surreal, task: TaskRecord): Promise<numbe
   if (candidates.length === 0) {
     console.log('Step: topic — index is empty. Nothing has been filed under any tag yet.');
     console.log('');
-    console.log('File first entry: {"page":"topic","tag":"<subject>","text":"<the rule>"}.');
+    console.log('File first entry: {"page":"topic","tag":"<subject>","text":"<title>\\n<detail>","rule":"<one line>"}.');
     return 0;
   }
   console.log(
@@ -13609,7 +13617,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       }
     }
     console.log('');
-    console.log('File context under tag: {"page":"topic","tag":"<tag>","text":"<the rule>"}.');
+    console.log('File context under tag: {"page":"topic","tag":"<tag>","text":"<title>\\n<detail>","rule":"<one line>"}.');
     console.log(
       'Tag it way tasks are tagged (verbatim match), e.g. "ui" — that is how',
     );
@@ -13625,6 +13633,15 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     // Refuses a twin of an existing tag (`testing` beside `test`), so this page cannot split one
     // subject in two. Other shapes stay open: context here is filed under task tags verbatim,
     // and those may carry a "/" (`tracker/prose`).
+    const rule = typeof state.rule === 'string' ? state.rule : undefined;
+    const lineProblem = ruleLineProblem(rule);
+    if (lineProblem)
+      return promptError(
+        { page: 'topic', ...tagArg, text: state.text },
+        `${lineProblem} Nothing was filed.`,
+        `Resend: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`,
+        '{"help":"topic"} = per-tag index of reusable context.',
+      );
     const existing = (await listTopicTags(db)).map(t => t.tag);
     const known = [...existing];
     const aliases = await tagAliases(db);
@@ -13648,7 +13665,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     );
     if (topicRefused !== undefined) return topicRefused;
     await describeTags(db, state.tagDescriptions ?? {});
-    const { entry, created } = await addTopicEntry(db, { tags, text: state.text });
+    const { entry, created } = await addTopicEntry(db, { tags, text: state.text, rule });
     console.log(
       created
         ? `✓ filed under ${quotedTags(entry)} as [${shortId(entry.id)}].`
@@ -13665,7 +13682,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
   if (entries.length === 0) {
     console.log(`Step: topic — nothing is filed under ${tagNames}.`);
     console.log('');
-    console.log(`File first entry: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
+    console.log(`File first entry: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`);
     console.log('See what tags do exist: {"page":"topic"}.');
     return 0;
   }
@@ -13680,7 +13697,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
       .map(e => JSON.stringify(shortId(e.id)))
       .join(',')}]} — keep only ids you need.`,
   );
-  console.log(`Add another: {"page":"topic",${tagJson},"text":"<the rule>"}.`);
+  console.log(`Add another: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`);
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
   return 0;
 }
@@ -14261,10 +14278,10 @@ const HELP_TOPICS: Record<string, string> = {
     'Register the message\'s "acs" first. "done" finishes message only once all ACs are resolved.\n' +
     'ZERO WORK: {"acs":[],"no_work":true} — only after reading previous message and its linked\n' +
     'tasks.\n' +
-    'STANDING RULE ("all testing must be black-box only"): add "rule": {"tags","text"} to any\n' +
+    'STANDING RULE ("all testing must be black-box only"): add "rule": {"tags","text","rule"} to any\n' +
     'triage call; it is filed into topic index. Reuse index tags, else coin one per\n' +
     '{"help":"topic"}; several tags when rule governs several subjects. Text opens with short\n' +
-    'declarative title line. Several rules: "rule": [{"tags","text"}, ...], all-or-nothing.\n' +
+    'declarative title line; inner "rule" = the one line briefs print. Several rules: "rule": [{"tags","text","rule"}, ...], all-or-nothing.\n' +
     'Message from Harness Guidance tab IS guidance: split it into entries yourself, as its page says.\n' +
     'REQUEST EXPECTS WORK DONE, NOT RESEARCH. Each AC names outcome USER will see ("Harness\n' +
     'shows topic rules and lets me add one"), never step toward it ("compare X with Y", "decide\n' +
@@ -15133,7 +15150,7 @@ const HELP_TOPICS: Record<string, string> = {
     '                             and ALL its tags\n' +
     '  "tags": ["<a>","<b>"]      read several at once — every entry under ANY of them, once\n' +
     '  "tag"/"tags" + "topicIds": ["<id>"]   load entries you chose, in full and verbatim\n' +
-    '  "tag" + "text": "<rule>"   file entry under that tag — same text under second\n' +
+    '  "tag" + "text" + "rule"    file entry under that tag; "rule" = ONE line, required — same text under second\n' +
     '                             tag adds that tag to one entry, it is never copied\n' +    '                             new tag: add "tagDescriptions": {"<tag>":"<one line>"}\n' +
 
     '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
@@ -15160,6 +15177,8 @@ const HELP_TOPICS: Record<string, string> = {
     'SCOPE: entry covers only folder holding this .guide — "commit" = commit files under it.\n' +
     'WRITE TEXT: first line short declarative title ("Tests are black-box only") — it is\n' +
     'what reader scanning index sees — then full rule below it, unless title says it all.\n' +
+    'WRITE RULE: "rule" is ONE line saying what to do ("Size token-waste work by measured share").\n' +
+    'Task brief prints title + rule only; body loads on demand. Edit keeps stored rule unless sent.\n' +
     'NOT {"page":"discovery"}, which\n' +
     'writes task-owned context row that expires once no task cites it — standing rule filed\n' +
     'there dies with last task that needed it.\n' +

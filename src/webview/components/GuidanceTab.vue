@@ -166,6 +166,7 @@
   });
   const editTitle = ref('');
   const editRule = ref('');
+  const editBrief = ref('');
   const editWords = ref('');
   const saving = ref(false);
   const editFailure = ref<null | string>(null);
@@ -176,6 +177,7 @@
     editScope.value = entryScopes(e).map(s => s.tag);
     editTitle.value = entryTitle(e);
     editRule.value = entryBody(e);
+    editBrief.value = e.rule ?? '';
     editWords.value = e.source?.text ?? '';
     editFailure.value = null;
   };
@@ -206,6 +208,7 @@
       entryId: e.id,
       tags: [...subjectTags(editTags.value.split(',').map(t => t.trim()).filter(Boolean)), ...editScope.value],
       text: ruleText(editTitle.value, editRule.value),
+      rule: editBrief.value.trim(),
     });
   const regenerate = (e: BoardGuidanceEntry) =>
     e.source && submitEdit({ type: 'regenerateGuidance', messageId: e.source.id, text: editWords.value });
@@ -219,6 +222,7 @@
   const renameTo = ref('');
   const newTitle = ref('');
   const newRule = ref('');
+  const newBrief = ref('');
   const tagSaving = ref(false);
   const tagFailure = ref<null | string>(null);
   const openTagAction = (tag: string, kind: 'add' | 'rename') => {
@@ -226,6 +230,7 @@
     renameTo.value = tag;
     newTitle.value = '';
     newRule.value = '';
+    newBrief.value = '';
     tagFailure.value = null;
   };
   const closeTagAction = () => {
@@ -246,7 +251,12 @@
   };
   const renameTag = (tag: string) => submitTagAction({ type: 'renameGuidanceTag', from: tag, to: renameTo.value.trim() });
   const addRule = (tag: string) =>
-    submitTagAction({ type: 'addGuidanceRule', tag, text: ruleText(newTitle.value, newRule.value) });
+    submitTagAction({
+      type: 'addGuidanceRule',
+      tag,
+      text: ruleText(newTitle.value, newRule.value),
+      rule: newBrief.value.trim(),
+    });
 
   const ui = tv({
     slots: {
@@ -643,6 +653,17 @@
                       title="What to do and when it applies."
                       rows="3"
                     />
+                    <label
+                      :for="`guidance-new-brief-${g.tag}`"
+                      :class="ui.fieldLabel()"
+                      >Brief line</label
+                    >
+                    <input
+                      :id="`guidance-new-brief-${g.tag}`"
+                      v-model="newBrief"
+                      :class="ui.field()"
+                      title="One line: what to do. Every worker's brief shows the title and this line, never the rest."
+                    >
                     <p
                       v-if="tagFailure"
                       role="alert"
@@ -654,7 +675,7 @@
                       <button
                         type="submit"
                         :class="ui.save()"
-                        :disabled="tagSaving || newTitle.trim() === ''"
+                        :disabled="tagSaving || newTitle.trim() === '' || newBrief.trim() === ''"
                         :aria-busy="tagSaving"
                         :title="`File this rule under “${g.tag}” as written. No agent re-files it.`"
                       >
@@ -847,6 +868,17 @@
                           title="What to do and when it applies."
                           rows="3"
                         />
+                        <label
+                          :for="`guidance-brief-${e.id}`"
+                          :class="ui.fieldLabel()"
+                          >Brief line</label
+                        >
+                        <input
+                          :id="`guidance-brief-${e.id}`"
+                          v-model="editBrief"
+                          :class="ui.field()"
+                          title="One line: what to do. Every worker's brief shows the title and this line, never the rest."
+                        >
                         <p
                           v-if="editFailure"
                           role="alert"
