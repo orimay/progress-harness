@@ -2,6 +2,7 @@ import { RecordId, type Surreal } from 'surrealdb';
 import type { BoardGuidanceEntry } from '../shared/protocol.ts';
 import { findMessageByShortId } from '../tracker/db/messages.ts';
 import { type MessageRecord, shortId } from '../tracker/db/schema.ts';
+import { tagAliases } from '../tracker/db/tags.ts';
 import {
   addTopicEntry,
   editTopicEntry,
@@ -66,7 +67,7 @@ export async function renameGuidanceTag(db: Surreal, from: string, to: string): 
   const entries = (await listTopicEntries(db, old)).filter(e => e.tags.includes(old));
   if (entries.length === 0) throw new Error(`Not renamed: no rule is filed under "${old}".`);
   const known = (await listTopicTags(db)).map(t => t.tag).filter(t => t !== old);
-  const picked = pickRuleTag(to, known);
+  const picked = pickRuleTag(to, known, await tagAliases(db));
   if ('refused' in picked) throw new Error(`Not renamed: ${picked.refused}`);
   if (picked.tag === old) return;
   for (const e of entries)
@@ -80,7 +81,7 @@ export async function renameGuidanceTag(db: Surreal, from: string, to: string): 
 export async function addGuidanceRule(db: Surreal, tag: string, text: string): Promise<void> {
   const problem = ruleTextProblem(text);
   if (problem) throw new Error(`Not added: ${problem}`);
-  const picked = pickRuleTag(tag, (await listTopicTags(db)).map(t => t.tag));
+  const picked = pickRuleTag(tag, (await listTopicTags(db)).map(t => t.tag), await tagAliases(db));
   if ('refused' in picked) throw new Error(`Not added: ${picked.refused}`);
   await addTopicEntry(db, { tags: [picked.tag], text: text.trim() });
 }

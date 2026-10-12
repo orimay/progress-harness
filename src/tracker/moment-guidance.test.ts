@@ -220,8 +220,8 @@ it('a moment rule is never in the standing brief, even under a subject the task 
 });
 
 it('only the three moments code names can be filed under', () => {
-  expect(pickRuleTag('moment/end', [])).toEqual({ tag: 'moment/end', reused: true });
-  expect(pickRuleTag('moment/lunch', [])).toHaveProperty('refused');
+  expect(pickRuleTag('moment/end', [], {})).toEqual({ tag: 'moment/end', reused: true });
+  expect(pickRuleTag('moment/lunch', [], {})).toHaveProperty('refused');
 });
 
 describe('an invalid "at" is refused with the call to send instead', () => {

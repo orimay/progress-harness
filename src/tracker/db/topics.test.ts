@@ -21,34 +21,34 @@ beforeEach(async () => {
 
 describe('a new tag is one flat subject', () => {
   it('refuses a slashed subject tag', () => {
-    const picked = pickRuleTag('mobile-app/ui', []);
+    const picked = pickRuleTag('mobile-app/ui', [], {});
     expect(picked).toMatchObject({ refused: expect.stringContaining('no "/"') });
   });
 
   it('accepts `ui` while `mobile-app/ui` is in the index', () => {
-    expect(pickRuleTag('ui', ['mobile-app/ui'])).toEqual({ tag: 'ui', reused: false });
+    expect(pickRuleTag('ui', ['mobile-app/ui'], {})).toEqual({ tag: 'ui', reused: false });
   });
 
-  it('refuses a stem twin and a synonym of an existing tag, naming the one to reuse', () => {
-    expect(pickRuleTag('testing', ['test'])).toEqual({
-      refused: '"testing" is the same subject as the existing tag "test" — reuse it.',
+  it('refuses an alias of a tag, naming the tag to reuse', () => {
+    const aliases = { ux: 'ui', jujutsu: 'vcs', tdd: 'test' };
+    expect(pickRuleTag('tdd', ['test'], aliases)).toEqual({
+      refused: '"tdd" is the same subject as the existing tag "test" — reuse it.',
       twin: 'test',
     });
-    expect(pickRuleTag('tests', ['testing'])).toMatchObject({ twin: 'testing' });
-    expect(pickRuleTag('ux', ['ui'])).toMatchObject({ twin: 'ui' });
-    expect(pickRuleTag('jujutsu', ['vcs'])).toMatchObject({ twin: 'vcs' });
-    expect(pickRuleTag('tdd', ['test'])).toMatchObject({ twin: 'test' });
+    expect(pickRuleTag('ui', ['ux'], aliases)).toEqual({ tag: 'ui', reused: false });
+    expect(pickRuleTag('jujutsu', [], aliases)).toMatchObject({ twin: 'vcs' });
+    expect(pickRuleTag('testing', ['test'], aliases)).toEqual({ tag: 'testing', reused: false });
   });
 
   it('refuses a vague word or a kind of task as a new tag', () => {
     for (const tag of ['decision', 'workflow'])
-      expect(pickRuleTag(tag, [])).toMatchObject({ refused: expect.stringContaining('names no subject') });
+      expect(pickRuleTag(tag, [], {})).toMatchObject({ refused: expect.stringContaining('names no subject') });
     for (const tag of ['bug', 'feature'])
-      expect(pickRuleTag(tag, [])).toMatchObject({ refused: expect.stringContaining('"all-work"') });
+      expect(pickRuleTag(tag, [], {})).toMatchObject({ refused: expect.stringContaining('"all-work"') });
   });
 
   it('still files under a lane tag, which code owns', () => {
-    expect(pickRuleTag('lane/task', [])).toEqual({ tag: 'lane/task', reused: true });
+    expect(pickRuleTag('lane/task', [], {})).toEqual({ tag: 'lane/task', reused: true });
   });
 });
 

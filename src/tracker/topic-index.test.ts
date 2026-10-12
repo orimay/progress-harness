@@ -197,7 +197,7 @@ describe('writing appends — it never overwrites and never doubles', () => {
 
   it('refuses a twin of an existing tag, filing nothing, and names the tag to reuse', async () => {
     await step({ page: 'topic', tag: 'test', text: 'Run the suite before completing.' });
-    const twin = await step({ page: 'topic', tag: 'testing', text: 'Name each spec after its AC.' });
+    const twin = await step({ page: 'topic', tag: 'tdd', text: 'Name each spec after its AC.' });
     expect(twin.code).not.toBe(0);
     expect(twin.out).toContain('the same subject as the existing tag "test"');
     expect(await listAllTopicEntries(db)).toHaveLength(1);

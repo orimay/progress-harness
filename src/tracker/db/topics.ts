@@ -2,6 +2,7 @@ import { RecordId, type Surreal } from 'surrealdb';
 import { cosineSimilarity, embedBatch } from '../embed.ts';
 import { captureGuidance } from './messages.ts';
 import { newTopicId, type MessageRecord, type TopicRecord } from './schema.ts';
+import { tagAliases } from './tags.ts';
 
 /**
  * `topic` table write/read helpers — the per-tag index of reusable context (see `TopicRecord` for
@@ -118,29 +119,20 @@ const VAGUE_TOPIC_TAGS = new Set([
 /** Kinds of task, not subjects: a rule for every bug fix or feature is a rule for all work. */
 const TASK_KIND_TAGS = new Set(['bug', 'feature', 'fix', 'chore']);
 
-/** Words that name one subject — the second of each pair split a real index in two
- *  (`b3684hr3i4ikm6y827rs`): a task tagged `ui` never read the `ux` rules. */
-const SYNONYM_TAGS: Record<string, string> = { ux: 'ui', jujutsu: 'vcs', jj: 'vcs', git: 'vcs', tdd: 'test' };
-
 /** A title line longer than this is a rule, not a title a reader can scan. */
 export const TOPIC_TITLE_MAX_CHARS = 100;
-
-/** A subject's words with a trailing plural `s` and `ing` dropped and synonyms folded, so `tests`,
- *  `testing`, `tdd` and `test` read as one subject. */
-function subjectKey(tag: string): string {
-  return (SYNONYM_TAGS[tag] ?? tag).replace(/s$/, '').replace(/ing$/, '');
-}
 
 /**
  * Which tag a standing rule is filed under: an EXISTING tag when `tag` names one (verbatim) or a
  * trigger tag (code coined it, so filing under it coins nothing), else a NEW tag only if it
- * follows the `{"help":"topic"}` rules and is not the plural twin of one already in the index —
- * `tests` beside `test` is the same subject split in two, and every task tagged with one would
- * miss the other's rules.
+ * follows the `{"help":"topic"}` rules and is not an alias of a tag (`tag.aliases`, edited on the
+ * `tag-alias` page) — `ux` beside `ui` is the same subject split in two, and every task tagged
+ * with one would miss the other's rules. `aliases` maps alias → tag (`tagAliases`).
  */
 export function pickRuleTag(
   tag: string,
   existing: readonly string[],
+  aliases: Readonly<Record<string, string>>,
 ): { tag: string; reused: boolean } | { refused: string; twin?: string; scopeWord?: true } {
   const wanted = normalizeTopicTag(tag);
   // `moment` + `start` filed two "before starting" rules as subjects no moment page reads
@@ -168,7 +160,7 @@ export function pickRuleTag(
     return {
       refused: `"${wanted}" is not a valid new tag — lowercase words joined by hyphens, one subject, no "/" (e.g. "test", "ui"). A rule about several subjects carries several tags.`,
     };
-  if (VAGUE_TOPIC_TAGS.has(subjectKey(wanted)))
+  if (VAGUE_TOPIC_TAGS.has(wanted.replace(/s$/, '')))
     return {
       refused: `"${wanted}" names no subject — a tag says what the rule is ABOUT ("test", "ui"), never "misc", "important", "rule" or "topic".`,
     };
@@ -176,7 +168,7 @@ export function pickRuleTag(
     return {
       refused: `"${wanted}" names a kind of task, not a subject — a rule for every one goes under "all-work".`,
     };
-  const twin = existing.find(e => subjectKey(e) === subjectKey(wanted));
+  const twin = aliases[wanted];
   if (twin)
     return {
       refused: `"${wanted}" is the same subject as the existing tag "${twin}" — reuse it.`,
@@ -336,9 +328,10 @@ export async function editTopicEntry(
   const asked = normalizeTopicTags(fields.tags);
   if (asked.length === 0) return { refused: 'give at least one tag.' };
   const known = (await listTopicTags(db)).map(t => t.tag);
+  const aliases = await tagAliases(db);
   const tags: string[] = [];
   for (const tag of asked) {
-    const picked = pickRuleTag(tag, known);
+    const picked = pickRuleTag(tag, known, aliases);
     if ('refused' in picked) return { refused: picked.refused };
     tags.push(picked.tag);
     if (!known.includes(picked.tag)) known.push(picked.tag);

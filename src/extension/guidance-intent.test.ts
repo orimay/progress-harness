@@ -85,8 +85,8 @@ describe('guidance split from one message', () => {
 
   it('throws the refusal of a direct edit, for the tab to show', async () => {
     const { entry } = await addTopicEntry(db, { tags: ['test'], text: 'Tests are black-box\nOnly observable behaviour.' });
-    await expect(editGuidance(db, shortId(entry.id), ['tests'], entry.text)).rejects.toThrow(
-      'Not saved: "tests" is the same subject as the existing tag "test" — reuse it.',
+    await expect(editGuidance(db, shortId(entry.id), ['tdd'], entry.text)).rejects.toThrow(
+      'Not saved: "tdd" is the same subject as the existing tag "test" — reuse it.',
     );
   });
 });

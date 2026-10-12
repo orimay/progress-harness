@@ -19,7 +19,13 @@ test('a store from the skill_tag build moves each meaning onto a tag row, adds a
   const [rows] = await db.query<[{ name: string; description?: string }[]]>(
     'SELECT name, description FROM tag ORDER BY name',
   );
-  expect(rows).toEqual([{ name: 'make-chart', description: 'draw chart or dashboard' }, { name: 'ui' }]);
+  // `test`, `ui`, `vcs`: the seeded alias rows (`tag-alias.test.ts`).
+  expect(rows).toEqual([
+    { name: 'make-chart', description: 'draw chart or dashboard' },
+    { name: 'test' },
+    { name: 'ui' },
+    { name: 'vcs' },
+  ]);
   const [info] = await db.query<[{ tables: Record<string, string> }]>('INFO FOR DB');
   expect(Object.keys(info.tables)).toContain('tag');
   expect(Object.keys(info.tables)).not.toContain('skill_tag');
@@ -30,7 +36,7 @@ test('a tag name is one row: describing it twice updates that row', async () => 
   await describeTags(db, { ui: 'screens and layout' });
   await describeTags(db, { ui: 'what the user sees' });
 
-  const [rows] = await db.query<[{ name: string }[]]>('SELECT name FROM tag');
+  const [rows] = await db.query<[{ name: string }[]]>("SELECT name FROM tag WHERE name = 'ui'");
   expect(rows).toEqual([{ name: 'ui' }]);
   expect(await listTagDescriptions(db)).toEqual({ ui: 'what the user sees' });
   await expect(db.query("CREATE tag SET name = 'ui'")).rejects.toThrow(/tag_name/);

@@ -87,10 +87,10 @@ describe('triage files a standing rule into the topic index', () => {
     expect((await findMessageByShortId(db, msgSid))?.processed_at).toBeDefined();
   });
 
-  it('refuses a plural twin of an existing tag and names the one to reuse', async () => {
+  it('refuses an alias of an existing tag and names the one to reuse', async () => {
     await addTopicEntry(db, { tags: ['test'], text: 'Tests run in CI\nEvery suite runs on each push.' });
 
-    const res = await triageRule(msgSid, { tags: ['tests'], text: RULE_TEXT });
+    const res = await triageRule(msgSid, { tags: ['tdd'], text: RULE_TEXT });
     expect(res.code).not.toBe(0);
     expect(res.out).toContain('same subject as the existing tag "test"');
     expect((await listAllTopicEntries(db)).map(e => e.text)).not.toContain(RULE_TEXT);
@@ -154,10 +154,10 @@ describe('several rules in one call', () => {
   it('files nothing when any one entry is refused, and names which', async () => {
     const res = await triageRule(msgSid, [
       { tags: ['test'], text: RULE_TEXT },
-      { tags: ['tests'], text: UI_RULE },
+      { tags: ['tdd'], text: UI_RULE },
     ]);
     expect(res.code).not.toBe(0);
-    expect(res.out).toContain('rule 2: "tests" is the same subject as the existing tag "test"');
+    expect(res.out).toContain('rule 2: "tdd" is the same subject as the existing tag "test"');
     expect(await listAllTopicEntries(db)).toEqual([]);
     expect((await findMessageByShortId(db, msgSid))?.processed_at).toBeUndefined();
   });
@@ -282,8 +282,8 @@ describe('entries split from one guidance message stay linked to it', () => {
     await fileGuidance();
     const [first] = await listAllTopicEntries(db);
 
-    expect(await editTopicEntry(db, first.id, { tags: ['tests'], text: first.text })).toEqual({
-      refused: '"tests" is the same subject as the existing tag "test" — reuse it.',
+    expect(await editTopicEntry(db, first.id, { tags: ['tdd'], text: first.text })).toEqual({
+      refused: '"tdd" is the same subject as the existing tag "test" — reuse it.',
     });
     expect(await editTopicEntry(db, first.id, { tags: ['test'], text: '' })).toMatchObject({
       refused: 'the rule text is empty.',

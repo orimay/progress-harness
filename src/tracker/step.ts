@@ -59,7 +59,7 @@ import {
   syncSkills,
   TAGGING_TASK_TAG,
 } from './db/skills.ts';
-import { describeTags, listTagDescriptions, newTagRefusal, undescribedNewTags } from './db/tags.ts';
+import { aliasesOf, describeTags, editTagAliases, listTagDescriptions, newTagRefusal, tagAliases, undescribedNewTags } from './db/tags.ts';
 import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
@@ -584,6 +584,9 @@ interface StepState {
   /** extract, capture, retag, topic, skills: one-line description of each NEW tag sent — a new
    *  tag without one is refused (`undescribedNewTags`). */
   tagDescriptions?: Record<string, string>;
+  /** `tag-alias`: words to make aliases of "tag", and aliases to drop from it. */
+  add?: string[];
+  remove?: string[];
   /** `skills`: the tagging worker's view — rules, tags in use, every untagged skill. */
   untagged?: boolean;
   /** `skills`, HOST ONLY: file one skill-tagging task when skills are untagged and none is open. */
@@ -845,6 +848,8 @@ const StepSchema = Type.Object(
     ),
     meanings: Type.Optional(Type.Record(Type.String(), Type.String())),
     tagDescriptions: Type.Optional(Type.Record(Type.String(), Type.String())),
+    add: Type.Optional(Type.Array(Type.String())),
+    remove: Type.Optional(Type.Array(Type.String())),
     untagged: Type.Optional(Type.Boolean()),
     fileTagTask: Type.Optional(Type.Boolean()),
     escalate: Type.Optional(Type.Boolean()),
@@ -1370,6 +1375,7 @@ const PAGE_FIELDS = {
   'reorder': ['task', 'position', 'confirm'],
   'search': ['query'],
   'retag': ['message', 'tag', 'tasks', 'tagDescriptions'],
+  'tag-alias': ['tag', 'add', 'remove'],
   'batch': ['task', 'template', 'targets', 'confirm'],
   'thoughts': ['query', 'limit'],
 } as const satisfies Record<string, readonly (keyof StepState)[]>;
@@ -2699,6 +2705,7 @@ async function fileTriageRule(
   // Every rule is checked before any is filed: a refusal on the third must not leave the first two
   // in the index while the message stays open, to be filed again on the retry.
   const known = [...existing];
+  const aliases = await tagAliases(db);
   const checked: { tags: string[]; text: string }[] = [];
   for (const [i, rule] of rules.entries()) {
     const which = rules.length > 1 ? `rule ${i + 1}: ` : '';
@@ -2708,7 +2715,7 @@ async function fileTriageRule(
       return promptError(echo, `${which}no tag given. Nothing was filed.`, 'Send "tags": ["<tag>", ...] — one or more.', help);
     const tags: string[] = [];
     for (const tag of asked) {
-      const picked = pickRuleTag(tag, known);
+      const picked = pickRuleTag(tag, known, aliases);
       if ('refused' in picked)
         return promptError(
           echo,
@@ -13620,8 +13627,9 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     // and those may carry a "/" (`tracker/prose`).
     const existing = (await listTopicTags(db)).map(t => t.tag);
     const known = [...existing];
+    const aliases = await tagAliases(db);
     for (const tag of tags) {
-      const picked = pickRuleTag(tag, known);
+      const picked = pickRuleTag(tag, known, aliases);
       if ('refused' in picked && (picked.twin || picked.scopeWord))
         return promptError(
           { page: 'topic', ...tagArg, text: state.text },
@@ -15366,6 +15374,17 @@ const HELP_TOPICS: Record<string, string> = {
     'Typically surfaced automatically when new tag is created via extract/capture.\n' +
     'New tag (none carries it yet) needs "tagDescriptions": {"<tag>":"<one line>"}.',
 
+  'tag-alias':
+    'YOU, THE WORKER, CALL IT to read or edit tag aliases. Copy this:\n' +
+    'guide step \'{"page":"tag-alias","tag":"vcs","add":["jj"]}\'\n' +
+    'Alias = other word for same subject. Rule filed under alias is refused and names tag\n' +
+    'to use, so one subject never splits across two words.\n' +
+    '  "tag": "<existing tag>"           bare = print its aliases\n' +
+    '  "add": ["<word>", ...]            make each word alias of tag\n' +
+    '  "remove": ["<word>", ...]         drop each alias\n' +
+    'Refused, nothing written: unknown tag, scope tag, word that is tag itself, or word\n' +
+    'another tag already holds.',
+
   'chain':
     'Read-only context: walk previous messages (prev links) starting from current\n' +
     'unprocessed message. Each fenced with its linked tasks. "depth": N to go further back.\n' +
@@ -15680,6 +15699,7 @@ function runHelp(state: StepState): number {
       ['group', 'Gather tasks under parent'],
       ['search', 'Semantic search'],
       ['retag', 'Apply tag to tasks (manual; auto-propagation covers new tags)'],
+      ['tag-alias', "Read or edit tag's aliases — words filed under that tag instead"],
       ['batch', 'Apply template of work to multiple targets'],
       ['tags', 'Tag rules and best practices'],
       ['chain', 'Read message context; also message→task provenance (dup-check for "extend X")'],
@@ -15800,6 +15820,34 @@ function showRetagPage(matches: PropagationMatch[]): void {
 // ─── retag (tag propagation) ──────────────────────────────────────────────────
 
 /** `retag` — apply a tag to listed tasks. */
+/** `tag-alias` — read or edit one tag's aliases (`tag.aliases`), the words `pickRuleTag` refuses
+ *  as new tags and redirects to that tag. Data, so a new alias needs no code change. */
+async function runTagAlias(db: Surreal, state: StepState): Promise<number> {
+  const help = '{"help":"tag-alias"} = read or edit tag aliases.';
+  const name = state.tag?.trim();
+  if (!name)
+    return promptError({ page: 'tag-alias' }, 'no tag given.', 'Add "tag": "<existing tag>".', help);
+  const add = (state.add ?? []).map(a => a.trim()).filter(a => a !== '');
+  const remove = (state.remove ?? []).map(a => a.trim()).filter(a => a !== '');
+  const echo = { page: 'tag-alias', tag: name, ...(add.length ? { add } : {}), ...(remove.length ? { remove } : {}) };
+  if (add.length === 0 && remove.length === 0) {
+    const aliases = await aliasesOf(db, name);
+    if (aliases === undefined) return promptError(echo, `no tag "${name}".`, 'Send a tag a task or rule already carries.', help);
+    console.log(stepLine(echo));
+    console.log(aliases.length ? `"${name}" aliases: ${aliases.map(a => `"${a}"`).join(', ')}.` : `"${name}" has no aliases.`);
+    return 0;
+  }
+  const edited = await editTagAliases(db, name, add, remove);
+  if ('refused' in edited) return promptError(echo, `${edited.refused} Nothing was written.`, 'Fix the word and resend.', help);
+  console.log(stepLine(echo));
+  console.log(
+    edited.aliases.length
+      ? `✓ "${name}" aliases: ${edited.aliases.map(a => `"${a}"`).join(', ')}.`
+      : `✓ "${name}" has no aliases.`,
+  );
+  return 0;
+}
+
 async function runRetag(db: Surreal, state: StepState): Promise<number> {
   const tag = state.tag;
   if (!tag || typeof tag !== 'string' || tag.trim() === '') {
@@ -16347,6 +16395,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'reorder': runReorder,
   'search': runSearch,
   'retag': runRetag,
+  'tag-alias': runTagAlias,
   'batch': runBatch,
   'thoughts': runThoughts,
 };
