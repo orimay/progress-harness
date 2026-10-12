@@ -92,3 +92,22 @@ test('renaming a tag row renames the tag on every task, context and topic, writi
   expect(await listTopicEntries(db, 'ui')).toEqual([]);
   expect({ task: await rawRows('task'), context: await rawRows('context'), topic: await rawRows('topic') }).toEqual(before);
 });
+
+test('a moment tag split into its words folds back, and survives a later schema change', async () => {
+  const split = await addTopicEntry(db, { tags: ['moment', 'start'], text: 'Commit leftover work before starting' });
+  await addTopicEntry(db, { tags: ['moment', 'end', 'test'], text: 'Commit all work before completing' });
+  await addTopicEntry(db, { tags: ['start'], text: 'A subject named start' });
+  const task = await insertTask(db, { title: 'T', summary: 's', tags: ['moment/end', 'mobile-app/ui'] }, { embedding: ZERO_EMBEDDING });
+
+  await db.query('DELETE schema_version:current');
+  await applySchema(db);
+
+  const tags = Object.fromEntries((await listAllTopicEntries(db)).map(e => [e.text, e.tags]));
+  expect(tags).toEqual({
+    'Commit leftover work before starting': ['moment/start'],
+    'Commit all work before completing': ['moment/end', 'test'],
+    'A subject named start': ['start'],
+  });
+  expect((await listTopicEntries(db, 'moment/start')).map(e => e.id)).toEqual([split.entry.id]);
+  expect((await getTask(db, task.id as RecordId<'task'>))?.tags).toEqual(['moment/end', 'mobile-app', 'ui']);
+});

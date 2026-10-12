@@ -894,7 +894,7 @@ export async function schemaRepairsPending(db: Surreal, root?: string): Promise<
             OR state = 'clarify'
             OR (state != 'in_progress' AND started_at != NONE)
             OR array::any(tags ?? [], |$t| type::is_string($t))
-            OR array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/'))
+            OR array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/') AND !string::starts_with($t.name, 'moment/'))
             OR array::len((questions ?? []).filter(|$q| $q.id = NONE OR $q.id = '')) > 0
             OR (state != 'questions' AND state != 'done' AND state != 'archived'
                 AND array::len((questions ?? []).filter(|$q| !$q.answer AND !$q.settled)) > 0)
@@ -1303,14 +1303,15 @@ const SCHEMA_DDL = `
   REMOVE FIELD IF EXISTS tag ON topic;
   -- Tags are FLAT (user message up7ub4paip4c2bgs3akv): an old '<area>/<subject>' tag becomes its
   -- parts, so 'mobile-app/ui' is filed under 'mobile-app' and 'ui' and no rule is lost.
-  -- Tasks carrying the old tag get the same parts in SCHEMA_REPAIRS. Lane tags ('lane/task') are
-  -- code's scope tags and stay. Idempotent: once no tag holds '/', the UPDATE matches nothing.
+  -- Tasks carrying the old tag get the same parts in SCHEMA_REPAIRS. Lane and moment tags
+  -- ('lane/task', 'moment/start') are code's scope tags and stay. Idempotent: once no other tag
+  -- holds '/', the UPDATE matches nothing.
   -- Reads names: it runs before the record<tag> conversion below, and only rows still holding
   -- names can carry a slashed one. An id passes through: the wasm engine evaluates SET on rows the
   -- WHERE rejects too, and those may already hold ids.
   UPDATE topic SET tags = fn::tag_refs(array::distinct(array::flatten(tags.map(|$t|
-      IF type::is_record($t) OR string::starts_with($t, 'lane/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') }))))
-    WHERE array::any(tags.filter(|$t| type::is_string($t)), |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/'));
+      IF type::is_record($t) OR string::starts_with($t, 'lane/') OR string::starts_with($t, 'moment/') { [$t] } ELSE { string::split($t, '/').filter(|$p| $p != '') }))))
+    WHERE array::any(tags.filter(|$t| type::is_string($t)), |$t| string::contains($t, '/') AND !string::starts_with($t, 'lane/') AND !string::starts_with($t, 'moment/'));
   -- Measured: an index defined in the same transaction as rows written before it stays EMPTY for
   -- them, and 'tags CONTAINS' then finds nothing. Rebuilt from the rows on every DDL apply — the
   -- table holds a handful of rules, so it costs nothing.
@@ -1568,6 +1569,17 @@ const SCHEMA_DDL = `
   DEFINE FIELD OVERWRITE updated_at ON context TYPE datetime VALUE time::now();
   DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE $value;
   UPDATE topic SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
+  -- The flat-tag pass above once split moment tags too, so 'moment/start' sat as 'moment' +
+  -- 'start' (t5wbd431r6i9cfp1k9co): fold them back. Guarded inside SET as well, since the wasm
+  -- engine evaluates it on rows the WHERE rejects and fn::tag_refs would create the moment tag
+  -- for a row that only carries 'start'. An entry with 'moment' and no moment word is left alone:
+  -- it would end with no tag. Idempotent: once no entry holds 'moment', nothing matches.
+  UPDATE topic SET tags = IF array::any(tags, |$t| $t.name = 'moment')
+      AND array::any(tags, |$t| $t.name IN ['start', 'progress', 'end']) {
+      fn::tag_refs(array::distinct(array::flatten(tags.map(|$t|
+        IF $t.name = 'moment' { [] } ELSE IF $t.name IN ['start', 'progress', 'end'] { ['moment/' + $t.name] } ELSE { [$t] }))))
+    } ELSE { tags }
+    WHERE array::any(tags, |$t| $t.name = 'moment') AND array::any(tags, |$t| $t.name IN ['start', 'progress', 'end']);
   DEFINE FIELD OVERWRITE updated_at ON topic TYPE datetime VALUE time::now();
   UPDATE skill SET tags = fn::tag_refs(tags) WHERE array::any(tags ?? [], |$t| type::is_string($t));
   REBUILD INDEX IF EXISTS context_tags ON context;
@@ -1675,10 +1687,10 @@ const SCHEMA_REPAIRS = `
 
   -- Flat tags on tasks, the twin of the topic migration in SCHEMA_DDL: a task still carrying
   -- 'mobile-app/ui' gets 'mobile-app' and 'ui', the tags its guidance now sits under.
-  -- Lane tags stay. Idempotent: the WHERE matches only tasks still holding a slashed tag.
+  -- Lane and moment tags stay. Idempotent: the WHERE matches only tasks still holding a slashed tag.
   UPDATE task SET tags = fn::tag_refs(array::distinct(array::flatten((tags ?? []).map(|$t|
-      IF string::starts_with($t.name, 'lane/') { [$t.name] } ELSE { string::split($t.name, '/').filter(|$p| $p != '') }))))
-    WHERE array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/'));
+      IF string::starts_with($t.name, 'lane/') OR string::starts_with($t.name, 'moment/') { [$t.name] } ELSE { string::split($t.name, '/').filter(|$p| $p != '') }))))
+    WHERE array::any(tags ?? [], |$t| string::contains($t.name, '/') AND !string::starts_with($t.name, 'lane/') AND !string::starts_with($t.name, 'moment/'));
 
   -- Repair pass for task_questions_state (defined above), for rows the event cannot reach on its
   -- own: it re-derives on every WRITE, but a task nobody writes to keeps whatever wrong state a
