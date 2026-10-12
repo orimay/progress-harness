@@ -51,6 +51,7 @@ beforeEach(async () => {
   await step({
     page: 'skills',
     tagged: { dataviz: { tags: ['make-chart'] }, 'anthropic-skills:pdf': { tags: ['office-file'] } },
+    meanings: { 'make-chart': 'draw a chart', 'office-file': 'read or write office documents' },
   });
 });
 

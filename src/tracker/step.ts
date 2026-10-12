@@ -59,7 +59,7 @@ import {
   syncSkills,
   TAGGING_TASK_TAG,
 } from './db/skills.ts';
-import { listTagDescriptions } from './db/tags.ts';
+import { describeTags, listTagDescriptions, newTagRefusal, undescribedNewTags } from './db/tags.ts';
 import { allSkills, searchSkills, skillsBrief, skillsForTags, taggingTask, untaggedSkills } from './skills-page.ts';
 import {
   appendMessageToTask,
@@ -581,6 +581,9 @@ interface StepState {
   tagged?: Record<string, { tags?: string[]; description?: string }>;
   /** `skills`: the meaning of each tag the tagging worker coined. */
   meanings?: Record<string, string>;
+  /** extract, capture, retag, topic, skills: one-line description of each NEW tag sent — a new
+   *  tag without one is refused (`undescribedNewTags`). */
+  tagDescriptions?: Record<string, string>;
   /** `skills`: the tagging worker's view — rules, tags in use, every untagged skill. */
   untagged?: boolean;
   /** `skills`, HOST ONLY: file one skill-tagging task when skills are untagged and none is open. */
@@ -841,6 +844,7 @@ const StepSchema = Type.Object(
       ),
     ),
     meanings: Type.Optional(Type.Record(Type.String(), Type.String())),
+    tagDescriptions: Type.Optional(Type.Record(Type.String(), Type.String())),
     untagged: Type.Optional(Type.Boolean()),
     fileTagTask: Type.Optional(Type.Boolean()),
     escalate: Type.Optional(Type.Boolean()),
@@ -1260,6 +1264,7 @@ const PAGE_FIELDS = {
     'verify',
     'constraints',
     'tags',
+    'tagDescriptions',
     'confirm',
     'no_work',
     'reason',
@@ -1280,6 +1285,7 @@ const PAGE_FIELDS = {
     'verify',
     'type',
     'tags',
+    'tagDescriptions',
     'constraints',
     'confirm',
     'checkDuplicates',
@@ -1348,10 +1354,10 @@ const PAGE_FIELDS = {
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
-  'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags', 'topicIds'],
+  'topic': ['tag', 'text', 'topicId', 'clear', 'confirm', 'task', 'tags', 'tagDescriptions', 'topicIds'],
   'questions': ['question'],
   'expiring': ['limit'],
-  'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings', 'untagged', 'fileTagTask'],
+  'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings', 'tagDescriptions', 'untagged', 'fileTagTask'],
   'archive-done': ['confirm'],
   'interrupt': ['task'],
   'move': ['task', 'parent', 'confirm'],
@@ -1363,7 +1369,7 @@ const PAGE_FIELDS = {
   'depends': ['task', 'on', 'clear'],
   'reorder': ['task', 'position', 'confirm'],
   'search': ['query'],
-  'retag': ['message', 'tag', 'tasks'],
+  'retag': ['message', 'tag', 'tasks', 'tagDescriptions'],
   'batch': ['task', 'template', 'targets', 'confirm'],
   'thoughts': ['query', 'limit'],
 } as const satisfies Record<string, readonly (keyof StepState)[]>;
@@ -3312,7 +3318,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     ac: state.ac,
     triage: 'extract',
   };
-  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'constraints'] as const) {
+  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'tagDescriptions', 'constraints'] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
   }
 
@@ -3513,7 +3519,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       console.log(prompt);
       const tagLine = await renderTagFreq(db);
       if (tagLine) console.log(tagLine);
-      console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit. Zero OK.');
+      console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit — describe it: "tagDescriptions": {"<tag>":"<one line>"}. Zero OK.');
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
         'Optional: "type" ("task"|"feedback"), "tags" (["tag-a", "tag-b"]), "constraints" — then "confirm": true.',
@@ -3546,6 +3552,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
 
   const tags = normalizeList(state.tags);
   const type = state.type ?? 'task';
+  const tagsRefused = await newTagRefused(db, carried, tags, state.tagDescriptions, '{"help":"extract"} = per-AC fields.');
+  if (tagsRefused !== undefined) return tagsRefused;
 
   if (state.confirm !== true) {
     console.log(stepLine(carried));
@@ -3584,6 +3592,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     files: normalizeFiles(stepProjectRoot(), state.files ?? []),
     ...(state.constraints ? { dx_notes: noteBlock({ text: `Constraints: ${state.constraints}` }) } : {}),
   });
+  await describeTags(db, state.tagDescriptions ?? {});
   // markProcessed: false — same as the link path: only the "done" verdict processes the message.
   await appendMessageToTask(db, created.id, message.id, { markProcessed: false });
   reportEffect(`extract — AC ${state.ac} created task ${shortId(created.id)}`);
@@ -5162,7 +5171,7 @@ function printFollowUp(line: string | undefined): void {
 /** `capture` — Claude-initiated task (discovery-grade ask with no triggering message). */
 async function runCapture(db: Surreal, state: StepState): Promise<number> {
   const carried: Record<string, unknown> = { page: 'capture' };
-  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'constraints', 'followUpOf'] as const) {
+  for (const f of ['ask', 'verify', 'summary', 'type', 'tags', 'tagDescriptions', 'constraints', 'followUpOf'] as const) {
     if (state[f] !== undefined) carried[f] = state[f];
   }
   // USER REPORT (msg emlwiugftlk3l8t8jqr6): a triage worker filed its parked finding with
@@ -5214,7 +5223,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       console.log(performed(state, ['ask', 'verify', 'summary', 'type', 'tags', 'constraints']));
       const tagLine = await renderTagFreq(db);
       if (tagLine) console.log(tagLine);
-      console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit. Zero OK.');
+      console.log('Tags: lowercase-hyphenated. REUSE existing. New when none fit — describe it: "tagDescriptions": {"<tag>":"<one line>"}. Zero OK.');
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
         'Required: "ask","verify","summary". Optional: "type","tags","constraints". Then "confirm":true.',
@@ -5425,6 +5434,8 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   if (capFilesRefused !== undefined) return capFilesRefused;
 
   const capTags = normalizeList(state.tags);
+  const capTagsRefused = await newTagRefused(db, carried, capTags, state.tagDescriptions, '{"help":"capture"} = free-form task creation.');
+  if (capTagsRefused !== undefined) return capTagsRefused;
   const capBeforeTags = new Set((await tagFrequencies(db)).keys());
   const created = await insertTask(db, {
     title: state.ask!,
@@ -5441,6 +5452,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       ? { parent: origin.id }
       : {}),
   });
+  await describeTags(db, state.tagDescriptions ?? {});
   if (state.duplicateAction === 'link' && state.duplicateTarget) {
     const target = await findTaskByShortId(db, String(state.duplicateTarget).replace(/^task:/, ''));
     if (target) await addRelated(db, created.id, target.id);
@@ -11598,8 +11610,17 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
     console.log(JSON.stringify({ task: shortId(created.id) }));
     return 0;
   }
-  if (state.tagged || state.meanings) {
-    const stored = await storeSkillTags(db, state.tagged ?? {}, state.meanings ?? {});
+  if (state.tagged || state.meanings || state.tagDescriptions) {
+    const meanings = { ...state.meanings, ...state.tagDescriptions };
+    const refused = await newTagRefused(
+      db,
+      { page: 'skills', tagged: state.tagged, meanings: state.meanings, tagDescriptions: state.tagDescriptions },
+      Object.values(state.tagged ?? {}).flatMap(t => t.tags ?? []),
+      meanings,
+      '{"help":"skills"} = skills by tag, by words, or all.',
+    );
+    if (refused !== undefined) return refused;
+    const stored = await storeSkillTags(db, state.tagged ?? {}, meanings);
     const left = (await listSkills(db)).filter(r => !r.tags).length;
     console.log(`✓ wrote ${stored} skill(s). Untagged left: ${left}.`);
     return 0;
@@ -13610,6 +13631,15 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
         );
       if (!known.includes(tag)) known.push(tag);
     }
+    const topicRefused = await newTagRefused(
+      db,
+      { page: 'topic', ...tagArg, text: state.text },
+      tags,
+      state.tagDescriptions,
+      '{"help":"topic"} = per-tag index of reusable context.',
+    );
+    if (topicRefused !== undefined) return topicRefused;
+    await describeTags(db, state.tagDescriptions ?? {});
     const { entry, created } = await addTopicEntry(db, { tags, text: state.text });
     console.log(
       created
@@ -15096,7 +15126,8 @@ const HELP_TOPICS: Record<string, string> = {
     '  "tags": ["<a>","<b>"]      read several at once — every entry under ANY of them, once\n' +
     '  "tag"/"tags" + "topicIds": ["<id>"]   load entries you chose, in full and verbatim\n' +
     '  "tag" + "text": "<rule>"   file entry under that tag — same text under second\n' +
-    '                             tag adds that tag to one entry, it is never copied\n' +
+    '                             tag adds that tag to one entry, it is never copied\n' +    '                             new tag: add "tagDescriptions": {"<tag>":"<one line>"}\n' +
+
     '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
     '  "task": "<short id>"       rank index against ONE task: what each subject is about,\n' +
     '                             closest first, so you can judge which ones it is actually about\n' +
@@ -15201,7 +15232,8 @@ const HELP_TOPICS: Record<string, string> = {
     '  "search": "<words>"                      skills whose name or description holds the words\n' +
     '  "all": true                              every skill, full description\n' +
     '  "untagged": true                         tagging task only: rules + skills to tag\n' +
-    '  "tagged": {"<skill>":{"tags":[..]}}, "meanings": {"<tag>":"<meaning>"}   tagging task\'s write\n' +
+    '  "tagged": {"<skill>":{"tags":[..]}}, "meanings": {"<tag>":"<meaning>"}   tagging task\'s write\n' +    '  ("tagDescriptions" = same as "meanings"; a new tag without one is refused)\n' +
+
     'Each hit: name, tags, description, SKILL.md path. Load it: Skill tool with the name; no\n' +
     'Skill tool = Read SKILL.md. "catalog"/"fileTagTask" are the host\'s.',
 
@@ -15331,7 +15363,8 @@ const HELP_TOPICS: Record<string, string> = {
     'YOU, THE WORKER, CALL IT to tag tasks. Copy this:\n' +
     'guide step \'{"page":"retag","tag":"tracker-help","tasks":["<id>"]}\'\n' +
     'Apply tag to one or more tasks. "tag": "<lowercase-hyphenated>", "tasks": ["<short-id>", ...].\n' +
-    'Typically surfaced automatically when new tag is created via extract/capture.',
+    'Typically surfaced automatically when new tag is created via extract/capture.\n' +
+    'New tag (none carries it yet) needs "tagDescriptions": {"<tag>":"<one line>"}.',
 
   'chain':
     'Read-only context: walk previous messages (prev links) starting from current\n' +
@@ -15560,6 +15593,8 @@ const HELP_TOPICS: Record<string, string> = {
     'Tag rules for extract/capture:\n' +
     '  · lowercase-hyphenated — "error-handling", "surrealdb-migration". No spaces/camelCase.\n' +
     '  · REUSE existing tags (shown sorted by usage). New when none fit task.\n' +
+    '  · NEW tag needs one-line description: "tagDescriptions": {"<tag>":"<what it means>"} —\n' +
+    '    extract, capture, retag, topic and skills refuse new tag without one.\n' +
     '  · Test each tag: "Would someone filter by this? Does it distinguish from unrelated?"\n' +
     '  · Avoid: trivial words ("fix","todo","wip"), path snippets, punctuation-only.\n' +
     "  · Zero tags is always OK — don't force one when task is straightforward.\n" +
@@ -15701,6 +15736,21 @@ async function renderTagFreq(db: Surreal): Promise<string> {
   ].join('\n');
 }
 
+/** Refuses a page that would create a tag nobody described (task upp0m65dlluhqv36pnik): the
+ *  refusal names the tags and the exact `tagDescriptions` map to send. Undefined = go ahead. */
+async function newTagRefused(
+  db: Surreal,
+  carried: Record<string, unknown>,
+  tags: readonly string[],
+  descriptions: Record<string, string> | undefined,
+  help: string,
+): Promise<number | undefined> {
+  const missing = await undescribedNewTags(db, tags, descriptions);
+  if (missing.length === 0) return undefined;
+  const { problem, fix } = newTagRefusal(missing);
+  return promptError(carried, problem, fix, help);
+}
+
 interface PropagationMatch {
   tag: string;
   tasks: { shortId: string; title: string; similarity: number }[];
@@ -15769,6 +15819,15 @@ async function runRetag(db: Surreal, state: StepState): Promise<number> {
       '{"help":"retag"} = bulk tag tasks.',
     );
   }
+  const retagRefused = await newTagRefused(
+    db,
+    { page: 'retag', tag, tasks: taskIds },
+    [tag],
+    state.tagDescriptions,
+    '{"help":"retag"} = bulk tag tasks.',
+  );
+  if (retagRefused !== undefined) return retagRefused;
+  await describeTags(db, state.tagDescriptions ?? {});
   let applied = 0;
   for (const shortId of taskIds) {
     const task = await findTaskByShortId(db, shortId.replace(/^task:/, ''));

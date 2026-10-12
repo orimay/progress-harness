@@ -35,7 +35,11 @@ const UI_TEXT = 'We strive for the best UI/UX/DX/AX ever possible';
 
 let db: Surreal;
 
-async function step(payload: unknown): Promise<{ code: number; out: string }> {
+/** A topic write describes its tag: a new tag without a description is refused
+ *  (`new-tag-description.test.ts`), and these tests are about the index, not that refusal. */
+async function step(payload: Record<string, unknown>): Promise<{ code: number; out: string }> {
+  if (payload.text !== undefined && typeof payload.tag === 'string')
+    payload = { ...payload, tagDescriptions: { [payload.tag.trim()]: `rules for ${payload.tag.trim()}` } };
   const lines: string[] = [];
   const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
     lines.push(args.map(a => String(a)).join(' '));

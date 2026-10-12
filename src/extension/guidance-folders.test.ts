@@ -37,7 +37,7 @@ beforeAll(async () => {
   for (const root of [A, B]) mkdirSync(join(root, '.guide'), { recursive: true });
   setGuideRuntime(B);
   setGuideRuntime(A);
-  await step(A, { page: 'topic', tag: 'folder-a', text: RULE });
+  await step(A, { page: 'topic', tag: 'folder-a', text: RULE, tagDescriptions: { 'folder-a': 'folder A rules' } });
 });
 afterAll(() => {
   disposeGuide();

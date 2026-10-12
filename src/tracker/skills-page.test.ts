@@ -32,7 +32,12 @@ async function seed(db: Surreal): Promise<void> {
       'anthropic-skills:xlsx': { tags: ['office-file'] },
       'code-review': { tags: ['review-code'] },
     },
-    meanings: { 'make-chart': 'draw chart or dashboard', 'office-file': 'read or write office documents' },
+    meanings: {
+      'make-chart': 'draw chart or dashboard',
+      'office-file': 'read or write office documents',
+      'make-slides': 'build a slide deck',
+      'review-code': 'review a diff',
+    },
   });
 }
 
@@ -52,7 +57,12 @@ describe('skills page', () => {
     const same = await step(db, { page: 'skills', catalog: CATALOG });
     expect(JSON.parse(same.out)).toEqual({
       untagged: [],
-      tags: { 'make-chart': 'draw chart or dashboard', 'office-file': 'read or write office documents' },
+      tags: {
+        'make-chart': 'draw chart or dashboard',
+        'office-file': 'read or write office documents',
+        'make-slides': 'build a slide deck',
+        'review-code': 'review a diff',
+      },
     });
     const changed = CATALOG.map(s => (s.name === 'dataviz' ? { ...s, hash: 'h1b' } : s));
     expect(JSON.parse((await step(db, { page: 'skills', catalog: changed })).out).untagged).toEqual(['dataviz']);
@@ -111,7 +121,11 @@ describe('skills page', () => {
 
   it('keeps a stored description when the host sends none for an unchanged skill', async () => {
     await step(db, { page: 'skills', catalog: [{ name: 'init', hash: 'v1:init', description: '' }] });
-    await step(db, { page: 'skills', tagged: { init: { tags: ['project-setup'], description: 'Write CLAUDE.md.' } } });
+    await step(db, {
+      page: 'skills',
+      tagged: { init: { tags: ['project-setup'], description: 'Write CLAUDE.md.' } },
+      meanings: { 'project-setup': 'set a project up' },
+    });
     await step(db, { page: 'skills', catalog: [{ name: 'init', hash: 'v1:init', description: '' }] });
     expect((await step(db, { page: 'skills', all: true })).out).toContain('Write CLAUDE.md.');
   });
