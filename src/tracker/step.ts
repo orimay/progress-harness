@@ -1880,15 +1880,27 @@ export const SUMMARY_MAX = 220;
  * titles into an unreadable bold wall. Every filing page refuses it through here, before writing,
  * so the wording stays identical.
  */
-function summaryRefusal(state: Record<string, unknown>, summary: string | undefined): number | undefined {
-  if (summary === undefined) return undefined;
-  const multiLine = /[\r\n]/.test(summary);
-  if (!multiLine && summary.length <= SUMMARY_MAX) return undefined;
+function summaryRefusal(
+  state: Record<string, unknown>,
+  summary: string | undefined,
+  fallback?: { field: string; text: string },
+): number | undefined {
+  // No summary sent: the page heads the card with `fallback` instead (extend/split use the body),
+  // so a long body must not slip past as the heading (msg 10f668lpfrj8tyzfw1cw).
+  const heading = summary ?? fallback?.text;
+  if (heading === undefined) return undefined;
+  const multiLine = /[\r\n]/.test(heading);
+  if (!multiLine && heading.length <= SUMMARY_MAX) return undefined;
+  const problem = multiLine ? 'has a line break' : `is ${heading.length} chars (max ${SUMMARY_MAX})`;
   return promptError(
     state,
-    `"summary" ${multiLine ? 'has a line break' : `is ${summary.length} chars (max ${SUMMARY_MAX})`}. Nothing was written.`,
+    summary === undefined
+      ? `No "summary" sent, so the card heading falls back to "${fallback!.field}", which ${problem}. Nothing was written.`
+      : `"summary" ${problem}. Nothing was written.`,
     '"summary" is the short one-line title (~10 words) the board shows as the card heading. ' +
-      'Put the long text in "ask" — the task body, which workers read as context.',
+      (summary === undefined
+        ? `Keep the long text in "${fallback!.field}" — the task body, which workers read as context — and add a short "summary".`
+        : 'Put the long text in "ask" — the task body, which workers read as context.'),
   );
 }
 
@@ -6448,7 +6460,10 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
 
   // Before the gate holds them, so a bad title is refused on the call that sent it.
   for (const part of state.parts ?? []) {
-    const summaryRefused = summaryRefusal({ page: 'split', task: sid }, part.summary);
+    const summaryRefused = summaryRefusal({ page: 'split', task: sid }, part.summary, {
+      field: 'title',
+      text: part.title ?? '',
+    });
     if (summaryRefused !== undefined) return summaryRefused;
   }
   // Research gate: ask if splitting requires research first
@@ -6487,7 +6502,10 @@ async function runSplit(db: Surreal, state: StepState): Promise<number> {
       );
       return 0;
     }
-    const summaryRefused = summaryRefusal({ page: 'split', task: sid, researchGate: 'yes' }, state.summary);
+    const summaryRefused = summaryRefusal({ page: 'split', task: sid, researchGate: 'yes' }, state.summary, {
+      field: 'ask',
+      text: state.ask,
+    });
     if (summaryRefused !== undefined) return summaryRefused;
     // Create research subtask
     const research = await insertTask(db, {
@@ -8991,7 +9009,10 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
-  const summaryRefused = summaryRefusal({ page: 'extend', task: sid }, state.summary);
+  const summaryRefused = summaryRefusal({ page: 'extend', task: sid }, state.summary, {
+    field: 'ask',
+    text: state.ask,
+  });
   if (summaryRefused !== undefined) return summaryRefused;
   // Criteria are recorded at filing, one per outcome: explicit "acs" when sent, else the done-when's
   // clauses when it names more than one. Stored, not left to the `taskCriteria` fallback, so a

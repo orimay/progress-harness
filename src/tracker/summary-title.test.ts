@@ -150,6 +150,69 @@ describe('filing pages refuse a prose summary', () => {
   );
 });
 
+const LONG_ASK = 'z'.repeat(300);
+
+function expectFallbackRefused(stdout: string, field: string) {
+  expect(stdout).toContain(
+    `No "summary" sent, so the card heading falls back to "${field}", which is 300 chars (max 220). Nothing was written.`,
+  );
+  expect(stdout).toContain('"summary" is the short one-line title');
+}
+
+describe('a long body is refused as the fallback heading when no summary is sent', () => {
+  it(
+    'extend refuses a 300-char ask and creates no child',
+    () => {
+      const { stdout } = step([JSON.stringify({ page: 'extend', task: 'parent01', ask: LONG_ASK, verify: 'done' })]);
+      expectFallbackRefused(stdout, 'ask');
+      expect(tasks(stdout).find(t => t.title === LONG_ASK)).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "split's research gate refuses a 300-char ask and creates no research subtask",
+    () => {
+      const { stdout } = step([
+        JSON.stringify({ page: 'split', task: 'parent01', researchGate: 'yes', ask: LONG_ASK, verify: 'researched' }),
+      ]);
+      expectFallbackRefused(stdout, 'ask');
+      expect(tasks(stdout).find(t => t.title === LONG_ASK)).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'split refuses a part with a 300-char title and creates no part',
+    () => {
+      const { stdout } = step([
+        JSON.stringify({
+          page: 'split',
+          task: 'parent01',
+          parts: [
+            { title: 'Part one', verify: 'one done' },
+            { title: LONG_ASK, verify: 'two done' },
+          ],
+        }),
+      ]);
+      expectFallbackRefused(stdout, 'title');
+      expect(tasks(stdout).find(t => t.title === 'Part one')).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'extend files a long ask when a short summary is sent',
+    () => {
+      const { stdout } = step([
+        JSON.stringify({ page: 'extend', task: 'parent01', ask: LONG_ASK, verify: 'done', summary: 'Short title' }),
+      ]);
+      expect(tasks(stdout).find(t => t.title === LONG_ASK)?.summary).toBe('Short title');
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('triage extract refuses a prose summary', () => {
   it('writes no task and states the same rule', async () => {
     const saved = process.env.GUIDE_PROJECT_ROOT;
