@@ -1,6 +1,7 @@
 /** opencode (`opencode run`). No per-run tool flags: a run's tool policy is held by its prompt alone. */
 import { randomUUID } from 'crypto';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync } from 'fs';
+import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { DiscoveredAccount } from '../../shared/protocol.ts';
@@ -25,10 +26,10 @@ const transcriptStore = (q: StoreQuery): string =>
  * (each value is a live API key). This is as close to an "account" as opencode gets: its auth store
  * has no user identity in it at all.
  */
-export function opencodeProviders(home = homedir()): string[] {
+export async function opencodeProviders(home = homedir()): Promise<string[]> {
   try {
     const auth = JSON.parse(
-      readFileSync(join(home, '.local', 'share', 'opencode', 'auth.json'), 'utf8'),
+      await readFile(join(home, '.local', 'share', 'opencode', 'auth.json'), 'utf8'),
     ) as Record<string, unknown>;
     return Object.keys(auth);
   } catch {
@@ -113,7 +114,7 @@ export const opencodeBackend: AgentBackend = {
 
   discoverModels: discoverOpencodeModels,
 
-  accounts: () => [opencodeAccount(opencodeProviders())],
+  accounts: async () => [opencodeAccount(await opencodeProviders())],
   legacyAccountId: () => OPENCODE_ID,
 
   // The CLI prints only `Rate limit exceeded`; the gateway's `retry-after` has the time.

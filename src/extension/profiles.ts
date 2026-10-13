@@ -24,7 +24,6 @@ import type {
 } from '../shared/protocol.ts';
 import { accountDirName, adoptStoredProfile, storedProfile } from './accounts.ts';
 import { BACKENDS, backendOf, findBin } from './backends/index.ts';
-import { cachedFor } from './config-cache.ts';
 import { switchedOffAt } from './session-limit.ts';
 import type { ObservedIncapability } from './model-capability.ts';
 import {
@@ -403,17 +402,41 @@ export function createAccountDir(backend: string, name: string): null | string {
 /** Every account this machine can run workers as, in panel order: the installed CLIs in registry
  *  order. A CLI that is not installed contributes nothing — the panel then has no group for it. */
 export function discoverAccounts(): DiscoveredAccount[] {
-  return accounts.read();
+  if (!heldAccounts || Date.now() - heldAccounts.at >= 1_000) void refreshAccounts();
+  return heldAccounts?.value ?? [];
 }
 
-/** One second: `loadProfiles` asks on every call, and activation alone calls it enough times that
- *  re-reading every account's `.claude.json` each time held the host ~100 ms (harness.log,
- *  2026-10-11). A sign-in or a new account directory is seen on the next second's read. */
-const accounts = cachedFor(1_000, () => BACKENDS.filter(b => findBin(b) !== null).flatMap(b => b.accounts()));
+/** The last account list read, served at once; one older than a second is re-read in the
+ *  background. The account files are never read on the host thread: four `.claude.json` reads held
+ *  a reloading window 449 ms (harness.log, 2026-10-13T17:17Z). Empty until the first read lands,
+ *  which activation starts first thing; a list that changes repaints through `onAccountsChanged`. */
+let heldAccounts: undefined | { at: number; value: DiscoveredAccount[] };
+let accountsRead: Promise<DiscoveredAccount[]> | undefined;
+let accountsChanged: () => void = () => undefined;
 
-/** Read the accounts afresh on the next ask — after this host signs one in or adds one. */
+export function refreshAccounts(): Promise<DiscoveredAccount[]> {
+  accountsRead ??= Promise.all(BACKENDS.filter(b => findBin(b) !== null).map(b => b.accounts()))
+    .then(lists => {
+      const value = lists.flat();
+      const changed = JSON.stringify(value) !== JSON.stringify(heldAccounts?.value);
+      heldAccounts = { at: Date.now(), value };
+      if (changed) accountsChanged();
+      return value;
+    })
+    .finally(() => {
+      accountsRead = undefined;
+    });
+  return accountsRead;
+}
+
+export function onAccountsChanged(fn: () => void): void {
+  accountsChanged = fn;
+}
+
+/** Read the accounts afresh — after this host signs one in or adds one. */
 export function invalidateAccounts(): void {
-  accounts.invalidate();
+  if (heldAccounts) heldAccounts.at = 0;
+  void refreshAccounts();
 }
 
 /** A profile stored while the account directory was still called `claudeConfigDir`. */

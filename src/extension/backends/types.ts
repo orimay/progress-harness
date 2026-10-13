@@ -161,7 +161,7 @@ export interface AgentBackend {
   /** The models the installed CLI offers; none when it cannot say. */
   discoverModels(bin: string): Promise<Roster>;
   /** Every account this CLI can run as on this machine, in panel order. */
-  accounts(): DiscoveredAccount[];
+  accounts(): Promise<DiscoveredAccount[]>;
   /** The account a profile stored before profiles were account-bound always ran as. */
   legacyAccountId(profile: Profile): string;
   auth?: BackendAuth;

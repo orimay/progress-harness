@@ -137,7 +137,7 @@ describe('a worker runs as the account its profile names', () => {
 });
 
 describe('an account directory is discovered by its own config, not by a flag', () => {
-  it('reads each account directory’s identity out of its own .claude.json', () => {
+  it('reads each account directory’s identity out of its own .claude.json', async () => {
     // The real scanner, pointed at a real directory tree — the same shape
     // `CLAUDE_CONFIG_DIR=<dir> claude` creates, with the identity block a completed sign-in writes.
     const root = mkdtempSync(join(tmpdir(), 'ph-accounts-root-'));
@@ -152,7 +152,7 @@ describe('an account directory is discovered by its own config, not by a flag', 
     // A stray file beside the directories must not become an account.
     writeFileSync(join(root, 'notes.txt'), 'not an account');
 
-    const found = scanClaudeAccountDirs(root);
+    const found = await scanClaudeAccountDirs(root);
     expect(found.map(a => a.name)).toEqual(['pending', 'work']);
     expect(found.find(a => a.name === 'work')).toEqual({
       name: 'work',
@@ -165,7 +165,7 @@ describe('an account directory is discovered by its own config, not by a flag', 
     expect(found.find(a => a.name === 'pending')?.email).toBeUndefined();
   });
 
-  it('reports nothing at all when no accounts root exists', () => {
-    expect(scanClaudeAccountDirs(join(tmpdir(), 'ph-no-such-accounts-root'))).toEqual([]);
+  it('reports nothing at all when no accounts root exists', async () => {
+    expect(await scanClaudeAccountDirs(join(tmpdir(), 'ph-no-such-accounts-root'))).toEqual([]);
   });
 });

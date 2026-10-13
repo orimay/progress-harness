@@ -10,10 +10,9 @@ import { probeAuthStatus } from '../auth-status.ts';
 import { startClaudeLogin } from '../claude-login.ts';
 import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS } from '../plugins.ts';
 import {
-  claudeAccounts,
   claudeAccountsRoot,
   claudeLegacyAccountId,
-  fsClaudeAccountIo,
+  readClaudeAccounts,
 } from './claude-accounts.ts';
 import { claudeMdText } from './claude-md.ts';
 import { discoverClaudeModels } from './claude-models.ts';
@@ -266,7 +265,7 @@ export const claudeBackend: AgentBackend = {
 
   discoverModels: discoverClaudeModels,
 
-  accounts: () => claudeAccounts(fsClaudeAccountIo),
+  accounts: readClaudeAccounts,
   legacyAccountId: p => claudeLegacyAccountId(p.configDir),
 
   // Claude Code prints its reset in the cap sentence itself, so it needs no `capReset`.

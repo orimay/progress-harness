@@ -221,7 +221,9 @@ import {
   loadProfiles,
   migrateLaneChainsOnce,
   moveLaneStep,
+  onAccountsChanged,
   pruneExpiredOffSwitches,
+  refreshAccounts,
   removeLaneStep,
   setActiveProfile,
   saveObservedIncapable,
@@ -876,6 +878,13 @@ function activateOwn(context: vscode.ExtensionContext): void {
   onAgentsChanged(() => {
     void queueSnapshotPush();
   });
+  // Accounts are read off the host thread and land a moment later; a list that differs from the
+  // one painted re-reads the settings half (profiles adopt their account from it) and repaints.
+  onAccountsChanged(() => {
+    invalidateConfigSection();
+    void queueSnapshotPush();
+  });
+  void refreshAccounts();
   // CLOSE THE CREATION GATE BEFORE ANYTHING ELSE RUNS. Opening a board is a read; from here on,
   // no code path may create a `.guide/` as a side effect of connecting (see guide-dir.ts). The one
   // permitted creation is `createTrackerForWrite`, reached only by the user adding a task.

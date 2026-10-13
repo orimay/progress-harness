@@ -16,7 +16,8 @@
  * NO CREDENTIAL MATERIAL passes through here. Exactly one field per account is read — the identity
  * label — and never the token beside it.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { type Dirent, readFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DiscoveredAccount } from '../../shared/protocol.ts';
@@ -42,12 +43,25 @@ export interface ClaudeAccountDir {
  *  means. */
 export function claudeDirIdentity(dir: string): null | { email?: string; org?: string } {
   try {
-    const acc = (
-      JSON.parse(readFileSync(join(dir, '.claude.json'), 'utf8')) as {
-        oauthAccount?: { emailAddress?: string; organizationName?: string };
-      }
-    ).oauthAccount;
-    return acc ? { email: acc.emailAddress, org: acc.organizationName } : null;
+    return identityOf(readFileSync(join(dir, '.claude.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The `oauthAccount` identity in one `.claude.json`'s text; null when nobody is signed in. */
+function identityOf(json: string): null | { email?: string; org?: string } {
+  const acc = (
+    JSON.parse(json) as { oauthAccount?: { emailAddress?: string; organizationName?: string } }
+  ).oauthAccount;
+  return acc ? { email: acc.emailAddress, org: acc.organizationName } : null;
+}
+
+/** `claudeDirIdentity` off the host thread: a `.claude.json` read held a reloading window 228 ms
+ *  (harness.log, 2026-10-13T17:17Z). */
+async function readIdentity(file: string): Promise<null | { email?: string; org?: string }> {
+  try {
+    return identityOf(await readFile(file, 'utf8'));
   } catch {
     return null;
   }
@@ -69,27 +83,26 @@ export function claudeDirIdentity(dir: string): null | { email?: string; org?: s
  * ONE field is taken from a file that also holds live tokens: the email (and the org beside it)
  * that identifies the account. Nothing else from it is kept, logged or put on the wire.
  */
-export function scanClaudeAccountDirs(root: string): ClaudeAccountDir[] {
-  const out: ClaudeAccountDir[] = [];
-  let names: string[];
+export async function scanClaudeAccountDirs(root: string): Promise<ClaudeAccountDir[]> {
+  let entries: Dirent[];
   try {
-    names = readdirSync(root).sort();
+    entries = await readdir(root, { withFileTypes: true });
   } catch {
-    return out; // no accounts root yet — the user has not added one
+    return []; // no accounts root yet — the user has not added one
   }
-  for (const name of names) {
-    const dir = join(root, name);
-    try {
-      if (!statSync(dir).isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    // Not signed in yet (or unreadable) reads as null — the directory is still an
-    // account-in-waiting, and the panel says so in the row.
-    const identity = claudeDirIdentity(dir);
-    out.push({ name, dir, email: identity?.email, org: identity?.org });
-  }
-  return out;
+  const names = entries
+    .filter(e => e.isDirectory())
+    .map(e => e.name)
+    .sort();
+  return Promise.all(
+    names.map(async name => {
+      const dir = join(root, name);
+      // Not signed in yet (or unreadable) reads as null — the directory is still an
+      // account-in-waiting, and the panel says so in the row.
+      const identity = await readIdentity(join(dir, '.claude.json'));
+      return { name, dir, email: identity?.email, org: identity?.org };
+    }),
+  );
 }
 
 /** The stable profile key for one claude account directory (`''` = the CLI's current sign-in). */
@@ -110,17 +123,8 @@ export function claudeAccountsRoot(): string {
  * CLI because a snapshot is built on every tracker write and must not spawn a process to paint a
  * label. Returns null when signed out.
  */
-export function claudeSignIn(): null | { email?: string; org?: string } {
-  try {
-    const acc = (
-      JSON.parse(readFileSync(join(homedir(), '.claude.json'), 'utf8')) as {
-        oauthAccount?: { emailAddress?: string; organizationName?: string };
-      }
-    ).oauthAccount;
-    return acc ? { email: acc.emailAddress, org: acc.organizationName } : null;
-  } catch {
-    return null;
-  }
+export function claudeSignIn(): Promise<null | { email?: string; org?: string }> {
+  return readIdentity(join(homedir(), '.claude.json'));
 }
 
 /** How claude account discovery looks at this machine. Faked wholesale in tests. */
@@ -131,10 +135,11 @@ export interface ClaudeAccountIo {
   configDirs: () => ClaudeAccountDir[];
 }
 
-export const fsClaudeAccountIo: ClaudeAccountIo = {
-  signIn: claudeSignIn,
-  configDirs: () => scanClaudeAccountDirs(claudeAccountsRoot()),
-};
+/** Every claude account on this machine, read from disk without blocking the host. */
+export async function readClaudeAccounts(): Promise<DiscoveredAccount[]> {
+  const [signIn, dirs] = await Promise.all([claudeSignIn(), scanClaudeAccountDirs(claudeAccountsRoot())]);
+  return claudeAccounts({ signIn: () => signIn, configDirs: () => dirs });
+}
 
 /**
  * Every claude account, in panel order: the current sign-in first, then each additional account
