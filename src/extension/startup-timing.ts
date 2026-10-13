@@ -174,6 +174,9 @@ function profileStop(done: (profile: CpuProfile | null) => void): void {
   });
 }
 
+// `execFile`'s arrow is profiled as "Object.assign", the call that builds it.
+const EXEC_WRAPPERS = new Set(['Object.assign', 'spawn', 'spawnSync', 'execFile', 'execFileSync', 'execSync', 'lower', 'niced', 'parts']);
+
 /**
  * `max block 836 ms in Promise — self parseRows extension.cjs:120 610 ms, …; own frame readBoard
  * extension.cjs:900 790 ms` — what ran the longest own block: the resource whose callback it was,
@@ -197,12 +200,16 @@ function blockSummary(block: typeof longest, profile: CpuProfile | null): string
     at += step;
     if (at < block.start || at > block.end) return;
     self.set(label(id), (self.get(label(id)) ?? 0) + step);
+    let name = '';
     for (let n: number | undefined = id; n !== undefined; n = parent.get(n)) {
-      const { url } = byId.get(n)!.callFrame;
+      const { url, functionName } = byId.get(n)!.callFrame;
       if (!url.includes('progress-harness') || url.includes('node_modules')) continue;
-      own.set(label(n), (own.get(label(n)) ?? 0) + step);
-      break;
+      name = name ? `${name} ← ${label(n)}` : label(n);
+      // `low-priority.ts` wraps every exec, so "execFileSync 111 ms" alone does not say who ran it
+      // (harness.log, 2026-10-13): name the caller too.
+      if (!EXEC_WRAPPERS.has(functionName)) break;
     }
+    if (name) own.set(name, (own.get(name) ?? 0) + step);
   });
   const top = (m: Map<string, number>, k: number) =>
     [...m].sort((a, b) => b[1] - a[1]).slice(0, k).map(([name, t]) => `${name} ${Math.round(t)} ms`).join(', ') || 'none';

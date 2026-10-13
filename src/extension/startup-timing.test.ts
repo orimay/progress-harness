@@ -38,6 +38,25 @@ describe('own blocks on the startup line', () => {
     expect(line).toMatch(/max block \d+ ms in Timeout — self .*; own frame busy startup-timing\.test\.ts:\d+ \d+ ms/);
   });
 
+  it('names who called an exec wrapper, not only the wrapper', async () => {
+    setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
+    // Stands in for `low-priority.ts`'s wrapper: the frame the profile catches is the wrapper itself.
+    function execFileSync(ms: number) {
+      const start = performance.now();
+      while (performance.now() - start < ms);
+    }
+    function sweepFolders() {
+      execFileSync(80);
+    }
+    startupBegin();
+    ownTime(() => setTimeout(sweepFolders, 5));
+    await tick(200);
+    startupEnd('done');
+    flushLogLines();
+    const line = readFileSync(logFilePath()!, 'utf8').trim().split('\n').at(-1)!;
+    expect(line).toMatch(/own frame execFileSync startup-timing\.test\.ts:\d+ ← sweepFolders startup-timing\.test\.ts:\d+ \d+ ms/);
+  });
+
   it('keeps its total under the wall time when the meter starts inside a callback', async () => {
     setLogFileRoot(mkdtempSync(join(tmpdir(), 'startup-timing-')));
     const begun = performance.now();

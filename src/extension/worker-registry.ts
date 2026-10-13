@@ -545,37 +545,73 @@ export function stopWorkersFor(subject: string, role?: string, deps: ReapDeps = 
 }
 
 const LIVE_COMMANDS_MS = 1000;
-let liveCommandsCache: { key: string; at: number; commands: Map<number, string> } | undefined;
+let liveCommandsCache: { asked: Set<number>; at: number; commands: Map<number, string> } | undefined;
+let liveCommandsRefresh: Promise<void> | undefined;
 
-/**
- * The command line of every pid still running, from ONE `ps` call. A frame asks "which workers are
- * alive?" several times (once per folder tab, again for the lane), and the board repaints often, so
- * one spawn per pid per ask added up to dozens of blocking `ps` runs per frame. The answer is kept
- * for a second, keyed by the pid list, so the asks within one frame share it.
- */
-function liveCommands(pids: number[]): Map<number, string> {
-  const key = pids.join(',');
-  const now = Date.now();
-  if (liveCommandsCache?.key === key && now - liveCommandsCache.at < LIVE_COMMANDS_MS) {
-    return liveCommandsCache.commands;
-  }
-  const commands = new Map<number, string>();
-  if (pids.length > 0) {
-    let out = '';
+/** One `ps` for the whole pid list, off the host: the answer lands in `liveCommandsCache`. */
+function refreshLiveCommands(pids: number[]): Promise<void> {
+  liveCommandsRefresh ??= (async () => {
+    const commands = new Map<number, string>();
+    let answered = true;
     try {
-      out = execFileSync('ps', ['-o', 'pid=,command=', '-p', key], {
+      const { stdout } = await promisify(execFile)('ps', ['-o', 'pid=,command=', '-p', pids.join(',')], {
         encoding: 'utf8',
         timeout: 2000,
       });
+      parsePs(stdout, commands);
     } catch (err) {
-      // `ps` exits non-zero when any listed pid is gone, yet still prints the live ones.
-      const stdout = (err as { stdout?: unknown }).stdout;
-      out = typeof stdout === 'string' ? stdout : '';
+      // `ps` exits non-zero when any listed pid is gone, yet still prints the live ones. Any other
+      // failure (killed on timeout, spawn error) has no numeric exit code and answers nothing.
+      const { code, stdout } = err as { code?: unknown; stdout?: unknown };
+      answered = typeof code === 'number';
+      if (answered && typeof stdout === 'string') parsePs(stdout, commands);
     }
-    parsePs(out, commands);
+    if (answered) liveCommandsCache = { asked: new Set(pids), at: Date.now(), commands };
+  })().finally(() => {
+    liveCommandsRefresh = undefined;
+  });
+  return liveCommandsRefresh;
+}
+
+/**
+ * The command line of every pid still running, without ever holding the host for `ps`. A frame asks
+ * "which workers are alive?" several times (once per folder tab, again for the lane), and the
+ * ownership poll asks every two seconds; a blocking `ps` here was 111 ms of a 219 ms activation
+ * block in a real window (harness.log, 2026-10-13). So the answer is the last `ps` (one call for
+ * every pid, refreshed in the background once it is a second old), and a pid that `ps` has not
+ * been asked about yet reads alive while `kill(pid, 0)` finds it, with the command its claim
+ * recorded. That can count a reused pid for a second, never misses a live worker.
+ */
+function liveCommands(claims: WorkerClaim[]): Map<number, string> {
+  const pids = claims.map(claim => claim.pid);
+  const cache = liveCommandsCache;
+  if (pids.length > 0 && (!cache || Date.now() - cache.at >= LIVE_COMMANDS_MS || pids.some(pid => !cache.asked.has(pid)))) {
+    void refreshLiveCommands(pids);
   }
-  liveCommandsCache = { key, at: now, commands };
+  const commands = new Map<number, string>();
+  for (const claim of claims) {
+    if (cache?.asked.has(claim.pid)) {
+      const command = cache.commands.get(claim.pid);
+      if (command !== undefined) commands.set(claim.pid, command);
+    } else if (pidExists(claim.pid)) {
+      commands.set(claim.pid, claim.command);
+    }
+  }
   return commands;
+}
+
+/** Test seam: the `ps` a call to `aliveClaims` started, if any. */
+export function liveCommandsSettled(): Promise<void> {
+  return liveCommandsRefresh ?? Promise.resolve();
+}
+
+function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'; // there, but not ours to signal
+  }
 }
 
 function parsePs(out: string, commands: Map<number, string>): void {
@@ -637,7 +673,7 @@ function registryPids(files: string[]): number[] {
 export function aliveClaims(deps: ReapDeps = {}): WorkerClaim[] {
   const claims = read(deps.file ?? registryPath());
   const live =
-    deps.alive && deps.commandOf ? new Map() : liveCommands(claims.map(claim => claim.pid));
+    deps.alive && deps.commandOf ? new Map() : liveCommands(claims);
   const alive = deps.alive ?? ((pid: number) => live.has(pid));
   const commandOf = deps.commandOf ?? ((pid: number) => live.get(pid));
   return claims.filter(claim => {
