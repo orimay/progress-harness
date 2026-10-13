@@ -66,6 +66,8 @@ Something the user asked, and the reply is yours to give? It goes through the NO
 
 Answer later instead: `step '{"page":"note","noteId":"<id>","answer":"<your reply>"}'`.
 
+Reply reads for someone who never saw task: plain words, what changed, where to see it. No task ids, page names, internal feature terms or commit hashes as only context — id or hash may follow plain sentence, never replace it.
+
 An `enrich` note is context for agents — dx_notes, which the user never reads. A reply written there is a reply they do not get; a decision that is theirs is the question page above, on their Questions tab.
 
 ## Return

@@ -870,11 +870,15 @@ async function briefText(
    * Nothing in this brief named either route, so a worker used the one page it already knew.
    * The payload shapes ride with the rule because naming the right page without the call still
    * costs the navigation the rule exists to save.
+   * User message hg35f0ujcy34li1t49mr, 2026-10-13: a reply leaning on task ids, commit hashes and
+   * "index entry"/"backfilled" was unreadable to them, so the rule also says how a reply must read.
    */
   const answerRule =
     'ANSWER TO USER AND DECISION FOR USER TAKE TWO ROUTES, NEVER ENRICH. ' +
     'Reply to what user asked → note page, lands on their Answers tab: ' +
     '{"page":"note","ask":"<what they asked>","answer":"<your reply>"} (answer later: "noteId":"<id>" with "answer"). ' +
+    'REPLY READS FOR SOMEONE WHO NEVER SAW TASK: plain words, what changed, where to see it. ' +
+    'No task ids, page names, internal feature terms or commit hashes as only context — id or hash may follow plain sentence, never replace it. ' +
     'Decision only they can make → question page, lands on their Questions tab and parks the task until answered: ' +
     '{"page":"question","task":"<id>","ask":"<decision, options, context>","verify":"<what an answer unblocks>","summary":"<~10 words>"}. ' +
     'ENRICH NOTES ARE CONTEXT FOR AGENTS, NOT SOMETHING THE USER READS: {"page":"enrich"} writes dx_notes — an answer left there is one they never get.';

@@ -14933,7 +14933,10 @@ const HELP_TOPICS: Record<string, string> = {
     'No task ids, page names, file paths or jargon as only context.\n' +
     '"summary" ~10 plain words; "verify" says what answer unblocks work.\n' +
     'ANSWERS (settled questions, evidence, results, final report): same plain words, readable\n' +
-    'markdown — what found or done, where to see it.\n' +
+    'markdown — what found or done, where to see it. Reply to USER has QUESTION\'s reader: someone\n' +
+    'who never saw task understands it. Name what changed in plain words and where to see it.\n' +
+    'No task ids, page names, internal feature terms ("index entry", "backfilled", "the brief")\n' +
+    'or commit hashes as only context — id or hash may follow plain sentence, never replace it.\n' +
     'PROGRESS LINES: concrete and self-contained ("built X, wired Y, verified Z") — later resume\n' +
     'and validator read exactly those words.\n' +
     'NEW SITUATIONS: task and log give context → routine line needs none. Line about something\n' +
