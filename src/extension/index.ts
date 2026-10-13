@@ -158,7 +158,7 @@ import {
   setGuideRuntime,
   watchBoard,
 } from './guide.ts';
-import { type HarnessContext, type WorkerAssignment, type WorkerResult } from './harness.ts';
+import { type HarnessContext, type WorkerAssignment, type WorkerResult, type WorkerUpdate } from './harness.ts';
 import { runAdoptedWorker, runWorker } from './harness.ts';
 import { startHeartbeat } from './host-heartbeat.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
@@ -412,7 +412,13 @@ interface FolderSession {
   /** Why a lane skipped its spawn, when a cap is the reason — see SESSION CAPS. */
   readonly limitSkip: { task?: string; triage?: string; validate?: string };
   /** The pair the task lane's worker is on right now, and its task. */
-  taskRunning?: { assignment: WorkerAssignment; taskId: string };
+  taskRunning?: {
+    assignment: WorkerAssignment;
+    taskId: string;
+    /** A step ahead came back: the switch waits on this worker's next progress log — see
+     *  `preemptStandIn`. */
+    pendingSwitch?: boolean;
+  };
   /**
    * EACH LANE'S CHAIN AS WALKED WHEN ITS LAST WORKER WAS SPAWNED — what that worker actually runs
    * (or ran) on. User report, 2026-09-25: "when i toggle profile, task lanes lie about what actually
@@ -2058,6 +2064,7 @@ function paintWorkerUpdate(s: FolderSession): NonNullable<HarnessContext['onUpda
   return upd => {
     // The worker is talking again (or gone): whatever the supervisor was weighing is over.
     if (upd.lane && upd.state !== 'starting') clearSupervision(s, upd.lane);
+    if (upd.lane === 'task' && upd.step) void switchAtProgressLog(s, upd.step);
     applyWorkerUpdate({ ...upd, root: s.root });
     // `working` is the same run as `starting` seen a moment later — one line per worker per
     // lifecycle step is a feed; two is noise.
@@ -2512,12 +2519,28 @@ let switchBackWake: null | ReturnType<typeof setTimeout> = null;
  * `outrankingPick`. The stopped run's task stays `in_progress`, so the lane's next spawn is a
  * resume and `worker-sessions.ts` continues the same conversation on the returning pair. Task lane
  * only: triage and validate runs are never resumed, so stopping one would throw its work away.
+ *
+ * NOT MID-CHUNK — user message, 2026-10-13: "we should allow it to finish at least until it logs
+ * next piece of work, so that another model could pick work from there". The switch is only marked
+ * here; `switchAtProgressLog` makes it when the worker's next progress log lands. A run that ends
+ * first ends on its own terms, and nothing is stopped.
  */
 async function preemptStandIn(s: FolderSession): Promise<void> {
   const run = s.taskRunning;
-  if (!run) return;
+  if (!run || run.pendingSwitch) return;
+  const to = await stepAheadOf(run);
+  // Re-read after the await: the run may have ended, or another one started, meanwhile.
+  if (!to || s.taskRunning !== run || run.pendingSwitch) return;
+  run.pendingSwitch = true;
+  const line = `the task lane will switch from ${run.assignment.profile.name} (${run.assignment.model}) to ${to.profile.name} (${to.model}), which is ahead of it in the chain and has budget again — waiting on the running worker's next progress log, so its current chunk is not lost`;
+  log(`session limit [task] ${line}`);
+  s.activity.record({ kind: 'lane', lane: 'task', taskId: shortTaskId(run.taskId), text: line });
+}
+
+/** The chain step ahead of a running task worker that has budget again, if any. */
+async function stepAheadOf(run: NonNullable<FolderSession['taskRunning']>) {
   const profiles = loadProfiles();
-  const to = outrankingPick({
+  return outrankingPick({
     role: 'task',
     steps: stepsFor(loadLaneChains(), 'task'),
     profiles,
@@ -2525,10 +2548,31 @@ async function preemptStandIn(s: FolderSession): Promise<void> {
     signedOut: await signedOutSet(profiles),
     running: { profile: run.assignment.profile.name, model: run.assignment.model },
   });
-  // Re-read after the await: the run may have ended, or another one started, meanwhile.
-  if (!to || s.taskRunning !== run) return;
+}
+
+/**
+ * THE PENDING SWITCH LANDS ON THE NEXT PROGRESS LOG — see `preemptStandIn`. The step ahead is
+ * checked again: capped again since, the switch is dropped and the stand-in keeps the task.
+ */
+async function switchAtProgressLog(
+  s: FolderSession,
+  step: NonNullable<WorkerUpdate['step']>,
+): Promise<void> {
+  const run = s.taskRunning;
+  if (!run?.pendingSwitch || step.page !== 'progress') return;
+  if (step.exit !== undefined && step.exit !== '0') return;
+  run.pendingSwitch = false;
+  const to = await stepAheadOf(run);
+  if (s.taskRunning !== run) return;
+  const from = `${run.assignment.profile.name} (${run.assignment.model})`;
+  if (!to) {
+    const line = `the task lane keeps ${from}: the step ahead of it is out of budget again`;
+    log(`session limit [task] ${line}`);
+    s.activity.record({ kind: 'lane', lane: 'task', taskId: shortTaskId(run.taskId), text: line });
+    return;
+  }
   s.preempted.add(run.taskId);
-  const line = `the task lane is stopping ${run.assignment.profile.name} (${run.assignment.model}): ${to.profile.name} (${to.model}) is ahead of it in the chain and has budget again, and continues the same session`;
+  const line = `the task lane is stopping ${from} after its progress log: ${to.profile.name} (${to.model}) takes over and continues the same session from that log`;
   log(`session limit [task] ${line}`);
   s.activity.record({ kind: 'lane', lane: 'task', taskId: shortTaskId(run.taskId), text: line });
   stopWorkersFor(run.taskId, 'task');

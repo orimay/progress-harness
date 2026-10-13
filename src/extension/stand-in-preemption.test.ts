@@ -18,13 +18,16 @@ import {
 import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
 
 /**
- * A FALLBACK RUN GIVES WAY TO A STEP AHEAD OF IT THE MOMENT THAT STEP HAS TOKENS AGAIN.
+ * A FALLBACK RUN GIVES WAY TO A STEP AHEAD OF IT ONCE THAT STEP HAS TOKENS AGAIN.
  *
  * USER MESSAGE, 2026-09-25: "if we have a task running on a fallback model, and a model that has a
  * higher priority wakes up (tokens are available again), the current model must stop and the
  * prioritized model must continue the same session right away. If a model runs out of tokens, it
  * needs to stop and hand over the session to the next available fallback model. So session
  * remains, progress remains, as if model switch never took place".
+ *
+ * USER MESSAGE, 2026-10-13: not mid-chunk — the stand-in runs on until its next progress log, and
+ * the returning model picks the work up from there.
  */
 
 const PERSONAL: Profile = { name: 'personal', backend: 'claude', models: [] };
@@ -101,16 +104,19 @@ describe('one task across a cap and a reset', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it('hands over on a cap and gives the task back on the reset', async () => {
+  /** The task lane as `index.ts` runs it, with the CLI played here: the real `pickFor` over a real
+   *  chain, `preemptStandIn` marking the switch, `switchAtProgressLog` making it. */
+  async function lane() {
     const task = await insertTask(db, { title: 'long task', summary: 's' }, NO_EMBED);
     const clock = { now: Date.now() };
     const served: { model: string; task: string }[] = [];
     // The running worker, as `index.ts` tracks it (`taskRunning`) — `end` is the process exiting.
-    let running: undefined | { assignment: WorkerAssignment; end: (how: TaskSpawn) => void };
+    let running:
+      | undefined
+      | { assignment: WorkerAssignment; end: (how: TaskSpawn) => void; pendingSwitch?: boolean };
     const preempted = new Set<string>();
+    const stops: string[] = [];
 
-    // The task lane's spawn as `index.ts` writes it, with the CLI played here: the real
-    // `pickFor` over a real chain.
     const spawn = async (t: TaskRecord): Promise<TaskSpawn> => {
       const asg = pickFor(pickArgs(clock.now)).assignment;
       if (!asg) return TaskSpawn.skipped;
@@ -127,21 +133,31 @@ describe('one task across a cap and a reset', () => {
         await updateTaskFields(db, t.id, { state: 'done' }, NO_EMBED);
         return TaskSpawn.worked;
       }
-      // The stand-in keeps working until something stops it.
+      // The stand-in keeps working until something stops it, or it ends on its own.
       const how = await new Promise<TaskSpawn>(end => (running = { assignment: asg, end }));
       running = undefined;
       return preempted.delete(taskId) ? TaskSpawn.rerouted : how;
     };
-    // `preemptStandIn` as `index.ts` writes it, with `stopWorkersFor` being the process exiting.
-    const preempt = () => {
-      const run = running;
-      if (!run) return;
-      const to = outrankingPick({
+    const ahead = () => {
+      const run = running!;
+      return outrankingPick({
         ...pickArgs(clock.now),
         running: { profile: run.assignment.profile.name, model: run.assignment.model },
       });
-      if (!to) return;
+    };
+    // `preemptStandIn`: marks the switch, stops nothing.
+    const preempt = () => {
+      if (!running || running.pendingSwitch || !ahead()) return;
+      running.pendingSwitch = true;
+    };
+    // `switchAtProgressLog`: the worker's next `guide step` call, as `onStep` hands it over.
+    const logStep = (page: string) => {
+      const run = running;
+      if (!run?.pendingSwitch || page !== 'progress') return;
+      run.pendingSwitch = false;
+      if (!ahead()) return;
       preempted.add(String(task.id));
+      stops.push(String(task.id));
       run.end(TaskSpawn.worked);
     };
 
@@ -156,21 +172,54 @@ describe('one task across a cap and a reset', () => {
     // A wake before the reset changes nothing: the stand-in keeps running.
     preempt();
     await settle(200);
-    expect(running).toBeDefined();
+    expect(running?.pendingSwitch).toBeUndefined();
     expect(served).toHaveLength(2);
 
     // Opus's cap resets (`scheduleLimitWake` fires and calls `preemptStandIn`).
     clock.now = limitHold('personal', 'claude-opus-5-5', clock.now)!.until + 1_000;
     preempt();
+    await settle(200);
+    // Not stopped mid-chunk: the switch only waits.
+    expect(running).toBeDefined();
+    expect(running?.pendingSwitch).toBe(true);
+    expect(served).toHaveLength(2);
+    return { task, served, stops, logStep, running: () => running };
+  }
+
+  it('lets the stand-in run on after a reset until its next progress log, then hands back', async () => {
+    const { task, served, stops, logStep, running } = await lane();
+
+    // A step call that is not a progress log does not trigger it.
+    logStep('show');
+    await settle(200);
+    expect(running()).toBeDefined();
+    expect(served).toHaveLength(2);
+
+    // The progress log lands: now the stand-in gives way, and opus continues the task.
+    logStep('progress');
     await until(() => served.length === 3);
     await settle(200);
 
+    expect(stops).toEqual([String(task.id)]);
     expect(served.map(r => r.model)).toEqual([
       'claude-opus-5-5',
       'claude-sonnet-5',
       'claude-opus-5-5',
     ]);
     expect(served.every(r => r.task === String(task.id))).toBe(true);
+    expect((await getTask(db, task.id))?.state).toBe('done');
+  });
+
+  it('never stops a stand-in whose run ends before another progress log', async () => {
+    const { task, served, stops, running } = await lane();
+
+    // The stand-in finishes the task and exits on its own, with the switch still pending.
+    await updateTaskFields(db, task.id, { state: 'done' }, NO_EMBED);
+    running()!.end(TaskSpawn.worked);
+    await settle(300);
+
+    expect(stops).toEqual([]);
+    expect(served.map(r => r.model)).toEqual(['claude-opus-5-5', 'claude-sonnet-5']);
     expect((await getTask(db, task.id))?.state).toBe('done');
   });
 });
@@ -180,7 +229,18 @@ describe('the host is wired to preempt', () => {
 
   it('checks the running task worker every time a cap resets', () => {
     expect(src).toMatch(/limitWake = setTimeout\([\s\S]*?void preemptStandIn\(s\);/);
-    expect(src).toMatch(/async function preemptStandIn\(s: FolderSession\)[\s\S]*?stopWorkersFor\(run\.taskId, 'task'\)/);
+  });
+
+  it('marks the switch on a reset and makes it on the next progress log only', () => {
+    const mark = src.slice(src.indexOf('async function preemptStandIn('), src.indexOf('async function stepAheadOf('));
+    expect(mark).toMatch(/run\.pendingSwitch = true;/);
+    expect(mark).toMatch(/waiting on the running worker's next progress log/);
+    expect(mark).not.toMatch(/stopWorkersFor/);
+    const make = src.slice(src.indexOf('async function switchAtProgressLog('));
+    expect(make).toMatch(/step\.page !== 'progress'/);
+    expect(make).toMatch(/after its progress log: \$\{to\.profile\.name\} \(\$\{to\.model\}\) takes over/);
+    expect(make).toMatch(/s\.preempted\.add\(run\.taskId\);[\s\S]*?stopWorkersFor\(run\.taskId, 'task'\)/);
+    expect(src).toMatch(/if \(upd\.lane === 'task' && upd\.step\) void switchAtProgressLog\(s, upd\.step\);/);
   });
 
   it('tracks the task worker for the length of its run', () => {

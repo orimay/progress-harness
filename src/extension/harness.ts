@@ -59,7 +59,7 @@ export interface WorkerUpdate {
    * and it is also the clock the board's staleness signal runs on: no step for N minutes is the
    * difference between a worker that is busy and one that has stopped being anything.
    */
-  step?: { page?: string; task?: string; at: string };
+  step?: { page?: string; task?: string; exit?: string; at: string };
   /** The tracker root the worker runs in — set by the host, which knows which folder it spawned in. */
   root?: string;
   /** When the run really started, if not now — a worker taken over from a previous window was
