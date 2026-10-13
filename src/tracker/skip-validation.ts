@@ -13,7 +13,8 @@ import { isNoOpCheck, parseBranches } from './gate.ts';
  *
  * THE RULE, decided without a single token:
  *   1. every acceptance criterion is answered by a RECORDED, non-trivial command that RUNS
- *      something — not one that only reads text (see `isWeakCheck`), and
+ *      something — not one that only reads text (see `isWeakCheck`) — and that the tracker
+ *      actually ran, as a branch of the task's `check`, and
  *   2. none of the files this change touched is a test file.
  *
  * Rule 2 is the whole safety of rule 1. A builder that wrote the test its own work is checked by
@@ -107,6 +108,13 @@ export function changedFiles(root: string, since?: Date): null | string[] {
   return [...new Set([...lines(tracked), ...lines(untracked), ...lines(committed)])];
 }
 
+/** A command's non-empty branches, each as one comparable string — quoting and spacing ignored. */
+function branchKeys(cmd: string): string[] {
+  return parseBranches(cmd)
+    .filter(b => b.length > 0)
+    .map(b => b.join(' '));
+}
+
 function lines(out: string): string[] {
   return out
     .split('\n')
@@ -118,11 +126,15 @@ function lines(out: string): string[] {
  * The decision itself — pure, so the rule can be read and tested without a repo.
  *
  * `checks` is one entry per criterion in order: the recorded command, or undefined where the
- * criterion was answered by anything other than a command of this task's own.
+ * criterion was answered by anything other than a command of this task's own. `ran` is the
+ * `check` the tracker actually executed: an AC's `checked` is only a STORED string, so it counts
+ * as a machine check only when every branch of it is a branch of `ran`. Otherwise a builder could
+ * name a test runner beside each criterion and send a weaker check.
  */
 export function skipValidation(
   checks: (string | undefined)[],
   changed: null | string[],
+  ran: string,
 ): SkipDecision {
   if (checks.length === 0)
     return { skip: false, reason: 'no acceptance criteria to check mechanically' };
@@ -137,6 +149,13 @@ export function skipValidation(
     return {
       skip: false,
       reason: `AC ${weak + 1} is checked by a command that only reads text, not one that runs the work`,
+    };
+  const ranBranches = new Set(branchKeys(ran));
+  const unrun = checks.findIndex(c => c !== undefined && !branchKeys(c).every(b => ranBranches.has(b)));
+  if (unrun !== -1)
+    return {
+      skip: false,
+      reason: `AC ${unrun + 1} names a command that is not part of the check that ran`,
     };
   if (changed === null)
     return { skip: false, reason: 'no git here, so it cannot be told whether tests moved' };

@@ -36,42 +36,54 @@ describe('what counts as a test file', () => {
 
 describe('skipping the validator', () => {
   it('skips when every criterion is a real command and no test moved', () => {
-    const d = skipValidation([CMD, CMD], ['src/tracker/step.ts']);
+    const d = skipValidation([CMD, CMD], ['src/tracker/step.ts'], CMD);
     expect(d.skip).toBe(true);
     expect(d.reason).toContain('2 criteria');
   });
 
   it('keeps the validator when a criterion rests on judgement, and names which one', () => {
-    const d = skipValidation([CMD, undefined], ['src/tracker/step.ts']);
+    const d = skipValidation([CMD, undefined], ['src/tracker/step.ts'], CMD);
     expect(d.skip).toBe(false);
     expect(d.reason).toContain('AC 2');
   });
 
   it('keeps it when a "check" is a command that cannot fail', () => {
-    expect(skipValidation([CMD, 'true'], ['src/a.ts']).skip).toBe(false);
-    expect(skipValidation([''], ['src/a.ts']).skip).toBe(false);
+    expect(skipValidation([CMD, 'true'], ['src/a.ts'], CMD).skip).toBe(false);
+    expect(skipValidation([''], ['src/a.ts'], CMD).skip).toBe(false);
   });
 
   it('keeps it when a check only reads text — grep -c proves a string exists, not behaviour', () => {
-    const d = skipValidation([CMD, 'grep -c "isWeakCheck" src/tracker/skip-validation.ts'], [
-      'src/tracker/step.ts',
-    ]);
+    const grep = 'grep -c "isWeakCheck" src/tracker/skip-validation.ts';
+    const d = skipValidation([CMD, grep], ['src/tracker/step.ts'], `${CMD} && ${grep}`);
     expect(d.skip).toBe(false);
     expect(d.reason).toContain('AC 2');
   });
 
   it('keeps it when the change touches the tests the checks rest on — the point of the rule', () => {
-    const d = skipValidation([CMD], ['src/tracker/step.ts', 'src/tracker/step.test.ts']);
+    const d = skipValidation([CMD], ['src/tracker/step.ts', 'src/tracker/step.test.ts'], CMD);
     expect(d.skip).toBe(false);
     expect(d.reason).toContain('step.test.ts');
   });
 
   it('keeps it when nothing can say what moved — "I cannot tell" is not "nothing did"', () => {
-    expect(skipValidation([CMD], null).skip).toBe(false);
+    expect(skipValidation([CMD], null, CMD).skip).toBe(false);
+  });
+
+  it('keeps it when an AC names a test runner the executed check never ran', () => {
+    const d = skipValidation([CMD, 'npx vitest run src/other.test.ts'], ['src/a.ts'], CMD);
+    expect(d.skip).toBe(false);
+    expect(d.reason).toContain('AC 2');
+    expect(d.reason).toContain('not part of the check that ran');
+  });
+
+  it('still skips when each AC is one branch of the executed check', () => {
+    const build = 'npm run build';
+    const d = skipValidation([CMD, build], ['src/a.ts'], `cd /x && ${CMD} && "npm"  run build`);
+    expect(d.skip).toBe(true);
   });
 
   it('keeps it when there are no criteria at all', () => {
-    expect(skipValidation([], ['src/a.ts']).skip).toBe(false);
+    expect(skipValidation([], ['src/a.ts'], CMD).skip).toBe(false);
   });
 });
 

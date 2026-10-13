@@ -7321,6 +7321,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         criteria.map((_, i) => verified.get(i + 1)?.checked),
         // A second earlier: git's commit dates are whole seconds.
         changedFiles(root, workSince.length > 0 ? new Date(Math.min(...workSince) - 1000) : undefined),
+        state.check,
       );
   // THE TREE, AS IT STANDS FOR THIS CLAIM. Taken on both completions: the builder's is stored on
   // the row and the validator's is compared against it, so the receipt can say whether the second
