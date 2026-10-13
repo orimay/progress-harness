@@ -2502,7 +2502,8 @@ async function triageGuidanceLines(db: Surreal): Promise<string[]> {
   const carried = await listTopicEntriesForTags(db, briefTopicTags([], 'triage'), { lane: 'triage' });
   if (carried.length === 0) return [];
   return [
-    `STANDING CONTEXT — what index holds for every worker ("all-work") and every triage worker ("${laneTag('triage')}"). Rules already given: act on them while you triage.`,
+    `STANDING CONTEXT — rules, patterns and answers user already gave. Tracker keeps them in one list (the "index"), each filed under one or more tags (subject words). Shown here: entries under "all-work" (shown to every worker) and "${laneTag('triage')}" (shown to every triage worker).`,
+    '  Each entry: [id] (its tags), then its text. Follow them while you triage; do not ask user to say them again.',
     ...carried.flatMap(({ tag, entries }) => [
       `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
       ...entries.flatMap(topicEntryLines),
@@ -13457,14 +13458,15 @@ async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLa
     }),
   ]);
   return [
-    `STANDING CONTEXT — ${carried.length} topic(s) this task is tagged with (and "all-work", briefed on every task, and "${laneTag(lane)}", briefed to every ${lane} worker), and what index holds under them. These are rules, patterns and answers already given: act on them as part of ask, and do not ask to be told them again. Each covers only folder holding this .guide.`,
+    `STANDING CONTEXT — rules, patterns and answers user already gave. Tracker keeps them in one list (the "index"), each filed under one or more tags (subject words). Shown here: entries under this task's ${carried.length} tag(s), plus "all-work" (shown on every task) and "${laneTag(lane)}" (shown to every ${lane} worker).`,
+    '  Each entry: [id] title · its tags, then one line saying what to do. Follow each as part of this task; do not ask user to say it again. They apply only to this folder (the one holding .guide).',
     ...blocks,
     ...(cut.size === 0
       ? []
       : [
-          `  Rules only. Why, examples, detail — load in full: {"page":"topic","topicIds":[${[...cut].map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
+          `  Above is each rule only. Its reasons, examples and detail: {"page":"topic","topicIds":[${[...cut].map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
         ]),
-    '  One of them wrong or out of date? Fix INDEX rather than working around it, or every later task is taught same thing: {"page":"topic","topicId":"<the [t......] handle above>","clear":true}.',
+    '  One of them wrong or out of date? Remove it from index instead of working around it, or every later task is taught same wrong thing: {"page":"topic","topicId":"<the [t......] id above>","clear":true}.',
     '',
   ];
 }
