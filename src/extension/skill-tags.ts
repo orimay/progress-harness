@@ -25,24 +25,33 @@ export interface DescribeRun {
   model: string;
 }
 
-/** Lanes in the order the describer borrows from: the judge lane first, the one the user fills
- *  with a cheap model (its run only says "ok", the listing is what it reads). */
-const DESCRIBE_LANES: LaneRole[] = ['judge', 'triage', 'validate', 'task', 'mcp'];
+/** The describer runs on the task lane, whatever model it binds (user ruling, 2026-10-13). */
+const DESCRIBE_LANE: LaneRole = 'task';
 
-/** Every claude step the lanes config binds, in lane order, minus switched-off steps and accounts.
- *  Empty = no lane uses claude, so no describer runs. */
+/** Every claude step the task lane binds, in chain order, minus switched-off steps and accounts.
+ *  Empty = the task lane does not use claude, so no describer runs. */
 export function describeRuns(profiles: Profile[], chains: LaneChain[], disabled: string[] = []): DescribeRun[] {
   const byName = new Map(profiles.map(p => [p.name, p]));
   const runs: DescribeRun[] = [];
-  for (const role of DESCRIBE_LANES) {
-    for (const step of chains.find(c => c.role === role)?.steps ?? []) {
-      const profile = byName.get(step.profile);
-      if (!profile || profile.backend !== 'claude' || step.off || disabled.includes(profile.name)) continue;
-      const run = { configDir: profile.configDir ?? '', model: step.model };
-      if (!runs.some(r => r.configDir === run.configDir && r.model === run.model)) runs.push(run);
-    }
+  for (const step of chains.find(c => c.role === DESCRIBE_LANE)?.steps ?? []) {
+    const profile = byName.get(step.profile);
+    if (!profile || profile.backend !== 'claude' || step.off || disabled.includes(profile.name)) continue;
+    const run = { configDir: profile.configDir ?? '', model: step.model };
+    if (!runs.some(r => r.configDir === run.configDir && r.model === run.model)) runs.push(run);
   }
   return runs;
+}
+
+/** What the describer run is told: copy listing lines for `names`, nothing else. */
+export function describePrompt(names: string[]): string {
+  return [
+    'Skill listing in your context. Copy lines for these skills only:',
+    ...names.map(n => `- ${n}`),
+    '',
+    'Output: one line per skill, exact shape `- <name>: <description>`.',
+    'Description = text listing gives, word for word. No rewrite, no guess.',
+    'Skill not in listing = skip it. No other text, no code fence, no tool call.',
+  ].join('\n');
 }
 
 /** What the tracker stores of one skill. */
@@ -175,8 +184,8 @@ async function onAnyRun<T>(runs: DescribeRun[], work: (run: DescribeRun) => Prom
 
 /**
  * Built-in skill descriptions, which no file holds: one short run with the `Skill` tool and
- * the CLI's default listing, read back from its transcript's `skill_listing` attachment
- * (~9.6K input tokens, MEASURED 2026-10-05 with 25 skills).
+ * the CLI's default listing, read back from its transcript's `skill_listing` attachment, else from
+ * the model's copy of those lines (~9.6K input tokens, MEASURED 2026-10-05 with 25 skills).
  */
 export function builtinDescriber(
   bin: string,
@@ -186,7 +195,7 @@ export function builtinDescriber(
     onAnyRun(runs, ({ configDir, model }) =>
       inEmptyFolder(async cwd => {
         const sessionId = randomUUID();
-        await run(
+        const reply = await run(
           bin,
           [
             '-p',
@@ -202,9 +211,10 @@ export function builtinDescriber(
           {
             cwd,
             env: claudeSpawnEnv(configDir),
-            stdin: 'Reply ok.',
+            stdin: describePrompt(names),
           },
         );
+        // The CLI's own listing is exact; the model's copy of it stands in when the transcript lacks it.
         const transcript = readFile(claudeTranscriptPath(configDir, cwd, sessionId)) ?? '';
         for (const line of transcript.split('\n')) {
           if (!line.includes('"skill_listing"')) continue;
@@ -212,7 +222,7 @@ export function builtinDescriber(
             (JSON.parse(line) as { attachment?: { content?: string } }).attachment?.content ?? '';
           return parseSkillListing(content, names);
         }
-        return {};
+        return parseSkillListing(reply, names);
       }),
     );
 }
