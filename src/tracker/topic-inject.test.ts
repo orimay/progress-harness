@@ -270,7 +270,7 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
       `Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`,
       `${PROSE_TEXT}  · tags: ${PROSE_TAG}`,
     ]);
-    expect(out).toContain(`"tags":["${A11Y_TAG}","${UI_TAG}","${PROSE_TAG}"],"topicIds":[`);
+    expect(out).toContain(`"tags":["${A11Y_TAG}","${UI_TAG}","${PROSE_TAG}"],"text":`);
   });
 
   it('loads chosen entries from a several-tag read, refusing one filed under none of them', async () => {
@@ -325,5 +325,38 @@ describe('a rule filed under the all-work trigger tag (heczd4c1ch7s5a7hnla7)', (
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     expect(out).toContain('Write the failing test, then the change that makes it pass.');
+  });
+});
+
+describe('picking a tag the task lacks, mid-task (`k3n5xw2zy2w9p9aaj57t`)', () => {
+  const JJ_TAG = 'jj';
+  const JJ_TEXT = 'Commit with jj, never git\n\nGit commands race the jj working copy.';
+  const JJ_RULE = 'Commit with `jj commit -m`, never with git.';
+
+  it('reads the entries of a tag the task does not carry, without setting it', async () => {
+    await addTopicEntry(db, { tags: [JJ_TAG], text: JJ_TEXT, rule: JJ_RULE });
+    const task = await seedTask({ tags: [UI_TAG] });
+    const sid = shortId(task.id);
+
+    const brief = await step({ page: 'start', task: sid });
+    expect(brief.out).not.toContain(JJ_RULE);
+
+    const read = await step({ page: 'topic', tag: JJ_TAG });
+    expect(read.code).toBe(0);
+    expect(read.out).toContain('Commit with jj, never git  · tags: jj');
+    expect(read.out).toContain(`    ${JJ_RULE}`);
+    expect(read.out).not.toContain('Git commands race');
+
+    const shown = await step({ page: 'show', task: sid });
+    expect(shown.out).not.toContain(`tags: ${UI_TAG}, ${JJ_TAG}`);
+  });
+
+  it('the start brief says so in plain words, with the call', async () => {
+    await addTopicEntry(db, { tags: [JJ_TAG], text: JJ_TEXT, rule: JJ_RULE });
+    const task = await seedTask({ tags: [UI_TAG] });
+
+    const { out } = await step({ page: 'start', task: shortId(task.id) });
+    expect(out).toContain('Mid-task, need rules of tag this task lacks');
+    expect(out).toContain('Read that tag any time, no need to set it: {"page":"topic","tag":"<tag>"}');
   });
 });

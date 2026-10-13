@@ -13246,7 +13246,7 @@ function topicRuleLines(entry: TopicRecord): { lines: string[]; full: boolean } 
  * `TopicRecord`), so a standing rule kept there dies with the last task that happened to need it.
  *
  *   (nothing)                     the index: every tag that has context, and how much
- *   "tag" / "tags"                read tags back (several = OR) — one title line per entry, with its
+ *   "tag" / "tags"                read tags back (several = OR) — title and rule per entry, with its
  *                                 id and all its tags
  *   "topicIds" (+ "tag"/"tags")   load the chosen entries in full, verbatim
  *   "tag" + "text"                file an entry under that tag (APPENDS; never overwrites)
@@ -13331,6 +13331,7 @@ async function topicIndexListingLines(db: Surreal, task: TaskRecord): Promise<st
     offer.length === 0
       ? '  This task already carries every tag listed.'
       : `  Set ones this task is about: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
+    '  Mid-task, need rules of tag this task lacks (e.g. how to commit, how to test)? Read that tag any time, no need to set it: {"page":"topic","tag":"<tag>"} — or several: {"page":"topic","tags":["<a>","<b>"]}.',
   ];
 }
 
@@ -13749,7 +13750,7 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     return 0;
   }
 
-  // Reading tags back — titles only, each with every tag its entry carries.
+  // Reading tags back — title and one-line rule, as the brief prints them, with every tag each carries.
   const entries = await listTopicEntries(db, tags);
   console.log(stepLine({ page: 'topic', ...tagArg }));
   console.log('');
@@ -13760,17 +13761,23 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     console.log('See what tags do exist: {"page":"topic"}.');
     return 0;
   }
-  console.log(`Step: topic — ${tagNames} (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}), titles only:`);
-  for (const entry of entries) console.log(`  [${shortId(entry.id)}] ${topicTitleWithTags(entry)}`);
+  console.log(`Step: topic — ${tagNames} (${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}), each title and rule:`);
+  const cut: string[] = [];
+  for (const entry of entries) {
+    const { lines, full } = topicRuleLines(entry);
+    if (!full) cut.push(shortId(entry.id));
+    for (const line of lines) console.log(line);
+  }
   console.log('');
   console.log(
-    'Skip title whose tags show it is about subject you are not working on.',
+    'Skip entry whose tags show it is about subject you are not working on.',
   );
-  console.log(
-    `Load ones that apply, in full: {"page":"topic",${tagJson},"topicIds":[${entries
-      .map(e => JSON.stringify(shortId(e.id)))
-      .join(',')}]} — keep only ids you need.`,
-  );
+  if (cut.length > 0)
+    console.log(
+      `Reasons, examples and detail: {"page":"topic",${tagJson},"topicIds":[${cut
+        .map(id => JSON.stringify(id))
+        .join(',')}]} — keep only ids you need.`,
+    );
   console.log(`Add another: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`);
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
   return 0;
@@ -15223,8 +15230,8 @@ const HELP_TOPICS: Record<string, string> = {
     'filed under SUBJECT they are about instead of under task. Say thing once here and\n' +
     'every task carrying that tag can be briefed from it, instead of it being restated per task.\n' +
     '  (nothing)                  index: every tag that has context, and how much\n' +
-    '  "tag": "<tag>"             read one tag back — one title line per entry, with its id\n' +
-    '                             and ALL its tags\n' +
+    '  "tag": "<tag>"             read one tag back — title and one-line rule per entry, with its id\n' +
+    '                             and ALL its tags; any tag, set on task or not\n' +
     '  "tags": ["<a>","<b>"]      read several at once — every entry under ANY of them, once\n' +
     '  "tag"/"tags" + "topicIds": ["<id>"]   load entries you chose, in full and verbatim\n' +
     '  "tag" + "text" + "rule"    file entry under that tag; "rule" = ONE line, required — same text under second\n' +

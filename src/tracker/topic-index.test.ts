@@ -243,7 +243,7 @@ describe('two-step lookup — a tag read lists titles, a follow-up loads the cho
     };
   }
 
-  it('prints one title line per entry with its id, not the body', async () => {
+  it('prints title and rule per entry with its id, not the body', async () => {
     await fileThree();
     const { code, out } = await step({ page: 'topic', tag: TAG });
     expect(code).toBe(0);
@@ -253,6 +253,7 @@ describe('two-step lookup — a tag read lists titles, a follow-up loads the cho
       `Evidence names the command  · tags: ${TAG}`,
       `One idea per sentence  · tags: ${TAG}`,
     ]);
+    expect(out).toContain(`Plain words only  · tags: ${TAG}\n    Follow it.`);
     expect(out).not.toContain('No jargon a newcomer');
     expect(out).not.toContain('Say what was run');
   });
