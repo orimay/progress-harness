@@ -19,14 +19,14 @@ describe('every tab is wired end to end', () => {
     });
   }
 
-  it('paints the tabs in pipeline order, with no Flow entry — Flow sits on the Board', () => {
+  it('paints the tabs by relevance to the reader, with no Flow entry — Flow sits on the Board', () => {
     expect(NAV_TABS.map(t => t.name)).toEqual([
       'board',
-      'tasks',
-      'all',
       'questions',
       'answers',
       'findings',
+      'tasks',
+      'all',
       'guidance',
       'skills',
       'profiles',

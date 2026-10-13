@@ -29,7 +29,7 @@ function pending(root: string): BoardSnapshot {
     ...EMPTY_BOARD,
     trackerPending: true,
     root,
-    tabs: [{ root, name: root, renamed: false, preview: false, active: true, working: false, supervised: false, questions: 0 }],
+    tabs: [{ root, name: root, renamed: false, preview: false, active: true, working: false, supervised: false, questions: 0, answers: 0 }],
     error: null,
   };
 }

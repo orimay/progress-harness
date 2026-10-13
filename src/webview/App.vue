@@ -176,6 +176,18 @@
       send({ type: 'setFolderView', root: folder.root, view, ...(task ? { task } : {}) });
   });
 
+  // NO PROFILES, NO WORKERS: a load that finds none opens on the Profiles tab, where the first one
+  // is made (msg:xmy6fihujj8pzrwx0vi4). Once per load, and only over the default Board — a tab the
+  // user or their folder chose is left alone.
+  const stopProfilesDefault = watch(
+    () => board.value.dev,
+    dev => {
+      if (!dev) return;
+      stopProfilesDefault();
+      if (!dev.profiles.length && activeTab.value === 'board') openTab('profiles');
+    },
+  );
+
   const retryBoot = () => {
     bootStalled.value = false;
     send({ type: 'resubscribe' });

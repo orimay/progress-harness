@@ -123,27 +123,14 @@ export interface NavTab {
   badgeTitle: string;
 }
 
+/** In order of relevance to the reader (msg:xmy6fihujj8pzrwx0vi4): the Board, then what is addressed
+ *  to them personally — Questions, Answers, Findings — then the work itself, then settings. */
 export const NAV_TABS: NavTab[] = [
   {
     name: 'board',
     label: 'Board',
     title:
       'What is happening right now: which folder is being worked on, what is waiting, and the one button that starts or stops the workers.',
-    badgeTitle: '',
-  },
-  {
-    name: 'tasks',
-    label: 'Tasks',
-    title:
-      'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one in the box at the bottom of the panel.',
-    badgeTitle:
-      'How much work is still to do: tasks ready to pick up plus tasks being worked on right now. Parked, checking, blocked, done and archived rows are not counted.',
-  },
-  {
-    name: 'all',
-    label: 'All tasks',
-    title:
-      'Every task that is not archived, finished ones included: unfinished first, then by completion date, newest first. Filter by words, by who started it, and by whether it has subtasks.',
     badgeTitle: '',
   },
   {
@@ -167,6 +154,21 @@ export const NAV_TABS: NavTab[] = [
     title:
       'Problems workers noticed outside the task they were on — a bug, a failing test, a leftover file. Approve one to have triage turn it into a task, or dismiss it. Autoaccept and your capture policy are set here too.',
     badgeTitle: 'How many findings are waiting for you to approve or dismiss',
+  },
+  {
+    name: 'tasks',
+    label: 'Tasks',
+    title:
+      'Every task in this folder’s tracker, newest first within each state. Open one to read its body, acceptance criteria and done-when, or capture a new one in the box at the bottom of the panel.',
+    badgeTitle:
+      'How much work is still to do: tasks ready to pick up plus tasks being worked on right now. Parked, checking, blocked, done and archived rows are not counted.',
+  },
+  {
+    name: 'all',
+    label: 'All tasks',
+    title:
+      'Every task that is not archived, finished ones included: unfinished first, then by completion date, newest first. Filter by words, by who started it, and by whether it has subtasks.',
+    badgeTitle: '',
   },
   {
     name: 'guidance',

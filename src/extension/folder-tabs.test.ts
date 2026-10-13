@@ -67,7 +67,7 @@ function host(state = memento()): FolderTabsDeps & {
   };
 }
 
-const idle = () => ({ working: false, supervised: false, questions: null });
+const idle = () => ({ working: false, supervised: false, questions: null, answers: null });
 
 describe('adding a folder', () => {
   it('imports a folder that already holds .guide, as the active tab', async () => {
@@ -284,14 +284,14 @@ describe('a window reload', () => {
 });
 
 describe('the tab strip', () => {
-  it('carries each background tab its own working and question status', async () => {
+  it('carries each background tab its own working, question and answer status', async () => {
     const [a, b] = [1, 2].map(() => folder({ tracker: true }));
     const tabs = FolderTabs.restore(host(), a);
     await tabs.add(b);
     await tabs.activate(a);
     const status = new Map([
-      [a, { working: false, supervised: false, questions: 0 }],
-      [b, { working: true, supervised: true, questions: 2 }],
+      [a, { working: false, supervised: false, questions: 0, answers: 0 }],
+      [b, { working: true, supervised: true, questions: 2, answers: 3 }],
     ]);
 
     expect(tabs.views(root => status.get(root)!)).toEqual([
@@ -304,6 +304,7 @@ describe('the tab strip', () => {
         working: false,
         supervised: false,
         questions: 0,
+        answers: 0,
       },
       {
         root: b,
@@ -314,6 +315,7 @@ describe('the tab strip', () => {
         working: true,
         supervised: true,
         questions: 2,
+        answers: 3,
       },
     ]);
   });

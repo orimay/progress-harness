@@ -448,6 +448,8 @@ interface FolderSession {
   /** Open questions for the user, from this folder's latest read — its tab's indicator. Kept
    *  current in the background too (`refreshTabQuestions`). Null until read. */
   openQuestions: null | number;
+  /** Answers waiting to be read, from the same read as `openQuestions`. Null until read. */
+  readyAnswers: null | number;
 }
 
 /** Every folder this window has open, by absolute root. */
@@ -1156,6 +1158,7 @@ function openSession(context: vscode.ExtensionContext, root: string): FolderSess
     lastBoardFacts: null,
     stickyError: null,
     openQuestions: null,
+    readyAnswers: null,
   };
   sessions.set(root, s);
   log(
@@ -5046,13 +5049,14 @@ function tabViews(): FolderTab[] {
 }
 
 /** One tab's indicator: a worker running in that folder, a lane of it under supervision, and its
- *  open questions for the user. */
+ *  open questions for the user and the answers waiting for them. */
 function tabStatus(root: string): TabStatus {
   const s = sessions.get(root);
   return {
     working: s ? claimsHere(s).length > 0 : false,
     supervised: s ? Object.keys(s.supervised).length > 0 : false,
     questions: s?.openQuestions ?? null,
+    answers: s?.readyAnswers ?? null,
   };
 }
 
@@ -5078,8 +5082,10 @@ async function refreshTabQuestions(s: FolderSession): Promise<void> {
       notes,
     });
     const questions = counts?.questions ?? null;
-    if (questions === s.openQuestions) return;
+    const answers = counts ? notes.length : null;
+    if (questions === s.openQuestions && answers === s.readyAnswers) return;
     s.openQuestions = questions;
+    s.readyAnswers = answers;
     await queueSnapshotPush();
   } catch (err) {
     log(
@@ -5486,7 +5492,10 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
   if (counts?.done !== undefined) s.activity.noteDoneTotal(counts.done);
   if (counts !== null && !boardError) s.stickyError = null;
   else if (boardError) s.stickyError = boardError;
-  if (counts) s.openQuestions = counts.questions ?? null;
+  if (counts) {
+    s.openQuestions = counts.questions ?? null;
+    s.readyAnswers = notes.length;
+  }
   const snapshot: BoardSnapshot = {
     connected: counts !== null,
     projectDir,

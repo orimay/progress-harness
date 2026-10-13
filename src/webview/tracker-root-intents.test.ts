@@ -30,6 +30,7 @@ const tab = (over: Partial<FolderTab>): FolderTab => ({
   working: false,
   supervised: false,
   questions: null,
+  answers: null,
   ...over,
 });
 

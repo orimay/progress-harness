@@ -215,6 +215,7 @@
     if (tab.supervised) parts.push('under supervision');
     if (tab.preview) parts.push('preview — double-click to pin');
     if (tab.questions) parts.push(`${tab.questions} open question${tab.questions > 1 ? 's' : ''}`);
+    if (tab.answers) parts.push(`${tab.answers} answer${tab.answers > 1 ? 's' : ''} ready`);
     return parts.join(', ');
   };
 
@@ -349,6 +350,12 @@
             :class="ui.badge()"
             aria-hidden="true"
             >{{ tab.questions }}?</span
+          >
+          <span
+            v-if="tab.answers"
+            :class="ui.badge()"
+            aria-hidden="true"
+            >{{ tab.answers }}↩</span
           >
         </button>
         <button

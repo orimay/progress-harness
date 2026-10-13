@@ -65,6 +65,7 @@ export interface TabStatus {
   working: boolean;
   supervised: boolean;
   questions: null | number;
+  answers: null | number;
 }
 
 /** Stored tabs as read back — anything that is not `{ root: string, name?: string, preview?: true,

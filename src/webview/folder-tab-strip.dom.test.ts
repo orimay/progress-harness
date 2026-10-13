@@ -19,6 +19,7 @@ const tab = (over: Partial<FolderTab>): FolderTab => ({
   working: false,
   supervised: false,
   questions: null,
+  answers: null,
   ...over,
 });
 
@@ -187,6 +188,19 @@ describe('the folder tab strip', () => {
     expect(named('apps — agent working, 2 open questions').textContent).toContain('2?');
     expect(named('client — no agent working, 1 open question').textContent).toContain('1?');
     expect(named('idle — no agent working').textContent).not.toContain('?');
+  });
+
+  // msg:xmy6fihujj8pzrwx0vi4 — the folder tab counts answers waiting to be read, as it counts questions.
+  it('counts the answers ready in each folder beside its questions', () => {
+    mount([
+      tab({ root: '/w/apps', name: 'apps', active: true, questions: 1, answers: 2 }),
+      tab({ root: '/w/client', name: 'client', answers: 1 }),
+      tab({ root: '/w/idle', name: 'idle', answers: 0 }),
+    ]);
+    const named = (name: string) => screen.getByRole('tab', { name });
+    expect(named('apps — no agent working, 1 open question, 2 answers ready').textContent).toContain('2↩');
+    expect(named('client — no agent working, 1 answer ready').textContent).toContain('1↩');
+    expect(named('idle — no agent working').textContent).not.toContain('↩');
   });
 
   // The tab's dot is the folder's lane dot in small: violet while a lane is under supervision —

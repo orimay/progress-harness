@@ -380,6 +380,9 @@ export interface FolderTab {
   /** Open questions for the user in this folder. Null until the folder has been read once (or
    *  when it has no tracker to read). */
   questions: null | number;
+  /** Answers to the user waiting to be read in this folder (the Answers tab's count). Null when
+   *  `questions` is. */
+  answers: null | number;
   /** The view tab (board, tasks, …) this folder was last on, kept across a window reload. Absent
    *  until the user moves off the board in it. */
   view?: string;

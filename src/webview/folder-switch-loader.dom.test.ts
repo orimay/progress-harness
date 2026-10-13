@@ -27,6 +27,7 @@ const tab = (root: string, active: boolean): FolderTab => ({
   working: false,
   supervised: false,
   questions: null,
+  answers: null,
 });
 
 const task = (id: string): BoardTask => ({ id, ask: id, state: 'open' });

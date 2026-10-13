@@ -27,6 +27,7 @@ const tab = (root: string, active: boolean, view?: string, task?: string): Folde
   working: false,
   supervised: false,
   questions: null,
+  answers: null,
   ...(view ? { view } : {}),
   ...(task ? { task } : {}),
 });
