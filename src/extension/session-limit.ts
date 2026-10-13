@@ -523,6 +523,26 @@ export function limitHolds(now = Date.now()): LimitHold[] {
   return [...holds.values()].sort((a, b) => a.until - b.until);
 }
 
+/**
+ * WHAT A LIMIT WAKE TELLS THE ACTIVITY FEED — one line, or `undefined` for a wake that only rechecks.
+ *
+ * User report, 2026-10-13: the feed said "a session limit has reset; 3 accounts are still capped",
+ * then "…2…" seconds later, every ~15 minutes for five hours. Those wakes were `LIMIT_WAIT_UNKNOWN_MS`
+ * running out on caps that named no reset: a recheck, not a reset, and each one posted. Only a hold
+ * that lapses at the time its message named is news; `armed` is the holds live when the wake was
+ * set, `still` the holds live now.
+ */
+export function limitWakeNews(armed: LimitHold[], still: LimitHold[]): string | undefined {
+  const back = armed.filter(
+    h => h.limit.resetsAt !== undefined && !still.some(s => s.profile === h.profile && s.model === h.model),
+  );
+  if (!back.length) return undefined;
+  const names = [...new Set(back.map(h => (h.model ? `${h.profile} (${h.model})` : h.profile)))].join(', ');
+  return still.length
+    ? `the session limit on ${names} has reset — the lanes are looking again; ${still.length} account${still.length > 1 ? 's are' : ' is'} still capped`
+    : `the session limit on ${names} has reset — the lanes are looking again`;
+}
+
 /** Drop a hold (a run got through, or the user pressed "look again"). With no model, EVERY hold on
  *  the profile goes — "this account is fine again" cannot leave one of its models still held. */
 export function clearSessionLimit(profile: string, model?: string): void {

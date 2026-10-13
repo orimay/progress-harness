@@ -12,6 +12,7 @@ import {
   LIMIT_WAIT_UNKNOWN_MS,
   limitHold,
   limitHolds,
+  limitWakeNews,
   limitInLog,
   limitInStdout,
   limitViews,
@@ -364,6 +365,37 @@ describe('the holds', () => {
     persistSessionLimits(store, now + 300_000);
     expect(limitHold('p', 'claude-opus-5', now + 300_000)).toEqual(held);
     expect(limitHolds(now + 300_000).map(h => h.profile)).toEqual(['p']);
+  });
+
+  it('keeps the feed quiet on rechecks, and posts one line when a real reset brings an account back', () => {
+    // User report, 2026-10-13: three accounts capped with no stated reset, two of them ~10s apart.
+    const unknown = { kind: 'session' as const, raw: "You've hit your limit" };
+    noteSessionLimit({ profile: 'a', limit: unknown, now });
+    noteSessionLimit({ profile: 'b', limit: unknown, now: now + 10_000 });
+    noteSessionLimit({ profile: 'c', limit: unknown, now });
+    noteSessionLimit({ profile: 'r', limit, now });
+    // Two wakes in a row at the recheck instants: the lanes look again, the feed gains nothing.
+    let t = now + LIMIT_WAIT_UNKNOWN_MS + 1_000;
+    let armed = limitHolds(t - 2_000);
+    expect(limitWakeNews(armed, limitHolds(t))).toBeUndefined();
+    noteSessionLimit({ profile: 'a', limit: unknown, now: t });
+    noteSessionLimit({ profile: 'c', limit: unknown, now: t });
+    t += 10_000;
+    armed = limitHolds(t - 2_000);
+    expect(limitWakeNews(armed, limitHolds(t))).toBeUndefined();
+    noteSessionLimit({ profile: 'b', limit: unknown, now: t });
+    // `r`'s stated reset passes: one line, naming it, with the count the board shows then.
+    t = now + 600_000 + RESET_MARGIN_MS + 1_000;
+    clearAllSessionLimits();
+    noteSessionLimit({ profile: 'a', limit: unknown, now });
+    noteSessionLimit({ profile: 'b', limit: unknown, now });
+    noteSessionLimit({ profile: 'r', limit, now });
+    armed = limitHolds(t - 2_000);
+    const still = limitHolds(t);
+    expect(still).toHaveLength(2);
+    expect(limitWakeNews(armed, still)).toBe(
+      'the session limit on r has reset — the lanes are looking again; 2 accounts are still capped',
+    );
   });
 });
 

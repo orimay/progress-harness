@@ -244,6 +244,7 @@ import {
   detectSessionLimit,
   limitHold,
   limitHolds,
+  limitWakeNews,
   limitInStdout,
   limitViews,
   nextSwitchBackOn,
@@ -2598,7 +2599,8 @@ async function switchAtProgressLog(
 function scheduleLimitWake(): void {
   if (limitWake !== null) clearTimeout(limitWake);
   limitWake = null;
-  const next = limitHolds()[0];
+  const armed = limitHolds();
+  const next = armed[0];
   if (!next) return;
   // +1s so the hold has definitely elapsed by the time `limitHold` is re-read; a wake that fires a
   // millisecond early would skip again and re-arm, which is harmless but pointless.
@@ -2606,17 +2608,16 @@ function scheduleLimitWake(): void {
     () => {
       limitWake = null;
       const still = limitHolds();
+      // A lapsed recheck (a cap that named no reset) retries the lanes quietly: only a real reset is
+      // feed news (`limitWakeNews`).
+      const news = limitWakeNews(armed, still);
+      log(`session limit wake: ${news ?? `recheck, ${still.length} hold(s) still live`}`);
       // Every open folder's lanes: the account is shared, so every folder was held by it.
       for (const s of sessions.values()) {
         for (const lane of ALL_ROLES) {
           if (s.limitSkip[lane] && !still.length) s.limitSkip[lane] = undefined;
         }
-        s.activity.record({
-          kind: 'system',
-          text: still.length
-            ? `a session limit has reset; ${still.length} account${still.length > 1 ? 's are' : ' is'} still capped — the lanes are looking again`
-            : 'the session limit has reset — the lanes are looking again, with nothing changed about the work',
-        });
+        if (news) s.activity.record({ kind: 'system', text: news });
         void preemptStandIn(s);
         retryLanes(s);
       }
