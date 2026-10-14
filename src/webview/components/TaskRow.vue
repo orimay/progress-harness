@@ -24,6 +24,8 @@
     activityTimeTitle,
     AC_JUDGEMENT_LABEL,
     acJudgementTitle,
+    acSubtaskLabel,
+    acSubtaskTitle,
     acLabel,
     acOpenTitle,
     acProgressTitle,
@@ -1650,6 +1652,12 @@
                 :class="ui.acJudgement()"
                 :title="acJudgementTitle(i, acChecks.get(i + 1)!.judgement!)"
                 >{{ AC_JUDGEMENT_LABEL }}</span
+              >
+              <span
+                v-if="acChecks.get(i + 1)?.subtask"
+                :class="ui.acIndex()"
+                :title="acSubtaskTitle(i, acChecks.get(i + 1)!.subtask!)"
+                >{{ acSubtaskLabel(acChecks.get(i + 1)!.subtask!) }}</span
               >
             </li>
           </ul>

@@ -570,6 +570,9 @@ export interface PersistedAcCheck {
   result: string;
   /** Set by `complete` when no executable proof ran for this criterion: why it rests on judgement. */
   judgement?: string;
+  /** Set by `complete` on a branch task: this criterion is taken from that subtask's own
+   * verification instead of checked here. `checked`/`result` then say whose and what it showed. */
+  subtask?: string;
 }
 
 /**
@@ -1121,6 +1124,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].checked  ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].result   ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].judgement ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].subtask  ON task TYPE option<string>;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;

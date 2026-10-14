@@ -1084,6 +1084,15 @@ export function acJudgementTitle(index: number, why: string): string {
   return `AC ${index + 1} has no executable proof: it ${why}. Only someone's reading of the work stands behind it, so a passing test suite says nothing about it.`;
 }
 
+/** The words beside a criterion taken from a subtask's own verification. */
+export function acSubtaskLabel(subtask: string): string {
+  return `from subtask ${subtask}`;
+}
+
+export function acSubtaskTitle(index: number, subtask: string): string {
+  return `AC ${index + 1} is taken from subtask ${subtask}: that subtask's own completion verified it, so it was not checked again here.`;
+}
+
 export function acOpenTitle(index: number): string {
   return `AC ${index + 1} is not verified yet — nothing has been recorded against it. A worker closes it with its own evidence while doing the work; it cannot be ticked from here.`;
 }

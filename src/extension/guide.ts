@@ -515,7 +515,7 @@ export function boardTaskOf(
     // state, so its criteria list could only ever be numbered. Costs no extra read — it
     // comes back on the row.
     acChecks: t.ac_checks?.length
-      ? t.ac_checks.map(c => ({ ac: c.ac, checked: c.checked, result: c.result, ...(c.judgement ? { judgement: c.judgement } : {}) }))
+      ? t.ac_checks.map(c => ({ ac: c.ac, checked: c.checked, result: c.result, ...(c.judgement ? { judgement: c.judgement } : {}), ...(c.subtask ? { subtask: c.subtask } : {}) }))
       : undefined,
     priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
     rank: t.priority !== undefined ? Number(t.priority) : undefined,

@@ -1305,6 +1305,8 @@ export interface BoardTaskAcCheck {
   result: string;
   /** Set when no executable proof ran for it at completion: why it rests on judgement. */
   judgement?: string;
+  /** Set when the criterion is taken from a subtask's own verification: that subtask's short id. */
+  subtask?: string;
 }
 
 /**

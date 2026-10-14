@@ -365,6 +365,8 @@ interface AcCheck {
    * because something overturns the claim (rework, or a false positive the validator caught). Sent
    * alone; `checked`/`result` are ignored when it is set. */
   unverify?: boolean;
+  /** Recorded coverage only (`PersistedAcCheck.subtask`): taken from this subtask, not checked here. */
+  subtask?: string;
 }
 
 /**
@@ -2186,6 +2188,21 @@ function renderAcVerificationBoard(
     }
   });
   return lines.join('\n');
+}
+
+/** The stamp `complete` writes on a validator's verdict, as opposed to the builder's `Verified: `. */
+const VALIDATED_STAMP = 'Validated (independent re-check): ';
+
+/** A subtask a validator may take a criterion from: done, and passed by its own validator. */
+function validatedChild(c: TaskRecord): boolean {
+  return (c.state === 'done' || c.state === 'archived') && (c.dx_notes ?? '').includes(VALIDATED_STAMP);
+}
+
+/** The headline of a subtask's last completion stamp — its validator's when it has one. */
+function childVerdict(c: TaskRecord): string {
+  const notes = c.dx_notes ?? '';
+  const at = Math.max(notes.lastIndexOf(VALIDATED_STAMP), notes.lastIndexOf('Verified: '));
+  return at === -1 ? `subtask ${shortId(c.id)} done, no completion stamp` : notes.slice(at).split('\n')[0];
 }
 
 /** The other half of the branch page: what the finished subtasks were themselves verified against,
@@ -4304,12 +4321,35 @@ function lastVerificationStamp(t: TaskRecord): string | undefined {
  * a validator went grepping the source for it (msg:wbm0sjina9ohiv7occjd). Validating only: on an
  * open or in-progress task the last stamp belongs to a completion that was since reopened.
  */
-function completionReceiptLines(t: TaskRecord): string[] {
+async function completionReceiptLines(db: Surreal, t: TaskRecord): Promise<string[]> {
   if (t.state !== 'validating') return [];
   const stamp = lastVerificationStamp(t);
   return [
     "Worker's completion receipt — re-run each `checked`, compare what comes back with its `result`:",
     stamp ?? '  (no completion stamp recorded — it reached validating without {"page":"complete"})',
+    ...(await takenFromSubtaskLines(db, t)),
+  ];
+}
+
+/**
+ * The criteria the builder took from subtasks, as the validator must read them (msg axaw7buj): one
+ * a subtask's OWN validator passed is trusted and needs no entry; one whose subtask skipped or
+ * never had a validator is the validator's to check like any other.
+ */
+async function takenFromSubtaskLines(db: Surreal, t: TaskRecord): Promise<string[]> {
+  const taken = (t.ac_checks ?? []).filter(c => c.subtask);
+  if (taken.length === 0) return [];
+  const bySid = new Map((await getChildren(db, t.id)).map(c => [shortId(c.id), c]));
+  const criteria = taskCriteria(t);
+  return [
+    'Criteria taken from subtasks — validated subtask = trusted, no re-check, no acChecks entry; NOT validated = check it yourself:',
+    ...taken.map(c => {
+      const child = bySid.get(c.subtask!);
+      const head = `  AC ${c.ac} "${criteria[c.ac - 1] ?? ''}" ← subtask ${c.subtask}`;
+      return child && validatedChild(child)
+        ? `${head} (validated): ${childVerdict(child)}`
+        : `${head} — NOT validated on its own: check it yourself, own acChecks entry.`;
+    }),
   ];
 }
 
@@ -6390,7 +6430,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     // changes what this validator should do — re-run and rule, or read what moved first — so it
     // belongs on the page that opens the task, not only on the receipt that closes it.
     console.log(freshnessLine(parseFootprint(task.footprint), treeFootprint(stepProjectRoot())));
-    for (const line of completionReceiptLines(task)) console.log(line);
+    for (const line of await completionReceiptLines(db, task)) console.log(line);
     console.log(
       // USER RULING, 2026-09-17: unfinished work is sent BACK, not asked about. This line is the
       // first thing a validator reads on the task, so it is where the wrong habit was learned.
@@ -6897,12 +6937,22 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // criteria verified in the final pass) overlay the seed, entry per `ac`.
   // NO seed for a validator: the record holds the BUILDER's claims, and a verdict met by them
   // re-checks nothing (msg zzmclxx1). A task in `validating` is answered by this call's acChecks.
+  // A recorded entry carrying `subtask` is a coverage call, seeded as one. A validator inherits it
+  // only from a subtask its own validator passed (msg axaw7buj): one that skipped validation was
+  // never judged by anyone but its builder, so that criterion is the validator's to check.
+  const childBySid = new Map(children.map(c => [shortId(c.id), c]));
   const verified = new Map<number, AcCheck>();
-  if (task.state !== 'validating') for (const c of task.ac_checks ?? []) verified.set(c.ac, { ...c });
+  const coveredBy = new Map<number, string>();
+  for (const c of task.ac_checks ?? []) {
+    if (!c.subtask) {
+      if (task.state !== 'validating') verified.set(c.ac, { ...c });
+    } else {
+      const child = childBySid.get(c.subtask);
+      if (child && (task.state !== 'validating' || validatedChild(child))) coveredBy.set(c.ac, c.subtask);
+    }
+  }
   for (const c of state.acChecks ?? []) verified.set(c.ac, c);
-  const coveredBy = new Map<number, string>(
-    (state.acCoverage ?? []).map(c => [c.ac, c.subtask ?? '']),
-  );
+  for (const c of state.acCoverage ?? []) coveredBy.set(c.ac, c.subtask ?? '');
   for (const n of verified.keys()) coveredBy.delete(n);
   const acEcho = {
     page: 'complete',
@@ -7117,6 +7167,18 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       '{"help":"complete"} = per-AC verification.',
     );
   }
+  const unvalidated =
+    task.state === 'validating'
+      ? (state.acCoverage ?? []).find(c => !validatedChild(childBySid.get(c.subtask ?? '')!))
+      : undefined;
+  if (unvalidated) {
+    return promptError(
+      acEcho,
+      `"acCoverage" for criterion ${unvalidated.ac} names subtask ${unvalidated.subtask}, which no validator passed — only its builder judged it.`,
+      `Check criterion ${unvalidated.ac} yourself: "acChecks": [{"ac":${unvalidated.ac},"checked":"<what you ran/read>","result":"<what it showed>"}].`,
+      '{"help":"complete"} = per-AC verification.',
+    );
+  }
   for (const [n, entry] of verified) {
     const problem = acCheckProblem(entry);
     if (problem) {
@@ -7161,7 +7223,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         `"acChecks": [{"ac":${next},"checked":"<the command you ran / file+lines you read>","result":"<what it showed>"}] ` +
         '— one entry per criterion, each with its own check and its own result; keep entries you already sent and re-send. ' +
         (isBranch
-          ? `Already verified by finished subtask? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${childSids.join(', ')}>"}]. `
+          ? task.state === 'validating'
+            ? `Its subtask passed its own validator? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${children.filter(validatedChild).map(c => shortId(c.id)).join(', ') || '(none validated)'}>"}]. `
+            : `Already verified by finished subtask? record whose: "acCoverage": [{"ac":${next},"subtask":"<one of ${childSids.join(', ')}>"}]. `
           : '') +
         'Not fulfilled? do NOT force completion through — fulfil it first: ' +
         `{"page":"split","task":"${sid}"} or {"page":"extend","task":"${sid}"} — both add SUBTASK to this task, ` +
@@ -7304,7 +7368,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
           : 'ran in this check';
         return v
           ? `  ${n}. ${c}\n     checked: ${v.checked}\n     result: ${v.result}\n     proof: ${proof}`
-          : `  ${n}. ${c}\n     covered by subtask ${coveredBy.get(n)}`;
+          : `  ${n}. ${c}\n     taken from subtask ${coveredBy.get(n)}: ${childVerdict(childBySid.get(coveredBy.get(n)!)!)}`;
       })
       .join('\n') +
     (unrunFloors.length > 0 ? `\nNot checked by machine: ${unrunFloors.join('; ')}` : '') +
@@ -7368,7 +7432,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     : lastLogAt && !Number.isNaN(Date.parse(lastLogAt))
       ? `\nsent: ${sentAt.toISOString()} — ${Math.round((sentAt.getTime() - Date.parse(lastLogAt)) / 60000)} min after last log entry [${lastLogAt}]`
       : `\nsent: ${sentAt.toISOString()} — no progress log entry`;
-  const stamp = `${isValidationVerdict ? 'Validated (independent re-check)' : 'Verified'}: ${
+  const stamp = `${isValidationVerdict ? VALIDATED_STAMP : 'Verified: '}${
     state.evidence
   }\ncheck: ${state.check} → exit 0 (${
     result.place === 'copy' ? 'run in clean copy of tree' : 'run in project root'
@@ -7392,14 +7456,21 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   await updateTaskFields(db, task.id, {
     dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
     // The per-AC record the board reads: this completion's checks, each judgement-only one marked.
-    ac_checks: [...verified.values()]
-      .sort((a, b) => a.ac - b.ac)
-      .map(v => ({
+    // Criteria taken from subtasks are kept beside them, so the validator and board see whose.
+    ac_checks: [
+      ...[...verified.values()].map(v => ({
         ac: v.ac,
         checked: v.checked!,
         result: v.result!,
         ...(judgement.has(v.ac) ? { judgement: judgement.get(v.ac)! } : {}),
       })),
+      ...[...coveredBy].map(([ac, sub]) => ({
+        ac,
+        checked: `taken from subtask ${sub}`,
+        result: childVerdict(childBySid.get(sub)!),
+        subtask: sub,
+      })),
+    ].sort((a, b) => a.ac - b.ac),
     // Only the BUILDER's footprint is kept: it is the thing the validator compares against, and
     // overwriting it with the validator's own would erase the very number the comparison needs.
     ...(!isValidationVerdict && footprintNow ? { footprint: formatFootprint(footprintNow) } : {}),
@@ -10469,7 +10540,7 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
     for (const line of hidden) console.log(line);
     for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
   }
-  for (const line of completionReceiptLines(task)) console.log(line);
+  for (const line of await completionReceiptLines(db, task)) console.log(line);
   for (const line of workLogLines(task, sid)) console.log(line);
   const questionLines = questionsBlock(task);
   if (questionLines) console.log(questionLines);
@@ -10879,10 +10950,11 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
     ac_checks:
       current.size === 0
         ? undefined
-        : [...current.values()].map(({ ac, checked, result }) => ({
+        : [...current.values()].map(({ ac, checked, result, subtask }) => ({
             ac,
             checked: checked!,
             result: result!,
+            ...(subtask ? { subtask } : {}),
           })),
   });
   for (const c of checks) {
@@ -14044,7 +14116,7 @@ async function renderWorkPage(
   // door.
   for (const line of acceptanceCriteria(task, '')) console.log(line);
   for (const line of mergeCheckLines(sid, task, '')) console.log(line);
-  for (const line of completionReceiptLines(task)) console.log(line);
+  for (const line of await completionReceiptLines(db, task)) console.log(line);
   // Handoff log — see the same block on `start`. The WORK page is the resume surface (a worker
   // re-entering with a bare `{"role":"task"}` lands here, not on `start`), and this is the ONLY
   // place an in-progress task's own record of what was already done is available to a resumed
@@ -14609,7 +14681,9 @@ const HELP_TOPICS: Record<string, string> = {
     'BRANCH task (one with subtasks) is asked only about criteria its subtasks do not\n' +
     'cover: page prints parent ACs and subtask ACs side by side, and YOU make\n' +
     'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +
-    'criterion finished subtask already verified; everything else you verify here.',
+    'criterion finished subtask already verified; everything else you verify here.\n' +
+    'Validator of that task inherits coverage only from subtask its OWN validator passed;\n' +
+    'criterion carried by builder-only subtask, validator checks itself.',
 
   'complete-gate':
     'WHEN TASK CANNOT COMPLETE YET. If criterion is NOT fulfilled, do not force it\n' +

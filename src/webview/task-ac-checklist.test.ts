@@ -41,7 +41,7 @@ describe('the host sends the state, not just the count', () => {
 
   it('reads the tracker’s own durable per-AC record off the row it already has', () => {
     expect(guide).toContain('acChecks: t.ac_checks?.length');
-    expect(guide).toContain('.map(c => ({ ac: c.ac, checked: c.checked, result: c.result, ...(c.judgement ? { judgement: c.judgement } : {}) }))');
+    expect(guide).toContain('.map(c => ({ ac: c.ac, checked: c.checked, result: c.result, ...(c.judgement ? { judgement: c.judgement } : {}), ...(c.subtask ? { subtask: c.subtask } : {}) }))');
   });
 
   it('sends nothing at all for a task nobody has verified', () => {

@@ -927,7 +927,8 @@ async function briefText(
           // msg axaw7buj: the validator judges every criterion itself, every run. `complete` no
           // longer counts the worker's mid-work `ac` records for a validating task.
           "Worker's recorded checks count for nothing here — every criterion needs YOUR entry, every run. " +
-            'Criterion covered by DONE subtask (validated on its own) = no re-check: "acCoverage":[{"ac":N,"subtask":"<subtask id>"}]. Re-check only what no subtask covers.',
+            'Receipt lists "Criteria taken from subtasks": one marked (validated) = its subtask\'s own validator passed it — trusted, no re-check, no entry. Marked NOT validated = check it yourself, own entry. ' +
+            'Other criterion carried by subtask its own validator passed? record whose, no re-check: "acCoverage":[{"ac":N,"subtask":"<subtask id>"}]. Re-check only what no validated subtask covers.',
           // Receipt marks each criterion "proof: judgement only" and lists floors that could not
           // run (no git, no typecheck script). Nothing machine stood behind those; the validator is.
           'Receipt says "judgement only" on criterion, or "Not checked by machine: ..."? No machine proved it — check that one hardest, by running the work, not by reading it.',
