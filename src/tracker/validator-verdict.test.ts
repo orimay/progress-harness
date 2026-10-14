@@ -135,4 +135,67 @@ describe("a validator's verdict", () => {
     expect(done.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('validating');
   });
+
+  describe("after the builder recorded every criterion with the 'ac' page", () => {
+    async function recordedThenCompleted(): Promise<{ task: TaskRecord; sid: string }> {
+      const task = await insertTask(
+        db,
+        {
+          title: 'ship two things',
+          summary: 'ship two things',
+          verify: 'both ship',
+          acs: ['first thing ships', 'second thing ships'],
+        },
+        { embedding: ZERO_EMBEDDING },
+      );
+      const sid = shortId(task.id);
+      const recorded = await step(db, {
+        page: 'ac',
+        task: sid,
+        acChecks: [
+          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3' },
+          { ac: 2, checked: 'grep second src/b.ts', result: 'one hit on line 9' },
+        ],
+      });
+      expect(recorded.code).toBe(0);
+      const built = await step(db, {
+        page: 'complete',
+        task: sid,
+        evidence: 'built both',
+        check: 'node -e "process.exit(0)"',
+      });
+      expect(built.code).toBe(0);
+      expect((await readTask(db, task)).state).toBe('validating');
+      return { task, sid };
+    }
+
+    it('a validator completing with evidence and check only is refused, task not done', async () => {
+      const { task, sid } = await recordedThenCompleted();
+      const verdict = await step(db, {
+        page: 'complete',
+        task: sid,
+        evidence: 're-ran the check',
+        check: 'node -e "process.exit(0)"',
+      });
+      expect(verdict.code).not.toBe(0);
+      expect(verdict.out.join('\n')).toContain('2 criteria not yet verified');
+      expect((await readTask(db, task)).state).toBe('validating');
+    });
+
+    it('a validator with one acChecks entry per criterion lands the task done', async () => {
+      const { task, sid } = await recordedThenCompleted();
+      const verdict = await step(db, {
+        page: 'complete',
+        task: sid,
+        evidence: 're-ran both checks',
+        check: 'node -e "process.exit(0)"',
+        acChecks: [
+          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3, re-run' },
+          { ac: 2, checked: 'grep second src/b.ts', result: 'one hit on line 9, re-run' },
+        ],
+      });
+      expect(verdict.code).toBe(0);
+      expect((await readTask(db, task)).state).toBe('done');
+    });
+  });
 });

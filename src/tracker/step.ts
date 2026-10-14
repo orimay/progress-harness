@@ -6894,8 +6894,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // a criterion already recorded as verified is still verified for THIS completion — the worker
   // proves the task, not that it re-proved everything it already proved. `state.acChecks` (the
   // criteria verified in the final pass) overlay the seed, entry per `ac`.
+  // NO seed for a validator: the record holds the BUILDER's claims, and a verdict met by them
+  // re-checks nothing (msg zzmclxx1). A task in `validating` is answered by this call's acChecks.
   const verified = new Map<number, AcCheck>();
-  for (const c of task.ac_checks ?? []) verified.set(c.ac, { ...c });
+  if (task.state !== 'validating') for (const c of task.ac_checks ?? []) verified.set(c.ac, { ...c });
   for (const c of state.acChecks ?? []) verified.set(c.ac, c);
   const coveredBy = new Map<number, string>(
     (state.acCoverage ?? []).map(c => [c.ac, c.subtask ?? '']),
