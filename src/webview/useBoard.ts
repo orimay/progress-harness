@@ -1077,6 +1077,13 @@ export function acVerifiedTitle(
   return `AC ${index + 1} is VERIFIED. Checked: ${check.checked} — result: ${check.result}. Recorded by the worker that ran it; it stands until something overturns it.`;
 }
 
+/** The words beside a criterion no executable proof ran for, and what they mean. */
+export const AC_JUDGEMENT_LABEL = 'judgement only';
+
+export function acJudgementTitle(index: number, why: string): string {
+  return `AC ${index + 1} has no executable proof: it ${why}. Only someone's reading of the work stands behind it, so a passing test suite says nothing about it.`;
+}
+
 export function acOpenTitle(index: number): string {
   return `AC ${index + 1} is not verified yet — nothing has been recorded against it. A worker closes it with its own evidence while doing the work; it cannot be ticked from here.`;
 }

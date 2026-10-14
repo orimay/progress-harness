@@ -35,21 +35,25 @@ export interface TypecheckFailure {
   firstError: string;
 }
 
+/** Whether the folder declares a typecheck — a non-empty `typecheck` script in its own `package.json`. */
+export function declaresTypecheck(folder: string): boolean {
+  const pkgPath = join(folder, 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  try {
+    const script = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, unknown> })
+      .scripts?.typecheck;
+    return typeof script === 'string' && script.trim() !== '';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Runs the folder's declared typecheck — the `typecheck` script of its own `package.json` — and
- * returns the failure, or `null` when it passes or the folder declares none.
+ * Runs the folder's declared typecheck (`declaresTypecheck`) and returns the failure, or `null`
+ * when it passes or the folder declares none.
  */
 export function typecheckFailure(folder: string, timeoutMs: number): null | TypecheckFailure {
-  const pkgPath = join(folder, 'package.json');
-  if (!existsSync(pkgPath)) return null;
-  let script: unknown;
-  try {
-    script = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, unknown> })
-      .scripts?.typecheck;
-  } catch {
-    return null;
-  }
-  if (typeof script !== 'string' || script.trim() === '') return null;
+  if (!declaresTypecheck(folder)) return null;
   const r = spawnSync('npm', ['run', '--silent', 'typecheck'], {
     cwd: folder,
     encoding: 'utf8',

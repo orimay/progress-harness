@@ -73,13 +73,19 @@ describe('skipping the validator', () => {
     const d = skipValidation([CMD, 'npx vitest run src/other.test.ts'], ['src/a.ts'], CMD);
     expect(d.skip).toBe(false);
     expect(d.reason).toContain('AC 2');
-    expect(d.reason).toContain('not part of the check that ran');
+    expect(d.reason).toContain('not a command that ran in this check');
   });
 
   it('still skips when each AC is one branch of the executed check', () => {
     const build = 'npm run build';
     const d = skipValidation([CMD, build], ['src/a.ts'], `cd /x && ${CMD} && "npm"  run build`);
     expect(d.skip).toBe(true);
+  });
+
+  it('keeps it when a floor could not run here, and names the floor', () => {
+    const d = skipValidation([CMD], ['src/a.ts'], CMD, ['no `typecheck` script in package.json, so types were not checked']);
+    expect(d.skip).toBe(false);
+    expect(d.reason).toContain('typecheck');
   });
 
   it('keeps it when there are no criteria at all', () => {

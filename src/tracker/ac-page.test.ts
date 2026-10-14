@@ -135,8 +135,21 @@ describe('the ac page (durable per-AC verification)', () => {
     // from the validate lane to finish the task. What this test is about — the persisted checks —
     // is unchanged by which of the two states the row is in.
     expect(stored.state).toBe('validating');
+    // The completion's own record: the seeded criterion kept, the new one added, each marked
+    // judgement only — neither command is a branch of the check that ran.
     expect(stored.ac_checks).toEqual([
-      { ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found' },
+      {
+        ac: 1,
+        checked: 'grep "lead" src/report.md',
+        result: 'lead statement found',
+        judgement: 'checked by command that only reads text, not one that runs the work',
+      },
+      {
+        ac: 2,
+        checked: 'npm test -- src/final.ts',
+        result: 'exit 0, one test passed',
+        judgement: 'is not a command that ran in this check',
+      },
     ]);
     expect(stored.dx_notes ?? '').toContain('Criteria verified (2):');
     expect(stored.dx_notes ?? '').toContain('checked: grep "lead" src/report.md');

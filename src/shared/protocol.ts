@@ -1303,6 +1303,8 @@ export interface BoardTaskAcCheck {
   ac: number;
   checked: string;
   result: string;
+  /** Set when no executable proof ran for it at completion: why it rests on judgement. */
+  judgement?: string;
 }
 
 /**

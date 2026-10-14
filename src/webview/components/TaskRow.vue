@@ -22,6 +22,8 @@
   import {
     ACTIVITY_KIND_COPY,
     activityTimeTitle,
+    AC_JUDGEMENT_LABEL,
+    acJudgementTitle,
     acLabel,
     acOpenTitle,
     acProgressTitle,
@@ -964,6 +966,8 @@
       acList: 'space-y-1.5',
       acItem: 'flex items-start gap-2 min-w-0',
       acMark: 'shrink-0 w-3 text-center text-[11px] leading-[18px] select-none',
+      acJudgement:
+        'shrink-0 mt-px rounded px-1.5 py-px text-[10px] font-medium text-amber-300 bg-amber-950/40 border border-amber-800/60',
       acIndex:
         'shrink-0 mt-px rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-zinc-400 bg-zinc-800 border border-zinc-700',
       noteList: 'space-y-2',
@@ -1641,6 +1645,12 @@
                 :class="ui.prose({ verified: acVerified(i) })"
                 v-html="renderMarkdown(ac)"
               />
+              <span
+                v-if="acChecks.get(i + 1)?.judgement"
+                :class="ui.acJudgement()"
+                :title="acJudgementTitle(i, acChecks.get(i + 1)!.judgement!)"
+                >{{ AC_JUDGEMENT_LABEL }}</span
+              >
             </li>
           </ul>
         </CollapsibleSection>

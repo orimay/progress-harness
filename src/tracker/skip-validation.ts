@@ -123,42 +123,50 @@ function lines(out: string): string[] {
 }
 
 /**
+ * Why criterion `checked` is NOT proven by the check that ran, or undefined when it is.
+ *
+ * Proven means every branch of it is a branch of `ran` — the command the tracker executed in this
+ * `complete` — and it is a command that can fail and runs the work. Anything else (a file read, a
+ * screen looked at, a test runner named but not run, a subtask's word) is judgement: true or not,
+ * no machine stood behind it. The board shows it as such, and a validator reads it.
+ */
+export function acProof(checked: string | undefined, ran: string): string | undefined {
+  if (checked === undefined || isNoOpCheck(checked)) return 'rests on judgement, not on command that can fail';
+  if (isWeakCheck(checked)) return 'checked by command that only reads text, not one that runs the work';
+  const ranBranches = new Set(branchKeys(ran));
+  if (!branchKeys(checked).every(b => ranBranches.has(b)))
+    return 'is not a command that ran in this check';
+  return undefined;
+}
+
+/**
  * The decision itself — pure, so the rule can be read and tested without a repo.
  *
  * `checks` is one entry per criterion in order: the recorded command, or undefined where the
  * criterion was answered by anything other than a command of this task's own. `ran` is the
  * `check` the tracker actually executed: an AC's `checked` is only a STORED string, so it counts
- * as a machine check only when every branch of it is a branch of `ran`. Otherwise a builder could
- * name a test runner beside each criterion and send a weaker check.
+ * as a machine check only when every branch of it is a branch of `ran` (`acProof`). Otherwise a
+ * builder could name a test runner beside each criterion and send a weaker check.
+ *
+ * `unrun` names each floor the tracker could not run here (no git, no typecheck script). A floor
+ * that is absent proves nothing, so it never counts as passed: the task goes to a validator, told
+ * which floors it has to cover itself.
  */
 export function skipValidation(
   checks: (string | undefined)[],
   changed: null | string[],
   ran: string,
+  unrun: string[] = [],
 ): SkipDecision {
   if (checks.length === 0)
     return { skip: false, reason: 'no acceptance criteria to check mechanically' };
-  const unchecked = checks.findIndex(c => c === undefined || isNoOpCheck(c));
-  if (unchecked !== -1)
-    return {
-      skip: false,
-      reason: `AC ${unchecked + 1} rests on judgement, not on command that can fail`,
-    };
-  const weak = checks.findIndex(c => c !== undefined && isWeakCheck(c));
-  if (weak !== -1)
-    return {
-      skip: false,
-      reason: `AC ${weak + 1} is checked by a command that only reads text, not one that runs the work`,
-    };
-  const ranBranches = new Set(branchKeys(ran));
-  const unrun = checks.findIndex(c => c !== undefined && !branchKeys(c).every(b => ranBranches.has(b)));
-  if (unrun !== -1)
-    return {
-      skip: false,
-      reason: `AC ${unrun + 1} names a command that is not part of the check that ran`,
-    };
+  for (const [i, c] of checks.entries()) {
+    const why = acProof(c, ran);
+    if (why) return { skip: false, reason: `AC ${i + 1} ${why}` };
+  }
   if (changed === null)
     return { skip: false, reason: 'no git here, so it cannot be told whether tests moved' };
+  if (unrun.length > 0) return { skip: false, reason: `not checked by machine here: ${unrun.join('; ')}` };
   const test = changed.find(isTestPath);
   if (test !== undefined)
     return { skip: false, reason: `this change touches ${test} — checks themselves moved` };

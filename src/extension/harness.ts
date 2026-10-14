@@ -928,6 +928,9 @@ async function briefText(
           // longer counts the worker's mid-work `ac` records for a validating task.
           "Worker's recorded checks count for nothing here — every criterion needs YOUR entry, every run. " +
             'Criterion covered by DONE subtask (validated on its own) = no re-check: "acCoverage":[{"ac":N,"subtask":"<subtask id>"}]. Re-check only what no subtask covers.',
+          // Receipt marks each criterion "proof: judgement only" and lists floors that could not
+          // run (no git, no typecheck script). Nothing machine stood behind those; the validator is.
+          'Receipt says "judgement only" on criterion, or "Not checked by machine: ..."? No machine proved it — check that one hardest, by running the work, not by reading it.',
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
           // refuses under HARNESS_WORKER=validate; this line saves the round trip.

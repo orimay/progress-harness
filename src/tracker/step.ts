@@ -270,8 +270,8 @@ import {
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
-import { changedFiles, skipValidation } from './skip-validation.ts';
-import { typecheckFailure, uncommittedFiles } from './tree-gate.ts';
+import { acProof, changedFiles, skipValidation } from './skip-validation.ts';
+import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
 
@@ -7222,8 +7222,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // ─── Uncommitted work and a failing typecheck stop a builder here ──────────────────────────
   // Both are mechanical, so a validator run spent finding them is wasted (validate lane audit,
   // chwmwb8o86nc9tgm7x0n): the builder fixes them now, in the same run. See tracker/tree-gate.ts.
+  // A floor whose tool is absent (no git, no typecheck script) is not passed, it is UNRUN: named
+  // in the stamp, and it keeps the validator — never a silent skip.
+  const unrunFloors: string[] = [];
   if (task.state !== 'validating') {
     const uncommitted = uncommittedFiles(root);
+    if (uncommitted === null) unrunFloors.push('no git, so uncommitted work was not checked');
+    if (!declaresTypecheck(root)) unrunFloors.push('no `typecheck` script in package.json, so types were not checked');
     if (uncommitted && uncommitted.length > 0) {
       return promptError(
         { ...acEcho, check: state.check },
@@ -7280,17 +7285,28 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   }
   // The record of HOW each criterion was verified travels with the task — a later reader (or the
   // user asking "was this really done?") sees the checks, not a tally that proves nothing.
+  // Each criterion says whether a proof RAN for it in this complete (`acProof`) or it rests on
+  // judgement — so a suite that tests the happy path cannot stand in, unmarked, for all of them.
+  const judgement = new Map<number, string>();
+  for (const [n, v] of verified) {
+    const why = acProof(v.checked, state.check);
+    if (why) judgement.set(n, why);
+  }
   const acStamp =
     `\nCriteria verified (${criteria.length}):\n` +
     criteria
       .map((c, i) => {
         const n = i + 1;
         const v = verified.get(n);
+        const proof = judgement.has(n)
+          ? `judgement only — ${judgement.get(n)}`
+          : 'ran in this check';
         return v
-          ? `  ${n}. ${c}\n     checked: ${v.checked}\n     result: ${v.result}`
+          ? `  ${n}. ${c}\n     checked: ${v.checked}\n     result: ${v.result}\n     proof: ${proof}`
           : `  ${n}. ${c}\n     covered by subtask ${coveredBy.get(n)}`;
       })
       .join('\n') +
+    (unrunFloors.length > 0 ? `\nNot checked by machine: ${unrunFloors.join('; ')}` : '') +
     (userEffect ? `\n${userEffectStamp(userEffect)}` : '');
   // Where a SURVEY's evidence lands DURABLY. Without this line a reader of a done parent with open
   // children cannot tell a finished census from an abandoned umbrella; with it the declaration,
@@ -7325,6 +7341,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         // A second earlier: git's commit dates are whole seconds.
         changedFiles(root, workSince.length > 0 ? new Date(Math.min(...workSince) - 1000) : undefined),
         state.check,
+        unrunFloors,
       );
   // THE TREE, AS IT STANDS FOR THIS CLAIM. Taken on both completions: the builder's is stored on
   // the row and the validator's is compared against it, so the receipt can say whether the second
@@ -7373,6 +7390,15 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // leaves the task in its previous state, and a re-sent complete finishes it.
   await updateTaskFields(db, task.id, {
     dx_notes: task.dx_notes ? `${task.dx_notes}\n${stamp}` : stamp,
+    // The per-AC record the board reads: this completion's checks, each judgement-only one marked.
+    ac_checks: [...verified.values()]
+      .sort((a, b) => a.ac - b.ac)
+      .map(v => ({
+        ac: v.ac,
+        checked: v.checked!,
+        result: v.result!,
+        ...(judgement.has(v.ac) ? { judgement: judgement.get(v.ac)! } : {}),
+      })),
     // Only the BUILDER's footprint is kept: it is the thing the validator compares against, and
     // overwriting it with the validator's own would erase the very number the comparison needs.
     ...(!isValidationVerdict && footprintNow ? { footprint: formatFootprint(footprintNow) } : {}),
@@ -7409,6 +7435,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
   // that says DONE without saying which tree it was measured on is the receipt this exists to fix.
   if (freshness) console.log(freshness);
+  if (judgement.size > 0)
+    console.log(
+      `Judgement only, no executable proof ran: ${[...judgement.keys()].sort((a, b) => a - b).map(n => `AC ${n}`).join(', ')}.`,
+    );
+  if (unrunFloors.length > 0) console.log(`Not checked by machine: ${unrunFloors.join('; ')}.`);
   if (reloadAsk) console.log(`▶ Tell user: ${reloadAsk}`);
   console.log('');
   // What this completion GATHERED. A branch task's own evidence is one line about the umbrella;

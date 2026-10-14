@@ -568,6 +568,8 @@ export interface PersistedAcCheck {
   ac: number;
   checked: string;
   result: string;
+  /** Set by `complete` when no executable proof ran for this criterion: why it rests on judgement. */
+  judgement?: string;
 }
 
 /**
@@ -1118,6 +1120,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].ac       ON task TYPE number;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].checked  ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].result   ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].judgement ON task TYPE option<string>;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;

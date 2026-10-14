@@ -23,6 +23,8 @@ execFileSync('git', ['init', '-q'], { cwd: ROOT });
 execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: ROOT });
 execFileSync('git', ['config', 'user.name', 'test'], { cwd: ROOT });
 writeFileSync(join(ROOT, 'thing.ts'), 'export const a = 1;\n');
+// A declared typecheck that passes: a floor that cannot run keeps the validator.
+writeFileSync(join(ROOT, 'package.json'), JSON.stringify({ scripts: { typecheck: 'node -e "process.exit(0)"' } }));
 execFileSync('git', ['add', '.'], { cwd: ROOT });
 execFileSync('git', ['commit', '-qm', 'base'], { cwd: ROOT });
 const BASE = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
@@ -112,6 +114,17 @@ describe('the skip-the-validator rule, end to end', () => {
     const { out } = await step(db, complete(sid));
     expect(await stateOf(db, task)).toBe('validating');
     expect(out.join('\n')).toContain('AWAITING VALIDATION');
+  });
+
+  it('goes to a validator when the project declares no typecheck, and says so', async () => {
+    rmSync(join(ROOT, 'package.json'));
+    const task = await seedTask(db);
+    const sid = shortId(task.id);
+    await step(db, { page: 'start', task: sid });
+    commit();
+    const { out } = await step(db, complete(sid));
+    expect(await stateOf(db, task)).toBe('validating');
+    expect(out.join('\n')).toContain('Not checked by machine: no `typecheck` script');
   });
 
   it('stamps the routing either way, so a later reader knows how much was judged', async () => {
