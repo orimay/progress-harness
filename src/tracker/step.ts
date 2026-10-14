@@ -189,6 +189,7 @@ import {
   findTaskByShortId,
   findTasksCoveringAc,
   flagMergeCandidate,
+  getAncestors,
   getBlockedBy,
   getChildren,
   getDescendants,
@@ -9539,6 +9540,21 @@ async function reopenForUserContext(
   return task.state;
 }
 
+/**
+ * A deferred ancestor prunes its whole subtree from the router (`prunesSubtree`), so the user's
+ * note on a task under it would reopen nothing anyone serves. Their note is the reason to retry:
+ * every deferred ancestor is woken. Returns the short ids woken.
+ */
+async function wakeDeferredAncestors(db: Surreal, task: TaskRecord, noteHandle: string): Promise<string[]> {
+  const woken: string[] = [];
+  for (const above of await getAncestors(db, task.id)) {
+    if (above.deferred_until === undefined && above.deferred_on === undefined) continue;
+    await resumeTask(db, above.id, `the user added context to ${shortId(task.id)} under it, note [${noteHandle}]`);
+    woken.push(shortId(above.id));
+  }
+  return woken;
+}
+
 /** `enrich` — append a note to a task's dx_notes (context-only text, no new subtask). */
 async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
@@ -9609,10 +9625,9 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
     ...(files.length > task.files.length ? { files } : {}),
     ...(state.premise === 'holds' ? { premise_at: Date.now() } : {}),
   });
-  const reopenedFrom =
-    state.fromUser === true || CLI.caller === 'user'
-      ? await reopenForUserContext(db, task, appended.handle)
-      : undefined;
+  const byUser = state.fromUser === true || CLI.caller === 'user';
+  const reopenedFrom = byUser ? await reopenForUserContext(db, task, appended.handle) : undefined;
+  const wokenAncestors = byUser ? await wakeDeferredAncestors(db, task, appended.handle) : [];
   await notifyRunningAgent(
     db,
     task,
@@ -9631,6 +9646,7 @@ async function runEnrich(db: Surreal, state: StepState): Promise<number> {
   );
   console.log(clampVerdict(`✓ enriched ${shortId(task.id)} "${orderText(task)}".`));
   if (reopenedFrom) console.log(`  reopened: was [${reopenedFrom}], now [open].`);
+  if (wokenAncestors.length) console.log(`  woke deferred ancestor(s): ${wokenAncestors.join(', ')}.`);
   // The handle, HERE, because not printing it is what forced an extra `show` on the caller who
   // then wanted to retire the note this one replaces (ydck9z4l71x3xmtgdros): `correct-note` and
   // `supersede-note` address notes by handle, and until now the only surface that printed one was

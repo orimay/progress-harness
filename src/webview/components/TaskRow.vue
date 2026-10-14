@@ -665,6 +665,19 @@
   const takeOver = () => props.send({ type: 'takeOverTask', taskId: props.task.id });
 
   /**
+   * WAKE — a deferred row back in the queue now, without waiting for its time or condition
+   * (msg:pcww9u62vrxxuplok68u). One press, no confirm: it only drops a wait, and a worker that
+   * finds the wait still needed defers again.
+   */
+  const wakeBusy = computed(() => isBusy(controlKey('wakeTask', props.task.id)));
+  const wakeTitle = computed(() =>
+    wakeBusy.value
+      ? BUSY_TITLE
+      : 'Wake this task now: its deferral is dropped and it goes back to the queue, where a worker picks it up.',
+  );
+  const wake = () => props.send({ type: 'wakeTask', taskId: props.task.id });
+
+  /**
    * THE PER-CRITERION STATE, BY CRITERION NUMBER — what turns the AC list from a numbered list into
    * a checklist. Keyed by the 1-based `AC N` the list already paints, which is the number the
    * tracker records a check against, so no index arithmetic happens twice.
@@ -1338,6 +1351,18 @@
             </button>
           </template>
           <template v-else>
+            <button
+              v-if="task.deferred"
+              type="button"
+              :class="ui.stateBtn({ settling: wakeBusy })"
+              :disabled="wakeBusy"
+              :aria-busy="wakeBusy"
+              :title="wakeTitle"
+              :aria-label="`Wake deferred task now: ${titleText}`"
+              @click="wake"
+            >
+              ⏰
+            </button>
             <button
               v-if="rawState === 'open'"
               type="button"

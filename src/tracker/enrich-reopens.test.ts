@@ -7,7 +7,7 @@ import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { CLI } from './cli-env.ts';
 import { createMemDb } from './db/engine.ts';
-import { appendTaskQuestion, insertTask, setTaskState } from './db/tasks.ts';
+import { appendTaskQuestion, deferTask, insertTask, nextLeaf, setTaskState } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -38,10 +38,10 @@ describe('enrich from the user reopens the task', () => {
     else process.env.GUIDE_PROJECT_ROOT = savedRoot;
   });
 
-  async function task(): Promise<TaskRecord> {
+  async function task(fields: Partial<TaskRecord> = {}): Promise<TaskRecord> {
     return insertTask(
       db,
-      { title: 'a task', summary: 'the task under the note', verify: 'the suite is green' },
+      { title: 'a task', summary: 'the task under the note', verify: 'the suite is green', ...fields },
       { embedding: new Array<number>(384).fill(0) },
     );
   }
@@ -92,5 +92,32 @@ describe('enrich from the user reopens the task', () => {
     const t = await task();
     await setTaskState(db, t.id, 'done');
     expect((await enrich(t, 'agent')).state).toBe('done');
+  });
+
+  it('wakes a deferred task: its deferral is gone and the router serves it', async () => {
+    const t = await task();
+    await deferTask(db, t.id, { until: new Date(Date.now() + 86_400_000), reason: 'waits a day' });
+    expect(await nextLeaf(db)).toBeNull();
+    const after = await enrich(t, 'user');
+    expect(after.state).toBe('open');
+    expect(after.deferred_until).toBeUndefined();
+    expect((await nextLeaf(db))?.id.toString()).toBe(t.id.toString());
+  });
+
+  it('wakes a deferred ancestor when the note lands on a task under it', async () => {
+    const parent = await task();
+    const child = await task({ parent: parent.id });
+    await deferTask(db, parent.id, { on: 'ci', reason: 'pipeline running' });
+    expect(await nextLeaf(db)).toBeNull();
+    await enrich(child, 'user');
+    const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: parent.id });
+    expect(rows[0].deferred_on).toBeUndefined();
+    expect((await nextLeaf(db))?.id.toString()).toBe(child.id.toString());
+  });
+
+  it("leaves a deferral in place on an agent's note", async () => {
+    const t = await task();
+    await deferTask(db, t.id, { on: 'ci', reason: 'pipeline running' });
+    expect((await enrich(t, 'agent')).deferred_on).toBe('ci');
   });
 });

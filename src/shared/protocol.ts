@@ -525,6 +525,11 @@ export type WebviewIntentBody =
    */
   | { type: 'discardTask'; taskId: string }
   /**
+   * THE USER WAKES A DEFERRED TASK — its deferral is dropped (the `defer` page's `"clear":true`)
+   * and the lanes look again, so it is served now instead of at its time or condition.
+   */
+  | { type: 'wakeTask'; taskId: string }
+  /**
    * THE USER HAS SOMETHING MORE URGENT — this task takes over from whatever is running. The host
    * asks first, then runs the `interrupt` page (or `start` when nothing is running): the running
    * task goes back to `open` with its work log kept, the task lane stops its worker, and the next

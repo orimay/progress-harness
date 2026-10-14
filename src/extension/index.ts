@@ -1433,6 +1433,8 @@ async function runIntent(
       return queueSnapshotPush();
     case 'discardTask':
       return discardTask(msg.taskId).then(queueSnapshotPush);
+    case 'wakeTask':
+      return wakeTask(msg.taskId).then(queueSnapshotPush);
     case 'takeOverTask':
       return takeOverTask(msg.taskId).then(queueSnapshotPush);
     case 'moveTaskToFolder':
@@ -4522,6 +4524,20 @@ async function discardTask(taskId: string): Promise<void> {
   activeSession().activity.record({
     kind: 'system',
     text: `you discarded ${shortTaskId(taskId) ?? taskId}: ${taskLabel(taskId)}`,
+    taskId: shortTaskId(taskId),
+  });
+}
+
+/** THE USER WAKES A DEFERRED TASK — the deferral is dropped and the lanes look again at once. */
+async function wakeTask(taskId: string): Promise<void> {
+  const payload = JSON.stringify({ page: 'defer', task: taskId, clear: true, reason: 'woken by the user' });
+  await runGuide(['step', payload], { timeoutMs: 30_000, caller: 'user' });
+  const s = activeSession();
+  retryLanes(s);
+  void tendDeferred(s);
+  s.activity.record({
+    kind: 'system',
+    text: `you woke ${shortTaskId(taskId) ?? taskId}: ${taskLabel(taskId)}`,
     taskId: shortTaskId(taskId),
   });
 }
