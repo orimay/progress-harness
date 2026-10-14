@@ -568,6 +568,15 @@ export interface TaskRecord {
    * `complete` gate re-runs the same check as its belt.
    */
   ac_checks?: PersistedAcCheck[];
+  /**
+   * The VALIDATOR's own per-AC records, written by the `ac` page while the task is `validating`
+   * (USER, 2026-10-14: a validator restarted, say on another model, must not start over). Kept
+   * apart from `ac_checks`, which hold the builder's claims and never seed a verdict. Seed the
+   * validator's `complete`, where each entry still passes the validator's proof gate. Cleared by
+   * the `task_validated_acs_clear` event whenever the task returns to a worker (reject, reopen):
+   * rework may break what was checked.
+   */
+  validated_acs?: PersistedAcCheck[];
 }
 
 /**
@@ -1139,6 +1148,10 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].result   ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].judgement ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].subtask  ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS validated_acs ON task TYPE option<array<object>>; -- the validator's own per-AC records (see TaskRecord.validated_acs)
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].ac      ON task TYPE number;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].checked ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].result  ON task TYPE string;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;
@@ -1229,6 +1242,17 @@ const SCHEMA_DDL = `
   -- so a reopened task stops claiming a completion. Archived keeps it. Terminating: the nested
   -- UPDATE does not change state, so the transition branch cannot fire again, and the clear branch
   -- finds completed_at already NONE.
+  -- The validator's own per-AC records (TaskRecord.validated_acs) hold only while the work they
+  -- judged stands. Any state a worker edits from (open, in_progress, feedback) clears them, so a
+  -- reject or a reopen sends the next validator back to every criterion. Kept through questions
+  -- (a confirm question returns to validating) and done. Terminating: the nested UPDATE leaves
+  -- state alone and finds validated_acs already NONE.
+  DEFINE EVENT OVERWRITE task_validated_acs_clear ON task WHEN $after != NONE THEN {
+    IF $after.state IN ['open', 'in_progress', 'feedback'] AND $after.validated_acs != NONE THEN
+      UPDATE $after.id SET validated_acs = NONE
+    END;
+  };
+
   DEFINE EVENT OVERWRITE task_completed_at ON task WHEN $after != NONE THEN {
     IF $after.state = 'done' AND $before.state != 'done' AND $after.completed_at = NONE THEN
       UPDATE $after.id SET completed_at = time::now()

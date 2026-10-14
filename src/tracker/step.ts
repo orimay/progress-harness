@@ -4335,6 +4335,19 @@ async function completionReceiptLines(db: Surreal, t: TaskRecord): Promise<strin
     stamp ?? '  (no completion stamp recorded — it reached validating without {"page":"complete"})',
     ...(await takenFromSubtaskLines(db, t)),
     ...userConfirmLines(t),
+    ...validatorRecordLines(t),
+  ];
+}
+
+/** What an earlier validator run already recorded (`validated_acs`): a restarted validator goes on
+ * from there. Each still needs its command in the verdict's "check". */
+function validatorRecordLines(t: TaskRecord): string[] {
+  if (!t.validated_acs?.length) return [];
+  return [
+    'Validator records so far (yours or an earlier validator run) — kept, count in your completion; still put each command in "check". Void one: {"page":"ac","task":"' +
+      shortId(t.id) +
+      '","acChecks":[{"ac":N,"unverify":true}]}',
+    renderAcVerificationBoard(taskCriteria(t), new Map(t.validated_acs.map(c => [c.ac, c])), new Map()),
   ];
 }
 
@@ -6985,6 +6998,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const childBySid = new Map(children.map(c => [shortId(c.id), c]));
   const verified = new Map<number, AcCheck>();
   const coveredBy = new Map<number, string>();
+  // The validator's own mid-run records (`validated_acs`) seed its verdict instead, and still pass
+  // its proof gate below.
+  if (task.state === 'validating') for (const c of task.validated_acs ?? []) verified.set(c.ac, { ...c });
   for (const c of task.ac_checks ?? []) {
     if (!c.subtask) {
       if (task.state !== 'validating') verified.set(c.ac, { ...c });
@@ -10976,7 +10992,10 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
     ...(state.acChecks ? { acChecks: state.acChecks } : {}),
   };
   const criteria = taskCriteria(task);
-  const current = new Map<number, AcCheck>((task.ac_checks ?? []).map(e => [e.ac, { ...e }]));
+  // On a validating task the caller is the validator: its records go to `validated_acs`, apart
+  // from the builder's, so a restarted validator picks up where the last one stopped.
+  const field = task.state === 'validating' ? 'validated_acs' : 'ac_checks';
+  const current = new Map<number, AcCheck>((task[field] ?? []).map(e => [e.ac, { ...e }]));
   const checks = state.acChecks ?? [];
   if (checks.length === 0) {
     console.log(stepLine({ page: 'ac', task: sid }));
@@ -11026,7 +11045,7 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
     current.set(n, { ac: n, checked: c.checked, result: c.result });
   }
   await updateTaskFields(db, task.id, {
-    ac_checks:
+    [field]:
       current.size === 0
         ? undefined
         : [...current.values()].map(({ ac, checked, result, subtask }) => ({

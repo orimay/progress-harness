@@ -1,0 +1,165 @@
+import type { Surreal } from 'surrealdb';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TaskRecord } from './db/schema.ts';
+import { ArgvKind } from './argv.ts';
+import { createMemDb } from './db/engine.ts';
+import { insertTask } from './db/tasks.ts';
+import { shortId } from './display.ts';
+import { runStep } from './step.ts';
+
+/**
+ * USER, 2026-10-14 (note dx66af83): a validator restarted, say on another model, goes on from the
+ * criteria an earlier validator run already proved. Those records are the validator's own, apart
+ * from the builder's, and a task sent back to a worker loses them.
+ */
+
+const ZERO_EMBEDDING = new Array<number>(384).fill(0);
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-validator-records-root-'));
+const FIRST = 'node -e "process.exit(0)"';
+const SECOND = 'node -e "1"';
+const LOOKED = 'read src/webview/components/TaskRow.vue lines 10-20';
+
+async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+  const row = rows?.[0];
+  if (!row) throw new Error(`task ${task.id.toString()} vanished`);
+  return row;
+}
+
+async function step(db: Surreal, payload: unknown): Promise<{ code: number; out: string }> {
+  const out: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.map(a => String(a)).join(' '));
+  });
+  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  log.mockRestore();
+  return { code, out: out.join('\n') };
+}
+
+/** A task built with one criterion left to judgement, so it awaits a validator. */
+async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: string }> {
+  const task = await insertTask(
+    db,
+    { title: 'two commands', summary: 'two commands', verify: 'both run', acs: ['the first runs', 'the second runs'] },
+    { embedding: ZERO_EMBEDDING },
+  );
+  const sid = shortId(task.id);
+  const built = await step(db, {
+    page: 'complete',
+    task: sid,
+    evidence: 'built both',
+    check: FIRST,
+    acChecks: [
+      { ac: 1, checked: FIRST, result: 'exit 0, first runs' },
+      { ac: 2, checked: LOOKED, result: 'second is wired' },
+    ],
+  });
+  expect(built.code).toBe(0);
+  expect((await readTask(db, task)).state).toBe('validating');
+  return { task, sid };
+}
+
+const recordFirst = (sid: string): unknown => ({
+  page: 'ac',
+  task: sid,
+  acChecks: [{ ac: 1, checked: FIRST, result: 'validator: exit 0, first runs' }],
+});
+
+describe("a validator's own criterion records", () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  it('are kept apart from the builder records and seed the next validator run', async () => {
+    const { task, sid } = await validatingTask(db);
+    const builderChecks = (await readTask(db, task)).ac_checks;
+    expect((await step(db, recordFirst(sid))).code).toBe(0);
+    const recorded = await readTask(db, task);
+    expect(recorded.validated_acs).toEqual([{ ac: 1, checked: FIRST, result: 'validator: exit 0, first runs' }]);
+    expect(recorded.ac_checks).toEqual(builderChecks);
+
+    // A restarted validator reads the record, then answers only what is left.
+    const opened = await step(db, { page: 'start', task: sid });
+    expect(opened.out).toContain('Validator records so far');
+    expect(opened.out).toContain('validator: exit 0, first runs');
+    const passed = await step(db, {
+      page: 'complete',
+      task: sid,
+      evidence: 're-ran both',
+      check: `${FIRST} && ${SECOND}`,
+      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
+    });
+    expect(passed.code).toBe(0);
+    expect((await readTask(db, task)).state).toBe('done');
+  });
+
+  it("still need their command in the verdict's check", async () => {
+    const { task, sid } = await validatingTask(db);
+    await step(db, recordFirst(sid));
+    const refused = await step(db, {
+      page: 'complete',
+      task: sid,
+      evidence: 're-ran the second',
+      check: SECOND,
+      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
+    });
+    expect(refused.out).toContain('verdict rests on judgement for AC 1');
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('are cleared when a reject sends the task back to a worker', async () => {
+    const { task, sid } = await validatingTask(db);
+    await step(db, recordFirst(sid));
+    const rejected = await step(db, {
+      page: 'reject',
+      task: sid,
+      acGaps: [{ ac: 2, gap: 'the second command is not wired' }],
+      reason: 'second criterion unmet',
+    });
+    expect(rejected.code).toBe(0);
+    const back = await readTask(db, task);
+    expect(back.state).toBe('open');
+    expect(back.validated_acs).toBeUndefined();
+  });
+
+  it('are cleared when a done task is reopened', async () => {
+    const { task, sid } = await validatingTask(db);
+    await step(db, recordFirst(sid));
+    await step(db, {
+      page: 'complete',
+      task: sid,
+      evidence: 're-ran both',
+      check: `${FIRST} && ${SECOND}`,
+      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
+    });
+    expect((await readTask(db, task)).validated_acs).toHaveLength(1);
+    await db.query('UPDATE $id SET state = "open"', { id: task.id });
+    expect((await readTask(db, task)).validated_acs).toBeUndefined();
+  });
+
+  it('survive a confirm question, which hands the task back to the validator', async () => {
+    const { task, sid } = await validatingTask(db);
+    await step(db, recordFirst(sid));
+    await step(db, { page: 'question', task: sid, confirmAcs: [2], ask: 'Second looks wired — confirm?', verify: 'user confirms', summary: 'Confirm second' });
+    const qid = (await readTask(db, task)).questions?.[0]?.id;
+    await step(db, { page: 'answer', task: sid, question: qid, answer: 'yes' });
+    const back = await readTask(db, task);
+    expect(back.state).toBe('validating');
+    expect(back.validated_acs).toHaveLength(1);
+  });
+});

@@ -913,11 +913,17 @@ async function briefText(
             'Own thinking goes to criteria whose check cannot be repeated (screen it looked at, judgement call) and ones its log says it could NOT verify. ' +
             'No second way to check criterion whose named command still passes — double work. ' +
             '"result" not matching what command prints now = gap, most important one.',
+          // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
+          // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.
+          'Judge each worker record ENOUGH for its criterion: does named command test THAT criterion (its edge, its refusal), or just pass (whole suite, happy path)? Not enough = gap, reject, even when command passes. Never trust record unrun: no one knows it ran after last change.',
           // Supervisor, 2026-09-30 (hghpdwawycngbuj6yo8r): three validators replayed `opencode run`
           // with an env they set themselves, which proves that shell and not what the harness spawns.
           'What harness spawned runs with: `$GUIDE_SPAWN_FILE` (JSON: backend spawn env, bundle mtime vs window start) — yours; same `spawn.json` in any run dir. Criterion about what harness spawns = read it; env you set in own shell proves nothing. Bundle mtime later than window start = window runs OLD code: say so in verdict.',
           'Work log holds progress AND worker\'s findings/decisions ("[finding] ..." / "[decision] ...") — read before judging apparent gap; recorded decision may explain why missing-looking change is not.',
           'AFTER EACH REAL CHUNK, record what you established — killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"}. Append-only.',
+          // USER, 2026-10-14 (note dx66af83): a validator restarted, say on another model, goes on
+          // from the criteria already checked. Reject or reopen clears them.
+          'EACH CRITERION PROVEN: record it at once — {"page":"ac","task":"<id>","acChecks":[{"ac":N,"checked":"<cmd run>","result":"<what came back>"}]}. Kept for next validator run if you are stopped; counts in your completion. Task sent back to worker clears them.',
           'Every criterion genuinely met: send completion ({"page":"complete","task":"<id>",...}) with YOUR OWN evidence — this second completion moves task "validating" → done, recorded as independent claim beside worker\'s. Nothing else marks it done.',
           // Measured 2026-10-03 (msg 6iav0l36): 4 of 5 validator completions were refused, first
           // for no "check", then for no per-criterion results — the brief never said either was
@@ -926,7 +932,7 @@ async function briefText(
             '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>"}]}',
           // msg axaw7buj: the validator judges every criterion itself, every run. `complete` no
           // longer counts the worker's mid-work `ac` records for a validating task.
-          "Worker's recorded checks count for nothing here — every criterion needs YOUR entry, every run. " +
+          "Worker's recorded checks count for nothing here — every criterion needs YOUR entry, in completion or recorded by a validator run on the ac page. " +
             'Receipt lists "Criteria taken from subtasks": one marked (validated) = its subtask\'s own validator passed it — trusted, no re-check, no entry. Marked NOT validated = check it yourself, own entry. ' +
             'Other criterion carried by subtask its own validator passed? record whose, no re-check: "acCoverage":[{"ac":N,"subtask":"<subtask id>"}]. Re-check only what no validated subtask covers.',
           // Receipt marks each criterion "proof: judgement only" and lists floors that could not
