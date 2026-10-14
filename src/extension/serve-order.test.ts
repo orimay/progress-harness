@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { readBoard } from '../tracker/db/board-read.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
-import { addBlockers, insertTask, nextLeaf } from '../tracker/db/tasks.ts';
+import { addBlockers, getChildren, insertTask, nextLeaf } from '../tracker/db/tasks.ts';
 import { groupTasksForList } from '../webview/task-order.ts';
 import { boardTaskOf, relationsOf } from './guide.ts';
 
@@ -59,15 +59,22 @@ describe('the Tasks view lists open work in the order the router serves it', () 
     const view = await tasksView();
 
     // The router, replayed: running work counts as open, so it lands where the router serves it,
-    // then each pick is finished in turn.
+    // then each pick is finished in turn. A parent served while its children are held waits on
+    // them, as its worker would with `depends`, and is finished when it comes back.
     await db.query("UPDATE $id SET state = 'open'", { id: running.id });
     const served: string[] = [];
     for (let pick = await nextLeaf(db); pick; pick = await nextLeaf(db)) {
+      const kids = (await getChildren(db, pick.id)).filter(c => c.state === 'open');
+      if (kids.length > 0) {
+        await addBlockers(db, pick.id, kids.map(c => c.id));
+        continue;
+      }
       served.push(pick.title);
       await finish(pick);
     }
 
-    expect(served).toEqual(['urgent', 'kid-1', 'running', 'plain-old', 'plain-new', 'kid-2', 'umbrella']);
+    // `running` was entered, so its branch outranks its never-entered sibling `kid-1`.
+    expect(served).toEqual(['urgent', 'running', 'kid-1', 'plain-old', 'plain-new', 'kid-2', 'umbrella']);
     // The running task heads its own group (msg:sanpyhqka2a8umzrkhe9); the rest keep the pick order.
     expect(view.find(g => g.label === 'In progress')?.titles).toEqual(['running']);
     expect(view.find(g => g.label === 'Open')?.titles).toEqual(served.filter(t => t !== 'running'));

@@ -496,6 +496,13 @@ export interface TaskRecord {
    */
   started_at?: Timestamp;
   /**
+   * When this BRANCH was first entered: stamped on the task and every ancestor the first time any
+   * of them goes `in_progress` (event `task_entered_at`), never cleared. USER RULING (msg
+   * 1f2tex1ym5tq65yc7psq): a branch once entered is finished before any other starts, so the
+   * router ranks an unfinished entered subtree ahead of siblings never entered (`servingRanks`).
+   */
+  entered_at?: Timestamp;
+  /**
    * DEFERRED: the task waits, `open` but never served, until this time passes. Set by the `defer`
    * page when the work needs something that comes back at a known time (an MCP account out of
    * tokens until its reset). The worker returns instead of sleeping; the host wakes the lanes then.
@@ -1118,6 +1125,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS updated_at  ON task TYPE datetime VALUE time::now();
   DEFINE FIELD IF NOT EXISTS creator     ON task TYPE option<string>;         -- project root path owning this task (see TaskRecord.creator)
   DEFINE FIELD IF NOT EXISTS started_at  ON task TYPE option<datetime>;       -- start of the current in-progress run (liveness AX)
+  DEFINE FIELD IF NOT EXISTS entered_at  ON task TYPE option<datetime>;       -- branch first entered (see TaskRecord.entered_at)
   DEFINE FIELD IF NOT EXISTS deferred_until ON task TYPE option<datetime>;    -- not served before this time (see TaskRecord.deferred_until)
   DEFINE FIELD IF NOT EXISTS deferred_on    ON task TYPE option<string>;      -- not served until the host clears this condition
   DEFINE FIELD IF NOT EXISTS deferred_reason ON task TYPE option<string>;
@@ -1226,6 +1234,15 @@ const SCHEMA_DDL = `
       UPDATE $after.id SET completed_at = time::now()
     ELSE IF $after.state != 'done' AND $after.state != 'archived' AND $after.completed_at != NONE THEN
       UPDATE $after.id SET completed_at = NONE
+    END;
+  };
+
+  -- A BRANCH ONCE ENTERED IS FINISHED FIRST (TaskRecord.entered_at). On the transition into
+  -- in_progress, stamps the task and its whole parent chain, each only when unset. Terminating:
+  -- the nested UPDATE writes entered_at alone, so no row it touches makes the transition.
+  DEFINE EVENT OVERWRITE task_entered_at ON task WHEN $after != NONE THEN {
+    IF $after.state = 'in_progress' AND $before.state != 'in_progress' THEN
+      UPDATE array::concat([$after.id], $after.{..+collect}.parent ?? []).filter(|$p| $p != NONE) SET entered_at = time::now() WHERE entered_at = NONE
     END;
   };
 
@@ -1765,6 +1782,12 @@ const SCHEMA_REPAIRS = `
   -- invariant, so a second run matches nothing. Cheap for the same reason -- state is indexed,
   -- and this is strictly less work than the per-row questions filter above.
   UPDATE task SET started_at = NONE WHERE state != 'in_progress' AND started_at != NONE;
+
+  -- Backfill for entered_at, on rows stamped before the event existed: a live task that is running
+  -- or has logged progress was entered. Its own row only; idempotent, the WHERE skips stamped rows.
+  UPDATE task SET entered_at = updated_at
+    WHERE entered_at = NONE AND state IN ['open', 'in_progress', 'feedback', 'questions', 'validating']
+      AND (state = 'in_progress' OR array::len(work_log ?? []) > 0);
 
   -- Rename repair for the state formerly called 'clarify', now 'feedback' (see the state field
   -- ASSERT above for why the old word was dropped rather than kept as an accepted alias). The

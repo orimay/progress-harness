@@ -199,6 +199,7 @@ import {
   getTasksByIds,
   groupUnderNewParent,
   hasOpenQuestion,
+  heldChildren,
   findingHome,
   insertTask,
   isBlocked,
@@ -6466,6 +6467,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   if (why) console.log(explainPickLine(why));
   console.log(subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context)));
   for (const line of returnedParentLines(sid, await getChildren(db, task.id))) console.log(line);
+  for (const line of heldChildrenLines(sid, await heldChildren(db, task))) console.log(line);
   // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
   // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
   const startAttachments = attachmentListing(await attachmentsForTask(db, task));
@@ -6782,6 +6784,30 @@ function returnedParentLines(sid: string, all: TaskRecord[]): string[] {
     '  Gap → work it here, or file next round and stop:',
     `    {"page":"extend","task":"${sid}","ask":"<the missing piece>","verify":"<done-when>"}`,
     '  Complete only when nothing is left.',
+  ];
+}
+
+/**
+ * Why a parent was served while it still has open subtasks: every one of them is held (USER RULING,
+ * task pgslrvkfho1crcdw0df0). Printed at the start, the one moment the worker decides what to do
+ * with them.
+ */
+function heldChildrenLines(sid: string, held: { child: TaskRecord; blockers: RecordId<'task'>[] }[]): string[] {
+  if (held.length === 0) return [];
+  const why = ({ child, blockers }: (typeof held)[number]): string => {
+    if (child.state === 'feedback' || child.state === 'questions' || hasOpenQuestion(child))
+      return "waits on user's answer";
+    if (blockers.length > 0) return `waits on ${blockers.map(b => shortId(b)).join(', ')}`;
+    return 'deferred';
+  };
+  return [
+    '',
+    `▶ SERVED AHEAD OF YOUR SUBTASKS — all ${held.length} open one(s) are held:`,
+    ...held.map(h => `    ${shortId(h.child.id)} "${orderText(h.child)}" — ${why(h)}`),
+    `  ${sid} cannot complete while they are open. Pick one:`,
+    '  - do your own part of the work now;',
+    `  - add subtasks: {"page":"extend","task":"${sid}","ask":"<piece>","verify":"<done-when>"};`,
+    `  - nothing to do until a subtask lands → wait on it, then end your run: {"page":"depends","task":"${sid}","on":["<subtask-id>"]}. It runs first; ${sid} comes back after.`,
   ];
 }
 
@@ -13037,9 +13063,18 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
       task.id,
       resolved.map(t => t.id),
     );
-    if (pending.length > 0)
+    // A wait on an own descendant holds only the parent (`prunesSubtree` ignores it): the
+    // descendant runs first, the parent comes back once it lands. Task pgslrvkfho1crcdw0df0.
+    const own: TaskRecord[] = [];
+    const outside: TaskRecord[] = [];
+    for (const t of pending) ((await blockedByAncestor(db, t.id, task.id)) ? own : outside).push(t);
+    if (own.length > 0)
       console.log(
-        `✓ ${sid} "${orderText(task)}" waits on ${pending.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
+        `✓ ${sid} "${orderText(task)}" waits on its own subtask ${own.map(t => shortId(t.id)).join(', ')} — that subtask runs first; ${sid} comes back to queue once it is done. End your run now.`,
+      );
+    if (outside.length > 0)
+      console.log(
+        `✓ ${sid} "${orderText(task)}" waits on ${outside.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
       );
     if (finished.length > 0)
       console.log(
@@ -15633,6 +15668,8 @@ const HELP_TOPICS: Record<string, string> = {
     'and page prints full chain back. Cycles are refused: two tasks can never wait on each\n' +
     'other. Completing blocker lifts wait automatically; "clear": true lifts it by hand,\n' +
     'either for ids in "on" or for every wait when "on" is omitted.\n' +
+    'Wait on task\'s OWN subtask holds only task itself: subtask runs first, task comes\n' +
+    'back once it is done.\n' +
     'READ it with task ALONE: {"page":"depends","task":"<short-id>"} prints current chain\n' +
     '(and says `waits on nothing` when there is none) and writes nothing — no mutation needed to\n' +
     'find out what row is waiting on.',
