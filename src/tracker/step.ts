@@ -2503,8 +2503,9 @@ async function triageGuidanceLines(db: Surreal): Promise<string[]> {
   const carried = await listTopicEntriesForTags(db, briefTopicTags([], 'triage'), { lane: 'triage' });
   if (carried.length === 0) return [];
   return [
-    `STANDING CONTEXT — rules, patterns and answers user already gave. Tracker keeps them in one list (the "index"), each filed under one or more tags (subject words). Shown here: entries under "all-work" (shown to every worker) and "${laneTag('triage')}" (shown to every triage worker).`,
-    '  Each entry: [id] (its tags), then its text. Follow them while you triage; do not ask user to say them again.',
+    'STANDING CONTEXT — shared base of rules and hints user already gave, kept so workers do not stall or ask user same thing again.',
+    `  You get only rules triage needs: "all-work" (every worker) and "${laneTag('triage')}" (every triage worker). Rules for other roles are left out.`,
+    '  Each rule: [id] (its tags, i.e. subject words), then what to do. Follow each while you triage.',
     ...carried.flatMap(({ tag, entries }) => [
       `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
       ...entries.flatMap(topicEntryLines),
@@ -13515,15 +13516,16 @@ async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLa
     }),
   ]);
   return [
-    `STANDING CONTEXT — rules, patterns and answers user already gave. Tracker keeps them in one list (the "index"), each filed under one or more tags (subject words). Shown here: entries under this task's ${carried.length} tag(s), plus "all-work" (shown on every task) and "${laneTag(lane)}" (shown to every ${lane} worker).`,
-    '  Each entry: [id] title · its tags, then one line saying what to do. Follow each as part of this task; do not ask user to say it again. They apply only to this folder (the one holding .guide).',
+    'STANDING CONTEXT — shared base of rules and hints user already gave, kept so workers do not stall or ask user same thing again.',
+    `  You get only rules this task needs: ones for its ${carried.length} tag(s) (subject words), plus "all-work" (every worker) and "${laneTag(lane)}" (every ${lane} worker). Rules for other roles are left out.`,
+    '  Each rule: [id] title · its tags, then one short line: do A, do not do B. Follow each as part of this task. They apply only to this folder (the one holding .guide).',
     ...blocks,
     ...(cut.size === 0
       ? []
       : [
-          `  Above is each rule only. Its reasons, examples and detail: {"page":"topic","topicIds":[${[...cut].map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
+          `  Why, examples and detail are left out to save tokens. Need them? {"page":"topic","topicIds":[${[...cut].map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
         ]),
-    '  One of them wrong or out of date? Remove it from index instead of working around it, or every later task is taught same wrong thing: {"page":"topic","topicId":"<the [t......] id above>","clear":true}.',
+    '  Rule wrong or out of date? Fix shared base, never work around it, or next worker hits same problem. Remove it: {"page":"topic","topicId":"<the [t......] id above>","clear":true}.',
     '',
   ];
 }

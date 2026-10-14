@@ -129,7 +129,7 @@ describe('starting a task that carries a topic', () => {
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     // Scoped to the injected block: the topic listing further down names every tag's description.
-    const block = out.slice(out.indexOf('STANDING CONTEXT'), out.indexOf('One of them wrong'));
+    const block = out.slice(out.indexOf('STANDING CONTEXT'), out.indexOf('Rule wrong or out of date'));
     expect(block).toContain(UI_TEXT);
     expect(block).not.toContain(PROSE_TEXT);
   });
