@@ -8815,6 +8815,12 @@ async function runReject(db: Surreal, state: StepState): Promise<number> {
 
   const gaps = drafts.map(g => ({ ac: g.ac, gap: (g.gap ?? '').trim() }));
   await recordAcGaps(db, task.id, gaps);
+  // A rejected criterion's recorded check is the claim the validator just overturned: left in
+  // place, it seeds the next completion and the builder can finish without touching it.
+  const rejected = new Set(gaps.map(g => g.ac));
+  const kept = (task.ac_checks ?? []).filter(c => !rejected.has(c.ac));
+  if (kept.length !== (task.ac_checks ?? []).length)
+    await updateTaskFields(db, task.id, { ac_checks: kept.length > 0 ? kept : undefined });
   // The log entry is the TIMELINE half — `ac_gaps` says what is owed, the log says when and by
   // what pass it was decided, which is what a later reader of a task sent back twice needs.
   await appendWorkLog(

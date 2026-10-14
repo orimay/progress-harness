@@ -197,5 +197,26 @@ describe("a validator's verdict", () => {
       expect(verdict.code).toBe(0);
       expect((await readTask(db, task)).state).toBe('done');
     });
+
+    it("a reject clears the builder's check on the rejected criterion only", async () => {
+      const { task, sid } = await recordedThenCompleted();
+      const rejected = await step(db, {
+        page: 'reject',
+        task: sid,
+        acGaps: [{ ac: 1, gap: 'src/a.ts has no test for the first thing' }],
+        reason: 'first thing untested',
+      });
+      expect(rejected.code).toBe(0);
+      expect((await readTask(db, task)).ac_checks?.map(c => c.ac)).toEqual([2]);
+      const again = await step(db, {
+        page: 'complete',
+        task: sid,
+        evidence: 'built both again',
+        check: 'node -e "process.exit(0)"',
+      });
+      expect(again.code).not.toBe(0);
+      expect(again.out.join('\n')).toContain('1 criterion not yet verified');
+      expect((await readTask(db, task)).state).toBe('open');
+    });
   });
 });

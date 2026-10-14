@@ -924,6 +924,10 @@ async function briefText(
           // required, so each run learned it from the refusal.
           'Completion REQUIRES all three, else refused: "evidence" (prose), "check" (shell cmd, exit 0 = done; guide runs it), "acChecks" — ONE entry per criterion, own "checked" (what you ran/read) and own "result" (what came back; no two alike):\n' +
             '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>"}]}',
+          // msg axaw7buj: the validator judges every criterion itself, every run. `complete` no
+          // longer counts the worker's mid-work `ac` records for a validating task.
+          "Worker's recorded checks count for nothing here — every criterion needs YOUR entry, every run. " +
+            'Criterion covered by DONE subtask (validated on its own) = no re-check: "acCoverage":[{"ac":N,"subtask":"<subtask id>"}]. Re-check only what no subtask covers.',
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
           // refuses under HARNESS_WORKER=validate; this line saves the round trip.
