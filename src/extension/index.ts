@@ -1389,8 +1389,12 @@ async function runIntent(
       senderFor(sender).reset();
       frameTasks.delete(sender);
       post(sender, { type: 'editorSelection', selection: selectionView(editorSelection) });
-      if (!s.lastSnapshot) postBoard(sender, trackerPendingSnapshot());
-      postBoard(sender, s.lastSnapshot ?? (await boundedSnapshot()));
+      if (!s.lastSnapshot) {
+        postBoard(sender, trackerPendingSnapshot());
+        await boundedPush();
+        return;
+      }
+      postBoard(sender, s.lastSnapshot);
       // AND THEN A FRESH READ. `lastSnapshot` paints instantly, which is the whole point of
       // serving it — but it is also whatever the last successful push left behind, and a reader
       // only ever asks to resubscribe because something went wrong upstream of it. Replaying a
@@ -5618,8 +5622,14 @@ function trackerPendingSnapshot(
   };
 }
 
-/** A bounded snapshot for the first paint: never leave the board hanging on a cold daemon open. */
-async function boundedSnapshot(): Promise<BoardSnapshot> {
+/**
+ * The first paint's read, bounded: never leave the board hanging on a cold daemon open. The read
+ * goes through the pump like every other, so it is the ONE read that paints. A separate
+ * `buildSnapshot` raced here kept running after the timeout while the boot's push started a second
+ * read beside it: the first finished, logged its `BOARD` line and was dropped, and the frame waited
+ * 1.8 s for the second (2026-10-14).
+ */
+async function boundedPush(): Promise<void> {
   let handle: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     handle = setTimeout(() => {
@@ -5631,7 +5641,7 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
     }, 12_000);
   });
   try {
-    return await Promise.race([buildSnapshot(), timeout]);
+    await Promise.race([queueSnapshotPush(), timeout]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     log(`BOOT ${message}`);
@@ -5639,7 +5649,7 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
     s.stickyError = message;
     // Workers still come from the registry even here: a slow tracker read must not erase the row
     // of a worker that is running perfectly well.
-    return {
+    const shown: BoardSnapshot = {
       connected: false,
       projectDir: null,
       // The picker survives a failed read on purpose: pointing the board at another root is often
@@ -5659,6 +5669,8 @@ async function boundedSnapshot(): Promise<BoardSnapshot> {
       lane: laneState(s, null),
       ownership: s.ownership,
     };
+    postBoard(panel?.webview, shown);
+    postBoard(boardView?.webview, shown);
   } finally {
     clearTimeout(handle);
   }
