@@ -13,9 +13,10 @@ import { runStep } from './step.ts';
 /**
  * USER MESSAGE msg:1f2tex1ym5tq65yc7psq: a whole branch finishes before another starts. For
  * A{A1{A1.1,A1.2},A2,A3},B the order is A1.1, A1.2, A1, A2, A3, A, B; a task that adds children
- * runs them, then comes back ahead of unrelated work. Note on task pgslrvkfho1crcdw0df0: a parent
- * whose children are all held is served itself, and a parent waiting on its own child holds only
- * itself.
+ * runs them, then comes back ahead of unrelated work. USER notes dx908e65 and dxc67c4f on task
+ * 8t07is0zr1d7puchmnqd: a parent is never served while a subtask is unfinished — held or still being
+ * validated — the lane gets other work meanwhile, and a parent cannot be declared to wait on its own
+ * subtask, since it already waits on every one.
  */
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
@@ -98,15 +99,35 @@ describe('depth-first serving', () => {
     expect((await nextLeaf(db))?.title).toBe('Early');
   });
 
-  it('a parent whose only pending child is held is served itself', async () => {
+  it('a parent whose only pending child is held is not served; other work is', async () => {
     const parent = await add('Parent');
     const child = await add('Child', parent);
     await deferTask(db, child.id, { on: 'ci', reason: 'pipeline running' });
     await add('Other');
 
+    expect((await nextLeaf(db))?.title).toBe('Other');
+  });
+
+  it('a parent whose subtask awaits its validator waits; the lane gets the next free task', async () => {
+    const parent = await add('Parent');
+    const child = await add('Child', parent);
+    await add('Other');
+    await setTaskState(db, child.id, 'validating');
+
+    expect((await nextLeaf(db))?.title).toBe('Other');
+    await setTaskState(db, child.id, 'done');
     expect((await nextLeaf(db))?.title).toBe('Parent');
   });
 
+  it('a parent with nothing else open is not served while its subtask awaits validation', async () => {
+    const parent = await add('Parent');
+    const child = await add('Child', parent);
+    await setTaskState(db, child.id, 'validating');
+
+    expect(await nextLeaf(db)).toBeNull();
+  });
+
+  // A wait stored before the depends page refused one: it must not hide the subtask it names.
   it('a parent waiting on its own child holds itself only, and returns once the child lands', async () => {
     const parent = await add('Parent');
     const child = await add('Child', parent);
@@ -156,42 +177,32 @@ describe('depth-first serving, as the worker reads it', () => {
     return { code, text: out.join('\n') };
   }
 
-  it('start on a parent whose children are all held says why it is here and what to do', async () => {
+  it('depends on an own subtask is refused: the parent already waits on every subtask', async () => {
     const parent = await add('Parent');
     const child = await add('Child', parent);
-    await deferTask(db, child.id, { on: 'ci', reason: 'pipeline running' });
-    const sid = shortId(parent.id);
-
-    const started = await step({ page: 'start', task: sid, qualityReview: 'polished' });
-
-    expect(started.code).toBe(0);
-    expect(started.text).toContain('SERVED AHEAD OF YOUR SUBTASKS — all 1 open one(s) are held:');
-    expect(started.text).toContain(`${shortId(child.id)} "Child" — deferred`);
-    expect(started.text).toContain(`${sid} cannot complete while they are open.`);
-    expect(started.text).toContain(`{"page":"depends","task":"${sid}","on":["<subtask-id>"]}`);
-  });
-
-  it('start on a parent with a runnable child prints no held block', async () => {
-    const parent = await add('Parent');
-    await add('Child', parent);
-
-    const started = await step({ page: 'start', task: shortId(parent.id), qualityReview: 'polished' });
-
-    expect(started.code).toBe(0);
-    expect(started.text).not.toContain('SERVED AHEAD OF YOUR SUBTASKS');
-  });
-
-  it('depends on an own subtask says the subtask runs first and the parent comes back', async () => {
-    const parent = await add('Parent');
-    const child = await add('Child', parent);
+    const grandchild = await add('Grandchild', child);
     const other = await add('Other');
     const sid = shortId(parent.id);
 
-    const own = await step({ page: 'depends', task: sid, on: [shortId(child.id)] });
-    expect(own.text).toContain(`waits on its own subtask ${shortId(child.id)} — that subtask runs first; ${sid} comes back to queue once it is done.`);
-    expect(own.text).not.toContain('it and its subtree stay out of router');
+    for (const sub of [child, grandchild]) {
+      const own = await step({ page: 'depends', task: sid, on: [shortId(sub.id)] });
+      expect(own.text).toContain(`${shortId(sub.id)} is a subtask of ${sid}`);
+      expect(own.text).toContain('already waits for every subtask');
+    }
+    expect((await getTask(db, parent.id))?.blocked_by ?? []).toEqual([]);
 
     const outside = await step({ page: 'depends', task: sid, on: [shortId(other.id)] });
     expect(outside.text).toContain(`waits on ${shortId(other.id)} — it and its subtree stay out of router`);
+    expect((await getTask(db, parent.id))?.blocked_by?.map(String)).toEqual([other.id.toString()]);
+  });
+
+  it('start on a parent prints no served-ahead block', async () => {
+    const parent = await add('Parent');
+    const child = await add('Child', parent);
+    await deferTask(db, child.id, { on: 'ci', reason: 'pipeline running' });
+
+    const started = await step({ page: 'start', task: shortId(parent.id), qualityReview: 'polished' });
+
+    expect(started.text).not.toContain('SERVED AHEAD OF YOUR SUBTASKS');
   });
 });

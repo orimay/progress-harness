@@ -199,7 +199,6 @@ import {
   getTasksByIds,
   groupUnderNewParent,
   hasOpenQuestion,
-  heldChildren,
   findingHome,
   insertTask,
   isBlocked,
@@ -271,7 +270,7 @@ import {
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
-import { acProof, changedFiles, skipValidation } from './skip-validation.ts';
+import { acProof } from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
@@ -4246,7 +4245,8 @@ function taskCriteria(task: TaskRecord): string[] {
  */
 function criteriaVerifiedBlock(t: TaskRecord): string | undefined {
   const notes = t.dx_notes ?? '';
-  const at = notes.lastIndexOf('Criteria verified (');
+  // A task still awaiting its validator carries only the worker's proofs; its block says so.
+  const at = Math.max(notes.lastIndexOf('Criteria verified ('), notes.lastIndexOf('Criteria proofs ('));
   return at === -1 ? undefined : notes.slice(at).trimEnd();
 }
 
@@ -6480,7 +6480,6 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   if (why) console.log(explainPickLine(why));
   console.log(subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context)));
   for (const line of returnedParentLines(sid, await getChildren(db, task.id))) console.log(line);
-  for (const line of heldChildrenLines(sid, await heldChildren(db, task))) console.log(line);
   // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
   // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
   const startAttachments = attachmentListing(await attachmentsForTask(db, task));
@@ -6797,30 +6796,6 @@ function returnedParentLines(sid: string, all: TaskRecord[]): string[] {
     '  Gap → work it here, or file next round and stop:',
     `    {"page":"extend","task":"${sid}","ask":"<the missing piece>","verify":"<done-when>"}`,
     '  Complete only when nothing is left.',
-  ];
-}
-
-/**
- * Why a parent was served while it still has open subtasks: every one of them is held (USER RULING,
- * task pgslrvkfho1crcdw0df0). Printed at the start, the one moment the worker decides what to do
- * with them.
- */
-function heldChildrenLines(sid: string, held: { child: TaskRecord; blockers: RecordId<'task'>[] }[]): string[] {
-  if (held.length === 0) return [];
-  const why = ({ child, blockers }: (typeof held)[number]): string => {
-    if (child.state === 'feedback' || child.state === 'questions' || hasOpenQuestion(child))
-      return "waits on user's answer";
-    if (blockers.length > 0) return `waits on ${blockers.map(b => shortId(b)).join(', ')}`;
-    return 'deferred';
-  };
-  return [
-    '',
-    `▶ SERVED AHEAD OF YOUR SUBTASKS — all ${held.length} open one(s) are held:`,
-    ...held.map(h => `    ${shortId(h.child.id)} "${orderText(h.child)}" — ${why(h)}`),
-    `  ${sid} cannot complete while they are open. Pick one:`,
-    '  - do your own part of the work now;',
-    `  - add subtasks: {"page":"extend","task":"${sid}","ask":"<piece>","verify":"<done-when>"};`,
-    `  - nothing to do until a subtask lands → wait on it, then end your run: {"page":"depends","task":"${sid}","on":["<subtask-id>"]}. It runs first; ${sid} comes back after.`,
   ];
 }
 
@@ -7373,7 +7348,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // Both are mechanical, so a validator run spent finding them is wasted (validate lane audit,
   // chwmwb8o86nc9tgm7x0n): the builder fixes them now, in the same run. See tracker/tree-gate.ts.
   // A floor whose tool is absent (no git, no typecheck script) is not passed, it is UNRUN: named
-  // in the stamp, and it keeps the validator — never a silent skip.
+  // in the stamp, for the validator to cover itself.
   const unrunFloors: string[] = [];
   if (task.state !== 'validating') {
     const uncommitted = uncommittedFiles(root);
@@ -7443,8 +7418,16 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     const q = confirmedBy.get(n);
     if (why) judgement.set(n, q ? `${why}; user confirmed (question ${q.id}): ${q.answer}` : why);
   }
+  // WHICH of the two completions this is. A task reaches `validating` when its own worker says it
+  // is finished; it reaches `done` only when this page is sent a SECOND time, by the validator that
+  // re-ran the check itself. Both stamps are kept — an independent re-check is a different claim
+  // from the builder's own, and reading them side by side is the whole value of validating at all.
+  // Only the validator's marks criteria verified; the worker's are proofs (USER note dxed0aff).
+  const isValidationVerdict = task.state === 'validating';
   const acStamp =
-    `\nCriteria verified (${criteria.length}):\n` +
+    (isValidationVerdict
+      ? `\nCriteria verified (${criteria.length}):\n`
+      : `\nCriteria proofs (${criteria.length}), not yet validated:\n`) +
     criteria
       .map((c, i) => {
         const n = i + 1;
@@ -7468,32 +7451,6 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       `${unfinishedChildren.length} subtask(s) still unfinished when it was stamped:\n` +
       unfinishedChildren.map(c => `  ${shortId(c.id)} [${c.state}] "${orderText(c)}"`).join('\n')
     : '';
-  // WHICH of the two completions this is. A task reaches `validating` when its own worker says it
-  // is finished; it reaches `done` only when this page is sent a SECOND time, by the validator that
-  // re-ran the check itself. Both stamps are kept — an independent re-check is a different claim
-  // from the builder's own, and reading them side by side is the whole value of validating at all.
-  const isValidationVerdict = task.state === 'validating';
-  // IS THERE ANYTHING LEFT TO JUDGE? A completion whose every criterion is answered by a command
-  // that would fail, in a change that does not touch the tests those commands run, has already
-  // been judged by the machine — see tracker/skip-validation.ts for why that and only that skips
-  // the lane. Never consulted on the validator's own verdict: that IS the second pass.
-  // Since the task's earliest known moment of work — its first log entry or this run's start — so
-  // a test committed by an earlier run of a resumed task still counts.
-  const workSince = [
-    ...(task.started_at ? [msOf(task.started_at)] : []),
-    ...[(task.work_log ?? [])[0]?.match(/^\[([^\]]+)\]/)?.[1]]
-      .map(t => (t ? Date.parse(t) : Number.NaN))
-      .filter(ms => !Number.isNaN(ms)),
-  ];
-  const skip = isValidationVerdict
-    ? null
-    : skipValidation(
-        criteria.map((_, i) => verified.get(i + 1)?.checked),
-        // A second earlier: git's commit dates are whole seconds.
-        changedFiles(root, workSince.length > 0 ? new Date(Math.min(...workSince) - 1000) : undefined),
-        state.check,
-        unrunFloors,
-      );
   // THE TREE, AS IT STANDS FOR THIS CLAIM. Taken on both completions: the builder's is stored on
   // the row and the validator's is compared against it, so the receipt can say whether the second
   // pair of eyes looked at the same tree the first one stamped. See tracker/footprint.ts.
@@ -7503,11 +7460,6 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     : null;
   const footprintStamp = footprintNow
     ? `\ntree: ${formatFootprint(footprintNow)}${freshness ? `\n${freshness}` : ''}`
-    : '';
-  // The routing is stamped either way. "It went straight to done" is a claim about how much of
-  // this was judged, and a reader months later cannot reconstruct it from the state alone.
-  const skipStamp = skip
-    ? `\nValidation ${skip.skip ? 'SKIPPED' : 'required'}: ${skip.reason}`
     : '';
   // When the worker sent it, against its last log entry: the stretch between them is work the
   // validator has no log of, so the receipt it reads says how long it was.
@@ -7522,7 +7474,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     state.evidence
   }\ncheck: ${state.check} → exit 0 (${
     result.place === 'copy' ? 'run in clean copy of tree' : 'run in project root'
-  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}${footprintStamp}${skipStamp}${logStamp}`;
+  })${result.output ? `\n${clampOutput(result.output, 8)}` : ''}${acStamp}${subtreeStamp}${footprintStamp}${logStamp}`;
   // `completeTask`, NOT a bare `setTaskState(done)`. Completion is not deletion, so the finished
   // id has to be stripped from every dependent's `blocked_by` BY HAND, so the stored rows stay
   // tidy. This used to be the ONLY thing standing between a finished blocker and a dependent
@@ -7562,10 +7514,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     ...(!isValidationVerdict && footprintNow ? { footprint: formatFootprint(footprintNow) } : {}),
     ...(task.pending_review ? { pending_review: undefined } : {}),
   });
-  const { unblocked, expiring } = await completeTask(db, task.id, {
-    allowOpenChildren: disclaimsSubtree,
-    landDone: skip?.skip === true,
-  });
+  const { unblocked, expiring } = await completeTask(db, task.id, { allowOpenChildren: disclaimsSubtree });
   const reloadAsk =
     userEffect?.kind === 'reload'
       ? `Reload Window to see it (Developer: Reload Window) — ${userEffect.text}`
@@ -7585,9 +7534,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     clampVerdict(
       isValidationVerdict
         ? `✓ validated ${sid} "${orderText(task)}" — check passed (exit 0); task is now DONE.`
-        : skip?.skip === true
-          ? `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); DONE without validator: ${skip.reason}.`
-          : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
+        : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
     ),
   );
   // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
@@ -10994,7 +10941,8 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
   const criteria = taskCriteria(task);
   // On a validating task the caller is the validator: its records go to `validated_acs`, apart
   // from the builder's, so a restarted validator picks up where the last one stopped.
-  const field = task.state === 'validating' ? 'validated_acs' : 'ac_checks';
+  const byValidator = task.state === 'validating';
+  const field = byValidator ? 'validated_acs' : 'ac_checks';
   const current = new Map<number, AcCheck>((task[field] ?? []).map(e => [e.ac, { ...e }]));
   const checks = state.acChecks ?? [];
   if (checks.length === 0) {
@@ -11058,16 +11006,16 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
   for (const c of checks) {
     console.log(
       clampVerdict(
-        `✓ ${sid} criterion ${c.ac} ${c.unverify ? 'returned to unverified' : 'marked verified'}: "${criteria[c.ac - 1]}"`,
+        `✓ ${sid} criterion ${c.ac} ${c.unverify ? 'returned to unverified' : byValidator ? 'marked verified' : 'proof recorded — only the validator marks it verified'}: "${criteria[c.ac - 1]}"`,
       ),
     );
   }
   console.log('');
   console.log(renderAcVerificationBoard(criteria, current, new Map()));
   console.log(
-    'All criteria verified? finish through gate: {"page":"complete","task":"' +
+    `All criteria ${byValidator ? 'verified' : 'proven'}? finish through gate: {"page":"complete","task":"` +
       sid +
-      '","evidence":"...","check":"<shell cmd, exit 0 = done>"} — already-recorded criteria stay verified; fill any that are still open.',
+      `","evidence":"...","check":"<shell cmd, exit 0 = done>"} — already-recorded criteria keep their record; fill any that are still open.`,
   );
   return 0;
 }
@@ -13043,6 +12991,15 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
           help,
         );
       }
+      // USER note dxc67c4f: a parent is never served while a subtask is unfinished, so a wait on
+      // one says nothing the tree does not already say.
+      if (await blockedByAncestor(db, blocker.id, task.id))
+        return promptError(
+          { page: 'depends' },
+          `${shortId(blocker.id)} is a subtask of ${sid} — ${sid} already waits for every subtask.`,
+          `${sid} is not served until each of its subtasks is done. Nothing to declare: end your run, it comes back after them.`,
+          help,
+        );
     }
     if (state.clear !== true && (await wouldCreateBlockCycle(db, task.id, blocker.id)))
       return promptError(
@@ -13082,18 +13039,9 @@ async function runDepends(db: Surreal, state: StepState): Promise<number> {
       task.id,
       resolved.map(t => t.id),
     );
-    // A wait on an own descendant holds only the parent (`prunesSubtree` ignores it): the
-    // descendant runs first, the parent comes back once it lands. Task pgslrvkfho1crcdw0df0.
-    const own: TaskRecord[] = [];
-    const outside: TaskRecord[] = [];
-    for (const t of pending) ((await blockedByAncestor(db, t.id, task.id)) ? own : outside).push(t);
-    if (own.length > 0)
+    if (pending.length > 0)
       console.log(
-        `✓ ${sid} "${orderText(task)}" waits on its own subtask ${own.map(t => shortId(t.id)).join(', ')} — that subtask runs first; ${sid} comes back to queue once it is done. End your run now.`,
-      );
-    if (outside.length > 0)
-      console.log(
-        `✓ ${sid} "${orderText(task)}" waits on ${outside.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
+        `✓ ${sid} "${orderText(task)}" waits on ${pending.map(t => shortId(t.id)).join(', ')} — it and its subtree stay out of router until those are done.`,
       );
     if (finished.length > 0)
       console.log(
@@ -14245,8 +14193,8 @@ async function renderWorkPage(
     const verified = new Set(task.ac_checks.map(e => e.ac));
     const open = criteria.map((_, i) => i + 1).filter(n => !verified.has(n));
     console.log(
-      `Per-AC progress: ${verified.size}/${criteria.length} verified` +
-        (open.length ? ` — still open: ${open.join(', ')}` : ' — all verified') +
+      `Per-AC progress: ${verified.size}/${criteria.length} with a proof` +
+        (open.length ? ` — still open: ${open.join(', ')}` : ' — all proven, the validator marks them verified') +
         ' ({"page":"ac"} to record/void)',
     );
   }
@@ -15687,8 +15635,7 @@ const HELP_TOPICS: Record<string, string> = {
     'and page prints full chain back. Cycles are refused: two tasks can never wait on each\n' +
     'other. Completing blocker lifts wait automatically; "clear": true lifts it by hand,\n' +
     'either for ids in "on" or for every wait when "on" is omitted.\n' +
-    'Wait on task\'s OWN subtask holds only task itself: subtask runs first, task comes\n' +
-    'back once it is done.\n' +
+    'Wait on task\'s OWN subtask is refused: parent already waits for every subtask.\n' +
     'READ it with task ALONE: {"page":"depends","task":"<short-id>"} prints current chain\n' +
     '(and says `waits on nothing` when there is none) and writes nothing — no mutation needed to\n' +
     'find out what row is waiting on.',

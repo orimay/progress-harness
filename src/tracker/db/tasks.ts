@@ -1617,8 +1617,8 @@ function servingRanks(byParent: Map<string, TaskRecord[]>): Map<string, number> 
  * the two callers cannot drift — `dfsLeaf` applies it while walking, `selectionView` reports it to
  * pages that scan the table flat. NOT `pendingChildren`: an umbrella that is merely waiting on its
  * own open children is `blocked` itself, yet those children are precisely the work to serve.
- * Nor a wait on its OWN descendant (USER RULING, task pgslrvkfho1crcdw0df0): that holds the task
- * alone, so the descendant it waits on is still served.
+ * Nor a wait on its OWN descendant: one stored before the depends page refused it must not hide
+ * the descendant it names.
  */
 function prunesSubtree(task: TaskRecord, byId?: Map<string, TaskRecord>): boolean {
   return outsideBlockers(task, byId).length > 0 || hasOpenQuestion(task) || isDeferred(task);
@@ -1640,36 +1640,6 @@ function isDescendant(ref: RecordId<'task'>, task: TaskRecord, byId?: Map<string
     seen.add(up);
   }
   return false;
-}
-
-/**
- * A pending child that cannot move until something outside the parent's own work resolves: held by
- * a blocker, a defer or a question, or parked on the user. USER RULING (task pgslrvkfho1crcdw0df0):
- * when every pending child is held, the parent is served — it may do more work or add children,
- * or wait on the child with `depends`.
- */
-function isHeldChild(child: TaskRecord, byId: Map<string, TaskRecord>): boolean {
-  if (child.state === 'feedback' || child.state === 'questions' || hasOpenQuestion(child)) return true;
-  return child.state === 'open' && prunesSubtree(child, byId);
-}
-
-/** The pending children of a parent the router served while all of them are held — empty when it
- * was served for any other reason. Read by the `start` page to tell the worker why it is here. */
-export function heldChildrenOf(children: TaskRecord[], byId: Map<string, TaskRecord>): TaskRecord[] {
-  const pending = pendingChildren(children);
-  return pending.length > 0 && pending.every(c => isHeldChild(c, byId)) ? pending : [];
-}
-
-/** `heldChildrenOf` read from the database, each child with the open blockers that hold it. */
-export async function heldChildren(
-  db: Surreal,
-  task: TaskRecord,
-): Promise<{ child: TaskRecord; blockers: RecordId<'task'>[] }[]> {
-  const forest = await selectionForest(db);
-  const byId = indexById([...forest, ...(await withBlockers(db, forest))]);
-  const key = task.id.toString();
-  const children = forest.filter(t => t.parent?.toString() === key);
-  return heldChildrenOf(children, byId).map(child => ({ child, blockers: outsideBlockers(child, byId) }));
 }
 
 /** Deferred by the `defer` page and not yet due: a condition still standing, or a time not reached. */
@@ -1707,14 +1677,13 @@ function dfsLeaf(
   // gate, so a parent whose subtasks are all done or archived is exactly as leaf-eligible as a
   // childless one — it must not be stranded `open` with no route back to it just because it once
   // had subtasks. Using the same predicate as completion keeps the two in lockstep: dfsLeaf never
-  // hands out a task completion would immediately refuse for a still-pending child. The one
-  // exception: every pending child HELD (`heldChildrenOf`) — the parent is served to do more work,
-  // add children or wait on the child; completion still refuses it. A wait on its own descendant
-  // holds it here, not at the prune above.
+  // hands out a task completion would immediately refuse for a still-pending child — held or
+  // awaiting its validator included (USER note dx908e65). A wait on its own descendant, stored
+  // before the depends page refused one, holds it here, not at the prune above.
   if (
     task.state === 'open' &&
     openBlockers(task, byId).length === 0 &&
-    (pendingChildren(children).length === 0 || heldChildrenOf(children, byId).length > 0) &&
+    pendingChildren(children).length === 0 &&
     !skip?.(task)
   )
     return task;
@@ -1890,14 +1859,11 @@ export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): Se
   // still outranks other work, exactly as the live router sees it.
   const priorities = servingRanks(groupByParent(forest));
 
-  // A parent served while its pending children are all held cannot finish there: it waits and
-  // comes back after them, so the replay places it after them, where it lands.
-  const waitsOnChildren = (t: TaskRecord): boolean => pendingChildren(byParent.get(t.id.toString()) ?? []).length > 0;
   const order: string[] = [];
-  for (let leaf = pickLeaf(byParent, priorities, copies, waitsOnChildren); leaf; ) {
+  for (let leaf = pickLeaf(byParent, priorities, copies); leaf; ) {
     order.push(leaf.id.toString());
     leaf.state = 'done';
-    leaf = pickLeaf(byParent, priorities, copies, waitsOnChildren);
+    leaf = pickLeaf(byParent, priorities, copies);
   }
   const served = new Set(order);
   const walk = (task: TaskRecord): void => {

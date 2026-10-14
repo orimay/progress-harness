@@ -61,7 +61,7 @@ const NOTE_REMEASURE_RECIPE =
  * checked/result lines — are full of counts BY CONSTRUCTION and already read as a dated stamp.
  * Marking them would be the "fires on everything" failure in miniature: 6060 of 21535 blocks. */
 const NOTE_RECEIPT_PREFIX =
-  /^(?:Verified: |Criteria verified \(|Check: |check: |Constraints: |ACs self-reviewed|\s*(?:checked|result):)/;
+  /^(?:Verified: |Criteria verified \(|Criteria proofs \(|Check: |check: |Constraints: |ACs self-reviewed|\s*(?:checked|result):)/;
 
 /**
  * Does this note ASSERT A MEASUREMENT without saying how to re-take it — the one class of note

@@ -89,7 +89,7 @@ describe('completing in a project with no git, no typecheck script and no lint',
     const row = await readTask(db, task);
     expect(row.state).toBe('validating');
     expect(out).toContain('Judgement only, no executable proof ran: AC 2.');
-    expect(row.dx_notes).toContain('Validation required: AC 2 is not a command that ran in this check');
+    expect(row.dx_notes).toContain('proof: judgement only — is not a command that ran in this check');
     expect(row.dx_notes).toContain('proof: judgement only');
     expect(row.ac_checks?.find(c => c.ac === 1)?.judgement).toBeUndefined();
     expect(row.ac_checks?.find(c => c.ac === 2)?.judgement).toBe('is not a command that ran in this check');
@@ -108,7 +108,6 @@ describe('completing in a project with no git, no typecheck script and no lint',
     expect(row.state).toBe('validating');
     expect(out).toContain('Not checked by machine: no git, so uncommitted work was not checked; no `typecheck` script');
     expect(row.dx_notes).toContain('Not checked by machine: no git');
-    expect(row.dx_notes).toContain('Validation required:');
     expect(row.ac_checks?.every(c => c.judgement === undefined)).toBe(true);
   });
 

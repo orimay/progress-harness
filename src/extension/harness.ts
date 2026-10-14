@@ -915,7 +915,12 @@ async function briefText(
             '"result" not matching what command prints now = gap, most important one.',
           // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
           // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.
-          'Judge each worker record ENOUGH for its criterion: does named command test THAT criterion (its edge, its refusal), or just pass (whole suite, happy path)? Not enough = gap, reject, even when command passes. Never trust record unrun: no one knows it ran after last change.',
+          'Judge each worker record ENOUGH for its criterion: does named command test THAT criterion (its edge, its refusal), or just pass (whole suite, happy path)? Not enough = not proof, even when command passes. Never trust record unrun: no one knows it ran after last change.',
+          // USER, 2026-10-14 (answer to qvn2lu3): a missing proof is the validator's to fill, not a
+          // reason to send the task back. Reject is for work not done.
+          'Worker left criterion unproven, or its proof not enough? Prove it YOURSELF (run its edge, write the check). No bureaucratic reject. ' +
+            'Reject (reopens task) ONLY for criterion NOT MET, or new unmet criterion task reasonably needs (name it in reject). ' +
+            'Gap is own unit of work? file subtask: {"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}, then reject naming it — parent waits for it.',
           // Supervisor, 2026-09-30 (hghpdwawycngbuj6yo8r): three validators replayed `opencode run`
           // with an env they set themselves, which proves that shell and not what the harness spawns.
           'What harness spawned runs with: `$GUIDE_SPAWN_FILE` (JSON: backend spawn env, bundle mtime vs window start) — yours; same `spawn.json` in any run dir. Criterion about what harness spawns = read it; env you set in own shell proves nothing. Bundle mtime later than window start = window runs OLD code: say so in verdict.',

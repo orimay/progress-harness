@@ -151,7 +151,7 @@ describe('the ac page (durable per-AC verification)', () => {
         judgement: 'is not a command that ran in this check',
       },
     ]);
-    expect(stored.dx_notes ?? '').toContain('Criteria verified (2):');
+    expect(stored.dx_notes ?? '').toContain('Criteria proofs (2), not yet validated:');
     expect(stored.dx_notes ?? '').toContain('checked: grep "lead" src/report.md');
     expect(stored.dx_notes ?? '').toContain('checked: npm test -- src/final.ts');
   });
@@ -214,7 +214,7 @@ describe('the ac page (durable per-AC verification)', () => {
     });
 
     const withTally = await step(db, { page: 'work', task: sid });
-    expect(withTally.out.some(l => l.includes('Per-AC progress: 1/2 verified'))).toBe(true);
+    expect(withTally.out.some(l => l.includes('Per-AC progress: 1/2 with a proof'))).toBe(true);
     expect(withTally.out.some(l => l.includes('still open: 2'))).toBe(true);
 
     await step(db, { page: 'ac', task: sid, acChecks: [{ ac: 1, unverify: true }] });
