@@ -1,0 +1,138 @@
+import type { Surreal } from 'surrealdb';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TaskRecord } from './db/schema.ts';
+import { ArgvKind } from './argv.ts';
+import { createMemDb } from './db/engine.ts';
+import { insertTask } from './db/tasks.ts';
+import { shortId } from './display.ts';
+import { runStep } from './step.ts';
+
+/**
+ * msg 1iiri14g: a validator's verdict moves a task to done only when each criterion it answers is
+ * proven by a command in its check. One no command can prove goes to the user as a confirm
+ * question; their answer hands the task back to the validator, and only then may it pass.
+ */
+
+const ZERO_EMBEDDING = new Array<number>(384).fill(0);
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-validator-judgement-root-'));
+const CHECK = 'node -e "process.exit(0)"';
+const LOOKED = 'read src/webview/components/TaskRow.vue lines 10-20';
+
+async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id: task.id });
+  const row = rows?.[0];
+  if (!row) throw new Error(`task ${task.id.toString()} vanished`);
+  return row;
+}
+
+async function step(db: Surreal, payload: unknown): Promise<{ code: number; out: string }> {
+  const out: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.map(a => String(a)).join(' '));
+  });
+  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  log.mockRestore();
+  return { code, out: out.join('\n') };
+}
+
+const verdict = (sid: string): unknown => ({
+  page: 'complete',
+  task: sid,
+  evidence: 're-ran the command, looked at the label',
+  check: CHECK,
+  acChecks: [
+    { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
+    { ac: 2, checked: LOOKED, result: 'label reads "judgement only"' },
+  ],
+});
+
+/** A task with one criterion a command proves and one only a look can, built and awaiting a validator. */
+async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: string }> {
+  const task = await insertTask(
+    db,
+    { title: 'label judged criteria', summary: 'label judged criteria', verify: 'label shows', acs: ['the command runs', 'the label reads right'] },
+    { embedding: ZERO_EMBEDDING },
+  );
+  const sid = shortId(task.id);
+  const built = await step(db, { ...(verdict(sid) as object), evidence: 'built the label' });
+  expect(built.code).toBe(0);
+  expect((await readTask(db, task)).state).toBe('validating');
+  return { task, sid };
+}
+
+describe("a validator's judgement-only verdict", () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  it('is refused, names the criterion, and offers the confirm question', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, verdict(sid));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+    expect(refused.out).not.toContain('AC 1 (');
+    expect(refused.out).toContain('"confirmAcs":[2]');
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('passes once the user answered the confirm question, which hands the task back to the validator', async () => {
+    const { task, sid } = await validatingTask(db);
+    const asked = await step(db, {
+      page: 'question',
+      task: sid,
+      confirmAcs: [2],
+      ask: 'The label reads "judgement only" on criterion 2 — confirm?',
+      verify: 'user confirms or says what is wrong',
+      summary: 'Confirm the judgement label',
+    });
+    expect(asked.code).toBe(0);
+    const parked = await readTask(db, task);
+    expect(parked.state).toBe('questions');
+    const qid = parked.questions?.[0]?.id;
+    expect(parked.questions?.[0]?.confirm_acs).toEqual([2]);
+    await step(db, { page: 'answer', task: sid, question: qid, answer: 'yes, looks right' });
+    expect((await readTask(db, task)).state).toBe('validating');
+
+    const opened = await step(db, { page: 'start', task: sid });
+    expect(opened.out).toContain(`AC 2 (question ${qid}): yes, looks right`);
+    const passed = await step(db, verdict(sid));
+    expect(passed.code).toBe(0);
+    const done = await readTask(db, task);
+    expect(done.state).toBe('done');
+    expect(done.ac_checks?.find(c => c.ac === 2)?.judgement).toContain(`user confirmed (question ${qid}): yes, looks right`);
+  });
+
+  it('is not unlocked by an ordinary question, which still sends the task back to a builder', async () => {
+    const { task, sid } = await validatingTask(db);
+    await step(db, { page: 'question', task: sid, ask: 'Which colour?', verify: 'colour picked', summary: 'Pick a colour' });
+    const qid = (await readTask(db, task)).questions?.[0]?.id;
+    await step(db, { page: 'answer', task: sid, question: qid, answer: 'blue' });
+    expect((await readTask(db, task)).state).toBe('open');
+  });
+
+  it('refuses a confirm question on a task that is not awaiting a validator', async () => {
+    const task = await insertTask(
+      db,
+      { title: 'plain task', summary: 'plain task', verify: 'done', acs: ['it works'] },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const sid = shortId(task.id);
+    const refused = await step(db, { page: 'question', task: sid, confirmAcs: [1], ask: 'Confirm?', verify: 'x', summary: 'Confirm it' });
+    expect(refused.out).toContain('not validating');
+    expect((await readTask(db, task)).questions ?? []).toHaveLength(0);
+  });
+});

@@ -164,6 +164,14 @@ export function skipValidation(
     const why = acProof(c, ran);
     if (why) return { skip: false, reason: `AC ${i + 1} ${why}` };
   }
+  // One suite named beside several criteria proves the suite passes, not that it tests each of
+  // them (msg 1iiri14g). Each criterion needs a command branch no other criterion names.
+  const keys = checks.map(c => branchKeys(c!));
+  for (const [i, own] of keys.entries()) {
+    const others = new Set(keys.filter((_, j) => j !== i).flat());
+    if (own.every(b => others.has(b)))
+      return { skip: false, reason: `AC ${i + 1} shares its check command with another criterion — no command of its own` };
+  }
   if (changed === null)
     return { skip: false, reason: 'no git here, so it cannot be told whether tests moved' };
   if (unrun.length > 0) return { skip: false, reason: `not checked by machine here: ${unrun.join('; ')}` };

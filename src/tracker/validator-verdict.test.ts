@@ -190,8 +190,8 @@ describe("a validator's verdict", () => {
         evidence: 're-ran both checks',
         check: 'node -e "process.exit(0)"',
         acChecks: [
-          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3, re-run' },
-          { ac: 2, checked: 'grep second src/b.ts', result: 'one hit on line 9, re-run' },
+          { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs' },
+          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing runs' },
         ],
       });
       expect(verdict.code).toBe(0);

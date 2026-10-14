@@ -557,6 +557,9 @@ interface StepState {
    * already-parked question (mis-parked on the wrong task) to that task, so the source task can
    * be completed without answering or deleting a real pending USER decision. */
   move_to?: string;
+  /** `question` only, from a validator: the criteria (1-based) the user is asked to confirm by eye,
+   * because no command can prove them. Stored as `TaskQuestion.confirm_acs`. */
+  confirmAcs?: number[];
   /** `question` only: the resolution that RECORDED EVIDENCE (or the code) already determines —
    * SETTLES the named question. Written by the worker, stored in `TaskQuestion.settled`, and never
    * in `answer`, so it can never be rendered or quoted back as the user's words. Requires
@@ -827,6 +830,7 @@ const StepSchema = Type.Object(
     answer: Type.Optional(Type.String()),
     question: Type.Optional(Type.String()),
     move_to: Type.Optional(Type.String()),
+    confirmAcs: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
     settled: Type.Optional(Type.String()),
     text: Type.Optional(Type.String()),
     note: Type.Optional(Type.String()),
@@ -1333,6 +1337,7 @@ const PAGE_FIELDS = {
   'question': [
     'task',
     'ask',
+    'confirmAcs',
     'verify',
     'summary',
     'question',
@@ -4328,6 +4333,17 @@ async function completionReceiptLines(db: Surreal, t: TaskRecord): Promise<strin
     "Worker's completion receipt — re-run each `checked`, compare what comes back with its `result`:",
     stamp ?? '  (no completion stamp recorded — it reached validating without {"page":"complete"})',
     ...(await takenFromSubtaskLines(db, t)),
+    ...userConfirmLines(t),
+  ];
+}
+
+/** The user's answers to a validator's confirm questions: the validator reads them before ruling. */
+function userConfirmLines(t: TaskRecord): string[] {
+  const asked = (t.questions ?? []).filter(q => q.confirm_acs?.length && q.answer && !q.answer_retracted_to);
+  if (asked.length === 0) return [];
+  return [
+    'User answered your confirm question — confirms? complete, that criterion\'s entry may rest on judgement; says wrong? reject:',
+    ...asked.map(q => `  AC ${q.confirm_acs!.join(', ')} (question ${q.id}): ${q.answer}`),
   ];
 }
 
@@ -7257,6 +7273,33 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       );
     }
   }
+  // ─── A validator's verdict rests on commands, or on the user's eye ─────────────────────────
+  // msg 1iiri14g: a judgement-only answer from the validator moved the task to done like a proven
+  // one. Each criterion it answers needs a command that runs in its check; one no command can prove
+  // (a look, a wording) goes to the user, and only their answer to that confirm question lets it pass.
+  const confirmedBy = new Map<number, TaskQuestion>();
+  for (const q of task.questions ?? [])
+    if (q.answer && !q.answer_retracted_to) for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
+  if (task.state === 'validating') {
+    const unproven = [...verified.values()].filter(
+      v => !confirmedBy.has(v.ac) && acProof(v.checked, state.check ?? '') !== undefined,
+    );
+    if (unproven.length > 0) {
+      const ns = unproven.map(v => v.ac).sort((a, b) => a - b);
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '')})`).join(', ')}. ` +
+          'Validator verdict needs each criterion proven by command that runs in its "check".',
+        `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
+` +
+          `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
+` +
+          `No command can exist (look on screen, wording)? Ask user to confirm, task waits for answer and comes back to you: ` +
+          `{"page":"question","task":"${sid}","confirmAcs":[${ns.join(',')}],"ask":"<per criterion: what you checked, what you saw — confirm?>","verify":"user confirms or says what is wrong","summary":"<~10 words>"}.`,
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+    }
+  }
   // ─── Work done since the last log entry is logged before done ──────────────────────────────
   // Measured 2026-10-04 (msg rebiwfoz): a worker logged at 01:45, worked 13 more minutes and
   // completed at 01:58 — the validator had nothing on that stretch. The worker's own completion
@@ -7355,7 +7398,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const judgement = new Map<number, string>();
   for (const [n, v] of verified) {
     const why = acProof(v.checked, state.check);
-    if (why) judgement.set(n, why);
+    const q = confirmedBy.get(n);
+    if (why) judgement.set(n, q ? `${why}; user confirmed (question ${q.id}): ${q.answer}` : why);
   }
   const acStamp =
     `\nCriteria verified (${criteria.length}):\n` +
@@ -7875,8 +7919,16 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   // Before a question costs the user anything, the standing context this task was tagged with is
   // read against the ask. Nothing below this line runs when it already answers. See
   // `resolveQuestionFromTopics`.
-  const fromIndex = await resolveQuestionFromTopics(db, state, task, sid);
+  // Never for a confirm ask: what the user sees on screen is not in any index.
+  const fromIndex = state.confirmAcs ? undefined : await resolveQuestionFromTopics(db, state, task, sid);
   if (fromIndex !== undefined) return fromIndex;
+  if (state.confirmAcs && task.state !== 'validating')
+    return promptError(
+      { page: 'question', task: sid, confirmAcs: state.confirmAcs },
+      `${sid} is ${task.state}, not validating — "confirmAcs" is a validator's ask for user to confirm criteria no command can prove.`,
+      'Drop "confirmAcs" and re-send, or ask it while task is validating.',
+      '{"help":"question"} = park user decision.',
+    );
   const questionId = newQuestionId();
   await appendTaskQuestion(db, task.id, {
     ask: state.ask,
@@ -7884,6 +7936,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
     id: questionId,
     summary: state.summary,
     verify: state.verify,
+    ...(state.confirmAcs?.length ? { confirm_acs: state.confirmAcs } : {}),
   });
   // No state write of our own. The questions[] write above already moved the task to 'questions'
   // (task_questions_state), which releases the in-progress lane exactly as pausing did. The

@@ -932,6 +932,9 @@ async function briefText(
           // Receipt marks each criterion "proof: judgement only" and lists floors that could not
           // run (no git, no typecheck script). Nothing machine stood behind those; the validator is.
           'Receipt says "judgement only" on criterion, or "Not checked by machine: ..."? No machine proved it — check that one hardest, by running the work, not by reading it.',
+          // msg 1iiri14g: a validator's own judgement-only entry is refused. Proof is a command in
+          // its check, or the user's answer to a confirm question.
+          'YOUR entry needs command that runs in YOUR "check" — read/grep/"looked at it" = refused. No command can exist (look on screen, wording)? {"page":"question","task":"<id>","confirmAcs":[N],"ask":"<what you checked, what you saw — confirm?>",...} — user answers, task comes back to you.',
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
           // refuses under HARNESS_WORKER=validate; this line saves the round trip.

@@ -36,9 +36,23 @@ describe('what counts as a test file', () => {
 
 describe('skipping the validator', () => {
   it('skips when every criterion is a real command and no test moved', () => {
-    const d = skipValidation([CMD, CMD], ['src/tracker/step.ts'], CMD);
+    const other = 'npx vitest run src/tracker/step.test.ts';
+    const d = skipValidation([CMD, other], ['src/tracker/step.ts'], `${CMD} && ${other}`);
     expect(d.skip).toBe(true);
     expect(d.reason).toContain('2 criteria');
+  });
+
+  it('keeps the validator when several criteria share one suite run, and names which', () => {
+    const d = skipValidation([CMD, CMD], ['src/tracker/step.ts'], CMD);
+    expect(d.skip).toBe(false);
+    expect(d.reason).toContain('AC 1 shares its check command');
+  });
+
+  it('keeps it when a criterion only repeats commands other criteria already name', () => {
+    const other = 'npx vitest run src/tracker/step.test.ts';
+    const d = skipValidation([CMD, other, `${CMD} && ${other}`], ['src/a.ts'], `${CMD} && ${other}`);
+    expect(d.skip).toBe(false);
+    expect(d.reason).toContain('shares its check command');
   });
 
   it('keeps the validator when a criterion rests on judgement, and names which one', () => {

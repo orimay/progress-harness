@@ -120,6 +120,10 @@ export interface TaskQuestion {
    * settlement without this is refused, so a cleared question always names its own justification. */
   settled_by?: string;
   settled_at?: Timestamp;
+  /** Set when a validator parks the question: the criteria (1-based) it asks the user to confirm
+   * by eye, because no command can prove them. Answering it hands the task back to `validating`,
+   * and `complete` accepts a judgement-only verdict on these criteria only. */
+  confirm_acs?: number[];
   /**
    * The REPLACEMENT a wrong recorded answer was retracted INTO — the question, task, note or
    * prose that now stands instead of `answer`. Written by `retractAnswer`, never by the user.
@@ -1060,6 +1064,8 @@ const SCHEMA_DDL = `
     -- TaskQuestion.acknowledged_at). Never a delete, and never part of the resolved predicate the
     -- event below evaluates: acknowledging must not change whether a question holds its task.
   DEFINE FIELD IF NOT EXISTS questions[*].acknowledged_at ON task TYPE option<datetime>;
+    -- Criteria a validator asks the user to confirm by eye (see TaskQuestion.confirm_acs).
+  DEFINE FIELD IF NOT EXISTS questions[*].confirm_acs    ON task TYPE option<array<int>>;
     -- Files attached WITH the answer (see TaskQuestion.attachments); attachmentsForTask lists them.
   DEFINE FIELD IF NOT EXISTS questions[*].attachments    ON task TYPE option<array<record<attachment>>>;
   DEFINE FIELD IF NOT EXISTS questions[*].attachments[*] ON task TYPE record<attachment>;
@@ -1195,13 +1201,16 @@ const SCHEMA_DDL = `
     -- Resolved = the USER answered it, or a worker SETTLED it on recorded evidence. Both clear
     -- the park; only one of them may ever be read as the user's words. Mirrors isUnresolved().
     LET $unanswered = ($after.questions ?? []).filter(|$q| !$q.answer AND !$q.settled).len();
+    -- A validator's confirm question (confirm_acs) just answered: the verdict is still owed, so
+    -- the task goes back to the validator, not to a builder.
+    LET $confirm = ($before.questions ?? []).filter(|$q| !$q.answer AND !$q.settled AND $q.confirm_acs).len();
     IF $unanswered > 0
       AND $after.state != 'questions'
       AND $after.state != 'done'
       AND $after.state != 'archived' THEN
       UPDATE $after.id SET state = 'questions', started_at = NONE
     ELSE IF $unanswered = 0 AND $after.state = 'questions' THEN
-      UPDATE $after.id SET state = 'open', started_at = NONE
+      UPDATE $after.id SET state = IF $confirm > 0 THEN 'validating' ELSE 'open' END, started_at = NONE
     END;
   };
 
