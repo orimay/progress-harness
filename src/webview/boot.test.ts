@@ -85,12 +85,21 @@ describe('the first paint does not wait on the tracker', () => {
   const host = read('../extension/index.ts');
 
   it('sends a settings-only frame before the tracker read is awaited', () => {
-    const pending = host.indexOf(
-      'if (!s.lastSnapshot) postBoard(sender, trackerPendingSnapshot());',
-    );
-    const full = host.indexOf('postBoard(sender, s.lastSnapshot ?? (await boundedSnapshot()));');
-    expect(pending).toBeGreaterThan(-1);
-    expect(full).toBeGreaterThan(pending);
+    const gate = host.indexOf('if (!s.lastSnapshot) {');
+    const pending = host.indexOf('postBoard(sender, trackerPendingSnapshot());', gate);
+    const read = host.indexOf('await boundedPush();', gate);
+    expect(gate).toBeGreaterThan(-1);
+    expect(pending).toBeGreaterThan(gate);
+    expect(read).toBeGreaterThan(pending);
+  });
+
+  it('paints the boot read itself through the pump, and a failed board to both views on timeout', () => {
+    const start = host.indexOf('async function boundedPush(');
+    const body = host.slice(start, host.indexOf('\n}\n', start));
+    expect(body).toContain('Promise.race([queueSnapshotPush(), timeout])');
+    expect(body).not.toContain('buildSnapshot(');
+    expect(body).toContain('postBoard(panel?.webview, shown);');
+    expect(body).toContain('postBoard(boardView?.webview, shown);');
   });
 
   it('builds that frame with no tracker read at all', () => {
