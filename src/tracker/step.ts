@@ -16963,7 +16963,12 @@ export async function runStep(
   // ignored by this runner, and then disappear from the STEP echo the caller is told to re-send —
   // see `validatePageFields`. Checked here, at the one seam every request passes, so no page can
   // quietly swallow another page's input; the echo below carries the offending field back.
-  const ownership = validatePageFields(state);
+  // A user call's `fromUser` is stamped by this function above, not sent, so it is no field to
+  // own: checking it refused every user call to a page that never lists it — the dashboard's
+  // Wake button on `defer` (msg h49ztnjpqvpr2mmuglrs).
+  const ownership = validatePageFields(
+    CLI.caller === 'user' ? { ...state, fromUser: undefined } : state,
+  );
   if (ownership)
     return promptError(
       { ...state },

@@ -7,7 +7,7 @@ import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { CLI, type Caller } from './cli-env.ts';
 import { createMemDb } from './db/engine.ts';
-import { insertTask } from './db/tasks.ts';
+import { insertTask, listDeferred } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -146,5 +146,42 @@ describe('the caller is the process, not a payload field', () => {
     });
     expect(res.code).not.toBe(0);
     expect((await readTask(db, task)).state).toBe('in_progress');
+  });
+
+  // USER REPORT (msg h49ztnjpqvpr2mmuglrs): the dashboard's Wake button died on "the defer page
+  // does not accept fromUser" — the flag the process stamps on a user call was then refused by a
+  // page that never lists it.
+  it('lets the user wake a deferred task', async () => {
+    const task = await seedTask(db);
+    const sid = shortId(task.id);
+    await step(db, 'agent', { page: 'defer', task: sid, on: 'mcp:jira', reason: 'x', next: 'n' });
+    expect(await listDeferred(db)).toHaveLength(1);
+    const res = await step(db, 'user', { page: 'defer', task: sid, clear: true, reason: 'woken by the user' });
+    expect(res.out).not.toContain('fromUser');
+    expect(res.code).toBe(0);
+    expect(await listDeferred(db)).toHaveLength(0);
+  });
+
+  it('lets the user defer a task', async () => {
+    const task = await seedTask(db);
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const res = await step(db, 'user', { page: 'defer', task: shortId(task.id), until, reason: 'later', next: 'redo' });
+    expect(res.code).toBe(0);
+    expect(await listDeferred(db)).toHaveLength(1);
+  });
+
+  it('still refuses an agent that sends fromUser to defer, and defers nothing', async () => {
+    const task = await seedTask(db);
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const res = await step(db, 'agent', {
+      page: 'defer',
+      task: shortId(task.id),
+      until,
+      reason: 'later',
+      next: 'redo',
+      fromUser: true,
+    });
+    expect(res.code).not.toBe(0);
+    expect(await listDeferred(db)).toHaveLength(0);
   });
 });
