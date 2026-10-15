@@ -60,6 +60,30 @@ function placedRank(
   return { rank: successor === undefined ? anchor.rank + 1 : (anchor.rank + successor) / 2 };
 }
 
+/**
+ * The list sorts by the router's `serveIndex` BEFORE `rank` (`sortTasksForList`), and a real board
+ * ships one on every served row — so a move that only changed `rank` painted nothing until the host
+ * answered, and the next press was computed against the old order (msg:v03zziaoq96mvkpim40o: "3
+ * moved, but 2 has not"). The row takes a midpoint beside its anchor; the host's snapshot renumbers
+ * them. An anchor the router does not serve leaves the row unserved too, so `rank` orders the two.
+ */
+function placedServeIndex(
+  tasks: readonly { id: string; serveIndex?: number }[],
+  taskId: string,
+  anchorId: string,
+  side: 'after' | 'before',
+): number | undefined {
+  const at = tasks.find(t => t.id === anchorId)?.serveIndex;
+  if (at === undefined) return undefined;
+  const others = tasks.filter(t => t.id !== taskId && t.serveIndex !== undefined).map(t => t.serveIndex!);
+  if (side === 'before') {
+    const prev = Math.max(...others.filter(i => i < at), at - 1);
+    return (prev + at) / 2;
+  }
+  const next = Math.min(...others.filter(i => i > at), at + 1);
+  return (at + next) / 2;
+}
+
 function moveTaskOp(intent: {
   after?: string;
   before?: string;
@@ -71,10 +95,11 @@ function moveTaskOp(intent: {
   return snapshot => {
     const placed = placedRank(snapshot.tasks, intent.taskId, anchorId, side);
     if (!placed) return snapshot;
+    const serveIndex = placedServeIndex(snapshot.tasks, intent.taskId, anchorId, side);
     return {
       ...snapshot,
       tasks: snapshot.tasks.map(t => {
-        if (t.id === intent.taskId) return { ...t, rank: placed.rank };
+        if (t.id === intent.taskId) return { ...t, rank: placed.rank, serveIndex };
         if (t.id === anchorId && placed.anchorRank !== undefined)
           return { ...t, rank: placed.anchorRank };
         return t;

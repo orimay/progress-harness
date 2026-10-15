@@ -120,6 +120,76 @@ describe('reordering a task from the board', () => {
     expect(row).not.toMatch(/:disabled="[^"]*\bmoveBusy\b/);
   });
 
+  /**
+   * USER REPORT, 2026-10-15 (msg:v03zziaoq96mvkpim40o): tasks 1-4, task 3 clicked all the way up
+   * and task 2 all the way down — 3 moved, 2 did not. A real board ships the router's `serveIndex`
+   * on every row and the list sorts by it before `rank`, so the host below answers the way the real
+   * one does: it re-serves the tasks in their new order, numbered 0, 1, 2…
+   */
+  describe('on a board that carries the serve order', () => {
+    const served = (id: string, serveIndex: number): BoardTask => ({ ...task(id, serveIndex + 1), serveIndex });
+    const hostOrder = () => groupTasksForList(truth.tasks).flatMap(g => g.tasks.map(t => t.id));
+    const hostCommit = async (click: ReturnType<typeof press>) => {
+      const ids = hostOrder().filter(id => id !== click.intent.taskId);
+      const { before, after } = click.intent as { before?: string; after?: string };
+      ids.splice(before ? ids.indexOf(before) : ids.indexOf(after!) + 1, 0, click.intent.taskId);
+      truth = {
+        ...truth,
+        tasks: ids.map((id, i) => ({ ...truth.tasks.find(t => t.id === id)!, rank: i + 1, serveIndex: i })),
+      };
+      applySnapshot(truth);
+      acceptHostMessage({ type: 'intentSettled', id: click.id });
+      await click.sent;
+    };
+
+    beforeEach(() => {
+      truth = { ...EMPTY_BOARD, connected: true, tasks: ['1', '2', '3', '4'].map((id, i) => served(id, i)) };
+      applySnapshot(truth);
+    });
+
+    it('a press moves the row on the click', () => {
+      press('3', -1);
+      expect(order()).toEqual(['1', '3', '2', '4']);
+    });
+
+    it('3 up to the top and 2 down to the bottom, press by press, all before any ack, all land', async () => {
+      const clicks = [press('3', -1), press('3', -1), press('2', 1)];
+      expect(order()).toEqual(['3', '1', '4', '2']);
+      for (const c of clicks) await hostCommit(c);
+      expect(hostOrder()).toEqual(['3', '1', '4', '2']);
+      expect(order()).toEqual(['3', '1', '4', '2']);
+    });
+
+    it('interleaved presses of 3 up and 2 down all land', async () => {
+      const clicks = [press('3', -1), press('2', 1), press('3', -1)];
+      for (const c of clicks) await hostCommit(c);
+      expect(hostOrder()).toEqual(['3', '1', '4', '2']);
+    });
+
+    it('3 to the top and 2 to the bottom, both before any ack, both land', async () => {
+      const top = moveIntent(painted(), painted().find(t => t.id === '3')!, -1, true)!;
+      const s1 = sendIntent(top);
+      const first = { id: posted.at(-1)!.id, intent: top, sent: s1 };
+      const bottom = moveIntent(painted(), painted().find(t => t.id === '2')!, 1, true)!;
+      const s2 = sendIntent(bottom);
+      const second = { id: posted.at(-1)!.id, intent: bottom, sent: s2 };
+      expect(order()).toEqual(['3', '1', '4', '2']);
+      await hostCommit(first);
+      await hostCommit(second);
+      expect(hostOrder()).toEqual(['3', '1', '4', '2']);
+    });
+
+    it('a refused press puts the row back where the host has it, the other press still painted', async () => {
+      const up = press('3', -1); // 1 3 2 4
+      const down = press('1', 1); // 3 1 2 4
+      await refuse(up);
+      // 3 is back where the host has it; 1 still sits after it, as the pending press asked.
+      expect(order()).toEqual(['2', '3', '1', '4']);
+      await refuse(down);
+      expect(order()).toEqual(['1', '2', '3', '4']);
+    });
+  });
+
   it('the host runs moves one at a time, in the order they were sent', () => {
     expect(host).toContain('const run = moveQueue.then(() => placeTask(taskId, before, after));');
     expect(host).toContain('moveQueue = run.catch(() => undefined);');
