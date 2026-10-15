@@ -10766,7 +10766,10 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
     await flushChangeNotice(db, task.id);
     pendingReviewLine(task, sid);
   }
-  const entry = `[${new Date().toISOString()}] ${state.text.trim()}`;
+  // USER, 2026-10-15 (note dxc87820): a validating task's log is the validator's — marked, so a
+  // restarted validator tells its predecessor's progress from the worker's and goes on from it.
+  const by = task.state === 'validating' ? '[validator] ' : '';
+  const entry = `[${new Date().toISOString()}] ${by}${state.text.trim()}`;
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
   if (state.role !== 'triage') for (const line of await momentLines(db, task, 'progress')) console.log(line);

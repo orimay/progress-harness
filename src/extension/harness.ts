@@ -919,13 +919,19 @@ async function briefText(
           // USER, 2026-10-14 (answer to qvn2lu3): a missing proof is the validator's to fill, not a
           // reason to send the task back. Reject is for work not done.
           'Worker left criterion unproven, or its proof not enough? Prove it YOURSELF (run its edge, write the check). No bureaucratic reject. ' +
-            'Reject (reopens task) ONLY for criterion NOT MET, or new unmet criterion task reasonably needs (name it in reject). ' +
+            'Reject (reopens task) ONLY for criterion NOT MET, or new unmet criterion task reasonably needs. ' +
+            // USER, 2026-10-15 (answer to q8diyr0): naming a new criterion in the reject is not
+            // enough — the validator adds it, so it binds the next worker like any other.
+            'New one: ADD it first — {"page":"revise","task":"<id>","acs":["<criterion>"]} — then reject with gap on its number. ' +
             'Gap is own unit of work? file subtask: {"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}, then reject naming it — parent waits for it.',
           // Supervisor, 2026-09-30 (hghpdwawycngbuj6yo8r): three validators replayed `opencode run`
           // with an env they set themselves, which proves that shell and not what the harness spawns.
           'What harness spawned runs with: `$GUIDE_SPAWN_FILE` (JSON: backend spawn env, bundle mtime vs window start) — yours; same `spawn.json` in any run dir. Criterion about what harness spawns = read it; env you set in own shell proves nothing. Bundle mtime later than window start = window runs OLD code: say so in verdict.',
           'Work log holds progress AND worker\'s findings/decisions ("[finding] ..." / "[decision] ...") — read before judging apparent gap; recorded decision may explain why missing-looking change is not.',
           'AFTER EACH REAL CHUNK, record what you established — killed validator leaves traces: {"page":"progress","task":"<id>","text":"[finding] <what you verified or found>"}. Append-only.',
+          // USER, 2026-10-15 (note dxc87820): a validator reports progress so another can pick up.
+          // The progress page marks a validating task's entries `[validator]`.
+          'Log has "[validator]" lines, or criteria a validator recorded? Earlier validator run, stopped. Go on from there — no redo of what it proved.',
           // USER, 2026-10-14 (note dx66af83): a validator restarted, say on another model, goes on
           // from the criteria already checked. Reject or reopen clears them.
           'EACH CRITERION PROVEN: record it at once — {"page":"ac","task":"<id>","acChecks":[{"ac":N,"checked":"<cmd run>","result":"<what came back>"}]}. Kept for next validator run if you are stopped; counts in your completion. Task sent back to worker clears them.',

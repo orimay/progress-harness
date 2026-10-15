@@ -162,4 +162,14 @@ describe("a validator's own criterion records", () => {
     expect(back.state).toBe('validating');
     expect(back.validated_acs).toHaveLength(1);
   });
+
+  // USER, 2026-10-15 (note dxc87820): a validator reports its progress so another validator can
+  // pick up — its entries must stand apart from the worker's in the one work log.
+  it("mark the validator's progress entries apart from the worker's", async () => {
+    const { task, sid } = await validatingTask(db);
+    await step(db, { page: 'progress', task: sid, text: '[finding] first re-ran, exit 0' });
+    const log = (await readTask(db, task)).work_log ?? [];
+    expect(log.at(-1)).toMatch(/^\[[^\]]+\] \[validator\] \[finding\] first re-ran, exit 0$/);
+    expect(log.filter(e => e.includes('[validator]'))).toHaveLength(1);
+  });
 });
