@@ -88,6 +88,7 @@
     taskTitleOf,
   } from '../useBoard';
   import { openTask } from '../nav';
+  import { orderedSubtasks, subtaskStatus } from '../task-order';
   import AnswerFiles from './AnswerFiles.vue';
   import CollapsibleSection from './CollapsibleSection.vue';
   import IdChip from './IdChip.vue';
@@ -258,9 +259,12 @@
           },
         ]
       : []),
-    ...(props.task.subtasks ?? []).map(rel => ({
+    // Running, open, blocked — the order the tree paints them in — each in its status colour
+    // (msg:77h76wqxptx82fzdj9g0).
+    ...orderedSubtasks(props.task.id, props.task.subtasks ?? [], board.value.tasks).map(({ ref: rel, family: f }) => ({
       ...rel,
       role: 'Subtask',
+      status: f && subtaskStatus(f),
       title: `Open subtask ${rel.id}: ${rel.summary}`,
     })),
   ]);
@@ -1046,6 +1050,12 @@
       summary: `${HEADING.group} cursor-pointer select-none`,
     },
     variants: {
+      // A listed subtask's state, by `subtaskStatus`; any other link keeps the link blue.
+      status: {
+        active: { familyLink: STATUS_TEXT.active },
+        blocked: { familyLink: STATUS_TEXT.blocked },
+        open: { familyLink: STATUS_TEXT.open },
+      },
       origin: {
         user: { origin: 'text-sky-400/70' },
         claude: { origin: 'text-amber-400/70' },
@@ -1463,7 +1473,7 @@
             <span :class="ui.familyRole()">{{ rel.role }}</span>
             <button
               type="button"
-              :class="ui.familyLink()"
+              :class="ui.familyLink({ status: 'status' in rel ? rel.status : undefined })"
               :title="rel.title"
               :aria-label="`Open ${rel.role.toLowerCase()} task: ${rel.summary}`"
               @click="openTask(rel.id)"

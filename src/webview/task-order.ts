@@ -153,9 +153,19 @@ export function taskTree(tasks: readonly BoardTask[]): TaskFamily[] {
   const order = (fs: TaskFamily[]): TaskFamily[] => {
     for (const f of fs) order(f.children);
     const key = new Map(fs.map(f => [f, first(f)]));
-    return fs.sort((a, b) => key.get(a)! - key.get(b)!);
+    return fs.sort((a, b) => branchGroup(a) - branchGroup(b) || key.get(a)! - key.get(b)!);
   };
   return order(roots);
+}
+
+/**
+ * THE STATE A BRANCH SORTS BY AMONG ITS SIBLINGS (msg:77h76wqxptx82fzdj9g0): "running, open,
+ * blocked, in order the tasks are worked on". Running work anywhere inside puts it with the running
+ * ones; otherwise its own row's state decides — a blocked subtask holding open children still waits,
+ * so it goes after its open siblings, not among them.
+ */
+function branchGroup(f: TaskFamily): number {
+  return holdsInProgress(f) ? STATE_ORDER.in_progress : taskGroup(f.root);
 }
 
 /** The tree read top to bottom, a parent before its subtasks — the order the rows are painted in,
@@ -173,15 +183,58 @@ function holdsBlocked(f: TaskFamily): boolean {
   return taskGroup(f.root) === STATE_ORDER.blocked || f.children.some(holdsBlocked);
 }
 
+function holdsOpen(f: TaskFamily): boolean {
+  return taskGroup(f.root) === STATE_ORDER.open || f.children.some(holdsOpen);
+}
+
 /**
  * WHAT A BRANCH'S CHEVRON SAYS IS INSIDE IT (msg:zitcru2k9c08l2c2y5dc): "highlight the arrow that
  * expands the list if it has the running task inside. And if it has blockers and not running inside,
- * then make it yellow". Subtasks only: the row's own pill already says its state.
+ * then make it yellow" — and blue when only open work waits there (msg:77h76wqxptx82fzdj9g0).
+ * Subtasks only: the row's own pill already says its state.
  */
-export function branchTone(f: TaskFamily): 'active' | 'blocked' | undefined {
+export function branchTone(f: TaskFamily): 'active' | 'blocked' | 'open' | undefined {
   if (f.children.some(holdsInProgress)) return 'active';
   if (f.children.some(holdsBlocked)) return 'blocked';
+  if (f.children.some(holdsOpen)) return 'open';
   return undefined;
+}
+
+/** The status colour a subtask is listed in: its branch's sort state, one of the three the list
+ *  orders by, or none for a state outside them. */
+export function subtaskStatus(f: TaskFamily): 'active' | 'blocked' | 'open' | undefined {
+  const group = branchGroup(f);
+  if (group === STATE_ORDER.in_progress) return 'active';
+  if (group === STATE_ORDER.open) return 'open';
+  if (group === STATE_ORDER.blocked) return 'blocked';
+  return undefined;
+}
+
+/**
+ * THE SUBTASKS A SELF-EXPANDED CARD LISTS, in the order the tree paints them under it, each with the
+ * branch it heads in `tasks` (for its status colour). A subtask `tasks` has no row for keeps the
+ * host's order, after the ones it has.
+ */
+export function orderedSubtasks<R extends { id: string }>(
+  parentId: string,
+  subtasks: readonly R[],
+  tasks: readonly BoardTask[],
+): { ref: R; family?: TaskFamily }[] {
+  const find = (fs: readonly TaskFamily[]): TaskFamily | undefined => {
+    for (const f of fs) {
+      const hit = f.root.id === parentId ? f : find(f.children);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  const children = find(taskTree(tasks))?.children ?? [];
+  const at = (id: string) => {
+    const i = children.findIndex(c => c.root.id === id);
+    return i < 0 ? Infinity : i;
+  };
+  return [...subtasks]
+    .sort((a, b) => at(a.id) - at(b.id) || 0)
+    .map(ref => ({ ref, family: children.find(c => c.root.id === ref.id) }));
 }
 
 /** Whether task `id` is `f` or under it. */

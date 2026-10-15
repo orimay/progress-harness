@@ -38,10 +38,12 @@
       rail: 'ml-3 pl-2.5 border-l-2 border-zinc-700 space-y-1',
     },
     variants: {
-      // `branchTone`: green while a subtask runs, yellow while only blocked ones wait inside.
+      // `branchTone`: green while a subtask runs, yellow while blocked ones wait inside, blue while
+      // only open ones do.
       tone: {
         active: { chevron: `${STATUS_TEXT.active} font-bold` },
         blocked: { chevron: STATUS_TEXT.blocked },
+        open: { chevron: STATUS_TEXT.open },
       },
     },
   })();

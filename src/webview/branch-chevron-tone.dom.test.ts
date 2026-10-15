@@ -55,13 +55,35 @@ describe('a branch chevron says what runs or waits inside it', () => {
     }
   });
 
-  it('stays muted on a branch with neither — the row running itself does not count', () => {
+  it('is blue on a branch with open subtasks and none running or blocked', () => {
+    const c = chevron([
+      task({ id: 'epic', serveIndex: 2 }),
+      task({ id: 'sub', parent: parentRef('epic'), serveIndex: 1 }),
+      task({ id: 'check', state: 'validating', parent: parentRef('epic'), serveIndex: 0 }),
+    ]);
+    expect(c.className).toContain('text-sky-300');
+    expect(c.className).not.toContain('text-yellow-300');
+    expect(c.className).not.toContain('text-emerald-300');
+  });
+
+  it('is yellow, not blue, when a blocked subtask sits beside an open one', () => {
+    const c = chevron([
+      task({ id: 'epic', serveIndex: 2 }),
+      task({ id: 'sub', parent: parentRef('epic'), serveIndex: 0 }),
+      task({ id: 'stuck', state: 'blocked', parent: parentRef('epic'), serveIndex: 1 }),
+    ]);
+    expect(c.className).toContain('text-yellow-300');
+    expect(c.className).not.toContain('text-sky-300');
+  });
+
+  it('stays muted on a branch with none of the three — the row running itself does not count', () => {
     const c = chevron([
       task({ id: 'epic', state: 'in_progress', serveIndex: 1 }),
-      task({ id: 'sub', parent: parentRef('epic'), serveIndex: 0 }),
+      task({ id: 'check', state: 'validating', parent: parentRef('epic'), serveIndex: 0 }),
     ]);
     expect(c.className).toContain('text-zinc-450');
     expect(c.className).not.toContain('text-emerald-300');
     expect(c.className).not.toContain('text-yellow-300');
+    expect(c.className).not.toContain('text-sky-300');
   });
 });
