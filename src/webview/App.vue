@@ -1,6 +1,7 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { computed, onMounted, ref, watch } from 'vue';
+  import { WEBVIEW_BOOT_STALL_MS } from '../shared/boot-budget.ts';
   import { EMPTY_BOARD } from '../shared/empty-board.ts';
   import type { BoardSnapshot, HostMessage } from '../shared/protocol.ts';
   import { acceptActivityHistory } from './activity-history';
@@ -46,9 +47,6 @@
     profiles: ProfilesTab,
   };
 
-
-  /** See the comment at its use: the host's cold-open budget is 12s, so this must exceed it. */
-  const BOOT_STALL_MS = 15_000;
 
   /**
    * The folder being switched to, named, while the host has not painted it yet — the click shows at
@@ -145,12 +143,12 @@
       }
     });
     send({ type: 'boot' });
-    // LONGER THAN THE HOST'S OWN BUDGET. `boundedSnapshot()` gives a cold daemon open 12s before it
-    // gives up and sends a snapshot carrying the reason; a webview that cried "stalled" at 8s was
-    // calling a normal cold start a failure, every time.
+    // LONGER THAN THE HOST'S OWN BUDGET (`boot-budget.ts`): the host gives a cold start that long
+    // before it gives up and sends a snapshot carrying the reason; a webview that cried "stalled"
+    // sooner was calling a normal cold start a failure, every time.
     window.setTimeout(() => {
       if (!receivedSnapshot.value) bootStalled.value = true;
-    }, BOOT_STALL_MS);
+    }, WEBVIEW_BOOT_STALL_MS);
   });
 
   // A switch makes the board unread until the clicked folder paints; a switch the host refused

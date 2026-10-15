@@ -35,8 +35,8 @@ describe('the board before it has read anything', () => {
     expect(app).toContain("import { applyFrame, board, send } from './board-store';");
     expect(read('board-store.ts')).toContain('shallowRef<BoardSnapshot>(EMPTY_BOARD)');
     expect(app).toContain('boardReady.value = true;');
-    // The webview must not call a normal cold open "stalled": the host's own budget is 12s.
-    expect(app).toContain('const BOOT_STALL_MS = 15_000;');
+    // The webview must not call a normal cold open "stalled" (`shared/boot-budget.ts`).
+    expect(app).toContain('WEBVIEW_BOOT_STALL_MS');
   });
 
   it('starts not-ready and says why', () => {

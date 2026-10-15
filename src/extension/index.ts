@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'path';
 import * as vscode from 'vscode';
 import type { SilenceReport, SilenceRuling } from './agent-runtime.ts';
+import { HOST_BOOT_BUDGET_MS } from '../shared/boot-budget.ts';
 import { UNREAD_COUNTS } from '../shared/empty-board.ts';
 import {
   type BoardAgent,
@@ -5635,10 +5636,10 @@ async function boundedPush(): Promise<void> {
     handle = setTimeout(() => {
       reject(
         new Error(
-          'tracker did not answer within 12s (cold daemon open); retrying in the background',
+          `tracker did not answer within ${HOST_BOOT_BUDGET_MS / 1000}s of starting; retrying in the background`,
         ),
       );
-    }, 12_000);
+    }, HOST_BOOT_BUDGET_MS);
   });
   try {
     await Promise.race([queueSnapshotPush(), timeout]);
