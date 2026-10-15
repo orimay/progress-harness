@@ -130,9 +130,9 @@ describe('reordering a task from the board', () => {
     const served = (id: string, serveIndex: number): BoardTask => ({ ...task(id, serveIndex + 1), serveIndex });
     const hostOrder = () => groupTasksForList(truth.tasks).flatMap(g => g.tasks.map(t => t.id));
     const hostCommit = async (click: ReturnType<typeof press>) => {
-      const ids = hostOrder().filter(id => id !== click.intent.taskId);
-      const { before, after } = click.intent as { before?: string; after?: string };
-      ids.splice(before ? ids.indexOf(before) : ids.indexOf(after!) + 1, 0, click.intent.taskId);
+      const { taskId, before, after } = click.intent as { taskId: string; before?: string; after?: string };
+      const ids = hostOrder().filter(id => id !== taskId);
+      ids.splice(before ? ids.indexOf(before) : ids.indexOf(after!) + 1, 0, taskId);
       truth = {
         ...truth,
         tasks: ids.map((id, i) => ({ ...truth.tasks.find(t => t.id === id)!, rank: i + 1, serveIndex: i })),
