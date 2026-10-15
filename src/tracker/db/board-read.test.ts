@@ -424,6 +424,19 @@ describe('readBoard: where each task came from', () => {
     expect(origins.get(grandchild.id.toString())).toBe('user');
   });
 
+  it('says claude for a finding under a user task, and for its own children; user for a plain sibling', async () => {
+    const parent = await mk({ title: 'user parent', state: 'open' });
+    await fileFrom(parent, await insertMessage(db, 'audit this'));
+    const finding = await mk({ title: 'found', state: 'open', parent: parent.id, finding: true });
+    const underFinding = await mk({ title: 'split off finding', state: 'open', parent: finding.id });
+    const plain = await mk({ title: 'plain child', state: 'open', parent: parent.id, finding: false });
+
+    const { origins } = await readBoard(db);
+    expect(origins.get(finding.id.toString())).toBe('claude');
+    expect(origins.get(underFinding.id.toString())).toBe('claude');
+    expect(origins.get(plain.id.toString())).toBe('user');
+  });
+
   it('says claude for a task no message stands behind', async () => {
     const filed = await mk({ title: 'filed by a worker', state: 'open' });
     expect((await readBoard(db)).origins.get(filed.id.toString())).toBe(

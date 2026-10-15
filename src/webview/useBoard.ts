@@ -326,8 +326,8 @@ export const TASK_ID_TITLE =
 /** Hover sentence for the small origin mark on a task row, and the words a screen reader hears. */
 export function originTitle(origin: 'claude' | 'user'): string {
   return origin === 'user'
-    ? 'From your message — you asked for this (a child task carries its parent’s origin).'
-    : 'From Harness — a finding a worker parked, or work a worker filed itself (a child task carries its parent’s origin).';
+    ? 'Blue dot: from your message — you asked for this (a child task carries its parent’s mark, unless it is a finding).'
+    : 'Star: from Harness — a finding a worker filed or parked, or work a worker filed itself (a child task carries its parent’s mark).';
 }
 
 /** Hover sentence for each meta pill on an expanded task. They were bare words before. */
@@ -338,9 +338,6 @@ export function tagTitle(tag: string): string {
 export function priorityTitle(priority: string): string {
   return `Priority rank ${priority}. It is the tracker's own ordering score: the LOWER the number, the sooner this task is served.`;
 }
-
-export const FINDING_TITLE =
-  'Finding — filed while its parent task was worked. Served before the parent’s other subtasks, then the parent, then other work.';
 
 /** Why a card is ringed blue: the ring marks the task a link opened, and nothing else. */
 export const FOCUSED_TITLE =

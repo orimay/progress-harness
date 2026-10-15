@@ -61,7 +61,6 @@
     noteIndexTitle,
     noteRetiredTitle,
     NOTES_TITLE,
-    FINDING_TITLE,
     FOCUSED_TITLE,
     notesCountTitle,
     originTitle,
@@ -1256,12 +1255,6 @@
                 "
                 :title="stateTitle(pillState)"
                 >{{ stateLabel(pillState) }}</span
-              >
-              <span
-                v-if="props.task.finding"
-                :class="ui.pill({ tone: 'question' })"
-                :title="FINDING_TITLE"
-                >finding</span
               >
               <!-- THE BLUE RING SAYS WHY (msg:y70wdv12v1cyc8l8vkrh): it is kept across reloads, so
                    the reader may not remember following the link that set it. -->

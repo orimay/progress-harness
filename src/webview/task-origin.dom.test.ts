@@ -29,6 +29,17 @@ describe('the origin mark on a task row', () => {
     expect(screen.getByTitle(originTitle('claude')).textContent).toBe('✦');
   });
 
+  it('marks a finding with the star alone: no separate finding pill', () => {
+    render(TaskRow, { props: { task: { ...task('claude'), finding: true }, send: () => {} } });
+    expect(screen.getByTitle(originTitle('claude')).textContent).toBe('✦');
+    expect(screen.queryByText('finding')).toBeNull();
+  });
+
+  it('explains both marks on hover, findings included', () => {
+    expect(originTitle('user')).toMatch(/you asked/i);
+    expect(originTitle('claude')).toMatch(/finding/i);
+  });
+
   it('is not a pill: no border, no fill, nothing louder than the id beside it', () => {
     render(TaskRow, { props: { task: task('claude'), send: () => {} } });
     const mark = screen.getByTitle(originTitle('claude'));

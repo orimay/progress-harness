@@ -7,7 +7,7 @@ import { LIVE_TASKS_QUERY } from './tasks.ts';
 /** A done task as the All tasks tab reads it: no body, criteria or log. */
 export type FinishedTaskRow = Pick<
   TaskRecord,
-  'completed_at' | 'created_at' | 'id' | 'messages' | 'parent' | 'state' | 'summary' | 'title' | 'updated_at'
+  'completed_at' | 'created_at' | 'finding' | 'id' | 'messages' | 'parent' | 'state' | 'summary' | 'title' | 'updated_at'
 >;
 
 /** How many done tasks one read returns. */
@@ -36,7 +36,7 @@ export interface FinishedTasks {
  */
 const finishedQuery = (states: string) => `
 BEGIN;
-LET $finished = (SELECT id, title, summary, state, parent, messages, created_at, completed_at, updated_at FROM task WHERE state IN ${states} ORDER BY completed_at DESC, updated_at DESC, id LIMIT $limit START $offset);
+LET $finished = (SELECT id, title, summary, state, parent, messages, finding, created_at, completed_at, updated_at FROM task WHERE state IN ${states} ORDER BY completed_at DESC, updated_at DESC, id LIMIT $limit START $offset);
 LET $total = (SELECT count() FROM task WHERE state IN ${states} GROUP ALL)[0].count ?? 0;
 LET $live = (${LIVE_TASKS_QUERY});
 LET $refs = array::distinct(array::flatten(array::concat($finished, $live).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);

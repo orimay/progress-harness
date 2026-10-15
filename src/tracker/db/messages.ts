@@ -1222,12 +1222,13 @@ export function foldTaskMessages(
   return found;
 }
 
-/** Who a task came from: a message the user typed, or Claude (a finding it parked, or a task it
- *  filed on its own). */
+/** Who a task came from: a message the user typed, or Claude (a finding it parked or filed, or a
+ *  task it filed on its own). */
 export type TaskOrigin = 'claude' | 'user';
 
 /**
- * Each task's ORIGIN, by `task.id.toString()`, over rows already read. A task filed from messages
+ * Each task's ORIGIN, by `task.id.toString()`, over rows already read. A task marked `finding` is
+ * `claude` whatever its parent: an agent found that work. A task filed from messages
  * is `user` when any of them is the user's (`author` NONE on pre-field rows counts as the user, as
  * in every queue reader here), `claude` when all of them are Claude's. A task filed from none — a
  * child a worker split off — takes the origin of its nearest ancestor that has messages, since a
@@ -1236,7 +1237,7 @@ export type TaskOrigin = 'claude' | 'user';
  * `tasks` must hold the ancestors too, and `messages` theirs: the board reads both in one instant.
  */
 export function foldTaskOrigins(
-  tasks: Pick<TaskRecord, 'id' | 'messages' | 'parent'>[],
+  tasks: Pick<TaskRecord, 'finding' | 'id' | 'messages' | 'parent'>[],
   messages: Pick<MessageProvenance, 'author' | 'id'>[],
 ): Map<string, TaskOrigin> {
   const authorById = new Map<string, MessageProvenance['author']>();
@@ -1259,8 +1260,9 @@ export function foldTaskOrigins(
       .filter(id => authorById.has(id))
       .map(id => authorById.get(id));
     const parent = task.parent && taskById.get(task.parent.toString());
-    const origin: TaskOrigin =
-      authors.length > 0
+    const origin: TaskOrigin = task.finding
+      ? 'claude'
+      : authors.length > 0
         ? authors.some(author => author === undefined || author === 'user')
           ? 'user'
           : 'claude'

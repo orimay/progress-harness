@@ -52,6 +52,16 @@ describe('readFinishedTasks', () => {
     expect(origins.get(child.id.toString())).toBe('user');
   });
 
+  it('gives a done finding under a user task the claude origin', async () => {
+    const message = await insertMessage(db, 'audit this');
+    const parent = await mk({ title: 'parent', state: 'open' });
+    await db.query('UPDATE $id SET messages = [$message]', { id: parent.id, message: message.id });
+    const finding = await mk({ title: 'found', state: 'done', parent: parent.id, finding: true });
+
+    const { origins } = await readFinishedTasks(db);
+    expect(origins.get(finding.id.toString())).toBe('claude');
+  });
+
   it('adds archived tasks only when asked', async () => {
     await mk({ title: 'done', state: 'done' });
     await mk({ title: 'gone', state: 'archived' });
