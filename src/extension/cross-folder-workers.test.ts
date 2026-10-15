@@ -46,31 +46,31 @@ const probes = (killed: number[]) => ({
 });
 
 describe('workers in another folder', () => {
-  it('are grouped by the folder they run in, and this folder’s are not among them', () => {
+  it('are grouped by the folder they run in, and this folder’s are not among them', async () => {
     const claims = [claim(1, { root: A }), claim(2, { root: B }), claim(3, { root: A }), claim(4)];
     expect(workersElsewhere(claims, B)).toEqual([{ dir: A, workers: 2 }]);
     expect(workersElsewhere(claims, A)).toEqual([{ dir: B, workers: 1 }]);
   });
 
-  it('are not offered for a folder already open as a tab', () => {
+  it('are not offered for a folder already open as a tab', async () => {
     const C = '/work/folder-c';
     const claims = [claim(1, { root: A }), claim(2, { root: C })];
     expect(workersElsewhere(claims, B, dir => dir === A)).toEqual([{ dir: C, workers: 1 }]);
   });
 
-  it('are not reached by Stop workers pressed in this folder', () => {
+  it('are not reached by Stop workers pressed in this folder', async () => {
     writeFileSync(file, JSON.stringify([claim(1, { root: A }), claim(2, { root: B })]));
     const killed: number[] = [];
-    stopAllWorkers(probes(killed), B);
+    await stopAllWorkers(probes(killed), B);
     expect(killed).toEqual([2]);
-    expect(listClaims(file)).toMatchObject([{ pid: 1, root: A }]);
+    expect(await listClaims(file)).toMatchObject([{ pid: 1, root: A }]);
   });
 
-  it('are not reached by Stop other sessions pressed in this folder', () => {
+  it('are not reached by Stop other sessions pressed in this folder', async () => {
     writeFileSync(file, JSON.stringify([claim(1, { root: A }), claim(2, { root: B })]));
     const killed: number[] = [];
-    reapForeignWorkers(probes(killed), B);
+    await reapForeignWorkers(probes(killed), B);
     expect(killed).toEqual([2]);
-    expect(listClaims(file)).toMatchObject([{ pid: 1, root: A }]);
+    expect(await listClaims(file)).toMatchObject([{ pid: 1, root: A }]);
   });
 });

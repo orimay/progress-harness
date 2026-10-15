@@ -103,7 +103,7 @@ describe('a worker taken over from a previous window runs as its lane’s one wo
     });
     sup.start();
 
-    await until(() => adoptedClaims.length === 1);
+    await until(() => adoptedClaims.length === 1 && updates.length > 0);
     expect(adoptedClaims).toEqual([CLAIM]);
     expect(updates).toContainEqual(
       expect.objectContaining({

@@ -16,16 +16,14 @@ import {
   chmodSync,
   closeSync,
   existsSync,
-  fstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
-  readFileSync,
-  readSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'fs';
+import { open, readFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
@@ -267,10 +265,10 @@ export function missingWorkerFiles(
 export const SPAWN_FILE = 'spawn.json';
 
 /** The `SpawnRecord` a run left in its run dir, or undefined when it left none. */
-export function readSpawnRecord(dir: string): SpawnRecord | undefined {
+export async function readSpawnRecord(dir: string): Promise<SpawnRecord | undefined> {
   try {
     return JSON.parse(
-      readFileSync(join(dir, SPAWN_FILE), 'utf8'),
+      await readFile(join(dir, SPAWN_FILE), 'utf8'),
     ) as SpawnRecord;
   } catch {
     return undefined;
@@ -441,7 +439,7 @@ export function planWorker(
       // Claimed the moment it exists, released the moment it exits: between those two points this
       // pid is on disk under this host's token, so a host that replaces this one can shut it down.
       if (child.pid)
-        claimWorker({
+        void claimWorker({
           pid: child.pid,
           role: brief.role,
           command: cmd,
@@ -552,16 +550,15 @@ interface RunWatch extends WorkerWatch {
  * files. Returns `finish`, which the caller invokes once the worker is gone (with a log line when
  * there is one to add); it resolves the run exactly once.
  */
+type RunPatch = Pick<WorkerOutcome, 'code'> & {
+  canceled?: boolean;
+  signal?: NodeJS.Signals | null;
+};
+
 function watchRun(
   run: RunWatch,
   resolve: (outcome: WorkerOutcome) => void,
-): (
-  patch: Pick<WorkerOutcome, 'code'> & {
-    canceled?: boolean;
-    signal?: NodeJS.Signals | null;
-  },
-  note?: string,
-) => void {
+): (patch: RunPatch, note?: string) => void {
   const stepLog = join(run.dir, 'steps.log');
   const log: string[] = [];
   let stdoutBuf = '';
@@ -664,8 +661,12 @@ function watchRun(
   // Registered for the life of this run only: `finish` drops it, so a write against the same
   // task after the worker is gone cannot vouch for a run that no longer exists.
   laneBeats.set(run.role, beat);
+  // One drain at a time: two over the same `steps` would report the same new call twice.
+  const drain = serial(() => drainStepLog(stepLog, steps, observe));
   const stepTimer = setInterval(() => {
-    if (drainStepLog(stepLog, steps, observe)) beat();
+    void drain().then(changed => {
+      if (changed) beat();
+    });
   }, STEP_POLL_MS);
   // Everything the worker writes lands in its run-dir files; this reads what appeared since the
   // last tick, and is the only reader of its output there is.
@@ -699,15 +700,15 @@ function watchRun(
     );
     run.kill();
   };
-  const pump = () => {
-    const out = stdout();
+  const pump = serial(async () => {
+    const out = await stdout();
     if (out) {
       beat();
       stdoutBuf += out;
       if (stdoutBuf.length > 200_000) stdoutBuf = stdoutBuf.slice(-200_000);
       run.onChunk?.(out);
     }
-    const err = stderr();
+    const err = await stderr();
     if (err) {
       beat();
       stderrBuf = (stderrBuf + err).slice(-STDOUT_TAIL);
@@ -715,8 +716,8 @@ function watchRun(
       readCap(err);
     }
     readHold();
-  };
-  const outputTimer = setInterval(pump, OUTPUT_POLL_MS);
+  });
+  const outputTimer = setInterval(() => void pump(), OUTPUT_POLL_MS);
   // THE CONTEXT METER — see `context-cap.ts`. The transcript is tailed like the output files; a
   // resumed session's history is read once, on the first tick, and gives its size at once.
   const contextOf = backendOf(run.backend).contextOf;
@@ -729,9 +730,9 @@ function watchRun(
   // A session born past the soft cap (system prompt, tools and brief alone) is measured from its
   // first reading: capping it on the absolute size would stop it before it could act at all.
   let caps: { soft: number; hard: number } | undefined;
-  const meter = () => {
+  const meter = serial(async () => {
     if (!transcript) return;
-    const text = transcriptCarry + transcript();
+    const text = transcriptCarry + (await transcript());
     const cut = text.lastIndexOf('\n') + 1;
     transcriptCarry = text.slice(cut);
     const tokens = contextOf?.(text.slice(0, cut));
@@ -774,8 +775,8 @@ function watchRun(
       appendLogLine(line);
       run.kill();
     }
-  };
-  const meterTimer = setInterval(meter, CONTEXT_POLL_MS);
+  });
+  const meterTimer = setInterval(() => void meter(), CONTEXT_POLL_MS);
   // Everything the worker started, sampled while it runs, so what outlives it can be stopped when
   // the run ends — see `run-descendants.ts`.
   const descendants = new RunDescendants();
@@ -803,24 +804,28 @@ function watchRun(
     clearInterval(outputTimer);
     clearInterval(meterTimer);
     clearInterval(descendantTimer);
-    // What it wrote between the last tick and the exit.
-    pump();
-    meter();
     if (laneBeats.get(run.role) === beat) laneBeats.delete(run.role);
+    void settle(patch, note);
+  };
+
+  async function settle(patch: RunPatch, note: string | undefined): Promise<void> {
+    // What it wrote between the last tick and the exit.
+    await pump();
+    await meter();
     // The last calls a worker makes are its most telling (`complete`, or a `question` it
     // parked), and they land between the final tick and the exit — so drain once more before
     // the shim dir is removed.
-    drainStepLog(stepLog, steps, observe);
+    await drain();
     const pid = run.pid();
-    if (pid) releaseWorker(pid);
+    if (pid) await releaseWorker(pid);
     // Read before the run dir goes. The worker's own group is one of them.
-    const shells = readShells(run.dir);
-    const kept = readKept(run.dir);
+    const shells = await readShells(run.dir);
+    const kept = await readKept(run.dir);
     if (pid)
       void Promise.resolve(sampling).then(() =>
         reapLeftovers(pid, descendants, [{ pid, at: run.started }, ...shells], kept),
       );
-    const { stepOut, workedTaskId, footprint } = readStepLog(stepLog);
+    const { stepOut, workedTaskId, footprint } = await readStepLog(stepLog);
     cleanup(run.dir);
     const stderrTail = stderrBuf.slice(-STDOUT_TAIL);
     resolve({
@@ -851,7 +856,7 @@ function watchRun(
       durationMs: Date.now() - run.started,
       log,
     });
-  };
+  }
 }
 
 /**
@@ -1207,15 +1212,20 @@ export function footprintOf(blocks: StepBlock[]): WorkerFootprint {
 }
 
 /** Parse the tee'd step log for the worker's final step page, the task it started, and what it did. */
-export function readStepLog(stepLog: string): {
+export async function readStepLog(stepLog: string): Promise<{
   stepOut: string;
   workedTaskId?: string;
   footprint: WorkerFootprint;
-} {
-  if (!existsSync(stepLog)) return { stepOut: '', footprint: 'silent' };
+}> {
+  let text: string;
+  try {
+    text = await readFile(stepLog, 'utf8');
+  } catch {
+    return { stepOut: '', footprint: 'silent' };
+  }
   let stepOut = '';
   let workedTaskId: string | undefined;
-  const blocks = parseStepBlocks(readFileSync(stepLog, 'utf8'));
+  const blocks = parseStepBlocks(text);
   for (const block of blocks) {
     if (block.page === 'start' && block.task) workedTaskId = block.task;
     if (block.body) stepOut = block.body;
@@ -1228,18 +1238,17 @@ export function readStepLog(stepLog: string): {
  * `seen` (everything reported so far, in order) that has finished since. Returns whether anything
  * changed, so the caller can count it as a heartbeat.
  */
-export function drainStepLog(
+export async function drainStepLog(
   stepLog: string,
   seen: readonly StepObservation[],
   report: (step: StepObservation) => void,
-): boolean {
+): Promise<boolean> {
   let blocks: StepBlock[];
   try {
-    if (!existsSync(stepLog)) return false;
-    blocks = parseStepBlocks(readFileSync(stepLog, 'utf8'));
+    blocks = parseStepBlocks(await readFile(stepLog, 'utf8'));
   } catch {
-    // The shim appends while we read. A torn read is not worth a thrown error in a poll timer —
-    // the next tick sees the same blocks plus whatever landed since.
+    // Not there yet, or the shim appends while we read. A torn read is not worth a thrown error in
+    // a poll timer — the next tick sees the same blocks plus whatever landed since.
     return false;
   }
   let changed = false;
@@ -1259,27 +1268,42 @@ export function drainStepLog(
 }
 
 /** A reader of what was appended to `file` since the previous call — '' when nothing was, or the
- *  file does not exist yet. Decodes across reads, so a character split between two ticks is whole. */
-function tailFile(file: string): () => string {
+ *  file does not exist yet. Decodes across reads, so a character split between two ticks is whole.
+ *  Off the host thread: a sync `openSync` here took 350 ms on a starved machine (real-window
+ *  startup, harness.log 2026-10-14). Calls run one after another, so two never read one offset. */
+function tailFile(file: string): () => Promise<string> {
   const decoder = new StringDecoder('utf8');
   let offset = 0;
-  return () => {
-    let fd: number;
+  const readMore = async (): Promise<string> => {
+    let handle;
     try {
-      fd = openSync(file, 'r');
+      handle = await open(file, 'r');
     } catch {
       return '';
     }
     try {
-      const size = fstatSync(fd).size;
+      const { size } = await handle.stat();
       if (size <= offset) return '';
       const buf = Buffer.alloc(size - offset);
-      const read = readSync(fd, buf, 0, buf.length, offset);
-      offset += read;
-      return decoder.write(buf.subarray(0, read));
+      const { bytesRead } = await handle.read(buf, 0, buf.length, offset);
+      offset += bytesRead;
+      return decoder.write(buf.subarray(0, bytesRead));
+    } catch {
+      return '';
     } finally {
-      closeSync(fd);
+      await handle.close();
     }
+  };
+  return serial(readMore);
+}
+
+/** `fn`, with each call starting only once the previous one has settled. */
+function serial<T>(fn: () => Promise<T>): () => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return () => {
+    const next = last.then(fn);
+    last = next.catch(() => undefined);
+    return next;
   };
 }
 
@@ -1292,17 +1316,17 @@ export function workerShell(env: NodeJS.ProcessEnv): string | undefined {
   ) ?? '/bin/bash';
 }
 
-function readShells(dir: string): ShellRecord[] {
+async function readShells(dir: string): Promise<ShellRecord[]> {
   try {
-    return parseShellRecords(readFileSync(join(dir, SHELLS_FILE), 'utf8'));
+    return parseShellRecords(await readFile(join(dir, SHELLS_FILE), 'utf8'));
   } catch {
     return [];
   }
 }
 
-function readKept(dir: string): number[] {
+async function readKept(dir: string): Promise<number[]> {
   try {
-    return parseKeptPids(readFileSync(join(dir, KEEP_FILE), 'utf8'));
+    return parseKeptPids(await readFile(join(dir, KEEP_FILE), 'utf8'));
   } catch {
     return [];
   }

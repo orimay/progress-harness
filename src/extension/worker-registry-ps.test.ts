@@ -17,7 +17,7 @@ vi.mock('../shared/low-priority.ts', async importOriginal => ({
   execFileSync,
 }));
 
-const { aliveClaims, liveCommandsSettled } = await import('./worker-registry.ts');
+const { aliveClaims, liveCommandsSettled, loadClaims } = await import('./worker-registry.ts');
 
 let dir: string;
 let file: string;
@@ -49,6 +49,7 @@ const claim = (pid: number) => ({
 describe('asking which workers are alive', () => {
   it('answers at once from the pid, then from one `ps` for every claim', async () => {
     writeFileSync(file, JSON.stringify([claim(LIVE), claim(GONE)]));
+    await loadClaims(file);
     // `ps` exits non-zero when a pid is gone but still prints the live ones.
     ps.mockRejectedValue(Object.assign(new Error('exit 1'), { code: 1, stdout: `  ${LIVE} claude -p work\n` }));
 
@@ -64,6 +65,7 @@ describe('asking which workers are alive', () => {
 
   it('drops a pid whose process now runs something else, once `ps` has said so', async () => {
     writeFileSync(file, JSON.stringify([claim(LIVE), claim(LIVE + 1)]));
+    await loadClaims(file);
     ps.mockResolvedValue({ stdout: `${LIVE} /usr/bin/vim notes\n` });
     aliveClaims({ file });
     await liveCommandsSettled();

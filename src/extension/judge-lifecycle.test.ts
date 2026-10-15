@@ -47,7 +47,7 @@ it('stopJudges ends a judge that is still thinking', async () => {
     );
     await until(() => pidIn(pidFile) > 0, 5_000);
     pid = pidIn(pidFile);
-    stopJudges();
+    await stopJudges();
     expect(await ruling).toBe('rejected');
     await until(() => !alive(pid), 10_000);
     expect(alive(pid)).toBe(false);
@@ -90,11 +90,11 @@ it('a judge that times out is killed along with the processes it started', async
  */
 it('a running judge is recorded on disk, and stopJudges leaves no record behind', async () => {
   await withStubJudge(60_000, async (ruling, pids) => {
-    const recorded = listClaims(judgeRegistryPath()).find(c => c.pid === pids.judge);
+    const recorded = (await listClaims(judgeRegistryPath())).find(c => c.pid === pids.judge);
     expect(recorded).toMatchObject({ role: 'judge', host: process.pid });
-    stopJudges();
+    await stopJudges();
     await ruling;
-    expect(listClaims(judgeRegistryPath()).some(c => c.pid === pids.judge)).toBe(false);
+    expect((await listClaims(judgeRegistryPath())).some(c => c.pid === pids.judge)).toBe(false);
   });
 }, 30_000);
 
@@ -102,7 +102,7 @@ it('a judge that times out leaves no record behind', async () => {
   await withStubJudge(STUB_TIMEOUT_MS, async (ruling, pids) => {
     await ruling;
     await until(() => !alive(pids.judge), 10_000);
-    expect(listClaims(judgeRegistryPath()).some(c => c.pid === pids.judge)).toBe(false);
+    expect((await listClaims(judgeRegistryPath())).some(c => c.pid === pids.judge)).toBe(false);
   });
 }, 30_000);
 
@@ -131,12 +131,12 @@ it('reapOrphanedJudges kills a judge a dead host left running, and forgets it', 
       startedAt: new Date().toISOString(),
     };
     writeFileSync(file, JSON.stringify([claim]));
-    expect(reapOrphanedJudges({ file }).map(c => c.pid)).toEqual([pid]);
+    expect((await reapOrphanedJudges({ file })).map(c => c.pid)).toEqual([pid]);
     await until(() => !alive(pid), 5_000);
     expect(alive(pid)).toBe(false);
     // The entry outlives the signal until a sweep finds the pid gone — see `WorkerClaim.stoppedAt`.
-    reapOrphanedJudges({ file });
-    expect(listClaims(file)).toEqual([]);
+    await reapOrphanedJudges({ file });
+    expect(await listClaims(file)).toEqual([]);
   } finally {
     if (alive(pid)) process.kill(-pid, 'SIGKILL');
     rmSync(dir, { force: true, recursive: true });
@@ -145,7 +145,7 @@ it('reapOrphanedJudges kills a judge a dead host left running, and forgets it', 
 
 it('stopJudges ends a judge that ignores SIGTERM, and what it started', async () => {
   await withStubJudge(60_000, async (ruling, pids) => {
-    stopJudges();
+    await stopJudges();
     expect(await ruling).not.toBe('answered');
     await until(() => !alive(pids.judge) && !alive(pids.kid), 10_000);
     expect({ judge: alive(pids.judge), kid: alive(pids.kid) }).toEqual({

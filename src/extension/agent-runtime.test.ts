@@ -43,7 +43,7 @@ const briefOf = (over: Partial<WorkerBrief>): WorkerBrief => ({
 });
 
 describe('the validate lane cannot edit the tree it judges', () => {
-  it('denies every editing tool to a validate worker, and to no other role', () => {
+  it('denies every editing tool to a validate worker, and to no other role', async () => {
     const { args } = workerCommand(briefOf({ role: 'validate' }));
     const i = args.indexOf('--disallowedTools');
     expect(i).toBeGreaterThan(-1);
@@ -54,11 +54,11 @@ describe('the validate lane cannot edit the tree it judges', () => {
       );
   });
 
-  it('leaves Bash alone — the check is what the validator is there to run', () => {
+  it('leaves Bash alone — the check is what the validator is there to run', async () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
   });
 
-  it('skips permission prompts and carries no allow-list, so npm checks can run', () => {
+  it('skips permission prompts and carries no allow-list, so npm checks can run', async () => {
     const { args } = workerCommand(briefOf({ role: 'validate' }));
     expect(args).toContain('--dangerously-skip-permissions');
     expect(args).not.toContain('--allowedTools');
@@ -66,7 +66,7 @@ describe('the validate lane cannot edit the tree it judges', () => {
 });
 
 describe('worker command carries the chosen effort level', () => {
-  it('passes a claude effort level as --effort, right after --model', () => {
+  it('passes a claude effort level as --effort, right after --model', async () => {
     const { cmd, args } = workerCommand(briefOf({ effort: 'xhigh' }));
     expect(cmd.endsWith('claude')).toBe(true);
     const i = args.indexOf('--effort');
@@ -74,11 +74,11 @@ describe('worker command carries the chosen effort level', () => {
     expect(args[i + 1]).toBe('xhigh');
   });
 
-  it('omits the flag entirely when no effort is set (CLI default)', () => {
+  it('omits the flag entirely when no effort is set (CLI default)', async () => {
     expect(workerCommand(briefOf({})).args).not.toContain('--effort');
   });
 
-  it('passes an opencode effort level as --variant, its own name for one', () => {
+  it('passes an opencode effort level as --variant, its own name for one', async () => {
     const { args } = workerCommand(
       briefOf({
         model: 'opencode-go/glm-5.3',
@@ -96,7 +96,7 @@ describe('worker command carries the chosen effort level', () => {
     expect(args[i + 1]).toBe('max');
   });
 
-  it('omits --variant for opencode when no effort is set', () => {
+  it('omits --variant for opencode when no effort is set', async () => {
     const { args } = workerCommand(
       briefOf({
         model: 'opencode-go/glm-5.3',
@@ -106,7 +106,7 @@ describe('worker command carries the chosen effort level', () => {
     expect(args).not.toContain('--variant');
   });
 
-  it('resolves `claude` to an absolute path when one exists, and falls back to the bare name', () => {
+  it('resolves `claude` to an absolute path when one exists, and falls back to the bare name', async () => {
     // Both halves of the resolution, driven through the real lookup rather than a stub of it:
     // exec.ts searches PATH first, then a handful of conventional HOME locations.
     const dir = mkdtempSync(join(tmpdir(), 'ph-claude-resolve-'));
@@ -492,7 +492,7 @@ setInterval(() => {}, 1000);
       // Not our child: the exit is seen by the pid going away, and its code is never known.
       expect(out.code).toBeNull();
       expect(out.canceled).toBe(false);
-      expect(listClaims().some(c => c.pid === claim.pid)).toBe(false);
+      expect((await listClaims()).some(c => c.pid === claim.pid)).toBe(false);
       expect(existsSync(claim.runDir!)).toBe(false);
     } finally {
       process.env.TMPDIR = previousTmp;
@@ -510,7 +510,7 @@ describe('what a worker DID, read from the calls it made', () => {
   /** Classify a whole session the way `readStepLog` does after the subprocess exits. */
   const shape = (log: string) => footprintOf(parseStepBlocks(log));
 
-  it('calls the 30-resume loop what it was: a plan, not work', () => {
+  it('calls the 30-resume loop what it was: a plan, not work', async () => {
     // THE SHAPE THAT BROKE THE LANE. `progress` is the worker writing down what it means to do
     // next — a resumed worker writes it BEFORE doing the thing — so a session that got no further
     // has left an intention behind, not a result. Every lane that treated this as work respawned
@@ -518,19 +518,19 @@ describe('what a worker DID, read from the calls it made', () => {
     expect(shape(WorkerShapes.resumedAndPlanned)).toBe('logged');
   });
 
-  it('knows a finished unit of work from an unfinished one', () => {
+  it('knows a finished unit of work from an unfinished one', async () => {
     // `ended` is the ONLY footprint that means a validator has something to check.
     expect(shape(WorkerShapes.finished)).toBe('ended');
     expect(shape(WorkerShapes.parkedQuestion)).toBe('ended');
     expect(shape(WorkerShapes.changedSomething)).toBe('changed');
   });
 
-  it('separates a session that only looked from one that never arrived', () => {
+  it('separates a session that only looked from one that never arrived', async () => {
     expect(shape(WorkerShapes.readOnly)).toBe('read');
     expect(shape(WorkerShapes.silent)).toBe('silent');
   });
 
-  it('reads a complete killed mid-call as ended — its request is teed before the page runs', () => {
+  it('reads a complete killed mid-call as ended — its request is teed before the page runs', async () => {
     // MEASURED 2026-09-26 on task:94qwi772pi7eo743nfxa: the lane stopped the worker while its
     // `complete` was finishing (exit 137), so the block never got its output or `--end--`.
     const killed =
@@ -539,7 +539,7 @@ describe('what a worker DID, read from the calls it made', () => {
     expect(shape(killed)).toBe('ended');
   });
 
-  it('pairs each output with its own call when two ran at once', () => {
+  it('pairs each output with its own call when two ran at once', async () => {
     // MEASURED 2026-09-26 on task:ukcow18yttaetr2yh9rr: the final `progress` and `complete` ran
     // concurrently, and positional pairing gave `complete` the output of `progress` and read the
     // output of `complete` as a third call with no page — the supervisor's "(unknown page)".
@@ -558,7 +558,7 @@ describe('what a worker DID, read from the calls it made', () => {
     expect(footprintOf(blocks)).toBe('ended');
   });
 
-  it('records a call that failed as failed', () => {
+  it('records a call that failed as failed', async () => {
     const enc = Buffer.from(
       JSON.stringify({ page: 'complete', task: 't1' }),
     ).toString('base64');
@@ -572,7 +572,7 @@ describe('what a worker DID, read from the calls it made', () => {
     });
   });
 
-  it('names what a page-less call asked for instead of calling it unknown', () => {
+  it('names what a page-less call asked for instead of calling it unknown', async () => {
     const enc = Buffer.from(JSON.stringify({ help: 'criteria' })).toString(
       'base64',
     );
@@ -582,7 +582,7 @@ describe('what a worker DID, read from the calls it made', () => {
     expect(block).toMatchObject({ page: undefined, asked: 'help' });
   });
 
-  it('reads a page it has never heard of as a write, not as a spin', () => {
+  it('reads a page it has never heard of as a write, not as a spin', async () => {
     // The tracker gains pages; this file does not always gain them at the same time. Being wrong
     // this way costs one extra dispatch. Being wrong the other way is the 45-minute loop.
     const unknown =
@@ -966,14 +966,14 @@ function alive(pid: number): boolean {
 }
 
 describe('a worker reaches the tracker through the guide shell command', () => {
-  it('attaches no MCP server to a claude worker', () => {
+  it('attaches no MCP server to a claude worker', async () => {
     const { args } = workerCommand(
       briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }),
     );
     expect(args).not.toContain('--mcp-config');
   });
 
-  it("keeps settings MCP servers and the account's claude.ai connectors out of a claude worker", () => {
+  it("keeps settings MCP servers and the account's claude.ai connectors out of a claude worker", async () => {
     const { args, env } = workerCommand(
       briefOf({ guideCliBin: '/ext/dist/guide-cli.cjs' }),
     );
@@ -981,7 +981,7 @@ describe('a worker reaches the tracker through the guide shell command', () => {
     expect(env).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
   });
 
-  it('lets an opencode worker touch paths outside its cwd, keep going past a denied call, and denies its skills', () => {
+  it('lets an opencode worker touch paths outside its cwd, keep going past a denied call, and denies its skills', async () => {
     const { env } = workerCommand(
       briefOf({
         guideCliBin: '/ext/dist/guide-cli.cjs',

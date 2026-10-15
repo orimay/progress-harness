@@ -908,14 +908,16 @@ const JUDGE_KILL_GRACE_MS = 3_000;
 /** Kill every judge still running — `deactivate` calls this. A judge only reads, so nothing is
  *  lost by cutting it off; its ruling had no host left to receive it anyway. SIGKILL straight away:
  *  a host that is going away cannot wait out a grace period. */
-export function stopJudges(): void {
+export async function stopJudges(): Promise<void> {
+  const released: Promise<void>[] = [];
   for (const child of liveJudges) {
     signalJudge(child, 'SIGKILL');
     // Released here, not left to the `exit` handler: the host is going away and may not live to
     // see that event, and a record left behind would name a pid the next activation could reuse.
-    if (child.pid) releaseWorker(child.pid, judgeRegistryPath());
+    if (child.pid) released.push(releaseWorker(child.pid, judgeRegistryPath()));
   }
   liveJudges.clear();
+  await Promise.all(released);
 }
 
 /**
@@ -925,8 +927,8 @@ export function stopJudges(): void {
  * there is no write to cut in half, and opencode sits on a SIGTERM while it sleeps out a 429. The
  * group form only when the pid still leads its group — see `signal` in worker-registry.ts.
  */
-export function reapOrphanedJudges(deps: ReapDeps = {}): WorkerClaim[] {
-  return reapForeignWorkers({
+export async function reapOrphanedJudges(deps: ReapDeps = {}): Promise<WorkerClaim[]> {
+  const { signalled } = await reapForeignWorkers({
     terminate: pid => {
       try {
         process.kill(liveGroup(pid) === pid ? -pid : pid, 'SIGKILL');
@@ -937,7 +939,8 @@ export function reapOrphanedJudges(deps: ReapDeps = {}): WorkerClaim[] {
     },
     ...deps,
     file: deps.file ?? judgeRegistryPath(),
-  }).signalled;
+  });
+  return signalled;
 }
 
 /**
@@ -1076,11 +1079,11 @@ export function judgeRunner(
       // ON DISK TOO: `liveJudges` dies with this host, and a host that crashes skips `stopJudges`.
       // The record is what lets the next activation find the judge (`reapOrphanedJudges`).
       const pid = child.pid;
-      if (pid) claimWorker({ pid, role: 'judge', command: cmd, root: opts?.cwd }, judgeRegistryPath());
+      if (pid) void claimWorker({ pid, role: 'judge', command: cmd, root: opts?.cwd }, judgeRegistryPath());
       child.on('exit', () => {
         dropShim();
         liveJudges.delete(child);
-        if (pid) releaseWorker(pid, judgeRegistryPath());
+        if (pid) void releaseWorker(pid, judgeRegistryPath());
       });
       let out = '';
       // STDERR IS READ, not merely piped. An unread pipe fills at 64KB and the child then blocks

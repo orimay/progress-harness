@@ -511,7 +511,7 @@ export async function runAdoptedWorker(
     ...(role === 'triage' && claim.subject ? { triageMessage: { id: claim.subject } } : {}),
     state: 'working',
     startedAt: claim.startedAt,
-    spawned: readSpawnRecord(claim.runDir),
+    spawned: await readSpawnRecord(claim.runDir),
     message: `${role} worker${claim.subject ? ` on ${claim.subject}` : ''} running — taken over from a previous window (pid ${claim.pid})`,
   });
   return reportedResult(ctx, role, taskId, await run());

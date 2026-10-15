@@ -3,6 +3,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Ownership } from '../shared/protocol.ts';
+import { loadClaims } from './worker-registry.ts';
 import {
   claim,
   decide,
@@ -244,7 +245,7 @@ describe('the record on disk', () => {
 });
 
 describe('counting a host’s live workers', () => {
-  it('counts only the claims that host spawned, and ignores claims that name no host', () => {
+  it('counts only the claims that host spawned, and ignores claims that name no host', async () => {
     const registry = join(dir, 'workers.json');
     const claims = [
       { instance: 'hA', host: A.host, pid: 10, role: 'task', command: 'claude', startedAt: '' },
@@ -253,6 +254,7 @@ describe('counting a host’s live workers', () => {
       { instance: 'old', pid: 13, role: 'task', command: 'claude', startedAt: '' },
     ];
     writeFileSync(registry, JSON.stringify(claims));
+    await loadClaims(registry);
     const deps = { file: registry, alive: () => true, commandOf: () => 'claude -p' };
     expect(liveWorkersOfHost(A.host, deps)).toBe(2);
     expect(liveWorkersOfHost(B.host, deps)).toBe(1);

@@ -619,7 +619,7 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
   // ruling is that supervision IS the two selects: "If nothing is there, no wait, nothing runs."
   // A timer re-introduced anywhere in either supervisor is a timed re-check whatever it is called,
   // so this is asserted on the source, the only place the absence of a scheduler is visible.
-  it('schedules no work in either lane — the two selects are the whole supervision model', () => {
+  it('schedules no work in either lane — the two selects are the whole supervision model', async () => {
     for (const file of ['task-supervisor.ts', 'triage-supervisor.ts']) {
       const src = readFileSync(new URL(file, import.meta.url), 'utf8');
       // Only the prose explaining the removal may name them; code lines may not.
@@ -1390,8 +1390,8 @@ describe('task supervisor — a task whose stopped worker is still winding down'
         NO_EMBED,
       );
       const probe = { file, alive: () => true, commandOf: () => 'claude -p', terminate: () => true };
-      claimWorker({ pid: 7373, role: 'task', command: 'claude', subject: String(task.id) }, file);
-      expect(stopWorkersFor(String(task.id), 'task', probe)).toMatchObject([{ pid: 7373 }]);
+      await claimWorker({ pid: 7373, role: 'task', command: 'claude', subject: String(task.id) }, file);
+      expect(await stopWorkersFor(String(task.id), 'task', probe)).toMatchObject([{ pid: 7373 }]);
 
       const seen: string[] = [];
       const states: { detail: string; state: TaskState }[] = [];
@@ -1658,27 +1658,27 @@ describe('a worker session that ended the same way twice', () => {
   const capped = 'stopped at the context hard cap; stderr ended with:\nrequest req_1';
   const cappedAgain = 'stopped at the context hard cap; stderr ended with:\nrequest req_2';
 
-  it('counts the second identical ending as 2, whatever the stderr tail says', () => {
+  it('counts the second identical ending as 2, whatever the stderr tail says', async () => {
     const streaks: SameWayStreaks = new Map();
     expect(countSameWay(streaks, 'task:t1', capped)).toBe(1);
     expect(countSameWay(streaks, 'task:t1', cappedAgain)).toBe(SAME_WAY_EXITS_BEFORE_THE_USER);
   });
 
-  it('starts over at 1 when the second run ended a different way, so it is released normally', () => {
+  it('starts over at 1 when the second run ended a different way, so it is released normally', async () => {
     const streaks: SameWayStreaks = new Map();
     expect(countSameWay(streaks, 'task:t1', capped)).toBe(1);
     expect(countSameWay(streaks, 'task:t1', 'exited with code 1; nothing on stderr')).toBe(1);
     expect(countSameWay(streaks, 'task:t1', capped)).toBe(1);
   });
 
-  it('keeps each lane and subject apart', () => {
+  it('keeps each lane and subject apart', async () => {
     const streaks: SameWayStreaks = new Map();
     countSameWay(streaks, 'task:t1', capped);
     expect(countSameWay(streaks, 'task:t2', capped)).toBe(1);
     expect(countSameWay(streaks, 'validate:t1', capped)).toBe(1);
   });
 
-  it('asks the user with how the runs ended and what the task is', () => {
+  it('asks the user with how the runs ended and what the task is', async () => {
     const q = sameWayQuestion({
       title: 'Fix the meter',
       way: endedWay(capped),
@@ -1690,7 +1690,7 @@ describe('a worker session that ended the same way twice', () => {
     expect(q.summary).toContain('stopped at the context hard cap');
   });
 
-  it('turns the judge release into a parked question in the spawn path', () => {
+  it('turns the judge release into a parked question in the spawn path', async () => {
     const host = readFileSync(new URL('index.ts', import.meta.url), 'utf8');
     const fn = host.slice(host.indexOf('async function ruleOnStalledExit('));
     const body = fn.slice(0, fn.indexOf('\n}\n'));

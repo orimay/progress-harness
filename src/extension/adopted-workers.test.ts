@@ -195,7 +195,7 @@ describe('a worker taken over at activation', () => {
 });
 
 describe('a worker taken over in another folder', () => {
-  it("is left to that folder's lane: this folder's lane neither takes it nor counts it pending", () => {
+  it("is left to that folder's lane: this folder's lane neither takes it nor counts it pending", async () => {
     const elsewhere = { ...CLAIM, root: '/tmp/ph-adopted-elsewhere' };
     const { adopted } = harness(new Set([elsewhere.pid]));
     adopted.adopt([elsewhere]);
@@ -207,7 +207,7 @@ describe('a worker taken over in another folder', () => {
 });
 
 describe('a worker a previous window already stopped', () => {
-  it('is not taken over: no lane gets it, and its end is never read', () => {
+  it('is not taken over: no lane gets it, and its end is never read', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-adopt-stopped-'));
     try {
       const file = join(dir, 'workers.json');
@@ -219,7 +219,7 @@ describe('a worker a previous window already stopped', () => {
         read: claim => read.push(claim),
         alive: pid => pid === CLAIM.pid,
       });
-      adopted.adopt(adoptForeignWorkers({ file, alive: pid => pid === CLAIM.pid, commandOf: () => 'claude -p' }));
+      adopted.adopt(await adoptForeignWorkers({ file, alive: pid => pid === CLAIM.pid, commandOf: () => 'claude -p' }));
       expect(adopted.take('task', ROOT)).toBeUndefined();
       expect(read).toEqual([]);
     } finally {
@@ -260,7 +260,7 @@ describe('a reload with a stopped worker still winding down', () => {
 
   it('leaves the task held while the signalled pid still runs', async () => {
     const { task, file } = await seed();
-    const reload = reapOnReload({ file, alive: () => true, commandOf: () => 'claude -p', terminate: () => true });
+    const reload = await reapOnReload({ file, alive: () => true, commandOf: () => 'claude -p', terminate: () => true });
     expect(reload.signalled.map(c => c.pid)).toEqual([5151]);
     expect(reload.stranded).toEqual([]);
     expect(await releaseStrandedTasks(db, reload.stranded, async () => {})).toEqual([]);
@@ -269,7 +269,7 @@ describe('a reload with a stopped worker still winding down', () => {
 
   it('releases the task once the pid is gone', async () => {
     const { task, file } = await seed();
-    const reload = reapOnReload({ file, alive: () => false, commandOf: () => undefined, terminate: () => true });
+    const reload = await reapOnReload({ file, alive: () => false, commandOf: () => undefined, terminate: () => true });
     expect(reload.stranded).toEqual([String(task.id)]);
     const released = await releaseStrandedTasks(db, reload.stranded, async () => {});
     expect(released).toHaveLength(1);
@@ -281,19 +281,19 @@ describe('the host wiring', () => {
   const host = readFileSync(join(__dirname, 'index.ts'), 'utf8');
   const body = (fn: string) => host.slice(host.indexOf(fn), host.indexOf('\n}\n', host.indexOf(fn)));
 
-  it('drops what Stop and "end other sessions" signal from the adopted workers', () => {
+  it('drops what Stop and "end other sessions" signal from the adopted workers', async () => {
     for (const fn of ['async function stopWorkersNow', 'async function stopOtherSessions']) {
       expect(body(fn)).toContain('adoptedWorkers?.drop(signalled.map(w => w.pid));');
     }
   });
 
-  it('starts watching the taken-over workers at activation, whatever the pause switch says', () => {
+  it('starts watching the taken-over workers at activation, whatever the pause switch says', async () => {
     expect(body('function activateOwn')).toContain('sweepPreviousWindow(processes, workers)');
     expect(body('function sweepPreviousWindow')).toContain('workers.adopt(adopted);');
   });
 
-  it('reaps at activation through reapOnReload, so a still-running stopped worker keeps its task', () => {
-    expect(body('function sweepPreviousWindow')).toContain('const reload = reapOnReload(processes);');
+  it('reaps at activation through reapOnReload, so a still-running stopped worker keeps its task', async () => {
+    expect(body('function sweepPreviousWindow')).toContain('const reload = await reapOnReload(processes);');
     expect(body('function sweepPreviousWindow')).toContain('strandedSubjects = reload.stranded;');
   });
 });

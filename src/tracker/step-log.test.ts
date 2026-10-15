@@ -128,7 +128,7 @@ describe('a throwaway tracker run inside a worker', () => {
   // the worker's `GUIDE_STEP_LOG`. The harness read the fixture's `start` as the task the worker
   // had worked, handed `tskfinish007` to the validate lane, and the board raised
   // "intent loadTask failed: no task tskfinish007 in this tracker".
-  it('leaves the worker step log alone, so the harness never reads a fixture id as the worked task', () => {
+  it('leaves the worker step log alone, so the harness never reads a fixture id as the worked task', async () => {
     const log = logPath();
     const root = mkdtempSync(join(tmpdir(), 'step-log-root-'));
     mkdirSync(join(root, '.guide'), { recursive: true });
@@ -145,6 +145,6 @@ describe('a throwaway tracker run inside a worker', () => {
         GUIDE_EMBEDDER: 'zero',
       },
     });
-    expect(readStepLog(log).workedTaskId).toBeUndefined();
+    expect((await readStepLog(log)).workedTaskId).toBeUndefined();
   }, 30_000);
 });

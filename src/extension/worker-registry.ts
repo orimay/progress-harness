@@ -27,7 +27,7 @@
  * host process that no longer exists (and may have died without running any teardown at all).
  */
 import { execFile, execFileSync } from '../shared/low-priority.ts';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { promisify } from 'util';
@@ -143,48 +143,90 @@ export interface ReapDeps {
   terminate?: (pid: number) => boolean;
 }
 
-function read(file: string): WorkerClaim[] {
+/**
+ * THE FILE, READ AND WRITTEN OFF THE HOST THREAD. A sync read of this tiny file took 155 ms on a
+ * starved machine (real-window startup, harness.log 2026-10-14), and it is read on every frame.
+ * `cached` keeps the last copy of each file: every read and write here refreshes it, and
+ * `aliveClaims` answers from it.
+ */
+const cached = new Map<string, { claims: WorkerClaim[]; at: number }>();
+/** Bumped by every write, so a read that started before it never puts the old copy back. */
+const written = new Map<string, number>();
+
+async function read(file: string): Promise<WorkerClaim[]> {
+  const version = written.get(file);
+  let claims: WorkerClaim[] = [];
   try {
-    if (!existsSync(file)) return [];
-    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as WorkerClaim[]) : [];
+    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
+    if (Array.isArray(parsed)) claims = parsed as WorkerClaim[];
   } catch {
-    // A truncated or hand-edited registry is not worth failing activation over: the cost of
-    // treating it as empty is that one round of orphans survives, and the next spawn rewrites it.
-    return [];
+    // Missing, or a truncated or hand-edited registry: not worth failing activation over. The
+    // cost of treating it as empty is that one round of orphans survives, and the next spawn
+    // rewrites it.
   }
+  if (written.get(file) === version) cached.set(file, { claims, at: Date.now() });
+  return claims;
 }
 
 /**
  * Read-modify-write, atomically renamed into place. Two windows spawning in the same instant can
  * still lose one entry — the loser's worker then goes unreaped until it exits on its own, which is
  * the behaviour before this file existed. Locking would buy a rarer version of a recoverable miss.
+ * Within this host every change goes through `change`, one at a time per file, so two of its own
+ * never interleave.
  */
-function write(file: string, claims: WorkerClaim[]): void {
+async function write(file: string, claims: WorkerClaim[]): Promise<void> {
+  written.set(file, (written.get(file) ?? 0) + 1);
+  cached.set(file, { claims, at: Date.now() });
   try {
-    mkdirSync(dirname(file), { recursive: true });
+    await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(claims, null, 2));
-    renameSync(tmp, file);
+    await writeFile(tmp, JSON.stringify(claims, null, 2));
+    await rename(tmp, file);
   } catch {
     /* best-effort: the registry is an aid to cleanup, never a precondition for running work */
   }
+}
+
+const changing = new Map<string, Promise<unknown>>();
+
+/** Run one read-modify-write of `file` after every earlier one this host started on it. */
+function change<T>(file: string, edit: (claims: WorkerClaim[]) => Promise<T> | T): Promise<T> {
+  const next = (changing.get(file) ?? Promise.resolve()).then(async () => edit(await read(file)));
+  changing.set(file, next.catch(() => undefined));
+  return next;
+}
+
+const refreshing = new Set<string>();
+
+/** The last copy of `file` this host read or wrote, refreshed in the background (one read at a
+ *  time) once it is a second old. Empty until the first read lands. */
+function cachedClaims(file: string): WorkerClaim[] {
+  const copy = cached.get(file);
+  if ((!copy || Date.now() - copy.at >= LIVE_COMMANDS_MS) && !refreshing.has(file)) {
+    refreshing.add(file);
+    void read(file).finally(() => refreshing.delete(file));
+  }
+  return copy?.claims ?? [];
+}
+
+/** Read `file` now: the copy `aliveClaims` answers from is fresh once this settles. */
+export function loadClaims(file?: string): Promise<WorkerClaim[]> {
+  return read(file ?? registryPath());
 }
 
 /** Record a worker this host just spawned. */
 export function claimWorker(
   claim: Omit<WorkerClaim, 'instance' | 'startedAt'>,
   file?: string,
-): void {
+): Promise<void> {
   const path = file ?? registryPath();
-  const claims = read(path).filter(c => c.pid !== claim.pid);
-  claims.push({
-    ...claim,
-    instance: INSTANCE_ID,
-    host: process.pid,
-    startedAt: new Date().toISOString(),
-  });
-  write(path, claims);
+  return change(path, claims =>
+    write(path, [
+      ...claims.filter(c => c.pid !== claim.pid),
+      { ...claim, instance: INSTANCE_ID, host: process.pid, startedAt: new Date().toISOString() },
+    ]),
+  );
 }
 
 /** Does this claim belong to the folder `root`? A claim that names no root does — see `root`. */
@@ -216,17 +258,15 @@ export function workersElsewhere(
 }
 
 /** Drop a worker that has exited. */
-export function releaseWorker(pid: number, file?: string): void {
+export function releaseWorker(pid: number, file?: string): Promise<void> {
   const path = file ?? registryPath();
-  write(
-    path,
-    read(path).filter(c => c.pid !== pid),
-  );
+  return change(path, claims => write(path, claims.filter(c => c.pid !== pid)));
 }
 
-/** Everything the registry currently holds — for the log line and for tests. */
-export function listClaims(file?: string): WorkerClaim[] {
-  return read(file ?? registryPath());
+/** Everything the registry currently holds — for the log line and for tests. Queued behind this
+ *  host's pending changes, so it sees every claim and release already asked for. */
+export function listClaims(file?: string): Promise<WorkerClaim[]> {
+  return change(file ?? registryPath(), claims => claims);
 }
 
 function liveCommand(pid: number): string | undefined {
@@ -304,9 +344,9 @@ function hostedElsewhere(claim: WorkerClaim, alive: (pid: number) => boolean): b
  * alive and its worker is still on the task. Without this guard any other process running
  * `activate()` (a second window, a smoke script) released every live worker's task on the machine.
  */
-export function strandedHolds(deps: ReapDeps = {}): string[] {
+export async function strandedHolds(deps: ReapDeps = {}): Promise<string[]> {
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
-  return read(deps.file ?? registryPath())
+  return (await read(deps.file ?? registryPath()))
     .filter(claim => claim.instance !== INSTANCE_ID && !hostedElsewhere(claim, alive))
     .flatMap(claim => (claim.subject === undefined ? [] : [claim.subject]));
 }
@@ -329,8 +369,17 @@ export interface ReapResult {
  * Entries whose process is already gone and that no sweep here signalled are dropped without a
  * word: that is the normal case, a clean exit the owner never got to record.
  */
-export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): ReapResult {
+export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): Promise<ReapResult> {
   const path = deps.file ?? registryPath();
+  return change(path, claims => reapClaims(path, claims, deps, root));
+}
+
+async function reapClaims(
+  path: string,
+  claims: WorkerClaim[],
+  deps: ReapDeps,
+  root: string | undefined,
+): Promise<ReapResult> {
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
@@ -338,7 +387,7 @@ export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): ReapResu
   const kept: WorkerClaim[] = [];
   const signalled: WorkerClaim[] = [];
   const released: WorkerClaim[] = [];
-  for (const claim of read(path)) {
+  for (const claim of claims) {
     // `root` narrows it to one folder: a worker running in another folder is that folder's to
     // stop, and the board offers to open it instead.
     if (claim.instance === INSTANCE_ID || (root !== undefined && !inRoot(claim, root))) {
@@ -372,7 +421,7 @@ export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): ReapResu
     // A worker that refused the signal stays out of `kept` on purpose: the entry is foreign, and
     // the next activation re-reads the process table anyway. It is not this host's to own.
   }
-  write(path, kept);
+  await write(path, kept);
   return { signalled, released };
 }
 
@@ -383,13 +432,13 @@ export function reapForeignWorkers(deps: ReapDeps = {}, root?: string): ReapResu
  * signalled that is still winding down keeps its entry (`WorkerClaim.stoppedAt`), so its task is
  * left out of `stranded`: it is not free until a later sweep finds its pid gone.
  */
-export function reapOnReload(deps: ReapDeps = {}): {
+export async function reapOnReload(deps: ReapDeps = {}): Promise<{
   signalled: WorkerClaim[];
   stranded: string[];
-} {
-  const holds = strandedHolds(deps);
-  const { signalled } = reapForeignWorkers(deps);
-  const stillClaimed = new Set(read(deps.file ?? registryPath()).map(c => c.subject));
+}> {
+  const holds = await strandedHolds(deps);
+  const { signalled } = await reapForeignWorkers(deps);
+  const stillClaimed = new Set((await read(deps.file ?? registryPath())).map(c => c.subject));
   return { signalled, stranded: holds.filter(subject => !stillClaimed.has(subject)) };
 }
 
@@ -420,13 +469,17 @@ export interface AdoptedRun {
  * already signalled — adopting it would hand a lane a run the harness decided to end, and its end
  * would then be judged as a completed run.
  */
-export function adoptForeignWorkers(deps: ReapDeps = {}): AdoptedClaim[] {
+export function adoptForeignWorkers(deps: ReapDeps = {}): Promise<AdoptedClaim[]> {
   const path = deps.file ?? registryPath();
+  return change(path, claims => adoptClaims(path, claims, deps));
+}
+
+async function adoptClaims(path: string, found: WorkerClaim[], deps: ReapDeps): Promise<AdoptedClaim[]> {
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
 
   const adopted: AdoptedClaim[] = [];
-  const claims = read(path).map(claim => {
+  const claims = found.map(claim => {
     const { runDir } = claim;
     if (claim.instance === INSTANCE_ID || runDir === undefined) return claim;
     // Another live host's worker has a parent watching it — see `reapForeignWorkers`.
@@ -440,7 +493,7 @@ export function adoptForeignWorkers(deps: ReapDeps = {}): AdoptedClaim[] {
     adopted.push(taken);
     return taken;
   });
-  if (adopted.length > 0) write(path, claims);
+  if (adopted.length > 0) await write(path, claims);
   return adopted;
 }
 
@@ -456,15 +509,24 @@ export function adoptForeignWorkers(deps: ReapDeps = {}): AdoptedClaim[] {
  * its entry — `aliveClaims` is what the caller watches to know whether the machine is actually
  * quiet, and it is allowed to still say "not yet".
  */
-export function stopAllWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[] {
+export function stopAllWorkers(deps: ReapDeps = {}, root?: string): Promise<WorkerClaim[]> {
   const path = deps.file ?? registryPath();
+  return change(path, claims => stopClaims(path, claims, deps, root));
+}
+
+async function stopClaims(
+  path: string,
+  claims: WorkerClaim[],
+  deps: ReapDeps,
+  root: string | undefined,
+): Promise<WorkerClaim[]> {
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
 
   const kept: WorkerClaim[] = [];
   const stopped: WorkerClaim[] = [];
-  for (const claim of read(path)) {
+  for (const claim of claims) {
     // Another folder's worker is left alone — see `reapForeignWorkers`.
     if (root !== undefined && !inRoot(claim, root)) {
       kept.push(claim);
@@ -482,7 +544,7 @@ export function stopAllWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[
     const stopping = stillStopping(claim, alive);
     if (stopping) kept.push(stopping);
   }
-  write(path, kept);
+  await write(path, kept);
   return stopped;
 }
 
@@ -512,15 +574,29 @@ export function stopAllWorkers(deps: ReapDeps = {}, root?: string): WorkerClaim[
  * row and the task lane held the task as a spin — the workers had returned without a footprint
  * because they had been signalled, not because they did nothing.
  */
-export function stopWorkersFor(subject: string, role?: string, deps: ReapDeps = {}): WorkerClaim[] {
+export function stopWorkersFor(
+  subject: string,
+  role?: string,
+  deps: ReapDeps = {},
+): Promise<WorkerClaim[]> {
   const path = deps.file ?? registryPath();
+  return change(path, claims => stopSubject(path, claims, subject, role, deps));
+}
+
+async function stopSubject(
+  path: string,
+  claims: WorkerClaim[],
+  subject: string,
+  role: string | undefined,
+  deps: ReapDeps,
+): Promise<WorkerClaim[]> {
   const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
 
   const kept: WorkerClaim[] = [];
   const stopped: WorkerClaim[] = [];
-  for (const claim of read(path)) {
+  for (const claim of claims) {
     if (claim.subject !== subject || (role !== undefined && claim.role !== role)) {
       kept.push(claim);
       continue;
@@ -540,7 +616,7 @@ export function stopWorkersFor(subject: string, role?: string, deps: ReapDeps = 
     const stopping = stillStopping(claim, alive);
     if (stopping) kept.push(stopping);
   }
-  write(path, kept);
+  await write(path, kept);
   return stopped;
 }
 
@@ -639,7 +715,7 @@ export async function processSnapshot(
       timeout: 2000,
     })).stdout,
 ): Promise<Pick<ReapDeps, 'alive' | 'commandOf'>> {
-  const pids = registryPids(files);
+  const pids = await registryPids(files);
   const live = new Map<number, string>();
   let answered = true;
   if (pids.length > 0) {
@@ -660,9 +736,9 @@ export async function processSnapshot(
   return { alive: pid => commandOf(pid) !== undefined, commandOf };
 }
 
-function registryPids(files: string[]): number[] {
+async function registryPids(files: string[]): Promise<number[]> {
   const pids = new Set<number>();
-  for (const claim of files.flatMap(read)) {
+  for (const claim of (await Promise.all(files.map(read))).flat()) {
     pids.add(claim.pid);
     if (claim.host !== undefined) pids.add(claim.host);
   }
@@ -671,7 +747,7 @@ function registryPids(files: string[]): number[] {
 
 /** The workers the registry lists that are STILL running — what "are they gone yet?" reads. */
 export function aliveClaims(deps: ReapDeps = {}): WorkerClaim[] {
-  const claims = read(deps.file ?? registryPath());
+  const claims = cachedClaims(deps.file ?? registryPath());
   const live =
     deps.alive && deps.commandOf ? new Map() : liveCommands(claims);
   const alive = deps.alive ?? ((pid: number) => live.has(pid));

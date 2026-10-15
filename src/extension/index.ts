@@ -305,6 +305,7 @@ import {
   type AdoptedClaim,
   adoptForeignWorkers,
   aliveClaims,
+  loadClaims,
   inRoot,
   hostStateDir,
   INSTANCE_ID,
@@ -555,6 +556,9 @@ const OWNERSHIP_PROBES = { hostAlive: hostIsAlive, liveWorkersOf: liveWorkersOfH
  */
 async function turnOwnership(s: FolderSession): Promise<void> {
   let next: BoardOwnership;
+  // The rule counts each host's live workers from the registry copy `aliveClaims` reads: read it
+  // fresh first, so a turn before the first background read never counts them as none.
+  await loadClaims();
   try {
     const decision = ownershipStep(s.root, thisWindow(), OWNERSHIP_PROBES);
     next = { state: decision.state, detail: decision.detail };
@@ -752,7 +756,7 @@ async function stopWorkersNow(s: FolderSession): Promise<void> {
   s.stopping = true;
   try {
     await applyPaused(s, true);
-    const signalled = stopAllWorkers({}, s.root);
+    const signalled = await stopAllWorkers({}, s.root);
     adoptedWorkers?.drop(signalled.map(w => w.pid));
     for (const worker of signalled) {
       const line = `stopped the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} — you pressed Stop`;
@@ -823,7 +827,7 @@ async function unattendedClaims(s: FolderSession): Promise<string[]> {
  */
 async function stopOtherSessions(s: FolderSession): Promise<void> {
   const held: string[] = [];
-  const { signalled, released } = reapForeignWorkers({}, s.root);
+  const { signalled, released } = await reapForeignWorkers({}, s.root);
   adoptedWorkers?.drop(signalled.map(w => w.pid));
   // Only the workers that are GONE free their tasks. One still winding down keeps its claim, and
   // with it its task, until a later sweep finds its pid gone.
@@ -1092,12 +1096,12 @@ function activateOwn(context: vscode.ExtensionContext): void {
  * every open folder gets its opening switch. Their held tasks are released in the folder the first
  * attach would have used — it ran before the sweep, with nothing to release yet.
  */
-function sweepPreviousWindow(
+async function sweepPreviousWindow(
   processes: Pick<ReapDeps, 'alive' | 'commandOf'>,
   workers: AdoptedWorkers,
-): void {
+): Promise<void> {
   try {
-    const adopted = adoptForeignWorkers(processes);
+    const adopted = await adoptForeignWorkers(processes);
     for (const worker of adopted) {
       log(
         `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} in ${worker.root ?? 'its folder'} left running by a previous window`,
@@ -1105,14 +1109,14 @@ function sweepPreviousWindow(
     }
     // A worker the reap signalled that is still winding down keeps its claim, and its task stays
     // held until a later sweep finds its pid gone — the task lane's live-worker guard sees it meanwhile.
-    const reload = reapOnReload(processes);
+    const reload = await reapOnReload(processes);
     strandedSubjects = reload.stranded;
     const orphans = reload.signalled.map(
       orphan =>
         `stopped an orphaned ${orphan.role} worker (pid ${orphan.pid}) left running by a previous window`,
     );
     for (const line of orphans) log(line);
-    for (const judge of reapOrphanedJudges(processes)) {
+    for (const judge of await reapOrphanedJudges(processes)) {
       log(`stopped an orphaned judge (pid ${judge.pid}) left running by a previous window`);
     }
     workers.adopt(adopted);
@@ -2595,7 +2599,7 @@ async function switchAtProgressLog(
   const line = `the task lane is stopping ${from} after its progress log: ${to.profile.name} (${to.model}) takes over and continues the same session from that log`;
   log(`session limit [task] ${line}`);
   s.activity.record({ kind: 'lane', lane: 'task', taskId: shortTaskId(run.taskId), text: line });
-  stopWorkersFor(run.taskId, 'task');
+  void stopWorkersFor(run.taskId, 'task');
 }
 
 /**
@@ -3753,7 +3757,7 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
     // The message left the queue, so its last triage step landed — SIGTERM the worker's group
     // before it spends a closing summary turn. Silent, same ruling as the task lane's `stopWorker`.
     stopWorker: message => {
-      stopWorkersFor(String(message.id), 'triage');
+      void stopWorkersFor(String(message.id), 'triage');
     },
     // The lane's own `skipped` wording is a guess about configuration; when the host knows the
     // real reason (an account out of budget until a stated time) it answers instead.
@@ -3891,7 +3895,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     stopWorker: task => {
       // Scoped to THIS lane's role: a validator may legitimately be running on the same task id,
       // and it answers to the validate lane's own claim, not to this one.
-      stopWorkersFor(String(task.id), 'task');
+      void stopWorkersFor(String(task.id), 'task');
     },
     // The lane's own `skipped` wording is a guess about configuration; when the host knows the
     // real reason (an account out of budget until a stated time) it answers instead.
@@ -4115,7 +4119,7 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
     // as silent, for the same ruling: the verdict is the event, not the process ending after it.
     stopWorker: taskId => {
       // Scoped to THIS lane's role — the task worker on the same id is not this lane's to stop.
-      stopWorkersFor(taskId, 'validate');
+      void stopWorkersFor(taskId, 'validate');
     },
   });
   // See the twins: created always, started only when the user's switch is on.
@@ -4380,7 +4384,7 @@ async function runFindingsIntent(intent: FindingsIntent): Promise<void> {
   await runGuide(['step', findingsPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
   // An edit takes an approved finding off the triage run reading it; that run read the old words.
   if (intent.type === 'editFinding') {
-    for (const worker of stopWorkersFor(`message:${intent.findingId}`, 'triage')) {
+    for (const worker of await stopWorkersFor(`message:${intent.findingId}`, 'triage')) {
       log(`stopped the triage worker (pid ${worker.pid}) on msg:${intent.findingId} — you changed it`);
     }
   }
@@ -4396,7 +4400,7 @@ async function runFindingsIntent(intent: FindingsIntent): Promise<void> {
 async function runInboxIntent(intent: InboxIntent): Promise<void> {
   await runGuide(['step', inboxPayload(intent)], { timeoutMs: 30_000, caller: 'user' });
   if (intent.type !== 'releaseMessage') {
-    for (const worker of stopWorkersFor(`message:${intent.messageId}`, 'triage')) {
+    for (const worker of await stopWorkersFor(`message:${intent.messageId}`, 'triage')) {
       log(
         `stopped the triage worker (pid ${worker.pid}) on msg:${intent.messageId} — you changed it`,
       );
@@ -4641,7 +4645,7 @@ async function moveToFolder(subject: { task: string } | { message: string }): Pr
   });
   // The page took any message a triage run was reading off that run; its worker stops here.
   for (const [, messageId] of moved.matchAll(/^ {2}msg:(\S+)/gm)) {
-    for (const worker of stopWorkersFor(`message:${messageId}`, 'triage')) {
+    for (const worker of await stopWorkersFor(`message:${messageId}`, 'triage')) {
       log(`stopped the triage worker (pid ${worker.pid}) on msg:${messageId} — you moved it`);
     }
   }
@@ -6054,7 +6058,7 @@ export async function deactivate(): Promise<void> {
   deferWakes.clear();
   resetActivityHistory();
   resetAgents();
-  stopJudges();
+  await stopJudges();
   stopMcpHub();
   disposeGuide();
 }
