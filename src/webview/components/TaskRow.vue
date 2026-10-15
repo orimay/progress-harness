@@ -863,13 +863,19 @@
     return props.task.held && raw === 'open' ? 'blocked' : raw;
   });
 
-  /** What holds a `held` row and why, split so the id can be set in mono. */
+  /** What holds a `held` row and why. Another task's hold paints as a link to that task, its title
+   *  clamped (msg:z7k2dnn10yh11sanx4ds): the full title in running text ran for lines. The id and
+   *  the why move into the link's tooltip; the spoken line keeps all of it. */
   const heldLine = computed(() => {
     const by = props.task.held ? props.task.heldBy : undefined;
     if (!by) return undefined;
-    if (by.via === 'self') return { lead: `Blocked: ${by.why}`, id: '', rest: '' };
+    if (by.via === 'self') return { lead: `Blocked: ${by.why}`, spoken: `Blocked: ${by.why}` };
     const what = by.via === 'ancestor' ? 'parent' : by.via;
-    return { lead: `Blocked on ${what} `, id: by.id, rest: ` ${by.summary} — ${by.why}` };
+    return {
+      lead: `Blocked on ${what}`,
+      spoken: `Blocked on ${what} ${by.id} ${by.summary} — ${by.why}`,
+      link: { id: by.id, summary: by.summary, title: `${by.summary} (${by.id}) — ${by.why}. Press to open it.` },
+    };
   });
 
   const headerLabel = computed(() => {
@@ -880,7 +886,7 @@
         props.task.origin === 'user' ? 'From your message' : 'From Harness',
       );
     for (const relation of relations.value) said.push(relation.spoken);
-    if (heldLine.value) said.push(`${heldLine.value.lead}${heldLine.value.id}${heldLine.value.rest}`);
+    if (heldLine.value) said.push(heldLine.value.spoken);
     if (!open.value && facetsSpoken.value) said.push(facetsSpoken.value);
     return said.join('. ');
   });
@@ -956,8 +962,10 @@
       // `mb-2`, not `pb-2`: the clamp clips at the padding edge, so bottom padding showed the
       // top half of a third line (msg:us2mik8n6n16vlt76bu6).
       title: 'px-3 mb-2 -mt-1 break-words text-sm font-semibold text-zinc-100',
-      held: `px-3 mb-2 -mt-1 break-words text-xs ${STATUS_TEXT.blocked}`,
-      heldId: 'font-mono',
+      held: `flex items-baseline gap-1 px-3 mb-2 -mt-1 break-words text-xs ${STATUS_TEXT.blocked}`,
+      heldLead: 'shrink-0 whitespace-nowrap',
+      // `relative z-[1]`: above the header button's stretched `::after`, or a click opens the row.
+      heldLink: 'relative z-[1] min-w-0 line-clamp-2 text-left text-sky-300 hover:underline cursor-pointer',
       id: 'shrink-0 text-[10px] text-zinc-450 font-mono',
       origin: 'shrink-0 text-[9px] leading-none',
       // 16px BETWEEN SECTIONS against 6px from a label to the text it names. The two used to be
@@ -1434,11 +1442,14 @@
       <div
         v-if="heldLine"
         :class="ui.held()"
-        >{{ heldLine.lead }}<span
-          v-if="heldLine.id"
-          :class="ui.heldId()"
-          >{{ heldLine.id }}</span
-        >{{ heldLine.rest }}</div
+        ><span :class="heldLine.link ? ui.heldLead() : undefined">{{ heldLine.lead }}</span><button
+          v-if="heldLine.link"
+          type="button"
+          :class="ui.heldLink()"
+          :title="heldLine.link.title"
+          :aria-label="`Open blocking task: ${heldLine.link.summary}`"
+          @click="openTask(heldLine.link.id)"
+        >{{ heldLine.link.summary }}</button></div
       >
     </div>
 

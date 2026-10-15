@@ -415,7 +415,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // (`nav.ts`).
   // Folding a branch is view state kept in the tab: nothing crosses to the host.
   'TaskFamily.vue': ['toggle(family)'],
-  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)', 'openTask(link.id)'],
+  'TaskRow.vue': ['toggle', 'showFile(file)', 'cancelEdit', 'openTask(rel.id)', 'openTask(link.id)', 'openTask(heldLine.link.id)'],
   // Folding a section of an open task card: a view setting, nothing is sent.
   'CollapsibleSection.vue': ['open = !open'],
   // Opening and closing an untriaged message's words for editing. Save is the write, and reports
