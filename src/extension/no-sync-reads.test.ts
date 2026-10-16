@@ -29,4 +29,14 @@ describe('sync file reads on the host thread', () => {
     const left = syncReads('agent-runtime.ts');
     expect(left.filter(l => !/openSync\((briefFile|stdoutFile|stderrFile), '[ra]'\)/.test(l))).toEqual([]);
   });
+
+  // MEASURED 2026-10-16 (harness.log line 9477): `readFileSync` of the schema lock took 224 ms at
+  // startup. The connect path's lock and holder files go through `fs/promises` too.
+  it.each(['withSchemaLock', 'withDaemonLock', 'rememberedHolderServes'])('none in the tracker connect: %s', name => {
+    const source = readFileSync(join(__dirname, '../tracker/db/daemon.ts'), 'utf8');
+    const start = source.search(new RegExp(`function ${name}\\b`));
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf('\n}\n', start));
+    expect(body.split('\n').filter(l => /\b\w+Sync\(/.test(l))).toEqual([]);
+  });
 });

@@ -9,6 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -798,7 +799,7 @@ export async function rememberedHolderServes(
   let pid: number;
   let heldPort: number;
   try {
-    [pid, heldPort] = readFileSync(holderPath(root), 'utf8').trim().split(/\s+/).map(Number);
+    [pid, heldPort] = (await readFile(holderPath(root), 'utf8')).trim().split(/\s+/).map(Number);
   } catch {
     return false;
   }
@@ -1140,7 +1141,7 @@ async function withDaemonLock(
 
   while (!held && Date.now() < ceiling) {
     try {
-      writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
+      await writeFile(lockPath, String(process.pid), { flag: 'wx' });
       held = true;
       break;
     } catch {
@@ -1152,7 +1153,7 @@ async function withDaemonLock(
 
     let owner = '';
     try {
-      owner = readFileSync(lockPath, 'utf8').trim();
+      owner = (await readFile(lockPath, 'utf8')).trim();
     } catch {
       continue; // released between our failed claim and this read — try to claim it again
     }
@@ -1162,7 +1163,7 @@ async function withDaemonLock(
       // lock a LIVE successor just wrote; a genuinely stale lock still reads the same twice.
       if (seenDeadOwner === owner) {
         try {
-          unlinkSync(lockPath);
+          await unlink(lockPath);
         } catch {
           // someone else stole it first — just loop
         }
@@ -1179,7 +1180,7 @@ async function withDaemonLock(
   } finally {
     if (held) {
       try {
-        unlinkSync(lockPath);
+        await unlink(lockPath);
       } catch {
         // already gone — nothing to release
       }
@@ -1248,12 +1249,12 @@ async function withSchemaLock<T>(root: string, run: () => Promise<T>): Promise<T
     try {
       // 'wx' fails if the file exists, so claiming is one atomic step — a read-then-write check
       // would hand the lock to two processes that both looked at the same instant.
-      writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
+      await writeFile(lockPath, String(process.pid), { flag: 'wx' });
       held = true;
     } catch {
       let owner = NaN;
       try {
-        owner = Number(readFileSync(lockPath, 'utf8').trim());
+        owner = Number((await readFile(lockPath, 'utf8')).trim());
       } catch {
         continue; // released between our failed claim and this read — try to claim it again
       }
@@ -1265,7 +1266,7 @@ async function withSchemaLock<T>(root: string, run: () => Promise<T>): Promise<T
       }
       if (!Number.isInteger(owner) || !isPidAlive(owner)) {
         try {
-          unlinkSync(lockPath); // holder died mid-batch; the DB is fine, the file is litter
+          await unlink(lockPath); // holder died mid-batch; the DB is fine, the file is litter
         } catch {
           // someone else reclaimed it first — fine, loop and wait for them instead
         }
@@ -1279,7 +1280,7 @@ async function withSchemaLock<T>(root: string, run: () => Promise<T>): Promise<T
   } finally {
     if (held) {
       try {
-        if (readFileSync(lockPath, 'utf8').trim() === String(process.pid)) unlinkSync(lockPath);
+        if ((await readFile(lockPath, 'utf8')).trim() === String(process.pid)) await unlink(lockPath);
       } catch {
         // already stolen or gone — nothing of ours to release
       }
