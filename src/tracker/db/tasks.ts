@@ -2460,11 +2460,22 @@ export async function activeTask(db: Surreal): Promise<null | TaskRecord> {
  * prune `nextLeaf` applies, for the pool that walk never looks at: the `in_progress` rows a lane
  * RESUMES. Left out, a task claimed and then made to wait was resumed into the same wait over and
  * over (5y177wy0vk6un9dl8dh1, 2026-10-01: 59 dispatches on 7 open dependencies).
+ *
+ * A task with a pending child (`pendingChildren`, the `complete` gate) is left out for the same
+ * reason: its child is served first, and resumed before it the worker can only find completion
+ * refused and exit (rwfykwav9pat3r0cbp6l, 2026-10-16). `nextLeaf` still walks into its children.
  */
 export async function withoutBlocked(db: Surreal, tasks: TaskRecord[]): Promise<TaskRecord[]> {
-  if (!tasks.some(t => (t.blocked_by ?? []).length > 0)) return tasks;
-  const byId = indexById(await withBlockers(db, tasks));
-  return tasks.filter(t => !isBlocked(t, byId));
+  if (tasks.length === 0) return tasks;
+  const [children] = await db.query<[TaskRecord[]]>(
+    'SELECT * OMIT embedding FROM task WHERE parent IN $ids',
+    { ids: tasks.map(t => t.id) },
+  );
+  const waiting = new Set(pendingChildren(children ?? []).map(parentKey));
+  const free = tasks.filter(t => !waiting.has(t.id.toString()));
+  if (!free.some(t => (t.blocked_by ?? []).length > 0)) return free;
+  const byId = indexById(await withBlockers(db, free));
+  return free.filter(t => !isBlocked(t, byId));
 }
 
 /** `activeTask` as the router RESUMES it: an in-progress task still waiting on its dependencies is

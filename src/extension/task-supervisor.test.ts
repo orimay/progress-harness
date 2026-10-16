@@ -1476,6 +1476,49 @@ describe('a blocked in-progress task is never resumed', () => {
   });
 });
 
+describe('an in-progress task with a pending child is never resumed', () => {
+  // rwfykwav9pat3r0cbp6l, 2026-10-16: released in progress with only `complete` left while its
+  // child was open; the worker could only find completion refused and exit, an empty run.
+  it('serves the open child first, then resumes the parent once the child lands', async () => {
+    const parent = await insertTask(
+      db,
+      { title: 'only complete left', summary: 'parent', state: 'in_progress' },
+      NO_EMBED,
+    );
+    const child = await insertTask(
+      db,
+      { title: 'still to do', summary: 'child', parent: parent.id },
+      NO_EMBED,
+    );
+    const rec = recorder();
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn: rec.spawn });
+    sup.start();
+    await until(() => rec.seen.length >= 1);
+    expect(rec.seen[0]).toBe(String(child.id));
+    await until(() => rec.seen.length === 2);
+    expect(rec.seen).toEqual([String(child.id), String(parent.id)]);
+    await sup.stop();
+  });
+
+  it('is not resumed by the tracker router either, while the child is open or validating', async () => {
+    const parent = await insertTask(
+      db,
+      { title: 'only complete left', summary: 'parent', state: 'in_progress' },
+      NO_EMBED,
+    );
+    const child = await insertTask(
+      db,
+      { title: 'still to do', summary: 'child', parent: parent.id },
+      NO_EMBED,
+    );
+    expect(await resumableTask(db)).toBeNull();
+    await updateTaskFields(db, child.id, { state: 'validating' }, NO_EMBED);
+    expect(await resumableTask(db)).toBeNull();
+    await updateTaskFields(db, child.id, { state: 'done' }, NO_EMBED);
+    expect((await resumableTask(db))?.title).toBe('only complete left');
+  });
+});
+
 describe('one task is dispatched at most a set number of times per hour', () => {
   it('stops re-dispatching a task that keeps coming back, and serves the rest', async () => {
     const stuck = await insertTask(
