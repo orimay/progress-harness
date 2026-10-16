@@ -197,3 +197,31 @@ describe("a validator's read-only proof", () => {
     expect(refused.out).toMatch(/grep|test -nt|cmp/);
   });
 });
+
+/**
+ * MEASURED 2026-10-16: "test seen failing first" went to the user as a question 7
+ * times on one task. A past red step is a fact in history: reads of the fix commit's parent prove it.
+ */
+describe('a refused validator verdict on a past red step', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  it('names the pre-fix revision read, not a question', async () => {
+    const { sid } = await validatingTask(db);
+    const refused = await step(db, verdict(sid));
+    expect(refused.out).toContain('git show <c>^:');
+  });
+});

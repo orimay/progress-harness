@@ -955,6 +955,10 @@ async function briefText(
           // to the user as a confirm question — a user who never saw the task. A read that fails
           // when the fact is false, run in YOUR check, is proof now; the user gets only a look.
           'YOUR entry needs command that runs in YOUR "check" — "looked at it" = refused. Fact on disk (log line, file holds/lacks X, installed bundle newer than source)? Read that FAILS when false is proof: `grep -q`, `! grep -q`, `test <a> -nt <b>`, `cmp` in "check" — never question. Code behaviour? Run test, not grep.',
+          // Task rvy9n157h0s72mfustkg, 2026-10-16: validators could not re-run a past red step and
+          // asked the user (one task: 7 questions). A pre-fix file swapped into the
+          // shared tree was committed by another lane as a leftover.
+          'Past red step ("test seen failing first")? Fact in history — read fix commit <c>\'s parent: target line in pre-fix source `git show <c>^:<path> | grep -q \'<old line>\'`; test absent before, present now `! git show <c>^:<test> | grep -q \'<test name>\'` and `grep -q \'<test name>\' <test>`; run test for green. Never put pre-fix file back in working copy to re-run red — other lanes commit it.',
           'confirmAcs question ONLY when no command can exist — look on screen, wording taste: {"page":"question","task":"<id>","confirmAcs":[N],"ask":"<what you checked, what you saw — confirm?>",...} — user answers, task comes back to you. Never "do you accept this proof?" — you are judge: pass or reject.',
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`

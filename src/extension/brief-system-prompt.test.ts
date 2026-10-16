@@ -143,3 +143,23 @@ describe('every complete sample in the worker brief is a completion the tracker 
     }
   });
 });
+
+/**
+ * A validator cannot re-run a past red step: it may not edit files. MEASURED 2026-10-16
+ *: with no recipe, validators asked the user "was the test seen failing first?"
+ * 7 times on one task, and a pre-fix file swapped into the shared tree was committed by another lane.
+ * The brief names reads of the fix commit's parent, and forbids the swap.
+ */
+describe('a validator proves a past red step by reading the pre-fix revision', () => {
+  it('names reads of <c>^ that fail when false, and forbids swapping the old file back', async () => {
+    const { system } = await spawn(claude, 'validate', 'task:eee555');
+    expect(system).toContain("git show <c>^:<path> | grep -q");
+    expect(system).toContain("! git show <c>^:<test> | grep -q");
+    expect(system).toMatch(/never .*pre-fix file.*working/i);
+  });
+
+  it('stays out of the task worker brief', async () => {
+    const { system } = await spawn(claude, 'task', 'task:fff666');
+    expect(system).not.toContain('git show <c>^');
+  });
+});

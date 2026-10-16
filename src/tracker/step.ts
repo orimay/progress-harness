@@ -7313,6 +7313,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
 ` +
           `Fact on disk (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof: \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question.
 ` +
+          `Past red step ("test seen failing first")? Read fix commit <c>'s parent: \`git show <c>^:<path> | grep -q '<old line>'\`, \`! git show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
+` +
           `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +
           `No command can exist (look on screen, wording)? Ask user to confirm, task waits for answer and comes back to you: ` +
