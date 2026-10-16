@@ -58,10 +58,16 @@ function branchKeys(cmd: string): string[] {
  * `complete` — and it is a command that can fail and runs the work. Anything else (a file read, a
  * screen looked at, a test runner named but not run, a subtask's word) is judgement: true or not,
  * no machine stood behind it. The board shows it as such, and a validator reads it.
+ *
+ * `readsProve`: the VALIDATOR's own verdict. A read that can fail (`grep -q`, `test a -nt b`,
+ * `cmp`) and ran in its check is proof there: the weak-check rule guards against a builder grading
+ * text it wrote, and the validator did not write it. Without this, a criterion that is a fact on
+ * disk (a log line, a file free of X, a bundle newer than its source) had no proof but the user's
+ * eye, and the validator asked a user who never saw the task (msg yd4roqgm).
  */
-export function acProof(checked: string | undefined, ran: string): string | undefined {
+export function acProof(checked: string | undefined, ran: string, readsProve = false): string | undefined {
   if (checked === undefined || isNoOpCheck(checked)) return 'rests on judgement, not on command that can fail';
-  if (isWeakCheck(checked)) return 'checked by command that only reads text, not one that runs the work';
+  if (!readsProve && isWeakCheck(checked)) return 'checked by command that only reads text, not one that runs the work';
   const ranBranches = new Set(branchKeys(ran));
   if (!branchKeys(checked).every(b => ranBranches.has(b)))
     return 'is not a command that ran in this check';

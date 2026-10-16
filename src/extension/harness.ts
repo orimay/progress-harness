@@ -951,11 +951,15 @@ async function briefText(
           'Receipt says "judgement only" on criterion, or "Not checked by machine: ..."? No machine proved it — check that one hardest, by running the work, not by reading it.',
           // msg 1iiri14g: a validator's own judgement-only entry is refused. Proof is a command in
           // its check, or the user's answer to a confirm question.
-          'YOUR entry needs command that runs in YOUR "check" — read/grep/"looked at it" = refused. No command can exist (look on screen, wording)? {"page":"question","task":"<id>","confirmAcs":[N],"ask":"<what you checked, what you saw — confirm?>",...} — user answers, task comes back to you.',
+          // msg yd4roqgm: "read/grep = refused" sent every log line, file fact and bundle timestamp
+          // to the user as a confirm question — a user who never saw the task. A read that fails
+          // when the fact is false, run in YOUR check, is proof now; the user gets only a look.
+          'YOUR entry needs command that runs in YOUR "check" — "looked at it" = refused. Fact on disk (log line, file holds/lacks X, installed bundle newer than source)? Read that FAILS when false is proof: `grep -q`, `! grep -q`, `test <a> -nt <b>`, `cmp` in "check" — never question. Code behaviour? Run test, not grep.',
+          'confirmAcs question ONLY when no command can exist — look on screen, wording taste: {"page":"question","task":"<id>","confirmAcs":[N],"ask":"<what you checked, what you saw — confirm?>",...} — user answers, task comes back to you. Never "do you accept this proof?" — you are judge: pass or reject.',
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
           // refuses under HARNESS_WORKER=validate; this line saves the round trip.
-          'NO BUILD THAT INSTALLS: never run `npm run build` in progress-harness (it syncs installed extension the user runs) — refused for validators. Read, test, typecheck only.',
+          'NO BUILD THAT INSTALLS: never run `npm run build` in progress-harness (it syncs installed extension the user runs) — refused for validators. Read, test, typecheck only. Criterion says bundle rebuilt? `test ~/.vscode/extensions/local.progress-harness-0.1.0/dist/<file> -nt <changed src file>` in "check" proves it.',
           // Same analysis: a validator saw a test fail, could not reproduce it, and passed calling
           // it "a flake". `complete` on a validating task refuses that word without a logged reason.
           'Test failed, then passed on re-run? Not a pass by itself. Call it flake ONLY with reason logged first — {"page":"progress","task":"<id>","text":"[finding] flake: <test> — <why not this task: fails on parent commit too / N re-runs, which failed>"}. Cannot say why = reject.',

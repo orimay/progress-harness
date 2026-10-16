@@ -7294,20 +7294,24 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // msg 1iiri14g: a judgement-only answer from the validator moved the task to done like a proven
   // one. Each criterion it answers needs a command that runs in its check; one no command can prove
   // (a look, a wording) goes to the user, and only their answer to that confirm question lets it pass.
+  // msg yd4roqgm: a read that can fail, run in the validator's own check, is such a command — else
+  // every log line, file fact and bundle timestamp was asked of a user who never saw the task.
   const confirmedBy = new Map<number, TaskQuestion>();
   for (const q of task.questions ?? [])
     if (q.answer && !q.answer_retracted_to) for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(
-      v => !confirmedBy.has(v.ac) && acProof(v.checked, state.check ?? '') !== undefined,
+      v => !confirmedBy.has(v.ac) && acProof(v.checked, state.check ?? '', true) !== undefined,
     );
     if (unproven.length > 0) {
       const ns = unproven.map(v => v.ac).sort((a, b) => a - b);
       return promptError(
         { ...acEcho, check: state.check },
-        `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '')})`).join(', ')}. ` +
+        `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '', true)})`).join(', ')}. ` +
           'Validator verdict needs each criterion proven by command that runs in its "check".',
         `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
+` +
+          `Fact on disk (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof: \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question.
 ` +
           `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +

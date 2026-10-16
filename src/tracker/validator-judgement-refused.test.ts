@@ -1,5 +1,5 @@
 import type { Surreal } from 'surrealdb';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -134,5 +134,66 @@ describe("a validator's judgement-only verdict", () => {
     const refused = await step(db, { page: 'question', task: sid, confirmAcs: [1], ask: 'Confirm?', verify: 'x', summary: 'Confirm it' });
     expect(refused.out).toContain('not validating');
     expect((await readTask(db, task)).questions ?? []).toHaveLength(0);
+  });
+});
+
+/**
+ * A fact on disk (a log line, a file that has no X, a bundle newer than its source) has no command
+ * that "runs the work": a read that can fail IS its proof. Run by the validator in its own check,
+ * that read is independent of the builder, so it passes — no confirm question to a user who never
+ * saw the task. A read the check did not run is still judgement.
+ */
+describe("a validator's read-only proof", () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  const file = join(ROOT, 'startup.log');
+  const READ = `grep -q "own blocks max 95 ms" ${file}`;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    writeFileSync(file, 'STARTUP own blocks max 95 ms\n');
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  const readVerdict = (sid: string, check: string): unknown => ({
+    page: 'complete',
+    task: sid,
+    evidence: 're-ran the command, grepped the startup log',
+    check,
+    acChecks: [
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
+      { ac: 2, checked: READ, result: 'exit 0, line found' },
+    ],
+  });
+
+  it('passes when the read ran in its check, with no question parked', async () => {
+    const { task, sid } = await validatingTask(db);
+    const passed = await step(db, readVerdict(sid, `${CHECK} && ${READ}`));
+    expect(passed.out).not.toContain('confirmAcs');
+    expect(passed.code).toBe(0);
+    const done = await readTask(db, task);
+    expect(done.state).toBe('done');
+    expect(done.questions ?? []).toHaveLength(0);
+  });
+
+  it('is refused when the read is named but did not run in its check', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, readVerdict(sid, CHECK));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('offers the confirm question only for a look or a wording, not for a fact a read can prove', async () => {
+    const { sid } = await validatingTask(db);
+    const refused = await step(db, verdict(sid));
+    expect(refused.out).toMatch(/grep|test -nt|cmp/);
   });
 });
