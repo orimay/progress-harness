@@ -114,6 +114,57 @@ describe('a run whose account runs out is stopped the moment its CLI says so', (
   });
 });
 
+/**
+ * A TRIAGE RUN ON A MODEL THE CLI NO LONGER HAS — user report, 2026-10-17: "worker triage done
+ * (1s)", the message "has come back unprocessed 2×". opencode's log showed the session created and
+ * never reaching `loop step=0`; `opencode run --print-logs -m opencode/muse-spark-1.3-contributor-free`
+ * prints the lines below on stderr, `Unexpected server error` on stdout, and exits 1 at once.
+ * The run must hand back a `gone` cap, so the lane reroutes instead of counting the message.
+ */
+describe('a triage run on a model opencode dropped', () => {
+  const GONE = [
+    'timestamp=2026-10-17T09:00:21.601Z level=ERROR run=9d6ef90e message="share subscriber failed" type=message.updated cause="Cause([Fail(ProviderModelNotFoundError: Model not found: opencode/muse-spark-1.3-contributor-free. Did you mean: beam-free, deepseek-v4.1-flash-free, glm-5.3-flash-free?)])"',
+    'timestamp=2026-10-17T09:00:21.624Z level=ERROR run=9d6ef90e message=failed ref=err_91eb1f07 error="ProviderModelNotFoundError: Model not found: opencode/muse-spark-1.3-contributor-free. Did you mean: beam-free, deepseek-v4.1-flash-free, glm-5.3-flash-free?"',
+  ];
+
+  /** The CLI as measured: stderr lines, the bare server error on stdout, exit 1 — no sleep. */
+  function dyingOpencode(stderrLines: string[]): string {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-oc-gone-'));
+    const stub = join(dir, 'opencode');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        ...stderrLines.map(l => `printf '%s\\n' '${l.replace(/'/g, "'\\''")}' >&2`),
+        `printf '%s\\n' '{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}'`,
+        'exit 1',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    return dir;
+  }
+
+  const triage = { role: 'triage' as const, model: 'opencode/muse-spark-1.3-contributor-free' };
+
+  it('hands back a gone cap even though the CLI exits within the first poll', async () => {
+    const out = await withPath(dyingOpencode(GONE), () => planWorker(briefOf(triage))());
+    expect(out.limit?.kind).toBe('gone');
+    expect(out.limit?.raw).toContain('muse-spark-1.3-contributor-free');
+  }, 20_000);
+
+  it('reads the cap off the second line alone', async () => {
+    const out = await withPath(dyingOpencode([GONE[1]!]), () => planWorker(briefOf(triage))());
+    expect(out.limit?.kind).toBe('gone');
+  }, 20_000);
+
+  it('hands back no cap for a run that dies on the bare server error alone', async () => {
+    const out = await withPath(dyingOpencode(['level=INFO message=bootstrapping']), () =>
+      planWorker(briefOf(triage))(),
+    );
+    expect(out.limit).toBeUndefined();
+  }, 20_000);
+});
+
 describe('the judge is not left sitting on an exhausted model', () => {
   it('rejects at once, with the cap attached, when its CLI prints one and hangs', async () => {
     const dir = stubOpencode([OPENCODE_CAP_LINE], 120);
