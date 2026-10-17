@@ -115,6 +115,9 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp; opensLine?: true }[] = [
   // `level=ERROR` log line names the cause. Held like a cap: the lanes step past it, and the
   // 15-minute re-ask notices a model that comes back.
   { kind: 'gone', re: /\bProviderModelNotFoundError: Model not found\b/ },
+  // The claude CLI's line for the same fact, MEASURED 2026-10-17: `claude -p --model
+  // claude-nonexistent-9` exits 1 with it as its whole stdout.
+  { kind: 'gone', re: /There(?:'|’)s an issue with the selected model\b/, opensLine: true },
 ];
 
 /** `resets_at` as the API reports it: unix seconds (or ms, which is why the width is measured). */
@@ -406,7 +409,8 @@ export interface LimitHold {
   noted?: number;
   /**
    * The backend's caps span models (`AgentBackend.capsSpanModels`), so this hold is the account's
-   * budget and holds its other models too — except a weekly cap, which a model may have of its own.
+   * budget and holds its other models too — except a weekly cap, which a model may have of its own,
+   * and a model the CLI does not have (`gone`).
    * User report, 2026-10-01: opus was held on `claude:personal` while the triage and validate lanes
    * ran sonnet on it, and Claude Opus 5.5 and Sonnet 5.5 share one limit.
    */
@@ -415,7 +419,12 @@ export interface LimitHold {
 
 /** Whether this hold stops `model` on its profile. */
 export function holdStops(hold: LimitHold, model?: string): boolean {
-  return !hold.model || hold.model === model || (hold.spansModels === true && hold.limit.kind !== 'weekly');
+  return !hold.model || hold.model === model || (hold.spansModels === true && !ownToModel(hold.limit.kind));
+}
+
+/** A hold kind that is one model's, even on a backend whose caps span models. */
+function ownToModel(kind: LimitKind): boolean {
+  return kind === 'weekly' || kind === 'gone';
 }
 
 /**
@@ -570,7 +579,7 @@ export function clearSessionLimit(profile: string, model?: string): void {
  * usage panel had it at 16% of its session. The hold was on sonnet, read off a finished worker's
  * prose. A reply is the provider's own answer to "is this account capped", so it outranks any
  * sentence read earlier: the account-wide hold and the hold on the run's own model go, and — when
- * the backend's caps span models — so do the other models' holds, except weekly ones.
+ * the backend's caps span models — so do the other models' holds, except weekly and `gone` ones.
  *
  * Only holds last read BEFORE `repliedAt`: a reply that left the provider before the cap did
  * proves nothing about it.
@@ -588,7 +597,7 @@ export function accountAnswered(opts: {
     const disproved =
       !hold.model ||
       hold.model === opts.model ||
-      (opts.capsSpanModels === true && hold.limit.kind !== 'weekly');
+      (opts.capsSpanModels === true && !ownToModel(hold.limit.kind));
     if (!disproved) continue;
     holds.delete(key);
     cleared = true;

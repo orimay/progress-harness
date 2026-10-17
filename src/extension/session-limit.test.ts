@@ -1242,6 +1242,48 @@ describe('an opencode model that no longer exists', () => {
   });
 });
 
+describe('a claude model the CLI does not have', () => {
+  // MEASURED 2026-10-17: `claude -p --model claude-nonexistent-9 hi` exits 1 with this as stdout.
+  const GONE_LINE =
+    "There's an issue with the selected model (claude-nonexistent-9). It may not exist or you may not have access to it. Run --model to pick a different model.";
+  const now = 1_700_000_000_000;
+
+  it("is read off the failed run's stdout as a hold of its own kind", () => {
+    const limit = limitInStdout(`${GONE_LINE}\n`, { backend: 'claude', code: 1 }, now);
+    expect(limit?.kind).toBe('gone');
+    expect(limit?.raw).toContain('claude-nonexistent-9');
+  });
+
+  it('is not read off an answer that quotes it mid-line', () => {
+    expect(
+      limitInStdout(`The CLI said: ${GONE_LINE}\nSo I fixed it.`, { backend: 'claude', code: 1 }, now),
+    ).toBeUndefined();
+  });
+
+  it("holds only that model, though the account's caps span models", () => {
+    const personal = claude('claude:personal', ['claude-nonexistent-9', 'claude-sonnet-5']);
+    noteSessionLimit({
+      profile: 'claude:personal',
+      model: 'claude-nonexistent-9',
+      limit: limitInStdout(GONE_LINE, { backend: 'claude', code: 1 }, now)!,
+      capsSpanModels: true,
+      now,
+    });
+    expect(limitHold('claude:personal', 'claude-nonexistent-9', now)?.limit.kind).toBe('gone');
+    expect(limitHold('claude:personal', 'claude-sonnet-5', now)).toBeUndefined();
+    const choice = pickFor({
+      role: 'validate',
+      steps: [
+        { profile: 'claude:personal', model: 'claude-nonexistent-9' },
+        { profile: 'claude:personal', model: 'claude-sonnet-5' },
+      ],
+      profiles: [personal],
+      now,
+    });
+    expect(choice.assignment?.model).toBe('claude-sonnet-5');
+  });
+});
+
 /**
  * WHAT THE BOARD PAINTS ON A LANE — user ruling, 2026-09-25: "each lane should show personal
  * fallback chain (up to active model), showing in colors disabled, timeout (with time) and active".
