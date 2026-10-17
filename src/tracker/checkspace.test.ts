@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +26,7 @@ import {
   needsRealTree,
   runCheckSomewhere,
   trackedFiles,
+  warmInBackground,
 } from './checkspace.ts';
 
 const made: string[] = [];
@@ -237,6 +239,42 @@ describe('a copy that is still being made', () => {
     expect(run.place).toBe('copy');
     expect(existsSync(`${run.cwd}.warm`)).toBe(true);
     expect(existsSync(`${run.cwd}.warming`)).toBe(false);
+  });
+
+  // macOS rsync (openrsync) gives up on the whole copy at the first listed path it cannot stat.
+  // git lists two such paths: a tracked file deleted from the working tree, and a tracked symlink
+  // whose target is gone. One dangling link left this app's copies empty for weeks (2026-10-17).
+  function treeGitListsMissingPathsOf(): string {
+    const root = tree();
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(root, 'src', 'deleted.ts'), 'x');
+    symlinkSync(join(root, 'nowhere'), join(root, 'src', 'dangling'));
+    execFileSync('git', ['add', '-A'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x'], {
+      cwd: root,
+    });
+    rmSync(join(root, 'src', 'deleted.ts'));
+    return root;
+  }
+
+  it('finishes its sync and marks the copy warm when git lists paths that are not there', async () => {
+    const root = treeGitListsMissingPathsOf();
+    const dir = join(realpathSync(root), '.guide', 'checkspace', 'a');
+    mkdirSync(dir, { recursive: true });
+    warmInBackground(realpathSync(root), dir);
+    const until = Date.now() + 10_000;
+    while (existsSync(`${dir}.warming`) && Date.now() < until)
+      await new Promise(done => setTimeout(done, 50));
+    expect(existsSync(`${dir}.warm`)).toBe(true);
+    expect(readFileSync(join(dir, 'src', 'a.txt'), 'utf8')).toBe('original\n');
+  });
+
+  it('runs the check in the copy when git lists paths that are not there', () => {
+    const root = treeGitListsMissingPathsOf();
+    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    expect(run.why).toBe('in private copy of tree, so nobody editing real one could affect it');
+    expect(run.output).toBe('original');
   });
 });
 

@@ -85,6 +85,7 @@ import {
 import { justCloseNote } from '../tracker/dx-notes.ts';
 import { type TableWatch, watchTables } from '../tracker/watch.ts';
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
+import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -118,6 +119,15 @@ export const TaskSpawn = {
    * 2026-09-25: "If a model runs out of tokens, the other model should take over right away."
    */
   rerouted: 'rerouted',
+  /**
+   * OPENCODE'S SERVER FAILED THE RUN BEFORE IT GOT A TURN (`server-error.ts`). Not an attempt: the
+   * dispatch is taken back off the cap, and the lane waits `serverErrorWaitMs.retry` on this task
+   * before serving it again.
+   */
+  crashed: 'crashed',
+  /** The same, `SERVER_ERRORS_BEFORE_THE_PAUSE` times in a row: the server looks down, so the wait
+   *  on this task is `serverErrorWaitMs.pause`. Still not an attempt. */
+  serverDown: 'serverDown',
 } as const;
 export type TaskSpawn = (typeof TaskSpawn)[keyof typeof TaskSpawn];
 
@@ -215,6 +225,8 @@ export interface TaskSupervisorDeps {
   heldOut?: (taskId: string) => boolean;
   /** How many dispatches one task may get inside `windowMs` — `DISPATCH_CAP` unless a test sets it. */
   dispatchCap?: { max: number; windowMs: number };
+  /** How long a crashed task waits — `SERVER_ERROR_WAIT_MS` unless a test sets it. */
+  serverErrorWaitMs?: { retry: number; pause: number };
 }
 
 export interface TaskSupervisor {
@@ -327,9 +339,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
    * The task this lane is waiting on because NO RULING COULD BE MADE about the last run on it, and
    * the moment it may be served again. The last remnant of the attempt cap and the backoff that
    * replaced it — and unlike both, it is not reached by a task going badly. It is reached only when
-   * the judge could not be asked at all (`TaskSpawn.deferred`), and it clears itself.
+   * the judge could not be asked at all (`TaskSpawn.deferred`), and it clears itself. `crashed`
+   * marks the other wait: the server failed the last run (`TaskSpawn.crashed` / `serverDown`).
    */
-  let waiting: null | { key: string; until: number } = null;
+  let waiting: null | { crashed?: boolean; key: string; until: number } = null;
+  const serverErrorWait = deps.serverErrorWaitMs ?? SERVER_ERROR_WAIT_MS;
 
   /**
    * The task a worker is running on RIGHT NOW, or null between dispatches. Set before `deps.spawn`
@@ -804,7 +818,12 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       if (waiting?.key === key) {
         const left = waiting.until - Date.now();
         if (left > 0) {
-          setState(TaskState.supervised, waitingDetail(next, key, waiting.until));
+          setState(
+            TaskState.supervised,
+            waiting.crashed
+              ? `${key}: the last run died on an infrastructure error before it got a turn — not counted against the task, trying it again in ${waitInWords(left)}`
+              : waitingDetail(next, key, waiting.until),
+          );
           lookAgainIn(left);
           return;
         }
@@ -840,6 +859,13 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       // it from the stand-in, leaving an `in_progress` claim nobody holds (msg:s1qauhbehh4hfueqvqco).
       if (outcome === TaskSpawn.rerouted) {
         dispatchTimes.get(key)?.pop();
+        continue;
+      }
+      // The server failed the run before it got a turn: no attempt was made, so none is counted.
+      if (outcome === TaskSpawn.crashed || outcome === TaskSpawn.serverDown) {
+        dispatchTimes.get(key)?.pop();
+        const wait = outcome === TaskSpawn.crashed ? serverErrorWait.retry : serverErrorWait.pause;
+        waiting = { crashed: true, key, until: Date.now() + wait };
         continue;
       }
       // A run that filed a subtask handed work to a child; it is not a spin. Counted, a parent

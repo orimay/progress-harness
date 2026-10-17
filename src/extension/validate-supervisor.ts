@@ -50,6 +50,7 @@
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait.ts';
+import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
 import type { AdoptedRun } from './worker-registry.ts';
 
 export const ValidateSpawn = {
@@ -86,6 +87,11 @@ export const ValidateSpawn = {
    * like a `worked` one: the validation is answered. No worker ever touched this task.
    */
   unneeded: 'unneeded',
+  /** OPENCODE'S SERVER FAILED THE RUN BEFORE IT GOT A TURN (`server-error.ts`). The id keeps its
+   *  place and waits `serverErrorWaitMs.retry` before it is run again; nothing is judged. */
+  crashed: 'crashed',
+  /** The same, `SERVER_ERRORS_BEFORE_THE_PAUSE` times in a row: the wait is `serverErrorWaitMs.pause`. */
+  serverDown: 'serverDown',
 } as const;
 export type ValidateSpawn = (typeof ValidateSpawn)[keyof typeof ValidateSpawn];
 
@@ -142,6 +148,8 @@ export interface ValidateSupervisorDeps {
   exclusiveHold?: () => null | { cmd: string };
   /** How often a lane held by such a window looks again — the window closes with no event. */
   exclusiveRecheckMs?: number;
+  /** How long a crashed id waits — `SERVER_ERROR_WAIT_MS` unless a test sets it. */
+  serverErrorWaitMs?: { retry: number; pause: number };
   /**
    * Why no validator may start on THIS task in this window, or null — a subject the loaded bundle
    * cannot prove, such as a spawn-env change rebuilt after the window started (`stale-window.ts`).
@@ -205,6 +213,7 @@ const DEFAULT_EXCLUSIVE_RECHECK_MS = 2_000;
 
 export function createValidateSupervisor(deps: ValidateSupervisorDeps): ValidateSupervisor {
   const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
+  const serverErrorWait = deps.serverErrorWaitMs ?? SERVER_ERROR_WAIT_MS;
   /** The pending "look again" timer — an exclusive window that may have closed, a wait that may
    *  be up, or a hold nothing else will wake. */
   let recheck: null | ReturnType<typeof setTimeout> = null;
@@ -468,6 +477,11 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
       // the gate above drops. Only `deferred` waits, and only because nothing could be decided.
       if (outcome === ValidateSpawn.deferred) {
         waiting.set(next, Date.now() + NO_RULING_WAIT_MS);
+        continue;
+      }
+      if (outcome === ValidateSpawn.crashed || outcome === ValidateSpawn.serverDown) {
+        const wait = outcome === ValidateSpawn.crashed ? serverErrorWait.retry : serverErrorWait.pause;
+        waiting.set(next, Date.now() + wait);
         continue;
       }
       if (outcome === ValidateSpawn.stalled || outcome === ValidateSpawn.rerouted) continue;

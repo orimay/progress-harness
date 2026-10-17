@@ -1744,3 +1744,86 @@ describe('a worker session that ended the same way twice', () => {
     expect(clear.slice(0, clear.indexOf('\n}\n'))).toContain('s.sameWayExits.delete(');
   });
 });
+
+describe('task supervisor — a run the server failed is not an attempt', () => {
+  // Supervisor reports 2026-10-17 (err_2086ecf9, err_99e6bbe1, err_c6b69341): runs died 1-3s in on
+  // opencode's "Unexpected server error" before any tracker call, and each one was charged to the
+  // task like a worker that did nothing. The host reports such a run as `crashed` (lone) or
+  // `serverDown` (a streak); the lane must neither count it nor re-serve it hot.
+
+  it('does not count a crashed run against the dispatch cap, and serves the task again', async () => {
+    const task = await insertTask(db, { title: 'finished work', summary: 'crash' }, NO_EMBED);
+    const at: number[] = [];
+    let done = false;
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        at.push(Date.now());
+        await settle(5);
+        if (at.length === 1) return TaskSpawn.crashed;
+        await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        done = true;
+        return TaskSpawn.worked;
+      },
+      // One dispatch allowed: counted, the crash alone would cap the task and the retry never runs.
+      dispatchCap: { max: 1, windowMs: 3_600_000 },
+      serverErrorWaitMs: { retry: 300, pause: 5_000 },
+    });
+    sup.start();
+    await until(() => done);
+    expect(at).toHaveLength(2);
+    expect((await getTask(db, task.id))?.state).toBe('done');
+    await sup.stop();
+  });
+
+  it('backs off before re-serving a crashed task, and says it was the infrastructure', async () => {
+    await insertTask(db, { title: 'finished work', summary: 'crash' }, NO_EMBED);
+    const at: number[] = [];
+    let done = false;
+    const details: string[] = [];
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        at.push(Date.now());
+        await settle(5);
+        if (at.length === 1) return TaskSpawn.crashed;
+        await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        done = true;
+        return TaskSpawn.worked;
+      },
+      serverErrorWaitMs: { retry: 400, pause: 5_000 },
+      onState: (_state, detail) => details.push(detail),
+    });
+    sup.start();
+    await until(() => done);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(400);
+    const line = details.find(d => d.includes('infrastructure'));
+    expect(line).toContain('not counted against the task');
+    expect(waitLine(details)).toBeUndefined();
+    await sup.stop();
+  });
+
+  it('pauses longer on a server that is down, still without counting the runs', async () => {
+    await insertTask(db, { title: 'finished work', summary: 'crash' }, NO_EMBED);
+    const at: number[] = [];
+    let done = false;
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async next => {
+        at.push(Date.now());
+        await settle(5);
+        if (at.length <= 2) return TaskSpawn.serverDown;
+        await updateTaskFields(db, next.id, { state: 'done' }, NO_EMBED);
+        done = true;
+        return TaskSpawn.worked;
+      },
+      dispatchCap: { max: 1, windowMs: 3_600_000 },
+      serverErrorWaitMs: { retry: 10, pause: 500 },
+    });
+    sup.start();
+    await until(() => done);
+    expect(at).toHaveLength(3);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(500);
+    await sup.stop();
+  });
+});

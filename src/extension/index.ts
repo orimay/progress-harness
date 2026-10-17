@@ -192,6 +192,13 @@ import {
   REFUSALS_BEFORE_THE_JUDGE,
 } from './model-refusal.ts';
 import {
+  clearServerErrors,
+  countServerError,
+  runServerError,
+  SERVER_ERRORS_BEFORE_THE_PAUSE,
+  serverErrorLine,
+} from './server-error.ts';
+import {
   ensureModelsDiscovery,
   modelsFor,
   modelsLoading,
@@ -2970,6 +2977,7 @@ async function runnableFor(
 function clearExitStreak(s: FolderSession, lane: WorkerRole, subject: string): void {
   s.exitStreak.delete(`${lane}:${subject}`);
   s.sameWayExits.delete(`${lane}:${subject}`);
+  clearServerErrors(`${lane}:${subject}`);
 }
 
 /**
@@ -2996,6 +3004,64 @@ function stoppedByUser(s: FolderSession, lane: WorkerRole, subject: string): boo
   log(line);
   s.activity.record({ kind: 'lane', lane, taskId: shortTaskId(subject), text: line });
   return true;
+}
+
+/**
+ * A RUN OPENCODE'S SERVER FAILED IS NOT A RUN THAT DID NOTHING — see `server-error.ts`.
+ *
+ * Returns the crash when the output carries one, by which time it has been logged, put in the
+ * feed, and written onto the lane's row; once the streak reaches `SERVER_ERRORS_BEFORE_THE_PAUSE`
+ * it is also shown to the user as an infrastructure failure. `undefined` means the run's silence is
+ * an ordinary silence, goes on to the refusal read and the judge, and RESETS the streak.
+ *
+ * `pause` is what the caller acts on: false retries after a short wait (`crashed`), true pauses on
+ * the subject (`serverDown`); neither is counted as an attempt by the lane. Neither
+ * asks the judge, touches `exitStreak` or writes anything to the tracker.
+ */
+function reportServerError(
+  s: FolderSession,
+  opts: {
+    lane: WorkerRole;
+    assignment: WorkerAssignment;
+    result: WorkerResult;
+    subject?: string;
+    taskId?: string;
+  },
+): undefined | { pause: boolean } {
+  const crash = runServerError(opts.result);
+  const streakKey = `${opts.lane}:${opts.subject ?? 'unknown'}`;
+  if (!crash) {
+    clearServerErrors(streakKey);
+    return undefined;
+  }
+  const streak = countServerError(streakKey);
+  const pause = streak >= SERVER_ERRORS_BEFORE_THE_PAUSE;
+  const line = serverErrorLine({
+    lane: opts.lane,
+    subject: opts.subject ? shortTaskId(opts.subject) : undefined,
+    ref: crash.ref,
+    streak,
+  });
+  log(`supervisor [${opts.lane}] ${line}`);
+  s.activity.record({ kind: 'system', lane: opts.lane, taskId: shortTaskId(opts.taskId), text: line });
+  const model = opts.assignment.model || opts.assignment.profile.name;
+  s.laneReasons[opts.lane] = pause
+    ? `infrastructure failure: ${streak} runs in a row died on opencode's "Unexpected server error" (${model}) — the lane is pausing on this subject`
+    : `the last run died on opencode's "Unexpected server error" (${model}) — retrying`;
+  if (pause && streak === SERVER_ERRORS_BEFORE_THE_PAUSE) {
+    const ref = crash.ref ? ` Last ref: ${crash.ref}.` : '';
+    void vscode.window
+      .showWarningMessage(
+        `Progress: infrastructure failure — ${streak} ${opts.lane} runs in a row died on opencode's "Unexpected server error" before getting a turn (${model}). ` +
+          `The task is untouched and was not judged; the lane pauses on it and tries again later.${ref}`,
+        'Show the board',
+      )
+      .then(picked => {
+        if (picked) showHarness();
+      });
+  }
+  void queueSnapshotPush();
+  return { pause };
 }
 
 /**
@@ -3822,6 +3888,19 @@ function readTriageRun(
   // ignored: a triage run holds a MESSAGE, and there is no task to freeze, no note to leave and
   // no question to park on it. The user's notification is what this lane has, and it fires on
   // the first refusal.
+  //
+  // A server crash is reported the same way and for the same reason; the lane's own wait on an
+  // unprocessed message is what keeps it from hot-retrying a dead server.
+  if (
+    reportServerError(s, {
+      lane: 'triage',
+      assignment: runnable,
+      result: triaged,
+      subject: messageId,
+    })
+  ) {
+    return TriageSpawn.worked;
+  }
   reportModelRefusal(s, {
     lane: 'triage',
     assignment: runnable,
@@ -3984,6 +4063,18 @@ async function readTaskRun(
     // go to the judge — told the truth about it (`refused`), so it rules on the refusals and
     // not on the task.
     if (stoppedByUser(s, 'task', taskId)) return TaskSpawn.skipped;
+    // CRASHED, NOT IDLE: opencode's server failed the run before it got a turn. A lone crash is
+    // retried after a short wait; a streak pauses the subject. Neither is an attempt and neither
+    // reaches the judge — see
+    // `server-error.ts`.
+    const crashed = reportServerError(s, {
+      lane: 'task',
+      assignment: runnable,
+      result: worked,
+      subject: taskId,
+      taskId,
+    });
+    if (crashed) return crashed.pause ? TaskSpawn.serverDown : TaskSpawn.crashed;
     const refused = reportModelRefusal(s, {
       lane: 'task',
       assignment: runnable,
@@ -4172,6 +4263,15 @@ async function readValidateRun(
     // the same subject has been refused `REFUSALS_BEFORE_THE_JUDGE` times in a row, which is a
     // fact about the lane and goes to the judge with the refusals named.
     if (stoppedByUser(s, 'validate', taskId)) return ValidateSpawn.skipped;
+    // The task lane's reading of a server crash: retried after a wait, paused on a streak, never judged.
+    const crashed = reportServerError(s, {
+      lane: 'validate',
+      assignment: runnable,
+      result: ran,
+      subject: taskId,
+      taskId,
+    });
+    if (crashed) return crashed.pause ? ValidateSpawn.serverDown : ValidateSpawn.crashed;
     const refused = reportModelRefusal(s, {
       lane: 'validate',
       assignment: runnable,

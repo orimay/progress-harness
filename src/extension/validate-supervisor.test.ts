@@ -562,3 +562,47 @@ describe('a task the host holds out is never served', () => {
     await sup.stop();
   });
 });
+
+describe('a validate run the server failed is retried after a wait', () => {
+  it('keeps the id, waits out the retry, then runs it again', async () => {
+    const at: number[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async () => {
+        at.push(Date.now());
+        return at.length === 1 ? ValidateSpawn.crashed : ValidateSpawn.worked;
+      },
+      serverErrorWaitMs: { retry: 200, pause: 5_000 },
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await settle();
+    expect(at).toHaveLength(1);
+    expect(sup.pending()).toBe(1);
+    await new Promise(r => setTimeout(r, 300));
+    await settle();
+    expect(at).toHaveLength(2);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(200);
+    expect(sup.pending()).toBe(0);
+    await sup.stop();
+  });
+
+  it('waits the longer pause when the server is down', async () => {
+    const at: number[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async () => {
+        at.push(Date.now());
+        return at.length === 1 ? ValidateSpawn.serverDown : ValidateSpawn.worked;
+      },
+      serverErrorWaitMs: { retry: 10, pause: 300 },
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await new Promise(r => setTimeout(r, 100));
+    await settle();
+    expect(at).toHaveLength(1);
+    await new Promise(r => setTimeout(r, 300));
+    await settle();
+    expect(at).toHaveLength(2);
+    await sup.stop();
+  });
+});

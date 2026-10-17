@@ -156,6 +156,11 @@ function ask(cmd: string, args: string[], cwd: string): null | string {
  * Tracked files plus untracked ones git does not ignore, since a file a worker just wrote is part
  * of what it checks. null when git does not answer, and null is not a failure — see
  * `fileListFallback`, which is what a folder under no VCS at all copies by.
+ *
+ * Only paths that are there: git still lists a tracked file deleted from the working tree and a
+ * tracked symlink whose target is gone, and macOS rsync (openrsync) gives up the whole copy at the
+ * first listed path it cannot stat. One dangling link kept an app's copies empty for weeks, every
+ * check falling back to the real tree (task q9pv03xv6u1rnkoccwqs).
  */
 export function trackedFiles(root: string): null | string[] {
   const out = ask('git', ['ls-files', '--cached', '--others', '--exclude-standard'], root);
@@ -163,7 +168,7 @@ export function trackedFiles(root: string): null | string[] {
   const files = out
     .split('\n')
     .map(l => l.trim())
-    .filter(l => l !== '' && !l.startsWith('.guide/'));
+    .filter(l => l !== '' && !l.startsWith('.guide/') && existsSync(join(root, l)));
   return files.length > 0 ? files : null;
 }
 
@@ -309,7 +314,7 @@ function stampTreeBoundary(dir: string): void {
  * the same `O_EXCL` claim the pool uses, so a stream of checks arriving while the first copy is
  * still being made starts exactly one.
  */
-function warmInBackground(root: string, dir: string): void {
+export function warmInBackground(root: string, dir: string): void {
   const lock = `${dir}.warming`;
   try {
     const age = Date.now() - statSync(lock).mtimeMs;
