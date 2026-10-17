@@ -945,7 +945,8 @@ export interface ChainStepView {
 export interface LimitView {
   /** The profile (account) on hold — `Profile.name`. */
   profile: string;
-  /** Which cap the CLI named: session, weekly, monthly, fast, usage or rate. */
+  /** Which cap the CLI named: session, weekly, monthly, fast, usage or rate — or gone (the model
+   *  is not in the CLI's roster any more). */
   kind: string;
   /** The CLI's own sentence, quoted. The board shows it because a paraphrase of a provider's
    *  limit message is a guess about somebody else's billing. */

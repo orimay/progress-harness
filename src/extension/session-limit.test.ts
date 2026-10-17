@@ -1189,6 +1189,60 @@ describe('an opencode account that is out of budget', () => {
 });
 
 /**
+ * A MODEL THE CLI NO LONGER HAS — measured 2026-10-17 (a workspace `.guide/harness.log`, 35 parked
+ * questions). `opencode/muse-spark-1.3-contributor-free` left opencode's roster; every run
+ * on it died in ~1s with only `Unexpected server error` on its last lines, so each looked like a
+ * worker crash, two in a row parked the task, and the next stand-in was never tried. The cause is
+ * in opencode's own log line, verbatim below.
+ */
+describe('an opencode model that no longer exists', () => {
+  const GONE_LINE =
+    'timestamp=2026-10-17T08:34:58.544Z level=ERROR run=2ddc3bd0 message=failed ref=err_7cd39281 error="ProviderModelNotFoundError: Model not found: opencode/muse-spark-1.3-contributor-free. Did you mean: beam-free, deepseek-v4.1-flash-free, glm-5.3-flash-free?"';
+  const now = 1_700_000_000_000;
+
+  it("is read off opencode's error line as a hold of its own kind", () => {
+    const limit = limitInLog(`build · opencode/muse-spark-1.3-contributor-free\n${GONE_LINE}\n`, now);
+    expect(limit?.kind).toBe('gone');
+    expect(limit?.raw).toContain('Model not found: opencode/muse-spark-1.3-contributor-free');
+  });
+
+  it('is not read off an INFO line or a code span that only quotes it', () => {
+    expect(
+      limitInLog('level=INFO message=title text="fix ProviderModelNotFoundError: Model not found: x"', now),
+    ).toBeUndefined();
+    expect(detectSessionLimit('the fix: catch `ProviderModelNotFoundError: Model not found: x`')).toBeUndefined();
+  });
+
+  it('is not read off the bare server error, which says nothing about the model', () => {
+    expect(
+      limitInLog('Error: {"name":"UnknownError","data":{"message":"Unexpected server error."}}', now),
+    ).toBeUndefined();
+  });
+
+  it('moves the lane to the next step, and holds only that model on the account', () => {
+    const oc = opencode('opencode', ['opencode/muse-spark-1.3-contributor-free', 'opencode/big-pickle']);
+    const personal = claude('claude:personal', ['claude-sonnet-5']);
+    noteSessionLimit({
+      profile: 'opencode',
+      model: 'opencode/muse-spark-1.3-contributor-free',
+      limit: limitInLog(GONE_LINE, now)!,
+      now,
+    });
+    const choice = pickFor({
+      role: 'validate',
+      steps: [
+        { profile: 'opencode', model: 'opencode/muse-spark-1.3-contributor-free' },
+        { profile: 'claude:personal', model: 'claude-sonnet-5' },
+      ],
+      profiles: [oc, personal],
+      now,
+    });
+    expect(choice.assignment?.profile.name).toBe('claude:personal');
+    expect(limitHold('opencode', 'opencode/big-pickle', now)).toBeUndefined();
+  });
+});
+
+/**
  * WHAT THE BOARD PAINTS ON A LANE — user ruling, 2026-09-25: "each lane should show personal
  * fallback chain (up to active model), showing in colors disabled, timeout (with time) and active".
  *

@@ -59,8 +59,9 @@ import type { WorkerAssignment } from './harness.ts';
 import { modelFor, standIn } from './assignments.ts';
 import { stepsFor } from './lane-chains.ts';
 
-/** Which budget ran out, as the CLI names it. Display only — every kind is handled the same way. */
-export type LimitKind = 'fast' | 'monthly' | 'rate' | 'session' | 'usage' | 'weekly';
+/** Which budget ran out, as the CLI names it — `gone` is a model the CLI no longer has. Display
+ *  only — every kind is handled the same way. */
+export type LimitKind = 'fast' | 'gone' | 'monthly' | 'rate' | 'session' | 'usage' | 'weekly';
 
 /** A cap read off a CLI's own output. */
 export interface SessionLimit {
@@ -108,6 +109,12 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp; opensLine?: true }[] = [
   // while that model was capped. These two are the free-tier phrasing of the same fact.
   { kind: 'usage', re: /\bfree usage exceeded\b/i },
   { kind: 'usage', re: /\bfree limit reached\b/i },
+  // A MODEL THE CLI NO LONGER HAS. MEASURED 2026-10-17: `opencode/muse-spark-1.3-contributor-free`
+  // left opencode's roster, and every run on it died in ~1s printing only `Unexpected server
+  // error` last — read as a worker crash, two parked the task, the next stand-in never ran. Its
+  // `level=ERROR` log line names the cause. Held like a cap: the lanes step past it, and the
+  // 15-minute re-ask notices a model that comes back.
+  { kind: 'gone', re: /\bProviderModelNotFoundError: Model not found\b/ },
 ];
 
 /** `resets_at` as the API reports it: unix seconds (or ms, which is why the width is measured). */
