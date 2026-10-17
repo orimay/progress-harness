@@ -118,8 +118,8 @@ export const opencodeBackend: AgentBackend = {
   legacyAccountId: () => OPENCODE_ID,
 
   // The CLI prints only `Rate limit exceeded`; the gateway's `retry-after` has the time.
-  async capReset(model) {
-    const at = await probeOpencodeReset({ model });
+  async capReset(model, bin) {
+    const at = await probeOpencodeReset({ model, bin });
     return at === undefined ? undefined : { at, label: "when opencode's gateway says it retries" };
   },
 };

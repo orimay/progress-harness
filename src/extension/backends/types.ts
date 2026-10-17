@@ -166,7 +166,7 @@ export interface AgentBackend {
   legacyAccountId(profile: Profile): string;
   auth?: BackendAuth;
   /** When a capped model is back, when the CLI's own message named no time. */
-  capReset?(model: string): Promise<CapReset | undefined>;
+  capReset?(model: string, bin: string): Promise<CapReset | undefined>;
   /** A cap one model hits is the account's budget, so any model answering disproves it — except a
    *  weekly cap, which a model may have of its own (Fable). Unset = each model is capped alone. */
   capsSpanModels?: boolean;

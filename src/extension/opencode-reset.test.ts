@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  opencodeKey,
+  type ProbeRun,
   probeOpencodeReset,
   providerOf,
   retryAfterMs,
@@ -10,19 +10,27 @@ import {
 } from './opencode-reset.ts';
 
 /**
- * MEASURED 2026-09-24 against the live gateway, which is where every expectation below comes from:
+ * MEASURED 2026-10-17 against the live gateway, which is where every expectation below comes from.
+ * `opencode run -m opencode/big-pickle`, routed through a logging forwarder, got on every call:
  *
  *     HTTP/2 429
- *     retry-after: 6936
- *     {"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded ..."}}
+ *     retry-after: 53240
+ *     {"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}
  *
- * The same cap, through `opencode run --print-logs`, is one line with no number in it at all. So
- * the point of this module is the header, and the point of these tests is that a missing, odd or
- * unreachable header costs the caller nothing.
+ * The same request sent from outside OpenCode got `403 FreeTierError` and no header, which is why
+ * the CLI sends the probe. Through `opencode run --print-logs` the cap is one line with no number in
+ * it at all. So the point of these tests is the header, and that a missing, odd or unreachable
+ * header costs the caller nothing.
  */
 
-const res = (headers: Record<string, string>): Response =>
-  ({ headers: new Headers(headers) }) as Response;
+const BIG_PICKLE_429 = new Response(
+  '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded. Please try again later."}}',
+  { status: 429, headers: { 'retry-after': '53240', 'content-type': 'application/json' } },
+);
+const FREE_TIER_403 = new Response(
+  '{"type":"error","error":{"type":"FreeTierError","message":"OpenCode\'s free tier can only be used from within OpenCode."}}',
+  { status: 403, headers: { 'content-type': 'application/json' } },
+);
 
 describe('which gateway to ask', () => {
   it('splits the provider off the model id', () => {
@@ -53,109 +61,112 @@ describe('reading retry-after', () => {
   });
 });
 
-describe('probing', () => {
+describe('probing through the CLI', () => {
   const now = 1_700_000_000_000;
-  const key = { OPENCODE_API_KEY: 'k' };
-  const withKey = async (fn: () => Promise<unknown>) => {
-    const had = process.env.OPENCODE_API_KEY;
-    process.env.OPENCODE_API_KEY = key.OPENCODE_API_KEY;
-    try {
-      return await fn();
-    } finally {
-      if (had === undefined) delete process.env.OPENCODE_API_KEY;
-      else process.env.OPENCODE_API_KEY = had;
-    }
-  };
 
-  it('dates the reset from the header, and asks the model without its provider prefix', async () => {
-    let sent: { url: string; body: unknown } | undefined;
-    const answer = await withKey(() =>
-      probeOpencodeReset({
-        model: 'opencode/big-pickle',
-        now,
-        fetchImpl: (async (url: string, init: RequestInit) => {
-          sent = { url: String(url), body: JSON.parse(String(init.body)) };
-          return res({ 'retry-after': '6936' });
-        }) as unknown as typeof fetch,
-      }),
-    );
-    expect(answer).toBe(now + 6_936_000);
-    expect(sent?.url).toBe('https://opencode.ai/zen/v1/chat/completions');
-    expect((sent?.body as { model: string }).model).toBe('big-pickle');
+  /** A stand-in for `opencode run`: posts what the CLI posts to the forwarder it was pointed at. */
+  const cli =
+    (seen: { baseURL?: string; provider?: string; stopped?: boolean }): ProbeRun =>
+    ({ baseURL, provider }) => {
+      seen.baseURL = baseURL;
+      seen.provider = provider;
+      void fetch(`${baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer public', 'x-opencode-client': 'cli' },
+        body: '{"model":"big-pickle","stream":true}',
+      }).catch(() => {});
+      return { stop: () => (seen.stopped = true) };
+    };
+
+  it('dates the reset from the reproduced BigPickle 429, forwarding the CLI request unchanged', async () => {
+    const seen: { baseURL?: string; provider?: string; stopped?: boolean } = {};
+    let sent: { url: string; auth: string | null; body: string } | undefined;
+    const answer = await probeOpencodeReset({
+      model: 'opencode/big-pickle',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli(seen),
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        sent = {
+          url: String(url),
+          auth: new Headers(init.headers).get('authorization'),
+          body: String(init.body),
+        };
+        return BIG_PICKLE_429.clone();
+      }) as unknown as typeof fetch,
+    });
+    expect(answer).toBe(now + 53_240_000);
+    expect(seen.provider).toBe('opencode');
+    expect(seen.baseURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(seen.stopped).toBe(true);
+    expect(sent).toEqual({
+      url: 'https://opencode.ai/zen/v1/chat/completions',
+      auth: 'Bearer public',
+      body: '{"model":"big-pickle","stream":true}',
+    });
   });
 
-  it('says nothing when the answer carries no header', async () => {
-    const answer = await withKey(() =>
-      probeOpencodeReset({
-        model: 'opencode/big-pickle',
-        now,
-        fetchImpl: (async () => res({})) as unknown as typeof fetch,
-      }),
-    );
+  it('says nothing for the 403 a request from outside OpenCode gets', async () => {
+    const answer = await probeOpencodeReset({
+      model: 'opencode/big-pickle',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli({}),
+      fetchImpl: (async () => FREE_TIER_403.clone()) as unknown as typeof fetch,
+    });
+    expect(answer).toBeUndefined();
+  });
+
+  it('says nothing for a 429 that carries no header', async () => {
+    const answer = await probeOpencodeReset({
+      model: 'opencode/big-pickle',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli({}),
+      fetchImpl: (async () => new Response('{}', { status: 429 })) as unknown as typeof fetch,
+    });
     expect(answer).toBeUndefined();
   });
 
   /** Every failure is silent: the cap is already held on the CLI's own word, and a probe that
    *  throws must not unsettle it. */
   it('says nothing when the gateway cannot be reached at all', async () => {
-    const answer = await withKey(() =>
-      probeOpencodeReset({
-        model: 'opencode/big-pickle',
-        now,
-        fetchImpl: (async () => {
-          throw new Error('offline');
-        }) as unknown as typeof fetch,
-      }),
-    );
+    const answer = await probeOpencodeReset({
+      model: 'opencode/big-pickle',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli({}),
+      fetchImpl: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
     expect(answer).toBeUndefined();
   });
 
-  it('does not ask about a provider it has no gateway for', async () => {
-    let called = false;
-    const answer = await withKey(() =>
-      probeOpencodeReset({
-        model: 'claude-opus-5',
-        now,
-        fetchImpl: (async () => {
-          called = true;
-          return res({ 'retry-after': '60' });
-        }) as unknown as typeof fetch,
-      }),
-    );
+  it('settles at once when the CLI exits without asking', async () => {
+    const answer = await probeOpencodeReset({
+      model: 'opencode/big-pickle',
+      bin: '/usr/bin/opencode',
+      now,
+      timeoutMs: 60_000,
+      run: ({ exited }) => {
+        setTimeout(exited, 0);
+        return { stop: () => {} };
+      },
+      fetchImpl: (async () => BIG_PICKLE_429.clone()) as unknown as typeof fetch,
+    });
     expect(answer).toBeUndefined();
-    expect(called).toBe(false);
   });
 
-  it('does not ask at all when no key is signed in', async () => {
-    let called = false;
-    const had = process.env.OPENCODE_API_KEY;
-    delete process.env.OPENCODE_API_KEY;
-    try {
-      const answer = await probeOpencodeReset({
-        model: 'opencode/big-pickle',
-        now,
-        home: '/nowhere-at-all',
-        fetchImpl: (async () => {
-          called = true;
-          return res({ 'retry-after': '60' });
-        }) as unknown as typeof fetch,
-      });
-      expect(answer).toBeUndefined();
-      expect(called).toBe(false);
-    } finally {
-      if (had !== undefined) process.env.OPENCODE_API_KEY = had;
-    }
-  });
-
-  it('reads the key opencode itself signed in with, never a second copy of it', () => {
-    const had = process.env.OPENCODE_API_KEY;
-    delete process.env.OPENCODE_API_KEY;
-    try {
-      // The path is the CLI's own auth store; a missing one is simply no key.
-      expect(opencodeKey('opencode', '/nowhere-at-all')).toBeUndefined();
-    } finally {
-      if (had !== undefined) process.env.OPENCODE_API_KEY = had;
-    }
+  it('does not run anything for a provider it has no gateway for, or without the CLI', async () => {
+    let ran = 0;
+    const run: ProbeRun = () => {
+      ran += 1;
+      return { stop: () => {} };
+    };
+    expect(await probeOpencodeReset({ model: 'claude-opus-5', bin: '/usr/bin/opencode', run })).toBeUndefined();
+    expect(await probeOpencodeReset({ model: 'opencode/big-pickle', run })).toBeUndefined();
+    expect(ran).toBe(0);
   });
 });
 
@@ -175,8 +186,9 @@ describe('where the probe is called from', () => {
     );
   });
 
-  it('asks only a backend that has a reset probe, and only when the CLI named no reset', () => {
-    expect(host).toContain('backendFor(assignment.profile).capReset?.(assignment.model)');
+  it('asks only a backend that has a reset probe, with its CLI, and only when the CLI named no reset', () => {
+    expect(host).toContain('const bin = findBin(backend);');
+    expect(host).toContain('bin ? await backend.capReset?.(assignment.model, bin) : undefined');
     expect(host).toContain('if (limit.resetsAt !== undefined) return;');
   });
 

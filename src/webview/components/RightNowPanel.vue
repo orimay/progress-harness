@@ -579,6 +579,7 @@
           modelTitle: m.model || 'The cap holds every model on this account.',
           clock: countdown(m.until),
           at: clockAt(m.until),
+          gone: m.gone,
         })),
         waits:
           held.length && !limit.fallbackTo
@@ -822,7 +823,18 @@
             >
             <!-- The header already says "out of budget"; the row carries only the clock, on its own
                  line so the return times line up and scan down the list. -->
-            <span :class="ui.limitWhen()">
+            <!-- A model the CLI no longer has comes back on no clock: say why instead of counting down. -->
+            <span
+              v-if="item.gone"
+              :class="ui.limitWhen()"
+              :title="item.gone"
+            >
+              no longer offered by its CLI — used again once model discovery lists it
+            </span>
+            <span
+              v-else
+              :class="ui.limitWhen()"
+            >
               back
               <span :class="ui.limitClock()">{{ item.clock }}</span>
               ({{ item.at }})

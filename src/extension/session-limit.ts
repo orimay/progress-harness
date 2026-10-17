@@ -146,6 +146,13 @@ export const LIMIT_WAIT_FLOOR_MS = 60_000;
  * reply re-dates the hold from whatever the CLI says then.
  */
 export const LIMIT_WAIT_UNKNOWN_MS = 15 * 60_000;
+/**
+ * How long to hold a model the CLI no longer has (`gone`). No provider will ever name a reset for
+ * it, so re-asking every 15 minutes only re-proves the same "not found" (user report, 2026-10-17).
+ * It is lifted early when model discovery lists it again (`liftGoneHolds`); a week is the backstop,
+ * and stays under the ~24.8-day ceiling past which `setTimeout` fires at once.
+ */
+export const GONE_WAIT_MS = 7 * 24 * 60 * 60_000;
 
 /**
  * Read a CLI's output (or a judge's reply) for a cap. `undefined` — the ordinary answer — means
@@ -382,6 +389,7 @@ function wallMinutes(now: number, zone?: string): number {
  * re-spawned into the same wall every two hours (OC's gateway said 2h+ on every probe that day).
  */
 export function limitWaitMs(limit: SessionLimit, now = Date.now()): number {
+  if (limit.kind === 'gone' && limit.resetsAt === undefined) return GONE_WAIT_MS;
   const raw =
     limit.resetsAt === undefined ? LIMIT_WAIT_UNKNOWN_MS : limit.resetsAt + RESET_MARGIN_MS - now;
   return Math.max(LIMIT_WAIT_FLOOR_MS, raw);
@@ -569,6 +577,20 @@ export function clearSessionLimit(profile: string, model?: string): void {
   }
   for (const [key, hold] of holds) if (hold.profile === profile) holds.delete(key);
   save();
+}
+
+/** Model discovery listed these models: a `gone` hold on any of them is wrong now, so it goes.
+ *  Returns whether anything was lifted, so the caller knows to wake the lanes. */
+export function liftGoneHolds(listed: string[]): boolean {
+  const offered = new Set(listed);
+  let lifted = false;
+  for (const [key, hold] of holds) {
+    if (hold.limit.kind !== 'gone' || !hold.model || !offered.has(hold.model)) continue;
+    holds.delete(key);
+    lifted = true;
+  }
+  if (lifted) save();
+  return lifted;
 }
 
 /**
@@ -1060,6 +1082,12 @@ export function sessionLimitLine(opts: {
     : `no attempt is made until then, and nothing about the ${
         opts.subject ? 'task' : 'work'
       } is in question`;
+  if (opts.hold.limit.kind === 'gone') {
+    return (
+      `the ${opts.lane} lane's account ${opts.profile}${model} no longer has that model${on} — ` +
+      `the harness stops using it until model discovery lists it again; ${what}`
+    );
+  }
   return (
     `the ${opts.lane} lane's account ${opts.profile}${model} is out of budget${on} — ` +
     `the harness holds until ${resetWords(opts.hold)}; ${what}`
@@ -1218,7 +1246,11 @@ export function limitViews(opts: {
     const models = group.some(h => !h.model)
       ? []
       : group
-          .map(h => ({ model: h.model!, until: h.until }))
+          .map(h => ({
+            model: h.model!,
+            until: h.until,
+            ...(h.limit.kind === 'gone' ? { gone: h.limit.raw } : {}),
+          }))
           .sort((a, b) => a.model.localeCompare(b.model));
     return {
       profile: hold.profile,
@@ -1253,7 +1285,10 @@ export function limitViews(opts: {
  *  quoted: they are a window cut from worker output, and read mid-sentence on their own. */
 export function sessionLimitAdvice(hold: LimitHold, fallbackTo?: string): string {
   const who = hold.model ? `${hold.profile} (${hold.model})` : hold.profile;
-  const head = `${who} is out of budget until ${resetWords(hold)}. Its lanes resume by themselves then.`;
+  const head =
+    hold.limit.kind === 'gone'
+      ? `${who}: the CLI no longer offers this model. Its lanes stop using it until model discovery lists it again.`
+      : `${who} is out of budget until ${resetWords(hold)}. Its lanes resume by themselves then.`;
   return fallbackTo
     ? `${head} Until then they run ${fallbackTo}, the fallback you configured.`
     : `${head} To keep working until then, add a step below it in the lane's chain naming another account and model.`;

@@ -7,6 +7,7 @@
  */
 import type { ModelChoice } from '../shared/protocol.ts';
 import { type AgentBackend, BACKENDS, backendOf, findBin } from './backends/index.ts';
+import { liftGoneHolds } from './session-limit.ts';
 
 /** Where the roster is kept between sessions (VS Code's `globalState` in the host). */
 export interface RosterStore {
@@ -109,5 +110,7 @@ async function discoverAll(): Promise<void> {
     }),
   );
   modelCache = { at: Date.now(), byBackend: Object.fromEntries(settled) };
+  // A model held as `gone` that the CLI lists again is back: only a live listing proves it.
+  liftGoneHolds(settled.flatMap(([, d]) => (d.source === 'cli' ? d.models.map(m => m.id) : [])));
   void rosterStore?.update(ROSTER_KEY, modelCache.byBackend);
 }

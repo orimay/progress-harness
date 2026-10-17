@@ -9,21 +9,29 @@
  * "Free usage exceeded, subscribe to Go — retrying in 7206s".
  *
  * That number is NOT in the CLI's output and not in its session export: it comes off the wire. The
- * gateway answers the capped request with it, measured the same evening:
+ * gateway answers the capped request with it:
  *
  *     HTTP/2 429
- *     retry-after: 6936
+ *     retry-after: 53240
  *     {"type":"error","error":{"type":"FreeUsageLimitError","message":"Rate limit exceeded ..."}}
  *
- * So the harness asks the gateway the one question the CLI does not pass on. This is a REFINEMENT,
- * never a gate: the cap is already recorded from the CLI's own sentence before this runs, and every
- * way this can fail — no key, no network, a 429 without the header, any other status — leaves that
- * hold exactly as it was. A cap that cannot be timed is still a cap.
+ * WHY THE CLI SENDS THE PROBE, NOT THIS MODULE. MEASURED 2026-10-17 on `opencode/big-pickle`: a
+ * request made from here — with the signed-in key, the CLI's key `public`, its `x-opencode-*`
+ * headers and user agent — gets `403 FreeTierError` ("OpenCode's free tier can only be used from
+ * within OpenCode"), never the 429, so every hold on a free model stayed at 15 minutes. The gateway
+ * answers the 429 only to a request carrying OpenCode's own prompts. So the harness runs the CLI
+ * itself with its gateway pointed at a local forwarder (`provider.<id>.options.baseURL`, opencode's
+ * own config) and reads `retry-after` off the reply as it passes through.
+ *
+ * This is a REFINEMENT, never a gate: the cap is already recorded from the CLI's own sentence before
+ * this runs, and every way this can fail — no CLI, no network, a 429 without the header, any other
+ * status — leaves that hold exactly as it was. A cap that cannot be timed is still a cap.
  */
 
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { createServer, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { spawn } from '../shared/low-priority.ts';
 
 /**
  * The two Zen gateways, from `https://models.opencode.ai/api.json` (fields `opencode.api` and
@@ -42,23 +50,6 @@ export function providerOf(model: string): string | undefined {
   return slash > 0 ? model.slice(0, slash) : undefined;
 }
 
-/** The API key opencode signed in with, from its own auth store — the same file the CLI reads, so
- *  nothing new has to be configured and nothing is stored twice. Exact provider first; failing
- *  that, the one key there is, because `opencode-go`'s key is what the measured 429 came back to. */
-export function opencodeKey(provider: string, home = homedir()): string | undefined {
-  const fromEnv = process.env.OPENCODE_API_KEY;
-  if (fromEnv) return fromEnv;
-  try {
-    const raw = readFileSync(join(home, '.local', 'share', 'opencode', 'auth.json'), 'utf8');
-    const auth = JSON.parse(raw) as Record<string, { type?: string; key?: string }>;
-    const keys = Object.entries(auth).filter(([, v]) => typeof v?.key === 'string');
-    const exact = keys.find(([name]) => name === provider);
-    return (exact ?? keys[0])?.[1]?.key;
-  } catch {
-    return undefined;
-  }
-}
-
 /** `retry-after` in seconds, as a delta a hold can be dated from. Rejects anything that is not a
  *  plain count of seconds: the header also has an HTTP-date form, and a misread date would put the
  *  reset in 1970 — which reads as "already lifted" and spawns straight back into the wall. */
@@ -68,49 +59,109 @@ export function retryAfterMs(header: null | string | undefined): number | undefi
   return seconds ? Number(seconds[1]) * 1000 : undefined;
 }
 
+/** The CLI run that sends the probe, pointed at `baseURL`; `exited` when it ends on its own.
+ *  Returns how to stop it. */
+export type ProbeRun = (opts: {
+  bin: string;
+  model: string;
+  provider: string;
+  baseURL: string;
+  exited(): void;
+}) => { stop(): void };
+
+/** `opencode run` with the provider's gateway swapped for the forwarder — config, not a flag, so
+ *  the user's own config still applies. Its own session goes under the temp dir, out of projects. */
+const runCli: ProbeRun = ({ bin, model, provider, baseURL, exited }) => {
+  const child = spawn(bin, ['run', '--model', model, '--dir', tmpdir(), 'ok'], {
+    env: {
+      ...process.env,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: { [provider]: { options: { baseURL } } } }),
+    },
+    stdio: 'ignore',
+  });
+  child.on('error', exited);
+  child.on('exit', exited);
+  return { stop: () => child.kill() };
+};
+
+/** The CLI's request body — always JSON text, so it goes on as a string. */
+async function bodyOf(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /**
- * Ask the gateway when this model's cap lifts. Returns the epoch ms, or `undefined` when it will
- * not say.
+ * Ask the gateway, through the CLI, when this model's cap lifts. Returns the epoch ms, or
+ * `undefined` when it will not say.
  *
- * The request is the cheapest completion the API accepts, because `retry-after` rides the 429 for
- * a REQUEST — there is no endpoint that just reports a budget. It is sent only after a cap has
- * already been read off the CLI, so the answer is a 429 in every case this exists for; in the race
- * where the cap lifted in between, the cost is one token and the hold is cleared by the run that
- * follows anyway.
+ * Sent only after a cap has already been read off the CLI, so the answer is a 429 in every case
+ * this exists for; in the race where the cap lifted in between, the run is stopped at the first
+ * reply and the hold is cleared by the run that follows anyway.
  */
 export async function probeOpencodeReset(opts: {
   model: string;
+  /** The opencode CLI; without it nothing can be asked. */
+  bin?: string;
   now?: number;
-  /** Injected in tests; the real one is the platform `fetch`. */
+  /** Injected in tests; the real ones are the platform `fetch` and `opencode run`. */
   fetchImpl?: typeof fetch;
-  home?: string;
+  run?: ProbeRun;
   timeoutMs?: number;
 }): Promise<number | undefined> {
   const provider = providerOf(opts.model);
   const base = provider ? ZEN_BASE[provider] : undefined;
-  if (!provider || !base) return undefined;
-  const key = opencodeKey(provider, opts.home);
-  if (!key) return undefined;
   const call = opts.fetchImpl ?? globalThis.fetch;
-  if (!call) return undefined;
-  const control = new AbortController();
-  const timer = setTimeout(() => control.abort(), opts.timeoutMs ?? 10_000);
-  try {
-    const res = await call(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model: opts.model.slice(provider.length + 1),
-        max_tokens: 1,
-        messages: [{ role: 'user', content: 'ok' }],
-      }),
-      signal: control.signal,
+  if (!provider || !base || !opts.bin || !call) return undefined;
+  const bin = opts.bin;
+  return new Promise(resolve => {
+    let settled = false;
+    let cli: undefined | { stop(): void };
+    const finish = (at: number | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cli?.stop();
+      server.close();
+      server.closeAllConnections();
+      resolve(at);
+    };
+    const timer = setTimeout(() => finish(undefined), opts.timeoutMs ?? 60_000);
+    // The forwarder: every request the CLI makes goes on to the real gateway unchanged, and the
+    // reply comes back to the CLI unchanged. The first reply settles the probe either way.
+    const server = createServer((req, res) => {
+      void (async () => {
+        const headers = Object.fromEntries(
+          Object.entries(req.headers).filter(
+            (h): h is [string, string] => typeof h[1] === 'string' && h[0] !== 'host' && h[0] !== 'content-length',
+          ),
+        );
+        const up = await call(`${base}${req.url ?? ''}`, {
+          method: req.method,
+          headers,
+          body: req.method === 'GET' ? undefined : await bodyOf(req),
+        });
+        const after = up.status === 429 ? retryAfterMs(up.headers.get('retry-after')) : undefined;
+        res.writeHead(up.status, { 'content-type': up.headers.get('content-type') ?? 'application/json' });
+        res.end();
+        void up.body?.cancel().catch(() => {});
+        finish(after === undefined ? undefined : (opts.now ?? Date.now()) + after);
+      })().catch(() => {
+        res.writeHead(502).end();
+        finish(undefined);
+      });
     });
-    const after = retryAfterMs(res.headers.get('retry-after'));
-    return after === undefined ? undefined : (opts.now ?? Date.now()) + after;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
+    server.on('error', () => finish(undefined));
+    server.listen(0, '127.0.0.1', () => {
+      if (settled) return;
+      const { port } = server.address() as AddressInfo;
+      cli = (opts.run ?? runCli)({
+        bin,
+        model: opts.model,
+        provider,
+        baseURL: `http://127.0.0.1:${port}`,
+        exited: () => finish(undefined),
+      });
+    });
+  });
 }

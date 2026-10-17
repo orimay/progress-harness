@@ -8,6 +8,8 @@ import {
   chainTrace,
   clearSessionLimit,
   detectSessionLimit,
+  GONE_WAIT_MS,
+  liftGoneHolds,
   LIMIT_WAIT_FLOOR_MS,
   LIMIT_WAIT_UNKNOWN_MS,
   limitHold,
@@ -1239,6 +1241,55 @@ describe('an opencode model that no longer exists', () => {
     });
     expect(choice.assignment?.profile.name).toBe('claude:personal');
     expect(limitHold('opencode', 'opencode/big-pickle', now)).toBeUndefined();
+  });
+
+  /** User report, 2026-10-17: a model that was not available was re-tried every 15 minutes. No
+   *  provider names a reset for a model it does not have, so the timer only re-proved "not found". */
+  it('is not re-tried on the 15-minute timer, and lifts when discovery lists the model again', () => {
+    const model = 'opencode/muse-spark-1.3-contributor-free';
+    const hold = noteSessionLimit({ profile: 'opencode', model, limit: limitInLog(GONE_LINE, now)!, now });
+    expect(hold.until - now).toBe(GONE_WAIT_MS);
+    expect(limitHold('opencode', model, now + LIMIT_WAIT_UNKNOWN_MS + 1)).toBeDefined();
+    expect(liftGoneHolds(['opencode/big-pickle'])).toBe(false);
+    expect(limitHold('opencode', model, now)).toBeDefined();
+    expect(liftGoneHolds([model, 'opencode/big-pickle'])).toBe(true);
+    expect(limitHold('opencode', model, now)).toBeUndefined();
+  });
+
+  it('leaves a timed cap alone when discovery lists its model', () => {
+    noteSessionLimit({
+      profile: 'opencode',
+      model: 'opencode/big-pickle',
+      limit: { kind: 'rate', raw: 'Rate limit exceeded', resetsAt: now + 53_240_000 },
+      now,
+    });
+    expect(liftGoneHolds(['opencode/big-pickle'])).toBe(false);
+    expect(limitHold('opencode', 'opencode/big-pickle', now)).toBeDefined();
+  });
+
+  it('tells the board and the user why, with no countdown to a reset', () => {
+    const model = 'opencode/muse-spark-1.3-contributor-free';
+    const oc = opencode('opencode', [model, 'opencode/big-pickle']);
+    const hold = noteSessionLimit({ profile: 'opencode', model, limit: limitInLog(GONE_LINE, now)!, now });
+    noteSessionLimit({
+      profile: 'opencode',
+      model: 'opencode/big-pickle',
+      limit: { kind: 'rate', raw: 'Rate limit exceeded', resetsAt: now + 600_000 },
+      now,
+    });
+    const [view] = limitViews({ assignments: { task: asg(oc, model) }, profiles: [oc], chains: [], now });
+    expect(view.models).toEqual([
+      { model: 'opencode/big-pickle', until: now + 600_000 + RESET_MARGIN_MS },
+      {
+        model,
+        until: now + GONE_WAIT_MS,
+        gone: expect.stringContaining('Model not found: opencode/muse-spark-1.3-contributor-free'),
+      },
+    ]);
+    const line = sessionLimitLine({ lane: 'task', profile: 'opencode', model, hold });
+    expect(line).toContain('no longer has that model');
+    expect(line).not.toContain('out of budget');
+    expect(sessionLimitAdvice(hold)).toContain('the CLI no longer offers this model');
   });
 });
 

@@ -2788,7 +2788,9 @@ function holdAccount(
  */
 async function timeCap(assignment: WorkerAssignment<LaneRole>, limit: SessionLimit): Promise<void> {
   if (limit.resetsAt !== undefined) return;
-  const reset = await backendFor(assignment.profile).capReset?.(assignment.model);
+  const backend = backendFor(assignment.profile);
+  const bin = findBin(backend);
+  const reset = bin ? await backend.capReset?.(assignment.model, bin) : undefined;
   if (!reset) return;
   const profile = assignment.profile.name;
   // Nothing may be resurrected: if the hold has already gone (the reset passed, or the user cleared

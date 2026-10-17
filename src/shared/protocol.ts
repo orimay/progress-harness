@@ -967,7 +967,13 @@ export interface LimitView {
    * has, and this is what keeps that merge honest: two models capped is two names on one row, not
    * two rows that read as two accounts (MEASURED 2026-09-25, when it was).
    */
-  models: { model: string; until: number }[];
+  models: {
+    model: string;
+    until: number;
+    /** Set when the CLI no longer has this model: its own "not found" sentence. Nothing counts down
+     *  to it — the hold lifts when model discovery lists the model again. */
+    gone?: string;
+  }[];
   /** Of those, the ones actually HELD UP — assigned this account and unable to run until the reset.
    *  A lane in `lanes` but not here has a stand-in and is working; the row says which. */
   stopped: WorkerRole[];
