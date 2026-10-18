@@ -133,6 +133,7 @@ import {
   listMomentEntries,
   GUIDANCE_LANES,
   GUIDANCE_MOMENTS,
+  listTopicEntriesFromSource,
   listTopicTags,
   normalizeTopicTag,
   normalizeTopicTags,
@@ -2584,8 +2585,30 @@ async function guidanceLines(
     'Send every entry in ONE call:',
     `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"guidance filed to topic index","rule":[{"tags":["<tag>"],"text":"<Title>\\n<the rule>"}]}`,
     'Part of it asks for work instead of stating rule? Triage that part as usual, and send "rule"',
-    'on same call.',
+    'on same call. Reads like work only ("use skill X")? Still rule: file it. Message closes only',
+    'once entry is filed from it.',
   ];
+}
+
+/**
+ * GUIDANCE CLOSES ONLY WITH AN ENTRY. Guidance is standing guidance by construction; a worker that
+ * reads it as a work request ("use skill X for reviews" → task "build skill X") closed it with a
+ * task and no entry, and the lane it was scoped to never got the rule (task 8jk03w4gd5ukhzf606km).
+ * Undefined when an entry was filed from the message, this call or earlier; else the refusal code.
+ */
+async function refuseUnfiledGuidance(
+  db: Surreal,
+  message: MessageRecord,
+  echo: Record<string, unknown>,
+): Promise<number | undefined> {
+  if (!message.guidance || (await listTopicEntriesFromSource(db, message.id)).length > 0) return undefined;
+  const msgSid = shortId(message.id);
+  return promptError(
+    echo,
+    `msg:${msgSid} is GUIDANCE and no topic entry is filed from it — message stays open.`,
+    `Guidance is rule first, even when it also asks for work. File its entries: add "rule":[{"tags":["<tag>"],"text":"<Title>\\n<the rule>","rule":"<one line>"}] to this call. Work it asks for still gets task, as usual.`,
+    '{"help":"topic"} = how to pick tag and write text.',
+  );
 }
 
 /**
@@ -3187,6 +3210,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
           '{"help":"triage"} = AC-first process.',
         );
       }
+      const unfiled = await refuseUnfiledGuidance(db, message, { page: 'triage', message: msgSid, acs: [], no_work: true, reason: why });
+      if (unfiled !== undefined) return unfiled;
       await markMessageProcessed(db, message.id);
       await markMessageAddressed(db, message.id);
       await recordMessageVerdictReason(db, message.id, why);
@@ -3320,6 +3345,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         '{"help":"triage"} = AC-first.',
       );
     }
+    const unfiled = await refuseUnfiledGuidance(db, message, { page: 'triage', message: msgSid, triage: 'done' });
+    if (unfiled !== undefined) return unfiled;
     await markMessageProcessed(db, message.id);
     const linked = await getTasksLinkingMessage(db, message.id);
     reportEffect(`"done" verdict — message processed, ${acs.length} AC(s) resolved`);

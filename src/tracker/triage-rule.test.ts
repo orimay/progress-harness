@@ -208,6 +208,55 @@ describe('guidance the user wrote on the Harness Guidance tab', () => {
     expect(page.out).not.toContain('States STANDING RULE');
   });
 
+  // A guidance message read as a work request ("use skill X for reviews" → "build skill X") was
+  // closed with a task and no entry, so the validators it was scoped to never got the rule.
+  describe('closes only once an entry is filed from it', () => {
+    const RULE = { tags: ['code-review'], text: 'Reviews use the review skill\nRun the code-review skill on the diff.', rule: 'Review with the code-review skill.' };
+    async function guidanceAtHead(): Promise<string> {
+      await markMessageProcessed(db, (await findMessageByShortId(db, msgSid))!.id);
+      return shortId((await captureGuidance(db, 'use the code-review skill when reviewing', ['lane/validate'])).id);
+    }
+    const open = async (sid: string) => (await listUnprocessedMessages(db)).some(m => shortId(m.id) === sid);
+
+    it('refuses a zero-work close that files no entry', async () => {
+      const guidance = await guidanceAtHead();
+      const res = await step({ page: 'triage', message: guidance, role: 'triage', acs: [], no_work: true, reason: 'nothing to do' });
+      expect(res.code).not.toBe(0);
+      expect(res.out).toMatch(/no topic entry is filed/);
+      expect(await open(guidance)).toBe(true);
+    });
+
+    it('refuses "done" when its criteria went to a task and no entry was filed', async () => {
+      const guidance = await guidanceAtHead();
+      await step({ page: 'triage', message: guidance, role: 'triage', acs: ['A code review skill exists'] });
+      const extract = await step({ page: 'triage', message: guidance, role: 'triage', ac: 1, triage: 'extract', ask: 'Build a review skill', verify: 'skill file exists', summary: 'Build a review skill', confirm: true });
+      expect(extract.code, extract.out).toBe(0);
+      const done = await step({ page: 'triage', message: guidance, role: 'triage', triage: 'done' });
+      expect(done.code).not.toBe(0);
+      expect(await open(guidance)).toBe(true);
+      expect(await listTopicEntriesFromSource(db, (await findMessageByShortId(db, guidance))!.id)).toHaveLength(0);
+    });
+
+    it('closes "done" once the entry rides on the same call, scoped as the user asked', async () => {
+      const guidance = await guidanceAtHead();
+      await step({ page: 'triage', message: guidance, role: 'triage', acs: ['A code review skill exists'] });
+      await step({ page: 'triage', message: guidance, role: 'triage', ac: 1, triage: 'extract', ask: 'Build a review skill', verify: 'skill file exists', summary: 'Build a review skill', confirm: true });
+      const done = await step({ page: 'triage', message: guidance, role: 'triage', triage: 'done', rule: RULE });
+      expect(done.code, done.out).toBe(0);
+      expect(await open(guidance)).toBe(false);
+      const [entry] = await listTopicEntriesFromSource(db, (await findMessageByShortId(db, guidance))!.id);
+      expect((await listTopicTags(db)).map(t => t.tag)).toEqual(expect.arrayContaining(['code-review', 'lane/validate']));
+      expect(entry?.text).toContain('Reviews use the review skill');
+    });
+
+    it('closes a zero-work verdict carrying the entry', async () => {
+      const guidance = await guidanceAtHead();
+      const res = await step({ page: 'triage', message: guidance, role: 'triage', acs: [], no_work: true, reason: 'guidance filed to topic index', rule: RULE });
+      expect(res.code, res.out).toBe(0);
+      expect(await open(guidance)).toBe(false);
+    });
+  });
+
   it('an ordinary message gets the generic standing-rule prompt, not the guidance one', async () => {
     const page = await step({ page: 'triage', message: msgSid, role: 'triage' });
     expect(page.out).toContain('States STANDING RULE');
