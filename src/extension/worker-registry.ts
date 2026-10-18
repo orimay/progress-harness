@@ -31,6 +31,7 @@ import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { promisify } from 'util';
+import { parseShellRecords, SHELLS_FILE } from './run-descendants.ts';
 
 /** One spawned worker, as the registry records it. */
 export interface WorkerClaim {
@@ -581,6 +582,53 @@ export function stopWorkersFor(
 ): Promise<WorkerClaim[]> {
   const path = deps.file ?? registryPath();
   return change(path, claims => stopSubject(path, claims, subject, role, deps));
+}
+
+/** How long a stop waits for the worker's tool command in flight — long enough for a chain of
+ *  `guide step` calls, short enough that a backgrounded shell does not hold the lane. */
+export const COMMAND_GRACE_MS = 30_000;
+const COMMAND_POLL_MS = 100;
+
+/**
+ * `stopWorkersFor`, AFTER THE TOOL COMMAND RUNNING NOW HAS EXITED.
+ *
+ * A worker files every finding of a pass in one Bash command, one `guide step -` extend per
+ * finding. The first extend hands the task back, and a stop sent then killed the very command that
+ * was still filing the rest. MEASURED (task 6tawn6yjr94qru61xxti): 12 restarts in 10h followed an
+ * extend, and re-filing the lost findings cost 2.7% of paid spend. Each tool command's shell is
+ * recorded in the run dir (`SHELLS_FILE`), so the stop waits until no recorded shell is alive, at
+ * most `graceMs`, then signals once as before.
+ */
+export async function stopWorkersAfterCommand(
+  subject: string,
+  role?: string,
+  deps: ReapDeps & { graceMs?: number } = {},
+): Promise<WorkerClaim[]> {
+  const claims = (await read(deps.file ?? registryPath())).filter(
+    claim => claim.subject === subject && (role === undefined || claim.role === role),
+  );
+  const shells = (
+    await Promise.all(
+      claims.map(claim =>
+        claim.runDir
+          ? readFile(join(claim.runDir, SHELLS_FILE), 'utf8').then(parseShellRecords, () => [])
+          : [],
+      ),
+    )
+  ).flat();
+  const deadline = Date.now() + (deps.graceMs ?? COMMAND_GRACE_MS);
+  while (shells.some(shell => pidAlive(shell.pid)) && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, COMMAND_POLL_MS));
+  return stopWorkersFor(subject, role, deps);
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 async function stopSubject(

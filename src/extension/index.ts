@@ -323,6 +323,7 @@ import {
   reapOnReload,
   registryPath,
   stopAllWorkers,
+  stopWorkersAfterCommand,
   stopWorkersFor,
   type WorkerClaim,
   workersElsewhere,
@@ -3975,8 +3976,9 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     // process ending is just how the lane holds its one slot.
     stopWorker: task => {
       // Scoped to THIS lane's role: a validator may legitimately be running on the same task id,
-      // and it answers to the validate lane's own claim, not to this one.
-      void stopWorkersFor(String(task.id), 'task');
+      // and it answers to the validate lane's own claim, not to this one. After the tool command
+      // in flight: it may be a chain of extends, and only the first has landed.
+      void stopWorkersAfterCommand(String(task.id), 'task');
     },
     // The lane's own `skipped` wording is a guess about configuration; when the host knows the
     // real reason (an account out of budget until a stated time) it answers instead.
