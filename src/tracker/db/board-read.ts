@@ -105,6 +105,12 @@ export interface BoardRead {
   /** The files each inbox message carries, by `message.id.toString()`, in capture order and
    *  without their bytes. A message with none is absent. */
   inboxAttachments: Map<string, AttachmentMeta[]>;
+  /** The messages each note's task was filed from, by `task.id.toString()` — the question the user
+   *  asked, shown above Claude's answer. Finished tasks included; a task filed from none is absent. */
+  noteMessages: Map<string, MessageProvenance[]>;
+  /** Every attachment row this read touched, bytes excluded, by `id.toString()` — resolves the refs
+   *  on note messages and on answered questions. */
+  files: Map<string, AttachmentMeta>;
   /**
    * EVERY TASK ROW THIS READ TOUCHED, by `id.toString()` — the live set, the priority-marked set,
    * the whole ancestor closure above them, every blocker they point at and every task they name
@@ -151,6 +157,8 @@ interface BoardRows extends SelectionRows {
   /** The attachment rows those refs point at, bytes excluded (`OMIT data`). */
   attachments: AttachmentMeta[];
   notes: ClaudeNoteRecord[];
+  /** Each note's task (`id`, `messages` only), finished or not, so its question can be shown. */
+  noteTasks: TaskRecord[];
   findings: ParkedFindingRow[];
   resolvedFindings: ResolvedFindingRow[];
   findingSettings: { id: RecordId; value: string }[];
@@ -175,14 +183,16 @@ LET $relatedRefs = array::distinct(array::flatten($live.map(|$t| $t.related_to ?
 LET $relatedTo = (SELECT * OMIT embedding FROM $relatedRefs);
 LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
-LET $msgRefs = array::distinct(array::flatten(array::concat($live, $ancestors).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
+LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
+LET $noteTaskRefs = array::distinct($notes.map(|$n| $n.task)).filter(|$t| $t != NONE);
+LET $noteTasks = (SELECT id, messages FROM $noteTaskRefs);
+LET $msgRefs = array::distinct(array::flatten(array::concat($live, $ancestors, $noteTasks).map(|$t| $t.messages ?? []))).filter(|$m| $m != NONE);
 LET $messages = (SELECT id, attachments, author, text, context, created_at, processed_at FROM $msgRefs);
 LET $inbox = (${INBOX_QUERY});
-LET $answerAtt = array::flatten(array::flatten(array::concat($live, $ancestors).map(|$t| ($t.questions ?? []).map(|$q| $q.attachments ?? []))));
+LET $answerAtt = array::flatten(array::flatten(array::concat($live, $ancestors, $questioned).map(|$t| ($t.questions ?? []).map(|$q| $q.attachments ?? []))));
 LET $taskAtt = array::flatten(array::concat($live, $ancestors).map(|$t| $t.attachments ?? []));
 LET $attRefs = array::distinct(array::concat(array::flatten(array::concat($messages, $inbox).map(|$m| $m.attachments ?? [])), $answerAtt, $taskAtt)).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
-LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
 LET $findings = (${PARKED_FINDINGS_QUERY});
 LET $resolvedFindings = (${RESOLVED_FINDINGS_QUERY});
 LET $findingSettings = (${FINDING_SETTINGS_QUERY});
@@ -190,7 +200,7 @@ LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
 RETURN {
   live: $live, marked: $marked, ancestors: $ancestors, tally: $tally, inProgress: $inProgress,
-  blockers: $blockers, relatedTo: $relatedTo, openQuestions: $openQuestions, questioned: $questioned, notes: $notes,
+  blockers: $blockers, relatedTo: $relatedTo, openQuestions: $openQuestions, questioned: $questioned, notes: $notes, noteTasks: $noteTasks,
   messages: $messages, attachments: $attachments,
   findings: $findings, resolvedFindings: $resolvedFindings, findingSettings: $findingSettings,
   inbox: $inbox,
@@ -229,6 +239,7 @@ const ROW_SETS = [
   'messages',
   'attachments',
   'notes',
+  'noteTasks',
   'findings',
   'resolvedFindings',
   'findingSettings',
@@ -307,6 +318,8 @@ export async function readBoard(
     findingSettings: foldFindingSettings(rows.findingSettings),
     inbox: rows.inbox,
     inboxAttachments: foldMessageAttachments(rows.inbox, rows.attachments),
+    noteMessages: foldTaskMessages(rows.noteTasks, rows.messages),
+    files: new Map(rows.attachments.map(row => [row.id.toString(), row])),
     related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers, rows.relatedTo]),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),

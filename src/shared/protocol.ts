@@ -1541,6 +1541,8 @@ export interface BoardAnsweredQuestion {
   answeredAt?: string;
   /** Set when the answer was retracted as wrong: what it was retracted into. */
   answerRetractedTo?: string;
+  /** The files the user sent with the answer. Absent when none. */
+  attachments?: BoardTaskAttachment[];
 }
 
 /** One thing the USER asked CLAUDE, already answered and still waiting to be acknowledged. */
@@ -1551,6 +1553,11 @@ export interface BoardNote {
   answer: string;
   /** ISO timestamp string of when Claude answered it (for ordering oldest-first). */
   answeredAt?: string;
+  /** The user's own message(s) the note's task was filed from — their question verbatim. Absent
+   *  when the note names no task or the task came from no message. */
+  messages?: BoardTaskMessage[];
+  /** The files those messages carried. Absent when none. */
+  attachments?: BoardTaskAttachment[];
 }
 
 /** Something a worker found outside its own task and parked for the user (`{"page":"park"}`). */

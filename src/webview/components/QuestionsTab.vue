@@ -8,6 +8,7 @@
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import { renderMarkdown } from '../md';
   import { answeredNewestFirst, pageOf } from '../useBoard';
+  import AttachedFiles from './AttachedFiles.vue';
   import QuestionCard from './QuestionCard.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
@@ -172,6 +173,10 @@
         <div
           :class="[ui.prose(), q.answerRetractedTo ? ui.retracted() : '']"
           v-html="renderMarkdown(q.answer)"
+        />
+        <AttachedFiles
+          v-if="q.attachments?.length"
+          :files="q.attachments"
         />
       </li>
     </ul>

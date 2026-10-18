@@ -364,6 +364,8 @@ const handlerOf = (tag: string): string | undefined => {
  */
 const LOCAL_HANDLERS: Record<string, string[]> = {
   'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)'],
+  // Opening an attachment at full size paints bytes already fetched, as on TaskRow.
+  'AttachedFiles.vue': ['showFile(file)'],
   // Copying an id writes the system clipboard, not the tracker: nothing crosses to the host.
   'IdChip.vue': ['copy'],
   // The All tasks list writes NOTHING: its filters are a `computed` over the snapshot on screen,

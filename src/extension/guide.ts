@@ -244,6 +244,22 @@ function attachmentsOf(
   }));
 }
 
+/** Attachment refs resolved against the board's file rows, in ref order — absent, never empty. */
+function filesOf(
+  refs: { toString(): string }[],
+  files: BoardRead['files'],
+): BoardTask['attachments'] {
+  const rows = refs.flatMap(ref => files.get(ref.toString()) ?? []);
+  if (rows.length === 0) return undefined;
+  return rows.map(row => ({
+    id: shortId(row.id),
+    name: row.name,
+    mime: row.mime,
+    size: row.size,
+    description: row.description?.trim() || undefined,
+  }));
+}
+
 /**
  * A task's ORIGINATING MESSAGES for the board — absent, never an empty array, for the same reason
  * `notesOf` is.
@@ -256,8 +272,8 @@ function attachmentsOf(
  * `triaged` is `processed_at`'s PRESENCE, not its value: the card says which of the two states a
  * message is in, and the stamp itself would only invite it to be read as a second "when".
  */
-function messagesOf(task: TaskRecord, byTask: BoardRead['messages']): BoardTask['messages'] {
-  const rows = byTask.get(task.id.toString()) ?? [];
+function messagesOf(owner: { id: RecordId }, byTask: BoardRead['messages']): BoardTask['messages'] {
+  const rows = byTask.get(owner.id.toString()) ?? [];
   if (rows.length === 0) return undefined;
   return rows.map(row => ({
     id: shortId(row.id),
@@ -663,14 +679,21 @@ export async function getBoardData(root?: string): Promise<BoardData> {
         answer: question.answer ?? '',
         answeredAt: question.answered_at?.toString(),
         answerRetractedTo: question.answer_retracted_to,
+        attachments: filesOf(question.attachments ?? [], board.files),
       })),
-      notes: owed.map(n => ({
-        id: shortId(n.id),
-        ask: n.ask,
-        // Non-null by the query: `listAnsweredUnacknowledgedNotes` selects `answer != NONE`.
-        answer: n.answer ?? '',
-        answeredAt: n.answered_at?.toString(),
-      })),
+      notes: owed.map(n => {
+        // The user's question is the message(s) the note's task was filed from, with their files.
+        const asked = n.task ? (board.noteMessages.get(n.task.toString()) ?? []) : [];
+        return {
+          id: shortId(n.id),
+          ask: n.ask,
+          // Non-null by the query: `listAnsweredUnacknowledgedNotes` selects `answer != NONE`.
+          answer: n.answer ?? '',
+          answeredAt: n.answered_at?.toString(),
+          messages: n.task ? messagesOf({ id: n.task }, board.noteMessages) : undefined,
+          attachments: filesOf(asked.flatMap(row => row.attachments ?? []), board.files),
+        };
+      }),
       findings: board.findings.map(findingOf),
       resolvedFindings: board.resolvedFindings.map(f => ({
         ...findingOf(f),

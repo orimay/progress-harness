@@ -6,6 +6,7 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
+  import AttachedFiles from './AttachedFiles.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
   /**
@@ -122,9 +123,24 @@
       >
         You asked
       </div>
+      <!-- The user's own message(s) when the note's task was filed from them; else the recorded ask. -->
+      <template v-if="note.messages?.length">
+        <div
+          v-for="message in note.messages"
+          :key="message.id"
+          :class="ui.ask()"
+          v-html="renderMarkdown(message.text)"
+        />
+      </template>
       <div
+        v-else
         :class="ui.ask()"
         v-html="renderMarkdown(note.ask)"
+      />
+      <AttachedFiles
+        v-if="note.attachments?.length"
+        class="mt-1.5"
+        :files="note.attachments"
       />
     </div>
     <div>
