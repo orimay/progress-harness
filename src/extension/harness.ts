@@ -41,6 +41,7 @@ import type { SessionLimit } from './session-limit.ts';
  */
 import { runGuide } from './guide.ts';
 import { planSession } from './worker-sessions.ts';
+import { validatorResumePart } from './validator-resume.ts';
 
 /** Live progress callback the extension host uses to push snapshots to the webview. */
 export type WorkerReporter = (update: WorkerUpdate) => void;
@@ -637,7 +638,7 @@ async function briefText(
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
   const index = role === 'task' || role === 'triage' ? await readHelpIndex(root) : '';
   const work = resume ? await readWorkPage(root, taskId) : '';
-  const fullLog = handedOff ? await readFullLog(root, taskId) : '';
+  const fullLog = handedOff || role === 'validate' ? await readFullLog(root, taskId) : '';
   const roleLine =
     role === 'triage'
       ? `TRIAGE worker: ONE unprocessed message → tasks. Never execute tasks.${messageId ? ` Spawned for ${messageId} — that message only.` : ''} Every file you read in code for a task goes in its "files": later workers re-check the task when one changes. One message per wake, then return. Final triage call (done, zero-work, covered_by) ENDS RUN — harness stops you the moment it lands, no turn after. Something got in your way? File it (enrich/capture) BEFORE that call.`
@@ -1030,7 +1031,7 @@ async function briefText(
   /** What only this session is told: which task, what the services say now, where it starts. */
   const taskPart =
     role === 'validate'
-      ? []
+      ? [validatorResumePart(fullLog)]
       : resume
         ? [
             `RESUME — task already in_progress. Full current brief (body, ACs, work log of what is done):\n${work || '{"page":"work","role":"task"}'}`,
