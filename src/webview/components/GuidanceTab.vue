@@ -5,6 +5,7 @@
   import { boardReady } from '../boot';
   import { sendTracked } from '../bridge';
   import {
+    AGENT_PLACES,
     entryBody,
     entryScopes,
     entryTitle,
@@ -123,7 +124,11 @@
       await sendTracked({
         type: 'addGuidance',
         text: draft.value,
-        ...(draftScope.value.length > 0 ? { scope: [...draftScope.value] } : {}),
+        ...(draftScope.value.includes(AGENT_PLACES.value)
+          ? { agentPlaces: true }
+          : draftScope.value.length > 0
+            ? { scope: [...draftScope.value] }
+            : {}),
       });
       draft.value = '';
       draftScope.value = [];
@@ -418,6 +423,18 @@
           :title="s.hint"
         >
         {{ s.label }}
+      </label>
+      <label
+        :class="ui.scopeOption()"
+        :title="AGENT_PLACES.hint"
+      >
+        <input
+          v-model="draftScope"
+          type="checkbox"
+          :value="AGENT_PLACES.value"
+          :title="AGENT_PLACES.hint"
+        >
+        {{ AGENT_PLACES.label }}
       </label>
     </fieldset>
     <p

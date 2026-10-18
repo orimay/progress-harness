@@ -151,6 +151,47 @@ describe('scope on the Guidance tab', () => {
     expect(posted.at(-1)).not.toHaveProperty('scope');
   });
 
+  describe('placement left to the agent (kcse1tkmi1d6bj44eor1)', () => {
+    const addPicker = () =>
+      within(screen.getByRole('form', { name: 'Tell agents something' })).getByRole('group', {
+        name: 'When agents are told',
+      });
+    const decide = () => within(addPicker()).getByLabelText('Let the agent decide') as HTMLInputElement;
+    const checkedLabels = () =>
+      within(addPicker())
+        .getAllByRole('checkbox')
+        .filter(box => (box as HTMLInputElement).checked)
+        .map(box => box.parentElement!.textContent!.trim());
+
+    it('is offered beside the explicit scopes, and sends placement to the agent with no scope', async () => {
+      await fireEvent.update(screen.getByLabelText('Guidance for agents'), 'commit before finishing');
+      await fireEvent.click(decide());
+      await fireEvent.click(
+        within(screen.getByRole('form', { name: 'Tell agents something' })).getByRole('button', { name: 'Send to agents' }),
+      );
+      expect(posted.at(-1)).toMatchObject({ type: 'addGuidance', text: 'commit before finishing', agentPlaces: true });
+      expect(posted.at(-1)).not.toHaveProperty('scope');
+    });
+
+    it('is never checked beside an explicit scope: the one clicked last wins', async () => {
+      await fireEvent.click(within(addPicker()).getByLabelText('Validators'));
+      await fireEvent.click(within(addPicker()).getByLabelText('On questions'));
+      await fireEvent.click(decide());
+      expect(checkedLabels()).toEqual(['Let the agent decide']);
+      await fireEvent.click(within(addPicker()).getByLabelText('Triage'));
+      expect(checkedLabels()).toEqual(['Triage']);
+    });
+
+    it('is not offered when editing a filed rule', async () => {
+      const rule = within(screen.getByRole('list', { name: 'Rules under lane/validate' }))
+        .getAllByRole('listitem')
+        .find(li => li.getAttribute('data-guidance-id') === 'tvalid1')!;
+      await fireEvent.click(within(rule).getByRole('button', { name: 'Edit' }));
+      const form = screen.getByRole('form', { name: 'Edit Rerun every check you are shown' });
+      expect(within(form).queryByLabelText('Let the agent decide')).toBeNull();
+    });
+  });
+
   it('edits an entry\'s scope beside its subject tags', async () => {
     const rule = within(screen.getByRole('list', { name: 'Rules under lane/validate' }))
       .getAllByRole('listitem')

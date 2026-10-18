@@ -8,7 +8,14 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { captureGuidance, insertMessage } from './db/messages.ts';
 import { findTaskByShortId, insertTask } from './db/tasks.ts';
-import { addTopicEntry, listTopicEntriesFromSource, regenerateGuidance } from './db/topics.ts';
+import {
+  addTopicEntry,
+  LANE_TAGS,
+  listTopicEntriesFromSource,
+  MOMENT_TAGS,
+  regenerateGuidance,
+  TRIGGER_TAGS,
+} from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -192,6 +199,48 @@ describe('scope picked on the Guidance tab', () => {
 
     const again = await regenerateGuidance(db, message.id, 'validators rerun every check, twice');
     expect(again.guidance_scope).toEqual(['lane/validate']);
+  });
+});
+
+describe('placement left to the agent on the Guidance tab (kcse1tkmi1d6bj44eor1)', () => {
+  /** The placement prompt alone: from its heading to the filing call. */
+  const placement = (out: string) => {
+    const from = out.indexOf('PLACEMENT');
+    return from < 0 ? '' : out.slice(from, out.indexOf('Send every entry', from));
+  };
+
+  it('shows the filing agent a placement prompt covering every kind of placement', async () => {
+    const message = await captureGuidance(db, 'commit before finishing; validators rerun checks', [], true);
+    const prompt = placement((await step({ page: 'triage', message: shortId(message.id), role: 'triage' })).out);
+    expect(prompt).not.toBe('');
+    for (const tag of [...TRIGGER_TAGS, ...LANE_TAGS, ...MOMENT_TAGS]) expect(prompt).toContain(`"${tag}"`);
+    expect(prompt).toMatch(/subject tag/i);
+    expect(prompt).toMatch(/\.guide/);
+  });
+
+  it('is not shown when the user did not leave placement to the agent', async () => {
+    for (const scope of [[], ['lane/validate']]) {
+      const message = await captureGuidance(db, 'validators rerun every check', scope);
+      expect(placement((await step({ page: 'triage', message: shortId(message.id), role: 'triage' })).out)).toBe('');
+    }
+  });
+
+  it('files the scope tags the agent picked, and a regenerate keeps placement with the agent', async () => {
+    const message = await captureGuidance(db, 'commit your work before finishing', [], true);
+    await step({
+      page: 'triage',
+      message: shortId(message.id),
+      role: 'triage',
+      acs: [],
+      no_work: true,
+      reason: 'guidance filed',
+      rule: { tags: ['moment/end'], text: 'Commit your work before completing\nCommit what this run changed.', rule: 'Commit first.' },
+    });
+    const [filed] = await listTopicEntriesFromSource(db, message.id);
+    expect(filed.tags).toEqual(['moment/end']);
+
+    const again = await regenerateGuidance(db, message.id, 'commit your work before finishing, always');
+    expect(placement((await step({ page: 'triage', message: shortId(again.id), role: 'triage' })).out)).not.toBe('');
   });
 });
 

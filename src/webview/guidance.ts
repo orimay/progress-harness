@@ -51,11 +51,22 @@ export const GUIDANCE_SCOPES = [
 
 const SCOPE_TAGS: readonly string[] = GUIDANCE_SCOPES.map(s => s.tag);
 
-/** `now`, the scope picked after one click, kept from holding "Everywhere" beside any other scope:
- *  the scope just checked wins over the rest. */
+/** The add form's choice that leaves where a rule applies to the agent filing it — not a tag: it
+ *  is sent as `agentPlaces`, and the agent is shown how every placement works. */
+export const AGENT_PLACES = {
+  value: 'agent-places',
+  label: 'Let the agent decide',
+  hint: 'The agent filing it is told how and where rules apply, and picks the place for each rule itself.',
+} as const;
+
+const EXCLUSIVE: readonly string[] = ['all-work', AGENT_PLACES.value];
+
+/** `now`, the scope picked after one click, kept from holding "Everywhere" or "Let the agent
+ *  decide" beside any other choice: the one just checked wins over the rest. */
 export function exclusiveScope(now: string[], before: readonly string[]): string[] {
-  if (!now.includes('all-work') || now.length === 1) return now;
-  return before.includes('all-work') ? now.filter(tag => tag !== 'all-work') : ['all-work'];
+  if (now.length === 1 || !now.some(tag => EXCLUSIVE.includes(tag))) return now;
+  const added = now.find(tag => !before.includes(tag));
+  return added !== undefined && EXCLUSIVE.includes(added) ? [added] : now.filter(tag => !EXCLUSIVE.includes(tag));
 }
 
 /** A rule's stored text: its title, and the rule below it when there is one. */

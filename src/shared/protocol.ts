@@ -628,8 +628,10 @@ export type WebviewIntentBody =
   | { type: 'loadGuidance' }
   /** The user's own words, filed as a guidance message: triage splits them into index entries
    *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. `scope` =
-   *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry. */
-  | { type: 'addGuidance'; text: string; scope?: string[] }
+   *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry.
+   *  `agentPlaces` = the user left placement to the agent: triage is shown how every placement
+   *  works and tags each entry itself. */
+  | { type: 'addGuidance'; text: string; scope?: string[]; agentPlaces?: true }
   /** Remove one index entry by its short id. Answered by a fresh `guidance` frame. */
   | { type: 'removeGuidance'; entryId: string }
   /** Replace every entry split from guidance message `messageId` by triaging the adjusted `text`

@@ -481,11 +481,12 @@ export async function regenerateGuidance(
   source: RecordId<'message'>,
   text: string,
 ): Promise<MessageRecord> {
-  const [found] = await db.query<[{ guidance_scope?: string[] }[]]>('SELECT guidance_scope FROM $source', {
-    source,
-  });
+  const [found] = await db.query<[{ guidance_scope?: string[]; guidance_agent_places?: boolean }[]]>(
+    'SELECT guidance_scope, guidance_agent_places FROM $source',
+    { source },
+  );
   await db.query('DELETE topic WHERE source = $source', { source });
-  return captureGuidance(db, text, found?.[0]?.guidance_scope ?? []);
+  return captureGuidance(db, text, found?.[0]?.guidance_scope ?? [], found?.[0]?.guidance_agent_places === true);
 }
 
 /**

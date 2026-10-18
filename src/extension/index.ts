@@ -1485,7 +1485,7 @@ async function runIntent(
     case 'loadGuidance':
       return sendGuidance(sender);
     case 'addGuidance':
-      return addGuidance(s, msg.text, msg.scope).then(queueSnapshotPush);
+      return addGuidance(s, msg.text, msg.scope, msg.agentPlaces === true).then(queueSnapshotPush);
     case 'removeGuidance':
       return removeGuidance(msg.entryId).then(() => sendGuidance(sender));
     case 'regenerateGuidance':
@@ -1706,10 +1706,15 @@ async function sendGuidance(sender: vscode.Webview): Promise<void> {
  * woken for it and its page asks the worker to split it into index entries (tag, title, rule).
  * Written in-process like `createTask`'s attachments: the words go straight to the message table.
  */
-async function addGuidance(s: FolderSession, text: string, scope: string[] = []): Promise<void> {
+async function addGuidance(
+  s: FolderSession,
+  text: string,
+  scope: string[] = [],
+  agentPlaces = false,
+): Promise<void> {
   if (text.trim() === '') return;
   createTrackerForWrite(s);
-  await captureGuidance(await connectGuide(), text.trim(), scope);
+  await captureGuidance(await connectGuide(), text.trim(), scope, agentPlaces);
   attachSession(s);
   s.activity.record({
     kind: 'system',

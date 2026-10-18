@@ -227,13 +227,19 @@ export async function captureUserWords(
  * The GUIDANCE door: words the user wrote on the Harness Guidance tab as standing guidance for
  * agents. Captured like any user message, so triage is woken for it, and flagged so the triage page
  * asks the worker to split it into topic-index entries — tag, title and rule — itself.
+ * `agentPlaces` = the user left where each entry applies to the agent: its page explains placement.
  */
-export async function captureGuidance(db: Surreal, text: string, scope: string[] = []): Promise<MessageRecord> {
+export async function captureGuidance(
+  db: Surreal,
+  text: string,
+  scope: string[] = [],
+  agentPlaces = false,
+): Promise<MessageRecord> {
   const message = await insertMessage(db, text);
   const [rows] = await db.query<[MessageRecord[]]>(
-    scope.length > 0
-      ? 'UPDATE $id SET guidance = true, guidance_scope = $scope RETURN AFTER'
-      : 'UPDATE $id SET guidance = true RETURN AFTER',
+    `UPDATE $id SET guidance = true${scope.length > 0 ? ', guidance_scope = $scope' : ''}${
+      agentPlaces ? ', guidance_agent_places = true' : ''
+    } RETURN AFTER`,
     { id: message.id, scope },
   );
   return rows?.[0] ?? message;

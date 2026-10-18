@@ -663,6 +663,9 @@ export interface MessageRecord {
    * `lane/*`); triage adds them to every entry it splits from this message. ABSENT = no scope, the
    * entries reach whatever their subject tags reach. */
   guidance_scope?: string[];
+  /** `guidance` only: the user left where its entries apply to the agent, so the triage page
+   * explains every placement. ABSENT = the user picked the scope, or none. */
+  guidance_agent_places?: boolean;
   /** The EARLIER message this one repeats verbatim — written by capture-time dedupe
    * (db/messages.ts `captureMessage`) or by the triage page's `covered_by` recording exit. Always
    * accompanied by `processed_at`: the row survives so the re-ask is auditable, but it is not a
@@ -1474,6 +1477,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS finding_note ON message TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS guidance ON message TYPE option<bool>;
   DEFINE FIELD IF NOT EXISTS guidance_scope ON message TYPE option<array<string>>;
+  DEFINE FIELD IF NOT EXISTS guidance_agent_places ON message TYPE option<bool>;
     -- Set by db/messages.ts captureGuidance: the user filed these words from the Guidance tab,
     -- and the triage page prompts the worker to split them into topic-index entries. NONE = not.
     -- Only read on author = 'agent' rows: context the user added to the finding (db/messages.ts

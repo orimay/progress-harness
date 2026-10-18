@@ -131,6 +131,7 @@ import {
   listTopicEntries,
   listTopicEntriesForTags,
   listMomentEntries,
+  GUIDANCE_LANES,
   GUIDANCE_MOMENTS,
   listTopicTags,
   normalizeTopicTag,
@@ -2389,7 +2390,8 @@ async function renderTriagePage(
   if (m.author === 'agent') await renderFindingProvenance(db, m);
   if (m.guidance) {
     console.log('');
-    for (const line of await guidanceLines(db, msgSid, m.guidance_scope)) console.log(line);
+    for (const line of await guidanceLines(db, msgSid, m.guidance_scope, m.guidance_agent_places === true))
+      console.log(line);
   }
   console.log('');
   console.log(
@@ -2559,7 +2561,12 @@ async function triageGuidanceLines(db: Surreal): Promise<string[]> {
   ];
 }
 
-async function guidanceLines(db: Surreal, msgSid: string, scope: readonly string[] = []): Promise<string[]> {
+async function guidanceLines(
+  db: Surreal,
+  msgSid: string,
+  scope: readonly string[] = [],
+  agentPlaces = false,
+): Promise<string[]> {
   return [
     'GUIDANCE FOR AGENTS — user wrote this on Harness Guidance tab. It is standing guidance,',
     'not request for work. Split it into topic-index entries YOURSELF (user gave no tag or',
@@ -2573,10 +2580,62 @@ async function guidanceLines(db: Surreal, msgSid: string, scope: readonly string
     '  ENTRIES — one per independent rule. Two unrelated instructions are two entries; one rule with',
     '    its reasons and examples is one entry.',
     ...(await ruleWritingLines(db)),
+    ...(agentPlaces ? placementLines() : []),
     'Send every entry in ONE call:',
     `  {"page":"triage","message":"${msgSid}","acs":[],"no_work":true,"reason":"guidance filed to topic index","rule":[{"tags":["<tag>"],"text":"<Title>\\n<the rule>"}]}`,
     'Part of it asks for work instead of stating rule? Triage that part as usual, and send "rule"',
     'on same call.',
+  ];
+}
+
+/**
+ * WHERE AN ENTRY APPLIES, whole — for guidance whose user left placement to the agent
+ * (`guidance_agent_places`). Self-contained: an agent with only this section places a rule right.
+ * Built from the tag lists, so a new lane or moment cannot go unexplained.
+ */
+function placementLines(): string[] {
+  const [question, allWork] = TRIGGER_TAGS;
+  const [start, progress, end] = MOMENT_TAGS;
+  const lanes: Record<GuidanceLane, string> = {
+    task: 'worker that does task: codes, tests, commits',
+    triage: "worker that turns user's messages into tasks and acceptance criteria",
+    validate: 'worker that checks finished task against its criteria, may reject it',
+  };
+  return [
+    'PLACEMENT — user left it to YOU where each rule applies. Tags decide who reads rule and when.',
+    '  Wrong place = rule never read by agent who needs it, or noise in every brief. Pick per rule.',
+    '  HOW RULES REACH AGENTS — every task worker and validator gets brief when it picks up task:',
+    '    rules under task\'s own tags, under "all-work", under its lane tag. Triage worker gets',
+    '    "all-work" and "lane/triage" only — no task yet. Brief prints title + "rule" line only.',
+    '  KINDS OF TAG:',
+    '    subject tag (e.g. "test", "ui", "db") — briefed to task worker and validator of every task',
+    '      carrying that tag (triage tags tasks by subject). Workers can also read tag mid-task.',
+    '      Use for rule that matters only when work touches that subject.',
+    `    "${allWork}" — every worker, every lane, every task. Use for rule about how to do ALL work.`,
+    '      Stands alone: never beside other tags.',
+    `    "${question}" — read when task worker is about to ask user something. Rule that answers it`,
+    '      lets worker go on without asking. Use for standing answer to decision ("pick SQLite").',
+    '      Beside subject tag: only questions on tasks with that tag.',
+    ...GUIDANCE_LANES.map(lane => `    "${laneTag(lane)}" — only ${lanes[lane]}.`),
+    '      Lane tag NARROWS: alone = every worker of that lane; beside subject tag = only that lane on',
+    '      tasks with subject; beside "question" = only that lane\'s questions.',
+    `    "${start}" — step task worker must do and confirm before work begins ("commit leftovers").`,
+    `    "${progress}" — check task worker confirms each time it logs progress.`,
+    `    "${end}" — step task worker must do and confirm before task may finish ("commit all work").`,
+    '      Moment tag is read at that moment ONLY, never in brief. Alone = every task; beside subject',
+    '      tag = only tasks with it. Task workers only — no lane tag beside it.',
+    '  FOLDER — every rule covers only folder holding this .guide. No tag widens that.',
+    '  PICK, first match wins:',
+    '    1. Step at fixed point of task run (before start, at each log, before finish)? → moment tag.',
+    `    2. Settles decision worker would ask user? → "${question}" (+ subject tag if only there).`,
+    '    3. Only one kind of worker needs it? → its lane tag (+ subject tag if only there).',
+    '    4. Only work on one subject needs it? → subject tag, reuse one from index above.',
+    `    5. Every worker on every task needs it? → "${allWork}".`,
+    '    Narrowest tags that still reach every agent who must follow rule. Scope tags (moment, lane,',
+    '    "question", "all-work") go in "tags" like subject tags.',
+    '  EXAMPLES: "commit before finishing" → ["moment/end"]. "validators rerun every check" →',
+    '    ["lane/validate"]. "UI uses design tokens" → ["ui"]. "on any DB choice pick SQLite" →',
+    '    ["question"]. "write plain words everywhere" → ["all-work"].',
   ];
 }
 
