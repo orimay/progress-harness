@@ -225,3 +225,68 @@ describe('a refused validator verdict on a past red step', () => {
     expect(refused.out).toContain('git show <c>^:');
   });
 });
+
+/**
+ * Task upxvxm12, 2026-10-18 audit: 13 of 15 opencode validator runs had their first `complete`
+ * refused with "is not a command that ran in this check" — the rule (each `checked` is a branch
+ * of `check`, verbatim) was never stated, so runs retried and grepped the bundle to learn it.
+ */
+describe('a validator verdict naming commands absent from its check', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  const COUNT = 'git show HEAD --stat';
+  const TEST = 'node -e "process.exit(0)" -- second';
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  const absent = (sid: string, check: string, ac2: string): unknown => ({
+    page: 'complete',
+    task: sid,
+    evidence: 're-ran both',
+    check,
+    acChecks: [
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
+      { ac: 2, checked: ac2, result: 'exit 0, ran' },
+    ],
+  });
+
+  it('names the verbatim-branch rule and the check with every named command chained by &&', async () => {
+    const { sid } = await validatingTask(db);
+    const refused = await step(db, absent(sid, CHECK, TEST));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+    expect(refused.out).toContain('each "checked" = one command copied verbatim from "check"');
+    expect(refused.out).toContain(`"check":${JSON.stringify(`${CHECK} && ${TEST}`)}`);
+  });
+
+  it('adds only the missing branch of a chained checked, once, when two criteria name it', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, {
+      ...(absent(sid, CHECK, `${CHECK} && ${COUNT}`) as object),
+      acChecks: [
+        { ac: 1, checked: COUNT, result: 'lists one changed file' },
+        { ac: 2, checked: `${CHECK} && ${COUNT}`, result: 'exit 0, ran' },
+      ],
+    });
+    expect(refused.out).toContain(`"check":${JSON.stringify(`${CHECK} && ${COUNT}`)}`);
+    expect(refused.out).not.toContain(`${COUNT} && ${COUNT}`);
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('passes when the corrected check is sent', async () => {
+    const { task, sid } = await validatingTask(db);
+    const passed = await step(db, absent(sid, `${CHECK} && ${TEST}`, TEST));
+    expect(passed.code).toBe(0);
+    expect((await readTask(db, task)).state).toBe('done');
+  });
+});

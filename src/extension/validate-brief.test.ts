@@ -53,3 +53,10 @@ describe('sync-installed under a validator', () => {
     expect(readFileSync(join(installed, 'package.json'), 'utf8')).toBe('{}');
   });
 });
+
+describe('the validate brief on acChecks proof', () => {
+  it('says each checked is one branch copied verbatim from check, all chained with &&', () => {
+    expect(validateTail).toContain('each "checked" = one command copied verbatim from "check"');
+    expect(validateTail).toContain('"check" chains them all with `&&`');
+  });
+});

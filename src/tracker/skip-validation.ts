@@ -73,3 +73,41 @@ export function acProof(checked: string | undefined, ran: string, readsProve = f
     return 'is not a command that ran in this check';
   return undefined;
 }
+
+/** `cmd` cut at each `&&` outside quotes, every piece trimmed and non-empty. */
+function andParts(cmd: string): string[] {
+  const parts: string[] = [];
+  let quote: string | undefined;
+  let start = 0;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (quote !== undefined) {
+      if (ch === quote) quote = undefined;
+    } else if (ch === '\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '&' && cmd[i + 1] === '&') {
+      parts.push(cmd.slice(start, i));
+      start = i + 2;
+      i++;
+    }
+  }
+  parts.push(cmd.slice(start));
+  return parts.map(p => p.trim()).filter(p => p.length > 0);
+}
+
+/**
+ * The `check` that would prove every `checked`: `ran`, then each `&&` piece of them not already a
+ * branch of it, once, chained with `&&`. Task upxvxm12: validators told only "is not a command
+ * that ran" retried up to 4 times; this is the line they can copy.
+ */
+export function correctedCheck(checked: string[], ran: string): string {
+  const have = new Set(branchKeys(ran));
+  const parts = ran.trim() === '' ? [] : [ran.trim()];
+  for (const part of checked.flatMap(andParts)) {
+    const keys = branchKeys(part);
+    if (keys.length === 0 || keys.every(k => have.has(k))) continue;
+    keys.forEach(k => have.add(k));
+    parts.push(part);
+  }
+  return parts.join(' && ');
+}

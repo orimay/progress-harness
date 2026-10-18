@@ -270,7 +270,7 @@ import {
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
-import { acProof } from './skip-validation.ts';
+import { acProof, correctedCheck } from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
@@ -7321,11 +7321,19 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     );
     if (unproven.length > 0) {
       const ns = unproven.map(v => v.ac).sort((a, b) => a - b);
+      // Task upxvxm12, 2026-10-18: 13 of 15 opencode validator runs were refused here first and
+      // retried blind. Name the rule and hand over the check that satisfies it.
+      const absent = unproven.filter(v => acProof(v.checked, state.check ?? '', true) === 'is not a command that ran in this check');
+      const fixed = correctedCheck(absent.map(v => v.checked!), state.check ?? '');
       return promptError(
         { ...acEcho, check: state.check },
         `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '', true)})`).join(', ')}. ` +
           'Validator verdict needs each criterion proven by command that runs in its "check".',
-        `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
+        (absent.length > 0
+          ? `Rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with \`&&\`. Real commands? re-send with "check":${JSON.stringify(fixed)}
+`
+          : '') +
+          `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
 ` +
           `Fact on disk (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof: \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question.
 ` +

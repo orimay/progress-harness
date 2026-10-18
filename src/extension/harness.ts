@@ -942,6 +942,9 @@ async function briefText(
           // required, so each run learned it from the refusal.
           'Completion REQUIRES all three, else refused: "evidence" (prose), "check" (shell cmd, exit 0 = done; guide runs it), "acChecks" — ONE entry per criterion, own "checked" (what you ran/read) and own "result" (what came back; no two alike):\n' +
             '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>"}]}',
+          // Task upxvxm12, 2026-10-18: 13 of 15 opencode validator runs were refused on this rule
+          // first, then retried and grepped the bundle to learn it.
+          'Proof rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with `&&`. File read = `grep -q`/`sed -n` command in "check", not "read X:10-20".',
           // msg axaw7buj: the validator judges every criterion itself, every run. `complete` no
           // longer counts the worker's mid-work `ac` records for a validating task.
           "Worker's recorded checks count for nothing here — every criterion needs YOUR entry, in completion or recorded by a validator run on the ac page. " +
