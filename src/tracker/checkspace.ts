@@ -2,6 +2,7 @@ import { spawn, spawnSync } from '../shared/low-priority.ts';
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -12,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, delimiter, join, relative } from 'node:path';
 import { stampGuideIgnore } from './db/guide-dir.ts';
 import { holdExclusive } from './exclusive.ts';
 import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
@@ -185,6 +186,7 @@ export const NEVER_COPIED = [
   '.next',
   '.cache',
   'coverage',
+  '.nuxt',
 ];
 
 /** `rsync` arguments for a tree with no file list: everything but the fixed ignore set. */
@@ -232,10 +234,11 @@ function syncCommand(
 
 /**
  * Bring `dir` up to date with `root` within the budget. NOT a fresh copy: the copy is kept between
- * runs and only what moved is moved. Returns false when the budget ran out or rsync refused — both
- * mean "run in the real tree this time", and neither loses anything already copied.
+ * runs and only what moved is moved. Returns what the walk found, for `generateFolders`; null when
+ * the budget ran out or rsync refused — both mean "run in the real tree this time", and neither
+ * loses anything already copied.
  */
-function syncCopy(root: string, dir: string, budgetMs: number): boolean {
+function syncCopy(root: string, dir: string, budgetMs: number): null | TreeWalk {
   mkdirSync(dir, { recursive: true });
   const { args, files, input } = syncCommand(root, dir);
   const r = spawnSync('rsync', args, {
@@ -245,11 +248,13 @@ function syncCopy(root: string, dir: string, budgetMs: number): boolean {
     timeout: budgetMs,
     maxBuffer: 32 * 1024 * 1024,
   });
-  if (r.error || r.status !== 0) return false;
+  if (r.error || r.status !== 0) return null;
   if (files) pruneUnlisted(dir, files);
-  linkModules(root, dir);
+  const found = walkTree(root);
+  linkModules(root, dir, found);
+  linkUnowned(dir, found);
   stampTreeBoundary(dir);
-  return true;
+  return found;
 }
 
 /**
@@ -259,7 +264,8 @@ function syncCopy(root: string, dir: string, budgetMs: number): boolean {
  * deletes inside directories it recurses into. So the copy kept every file ever removed from the
  * tree, and a check ran a test file that no longer existed and failed on it (`stale-host.test.ts`,
  * task 6f619b8uls737k5l0q0t). Anything the file list does not name goes, except the `.git`
- * boundary stamp and the `node_modules` links, which are the copy's own and are made after this.
+ * boundary stamp and the `node_modules` links, which are the copy's own and are made after this,
+ * and the folders in `GENERATED`, which cost a generator run to make again.
  */
 function pruneUnlisted(dir: string, files: string[]): void {
   const listed = new Set(files);
@@ -272,6 +278,7 @@ function pruneUnlisted(dir: string, files: string[]): void {
       const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
       if (listed.has(path)) continue;
       if (path === '.git' || (entry.name === 'node_modules' && entry.isSymbolicLink())) continue;
+      if (entry.name in GENERATED && entry.isDirectory()) continue;
       if (entry.isDirectory() && dirs.has(path)) walk(path);
       else rmSync(join(dir, path), { recursive: true, force: true });
     }
@@ -358,26 +365,151 @@ const STALE_WARM_MS = 10 * 60_000;
  * EVERY `node_modules` IN THE TREE, LINKED RATHER THAN COPIED — including the nested ones, because
  * a pnpm workspace puts one in every package and a package whose own is missing resolves nothing.
  * `--delete` above removes a link whose target went away, so this runs after every sync.
+ */
+function linkModules(root: string, dir: string, found: TreeWalk): void {
+  for (const rel of found.modules) {
+    const link = join(dir, rel);
+    if (existsSync(link)) continue;
+    // Only where the package itself was copied. A `node_modules` under something the copy does not
+    // have — build output, an ignored folder — would conjure that folder back into being as a
+    // shell holding one symlink, and nothing in the copy would ever resolve through it.
+    if (!existsSync(join(link, '..'))) continue;
+    try {
+      symlinkSync(join(root, rel), link);
+    } catch {
+      // A package whose modules could not be linked fails loudly in the run itself, which is
+      // caught as a misfire and re-run in the real tree. Nothing is silently half-copied.
+    }
+  }
+}
+
+/**
+ * PACKAGES THE TREE'S VCS DOES NOT OWN, LINKED LIKE `node_modules`.
  *
- * EVERY means every: no depth limit. The search used to stop at `-maxdepth 4`, which in one
- * monorepo found 14 of the 19 and missed a client app's `node_modules` — the
- * package whose test suites this whole module exists to run — because it sits five directories
- * down (task 8478l00j0c2c7snz7xxh). A depth is the wrong knob anyway: how deep a workspace nests
- * its packages is the workspace's business.
+ * A workspace can name packages its VCS ignores: a symlink to a package that lives outside the
+ * tree, or a nested repo with its own `.git`. git lists neither, so the copy had neither, and a
+ * tsconfig reference to one failed with ENOENT before a single test ran (task jjvuba4wvd6gzwl09c9g).
+ * They are not the tree's work, so — like `node_modules` — they are linked, never copied. Unlike
+ * it, their parent folder may itself be ignored, so it is made.
+ */
+function linkUnowned(dir: string, found: TreeWalk): void {
+  for (const [rel, target] of found.unowned) {
+    const link = join(dir, rel);
+    try {
+      lstatSync(link);
+      continue;
+    } catch {
+      // Not in the copy — git did not list it, which is why it is linked here.
+    }
+    try {
+      mkdirSync(join(link, '..'), { recursive: true });
+      symlinkSync(target, link);
+    } catch {
+      // Unlinked, the check fails loudly on the missing package; nothing is half-copied.
+    }
+  }
+}
+
+/**
+ * FOLDERS A FRAMEWORK GENERATES, AND THE COMMAND THAT GENERATES THEM.
+ *
+ * Ignored, yet read as source: the app's tsconfig extends `.nuxt/tsconfig.app.json`, and its test
+ * setup reads `.nuxt/imports.d.ts`. Copying the real one does not work — Nuxt writes import paths
+ * relative to it that climb out of the tree, so from inside the deeper copy they land in the wrong
+ * folder. The copy runs the generator itself, from the app's own `node_modules/.bin`.
+ */
+const GENERATED: Record<string, string[]> = { '.nuxt': ['nuxt', 'prepare'] };
+/** One generator run, generously: `nuxt prepare` took 11s on a client app. */
+const GENERATE_BUDGET_MS = 120_000;
+/** Kept in the copy's generated folder: when the real one last moved, as of the copy's run. */
+const GENERATED_FROM = '.checkspace-source';
+
+/** The newest mtime among a folder's entries — moves whenever its generator rewrites it. */
+function newestEntry(folder: string): number {
+  return Math.max(0, ...readdirSync(folder).map(name => statSync(join(folder, name)).mtimeMs));
+}
+
+/**
+ * Generate every folder in `GENERATED` the real tree has, in the copy, for the copy. Re-run only
+ * when the real one moved since: the copy follows the real tree, which is what a check run there
+ * would have read. False when a generator failed — the check then runs in the real tree.
+ */
+function generateFolders(root: string, dir: string, found: TreeWalk): boolean {
+  for (const rel of found.generated) {
+    const name = basename(rel);
+    const pkg = join(dir, rel, '..');
+    if (!existsSync(pkg)) continue;
+    const source = String(newestEntry(join(root, rel)));
+    const stamp = join(dir, rel, GENERATED_FROM);
+    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === source) continue;
+    const bins: string[] = [];
+    for (let at = pkg; at.startsWith(dir); at = join(at, '..'))
+      bins.push(join(at, 'node_modules', '.bin'));
+    const [cmd, ...args] = GENERATED[name];
+    const r = spawnSync(cmd, args, {
+      cwd: pkg,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: [...bins, process.env.PATH].join(delimiter),
+      },
+      timeout: GENERATE_BUDGET_MS,
+    });
+    if (r.error || r.status !== 0) return false;
+    writeFileSync(stamp, source);
+  }
+  return true;
+}
+
+/** What one walk of the real tree found for the copy to link or generate, as tree-relative paths. */
+interface TreeWalk {
+  /** Folders in `GENERATED`. */
+  generated: string[];
+  modules: string[];
+  /** Ignored-by-VCS packages, each with the real path its link points at. */
+  unowned: [string, string][];
+}
+
+/**
+ * ONE WALK OF THE TREE for everything the copy links or generates.
+ *
+ * EVERY `node_modules` means every: no depth limit. The search used to stop at `-maxdepth 4`,
+ * which in one monorepo found 14 of the 19 and missed a client app's `node_modules` — the package
+ * whose test suites this whole module exists to run — because it sits five directories down (task
+ * 8478l00j0c2c7snz7xxh). A depth is the wrong knob anyway: how deep a workspace nests its packages
+ * is the workspace's business.
  *
  * What keeps it cheap instead is pruning. Every found `node_modules` is pruned, so the farm inside
  * it is never walked, and so is everything in `NEVER_COPIED` — which matters most for `.guide`,
  * since the copies live there and walking them would mean walking a copy of the tree per copy.
+ * A `.git` or `.jj` below the root marks a nested repo; whatever the walk found inside one belongs
+ * to that repo, and is dropped, so nothing is ever linked or made through its link.
  */
-function linkModules(root: string, dir: string): void {
-  const pruned = NEVER_COPIED.filter(name => name !== 'node_modules');
-  const found = ask(
+function walkTree(root: string): TreeWalk {
+  const repoMarkers = ['.git', '.jj'];
+  const pruned = NEVER_COPIED.filter(
+    name => name !== 'node_modules' && !repoMarkers.includes(name),
+  );
+  const anyName = (names: string[]): string[] => [
+    '(',
+    ...names.flatMap((name, index) => (index === 0 ? ['-name', name] : ['-o', '-name', name])),
+    ')',
+  ];
+  const out = ask(
     'find',
     [
       '.',
-      '(',
-      ...pruned.flatMap((name, index) => (index === 0 ? ['-name', name] : ['-o', '-name', name])),
-      ')',
+      ...anyName(repoMarkers),
+      '-prune',
+      '-print',
+      '-o',
+      ...anyName(Object.keys(GENERATED)),
+      '-type',
+      'd',
+      '-prune',
+      '-print',
+      '-o',
+      ...anyName(pruned),
       '-prune',
       '-o',
       '-type',
@@ -386,26 +518,43 @@ function linkModules(root: string, dir: string): void {
       'node_modules',
       '-prune',
       '-print',
+      '-o',
+      '-type',
+      'l',
+      '-print',
     ],
     root,
   );
-  for (const line of (found ?? '').split('\n')) {
-    const rel = relative('.', line.trim());
-    if (rel === '' || rel.startsWith('..')) continue;
-    const target = join(root, rel);
-    const link = join(dir, rel);
-    if (existsSync(link)) continue;
-    // Only where the package itself was copied. A `node_modules` under something the copy does not
-    // have — build output, an ignored folder — would conjure that folder back into being as a
-    // shell holding one symlink, and nothing in the copy would ever resolve through it.
-    if (!existsSync(join(link, '..'))) continue;
-    try {
-      symlinkSync(target, link);
-    } catch {
-      // A package whose modules could not be linked fails loudly in the run itself, which is
-      // caught as a misfire and re-run in the real tree. Nothing is silently half-copied.
+  const paths = (out ?? '')
+    .split('\n')
+    .map(line => relative('.', line.trim()))
+    .filter(rel => rel !== '' && !rel.startsWith('..'));
+  const repos = paths
+    .filter(rel => repoMarkers.includes(basename(rel)))
+    .map(rel => relative('.', join(rel, '..')))
+    .filter(rel => rel !== '');
+  const inRepo = (rel: string): boolean => repos.some(repo => rel.startsWith(`${repo}/`));
+  const unowned: [string, string][] = repos
+    .filter(repo => !inRepo(repo))
+    .map(repo => [repo, join(root, repo)]);
+  const generated: string[] = [];
+  const modules: string[] = [];
+  for (const rel of paths) {
+    if (inRepo(rel) || repoMarkers.includes(basename(rel))) continue;
+    if (basename(rel) in GENERATED) generated.push(rel);
+    else if (basename(rel) === 'node_modules') modules.push(rel);
+    else {
+      // A symlink: unowned only when it leads out of the tree. One pointing inside is the tree's
+      // own, and git lists it if it is tracked.
+      try {
+        const target = realpathSync(join(root, rel));
+        if (!target.startsWith(`${root}/`)) unowned.push([rel, target]);
+      } catch {
+        // Dangling — nothing to link.
+      }
     }
   }
+  return { generated, modules, unowned };
 }
 
 /** How many copies the pool holds. Two: one lane completing while another validates is the whole
@@ -479,7 +628,12 @@ export function runCheckSomewhere(
     // costs one check its clean window.
     const release = holdExclusive(root, cmd);
     try {
-      return { ...runCheck(cmd, root, timeoutMs, spawn), cwd: root, place: 'real', why };
+      return {
+        ...runCheck(cmd, root, timeoutMs, spawn),
+        cwd: root,
+        place: 'real',
+        why,
+      };
     } finally {
       release();
     }
@@ -495,14 +649,14 @@ export function runCheckSomewhere(
 
   const outside = needsRealTree(cmd);
   if (outside) return real(`in project root, because ${outside}`);
-  if (learntRealTree(root, cmd))
-    return real('in project root — this check has needed it before');
+  if (learntRealTree(root, cmd)) return real('in project root — this check has needed it before');
 
   const claimed = claimCopy(root);
   if (!claimed) return real('in project root — both copies of tree were busy');
   try {
     const warm = existsSync(warmMarker(claimed.dir));
-    if (!syncCopy(root, claimed.dir, warm ? SYNC_BUDGET_MS : FIRST_SYNC_BUDGET_MS)) {
+    const found = syncCopy(root, claimed.dir, warm ? SYNC_BUDGET_MS : FIRST_SYNC_BUDGET_MS);
+    if (!found) {
       if (!warm) {
         warmInBackground(root, claimed.dir);
         return real('in project root — its private copy is still being made');
@@ -510,6 +664,8 @@ export function runCheckSomewhere(
       return real('in project root — copy of tree could not be made');
     }
     if (!warm) writeFileSync(warmMarker(claimed.dir), '');
+    if (!generateFolders(root, claimed.dir, found))
+      return real('in project root — copy could not generate its framework folder (`.nuxt`)');
     const result = runCheck(cmd, claimed.dir, timeoutMs, spawn);
     const misfire = result.ok ? null : isolationMisfire(result.output);
     if (misfire) {

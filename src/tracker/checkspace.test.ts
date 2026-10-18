@@ -12,6 +12,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -207,6 +208,100 @@ describe('runCheckSomewhere', () => {
     expect(second.ok).toBe(true);
     expect(second.output).toBe('a.txt');
     expect(existsSync(join(second.cwd, '.git'))).toBe(true);
+  });
+
+  // A workspace can hold packages its own VCS ignores: a symlink to a package that lives outside the
+  // tree, or a nested repo with its own `.git`. git lists neither, so the copy had neither, and a
+  // tsconfig reference to one failed with ENOENT before a single test ran (task jjvuba4wvd6gzwl09c9g).
+  function treeWithUnownedPackages(): { outside: string; root: string } {
+    const root = tree();
+    const outside = mkdtempSync(join(tmpdir(), 'checkspace-outside-'));
+    made.push(outside);
+    writeFileSync(join(outside, 'tsconfig.json'), '{"linked":true}\n');
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\npackages/**\n');
+    mkdirSync(join(root, 'packages', 'nested', '.git'), { recursive: true });
+    writeFileSync(join(root, 'packages', 'nested', 'tsconfig.json'), '{"nested":true}\n');
+    symlinkSync(outside, join(root, 'packages', 'linked'));
+    return { outside, root };
+  }
+
+  it('links an ignored package that lives outside the tree, and an ignored nested repo', () => {
+    const { root } = treeWithUnownedPackages();
+    const run = runCheckSomewhere(
+      'cat packages/linked/tsconfig.json packages/nested/tsconfig.json',
+      root,
+      30_000,
+    );
+    expect(run.place).toBe('copy');
+    expect(run.ok).toBe(true);
+    expect(run.output).toBe('{"linked":true}\n{"nested":true}');
+  });
+
+  it('keeps those links through the next sync, and never writes through them', () => {
+    const { outside, root } = treeWithUnownedPackages();
+    const first = runCheckSomewhere('true', root, 30_000);
+    const second = runCheckSomewhere('cat packages/nested/tsconfig.json', root, 30_000);
+    expect(second.cwd).toBe(first.cwd);
+    expect(second.output).toBe('{"nested":true}');
+    // Nothing of the copy's own (its `.git` stamp, a `node_modules` link) lands in a linked package.
+    expect(existsSync(join(outside, '.git'))).toBe(false);
+    expect(existsSync(join(outside, 'node_modules'))).toBe(false);
+  });
+
+  // `.nuxt` is generated and ignored, and the app's tsconfig extends it. Copying it does not work:
+  // Nuxt writes import paths relative to it that climb out of the tree, so from inside the deeper
+  // copy they land in the wrong folder. The copy generates its own with the app's `nuxt prepare`.
+  function treeWithNuxtApp(prepare = 'mkdir -p .nuxt && pwd -P > .nuxt/where'): string {
+    const root = tree();
+    const app = join(root, 'apps', 'web');
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n.nuxt\n');
+    mkdirSync(join(app, '.nuxt'), { recursive: true });
+    writeFileSync(join(app, '.nuxt', 'where'), 'the real tree\n');
+    writeFileSync(join(app, 'package.json'), '{}\n');
+    mkdirSync(join(app, 'node_modules', '.bin'), { recursive: true });
+    const bin = join(app, 'node_modules', '.bin', 'nuxt');
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho prepared >> ${JSON.stringify(join(root, 'prepared.log'))}\n${prepare}\n`,
+    );
+    execFileSync('chmod', ['+x', bin]);
+    return root;
+  }
+  const preparedCount = (root: string): number =>
+    existsSync(join(root, 'prepared.log'))
+      ? readFileSync(join(root, 'prepared.log'), 'utf8').trim().split('\n').length
+      : 0;
+
+  it('generates `.nuxt` in the copy for the copy, and leaves the real one alone', () => {
+    const root = treeWithNuxtApp();
+    const run = runCheckSomewhere('cat apps/web/.nuxt/where', root, 30_000);
+    expect(run.place).toBe('copy');
+    expect(run.output).toBe(join(run.cwd, 'apps', 'web'));
+    expect(readFileSync(join(root, 'apps', 'web', '.nuxt', 'where'), 'utf8')).toBe(
+      'the real tree\n',
+    );
+  });
+
+  it('keeps the generated `.nuxt` between syncs, and regenerates it when the real one moves', () => {
+    const root = treeWithNuxtApp();
+    runCheckSomewhere('true', root, 30_000);
+    const second = runCheckSomewhere('cat apps/web/.nuxt/where', root, 30_000);
+    expect(second.output).toBe(join(second.cwd, 'apps', 'web'));
+    expect(preparedCount(root)).toBe(1);
+    const later = new Date(Date.now() + 60_000);
+    writeFileSync(join(root, 'apps', 'web', '.nuxt', 'where'), 'regenerated\n');
+    utimesSync(join(root, 'apps', 'web', '.nuxt', 'where'), later, later);
+    runCheckSomewhere('true', root, 30_000);
+    expect(preparedCount(root)).toBe(2);
+  });
+
+  it('runs in the real tree when the copy cannot generate its `.nuxt`', () => {
+    const root = treeWithNuxtApp('exit 1');
+    const run = runCheckSomewhere('cat apps/web/.nuxt/where', root, 30_000);
+    expect(run.place).toBe('real');
+    expect(run.output).toBe('the real tree');
   });
 
   it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {
