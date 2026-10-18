@@ -251,6 +251,115 @@ export async function addTopicEntry(
   return { entry: created, created: true };
 }
 
+/** Every line a reader of `entry` is told — its text lines, then its rule — trimmed, blanks dropped.
+ *  The unit merge and split are held lossless by. */
+export function topicLines(entry: { text: string; rule?: string }): string[] {
+  return [...entry.text.split('\n'), entry.rule ?? ''].map(l => l.trim()).filter(l => l !== '');
+}
+
+/**
+ * LOSSLESS MERGE: the rule being filed and the existing entries it overlaps become ONE entry. The
+ * filer's text and rule lead; every old line or old rule the new text does not already say is
+ * appended verbatim, and the tags are the union — so nothing either side said is lost (user,
+ * msg id5v6t9w). The oldest old entry keeps its id, so handles already cited stay valid; the
+ * others are removed.
+ */
+export async function mergeTopicEntries(
+  db: Surreal,
+  olds: readonly TopicRecord[],
+  fields: { tags: readonly string[]; text: string; rule?: string; source?: RecordId<'message'> },
+): Promise<TopicRecord> {
+  const [oldest] = await db.query<[TopicRecord[]]>(
+    `SELECT * FROM topic WHERE id IN $ids ORDER BY ${TOPICS_OLDEST_FIRST}`,
+    { ids: olds.map(old => old.id) },
+  );
+  const [keep, ...rest] = oldest ?? [];
+  if (!keep) throw new Error('mergeTopicEntries: nothing to merge with');
+  const said = new Set(topicLines(fields));
+  const added: string[] = [];
+  for (const line of olds.flatMap(old => topicLines(old)))
+    if (!said.has(line)) {
+      said.add(line);
+      added.push(line);
+    }
+  const text = [fields.text.trimEnd(), ...added].join('\n');
+  const tags = normalizeTopicTags([...fields.tags, ...olds.flatMap(old => old.tags)]);
+  const [rows] = await db.query<[TopicRecord[]]>(
+    'UPDATE $id SET tags = fn::tag_refs($tags), text = $text, rule = $rule ?? rule, source = $source ?? source',
+    { id: keep.id, tags, text, rule: fields.rule?.trim(), source: fields.source },
+  );
+  for (const old of rest) await deleteTopicEntry(db, old.id);
+  const merged = rows?.[0];
+  if (!merged) throw new Error('mergeTopicEntries: UPDATE returned no row');
+  return merged;
+}
+
+/** What a split into `parts` would lose from `entry`: lines no part says, tags no part carries. */
+export function splitLoss(
+  entry: TopicRecord,
+  parts: readonly { tags: readonly string[]; text: string; rule?: string }[],
+): { lines: string[]; tags: string[] } {
+  const said = new Set(parts.flatMap(part => topicLines(part)));
+  const carried = new Set(parts.flatMap(part => normalizeTopicTags(part.tags)));
+  return {
+    lines: topicLines(entry).filter(line => !said.has(line)),
+    tags: entry.tags.filter(tag => !carried.has(tag)),
+  };
+}
+
+/**
+ * LOSSLESS SPLIT: one entry becomes `parts`, the first in place (its id, source and age kept), the
+ * rest new rows from the same source. The caller has already checked `splitLoss` is empty.
+ */
+export async function splitTopicEntry(
+  db: Surreal,
+  entry: TopicRecord,
+  parts: readonly { tags: readonly string[]; text: string; rule: string }[],
+): Promise<TopicRecord[]> {
+  const [first, ...rest] = parts;
+  const [rows] = await db.query<[TopicRecord[]]>(
+    'UPDATE $id SET tags = fn::tag_refs($tags), text = $text, rule = $rule',
+    { id: entry.id, tags: normalizeTopicTags(first.tags), text: first.text, rule: first.rule.trim() },
+  );
+  const out = rows?.[0] ? [rows[0]] : [];
+  for (const part of rest)
+    out.push((await addTopicEntry(db, { ...part, source: entry.source })).entry);
+  return out;
+}
+
+/** Words a title or rule line is compared by: alphanumeric runs of 3+ characters. */
+function overlapWords(entry: { text: string; rule?: string }): Set<string> {
+  const title = entry.text.split('\n').find(l => l.trim() !== '') ?? '';
+  return new Set(wordsOf(`${title} ${entry.rule ?? ''}`).filter(w => w.length >= 3));
+}
+
+/**
+ * How alike two entries' title + rule words have to be (Jaccard) before filing one beside the other
+ * is stopped as a likely duplicate. Lexical on purpose: the embedder is absent in tests and in a
+ * VSIX install (`rankTopicsFor`), and a duplicate rule restates the same subject in mostly the same
+ * words. A false stop costs one resend with `distinct: true`.
+ */
+const TOPIC_OVERLAP_BAR = 0.5;
+
+/** Existing entries under any of `tags` that the new rule likely restates, most alike first. */
+export async function findOverlappingEntries(
+  db: Surreal,
+  fields: { tags: readonly string[]; text: string; rule?: string },
+): Promise<TopicRecord[]> {
+  const mine = overlapWords(fields);
+  if (mine.size === 0) return [];
+  const subjects = normalizeTopicTags(fields.tags).filter(tag => !isScopeTag(tag));
+  return (await listTopicEntries(db, subjects))
+    .map(entry => {
+      const theirs = overlapWords(entry);
+      const shared = [...mine].filter(w => theirs.has(w)).length;
+      return { entry, score: shared / (mine.size + theirs.size - shared) };
+    })
+    .filter(row => row.score >= TOPIC_OVERLAP_BAR && row.entry.text !== fields.text)
+    .sort((a, b) => b.score - a.score)
+    .map(row => row.entry);
+}
+
 /** Every entry filed under ANY of `tags` (OR, among its other tags), each once, in authoring
  *  order. Empty when nothing was filed under any of them. */
 export async function listTopicEntries(

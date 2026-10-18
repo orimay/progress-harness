@@ -119,6 +119,10 @@ import { isUnresolved, msOf, newQuestionId } from './db/schema.ts';
 import type { TopicAnswer, TopicCandidate } from './db/topics.ts';
 import {
   addTopicEntry,
+  findOverlappingEntries,
+  mergeTopicEntries,
+  splitLoss,
+  splitTopicEntry,
   deleteTopicEntry,
   findTopicAnswer,
   groupTopicEntriesByTag,
@@ -577,6 +581,12 @@ interface StepState {
   /** `topic` only: the entry handles to load IN FULL after reading a tag's titles — the second
    * half of the two-step lookup. */
   topicIds?: string | string[];
+  /** `topic` filing: existing entry handles the new rule overlaps — all become ONE entry, losslessly. */
+  mergeWith?: string | string[];
+  /** `topic` filing: the new rule is NOT a restatement of the overlapping entries the page named. */
+  distinct?: boolean;
+  /** `topic` + `topicId`: the parts one entry splits into — together they must keep its every line and tag. */
+  splitInto?: { tags?: string[]; text?: string; rule?: string }[];
   /** `skills` only: words to match over skill names and descriptions. */
   search?: string;
   /** `skills` only: print every skill's description. */
@@ -725,8 +735,10 @@ const $TriageRule = Type.Object({
   tag: Type.Optional(Type.String()),
   text: Type.Optional(Type.String()),
   rule: Type.Optional(Type.String()),
+  mergeWith: Type.Optional(Type.Array(Type.String())),
+  distinct: Type.Optional(Type.Boolean()),
 });
-type TriageRule = { tags?: string[]; tag?: string; text?: string; rule?: string };
+type TriageRule = { tags?: string[]; tag?: string; text?: string; rule?: string; mergeWith?: string[]; distinct?: boolean };
 
 const $PartDraft = Type.Object({
   summary: Type.Optional(Type.String()),
@@ -837,6 +849,17 @@ const StepSchema = Type.Object(
     noteId: Type.Optional(Type.String()),
     topicId: Type.Optional(Type.String()),
     topicIds: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    mergeWith: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
+    distinct: Type.Optional(Type.Boolean()),
+    splitInto: Type.Optional(
+      Type.Array(
+        Type.Object({
+          tags: Type.Optional(Type.Array(Type.String())),
+          text: Type.Optional(Type.String()),
+          rule: Type.Optional(Type.String()),
+        }),
+      ),
+    ),
     search: Type.Optional(Type.String()),
     all: Type.Optional(Type.Boolean()),
     only: Type.Optional(Type.Array(Type.String())),
@@ -1377,7 +1400,7 @@ const PAGE_FIELDS = {
   'retract-answer': ['task', 'question', 'to', 'evidence'],
   'link-context': ['task', 'context', 'clear'],
   'context': ['query', 'task', 'view', 'limit'],
-  'topic': ['tag', 'text', 'rule', 'topicId', 'clear', 'confirm', 'task', 'tags', 'tagDescriptions', 'topicIds'],
+  'topic': ['tag', 'text', 'rule', 'topicId', 'clear', 'confirm', 'task', 'tags', 'tagDescriptions', 'topicIds', 'mergeWith', 'distinct', 'splitInto'],
   'questions': ['question'],
   'expiring': ['limit'],
   'skills': ['tags', 'search', 'all', 'only', 'catalog', 'tagged', 'meanings', 'tagDescriptions', 'untagged', 'fileTagTask'],
@@ -2747,7 +2770,7 @@ async function fileTriageRule(
   // in the index while the message stays open, to be filed again on the retry.
   const known = [...existing];
   const aliases = await tagAliases(db);
-  const checked: { tags: string[]; text: string; rule: string }[] = [];
+  const checked: { tags: string[]; text: string; rule: string; olds: TopicRecord[] }[] = [];
   for (const [i, rule] of rules.entries()) {
     const which = rules.length > 1 ? `rule ${i + 1}: ` : '';
     // The scope the user picked on the Guidance tab rides on every entry split from the message.
@@ -2775,12 +2798,37 @@ async function fileTriageRule(
       return promptError(echo, `${which}${problem} Nothing was filed.`, 'Send "text" as "<Title line>\n<the full rule>".', help);
     const lineProblem = ruleLineProblem(rule.rule);
     if (lineProblem) return promptError(echo, `${which}${lineProblem} Nothing was filed.`, 'Each rule is {"tags","text","rule"}.', help);
-    checked.push({ tags, text, rule: rule.rule ?? '' });
+    const mergeIds = rule.mergeWith ?? [];
+    const olds = await Promise.all(mergeIds.map(id => findTopicEntryById(db, id)));
+    const missing = mergeIds.filter((_, i) => !olds[i]);
+    if (missing.length > 0)
+      return promptError(echo, `${which}no topic entry ${missing.map(id => `"${id}"`).join(', ')} found. Nothing was filed.`, 'Read tag back for entry ids: {"page":"topic","tag":"<tag>"}.', help);
+    if (mergeIds.length === 0 && rule.distinct !== true) {
+      const overlaps = await findOverlappingEntries(db, { tags, text, rule: rule.rule });
+      if (overlaps.length > 0) {
+        console.log(stepLine(echo));
+        console.log('');
+        console.log(`⚠ ${which}likely restates existing rule(s) — nothing was filed:`);
+        for (const line of overlaps.flatMap(topicEntryLines)) console.log(line);
+        console.log('');
+        console.log(
+          `  Same rule: add "mergeWith":[${overlaps.map(e => JSON.stringify(shortId(e.id))).join(',')}] to that rule — one entry, every line and tag of both kept.`,
+        );
+        console.log('  Different rule: add "distinct":true to it.');
+        return 1;
+      }
+    }
+    checked.push({ tags, text, rule: rule.rule ?? '', olds: olds.filter(e => e !== undefined) });
   }
-  for (const { tags, text, rule } of checked) {
+  for (const { tags, text, rule, olds } of checked) {
     // Guidance keeps its link to the message it was split from, so the Guidance tab can show the
     // entries together and regenerate them from adjusted words.
     const source = message.guidance ? message.id : undefined;
+    if (olds.length > 0) {
+      const merged = await mergeTopicEntries(db, olds, { tags, text, rule, source });
+      console.log(`✓ rule merged into [${shortId(merged.id)}] "${topicTitle(merged)}" under ${quotedTags(merged)} — every line and tag kept.`);
+      continue;
+    }
     const { entry, created } = await addTopicEntry(db, { tags, text, rule, source });
     const where = tags
       .map(tag =>
@@ -13837,6 +13885,8 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
   // The index read AGAINST a task, and the tags set on it — the page's other half.
   if (state.task !== undefined) return runTopicForTask(db, state);
 
+  if (state.splitInto !== undefined) return splitTopic(db, state);
+
   // Removing one entry — the correction path. Preview first (like `delete-context`): the caller
   // sees the exact text it is about to take out of every future brief before it goes.
   if (state.topicId || state.clear === true) {
@@ -13956,6 +14006,41 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
         );
       if (!known.includes(tag)) known.push(tag);
     }
+    const echo = { page: 'topic', ...tagArg, text: state.text, rule };
+    const mergeIds = normalizeList(state.mergeWith);
+    if (mergeIds.length > 0) {
+      const olds = await Promise.all(mergeIds.map(id => findTopicEntryById(db, id)));
+      const missing = mergeIds.filter((_, i) => !olds[i]);
+      if (missing.length > 0)
+        return promptError(
+          { ...echo, mergeWith: mergeIds },
+          `no topic entry ${missing.map(id => `"${id}"`).join(', ')} found — nothing was filed.`,
+          'Read tag back for entry ids: {"page":"topic","tag":"<tag>"}.',
+          '{"help":"topic"} = per-tag index of reusable context.',
+        );
+      await describeTags(db, state.tagDescriptions ?? {});
+      const merged = await mergeTopicEntries(db, olds.filter(e => e !== undefined), { tags, text: state.text, rule });
+      console.log(`✓ merged into [${shortId(merged.id)}] under ${quotedTags(merged)} — every line and tag of ${mergeIds.join(', ')} kept.`);
+      console.log(
+        `Covers separate subjects now? Split it: {"page":"topic","topicId":"${shortId(merged.id)}","splitInto":[{"tags":[...],"text":"<title>\\n<detail>","rule":"<one line>"},...]}.`,
+      );
+      return 0;
+    }
+    if (state.distinct !== true) {
+      const overlaps = await findOverlappingEntries(db, { tags, text: state.text, rule });
+      if (overlaps.length > 0) {
+        console.log(stepLine(echo));
+        console.log('');
+        console.log(`⚠ likely restates existing rule(s) — nothing was filed:`);
+        for (const line of overlaps.flatMap(topicEntryLines)) console.log(line);
+        console.log('');
+        console.log(
+          `  Same rule: resend with "mergeWith":[${overlaps.map(e => JSON.stringify(shortId(e.id))).join(',')}] — one entry, every line and tag of both kept.`,
+        );
+        console.log('  Different rule: resend with "distinct":true.');
+        return 1;
+      }
+    }
     await describeTags(db, state.tagDescriptions ?? {});
     const { entry, created } = await addTopicEntry(db, { tags, text: state.text, rule });
     console.log(
@@ -13997,6 +14082,59 @@ async function runTopic(db: Surreal, state: StepState): Promise<number> {
     );
   console.log(`Add another: {"page":"topic",${tagJson},"text":"<title>\\n<detail>","rule":"<one line>"}.`);
   console.log('Remove one: {"page":"topic","topicId":"<id above>","clear":true,"confirm":true}.');
+  return 0;
+}
+
+/**
+ * `topic` + `topicId` + `splitInto` — one entry that covers separate subjects becomes several.
+ * LOSSLESS (user, msg id5v6t9w): refused, nothing written, unless every line and the rule of the
+ * original is said by some part and every tag is carried by some part.
+ */
+async function splitTopic(db: Surreal, state: StepState): Promise<number> {
+  const parts = state.splitInto ?? [];
+  const echo = { page: 'topic', topicId: state.topicId, splitInto: parts };
+  const help = '{"help":"topic"} = per-tag index of reusable context.';
+  const shape = 'Each part: {"tags":[...],"text":"<title>\\n<detail>","rule":"<one line>"}.';
+  if (!state.topicId)
+    return promptError(echo, 'no entry named — nothing was split.', 'Add "topicId": "<entry handle>".', help);
+  const entry = await findTopicEntryById(db, state.topicId);
+  if (!entry)
+    return promptError(echo, `no topic entry "${state.topicId}" found.`, 'Read tag back to see its entry ids: {"page":"topic","tag":"<tag>"}.', help);
+  if (parts.length < 2)
+    return promptError(echo, 'a split needs two parts or more — nothing was split.', shape, help);
+  const known = (await listTopicTags(db)).map(t => t.tag);
+  const aliases = await tagAliases(db);
+  const checked: { tags: string[]; text: string; rule: string }[] = [];
+  for (const [i, part] of parts.entries()) {
+    const which = `part ${i + 1}: `;
+    const tags: string[] = [];
+    for (const tag of part.tags ?? []) {
+      const picked = pickRuleTag(tag, known, aliases);
+      if ('refused' in picked) return promptError(echo, `${which}${picked.refused} Nothing was split.`, shape, help);
+      tags.push(picked.tag);
+      if (!known.includes(picked.tag)) known.push(picked.tag);
+    }
+    if (tags.length === 0) return promptError(echo, `${which}no tag given. Nothing was split.`, shape, help);
+    const problem = ruleTextProblem(part.text ?? '') ?? ruleLineProblem(part.rule);
+    if (problem) return promptError(echo, `${which}${problem} Nothing was split.`, shape, help);
+    checked.push({ tags, text: part.text ?? '', rule: part.rule ?? '' });
+  }
+  const loss = splitLoss(entry, checked);
+  if (loss.lines.length > 0 || loss.tags.length > 0)
+    return promptError(
+      echo,
+      [
+        loss.lines.length > 0 ? `no part says: ${loss.lines.map(l => JSON.stringify(l)).join(', ')}` : '',
+        loss.tags.length > 0 ? `no part carries tag ${loss.tags.map(t => `"${t}"`).join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('; ') + ' — nothing was split.',
+      'Split is lossless: put every line and the rule of the original in some part (verbatim, as its own line), and every tag on some part.',
+      help,
+    );
+  const written = await splitTopicEntry(db, entry, checked);
+  console.log(`✓ split [${shortId(entry.id)}] into ${written.length} entries, every line and tag kept:`);
+  for (const part of written) console.log(`  [${shortId(part.id)}] ${topicTitle(part)}  · tags: ${part.tags.join(', ')}`);
   return 0;
 }
 
@@ -15457,6 +15595,14 @@ const HELP_TOPICS: Record<string, string> = {
     '                             tag adds that tag to one entry, it is never copied\n' +    '                             optional: "tagDescriptions": {"<tag>":"<one line>"}\n' +
 
     '  "topicId": "<id>", "clear": true, "confirm": true      remove one entry\n' +
+    '  filing + "mergeWith": ["<id>"]   new rule + named entries become ONE entry: every old line,\n' +
+    '                             rule and tag kept (missing ones appended verbatim), oldest id kept\n' +
+    '  filing + "distinct": true  file beside rule page flagged as likely restatement\n' +
+    '  "topicId" + "splitInto": [{"tags","text","rule"},...]   split entry covering separate subjects;\n' +
+    '                             refused unless every original line, rule and tag lands in some part\n' +
+    'OVERLAP: rule filed under shared tag with near-same title+rule words is refused, names\n' +
+    'entry — same rule: "mergeWith"; then split if result spans two subjects. Triage "rule" objects\n' +
+    'take "mergeWith"/"distinct" too.\n' +
     '  "task": "<short id>"       rank index against ONE task: what each subject is about,\n' +
     '                             closest first, so you can judge which ones it is actually about\n' +
     '  "task" + "tags": ["<tag>"] set ones that apply (adds to task\'s tags, never\n' +
