@@ -6403,7 +6403,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // always has prior work (the completion stamp IS dx_notes), and the validator is not starting
   // anything. Ungated it would otherwise swallow every validator's first call and offer it three
   // options it must not take. The prior work itself is exactly what it came to read.
-  if ((task.dx_notes || children.length > 0) && state.qualityReview === undefined) {
+  // ASKED ONCE PER TASK: a task already judged polished (`reviewed_at`) is not gated again — its
+  // re-run starts on the first call and reads the prior notes on the started page. Measured
+  // 2026-10-18: 44 of 81 runs paid a second `start` for a verdict already given, ~3% of spend.
+  if ((task.dx_notes || children.length > 0) && state.qualityReview === undefined && task.reviewed_at === undefined) {
     console.log('');
     // This page does NOT start the task, so a fresh worker's cold {"role":"task"} lands here and
     // nowhere else — and it is asked to judge readiness. It carries the same contract the started
@@ -6416,12 +6419,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
       // one retired ruling printed that way cost a worker a whole cycle (ymfjmfk6nwmx6961tflm).
       // The handles are printed here too, so a note found to be wrong can be corrected from the
       // surface that showed it.
-      console.log('Prior work found:');
-      for (const line of notePrecedenceLines(task.dx_notes)) console.log(line);
-      for (const line of briefNoteLines(task.dx_notes, sid)) console.log(line);
-      for (const line of retiredNotesLine(task.dx_notes, sid)) console.log(line);
-      for (const line of noteRemeasureLines(task.dx_notes, sid)) console.log(line);
-      console.log('');
+      for (const line of priorWorkLines(task.dx_notes, sid)) console.log(line);
     }
     if (!readOnly) {
       console.log('Quality gate: prior work exists. Is this ready to start?');
@@ -6470,8 +6468,14 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     );
     return 0;
   }
+  // A reviewed task skipped the gate, so its prior notes were not printed there: print them here.
+  if (task.dx_notes && task.reviewed_at !== undefined && state.qualityReview === undefined) {
+    console.log('');
+    for (const line of priorWorkLines(task.dx_notes, sid)) console.log(line);
+  }
   // No otherInProgress branch here: the guard above already refused that case outright.
   await setTaskState(db, task.id, 'in_progress');
+  if (state.qualityReview === 'polished') await updateTaskFields(db, task.id, { reviewed_at: Date.now() });
   emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
   console.log(clampVerdict(`✓ started ${sid} "${orderText(task)}" [in-progress].`));
   // "Why did the router pick this?" answered at the moment of the pick, in the only two currencies
@@ -6491,6 +6495,18 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
   return 0;
+}
+
+/** A task's prior notes as `start` shows them, rendered (see the quality gate), then a blank line. */
+function priorWorkLines(notes: string, sid: string): string[] {
+  return [
+    'Prior work found:',
+    ...notePrecedenceLines(notes),
+    ...briefNoteLines(notes, sid),
+    ...retiredNotesLine(notes, sid),
+    ...noteRemeasureLines(notes, sid),
+    '',
+  ];
 }
 
 /**
