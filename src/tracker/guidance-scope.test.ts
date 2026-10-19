@@ -201,7 +201,7 @@ describe('scope picked on the Guidance tab', () => {
     expect(again.guidance_scope).toEqual(['lane/validate']);
   });
 
-  // The focus-assistant case (8jk03w4gd5ukhzf606km): guidance that reads like work got a task and
+  // Message 8jk03w4gd5ukhzf606km: guidance that reads like work got a task and
   // no entry, so no validator was ever told. Closing it now needs the entry, and validators get it.
   it('reaches the validator brief even when triage also files the work it reads into it', async () => {
     const REVIEW = 'Review with the code-review skill\nRun the code-review skill, its git commands translated to jj.';
