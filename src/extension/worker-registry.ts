@@ -138,7 +138,8 @@ export interface ReapDeps {
   file?: string;
   /** Is this pid a live process? */
   alive?: (pid: number) => boolean;
-  /** The live process's command line, or undefined if it is gone. */
+  /** The live process's command line, or undefined if it is gone or `ps` could not answer — `alive`
+   *  tells the two apart. */
   commandOf?: (pid: number) => string | undefined;
   /** Signal it. Returns whether the signal was delivered. */
   terminate?: (pid: number) => boolean;
@@ -270,16 +271,29 @@ export function listClaims(file?: string): Promise<WorkerClaim[]> {
   return change(file ?? registryPath(), claims => claims);
 }
 
-function liveCommand(pid: number): string | undefined {
+/**
+ * One pid as `ps` sees it. ONLY A DEFINITE "NO SUCH PID" READS GONE: `ps` exiting 1 with no output,
+ * or `kill(pid, 0)` finding nothing. A `ps` that could not answer (killed on its timeout while the
+ * host stalled, or did not spawn) says nothing, so the pid reads alive while `kill(pid, 0)` finds
+ * it, with no command known. Reading it as gone released a live worker's task on reload and served
+ * it again as RESUME while the worker still ran (harness.log, 2026-10-19).
+ */
+function probe(pid: number): { alive: boolean; command?: string } {
   try {
-    return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+    const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
       encoding: 'utf8',
       timeout: 2000,
     }).trim();
-  } catch {
-    return undefined; // `ps` exits non-zero when the pid is gone
+    return { alive: true, command };
+  } catch (err) {
+    const { status, stdout } = err as { status?: unknown; stdout?: unknown };
+    if (status === 1 && !String(stdout ?? '').trim()) return { alive: false };
+    return { alive: pidExists(pid) };
   }
 }
+
+const liveAlive = (pid: number): boolean => probe(pid).alive;
+const liveCommand = (pid: number): string | undefined => probe(pid).command;
 
 /** The process group a live pid belongs to, or undefined when the pid is gone. */
 export function liveGroup(pid: number): number | undefined {
@@ -346,7 +360,7 @@ function hostedElsewhere(claim: WorkerClaim, alive: (pid: number) => boolean): b
  * `activate()` (a second window, a smoke script) released every live worker's task on the machine.
  */
 export async function strandedHolds(deps: ReapDeps = {}): Promise<string[]> {
-  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const alive = deps.alive ?? liveAlive;
   return (await read(deps.file ?? registryPath()))
     .filter(claim => claim.instance !== INSTANCE_ID && !hostedElsewhere(claim, alive))
     .flatMap(claim => (claim.subject === undefined ? [] : [claim.subject]));
@@ -381,7 +395,7 @@ async function reapClaims(
   deps: ReapDeps,
   root: string | undefined,
 ): Promise<ReapResult> {
-  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const alive = deps.alive ?? liveAlive;
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
 
@@ -408,6 +422,11 @@ async function reapClaims(
     // line; otherwise this pid now belongs to something else and killing it would be a bug far
     // worse than the orphan it was meant to clean up.
     const cmd = alive(claim.pid) ? commandOf(claim.pid) : undefined;
+    // Alive with no command known: `ps` could not answer. Not gone, and not safe to signal either.
+    if (cmd === undefined && alive(claim.pid)) {
+      kept.push(claim);
+      continue;
+    }
     if (!cmd || !cmd.includes(baseName(claim.command))) {
       // Gone — nothing to kill, nothing to keep. One a sweep here signalled is handed back now.
       if (claim.stoppedAt) released.push(claim);
@@ -476,7 +495,7 @@ export function adoptForeignWorkers(deps: ReapDeps = {}): Promise<AdoptedClaim[]
 }
 
 async function adoptClaims(path: string, found: WorkerClaim[], deps: ReapDeps): Promise<AdoptedClaim[]> {
-  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const alive = deps.alive ?? liveAlive;
   const commandOf = deps.commandOf ?? liveCommand;
 
   const adopted: AdoptedClaim[] = [];
@@ -521,7 +540,7 @@ async function stopClaims(
   deps: ReapDeps,
   root: string | undefined,
 ): Promise<WorkerClaim[]> {
-  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const alive = deps.alive ?? liveAlive;
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
 
@@ -535,7 +554,11 @@ async function stopClaims(
     }
     if (!alive(claim.pid)) continue;
     const cmd = commandOf(claim.pid);
-    if (!cmd || !cmd.includes(baseName(claim.command))) continue;
+    if (cmd === undefined) {
+      kept.push(claim); // `ps` could not answer: still running, not safe to signal
+      continue;
+    }
+    if (!cmd.includes(baseName(claim.command))) continue;
     if (!terminate(claim.pid)) {
       kept.push(claim); // refused the signal: still ours, still running, try again next time
       continue;
@@ -638,7 +661,7 @@ async function stopSubject(
   role: string | undefined,
   deps: ReapDeps,
 ): Promise<WorkerClaim[]> {
-  const alive = deps.alive ?? ((pid: number) => liveCommand(pid) !== undefined);
+  const alive = deps.alive ?? liveAlive;
   const commandOf = deps.commandOf ?? liveCommand;
   const terminate = deps.terminate ?? signal;
 
@@ -780,8 +803,10 @@ export async function processSnapshot(
     parsePs(out, live);
   }
   const asked = new Set(answered ? pids : []);
-  const commandOf = (pid: number) => (asked.has(pid) ? live.get(pid) : liveCommand(pid));
-  return { alive: pid => commandOf(pid) !== undefined, commandOf };
+  return {
+    alive: pid => (asked.has(pid) ? live.has(pid) : liveAlive(pid)),
+    commandOf: pid => (asked.has(pid) ? live.get(pid) : liveCommand(pid)),
+  };
 }
 
 async function registryPids(files: string[]): Promise<number[]> {
@@ -803,7 +828,8 @@ export function aliveClaims(deps: ReapDeps = {}): WorkerClaim[] {
   return claims.filter(claim => {
     if (!alive(claim.pid)) return false;
     const cmd = commandOf(claim.pid);
-    return Boolean(cmd && cmd.includes(baseName(claim.command)));
+    // Alive with no command known (`ps` could not answer) still counts: never miss a live worker.
+    return cmd === undefined || cmd.includes(baseName(claim.command));
   });
 }
 
