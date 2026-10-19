@@ -116,6 +116,65 @@ describe('a finding never sits at root', () => {
     expect(await filed('Finding')).toEqual([]);
   });
 
+  it('refuses a triage worker’s capture of its assigned finding before it opens triage', async () => {
+    const ticket = await task('Ticket');
+    const message = await park('Finding', ticket.id);
+    vi.stubEnv('HARNESS_WORKER', 'triage');
+    vi.stubEnv('GUIDE_MESSAGE_ID', `message:${message}`);
+    const out = await step(db, {
+      page: 'capture',
+      ask: 'Finding',
+      verify: 'Finding is done',
+      summary: 'Finding',
+      confirm: true,
+      duplicateAction: 'create',
+    });
+    vi.unstubAllEnvs();
+
+    expect(out).toContain('capture files at ROOT');
+    expect(await filed('Finding')).toEqual([]);
+  });
+
+  const capture = (text: string) =>
+    step(db, { page: 'capture', ask: text, verify: `${text} is done`, summary: text, confirm: true, duplicateAction: 'create' });
+
+  it('files a task worker’s capture as a finding of the task it runs on', async () => {
+    const ticket = await task('Ticket');
+    const origin = await task('Origin', ticket.id);
+    vi.stubEnv('HARNESS_WORKER', 'task');
+    vi.stubEnv('GUIDE_TASK_ID', shortId(origin.id));
+    await capture('Finding');
+    vi.unstubAllEnvs();
+
+    const [row] = await filed('Finding');
+    expect(row.parent?.toString()).toBe(origin.id.toString());
+    expect(row.finding).toBe(true);
+  });
+
+  it('files a task worker’s capture under the nearest live ancestor of an archived task', async () => {
+    const ticket = await task('Ticket');
+    const origin = await task('Origin', ticket.id, 'archived');
+    vi.stubEnv('HARNESS_WORKER', 'task');
+    vi.stubEnv('GUIDE_TASK_ID', `task:${shortId(origin.id)}`);
+    await capture('Finding');
+    vi.unstubAllEnvs();
+
+    const [row] = await filed('Finding');
+    expect(row.parent?.toString()).toBe(ticket.id.toString());
+    expect(row.finding).toBe(true);
+  });
+
+  it('keeps a capture made outside any task run at root', async () => {
+    vi.stubEnv('HARNESS_WORKER', '');
+    vi.stubEnv('GUIDE_TASK_ID', '');
+    await capture('Loose');
+    vi.unstubAllEnvs();
+
+    const [row] = await filed('Loose');
+    expect(row.parent).toBeUndefined();
+    expect(row.finding).toBeFalsy();
+  });
+
   it('refuses to move a finding to root', async () => {
     const ticket = await task('Ticket');
     const finding = await insertTask(

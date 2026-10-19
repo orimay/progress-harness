@@ -5400,6 +5400,14 @@ function printFollowUp(line: string | undefined): void {
   if (line) console.log(line);
 }
 
+/** The still-unprocessed message the harness spawned this triage worker on (`GUIDE_MESSAGE_ID`). */
+async function assignedTriageMessage(db: Surreal): Promise<MessageRecord | undefined> {
+  const id = (process.env.GUIDE_MESSAGE_ID ?? '').trim();
+  if (id === '') return undefined;
+  const message = await findMessageByShortId(db, id);
+  return message && !message.processed_at ? message : undefined;
+}
+
 /** `capture` — Claude-initiated task (discovery-grade ask with no triggering message). */
 async function runCapture(db: Surreal, state: StepState): Promise<number> {
   const carried: Record<string, unknown> = { page: 'capture' };
@@ -5408,7 +5416,9 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
   }
   // USER REPORT (msg emlwiugftlk3l8t8jqr6): a triage worker filed its parked finding with
   // `capture`, so it landed at root, unlinked and unmarked, instead of first inside its parent.
-  const held = harnessRole() === 'triage' ? await heldTriageMessage(db) : undefined;
+  // USER REPORT (msg qovhd7gs4nfda746bm6m): a triage worker that never opened the triage page held
+  // no lane stamp, so it captured its finding to root. Its assigned message counts as held too.
+  const held = harnessRole() === 'triage' ? ((await heldTriageMessage(db)) ?? (await assignedTriageMessage(db))) : undefined;
   if (held) {
     const under = held.task_context
       ? ` It files finding as child of task ${shortId(held.task_context)}, served first.`
@@ -5432,6 +5442,11 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
       );
     }
   }
+  // USER REPORT (msg qovhd7gs4nfda746bm6m): a finding is always made during some task, so a
+  // harness worker's capture without "followUpOf" files as a finding of the task it runs on.
+  const runTask = origin ? undefined : (process.env.GUIDE_TASK_ID ?? '').trim().replace(/^task:/, '');
+  const runTaskRecord = runTask ? await findTaskByShortId(db, runTask) : undefined;
+  const findingOf = runTaskRecord ? await findingHome(db, runTaskRecord.id) : undefined;
   // Unreachable through the CLI: `type` is a Type.Enum(feedback|task) in StepSchema, so
   // validateStepRequest rejects anything else at runStep's entry with the shared enum renderer.
   // Measured 2026-09-06: {"page":"capture","type":"bug"} prints `"type": "bug" is not valid. /
@@ -5683,6 +5698,7 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     ...(origin && origin.state !== 'done' && origin.state !== 'archived'
       ? { parent: origin.id }
       : {}),
+    ...(findingOf ? { parent: findingOf.id, finding: true } : {}),
   });
   await describeTags(db, state.tagDescriptions ?? {});
   if (state.duplicateAction === 'link' && state.duplicateTarget) {
@@ -5693,6 +5709,9 @@ async function runCapture(db: Surreal, state: StepState): Promise<number> {
     await linkFollowUp(db, created.id, origin),
     created.parent && origin
       ? `  Filed as subtask of ${shortId(origin.id)}. Its own work done, it completes with "subtreeOwned": false.`
+      : undefined,
+    findingOf
+      ? `  Filed as finding of ${shortId(findingOf.id)}, served before its other subtasks. Its own work done, it completes with "subtreeOwned": false.`
       : undefined,
   ]
     .filter(Boolean)
@@ -14890,7 +14909,8 @@ const HELP_TOPICS: Record<string, string> = {
     'each message\'s fulfillment board lists it and waits for it. Complete your own task with\n' +
     '"subtreeOwned": false so the follow-up does not hold it up. Leave "followUpOf" off only\n' +
     'for work unrelated to those messages — or park it ({"page":"park"}) when it is finding\n' +
-    'for user to approve rather than work to file.\n' +
+    'for user to approve rather than work to file. In task run, capture without "followUpOf"\n' +
+    'files as FINDING of task you run on, never at root.\n' +
     'Prose is rendered as markdown for human reader, same as extract: {"help":"writing"}.\n' +
     '"confirm":true is NOT always last step: if duplicate check surfaces candidate,\n' +
     'payload carrying only "confirm":true is not honoured — candidates are reprinted and\n' +
@@ -15277,7 +15297,8 @@ const HELP_TOPICS: Record<string, string> = {
     'user\'s request still needs, but that must not hold up parent, goes to\n' +
     '{"page":"capture"} with "followUpOf":"<this task id>" — subtask linked to this task\'s\n' +
     'messages, which this task completes past with "subtreeOwned": false. Finding unrelated\n' +
-    'to those messages goes to {"page":"park"}, or {"page":"capture"} without "followUpOf".\n' +
+    'to those messages goes to {"page":"park"}, or {"page":"capture"} without "followUpOf"\n' +
+    '(filed as finding of this task).\n' +
     'FINDING made while working parent (gap, bug it owns) → add "finding": true: child is\n' +
     'marked finding, served before parent\'s other subtasks, then parent, then other work.\n' +
     'FINDINGS OF ONE PASS GO IN ONE BASH COMMAND: finish pass first, then chain one\n' +

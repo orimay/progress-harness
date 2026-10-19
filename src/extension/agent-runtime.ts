@@ -363,6 +363,8 @@ export function planWorker(
     ...(brief.role !== 'triage' && brief.subject
       ? { GUIDE_TASK_ID: brief.subject }
       : {}),
+    // A triage run's subject is its message: `capture` reads it to refuse filing that message at root.
+    ...(brief.role === 'triage' && brief.subject ? { GUIDE_MESSAGE_ID: brief.subject } : {}),
   };
 
   // WHICH CLAUDE ACCOUNT, and only from the profile. The host's own CLAUDE_CONFIG_DIR is dropped
