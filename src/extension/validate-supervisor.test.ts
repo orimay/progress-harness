@@ -67,7 +67,8 @@ describe('the validate lane serves its own queue', () => {
     const first = deferred();
     const running: string[] = [];
     const sup = createValidateSupervisor({
-      spawn: async id => {
+      spawn: async (id, started) => {
+        started?.();
         running.push(id);
         if (id === 'task:a') await first.promise;
         return ValidateSpawn.worked;
@@ -135,6 +136,52 @@ describe('the validate lane serves its own queue', () => {
     expect(states).toContain(ValidateState.held);
     // Not dropped: the usual cause is an unbound profile, which the user fixes and retries.
     expect(sup.pending()).toBe(1);
+    await sup.stop();
+  });
+
+  it('says once that it cannot run, not once per queued task, and announces no worker', async () => {
+    // OBSERVED 2026-10-19: every profile capped or signed out, 14 queued ids, and every 5 minutes
+    // the log got `validate worker on <id>` plus the same cap line for each of them.
+    const seen: string[] = [];
+    const lines: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async id => {
+        seen.push(id);
+        return ValidateSpawn.skipped;
+      },
+      skipReason: () => 'OC is capped until Tue 02:00',
+      onState: (_state, detail) => lines.push(detail),
+      backlog: async () => ['task:a', 'task:b', 'task:c', 'task:d'],
+    });
+    sup.start();
+    await settle();
+    sup.wake();
+    await settle();
+    expect(seen).toEqual(['task:a']);
+    expect(lines.filter(d => d === 'OC is capped until Tue 02:00')).toHaveLength(1);
+    expect(lines.filter(d => d.startsWith('validate worker on'))).toEqual([]);
+    expect(sup.pending()).toBe(4);
+    // Fixed and retried: the lane goes again, and still only for as long as it cannot run.
+    sup.retry();
+    await settle();
+    expect(seen).toEqual(['task:a', 'task:a']);
+    expect(lines.filter(d => d.startsWith('validate worker on'))).toEqual([]);
+    await sup.stop();
+  });
+
+  it('announces the worker once it has actually started', async () => {
+    const lines: string[] = [];
+    const sup = createValidateSupervisor({
+      spawn: async (_id, started) => {
+        started?.();
+        return ValidateSpawn.worked;
+      },
+      onState: (_state, detail) => lines.push(detail),
+    });
+    sup.start();
+    sup.enqueue('task:a');
+    await settle();
+    expect(lines).toContain('validate worker on task:a');
     await sup.stop();
   });
 
@@ -412,7 +459,8 @@ describe('a validator only runs while its task is `validating`', () => {
     const lines: string[] = [];
     let state = 'validating';
     const sup = createValidateSupervisor({
-      spawn: async () => {
+      spawn: async (_id, started) => {
+        started?.();
         state = 'feedback';
         await running.promise;
         return ValidateSpawn.worked;

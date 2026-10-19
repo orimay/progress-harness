@@ -129,8 +129,12 @@ export interface ValidateSupervisorDeps {
    * better is known.
    */
   skipReason?: () => string | undefined;
-  /** Run ONE validate worker on this ONE task id, resolving when it has returned. */
-  spawn: (taskId: string) => Promise<ValidateSpawn>;
+  /**
+   * Run ONE validate worker on this ONE task id, resolving when it has returned. `started` is
+   * called the moment a worker process is actually launched: the lane announces the worker from
+   * it, and a `skipped` that never called it means the LANE cannot run, not this one task.
+   */
+  spawn: (taskId: string, started?: () => void) => Promise<ValidateSpawn>;
   /** Told on every state change, so the host can log it / paint it. */
   onState?: (state: ValidateState, detail: string) => void;
   /**
@@ -429,24 +433,30 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
       }
 
       waiting.delete(next);
-      setState(ValidateState.working, `validate worker on ${next}`);
       // Claimed from here until the process is gone: `enforceClaim` needs to know WHICH task the
       // live worker was spawned for, and `signalled` is per-worker, not per-task.
       inFlight = next;
       signalled = null;
+      let launched = false;
       let outcome: ValidateSpawn;
       try {
-        outcome = await deps.spawn(next);
+        outcome = await deps.spawn(next, () => {
+          launched = true;
+          setState(ValidateState.working, `validate worker on ${next}`);
+        });
       } finally {
         inFlight = null;
       }
       if (stopped) return;
 
       if (outcome === ValidateSpawn.skipped) {
-        // The lane cannot run right now (no profile bound). The id is KEPT — this is a
-        // configuration the user fixes and then `retry()`s — and given the unattended wait, so
-        // that the drain neither spins on it nor blocks the validations queued behind it.
-        waiting.set(next, Date.now() + UNATTENDED_HOLD_MS);
+        // The id is KEPT — the usual cause is a configuration the user fixes and then `retry()`s —
+        // and given the unattended wait, so that the drain neither spins on it nor blocks the
+        // validations queued behind it. No worker launched means the LANE cannot run (no profile
+        // bound, every account capped or signed out): every queued id waits, and the reason is
+        // said once — not a cap line per queued task (2026-10-19: 14 ids, 28 lines every 5m).
+        const until = Date.now() + UNATTENDED_HOLD_MS;
+        for (const id of launched ? [next] : queue) waiting.set(id, until);
         setState(
           ValidateState.held,
           deps.skipReason?.() ?? `${next} is waiting — no validate worker could be started`,

@@ -4146,7 +4146,7 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
       const bundle = join(context.extensionUri.fsPath, 'dist', 'extension.cjs');
       return staleSpawnEnvHold(await findTaskByShortId(db, taskId), bundle);
     },
-    spawn: async taskId => {
+    spawn: async (taskId, started) => {
       const harness = buildHarnessContext(context, s);
       const validate = harness?.assignments.validate;
       if (!harness || !validate) {
@@ -4183,6 +4183,7 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
       // ONE worker, ONE task, awaited to completion: this lane spawns the next only after this
       // promise settles. It does NOT hold up the task lane, which is the point of the split.
       s.runTraces.validate = picked.trace;
+      started?.();
       const ran = await runWorker(harness, runnable, { role: 'validate', taskId });
       return readValidateRun(s, harness, runnable, taskId, ran);
     },
