@@ -97,6 +97,8 @@ function subjectOf(intent: WebviewIntentBody): string | undefined {
       return intent.id;
     case 'forgetIncapability':
       return `${intent.profile}:${intent.model}`;
+    case 'retryModel':
+      return `${intent.profile}:${intent.model ?? ''}`;
     // ONE KEY PER ROW OF ONE LANE. A lane's steps sit under each other and each saves on its own,
     // so keying on the role alone would grey out a whole chain while one row's model is being
     // written. A move keys on the row that was GRABBED, which is the one the user is waiting on.

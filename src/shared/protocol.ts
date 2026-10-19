@@ -648,6 +648,9 @@ export type WebviewIntentBody =
    *  frame. */
   | { type: 'addGuidanceRule'; tag: string; text: string; rule: string }
   | { type: 'lookAgain'; role: WorkerRole }
+  /** Retry a model that is off for lack of tokens: drop its hold and let the lanes look again. No
+   *  `model` = every model on the account. Still out of tokens? The next run holds it again. */
+  | { type: 'retryModel'; profile: string; model?: string }
   | { type: 'moveTask'; taskId: string; before?: string; after?: string }
   | ({
       type: 'parkAnswer';

@@ -16,6 +16,8 @@
   import { BUSY_TITLE, controlKey, isAnyBusy, isBusy } from '../in-flight';
   import { openTask } from '../nav';
   import IdChip from './IdChip.vue';
+  import { clockAt, countdown, shortModel } from '../off-models';
+  import RetryModelButton from './RetryModelButton.vue';
   import {
     endedFor,
     endedTitle,
@@ -63,6 +65,8 @@
     openRoot: [string];
     /** One held lane is told to forget its attempt counts and re-select — see `LOOK_AGAIN_TITLE`. */
     lookAgain: [WorkerRole];
+    /** Drop the hold on one off model (`model` empty = the whole account) — see `RetryModelButton`. */
+    retryModel: [{ profile: string; model: string }];
   }>();
 
   /**
@@ -348,12 +352,6 @@
       'This step names an account that is no longer in use. Pick one for it on the lane, or remove the row.',
   };
 
-  /** A model as the chain and the warning list print it: `opencode/big-pickle` → `big-pickle`,
-   *  `claude-opus-5-5` → `opus-5-5`. The account beside it already says which provider it is. */
-  function shortModel(model: string): string {
-    return model.slice(model.lastIndexOf('/') + 1).replace(/^claude-/, '');
-  }
-
   /** Keep a task summary readable inside a button without hiding which task it names. */
   function clamp(text: string, max = 80): string {
     return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
@@ -536,27 +534,6 @@
    * it gets the thing none of the others can have: a countdown that moves, and a sentence saying
    * the lanes come back by themselves.
    */
-  /** A hold's `until` as a countdown — the only clock a cap has, per model. */
-  function countdown(until: number): string {
-    const left = until - now.value;
-    const minutes = Math.max(0, Math.round(left / 60_000));
-    if (left <= 0) return 'any moment now';
-    if (minutes < 1) return 'in under a minute';
-    if (minutes < 60) return `in ${minutes}m`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 48) return `in ${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
-    return `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
-  }
-
-  /** The same instant as a local time of day, with the day when it is not today. */
-  function clockAt(until: number): string {
-    const d = new Date(until);
-    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-    return d.toDateString() === new Date(now.value).toDateString()
-      ? time
-      : `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
-  }
-
   /** One warning per capped model, so the list reads account, model, reason, return — and an
    *  account-wide cap (no models named) is one item that says so. */
   const limits = computed(() =>
@@ -575,6 +552,7 @@
         profile: limit.profile,
         title,
         items: models.map(m => ({
+          id: m.model,
           model: m.model ? shortModel(m.model) : 'every model',
           modelTitle: m.model || 'The cap holds every model on this account.',
           clock: countdown(m.until),
@@ -839,6 +817,11 @@
               <span :class="ui.limitClock()">{{ item.clock }}</span>
               ({{ item.at }})
             </span>
+            <RetryModelButton
+              :profile="limit.profile"
+              :model="item.id"
+              @retry="$emit('retryModel', { profile: limit.profile, model: item.id })"
+            />
           </li>
           <!-- The one case the lane chains cannot say: a lane stopped with nowhere to step to. -->
           <li

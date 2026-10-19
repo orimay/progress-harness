@@ -274,6 +274,12 @@ describe('the key a component builds and the key the store builds', () => {
     // Keyed on the LANE, not on a value: one held lane being told to look again must not grey out
     // the same button on another held lane.
     { built: controlKey('lookAgain', 'task'), intent: { type: 'lookAgain', role: 'task' } },
+    // Keyed on the account AND model: retrying one off model leaves the others' buttons live.
+    {
+      built: controlKey('retryModel', 'p1:m'),
+      intent: { type: 'retryModel', profile: 'p1', model: 'm' },
+    },
+    { built: controlKey('retryModel', 'p1:'), intent: { type: 'retryModel', profile: 'p1' } },
   ];
 
   for (const c of cases) {

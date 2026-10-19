@@ -23,6 +23,7 @@ import {
   noteSessionLimit,
   persistSessionLimits,
   pickFor,
+  retrySessionLimit,
   RESET_MARGIN_MS,
   sessionLimitAdvice,
   sessionLimitLine,
@@ -1466,5 +1467,72 @@ describe('time-boxed off switch', () => {
     expect(nextSwitchBackOn(['claude:work', 'opencode', 'gone'], until, now)).toBe(now + 30_000);
     expect(nextSwitchBackOn(['claude:work'], {}, now)).toBeUndefined();
     expect(nextSwitchBackOn(['gone'], until, now)).toBeUndefined();
+  });
+});
+
+/** User message, 2026-10-19: "We need a button to retry model (e.g. if I get more tokens)." */
+describe('retrying a model that is out of tokens', () => {
+  const now = Date.now();
+  const work = claude('claude:work', ['claude-opus-5', 'claude-sonnet-5']);
+  const opus: LaneStep = { profile: 'claude:work', model: 'claude-opus-5' };
+  const sonnet: LaneStep = { profile: 'claude:work', model: 'claude-sonnet-5' };
+  const capped = { kind: 'session' as const, raw: MEASURED, resetsAt: now + 3_600_000 };
+  const pick = (steps: LaneStep[], at = now) =>
+    pickFor({ role: 'task', steps, profiles: [work], now: at });
+
+  it('makes a token-exhausted model usable again at once', () => {
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit: capped, now });
+    expect(pick([opus]).assignment).toBeUndefined();
+    retrySessionLimit('claude:work', 'claude-opus-5');
+    expect(limitHold('claude:work', 'claude-opus-5', now)).toBeUndefined();
+    expect(pick([opus]).assignment?.model).toBe('claude-opus-5');
+  });
+
+  it('leaves the other models on the account held', () => {
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit: capped, now });
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-sonnet-5', limit: capped, now });
+    retrySessionLimit('claude:work', 'claude-opus-5');
+    expect(pick([sonnet]).assignment).toBeUndefined();
+    expect(limitHolds(now).map(h => h.model)).toEqual(['claude-sonnet-5']);
+  });
+
+  it('lifts a hold that stops it from a sibling model, when the caps span models', () => {
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-sonnet-5',
+      limit: capped,
+      capsSpanModels: true,
+      now,
+    });
+    expect(pick([opus]).assignment).toBeUndefined();
+    retrySessionLimit('claude:work', 'claude-opus-5');
+    expect(pick([opus]).assignment?.model).toBe('claude-opus-5');
+  });
+
+  it('lifts an account-wide hold when retried with no model', () => {
+    noteSessionLimit({ profile: 'claude:work', limit: capped, now });
+    retrySessionLimit('claude:work');
+    expect(pick([opus]).assignment?.model).toBe('claude-opus-5');
+    expect(pick([sonnet]).assignment?.model).toBe('claude-sonnet-5');
+  });
+
+  it('marks it off again with a fresh return time when it is still out of tokens', () => {
+    const first = noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit: capped, now });
+    retrySessionLimit('claude:work', 'claude-opus-5');
+    const later = now + 10 * 60_000;
+    const again = noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      limit: { ...capped, resetsAt: later + 3_600_000 },
+      now: later,
+    });
+    expect(again.until).toBeGreaterThan(first.until);
+    expect(pick([opus], later).assignment).toBeUndefined();
+  });
+
+  it('is a no-op on a model that was never off', () => {
+    retrySessionLimit('claude:work', 'claude-opus-5');
+    expect(limitHolds(now)).toEqual([]);
+    expect(pick([opus]).assignment?.model).toBe('claude-opus-5');
   });
 });

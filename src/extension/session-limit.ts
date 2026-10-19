@@ -579,6 +579,20 @@ export function clearSessionLimit(profile: string, model?: string): void {
   save();
 }
 
+/**
+ * THE USER PRESSED RETRY on a model that is off — user message, 2026-10-19: "We need a button to
+ * retry model (e.g. if I get more tokens)." Every hold that stops `model` goes: its own, the
+ * account-wide one, and a sibling's hold that spans models — dropping only its own would leave it
+ * off. No model = the whole account. Still out of tokens? The next run re-reads the cap and
+ * `noteSessionLimit` holds it again with a fresh time.
+ */
+export function retrySessionLimit(profile: string, model?: string): void {
+  for (const [key, hold] of holds) {
+    if (hold.profile === profile && (model === undefined || holdStops(hold, model))) holds.delete(key);
+  }
+  save();
+}
+
 /** Model discovery listed these models: a `gone` hold on any of them is wrong now, so it goes.
  *  Returns whether anything was lifted, so the caller knows to wake the lanes. */
 export function liftGoneHolds(listed: string[]): boolean {

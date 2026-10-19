@@ -260,6 +260,7 @@ import {
   outrankingPick,
   persistSessionLimits,
   pickFor,
+  retrySessionLimit,
   type LimitHold,
   type SessionLimit,
   sessionLimitAdvice,
@@ -725,6 +726,34 @@ async function lookAgain(s: FolderSession, role: WorkerRole): Promise<void> {
     text: `${role} lane: looked again at your request — the attempt count that held it is forgotten`,
   });
   supervisor.retry();
+  await queueSnapshotPush();
+}
+
+/**
+ * RETRY A MODEL THAT IS OFF — the Retry button beside it on the board and the Profiles tab. User
+ * message, 2026-10-19: "We need a button to retry model (e.g. if I get more tokens)."
+ *
+ * The hold goes and every lane in every folder looks again. Still out of tokens? The run that hits
+ * the cap holds it again through `noteSessionLimit` with a fresh time, and `limitsTold` is
+ * forgotten so that the warning says so instead of the press reading as a silent no-op.
+ */
+async function retryModel(profile: string, model?: string): Promise<void> {
+  retrySessionLimit(profile, model);
+  limitsTold.delete(profile);
+  const who = model ? `${profile} (${model})` : profile;
+  log(`retry ${who}: hold dropped at your request`);
+  const assignments = buildAssignments();
+  for (const s of sessions.values()) {
+    for (const lane of ALL_ROLES) {
+      if (assignments[lane]?.profile.name === profile) s.limitSkip[lane] = undefined;
+    }
+    s.activity.record({
+      kind: 'system',
+      text: `${who}: retried at your request — the lanes may use it again; if it is still out of tokens it is marked off again with a new return time`,
+    });
+    retryLanes(s);
+  }
+  scheduleLimitWake();
   await queueSnapshotPush();
 }
 
@@ -1500,6 +1529,8 @@ async function runIntent(
       return addGuidanceRuleUnder(msg.tag, msg.text, msg.rule).then(() => sendGuidance(sender));
     case 'lookAgain':
       return lookAgain(s, msg.role);
+    case 'retryModel':
+      return retryModel(msg.profile, msg.model);
     case 'moveTask':
       return moveTask(msg.taskId, msg.before, msg.after).then(queueSnapshotPush);
     case 'parkAnswer': {

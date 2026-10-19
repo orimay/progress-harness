@@ -17,6 +17,8 @@
   import { profileLabel } from '../useBoard';
   import AccountGroups from './AccountGroups.vue';
   import NotificationSettings from './NotificationSettings.vue';
+  import RetryModelButton from './RetryModelButton.vue';
+  import { offModels } from '../off-models';
   import RoleBindings from './RoleBindings.vue';
 
   const props = defineProps<{
@@ -29,6 +31,9 @@
   const activeLabel = computed(() =>
     profileLabel(dev.value?.profiles.find(p => p.name === activeProfile.value)),
   );
+
+  /** Models off for lack of tokens — the same list the board shows, with the same Retry. */
+  const off = computed(() => offModels(props.snapshot.lane.limits));
 
   /** Re-reading the CLIs is a disk walk on the host thread; a second press queues a second one. */
   const refreshBusy = computed(() => isBusy(controlKey('refreshAccounts')));
@@ -43,6 +48,7 @@
       // Measured. Full-width in the editor tab this ran past 200 characters a line.
       helper: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
       button: `${BTN.secondary} disabled:cursor-progress`,
+      offRow: `text-[11px] text-zinc-400 ${PROSE_MEASURE}`,
     },
     variants: {
       tone: {
@@ -59,6 +65,37 @@
     :dev="dev"
     :send="send"
   />
+
+  <section
+    v-if="off.length"
+    :class="ui.library()"
+    aria-label="Models out of tokens"
+  >
+    <span
+      :class="ui.title()"
+      title="Lanes skip these until their return time. Retry one to use it again now."
+      >Out of tokens</span
+    >
+    <ul>
+      <li
+        v-for="m in off"
+        :key="`${m.profile}:${m.id}`"
+        :class="ui.offRow()"
+      >
+        <span class="font-mono text-zinc-300">{{ m.profile }}</span>
+        ·
+        <span class="font-mono text-zinc-300">{{ m.model }}</span>
+        ·
+        <span v-if="m.gone">no longer offered by its CLI</span>
+        <span v-else>back {{ m.clock }} ({{ m.at }})</span>
+        <RetryModelButton
+          :profile="m.profile"
+          :model="m.id"
+          @retry="send({ type: 'retryModel', profile: m.profile, ...(m.id ? { model: m.id } : {}) })"
+        />
+      </li>
+    </ul>
+  </section>
 
   <section :class="ui.library()">
     <div :class="ui.head()">

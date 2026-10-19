@@ -99,6 +99,7 @@
         @stop-other-sessions="send({ type: 'stopOtherSessions' })"
         @open-root="send({ type: 'setTrackerRoot', dir: $event, preview: true })"
         @look-again="send({ type: 'lookAgain', role: $event })"
+        @retry-model="send({ type: 'retryModel', profile: $event.profile, ...($event.model ? { model: $event.model } : {}) })"
       />
 
       <!-- THIS WINDOW'S FEED, open. The button beside it is not a second copy: it opens the same
