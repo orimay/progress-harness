@@ -7433,8 +7433,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         `{"page":"split","task":"${sid}"} or {"page":"extend","task":"${sid}"} — both add SUBTASK to this task, ` +
         'and every subtask must finish before this task can complete. ' +
         'Out of scope for this task — neighbouring gap, obstacle, finding? ' +
-        '{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true} files it at ROOT in one call ' +
-        'and leaves this task completable. Then come back to complete.',
+        '{"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true} files it as finding of this task in one call ' +
+        '(complete past it with "subtreeOwned": false). Then come back to complete.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
