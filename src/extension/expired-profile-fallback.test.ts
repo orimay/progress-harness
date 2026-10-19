@@ -139,6 +139,18 @@ describe('a profile whose credentials have expired, WITH a fallback configured',
     expect(lockedOutReply('it finished the refactor')).toBeUndefined();
   });
 
+  /** MEASURED 2026-10-19 (a workspace's `.guide/harness.log`): an expired OAuth session says this
+   *  instead of `Not logged in`. Unread, the validator died twice, the judge's reply counted as no
+   *  verdict, and the task was parked on "2 runs ended the same way". */
+  it('reads the expired-OAuth sentence as signed out too', async () => {
+    const oauth = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+    expect(lockedOutReply(`{"type":"result","result":"${oauth}"}`)).toContain('OAuth');
+    expect(lockedOutReply('it fixed the OAuth session refresh')).toBeUndefined();
+    const verdict = await ruleOnExit(exitOf(), { judge: async () => oauth });
+    expect(verdict.action).not.toBe('release');
+    expect(verdict.question?.ask).not.toContain('ended the same way');
+  });
+
   /** ...and lands in the auth cache as an ordinary answer, so it ages out and a sign-in the user
    *  does in the meantime is picked up without anything being pressed. */
   it('records it where the next spawn looks, without pinning the account as out', async () => {

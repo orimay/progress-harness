@@ -1465,6 +1465,9 @@ const LOCKED_OUT = [
   /\binvalid api key\b/i,
   /\bauthentication[_ ]error\b/i,
   /\bcredentials? (?:have )?expired\b/i,
+  // Measured 2026-10-19: what the Claude CLI says once its OAuth session cannot be refreshed.
+  /\bfailed to authenticate\b/i,
+  /\boauth session expired\b/i,
 ];
 
 /** The auth refusal the judge CLI gave, or undefined when its silence was not an auth refusal. */
