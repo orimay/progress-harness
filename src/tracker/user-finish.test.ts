@@ -290,7 +290,9 @@ describe('the pages the Park and Reopen buttons send', () => {
       expect(back.status).toBe(0);
       expect(task(back.stdout ?? '', 'tskfinish001').state).toBe('open');
     },
-    TEST_TIMEOUT_MS,
+    // Two spawns, each allowed SPAWN_TIMEOUT_MS: under full-suite load the pair outran a
+    // one-spawn budget (35 s against 30 s) while neither spawn hit its own cap.
+    2 * SPAWN_TIMEOUT_MS + 5_000,
   );
 
   it(
