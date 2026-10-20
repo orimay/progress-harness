@@ -4,7 +4,7 @@ import type { TaskRecord } from '../tracker/db/schema.ts';
 import { readBoard } from '../tracker/db/board-read.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { addBlockers, insertTask } from '../tracker/db/tasks.ts';
-import { relationsOf } from './guide.ts';
+import { readBoardTask, relationsOf } from './guide.ts';
 
 /**
  * WHAT A TASK IS PART OF, WHAT IS LEFT UNDER IT, AND WHAT IT IS WAITING ON.
@@ -40,7 +40,7 @@ async function relations(): Promise<
   Map<string, ReturnType<typeof relationsOf> extends Map<string, infer V> ? V : never>
 > {
   const board = await readBoard(db);
-  return relationsOf(board.tasks, board.related);
+  return relationsOf(board.tasks, board.related, board.finishedChildren);
 }
 
 describe('what a task is part of', () => {
@@ -112,6 +112,56 @@ describe('what is left under a task', () => {
     expect((await relations()).get(umbrella.id.toString())?.children).toBe(2);
   });
 
+  /** USER REQUEST, 2026-10-20: the row reads `2/4 subtasks done`, so the board needs the total
+   *  too — and the finished children are exactly the rows the live read never fetches. */
+  it('counts every direct child for the total, finished ones included', async () => {
+    const umbrella = await mk({ title: 'Rework the board layout', state: 'open' });
+    for (const [title, state] of [
+      ['still open', 'open'],
+      ['being validated', 'validating'],
+      ['already landed', 'done'],
+      ['thrown away', 'archived'],
+    ] as const) {
+      await mk({ title, state, parent: umbrella.id });
+    }
+
+    expect((await relations()).get(umbrella.id.toString())?.subtasksTotal).toBe(4);
+  });
+
+  it('counts direct children only, not their own children', async () => {
+    const umbrella = await mk({ title: 'Rework the board layout', state: 'open' });
+    const middle = await mk({ title: 'Middle', state: 'done', parent: umbrella.id });
+    await mk({ title: 'Grandchild, landed', state: 'done', parent: middle.id });
+    await mk({ title: 'Grandchild, open', state: 'open', parent: middle.id });
+
+    expect((await relations()).get(umbrella.id.toString())?.subtasksTotal).toBe(1);
+  });
+
+  it('keeps the total on a task whose children have all landed', async () => {
+    const parent = await mk({ title: 'All landed', state: 'open' });
+    await mk({ title: 'one', state: 'done', parent: parent.id });
+    await mk({ title: 'two', state: 'archived', parent: parent.id });
+
+    const row = (await relations()).get(parent.id.toString());
+    expect(row?.subtasksTotal).toBe(2);
+    expect(row?.children).toBeUndefined();
+  });
+
+  it('carries no total on a task with no children', async () => {
+    const leaf = await mk({ title: 'A leaf', state: 'open' });
+    expect((await relations()).get(leaf.id.toString())?.subtasksTotal).toBeUndefined();
+  });
+
+  it('gives a task opened by id the same total as the board does', async () => {
+    const parent = await mk({ title: 'Opened by link', state: 'done' });
+    await mk({ title: 'open', state: 'open', parent: parent.id });
+    await mk({ title: 'landed', state: 'done', parent: parent.id });
+
+    const row = await readBoardTask(db, String(parent.id.id));
+    expect(row?.children).toBe(1);
+    expect(row?.subtasksTotal).toBe(2);
+  });
+
   it('names each unfinished child by its one-liner, so the open card can list and link them', async () => {
     const umbrella = await mk({ title: 'Rework the board layout', state: 'open' });
     const open = await mk({ title: 'still open', state: 'open', parent: umbrella.id });
@@ -164,7 +214,7 @@ describe('what a task is linked to', () => {
 
     const board = await readBoard(db);
     const row = board.tasks.find(t => t.id.toString() === task.id.toString());
-    const links = relationsOf(board.tasks, board.related).get(task.id.toString())?.links;
+    const links = relationsOf(board.tasks, board.related, board.finishedChildren).get(task.id.toString())?.links;
 
     expect(links).toEqual([
       { id: unfinished.id.id, summary: 'Ship the new envelope', kind: 'blocker' },

@@ -37,7 +37,7 @@ afterEach(async () => {
 /** The board's list as painted: each group's label and the asks under it, top to bottom. */
 async function listed(): Promise<[string, string[]][]> {
   const board = await readBoard(db);
-  const relations = relationsOf(board.tasks, board.related);
+  const relations = relationsOf(board.tasks, board.related, board.finishedChildren);
   return groupTasksForList(board.tasks.map(t => boardTaskOf(t, board, relations))).map(g => [
     g.label,
     g.tasks.map(t => t.ask),

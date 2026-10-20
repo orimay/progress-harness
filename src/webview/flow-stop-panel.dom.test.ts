@@ -44,6 +44,7 @@ describe('the task details a stop carries', () => {
         questions: [{ id: 'q1', ask: 'which?' }, { id: 'q2', ask: 'done', answer: 'yes' }],
         blockedBy: [{ id: 'task:b', summary: 'build the bridge' }],
         children: 2,
+        subtasksTotal: 3,
       }),
       [worker],
     );
@@ -52,8 +53,13 @@ describe('the task details a stop carries', () => {
       '1 of 4 criteria verified',
       '1 question waiting on you',
       'Waiting on: build the bridge',
-      '2 subtasks',
+      '1 of 3 subtasks done',
     ]);
+  });
+
+  it('counts a single subtask in the singular, done or not', () => {
+    expect(taskFacts(task({ id: 'task:s', children: 1, subtasksTotal: 1 }), [])).toEqual(['0 of 1 subtask done']);
+    expect(taskFacts(task({ id: 'task:t', subtasksTotal: 1 }), [])).toEqual(['1 of 1 subtask done']);
   });
 
   it('says nothing about a task that has nothing beyond its title', () => {

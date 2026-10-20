@@ -28,9 +28,11 @@ import {
   type AnsweredQuestion,
   assembleSelectionForest,
   dedupeById,
+  FINISHED_CHILDREN_QUERY,
   foldAnsweredByUser,
   foldAnsweredUnacknowledged,
   foldCounts,
+  foldFinishedChildren,
   foldNextLeaf,
   foldOpenQuestions,
   foldServeOrder,
@@ -123,6 +125,9 @@ export interface BoardRead {
    * fold inside the ONE instant everything else here describes.
    */
   related: Map<string, TaskRecord>;
+  /** How many done or archived children each live task has, by `id.toString()`; a task with none
+   *  is absent. The other half of a row's `done/total` subtask count (`relationsOf`). */
+  finishedChildren: Map<string, number>;
   /** `activeTask`: the in-progress row a lane would resume, leaf before umbrella parent. */
   resume: null | TaskRecord;
   /** `nextLeaf`: what the router would serve, walked over the forest read in this same instant. */
@@ -140,6 +145,8 @@ interface BoardRows extends SelectionRows {
   blockers: TaskRecord[];
   /** Every row a live task's `related_to` points at, so the card can name each link it counts. */
   relatedTo: TaskRecord[];
+  /** `FINISHED_CHILDREN_QUERY` over the live set. */
+  finishedChildren: { parent: RecordId<'task'>; count: number }[];
   openQuestions: TaskRecord[];
   questioned: TaskRecord[];
   /**
@@ -181,6 +188,8 @@ LET $blockRefs = array::distinct(array::flatten(array::concat($live, $marked, $a
 LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);
 LET $relatedRefs = array::distinct(array::flatten($live.map(|$t| $t.related_to ?? []))).filter(|$r| $r != NONE);
 LET $relatedTo = (SELECT * OMIT embedding FROM $relatedRefs);
+LET $liveIds = $live.map(|$t| $t.id);
+LET $finishedChildren = (${FINISHED_CHILDREN_QUERY('$liveIds')});
 LET $openQuestions = (${OPEN_QUESTIONS_QUERY});
 LET $questioned = (${QUESTIONED_TASKS_QUERY});
 LET $notes = (${ANSWERED_UNACKNOWLEDGED_NOTES_QUERY});
@@ -200,7 +209,7 @@ LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
 RETURN {
   live: $live, marked: $marked, ancestors: $ancestors, tally: $tally, inProgress: $inProgress,
-  blockers: $blockers, relatedTo: $relatedTo, openQuestions: $openQuestions, questioned: $questioned, notes: $notes, noteTasks: $noteTasks,
+  blockers: $blockers, relatedTo: $relatedTo, finishedChildren: $finishedChildren, openQuestions: $openQuestions, questioned: $questioned, notes: $notes, noteTasks: $noteTasks,
   messages: $messages, attachments: $attachments,
   findings: $findings, resolvedFindings: $resolvedFindings, findingSettings: $findingSettings,
   inbox: $inbox,
@@ -234,6 +243,7 @@ const ROW_SETS = [
   'inProgress',
   'blockers',
   'relatedTo',
+  'finishedChildren',
   'openQuestions',
   'questioned',
   'messages',
@@ -321,6 +331,7 @@ export async function readBoard(
     noteMessages: foldTaskMessages(rows.noteTasks, rows.messages),
     files: new Map(rows.attachments.map(row => [row.id.toString(), row])),
     related: keyById([rows.live, rows.marked, rows.ancestors, rows.blockers, rows.relatedTo]),
+    finishedChildren: foldFinishedChildren(rows.finishedChildren),
     resume: pickActiveTask(rows.inProgress),
     next: foldNextLeaf(forest, rows.blockers),
     serveOrder: foldServeOrder(forest, rows.blockers),

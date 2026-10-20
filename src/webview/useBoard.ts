@@ -397,10 +397,12 @@ export function parentTitle(summary: string, id: string): string {
   return `This task is one piece of “${summary}” (${id}) — finishing it is part of finishing that. The parent is a row of its own on this list.`;
 }
 
-export function childrenTitle(children: number): string {
-  return children === 1
-    ? '1 subtask of this task is still unfinished, so this task cannot finish until it does. Finished subtasks are not counted here.'
-    : `${children} subtasks of this task are still unfinished, so this task cannot finish until they are. Finished subtasks are not counted here.`;
+export function childrenTitle(done: number, total: number): string {
+  const counted = `${done} of ${total} subtask${total === 1 ? '' : 's'} of this task ${total === 1 ? 'is' : 'are'} done`;
+  const open = total - done;
+  return open === 0
+    ? `${counted}, so its subtasks no longer hold it up. Done and archived subtasks both count as done.`
+    : `${counted}; the other ${open} ${open === 1 ? 'is' : 'are'} still unfinished, so this task cannot finish until ${open === 1 ? 'it is' : 'they are'}. Done and archived subtasks both count as done.`;
 }
 
 export function blockedByTitle(
@@ -422,8 +424,13 @@ export function blockedByLabel(blockers: { summary: string }[]): string {
     : `waiting on ${first}`;
 }
 
-export function childrenLabel(children: number): string {
-  return `${children} subtask${children === 1 ? '' : 's'} left`;
+export function childrenLabel(done: number, total: number): string {
+  return `${done}/${total} subtask${total === 1 ? '' : 's'} done`;
+}
+
+/** The chip as a screen reader says it: `1/3` read aloud is "one slash three". */
+export function childrenSpoken(done: number, total: number): string {
+  return `${done} of ${total} subtask${total === 1 ? '' : 's'} done`;
 }
 
 export function stateLabel(raw?: string): string {

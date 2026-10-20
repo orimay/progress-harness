@@ -682,6 +682,8 @@ export function taskFacts(task: BoardTask, agents: readonly BoardAgent[]): strin
     const more = blockers.length > 2 ? ` and ${blockers.length - 2} more` : '';
     facts.push(`Waiting on: ${named}${more}`);
   }
-  if (task.children) facts.push(`${task.children} subtask${task.children === 1 ? '' : 's'}`);
+  const subtasks = task.subtasksTotal ?? 0;
+  if (subtasks > 0)
+    facts.push(`${subtasks - (task.children ?? 0)} of ${subtasks} subtask${subtasks === 1 ? '' : 's'} done`);
   return facts;
 }

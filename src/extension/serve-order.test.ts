@@ -33,7 +33,7 @@ const finish = (task: TaskRecord) => db.query("UPDATE $id SET state = 'done'", {
 /** The Tasks view as the webview paints it: the host's rows, cut into groups. */
 async function tasksView(): Promise<{ label: string; titles: string[] }[]> {
   const board = await readBoard(db);
-  const relations = relationsOf(board.tasks, board.related);
+  const relations = relationsOf(board.tasks, board.related, board.finishedChildren);
   return groupTasksForList(board.tasks.map(t => boardTaskOf(t, board, relations))).map(g => ({
     label: g.label,
     titles: g.tasks.map(t => t.ask),

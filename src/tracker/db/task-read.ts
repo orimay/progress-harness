@@ -5,7 +5,7 @@ import type { MessageProvenance } from './messages.ts';
 import type { TaskRecord } from './schema.ts';
 import { foldTaskAttachments } from './attachments.ts';
 import { foldTaskMessages, foldTaskOrigins } from './messages.ts';
-import { LIVE_STATES } from './tasks.ts';
+import { FINISHED_CHILDREN_QUERY, foldFinishedChildren, LIVE_STATES } from './tasks.ts';
 
 /**
  * ONE TASK, IN ANY STATE, with everything its board row is built from — the same row sets
@@ -17,7 +17,7 @@ import { LIVE_STATES } from './tasks.ts';
  * `live` is the task plus its unfinished children: `relationsOf` counts children over the list it
  * is handed, so the count comes out the same as it would on the board.
  */
-export interface TaskRead extends Pick<BoardRead, 'attachments' | 'messages' | 'origins' | 'related'> {
+export interface TaskRead extends Pick<BoardRead, 'attachments' | 'finishedChildren' | 'messages' | 'origins' | 'related'> {
   task: TaskRecord;
   live: TaskRecord[];
 }
@@ -26,6 +26,7 @@ const TASK_QUERY = `
 BEGIN;
 LET $rows = (SELECT * OMIT embedding FROM $id);
 LET $children = (SELECT * OMIT embedding FROM task WHERE parent = $id AND state IN ${LIVE_STATES});
+LET $finishedChildren = (${FINISHED_CHILDREN_QUERY('[$id]')});
 LET $above = array::distinct(array::flatten($rows.map(|$t| $t.{..+collect}.parent ?? []))).filter(|$p| $p != NONE);
 LET $ancestors = (SELECT * OMIT embedding FROM $above);
 LET $blockRefs = array::distinct(array::flatten($rows.map(|$t| $t.blocked_by ?? []))).filter(|$b| $b != NONE);
@@ -38,12 +39,13 @@ LET $answerAtt = array::flatten(array::flatten(array::concat($rows, $ancestors).
 LET $taskAtt = array::flatten(array::concat($rows, $ancestors).map(|$t| $t.attachments ?? []));
 LET $attRefs = array::distinct(array::concat(array::flatten($messages.map(|$m| $m.attachments ?? [])), $answerAtt, $taskAtt)).filter(|$a| $a != NONE);
 LET $attachments = (SELECT * OMIT data FROM $attRefs);
-RETURN { rows: $rows, children: $children, ancestors: $ancestors, blockers: $blockers, relatedTo: $relatedTo, messages: $messages, attachments: $attachments };
+RETURN { rows: $rows, children: $children, finishedChildren: $finishedChildren, ancestors: $ancestors, blockers: $blockers, relatedTo: $relatedTo, messages: $messages, attachments: $attachments };
 COMMIT;`;
 
 interface TaskRows {
   rows: TaskRecord[];
   children: TaskRecord[];
+  finishedChildren: { parent: RecordId<'task'>; count: number }[];
   ancestors: TaskRecord[];
   blockers: TaskRecord[];
   relatedTo: TaskRecord[];
@@ -68,5 +70,6 @@ export async function readTask(db: Surreal, taskId: string): Promise<null | Task
     messages: foldTaskMessages([task], rows.messages),
     origins: foldTaskOrigins([task, ...rows.ancestors], rows.messages),
     related,
+    finishedChildren: foldFinishedChildren(rows.finishedChildren),
   };
 }

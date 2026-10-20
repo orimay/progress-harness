@@ -94,6 +94,20 @@ function stateList(kind: 'live' | 'terminal'): string {
  */
 export const LIVE_STATES = stateList('live');
 
+/**
+ * HOW MANY FINISHED CHILDREN EACH TASK IN `$ids` HAS, one `{ parent, count }` row per parent that
+ * has any. The board reads live rows only, so the finished half of a `2/5 subtasks done` total is
+ * never in hand; this counts it without reading those rows. `parent IN` compiles to one
+ * `task_parent` IndexScan per id (EXPLAIN, 2026-10-20), not a walk of the finished table.
+ */
+export const FINISHED_CHILDREN_QUERY = (ids: string): string =>
+  `SELECT parent, count() AS count FROM task WHERE parent IN ${ids} AND state IN ${stateList('terminal')} GROUP BY parent`;
+
+/** `FINISHED_CHILDREN_QUERY`'s rows by `parent.toString()`. */
+export function foldFinishedChildren(rows: { parent: RecordId<'task'>; count: number }[]): Map<string, number> {
+  return new Map(rows.map(row => [row.parent.toString(), row.count]));
+}
+
 /** The TS twin of `state IN ${LIVE_STATES}`, for rows already read. */
 export function isLiveState(state: TaskState): boolean {
   return TASK_STATE_KIND[state] === 'live';

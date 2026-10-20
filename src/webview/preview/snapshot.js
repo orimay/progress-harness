@@ -324,8 +324,9 @@
             createdAt: '2026-09-12T09:14:00.000Z',
             // AN UMBRELLA: the two rows below are filed under this one, and neither has landed. A
             // parent used to show no sign of that at all — it read as a task somebody could just
-            // pick up, when in fact two others stand between it and done.
+            // pick up, when in fact two others stand between it and done. One more already landed.
             children: 2,
+            subtasksTotal: 3,
           },
           {
             id: 'av16v05lkh9s53os690h',

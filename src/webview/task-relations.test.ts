@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { blockedByLabel, blockedByTitle, childrenLabel, childrenTitle, parentTitle } from './useBoard.ts';
+import { blockedByLabel, blockedByTitle, childrenLabel, childrenSpoken, childrenTitle, parentTitle } from './useBoard.ts';
 
 /**
  * A TASK ROW NAMES ITS RELATIONS WITHOUT BEING OPENED.
@@ -13,7 +13,7 @@ import { blockedByLabel, blockedByTitle, childrenLabel, childrenTitle, parentTit
  * received them.
  *
  * Measured after, same fixture, same browser (380px viewport, rows COLLAPSED):
- *   wgsyhj  … 3 attachments | 2 subtasks left
+ *   wgsyhj  … 3 attachments | 2 subtasks left  (now `<done>/<total> subtasks done`)
  *   1pqhc8  … 1 linked | part of Model and effort must be one-click and switchable while workers
  *             run | waiting on Task view leads with the long description; rework the layout
  *
@@ -31,7 +31,7 @@ const protocol = read('src/shared/protocol.ts');
 describe('what the chips are fed from', () => {
   it('reads the three relations off the task the host sends', () => {
     expect(row).toContain('const parent = props.task.parent;');
-    expect(row).toContain('const children = props.task.children ?? 0;');
+    expect(row).toContain('const total = props.task.subtasksTotal ?? 0;');
     expect(row).toContain('const blockers = props.task.blockedBy ?? [];');
   });
 
@@ -40,6 +40,7 @@ describe('what the chips are fed from', () => {
     // amount of template work could have shown them.
     expect(protocol).toContain('parent?: BoardTaskRef;');
     expect(protocol).toContain('children?: number;');
+    expect(protocol).toContain('subtasksTotal?: number;');
     expect(protocol).toContain('blockedBy?: BoardTaskRef[];');
   });
 
@@ -61,8 +62,8 @@ describe('what the chips do not do', () => {
   });
 
   it('drops a relation a task does not have instead of painting an empty chip', () => {
-    // `0 subtasks left` and a bare `part of` both spend a line of a 360px row to say nothing.
-    expect(row).toContain('if (children)');
+    // A chip for a task with no subtasks at all and a bare `part of` both spend a line of a 360px row to say nothing.
+    expect(row).toContain('if (total)');
     expect(row).toContain('if (blockers.length)');
   });
 });
@@ -89,9 +90,24 @@ describe('the words themselves', () => {
     ).toBe('waiting on Ship the envelope +1 more');
   });
 
+  it('says how many subtasks are done out of how many there are', () => {
+    expect(childrenLabel(1, 3)).toBe('1/3 subtasks done');
+    expect(childrenLabel(0, 4)).toBe('0/4 subtasks done');
+    expect(childrenLabel(3, 3)).toBe('3/3 subtasks done');
+  });
+
   it('counts subtasks in the singular when there is one', () => {
-    expect(childrenLabel(1)).toBe('1 subtask left');
-    expect(childrenLabel(4)).toBe('4 subtasks left');
+    expect(childrenLabel(1, 1)).toBe('1/1 subtask done');
+    expect(childrenLabel(0, 1)).toBe('0/1 subtask done');
+  });
+
+  it('says the same done-of-total in the tooltip and to a screen reader', () => {
+    expect(childrenTitle(1, 3)).toContain('1 of 3 subtasks');
+    expect(childrenTitle(1, 1)).toContain('1 of 1 subtask');
+    expect(childrenTitle(3, 3)).not.toContain('cannot finish until');
+    expect(row).toContain('spoken: childrenSpoken(done, total)');
+    expect(childrenSpoken(1, 3)).toBe('1 of 3 subtasks done');
+    expect(childrenSpoken(1, 1)).toBe('1 of 1 subtask done');
   });
 
   /** Every chip is a shorthand, and a shorthand a reader has to guess at is worse than none. Each
@@ -99,7 +115,7 @@ describe('the words themselves', () => {
    *  the one thing the row's own amber `open` pill actively denies. */
   it('explains each chip in a sentence', () => {
     expect(parentTitle('Rework the board', 'av16v0')).toContain('one piece of');
-    expect(childrenTitle(2)).toContain('cannot finish until');
+    expect(childrenTitle(1, 3)).toContain('cannot finish until');
     expect(blockedByTitle([{ id: 'av16v0', summary: 'Rework the board' }])).toContain(
       'stalled, not merely unclaimed',
     );

@@ -47,6 +47,7 @@
     blockedByLabel,
     blockedByTitle,
     childrenLabel,
+    childrenSpoken,
     childrenTitle,
     createdAtLabel,
     filesTitle,
@@ -790,14 +791,16 @@
         spoken: `part of ${parent.summary}`,
         title: parentTitle(parent.summary, parent.id),
       });
-    const children = props.task.children ?? 0;
-    if (children)
+    // A set that has all landed still shows (`3/3`): it says the subtasks no longer hold this up.
+    const total = props.task.subtasksTotal ?? 0;
+    const done = total - (props.task.children ?? 0);
+    if (total)
       out.push({
         key: 'children',
         tone: 'neutral',
-        label: childrenLabel(children),
-        spoken: `${children} subtask${children === 1 ? '' : 's'} still unfinished`,
-        title: childrenTitle(children),
+        label: childrenLabel(done, total),
+        spoken: childrenSpoken(done, total),
+        title: childrenTitle(done, total),
       });
     const blockers = props.task.blockedBy ?? [];
     if (blockers.length)

@@ -344,7 +344,8 @@ function questionsOf(task: TaskRecord): BoardTask['questions'] {
 export function relationsOf(
   live: TaskRecord[],
   related: Map<string, TaskRecord>,
-): Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>> {
+  finishedChildren: Map<string, number>,
+): Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks' | 'subtasksTotal'>> {
   // UNFINISHED CHILDREN, counted over `live` and nothing else. Every state in that set is still
   // work, so "is a child of this task and is in it" IS "is an unfinished child" — no state test of
   // its own, and no way for the two to come to disagree about what unfinished means.
@@ -358,7 +359,7 @@ export function relationsOf(
     openChildren.set(parent, siblings);
   }
 
-  const out = new Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'>>();
+  const out = new Map<string, Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks' | 'subtasksTotal'>>();
   for (const task of live) {
     const parent = task.parent;
     // An edge whose row was NOT read is still an edge, and still worth saying: `ref` falls back to
@@ -367,7 +368,7 @@ export function relationsOf(
     const subtasks = openChildren.get(task.id.toString());
     // ABSENT, not `undefined` under a key — every other optional field on `BoardTask` is built
     // this way, and the delta diff compares tasks by their JSON.
-    const relations: Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks'> = {};
+    const relations: Pick<BoardTask, 'ancestors' | 'blockedBy' | 'children' | 'links' | 'parent' | 'subtasks' | 'subtasksTotal'> = {};
     if (parent) {
       relations.parent = ref(parent, related);
       // Up through `related`, which holds every ancestor of a live row; a step not read ends it.
@@ -382,6 +383,9 @@ export function relationsOf(
       relations.children = subtasks.length;
       relations.subtasks = subtasks;
     }
+    // Finished children are not in `live`; the read counted them for us.
+    const total = (subtasks?.length ?? 0) + (finishedChildren.get(task.id.toString()) ?? 0);
+    if (total > 0) relations.subtasksTotal = total;
     if (blockedBy.length > 0) relations.blockedBy = blockedBy;
     // EVERY edge `linked` counts, finished ends included: the pill says how many there are, and
     // this is what lets the card name and open each one.
@@ -607,7 +611,7 @@ export async function getBoardTask(taskId: string, root?: string): Promise<Board
 export async function readBoardTask(db: Surreal, taskId: string): Promise<BoardTask | null> {
   const read = await readTask(db, taskId);
   if (!read) return null;
-  return boardTaskOf(read.task, read, relationsOf(read.live, read.related));
+  return boardTaskOf(read.task, read, relationsOf(read.live, read.related, read.finishedChildren));
 }
 
 /**
@@ -661,7 +665,7 @@ export async function getBoardData(root?: string): Promise<BoardData> {
     // What each task is part of, what is left under it and what it waits on — see `relationsOf`.
     // Folded once for the whole list rather than per row: the children count is a walk of the same
     // list, and doing it inside the map below would be that walk once per task.
-    const relations = relationsOf(active, board.related);
+    const relations = relationsOf(active, board.related, board.finishedChildren);
     return {
       counts: counts as GuideCounts,
       liveLane: counts.liveLane,

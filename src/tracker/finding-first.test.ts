@@ -235,7 +235,7 @@ describe('findings are marked and served first', () => {
     await extend(db, parent, 'Child plain');
 
     const board = await readBoard(db);
-    const relations = relationsOf(board.tasks, board.related);
+    const relations = relationsOf(board.tasks, board.related, board.finishedChildren);
     const rows = board.tasks.map(t => boardTaskOf(t, board, relations));
     const mark = Object.fromEntries(rows.map(r => [r.ask, r.finding]));
     expect(mark).toEqual({ 'Parent': undefined, 'Finding': true, 'Child plain': undefined });

@@ -1460,12 +1460,12 @@ export interface BoardTask {
    * parent whose children have all landed is not waiting on anything, and a row saying `0 subtasks
    * left` spends a line to say nothing.
    *
-   * UNFINISHED ONLY, not `2 of 5`. The board is read from the live task set, so children that are
-   * done or archived are not in the rows this is counted over; the total would cost a second query
-   * per parent, and the number a reader is asking for — what stands between this task and done — is
-   * this one.
+   * UNFINISHED ONLY; the total is `subtasksTotal`.
    */
   children?: number;
+  /** HOW MANY DIRECT CHILDREN THIS TASK HAS, finished (done or archived) ones included — the `t` of
+   *  the row's `n/t subtasks done`, where `n` is this minus `children`. Absent when it has none. */
+  subtasksTotal?: number;
   /** The same unfinished children, each named, in board order — what the open card lists and
    *  links to. Absent exactly when `children` is. */
   subtasks?: BoardTaskRef[];

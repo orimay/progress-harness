@@ -32,7 +32,7 @@ const mk = (fields: Partial<TaskRecord> & { title: string }): Promise<TaskRecord
 
 async function openTitles(): Promise<string[] | undefined> {
   const board = await readBoard(db);
-  const relations = relationsOf(board.tasks, board.related);
+  const relations = relationsOf(board.tasks, board.related, board.finishedChildren);
   return groupTasksForList(board.tasks.map(t => boardTaskOf(t, board, relations)))
     .find(g => g.label === 'Open')
     ?.tasks.map(t => t.ask);
