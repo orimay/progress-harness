@@ -1850,6 +1850,15 @@ async function refreshAuthStatuses(): Promise<void> {
     const after = await auth.get(dir);
     if (after.state !== before) moved = true;
     if (before === 'out' && after.state === 'in') cameBack = true;
+    // `before` is undefined right after a sign-in from the panel (it drops the entry first), so the
+    // hub hears every arrival at `in`: it was holding the account as out from a broker's answer.
+    if (before !== 'in' && after.state === 'in') {
+      for (const p of loadProfiles()) {
+        if (p.backend === acc.backend && (p.configDir ?? '') === dir && mcpHub?.signedIn(p.name)) {
+          cameBack = true;
+        }
+      }
+    }
     // A logged-out account is worth a line in the log the first time it is seen that way: it is
     // the reason every run under it will fail, and the log is where that is looked for afterwards.
     if (after.state === 'out' && before !== 'out') {
@@ -6247,6 +6256,10 @@ function startMcpHub(): void {
     signedOut: profile => {
       const p = loadProfiles().find(x => x.name === profile);
       return !!p && peekAuth(p)?.state === 'out';
+    },
+    onSignedOut: profile => {
+      const p = loadProfiles().find(x => x.name === profile);
+      if (p) authFor(p.backend)?.note(p.configDir ?? '', { state: 'out' });
     },
     onNeedsUser: actions => void tellUserMcpNeeds(actions),
     log,

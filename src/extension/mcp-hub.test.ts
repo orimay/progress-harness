@@ -20,6 +20,7 @@ function hub(accounts: Record<string, Account>, order = Object.keys(accounts), m
   const holds = new Map<string, number>();
   const asked: string[] = [];
   const told: string[][] = [];
+  const changes = { n: 0 };
   const steps: HubStep[] = order.flatMap(profile =>
     models.map(model => ({
       profile,
@@ -51,11 +52,12 @@ function hub(accounts: Record<string, Account>, order = Object.keys(accounts), m
       return holds.get(profile);
     },
     onNeedsUser: actions => told.push(actions),
+    onChange: () => changes.n++,
     cachePath: join(dir, 'services.json'),
     cwd: dir,
     session,
   });
-  return { h, holds, asked, steps, told, cachePath: join(dir, 'services.json') };
+  return { h, holds, asked, steps, told, changes, cachePath: join(dir, 'services.json') };
 }
 
 describe('MCP hub routing', () => {
@@ -194,6 +196,25 @@ describe('MCP hub routing', () => {
     await h.refresh();
     expect(h.usable('jira')).toBe(true);
     expect(h.accounts()[0].signedOut).toBeUndefined();
+  });
+
+  it('drops signed out the moment the host says the account signed in, no broker answer needed', async () => {
+    const { h, changes } = hub({ work: { services: ['Jira'], answer: () => 'throw:Not logged in' } });
+    await h.route({ ask: 'x' });
+    expect(h.accounts()[0].signedOut).toBe(true);
+    changes.n = 0;
+    expect(h.signedIn('work')).toBe(true);
+    expect(h.accounts()[0].signedOut).toBeUndefined();
+    expect(h.usable('jira')).toBe(true);
+    expect(changes.n).toBe(1);
+  });
+
+  it('a sign-in for an account that was never out changes nothing', () => {
+    const { h, changes } = hub({ work: { services: ['Jira'] } });
+    expect(h.signedIn('work')).toBe(false);
+    expect(h.signedIn('nobody')).toBe(false);
+    expect(h.accounts()[0].signedOut).toBeUndefined();
+    expect(changes.n).toBe(0);
   });
 
   it('asks the user to connect a service an account sees but cannot use', async () => {

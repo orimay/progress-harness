@@ -54,6 +54,8 @@ export interface HubDeps {
   cwd: string;
   /** The account is known to be signed out (the host's own sign-in probe). */
   signedOut?: (profile: string) => boolean;
+  /** A broker just answered as signed out: the host records it, so its probe sees the sign-in. */
+  onSignedOut?: (profile: string) => void;
   /** Something only the user can fix blocks a request: each line is one action for them. */
   onNeedsUser?: (actions: string[]) => void;
   log?: (line: string) => void;
@@ -221,8 +223,17 @@ export class McpHub {
     if (!SIGNED_OUT.test(text)) return false;
     if (!this.out.has(profile)) {
       this.out.add(profile);
+      this.deps.onSignedOut?.(profile);
       this.deps.onChange?.();
     }
+    return true;
+  }
+
+  /** The host's probe says the account is signed in again: stop calling it out without waiting
+   *  for a broker to answer. True when it had been out. */
+  signedIn(profile: string): boolean {
+    if (!this.out.delete(profile)) return false;
+    this.deps.onChange?.();
     return true;
   }
 
