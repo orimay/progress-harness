@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { offBoardRefTitle, taskLinkTitle, taskTitleOf } from './useBoard.ts';
+import { taskTitleOf } from './useBoard.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf8');
@@ -50,20 +50,10 @@ describe('the question card', () => {
     expect(card).toContain(':label="question.taskId.slice(0, 8)"');
   });
 
-  it('opens that task, through the same navigation every other task link uses', () => {
-    expect(card).toContain("import { openTask } from '../nav'");
-    expect(card).toContain('@click="openTask(question.taskId)"');
+  it('opens that task, remembering the question so the Tasks tab offers the way back', () => {
+    expect(card).toContain("openTaskFromQuestion");
+    expect(card).toContain('@click="openOwnTask"');
     expect(card).toContain(':aria-label="`Open the task this question is about: ${taskName}`"');
-  });
-
-  it('links only when the Tasks tab can show the task', () => {
-    // The same ruling as the worker-row chip and a `task:` reference in prose: a link that lands on
-    // a list without the row is worse than no link.
-    expect(card).toContain('v-if="onBoard"');
-    expect(card).toContain(':title="offBoardRefTitle(question.taskId)"');
-    // The two titles must not read alike — one promises a navigation, the other explains its absence.
-    expect(offBoardRefTitle('abc123')).not.toBe(taskLinkTitle('abc123'));
-    expect(offBoardRefTitle('abc123')).toContain('abc123');
   });
 });
 

@@ -25,15 +25,38 @@ export const activeTab = ref<TabName>('board');
  */
 export const focusedTaskId = ref<null | string>(null);
 
+/** The open question the reader is sent to on the Questions tab; its card scrolls in and takes focus. */
+export const focusedQuestionId = ref<null | string>(null);
+
+/** The question a task link was followed FROM, so the Tasks tab can offer the way back to it. */
+export const returnToQuestion = ref<null | { id: string; ask: string }>(null);
+
 /** "Show me this task": the one action every task link performs. */
 export function openTask(taskId: string): void {
   focusedTaskId.value = taskId;
   activeTab.value = 'tasks';
+  returnToQuestion.value = null;
+}
+
+/** A task link on a question card: the same navigation, remembering the question to come back to. */
+export function openTaskFromQuestion(taskId: string, question: { id: string; ask: string }): void {
+  openTask(taskId);
+  returnToQuestion.value = { id: question.id, ask: question.ask };
+}
+
+/** Show one question on the Questions tab. */
+export function openQuestion(questionId: string): void {
+  focusedTaskId.value = null;
+  returnToQuestion.value = null;
+  focusedQuestionId.value = questionId;
+  activeTab.value = 'questions';
 }
 
 /** Move to a tab by hand (the tab strip). Drops any focused task — that navigation is over. */
 export function openTab(tab: TabName): void {
   if (tab !== 'tasks') focusedTaskId.value = null;
+  returnToQuestion.value = null;
+  focusedQuestionId.value = null;
   activeTab.value = tab;
 }
 
@@ -55,6 +78,8 @@ export function showFolder(root: string, stored?: { view?: string; task?: string
   const place = placeByFolder.get(root) ?? { tab: known, task: stored?.task ?? null };
   activeTab.value = place.tab;
   focusedTaskId.value = place.tab === 'tasks' ? place.task : null;
+  focusedQuestionId.value = null;
+  returnToQuestion.value = null;
 }
 
 /** Forget every folder's tab — for tests. */
@@ -63,4 +88,6 @@ export function resetFolderTabs(): void {
   shownFolder = undefined;
   activeTab.value = 'board';
   focusedTaskId.value = null;
+  focusedQuestionId.value = null;
+  returnToQuestion.value = null;
 }

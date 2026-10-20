@@ -1529,6 +1529,9 @@ export interface BoardQuestion {
   verify?: string;
   /** ISO timestamp string of when the question was parked (for ordering oldest-first). */
   askedAt?: string;
+  /** Short ids of files the task points at whose rows are gone (deleted since). The task's
+   *  `attachments` drop them; the question card still names them. Absent when none. */
+  missingAttachments?: string[];
 }
 
 /** A question the USER answered, with their words — one row of `BoardSnapshot.answeredQuestions`. */

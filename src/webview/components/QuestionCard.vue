@@ -1,15 +1,16 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { STATUS_PILL } from '../status-palette';
-  import { computed, nextTick, ref } from 'vue';
+  import { computed, nextTick, ref, watch } from 'vue';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import type { BoardQuestion, BoardTask, CaptureAttachment } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { previewOf, renderMarkdown } from '../md';
-  import { openTask } from '../nav';
+  import { focusedQuestionId, openQuestion, openTaskFromQuestion } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
-  import { offBoardRefTitle, taskLinkTitle, taskTitleOf } from '../useBoard';
+  import { taskLinkTitle, taskTitleOf } from '../useBoard';
   import AnswerFiles from './AnswerFiles.vue';
+  import AttachedFiles from './AttachedFiles.vue';
   import IdChip from './IdChip.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
@@ -22,7 +23,7 @@
    * carries the question, and a second copy of the title on the wire would only be a second thing
    * to keep in step.
    */
-  const props = defineProps<{ question: BoardQuestion; task?: BoardTask }>();
+  const props = defineProps<{ question: BoardQuestion; task?: BoardTask; siblings?: BoardQuestion[] }>();
 
   // `restore` travels WITH the answer: the box empties on the click, and the tab that sends it puts
   // the words back here — in this card's own box — if the host refuses them.
@@ -84,13 +85,32 @@
   const taskName = computed(() => (props.task ? taskTitleOf(props.task) : props.question.taskId));
 
   /**
-   * LINKED ONLY WHEN THE LINK LEADS SOMEWHERE — the same rule as a worker row's task chip and a
-   * `task:` reference in prose: the Tasks tab paints `snapshot.tasks`, so a task missing from it
-   * cannot be shown there and must not be offered as a navigation. The invariant above says this
-   * never fires for an open question; if it ever does, the card still names the task rather than
-   * silently dropping it.
+   * THE CONTEXT THE QUESTION WAS ASKED IN (user, 2026-10-20: _"I can not recover the context where
+   * I asked it … I need to be able to travel the context"_). Every link here goes through
+   * `openTaskFromQuestion`, so the Tasks tab offers the way back to this card. A task missing from
+   * the snapshot is still a link: the Tasks tab fetches a task it does not carry, and says so by id
+   * when there is none.
    */
-  const onBoard = computed(() => !!props.task);
+  const openOwnTask = () => openTaskFromQuestion(props.question.taskId, props.question);
+  const openParent = () => props.task?.parent && openTaskFromQuestion(props.task.parent.id, props.question);
+  const hasContext = computed(
+    () => !!props.task || !!props.question.missingAttachments?.length || !!props.siblings?.length,
+  );
+
+  /** Sent here by a sibling's link or by the Tasks tab's way back: scroll in and take focus. */
+  const cardRef = ref<HTMLElement | null>(null);
+  const focused = computed(() => focusedQuestionId.value === props.question.id);
+  watch(
+    focused,
+    on => {
+      if (!on) return;
+      void nextTick(() => {
+        cardRef.value?.scrollIntoView?.({ block: 'center' });
+        cardRef.value?.focus();
+      });
+    },
+    { immediate: true },
+  );
 
   /**
    * KEYED ON THIS QUESTION. The box empties on the click and the words are held for a refusal
@@ -105,7 +125,8 @@
       pill: 'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border whitespace-nowrap',
       // A WORKER IS STOPPED UNTIL THIS IS ANSWERED — the lead rung, one per card, and the only
       // thing on the tab at this weight. The answered cards below sit on the quiet rung.
-      card: `${SURFACE.lead} space-y-0`,
+      card: `${SURFACE.lead} space-y-0 outline-none`,
+      focusedCard: 'ring-2 ring-sky-500/60',
       head: 'flex items-center gap-2 flex-wrap mb-1.5',
       /**
        * WHAT THE DECISION IS ABOUT, in words, and the way into it. Second only to the question
@@ -115,8 +136,6 @@
        */
       taskLink:
         'min-w-0 flex-1 truncate text-left text-xs text-zinc-200 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
-      /** The same name when the Tasks tab cannot show that task: printed, and not clickable. */
-      offBoardTask: 'min-w-0 flex-1 truncate text-xs text-zinc-400',
       // The ids are how a question is traced back to its task. Tertiary: findable, never read first.
       meta: 'shrink-0 text-[11px] text-zinc-450 font-mono',
       // THE QUESTION ITSELF, which is the whole reason this screen exists and was set two tiers
@@ -128,6 +147,13 @@
       verifyLabel: `${HEADING.group} mb-1`,
       verify: 'md text-xs',
       verifyBlock: 'mt-2 border-l-2 border-zinc-700 pl-2',
+      // WHERE THE QUESTION CAME FROM. Below the decision, quiet: read when the stem is not enough.
+      context: 'mt-2 space-y-1.5 border-l-2 border-zinc-800 pl-2 text-xs text-zinc-400',
+      contextLabel: HEADING.group,
+      message: `md text-xs text-zinc-300 line-clamp-4 ${PROSE_MEASURE}`,
+      contextLink: 'text-left text-zinc-300 hover:text-sky-300 underline underline-offset-2 decoration-zinc-700',
+      missing: 'font-mono text-[11px] text-zinc-450',
+      siblings: 'space-y-0.5',
       reply: 'flex gap-2 mt-2 min-w-0 items-start',
       input:
         'flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-500 text-sm resize-none overflow-y-auto',
@@ -146,7 +172,12 @@
 </script>
 
 <template>
-  <article :class="ui.card()">
+  <article
+    ref="cardRef"
+    tabindex="-1"
+    :aria-label="`Question: ${question.ask}`"
+    :class="[ui.card(), focused ? ui.focusedCard() : '']"
+  >
     <div :class="ui.head()">
       <span
         :class="ui.pill()"
@@ -158,21 +189,14 @@
            never named. It is a LINK to the task for the same reason a worker row's chip is: once
            the name raises a question of its own, reading the task is the next thing wanted. -->
       <button
-        v-if="onBoard"
         type="button"
         :class="ui.taskLink()"
         :title="taskLinkTitle(question.taskId, taskName)"
         :aria-label="`Open the task this question is about: ${taskName}`"
-        @click="openTask(question.taskId)"
+        @click="openOwnTask"
       >
         {{ taskName }}
       </button>
-      <span
-        v-else
-        :class="ui.offBoardTask()"
-        :title="offBoardRefTitle(question.taskId)"
-        >{{ taskName }}</span
-      >
       <span
         :class="ui.meta()"
         :title="`Parked on task ${question.taskId} as question ${question.id}. That task stays still until this is answered.`"
@@ -217,6 +241,82 @@
         :class="ui.verify()"
         v-html="renderMarkdown(question.verify)"
       />
+    </div>
+
+    <div
+      v-if="hasContext"
+      :class="ui.context()"
+    >
+      <template v-if="task?.messages?.length">
+        <div
+          :class="ui.contextLabel()"
+          title="The message this question's task was filed from — what was said, verbatim."
+        >
+          Asked from
+        </div>
+        <div
+          v-for="message in task.messages"
+          :key="message.id"
+        >
+          <div
+            :class="ui.message()"
+            v-html="renderMarkdown(message.text)"
+          />
+          <span :class="ui.missing()">{{ message.id }}</span>
+        </div>
+      </template>
+      <div v-else-if="task">
+        Filed by Claude, from no message of yours.
+        <template v-if="task.parent">
+          Part of
+          <button
+            type="button"
+            :class="ui.contextLink()"
+            :title="taskLinkTitle(task.parent.id, task.parent.summary)"
+            :aria-label="`Open the task it is part of: ${task.parent.summary}`"
+            @click="openParent"
+          >
+            {{ task.parent.summary }}</button
+          >.
+        </template>
+      </div>
+      <AttachedFiles
+        v-if="task?.attachments?.length"
+        :files="task.attachments"
+      />
+      <ul v-if="question.missingAttachments?.length">
+        <li
+          v-for="id in question.missingAttachments"
+          :key="id"
+          :class="ui.missing()"
+          title="The task points at this file, but it was deleted since."
+        >
+          {{ id }} — file no longer exists
+        </li>
+      </ul>
+      <template v-if="siblings?.length">
+        <div
+          :class="ui.contextLabel()"
+          title="Other questions parked on the same task, still waiting on you."
+        >
+          Other questions on this task
+        </div>
+        <ul :class="ui.siblings()">
+          <li
+            v-for="other in siblings"
+            :key="other.id"
+          >
+            <button
+              type="button"
+              :class="ui.contextLink()"
+              :aria-label="`Go to the other question on this task: ${other.ask}`"
+              @click="openQuestion(other.id)"
+            >
+              {{ previewOf(other.ask, 120) }}
+            </button>
+          </li>
+        </ul>
+      </template>
     </div>
 
     <div :class="ui.reply()">

@@ -15,7 +15,7 @@
   import { selectionFlag } from '../editor-selection';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { finishedTasks, loadFinishedTasks } from '../finished-tasks';
-  import { focusedTaskId } from '../nav';
+  import { focusedTaskId, openQuestion, returnToQuestion } from '../nav';
   import { linkedTaskState, requestLinkedTask } from '../linked-task';
   import { renderMarkdown } from '../md';
   import { openImagePreview } from '../image-preview';
@@ -600,6 +600,17 @@
 </script>
 
 <template>
+  <!-- THE WAY BACK to the question whose task link brought the reader here. -->
+  <button
+    v-if="returnToQuestion"
+    type="button"
+    :class="[BTN.secondary, 'mb-2']"
+    :aria-label="`Back to the question: ${returnToQuestion.ask}`"
+    title="Return to the open question you followed this task from, on the Questions tab."
+    @click="openQuestion(returnToQuestion.id)"
+  >
+    ← Back to the question
+  </button>
   <!-- THREE STATES, NOT TWO. "No tasks yet" over a tracker nobody has read yet is the same lie the
        zero counts were: nothing is known at that point, including whether the list is empty. -->
   <template v-if="!boardReady">

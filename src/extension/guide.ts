@@ -261,6 +261,21 @@ function filesOf(
 }
 
 /**
+ * Files the task points at — on its messages, its answers, its own notes — whose rows are gone.
+ * `attachmentsOf` skips them; a question card names them by id so the context it was asked in does
+ * not silently shrink. Absent, never empty.
+ */
+function missingAttachmentsOf(task: TaskRecord, board: BoardRead): string[] | undefined {
+  const refs = [
+    ...(board.messages.get(task.id.toString()) ?? []).flatMap(m => m.attachments ?? []),
+    ...(task.questions ?? []).flatMap(q => q.attachments ?? []),
+    ...(task.attachments ?? []),
+  ];
+  const missing = [...new Set(refs.filter(ref => !board.files.has(ref.toString())).map(ref => shortId(ref)))];
+  return missing.length > 0 ? missing : undefined;
+}
+
+/**
  * A task's ORIGINATING MESSAGES for the board — absent, never an empty array, for the same reason
  * `notesOf` is.
  *
@@ -669,6 +684,7 @@ export async function getBoardData(root?: string): Promise<BoardData> {
         ask: q.question.ask,
         verify: q.question.verify,
         askedAt: q.question.asked_at?.toString(),
+        missingAttachments: missingAttachmentsOf(q.task, board),
       })),
       answeredQuestions: board.answeredByUser.map(({ task, question }) => ({
         id: question.id,

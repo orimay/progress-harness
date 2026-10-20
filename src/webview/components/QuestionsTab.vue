@@ -136,6 +136,7 @@
       :key="q.id"
       :question="q"
       :task="taskById.get(q.taskId)"
+      :siblings="sortedQuestions.filter(o => o.taskId === q.taskId && o.id !== q.id)"
       @answer="onAnswer"
     />
   </div>

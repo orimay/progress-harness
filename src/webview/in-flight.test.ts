@@ -411,7 +411,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   ],
   // The disclosure, and the link to the task the question is parked on: the second only moves the
   // view to that task on the Tasks tab (`nav.ts`), exactly like the chip on a worker row.
-  'QuestionCard.vue': ['expanded = true', 'openTask(question.taskId)'],
+  'QuestionCard.vue': ['expanded = true', 'openOwnTask', 'openParent', 'openQuestion(other.id)'],
   'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)'],
   // The window's editor-selection switch: a ref in `editor-selection.ts`, never persisted. It only
   // decides whether the NEXT send carries `withSelection`; that send is the write, and reports it.
@@ -453,6 +453,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // `FileReader` — both stay inside the webview, and the files only reach the host when the
   // capture itself is filed (which is the button that does report).
   'TasksTab.vue': [
+    'openQuestion(returnToQuestion.id)',
     'removeAttachment(i)',
     'showPasted(a, i)',
     'pickFiles',
