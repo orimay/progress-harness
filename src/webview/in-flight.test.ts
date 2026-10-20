@@ -369,7 +369,7 @@ const handlerOf = (tag: string): string | undefined => {
  * cannot join this list by looking vaguely like one of them.
  */
 const LOCAL_HANDLERS: Record<string, string[]> = {
-  'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)'],
+  'ActivityPanel.vue': ['toggle(k.kind)', 'openTask(e.taskId)', 'pickLane(l.key)', 'lane = null'],
   // Opening an attachment at full size paints bytes already fetched, as on TaskRow.
   'AttachedFiles.vue': ['showFile(file)'],
   // Copying an id writes the system clipboard, not the tracker: nothing crosses to the host.

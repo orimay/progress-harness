@@ -71,6 +71,7 @@ export function historyEvents(rows: WorkLogRow[]): ActivityEvent[] {
         at,
         kind: parsed.kind,
         text: parsed.text,
+        lane: parsed.lane,
         taskId: row.taskId,
       });
     });

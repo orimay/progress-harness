@@ -50,6 +50,28 @@ describe('the activity feed', () => {
     expect(activityFeed()[0].text).toBe('kept the FIFO queue; a field would drift');
   });
 
+  it('reads the lane a work-log line was written by, finding marker and all', () => {
+    foldWorkLog([
+      {
+        taskId: 'abc123',
+        entries: [
+          '[2026-09-16T09:00:00.000Z] [task] built it',
+          '[2026-09-16T09:01:00.000Z] [validator] [finding] re-ran, exit 0',
+          '[2026-09-16T09:02:00.000Z] [triage] filed it',
+          '[2026-09-16T09:03:00.000Z] no marker at all',
+          '[2026-09-16T09:04:00.000Z] [handoff] next step',
+        ],
+      },
+    ]);
+    expect(activityFeed().map(e => [e.lane, e.kind, e.text])).toEqual([
+      [undefined, 'progress', '[handoff] next step'],
+      [undefined, 'progress', 'no marker at all'],
+      ['triage', 'progress', 'filed it'],
+      ['validate', 'finding', 're-ran, exit 0'],
+      ['task', 'progress', 'built it'],
+    ]);
+  });
+
   it('adds a work-log line once, however often the board re-reads it', () => {
     const rows = [{ taskId: 'abc123', entries: ['[2026-09-16T09:00:00.000Z] built it'] }];
     foldWorkLog(rows);

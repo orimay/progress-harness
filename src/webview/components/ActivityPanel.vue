@@ -2,7 +2,7 @@
   import { tv } from 'tailwind-variants';
   import { STATUS_PILL } from '../status-palette';
   import { computed, ref } from 'vue';
-  import type { ActivityEvent, ActivityKind } from '../../shared/protocol.ts';
+  import type { ActivityEvent, ActivityKind, ActivityLane } from '../../shared/protocol.ts';
   import { boardReady } from '../boot';
   import { renderMarkdown } from '../md';
   import { openTask } from '../nav';
@@ -47,7 +47,41 @@
     muted.value = next;
   };
 
-  const visible = computed(() => props.events.filter(e => !muted.value.has(e.kind)));
+  /**
+   * WHICH LANE WROTE IT. USER, 2026-10-20: "not clear what lane the messages come from and no way
+   * to filter them". A line with no lane is the extension's own (or older than lane marks).
+   */
+  type LaneKey = ActivityLane | 'harness';
+  const LANE_ORDER: LaneKey[] = ['task', 'triage', 'validate', 'supervisor', 'harness'];
+  const LANE_TITLE: Record<LaneKey, string> = {
+    task: 'Written by, or about, the task lane — the worker that builds tasks.',
+    triage: 'Written by, or about, the triage lane — the worker that files messages into tasks.',
+    validate: 'Written by, or about, the validate lane — the worker that checks a finished task.',
+    supervisor: 'The supervisor: the judge that rules on a worker gone quiet or exited.',
+    harness:
+      'No lane: the extension itself, the user, or a work-log line written before lines named their lane.',
+  };
+  const laneOf = (e: ActivityEvent): LaneKey => e.lane ?? 'harness';
+
+  /** The one lane shown, or null for all. One at a time: the ask is "where did this come from". */
+  const lane = ref<LaneKey | null>(null);
+  const pickLane = (key: LaneKey): void => {
+    lane.value = lane.value === key ? null : key;
+  };
+
+  const lanes = computed(() => {
+    const counts = new Map<LaneKey, number>();
+    for (const e of props.events) counts.set(laneOf(e), (counts.get(laneOf(e)) ?? 0) + 1);
+    return LANE_ORDER.filter(key => counts.has(key)).map(key => ({
+      key,
+      count: counts.get(key) ?? 0,
+      on: lane.value === key,
+    }));
+  });
+
+  const visible = computed(() =>
+    props.events.filter(e => !muted.value.has(e.kind) && (lane.value === null || laneOf(e) === lane.value)),
+  );
 
   /** One filter chip per kind that is actually present, with how many lines it holds. */
   const kinds = computed(() => {
@@ -66,6 +100,10 @@
       panel: 'space-y-3',
       filters: 'flex gap-1.5 flex-wrap',
       chip: 'rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors',
+      laneChip: 'rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors',
+      clear: 'text-[11px] text-sky-400 hover:text-sky-300 underline underline-offset-2',
+      lanePill:
+        'shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-mono border border-zinc-700 text-zinc-300 whitespace-nowrap',
       list: 'space-y-2',
       row: 'flex flex-col gap-1 min-w-0 rounded-lg px-2 py-1.5 hover:bg-zinc-950/50',
       meta: 'flex items-center gap-2 min-w-0 flex-wrap',
@@ -94,8 +132,12 @@
         true: { chip: 'bg-zinc-700 text-zinc-100 border-zinc-600' },
         false: { chip: 'bg-transparent text-zinc-450 border-zinc-800 line-through' },
       },
+      picked: {
+        true: { laneChip: 'bg-sky-900/60 text-sky-100 border-sky-700' },
+        false: { laneChip: 'bg-transparent text-zinc-300 border-zinc-700 hover:bg-zinc-800' },
+      },
     },
-    defaultVariants: { tone: 'neutral', on: true },
+    defaultVariants: { tone: 'neutral', on: true, picked: false },
   });
 
   const ui = uiFn();
@@ -123,6 +165,35 @@
       </button>
     </div>
 
+    <div
+      v-if="lanes.length"
+      :class="ui.filters()"
+      role="group"
+      aria-label="Show only one lane's lines"
+    >
+      <button
+        v-for="l in lanes"
+        :key="l.key"
+        type="button"
+        :class="ui.laneChip({ picked: l.on })"
+        :title="`${LANE_TITLE[l.key]} Press to ${l.on ? 'show every lane again' : `show only these ${l.count} line${l.count === 1 ? '' : 's'}`}.`"
+        :aria-pressed="l.on"
+        @click="pickLane(l.key)"
+      >
+        {{ l.key }} {{ l.count }}
+      </button>
+      <button
+        v-if="lane"
+        type="button"
+        :class="ui.clear()"
+        title="Show the lines of every lane again."
+        aria-label="Clear lane filter"
+        @click="lane = null"
+      >
+        clear
+      </button>
+    </div>
+
     <!-- "Empty" is the normal state of a fresh window — but only once the board has actually read
          one. Before that it is unknown, like every other list. -->
     <SkeletonRows
@@ -141,11 +212,13 @@
     <div
       v-else
       :class="ui.list()"
+      role="list"
     >
       <div
         v-for="e in visible"
         :key="e.id"
         :class="ui.row()"
+        role="listitem"
       >
         <!-- WHO AND WHEN, ON ITS OWN LINE. Stamp, lane and task id used to sit BESIDE the
              sentence, so the sentence was painted into whatever strip they left over — a column
@@ -158,9 +231,15 @@
             >{{ activityTime(e.at) }}</span
           >
           <span
+            :class="ui.lanePill()"
+            :title="LANE_TITLE[laneOf(e)]"
+            :aria-label="`lane: ${laneOf(e)}`"
+            >{{ laneOf(e) }}</span
+          >
+          <span
             :class="ui.pill({ tone: ACTIVITY_KIND_COPY[e.kind].tone })"
             :title="ACTIVITY_KIND_COPY[e.kind].title"
-            >{{ e.lane ?? ACTIVITY_KIND_COPY[e.kind].label }}</span
+            >{{ ACTIVITY_KIND_COPY[e.kind].label }}</span
           >
           <!-- The tracker is shared. A line from a task no lane here has held was written by
                somebody else against the same data, and saying so is the difference between "the

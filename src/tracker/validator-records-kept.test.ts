@@ -172,4 +172,27 @@ describe("a validator's own criterion records", () => {
     expect(log.at(-1)).toMatch(/^\[[^\]]+\] \[validator\] \[finding\] first re-ran, exit 0$/);
     expect(log.filter(e => e.includes('[validator]'))).toHaveLength(1);
   });
+
+  // USER, 2026-10-20: the progress log did not say which lane a line came from. The harness names
+  // the lane in `HARNESS_WORKER`; the line carries it.
+  it('mark a progress entry with the lane named in HARNESS_WORKER', async () => {
+    const saved = process.env.HARNESS_WORKER;
+    try {
+      const task = await insertTask(db, { title: 'lane', summary: 'lane', verify: 'v' }, { embedding: ZERO_EMBEDDING });
+      const sid = shortId(task.id);
+      process.env.HARNESS_WORKER = 'task';
+      await step(db, { page: 'progress', task: sid, text: 'built it' });
+      process.env.HARNESS_WORKER = 'triage';
+      await step(db, { page: 'progress', task: sid, text: 'filed it' });
+      process.env.HARNESS_WORKER = 'nonsense';
+      await step(db, { page: 'progress', task: sid, text: 'odd lane' });
+      delete process.env.HARNESS_WORKER;
+      await step(db, { page: 'progress', task: sid, text: 'no lane' });
+      const log = ((await readTask(db, task)).work_log ?? []).map(e => e.replace(/^\[[^\]]+\] /, ''));
+      expect(log).toEqual(['[task] built it', '[triage] filed it', 'odd lane', 'no lane']);
+    } finally {
+      if (saved === undefined) delete process.env.HARNESS_WORKER;
+      else process.env.HARNESS_WORKER = saved;
+    }
+  });
 });

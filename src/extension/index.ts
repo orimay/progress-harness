@@ -2230,6 +2230,7 @@ async function parkSupervisorFinding(
     );
     s.activity.record({
       kind: 'system',
+      lane: 'supervisor',
       taskId: taskId ? shortTaskId(taskId) : undefined,
       text: `the supervisor parked a finding (${finding.kind}): ${finding.text}`,
     });
@@ -2335,9 +2336,9 @@ async function ruleOnSilence(
   log(`supervisor [${lane}]: ${verdict.action} — ${verdict.reason}`);
   s.activity.record({
     kind: 'lane',
-    lane,
+    lane: 'supervisor',
     taskId: shortTaskId(taskId),
-    text: `${verdict.judged ? 'the supervisor read the run and ruled' : 'the supervisor ruled'}: ${verdict.reason}`,
+    text: `${verdict.judged ? 'the supervisor read the run and ruled' : 'the supervisor ruled'} on the ${lane} worker: ${verdict.reason}`,
   });
 
   // THE ONLY POWER APPLIED TO A LIVE WORKER. `enrich` as the `supervisor` caller is delivered to
@@ -2352,6 +2353,7 @@ async function ruleOnSilence(
       );
       s.activity.record({
         kind: 'system',
+        lane: 'supervisor',
         taskId: shortTaskId(taskId),
         text: `the supervisor added context to ${shortTaskId(taskId)}: ${verdict.note}`,
       });
@@ -2476,7 +2478,7 @@ function judgeFor(
       }
       if (choice.fellBackFrom) {
         log(`judge: ${choice.reason}`);
-        s.activity.record({ kind: 'system', text: `the judge is ${choice.reason}` });
+        s.activity.record({ kind: 'system', lane: 'supervisor', text: `the judge is ${choice.reason}` });
       }
       // `[judge]` when the judge ran on its own chain, the borrowed lane's name otherwise — so
       // harness.log says which lane's accounts every ruling was paid from.
@@ -2528,6 +2530,7 @@ function judgeFor(
         );
         s.activity.record({
           kind: 'system',
+          lane: 'supervisor',
           text:
             `the judge could not be run as ${choice.assignment.profile.name} (${choice.assignment.model}) — ${what}; ` +
             'the configured stand-in is being asked instead',
@@ -3322,7 +3325,7 @@ async function ruleOnStalledExit(
     }
     s.activity.record({
       kind: 'lane',
-      lane,
+      lane: 'supervisor',
       taskId: shortTaskId(taskId),
       text: verdict.reason,
     });
@@ -3339,7 +3342,7 @@ async function ruleOnStalledExit(
     else exitStreak.set(key, attempt - 1);
     s.activity.record({
       kind: 'lane',
-      lane,
+      lane: 'supervisor',
       taskId: shortTaskId(taskId),
       text: verdict.reason,
     });
@@ -3352,9 +3355,9 @@ async function ruleOnStalledExit(
     s.supervised[lane] = { ...s.supervised[lane], judging: false, note: verdict.reason };
   s.activity.record({
     kind: 'lane',
-    lane,
+    lane: 'supervisor',
     taskId: shortTaskId(taskId),
-    text: `${verdict.judged ? 'the supervisor read the run and ruled' : 'the supervisor ruled'}: ${verdict.reason}`,
+    text: `${verdict.judged ? 'the supervisor read the run and ruled' : 'the supervisor ruled'} on the ${lane} worker: ${verdict.reason}`,
   });
 
   // ASKED AGAIN, because the judge took minutes and the task could have moved on meanwhile. The
@@ -3383,6 +3386,7 @@ async function ruleOnStalledExit(
       );
       s.activity.record({
         kind: 'system',
+        lane: 'supervisor',
         taskId: shortTaskId(taskId),
         text: `the supervisor left the next worker a handoff on ${shortTaskId(taskId)}: ${verdict.note}`,
       });

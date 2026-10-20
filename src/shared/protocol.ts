@@ -1177,6 +1177,8 @@ export interface BoardTaskLogEntry {
   /** When it was logged; absent for an entry written without a stamp. */
   at?: string;
   kind: Extract<ActivityKind, 'decision' | 'finding' | 'progress'>;
+  /** The lane that wrote it, read off its `[task]` / `[triage]` / `[validator]` mark. */
+  lane?: WorkerRole;
   text: string;
 }
 
@@ -1696,6 +1698,9 @@ export interface SpawnRecord {
  */
 export type ActivityKind = 'decision' | 'finding' | 'lane' | 'progress' | 'system' | 'worker';
 
+/** Who an activity line came from: a worker lane, or the supervisor judging a run. */
+export type ActivityLane = WorkerRole | 'supervisor';
+
 /** One timestamped line in the activity feed. See `extension/activity.ts` for where each comes from. */
 export interface ActivityEvent {
   /** Stable list key. Not meaningful beyond this session. */
@@ -1703,8 +1708,8 @@ export interface ActivityEvent {
   /** ISO stamp of when it happened — the worker's own stamp for a work-log line. */
   at: string;
   kind: ActivityKind;
-  /** The lane it belongs to, when the host knew one. */
-  lane?: WorkerRole;
+  /** The lane it belongs to, when known. Absent = the harness itself, or a line older than lane marks. */
+  lane?: ActivityLane;
   /** Short id of the task the line is about, when there is one. The board links it. */
   taskId?: string;
   /**

@@ -31,8 +31,7 @@
  * once, and lines about one folder's tasks read as another's history — their task links would
  * point at ids that tracker does not hold.
  */
-import type { WorkerRole } from '../shared/protocol.ts';
-import type { ActivityEvent, ActivityKind, BoardTaskLogEntry } from '../shared/protocol.ts';
+import type { ActivityEvent, ActivityLane, ActivityKind, BoardTaskLogEntry, WorkerRole } from '../shared/protocol.ts';
 
 /**
  * How many entries the feed keeps. Enough to cover a long unattended run (a task worker emits a
@@ -48,20 +47,26 @@ const MAX_EVENTS = 300;
 export function parseEntry(entry: string): BoardTaskLogEntry {
   const stamped = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(entry.trim());
   const at = stamped && !Number.isNaN(Date.parse(stamped[1])) ? stamped[1] : undefined;
-  const rest = (at && stamped ? stamped[2] : entry).trim();
+  let rest = (at && stamped ? stamped[2] : entry).trim();
+  // The lane mark `progress` writes after the stamp (`runProgress` in `tracker/step.ts`).
+  const laned = /^\[(task|triage|validator)\]\s*([\s\S]*)$/.exec(rest);
+  const lane = laned ? LANE_MARK[laned[1]] : undefined;
+  if (laned) rest = laned[2].trim();
   const marked = /^\[(finding|decision)\]\s*([\s\S]*)$/i.exec(rest);
   if (marked) {
-    return { at, kind: marked[1].toLowerCase() as BoardTaskLogEntry['kind'], text: marked[2].trim() };
+    return { at, kind: marked[1].toLowerCase() as BoardTaskLogEntry['kind'], lane, text: marked[2].trim() };
   }
-  return { at, kind: 'progress', text: rest };
+  return { at, kind: 'progress', lane, text: rest };
 }
+
+const LANE_MARK: Record<string, WorkerRole> = { task: 'task', triage: 'triage', validator: 'validate' };
 
 export interface ActivityFeed {
   /** Record one thing the host itself observed. Stamped now — this is the moment it happened. */
   record: (event: {
     kind: ActivityKind;
     text: string;
-    lane?: WorkerRole;
+    lane?: ActivityLane;
     taskId?: string;
     at?: string;
   }) => void;
@@ -114,7 +119,7 @@ export function createActivityFeed(): ActivityFeed {
   function record(event: {
     kind: ActivityKind;
     text: string;
-    lane?: WorkerRole;
+    lane?: ActivityLane;
     taskId?: string;
     at?: string;
   }): void {
@@ -164,6 +169,7 @@ export function createActivityFeed(): ActivityFeed {
           at,
           kind: parsed.kind,
           text: parsed.text,
+          lane: parsed.lane,
           taskId: row.taskId,
           external: ours ? !ours.has(row.taskId) : undefined,
         });
