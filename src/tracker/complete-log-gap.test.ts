@@ -58,6 +58,8 @@ describe('complete after work left out of the progress log', () => {
   beforeEach(async () => {
     savedRoot = process.env.GUIDE_PROJECT_ROOT;
     process.env.GUIDE_PROJECT_ROOT = ROOT;
+    // `progress` marks each line with the lane from HARNESS_WORKER; pin it so the shell does not decide.
+    vi.stubEnv('HARNESS_WORKER', 'task');
     ({ db } = await createMemDb());
     const task = await insertTask(
       db,
@@ -81,6 +83,7 @@ describe('complete after work left out of the progress log', () => {
     vi.useRealTimers();
     await db.close();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
     else process.env.GUIDE_PROJECT_ROOT = savedRoot;
   });
@@ -113,8 +116,8 @@ describe('complete after work left out of the progress log', () => {
 
       const { code, out } = await step(db, { page, task: sid });
       expect(code).toBe(0);
-      expect(out).toContain(`[${new Date(now).toISOString()}] wrote the report`);
-      expect(out).toContain(`[${loggedAt}] ran the check, all green`);
+      expect(out).toContain(`[${new Date(now).toISOString()}] [task] wrote the report`);
+      expect(out).toContain(`[${loggedAt}] [task] ran the check, all green`);
       expect(out).toContain(
         `sent: ${new Date(now + 9 * MIN).toISOString()} — 7 min after last log entry [${loggedAt}]`,
       );
