@@ -91,6 +91,22 @@ describe('lane discipline for harness workers', () => {
     expect(text.split('done-when: the row says so')).toHaveLength(2);
   });
 
+  // Measured 2026-10-20: the start page is 5.7% of lane spend, carried on every later turn.
+  it("does not hand a lane worker the user session's lifecycle notice or a second split/extend pointer", async () => {
+    process.env.HARNESS_WORKER = 'task';
+    const worker = (await step(db, { page: 'start', task: shortId((await seedTask(db)).id) })).out.join('\n');
+    expect(worker).not.toContain('<task-notification>');
+    expect(worker).not.toContain('Decompose?');
+    expect(worker).toContain('✓ started');
+  });
+
+  it("keeps both on the user session's start page", async () => {
+    delete process.env.HARNESS_WORKER;
+    const session = (await step(db, { page: 'start', task: shortId((await seedTask(db)).id) })).out.join('\n');
+    expect(session).toContain('<task-notification>');
+    expect(session).toContain('Decompose?');
+  });
+
   it("releases the parent when a worker files children, and ends that worker's round", async () => {
     process.env.HARNESS_WORKER = 'task';
     const task = await seedTask(db);

@@ -6629,7 +6629,9 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // No otherInProgress branch here: the guard above already refused that case outright.
   await setTaskState(db, task.id, 'in_progress');
   if (state.qualityReview === 'polished') await updateTaskFields(db, task.id, { reviewed_at: Date.now() });
-  emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
+  // The notice is for the user's session watching its subagents; a lane worker is watched by the
+  // extension, which reads the row, so in a lane it is only context carried on every later turn.
+  if (!harnessRole()) emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
   console.log(clampVerdict(`✓ started ${sid} "${orderText(task)}" [in-progress].`));
   // "Why did the router pick this?" answered at the moment of the pick, in the only two currencies
   // selection spends — rank, and what it passed over as waiting/parked.
@@ -6645,7 +6647,8 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // (see `topicIndexListingLines`). Last, beside the other "what to send next" lines, never inside
   // the brief — it is a call to make, not a fact about the task.
   for (const line of await topicIndexListingLines(db, task)) console.log(line);
-  console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
+  // A lane worker's NO SUBAGENTS box already names both calls with this task's id.
+  if (!harnessRole()) console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
   return 0;
 }
@@ -6999,6 +7002,32 @@ function openUserFollowUp(task: TaskRecord): { where: string; text: string } | u
 }
 
 /** `complete` — finish a task with evidence, then route to fulfillment checks for its messages. */
+/**
+ * Where the end-rules stop holds the `complete` it refused, so the re-send is a bare
+ * `{"page":"complete","task":"<id>"}`. Measured 2026-10-20: 59 refused completes in 10h, each
+ * re-sent whole at ~840 output tokens, mostly with nothing left to do. Keyed by task, stamped with
+ * the time it was held: a payload held before this run started is never used. ONE-SHOT, like
+ * split parts: any later complete on the task takes the row.
+ */
+const HELD_COMPLETE_SCOPE = 'held-complete';
+
+async function holdComplete(db: Surreal, sid: string, state: StepState): Promise<void> {
+  const { page: _page, task: _task, ...payload } = state;
+  await writeSessionState(db, HELD_COMPLETE_SCOPE, sid, JSON.stringify({ at: Date.now(), payload }));
+}
+
+/** Read and CONSUME the held payload for `task` — `{}` when none was held in this run. */
+async function takeHeldComplete(db: Surreal, task: TaskRecord): Promise<Partial<StepState>> {
+  const raw = await takeSessionState(db, HELD_COMPLETE_SCOPE, shortId(task.id));
+  if (raw === '') return {};
+  try {
+    const { at, payload } = JSON.parse(raw) as { at: number; payload: Partial<StepState> };
+    return at >= (task.started_at ? msOf(task.started_at) : 0) ? payload : {};
+  } catch {
+    return {};
+  }
+}
+
 async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
   if (!task)
@@ -7034,6 +7063,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
     );
   }
+  const held = await takeHeldComplete(db, task);
+  const bare = !state.evidence && !state.check && !state.acChecks && !state.acCoverage;
+  if (bare) Object.assign(state, held);
   const openQuestions = (task.questions ?? []).filter(isUnresolved).length;
   if (openQuestions > 0) {
     return promptError(
@@ -7190,11 +7222,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     const rules = await momentLines(db, task, 'end');
     if (rules.length > 0) {
       await appendWorkLog(db, task.id, `[${new Date().toISOString()}] [moment end] rules shown`);
+      await holdComplete(db, sid, state);
       console.log(stepLine({ ...acEcho, ...(state.check ? { check: state.check } : {}) }));
       console.log('');
       console.log(`✗ ${sid} NOT complete yet — user end rules first.`);
       for (const line of rules) console.log(line);
-      console.log('Done → re-send same complete.');
+      console.log(`Done → re-send bare {"page":"complete","task":"${sid}"} — tracker holds payload above. Changed it? send it whole.`);
       return 1;
     }
   }

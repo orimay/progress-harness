@@ -137,8 +137,14 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
     sid = shortId((await seedTask({ state: 'in_progress' })).id);
   });
 
+  const DONE = {
+    evidence: 'screen restyled',
+    check: 'test -d .',
+    acChecks: [{ ac: 1, checked: 'opened the settings screen', result: 'matches the design system' }],
+  };
+
   it('first complete stops with the rules in full; the re-send goes on', async () => {
-    const first = await step({ page: 'complete', task: sid, evidence: 'screen restyled', check: 'true' });
+    const first = await step({ page: 'complete', task: sid, ...DONE });
     expect(first.code).toBe(1);
     expect(first.out).toContain('NOT complete yet — user end rules first.');
     expect(first.out).toContain(AT_END);
@@ -146,10 +152,45 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
     expect((await findTaskByShortId(db, sid))?.state).toBe('in_progress');
     expect((await findTaskByShortId(db, sid))?.work_log?.at(-1)).toMatch(/\[moment end\] rules shown$/);
 
-    const again = await step({ page: 'complete', task: sid });
-    expect(again.code).toBe(0);
-    expect(again.out).toContain('Step: complete');
+    const again = await step({ page: 'complete', task: sid, ...DONE });
     expect(again.out).not.toContain('USER RULES');
+    expect((await findTaskByShortId(db, sid))?.state).not.toBe('in_progress');
+  });
+
+  // Measured 2026-10-20: 59 refused completes in 10h, each re-sent whole (~840 output tokens).
+  it('the stop names a bare re-send, and the bare re-send finishes with the payload it held', async () => {
+    const first = await step({ page: 'complete', task: sid, ...DONE });
+    expect(first.out).toContain(`{"page":"complete","task":"${sid}"}`);
+
+    const again = await step({ page: 'complete', task: sid });
+    expect(again.out).not.toContain('USER RULES');
+    expect((await findTaskByShortId(db, sid))?.state).not.toBe('in_progress');
+  });
+
+  it('a full re-send replaces the held payload', async () => {
+    await step({ page: 'complete', task: sid, ...DONE });
+    const again = await step({ page: 'complete', task: sid, evidence: 'screen restyled', check: 'true' });
+    expect(again.out).toContain('1 criterion not yet verified');
+    expect((await findTaskByShortId(db, sid))?.state).toBe('in_progress');
+  });
+
+  it('with nothing held, a bare complete opens the complete page as before', async () => {
+    const task = await findTaskByShortId(db, sid);
+    await appendWorkLog(db, task!.id, `[${new Date().toISOString()}] [moment end] rules shown`);
+    const { code, out } = await step({ page: 'complete', task: sid });
+    expect(code).toBe(0);
+    expect(out).toContain('Step: complete');
+    expect((await findTaskByShortId(db, sid))?.state).toBe('in_progress');
+  });
+
+  it('a payload held in an earlier run is not used by a later one', async () => {
+    await step({ page: 'complete', task: sid, evidence: 'screen restyled', check: 'true' });
+    const task = await findTaskByShortId(db, sid);
+    await db.query('UPDATE $id SET started_at = time::now() + 1s', { id: task!.id });
+    await appendWorkLog(db, task!.id, `[${new Date(Date.now() + 2000).toISOString()}] [moment end] rules shown`);
+    const { out } = await step({ page: 'complete', task: sid });
+    expect(out).toContain('Step: complete');
+    expect((await findTaskByShortId(db, sid))?.state).toBe('in_progress');
   });
 
   it('rules shown in an earlier run do not count', async () => {
