@@ -78,8 +78,12 @@ def sources(lines):
 
     Each turn pays for its whole prompt. That prompt is split across the chunks then in context
     (brief, each tool result, own earlier output, ...) by their size, ~4 chars a token; the rest of
-    the measured prompt is the system prompt and tool schemas. Output is billed to "output"."""
+    the measured prompt is the system prompt and tool schemas. Output is billed to "output".
+    Also returns per-unit metrics for before/after checks: start page size, and the turn that re-sends
+    `complete` after the end-rules stop (its output tokens and cost)."""
     cost = collections.Counter()
+    unit = collections.Counter()
+    stopped = False
     old = collections.Counter()  # source -> tokens in context, already cached
     fresh = collections.Counter()  # source -> tokens arrived since the last turn
     tool_of = {}  # tool_use_id -> source label
@@ -119,6 +123,11 @@ def sources(lines):
                                 fresh[label] += len(x.get("text", "")) / 4
                     else:
                         fresh[label] += len(cc or "") / 4
+                    text = cc if isinstance(cc, str) else "".join(x.get("text", "") for x in cc or [])
+                    stopped = stopped or "NOT complete yet — user end rules first." in text
+                    if label == "guide start" and "✓ started " in text:
+                        unit["start pages"] += 1
+                        unit["start page chars"] += len(text)
         elif t == "assistant" and m.get("id") in final:
             mid = m["id"]
             if mid not in seen:
@@ -129,6 +138,11 @@ def sources(lines):
                 pread = price(model, dict(cache_read_input_tokens=read))
                 pwrite = price(model, dict(u, output_tokens=0, cache_read_input_tokens=0))
                 cost["output"] += price(model, dict(output_tokens=u.get("output_tokens", 0)))
+                if stopped:
+                    stopped = False
+                    unit["end-rules re-sends"] += 1
+                    unit["end-rules re-send output tokens"] += u.get("output_tokens", 0)
+                    unit["end-rules re-send cost"] += price(model, u)
                 if not old:  # first turn: the cached prefix and what the brief leaves are the system prompt
                     old["system prompt + tool schemas"] = read
                     fresh["system prompt + tool schemas"] = max(0, written - sum(fresh.values()))
@@ -164,7 +178,7 @@ def sources(lines):
                 else:
                     label = name
                 tool_of[b.get("id")] = label
-    return cost
+    return cost, unit
 
 
 sessions = []
@@ -251,7 +265,8 @@ for f in files:
     s["task"] = task.group(1) if task else None
     s["folder"] = os.path.basename(os.path.dirname(f)).rsplit("-Projects-private-", 1)[-1]
     if show_sources and s["kind"].startswith("harness:"):
-        s["sources"] = dict(sources(kept))
+        cost, unit = sources(kept)
+        s["sources"], s["unit"] = dict(cost), dict(unit)
     del s["msgs"]
     s["models"] = dict(s["models"]); s["tools"] = dict(s["tools"])
     sessions.append(s)
@@ -300,6 +315,13 @@ if show_sources:
                 print(f"  {p} by {'page' if p == 'guide' else 'command'}:")
                 for k, v in sorted(((k, v) for k, v in src.items() if k.startswith(p + " ")), key=lambda kv: -kv[1])[:8]:
                     print(f"    {k:<30}{v:>9.2f}{100 * v / part:>7.1f}%")
+    unit = collections.Counter()
+    for s in harness:
+        unit.update(s["unit"])
+    n = unit["end-rules re-sends"] or 1
+    print(f"\nPer unit: {unit['start pages']} start pages, avg {unit['start page chars'] / (unit['start pages'] or 1):.0f} chars; "
+          f"{unit['end-rules re-sends']} end-rules re-sends, avg {unit['end-rules re-send output tokens'] / n:.0f} output tokens, "
+          f"${unit['end-rules re-send cost']:.2f} total")
     by_task = collections.defaultdict(list)
     for s in harness:
         by_task[(s["folder"], s["task"])].append(s)
