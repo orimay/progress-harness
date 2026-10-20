@@ -39,6 +39,7 @@ beforeEach(async () => {
 afterEach(async () => {
   shell?.kill('SIGKILL');
   shell = undefined;
+  vi.useRealTimers();
   delete process.env.HARNESS_WORKER;
   await db.close();
   rmSync(dir, { recursive: true, force: true });
@@ -117,7 +118,9 @@ describe('a worker chaining extends in one Bash command', () => {
     await new Promise<void>(resolve => (exited(shell!) ? resolve() : shell!.once('exit', () => resolve())));
     expect(pid).toBeGreaterThan(0);
     const kills: number[] = [];
-    const started = Date.now();
+    // Frozen clock: any wait on the command never ends, so the test times out instead of passing.
+    // A wall-clock bound here failed under full-suite load.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
     await stopWorkersAfterCommand(String(task.id), 'task', {
       file,
       alive: p => p === 9191,
@@ -125,7 +128,6 @@ describe('a worker chaining extends in one Bash command', () => {
       terminate: p => (kills.push(p), true),
     });
     expect(kills).toEqual([9191]);
-    expect(Date.now() - started).toBeLessThan(500);
   });
 
   it('gives up waiting on a command that outlives the grace, and still stops once', async () => {
@@ -147,7 +149,7 @@ describe('a worker chaining extends in one Bash command', () => {
     const task = await insertTask(db, { title: 'other', summary: 'other' }, { embedding: ZERO_EMBEDDING });
     await workerInCommand(task, 30_000);
     const kills: number[] = [];
-    const started = Date.now();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
     await stopWorkersAfterCommand(String(task.id), 'validate', {
       file,
       alive: p => p === 9191,
@@ -155,6 +157,5 @@ describe('a worker chaining extends in one Bash command', () => {
       terminate: p => (kills.push(p), true),
     });
     expect(kills).toEqual([]);
-    expect(Date.now() - started).toBeLessThan(500);
   });
 });
