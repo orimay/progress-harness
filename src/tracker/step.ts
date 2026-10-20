@@ -7227,7 +7227,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       console.log('');
       console.log(`✗ ${sid} NOT complete yet — user end rules first.`);
       for (const line of rules) console.log(line);
-      console.log(`Done → re-send bare {"page":"complete","task":"${sid}"} — tracker holds payload above. Changed it? send it whole.`);
+      // The re-send runs the held check and prints nothing until it ends: under Bash's 120 s
+      // default a long one (`npm test`) goes to the background and dies with the turn.
+      const runs = state.check ? ` It runs \`${state.check}\` first, silent — Bash timeout 600000.` : '';
+      console.log(`Done → re-send bare {"page":"complete","task":"${sid}"} — tracker holds payload above.${runs} Changed it? send it whole.`);
       return 1;
     }
   }

@@ -167,6 +167,20 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
     expect((await findTaskByShortId(db, sid))?.state).not.toBe('in_progress');
   });
 
+  // A bare re-send runs the held check silently; past Bash's 120 s default it goes to the background.
+  it('the re-send hint names the held check and asks for a 600000 ms Bash timeout', async () => {
+    const { out } = await step({ page: 'complete', task: sid, ...DONE, check: 'npm test' });
+    const hint = out.split('\n').find(l => l.includes('re-send bare')) ?? '';
+    expect(hint).toContain('`npm test`');
+    expect(hint).toContain('600000');
+  });
+
+  it('with no check held, the re-send hint asks for no timeout', async () => {
+    const { out } = await step({ page: 'complete', task: sid, evidence: 'screen restyled' });
+    expect(out).toContain('re-send bare');
+    expect(out).not.toContain('600000');
+  });
+
   it('a full re-send replaces the held payload', async () => {
     await step({ page: 'complete', task: sid, ...DONE });
     const again = await step({ page: 'complete', task: sid, evidence: 'screen restyled', check: 'true' });
