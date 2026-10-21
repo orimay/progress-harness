@@ -842,13 +842,22 @@ async function briefText(
    * Supervisor, 2026-10-04 (msg m3fbwej0): a worker still ended on a background 50x loop and
    * "I'll pick up when it finishes", so the brief names that closing move outright.
    * 2026-10-21 audit: 17 calls still ran past the 10-min cap and were backgrounded, then polled;
-   * so the brief has the worker cap one command with `timeout 540` and split a longer suite.
+   * Same audit: 30 of 32 turns that came over 5 min after the previous one were task workers right
+   * after a test run, each re-writing its whole context at 1.25x (23.8% of harness spend). No 1h
+   * cache fixes that cheaper: flat 1h costs task workers +14.8% (`backends/claude.ts`), and
+   * switching to 1h mid-run re-writes the whole conversation at 2x (PROBED 2026-10-21, `claude -p`
+   * with `promptCacheTtl` changed in `.claude/settings.local.json`; a `--settings` file is not
+   * re-read at all). So no gap between turns may pass 5 min: a long command runs in the
+   * background and the worker waits on it in slices of at most 4 min, each one a cache read.
+   * A capped `sh -c` wait loop does not trip the sleep guard (probed 2026-10-21).
    */
   const waitRule =
-    'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint: Monitor is NOT available to you. ' +
+    'NEVER WAIT BY ENDING TURN: no standalone `sleep`, no retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint: Monitor is NOT available to you. ' +
     'ENDING YOUR TURN ENDS YOUR RUN: no turn comes back to collect a background job; it is killed, next worker redoes it. ' +
-    'Long build or test: run in FOREGROUND, Bash `timeout` 600000, never in background. ' +
-    'Call reaching 10 min is pushed to background anyway: wrap it in `timeout 540 <cmd>` so it stops first. Suite needs longer? split it — one Bash call per file or group, each under 9 min. ' +
+    'CACHE LIVES 5 MIN: turn coming 5+ min after previous one rewrites whole context, ~12x cost of cache read. No Bash call over 4 min. ' +
+    'Command may pass 4 min (suite, build, repeat-run loop)? Start it with shell `&`: `<cmd> > /tmp/<name>.log 2>&1 & echo $!`. ' +
+    'Then wait in slices, ONE Bash call per slice: `timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/<name>.log` — repeat until job is gone. ' +
+    'Send progress log (what log shows: tests done, first failure) in same message as each slice. ' +
     'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**

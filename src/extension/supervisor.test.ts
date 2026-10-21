@@ -286,10 +286,12 @@ describe('the case file and the judge’s own command line', () => {
 
   // Supervisor message, 2026-10-03 (msg mo9gbsvkynacoxh2kgtw): workers backgrounded a long command,
   // ended the turn, and the session exit killed it — twice in a row on one task.
-  it('has a note that names a long command say foreground with a long timeout, and why', () => {
+  it('has a note that names a long command say wait on it in 4-min slices, and why', () => {
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
-      expect(prompt).toContain('run it in FOREGROUND, Bash `timeout` 600000');
+      expect(prompt).toContain('wait on it in Bash calls of at most 4 min');
       expect(prompt).toContain('background job does not outlive run');
+      expect(prompt).toContain('cache lives 5 min');
+      expect(prompt).not.toContain('600000');
       expect(prompt).not.toContain('run_in_background');
     }
   });

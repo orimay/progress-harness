@@ -18,16 +18,19 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).toContain('{"page":"defer","task":"<id>","until":"<ISO time>"');
   });
 
-  it('runs long builds in the foreground, because ending the turn ends the run', () => {
+  it('waits on a long command inside the run, because ending the turn ends the run', () => {
     expect(rule).toContain('ENDING YOUR TURN ENDS YOUR RUN');
-    expect(rule).toContain('Long build or test: run in FOREGROUND, Bash `timeout` 600000, never in background');
     expect(rule).not.toContain('run_in_background');
   });
 
-  it('keeps one command under the 10-min cap, so it never auto-backgrounds', () => {
-    expect(rule).toContain('wrap it in `timeout 540 <cmd>`');
-    expect(rule).toContain('needs longer? split it');
-    expect(rule).not.toMatch(/timeout (5[5-9]\d|[6-9]\d\d)\b/);
+  it('keeps every gap between turns under the 5-min cache lifetime', () => {
+    expect(rule).toContain('CACHE LIVES 5 MIN');
+    expect(rule).toContain('No Bash call over 4 min');
+    expect(rule).toContain('> /tmp/<name>.log 2>&1 & echo $!');
+    expect(rule).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/<name>.log');
+    expect(rule).toContain('ONE Bash call per slice');
+    expect(rule).not.toMatch(/timeout (2[5-9]\d|[3-9]\d\d)\b/);
+    expect(rule).not.toContain('600000');
   });
 
   it('says Monitor is not a worker tool', () => {
