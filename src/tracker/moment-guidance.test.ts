@@ -117,7 +117,7 @@ describe('each moment\'s page prints its rules in full', () => {
     expect(out).toContain('✓ logged progress');
     expect(out).toContain('USER RULES, EACH PROGRESS LOG — do each.');
     expect(out).toContain(AT_PROGRESS);
-    expect(out).not.toContain('TASK END');
+    expect(out).toContain('USER RULES, TASK END');
   });
 
   it('the moment page prints the rules that fit, multi-line ones whole, and skips other subjects', async () => {
@@ -207,6 +207,36 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
     expect((await findTaskByShortId(db, sid))?.state).toBe('in_progress');
   });
 
+  // Measured 2026-10-21: 21 refused first completes in 10h, one extra turn each.
+  it('the first progress log of a run shows the end rules, and complete then goes through first time', async () => {
+    const first = await step({ page: 'progress', task: sid, text: 'built the form' });
+    expect(first.out).toContain('USER RULES, TASK END');
+    expect(first.out).toContain(AT_END);
+
+    const later = await step({ page: 'progress', task: sid, text: 'wired the form' });
+    expect(later.out).not.toContain('TASK END');
+
+    const done = await step({ page: 'complete', task: sid, ...DONE });
+    expect(done.out).not.toContain('NOT complete yet');
+    expect((await findTaskByShortId(db, sid))?.state).not.toBe('in_progress');
+  });
+
+  it('a validator\'s progress log does not show the worker\'s end rules', async () => {
+    const task = await findTaskByShortId(db, sid);
+    await db.query('UPDATE $id SET state = "validating"', { id: task!.id });
+    const { out } = await step({ page: 'progress', task: sid, text: 'reran the check' });
+    expect(out).not.toContain('TASK END');
+  });
+
+  it('end rules shown on progress in an earlier run still stop this run\'s first complete', async () => {
+    await step({ page: 'progress', task: sid, text: 'built the form' });
+    const task = await findTaskByShortId(db, sid);
+    await db.query('UPDATE $id SET started_at = time::now() + 1s', { id: task!.id });
+    const { code, out } = await step({ page: 'complete', task: sid, ...DONE });
+    expect(code).toBe(1);
+    expect(out).toContain('NOT complete yet');
+  });
+
   it('rules shown in an earlier run do not count', async () => {
     const task = await findTaskByShortId(db, sid);
     await appendWorkLog(db, task!.id, '[2020-01-01T00:00:00.000Z] [moment end] rules shown');
@@ -244,18 +274,16 @@ describe('moment guidance never blocks a worker it does not fit', () => {
     expect(complete.out).toContain('Step: complete');
   });
 
-  it('a tagless rule always applies: complete stops for it', async () => {
+  it('a tagless rule always applies: progress shows it', async () => {
     await addTopicEntry(db, { tags: ['moment/end'], text: AT_END });
-    const { complete } = await pages();
-    expect(complete.code).toBe(1);
-    expect(complete.out).toContain(AT_END);
+    const { progress } = await pages();
+    expect(progress).toContain(AT_END);
   });
 
-  it('a rule tagged with a subject the task carries stops complete', async () => {
+  it('a rule tagged with a subject the task carries is shown', async () => {
     await addTopicEntry(db, { tags: ['moment/end', SUBJECT], text: AT_END });
-    const { complete } = await pages();
-    expect(complete.code).toBe(1);
-    expect(complete.out).toContain(AT_END);
+    const { progress } = await pages();
+    expect(progress).toContain(AT_END);
   });
 
   it('a rule scoped to another lane is not shown to a task worker', async () => {

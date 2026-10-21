@@ -11013,6 +11013,16 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
   await appendWorkLog(db, task.id, entry);
   console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
   if (state.role !== 'triage') for (const line of await momentLines(db, task, 'progress')) console.log(line);
+  // End rules ride the first progress log of a run, so the first complete is not stopped to show
+  // them. Measured 2026-10-21 (fqa9bwwhfvafao5qm5dw): 21 such stops in 10h, one extra turn each.
+  if (state.role !== 'triage' && task.state === 'in_progress' && !momentShown(task, 'end')) {
+    const rules = await momentLines(db, task, 'end');
+    if (rules.length > 0) {
+      await appendWorkLog(db, task.id, `[${new Date().toISOString()}] [moment end] rules shown`);
+      for (const line of rules) console.log(line);
+      console.log('Do them before complete — complete will not show them again.');
+    }
+  }
   // Token audit 9ptvq77m19ax5z6vxd5g: each turn re-reads the whole conversation so far and is billed for all of it,
   // so a turn holding only a progress call is one extra full read for one log line.
   console.log(PROGRESS_SAME_TURN);
@@ -15093,7 +15103,7 @@ const HELP_TOPICS: Record<string, string> = {
     'banner), re-read it — {"page":"work"} or {"page":"start"} — then add\n' +
     '"acknowledgeReview": true once reconciled; complete refuses "done" until that flag is\n' +
     'cleared.\n' +
-    'User end rules ("USER RULES, TASK END")? First complete of a run prints them and stops; do them, re-send.',
+    'User end rules ("USER RULES, TASK END")? First progress log of a run prints them; no progress log yet → first complete prints them and stops; do them, re-send.',
 
   'fulfillment':
     'YOU, THE WORKER, CALL IT once every linked task is done. Copy this — first read board, then verdict:\n' +
