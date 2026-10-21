@@ -6457,7 +6457,15 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     const active = await activeTask(db);
     // …unless the lane is held by nobody: a holder past its liveness window is reaped here rather
     // than standing in the way of the next worker forever (see `reapStaleHolder`).
-    if (active && shortId(active.id) !== sid && !(await reapStaleHolder(db, active))) {
+    // A target already `in_progress` opens no second front: the task lane claims its pick before
+    // the worker runs, and passes over a task another window's worker holds — refused here, that
+    // worker could only interrupt the task it was sent to (yey570nhdgtlnqzrcet1).
+    if (
+      active &&
+      shortId(active.id) !== sid &&
+      task.state !== 'in_progress' &&
+      !(await reapStaleHolder(db, active))
+    ) {
       return promptError(
         { page: 'start', task: sid, ...lane },
         clampVerdict(
@@ -9398,8 +9406,14 @@ async function runState(db: Surreal, state: StepState): Promise<number> {
     if (hasOpenQuestion(task)) return parkedRefusal({ page: 'state', task: sid }, sid);
     const active = await activeTask(db);
     // Same reap `start` applies, asked of the same helper — otherwise this page would still refuse
-    // over a dead holder that `start` has been taught to release.
-    if (active && shortId(active.id) !== sid && !(await reapStaleHolder(db, active)))
+    // over a dead holder that `start` has been taught to release. A target already in progress
+    // opens no second front, as in `start`.
+    if (
+      active &&
+      shortId(active.id) !== sid &&
+      task.state !== 'in_progress' &&
+      !(await reapStaleHolder(db, active))
+    )
       return promptError(
         { page: 'state', task: sid },
         clampVerdict(
