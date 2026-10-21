@@ -4467,6 +4467,9 @@ async function completionReceiptLines(db: Surreal, t: TaskRecord): Promise<strin
   return [
     "Worker's completion receipt — re-run each `checked`, compare what comes back with its `result`:",
     stamp ?? '  (no completion stamp recorded — it reached validating without {"page":"complete"})',
+    // Task ywtozpgy, 2026-10-21: 14 validator completes refused in 12 of 18 runs, a worker's
+    // "read X:10-20" copied into the verdict. The rule sits where the copied lines are read.
+    'YOUR verdict: each acChecks "checked" = one command copied verbatim from YOUR "check" (chain all with `&&`), else refused. Worker\'s "read X:10-20" = `grep -q \'<line>\' X` or `sed -n 10,20p X` in "check".',
     ...(await takenFromSubtaskLines(db, t)),
     ...userConfirmLines(t),
     ...validatorRecordLines(t),

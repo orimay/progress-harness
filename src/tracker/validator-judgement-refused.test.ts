@@ -290,3 +290,40 @@ describe('a validator verdict naming commands absent from its check', () => {
     expect((await readTask(db, task)).state).toBe('done');
   });
 });
+
+/**
+ * Task ywtozpgy, 2026-10-21 audit: 14 validator completes refused in 12 of 18 runs, "is not a
+ * command that ran in this check". The brief said it, the receipt said "re-run each `checked`" —
+ * a worker's "read X:10-20" copied back is refused. The start page states the rule before the first verdict.
+ */
+describe('the validating start page', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  const RULE = 'YOUR verdict: each acChecks "checked" = one command copied verbatim from YOUR "check"';
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  it('states the command-per-criterion rule, with the read form that passes', async () => {
+    const { sid } = await validatingTask(db);
+    const page = await step(db, { page: 'start', task: sid });
+    expect(page.out).toContain(RULE);
+    expect(page.out).toContain("`grep -q '<line>' X`");
+  });
+
+  it('is not printed for a task not yet built', async () => {
+    const task = await insertTask(db, { title: 'open one', summary: 'open one', verify: 'x', acs: ['a'] }, { embedding: ZERO_EMBEDDING });
+    const page = await step(db, { page: 'start', task: shortId(task.id) });
+    expect(page.out).not.toContain(RULE);
+  });
+});
