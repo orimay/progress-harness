@@ -59,8 +59,8 @@ def price(model, u):
     cc = u.get("cache_creation") or {}
     w1h = cc.get("ephemeral_1h_input_tokens", 0)
     w5m = cc.get("ephemeral_5m_input_tokens", 0)
-    if not cc:  # no split recorded: assume 1h, the only TTL the harness was seen using
-        w1h = u.get("cache_creation_input_tokens", 0)
+    if not cc:  # no split recorded: assume 5m, the TTL the harness sets (CLAUDE_CODE_PROMPT_CACHE_TTL)
+        w5m = u.get("cache_creation_input_tokens", 0)
     return (u.get("input_tokens", 0) * inp + u.get("output_tokens", 0) * out
             + u.get("cache_read_input_tokens", 0) * cr + w1h * inp * 2 + w5m * inp * 1.25) / 1e6
 
