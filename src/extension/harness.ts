@@ -889,6 +889,14 @@ async function briefText(
     'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**
+   * ONE FULL RUN PER ROUND. User message, 2026-10-21 (msg ydf5asqn), tokens over time: a run per
+   * error re-reads the suite's cost for each one. The validator half lists every failure in its
+   * reject, so the next worker does not re-run to find the next one.
+   */
+  const debugRule =
+    'DEBUG RUN IN FULL ONCE: test/lint/typecheck run to see what breaks = whole run, output saved to file (`> /tmp/<task id>-<name>.log 2>&1`), all errors in it. ' +
+    'Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. FULL run before complete.';
+  /**
    * KEEP A PROCESS ON PURPOSE, OR SEE IT KILLED. User message, 2026-10-03 (msg akfrdnzix84sughamnkf):
    * a task may leave a process running past its run only if it waits on that result and no other
    * task's change can disturb it; anything else is stopped at run end (`reapLeftovers`), and the
@@ -1018,6 +1026,9 @@ async function briefText(
           // hides the error behind a wait, where sending the task back would have had the next
           // worker check. `reject` is the one call that records the gaps and reopens.
           'ANY criterion unmet: task BACK to worker, not question to user. ONE call: {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}],"reason":"<one line>"} — records each gap on its criterion, returns task to "open". One entry per distinct gap; several may share "ac".',
+          // msg ydf5asqn, 2026-10-21: a reject naming only the first failure makes the worker re-run
+          // the suite to find the next one, then the validator again. One full run, every failure.
+          'CHECK RUN IN FULL ONCE: no stop at first error (no `--bail`). Output to file, read whole. EVERY failure in reject, one "acGaps" entry each — worker fixes all in one round, no re-run to find next.',
           'Each "gap" = missing THING, not failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): next worker acts on those words under that criterion, cannot re-run check you did not describe.',
           'QUESTION ONLY for decision USER must make — preference, priority, trade-off not settled by repo, task, log. "Work not finished" never is. About to ask whether task stays open? Answer known: reject.',
           writingRule,
@@ -1047,6 +1058,7 @@ async function briefText(
             parkRule,
             imageRule,
             editRule,
+            debugRule,
             waitRule,
             keepRule,
             'Continue where log stops. NO restart, no re-read as fresh start. Return when task DONE, genuinely BLOCKED, or split into child tasks — never merely after writing down what you would do next.',
@@ -1065,6 +1077,7 @@ async function briefText(
             parkRule,
             imageRule,
             editRule,
+            debugRule,
             waitRule,
             keepRule,
             'Do ONE unit of work, return when done or blocked.',
