@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
-import type { AgentBackend, StoreQuery } from './types.ts';
+import type { AgentBackend, StoreQuery, ToolCalls } from './types.ts';
 import { ClaudeSession } from '../../tracker/mcp-broker.ts';
 import { claudeSkills, scanPlugins } from '../agent-extras.ts';
 import { probeAuthStatus } from '../auth-status.ts';
@@ -93,6 +93,35 @@ export function contextOfTranscript(jsonl: string): number | undefined {
     }
   }
   return latest;
+}
+
+/**
+ * The tool calls a chunk of a claude transcript opens and closes: each `tool_use` with the time its
+ * turn was written, each `tool_result` by the id it answers. Lines that do not parse are skipped.
+ */
+export function toolCallsOfTranscript(jsonl: string): ToolCalls {
+  const calls: ToolCalls = { opened: [], closed: [] };
+  for (const line of jsonl.split('\n')) {
+    if (!line.includes('"tool_use"') && !line.includes('"tool_result"')) continue;
+    try {
+      const entry = JSON.parse(line) as {
+        timestamp?: string;
+        message?: { content?: unknown };
+      };
+      const content = entry.message?.content;
+      if (!Array.isArray(content)) continue;
+      const at = Date.parse(entry.timestamp ?? '');
+      for (const part of content as { type?: string; id?: string; tool_use_id?: string }[]) {
+        if (part.type === 'tool_use' && part.id) {
+          calls.opened.push({ id: part.id, at: Number.isNaN(at) ? Date.now() : at });
+        }
+        if (part.type === 'tool_result' && part.tool_use_id) calls.closed.push(part.tool_use_id);
+      }
+    } catch {
+      /* a line still being written */
+    }
+  }
+  return calls;
 }
 
 export const claudeBackend: AgentBackend = {
@@ -197,6 +226,7 @@ export const claudeBackend: AgentBackend = {
   },
 
   contextOf: contextOfTranscript,
+  toolCallsOf: toolCallsOfTranscript,
 
   transcriptHints(q) {
     // THE HARNESS KNOWS THE FILE. It chose the session id at spawn and recorded where the CLI

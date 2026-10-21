@@ -127,6 +127,12 @@ export interface CapReset {
   label: string;
 }
 
+/** Tool calls read off a transcript chunk: those it starts (with when) and those it answers. */
+export interface ToolCalls {
+  opened: { id: string; at: number }[];
+  closed: string[];
+}
+
 export interface AgentBackend {
   /** Stored on every profile (`Profile.backend`). Never renamed: stored settings join on it. */
   readonly id: string;
@@ -153,6 +159,8 @@ export interface AgentBackend {
   newSession?(ctx: { root: string; key: string; profile: Profile; home?: string }): NewSession;
   /** The context size of the latest turn in a chunk of this CLI's transcript (for the context cap). */
   contextOf?(chunk: string): number | undefined;
+  /** The tool calls a chunk of this CLI's transcript opens and closes (for the silence judge). */
+  toolCallsOf?(chunk: string): ToolCalls;
   /** Skills only the CLI itself can list (its own built-ins and sources), for agents run in `root`
    *  as any of `profiles`. */
   listSkills?(bin: string, root: string | undefined, profiles: Profile[]): Promise<SkillInfo[]>;

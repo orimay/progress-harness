@@ -203,6 +203,11 @@ const IDLE_CHECK_MS = 5_000;
 const MIN_RECHECK_MS = 60_000;
 const MAX_RECHECK_MS = 1_800_000;
 
+/** How long an open tool call holds the silence judge off: Bash's 10-minute cap on a foreground
+ *  command, plus a minute for the result to reach the transcript. A worker inside its own test run
+ *  is waiting, not wedged; audit 2026-10-21 found every judge ruling in 10 hours was on one. */
+const LIVE_CALL_MS = 660_000;
+
 /** How much of the worker's stdout the supervisor is handed. Enough to read what it was doing. */
 const STDOUT_TAIL = 8_000;
 
@@ -586,9 +591,13 @@ function watchRun(
     lastBeat = Date.now();
     quietWindow = run.idleMs;
   };
+  // Tool calls the transcript shows started and not yet answered, by id → when they started.
+  const openCalls = new Map<string, number>();
+  const inLiveCall = () => [...openCalls.values()].some(at => Date.now() - at < LIVE_CALL_MS);
   const timer = setInterval(() => {
     if (judging || settled) return;
     if (Date.now() - lastBeat < quietWindow) return;
+    if (inLiveCall()) return;
     const pid = run.pid();
     if (!pid) return;
     judging = true;
@@ -722,9 +731,9 @@ function watchRun(
   const outputTimer = setInterval(() => void pump(), OUTPUT_POLL_MS);
   // THE CONTEXT METER — see `context-cap.ts`. The transcript is tailed like the output files; a
   // resumed session's history is read once, on the first tick, and gives its size at once.
-  const contextOf = backendOf(run.backend).contextOf;
+  const { contextOf, toolCallsOf } = backendOf(run.backend);
   const transcript =
-    run.transcript && contextOf ? tailFile(run.transcript) : undefined;
+    run.transcript && (contextOf || toolCallsOf) ? tailFile(run.transcript) : undefined;
   let transcriptCarry = '';
   let contextTokens: number | undefined;
   let contextCapped = false;
@@ -737,6 +746,10 @@ function watchRun(
     const text = transcriptCarry + (await transcript());
     const cut = text.lastIndexOf('\n') + 1;
     transcriptCarry = text.slice(cut);
+    const calls = toolCallsOf?.(text.slice(0, cut));
+    for (const { id, at } of calls?.opened ?? []) openCalls.set(id, at);
+    // A command that returns ends a wait, so silence is counted from its return, not from before it.
+    for (const id of calls?.closed ?? []) if (openCalls.delete(id)) beat();
     const tokens = contextOf?.(text.slice(0, cut));
     if (tokens === undefined || tokens === contextTokens) return;
     contextTokens = tokens;
