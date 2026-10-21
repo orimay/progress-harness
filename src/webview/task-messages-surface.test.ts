@@ -125,12 +125,14 @@ describe('the task card paints them', () => {
   });
 
   it('renders the body as markdown — it is the user’s own prose', () => {
-    expect(row).toContain('renderMarkdown(m.text)');
+    // Through `FollowUpMessage`, which renders any message that is not a follow-up as markdown.
+    expect(row).toContain(':text="m.text"');
+    expect(read('src/webview/components/FollowUpMessage.vue')).toContain('renderMarkdown(text)');
   });
 
   it('folds a long message instead of clipping it, on the card’s own threshold', () => {
     // Folded, never cut: the whole point of this block is that the ask can be read in full.
-    expect(row).toContain('v-if="isLongMessage(m.text)"');
+    expect(row).toContain('v-if="isLongMessage(m.text) && !parseNoteFollowUp(m.text)"');
     expect(row).toContain("proseLabel('What was said', m.text)");
     expect(row).not.toMatch(/line-clamp-\d[^"]*"\s*\n?\s*v-html="renderMarkdown\(m\.text\)/);
   });

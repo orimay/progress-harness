@@ -11,6 +11,7 @@
     type CaptureAttachment,
     type WebviewIntent,
   } from '../../shared/protocol.ts';
+  import { parseNoteFollowUp } from '../../shared/follow-up.ts';
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
   import { openImagePreview } from '../image-preview';
   import { board, send, sendTyped } from '../board-store';
@@ -92,6 +93,7 @@
   import { orderedSubtasks, subtaskStatus } from '../task-order';
   import AnswerFiles from './AnswerFiles.vue';
   import CollapsibleSection from './CollapsibleSection.vue';
+  import FollowUpMessage from './FollowUpMessage.vue';
   import IdChip from './IdChip.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
@@ -1605,9 +1607,10 @@
               </div>
               <!-- Never clipped, either way: a task is judged against the ask, and half an ask is
                    what somebody acts on the wrong half of. A long one is folded — same threshold
-                   as the body below — with its size on the summary. -->
+                   as the body below — with its size on the summary. A follow-up to an answer is
+                   not folded: which answer it replies to is the first thing a reader needs. -->
               <details
-                v-if="isLongMessage(m.text)"
+                v-if="isLongMessage(m.text) && !parseNoteFollowUp(m.text)"
                 :class="ui.disclosure()"
               >
                 <summary
@@ -1616,15 +1619,19 @@
                 >
                   {{ proseLabel('What was said', m.text) }}
                 </summary>
-                <div
-                  :class="ui.prose()"
-                  v-html="renderMarkdown(m.text)"
+                <FollowUpMessage
+                  :text="m.text"
+                  :prose-class="ui.prose()"
+                  :files="props.task.attachments"
+                  files-listed-elsewhere
                 />
               </details>
-              <div
+              <FollowUpMessage
                 v-else
-                :class="ui.prose()"
-                v-html="renderMarkdown(m.text)"
+                :text="m.text"
+                :prose-class="ui.prose()"
+                :files="props.task.attachments"
+                files-listed-elsewhere
               />
             </li>
           </ol>

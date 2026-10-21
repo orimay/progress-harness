@@ -7,7 +7,7 @@
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
   import { openImagePreview } from '../image-preview';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
-  import { renderMarkdown } from '../md';
+  import FollowUpMessage from './FollowUpMessage.vue';
   import { humanSize } from '../paste-images';
   import { autoGrow } from '../textbox';
   import {
@@ -158,10 +158,12 @@
       <span :class="ui.who()">{{ who }}</span>
       <span :class="ui.status({ triaging })">{{ status }}</span>
     </div>
-    <div
+    <FollowUpMessage
       v-if="!boxOpen"
-      :class="ui.prose()"
-      v-html="renderMarkdown(message.text)"
+      :text="message.text"
+      :prose-class="ui.prose()"
+      :files="message.attachments"
+      files-listed-elsewhere
     />
     <textarea
       v-else

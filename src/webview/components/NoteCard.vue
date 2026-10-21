@@ -6,7 +6,9 @@
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
+  import { parseNoteFollowUp } from '../../shared/follow-up.ts';
   import AttachedFiles from './AttachedFiles.vue';
+  import FollowUpMessage from './FollowUpMessage.vue';
   import SelectionToggle from './SelectionToggle.vue';
 
   /**
@@ -31,6 +33,12 @@
     followUp: [{ noteId: string; ask: string; restore: (text: string) => void }];
     makeTask: [{ noteId: string; ask: string; restore: (text: string) => void }];
   }>();
+
+  /** A follow-up sent from another answer card: its own component says the files, so the list
+   *  below would say them twice. */
+  const isFollowUp = computed(() =>
+    (props.note.messages ?? []).some(m => parseNoteFollowUp(m.text) !== null),
+  );
 
   const ask = ref('');
   const askRef = ref<HTMLTextAreaElement | null>(null);
@@ -125,11 +133,12 @@
       </div>
       <!-- The user's own message(s) when the note's task was filed from them; else the recorded ask. -->
       <template v-if="note.messages?.length">
-        <div
+        <FollowUpMessage
           v-for="message in note.messages"
           :key="message.id"
-          :class="ui.ask()"
-          v-html="renderMarkdown(message.text)"
+          :text="message.text"
+          :prose-class="ui.ask()"
+          :files="note.attachments"
         />
       </template>
       <div
@@ -138,7 +147,7 @@
         v-html="renderMarkdown(note.ask)"
       />
       <AttachedFiles
-        v-if="note.attachments?.length"
+        v-if="note.attachments?.length && !isFollowUp"
         class="mt-1.5"
         :files="note.attachments"
       />

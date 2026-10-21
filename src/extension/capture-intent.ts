@@ -13,6 +13,8 @@
  * plain sentence a person would type, because it is a claim about the finished state.
  */
 
+import { followUpLead, taskFromNoteLead } from '../shared/follow-up.ts';
+
 /** The subset of the `createTask` webview intent this composes from. */
 export interface CaptureIntent {
   ask: string;
@@ -79,7 +81,7 @@ export function followUpWords(ask: string, note: AnsweredNote): string {
   return [
     words,
     '',
-    `Following up on what you already answered me (note ${note.id}).`,
+    followUpLead(note.id),
     '',
     'I asked:',
     quoted(note.ask),
@@ -109,7 +111,7 @@ export function taskFromNoteWords(ask: string, note: AnsweredNote): string {
   const words = ask.trim();
   return [
     ...(words === '' ? [] : [words, '']),
-    `Please make a task out of this — the answer you already gave me leads to work (note ${note.id}).`,
+    taskFromNoteLead(note.id),
     '',
     'I asked:',
     quoted(note.ask),
