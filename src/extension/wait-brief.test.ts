@@ -24,6 +24,16 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).not.toContain('run_in_background');
   });
 
+  it('keeps one command under the 10-min cap, so it never auto-backgrounds', () => {
+    expect(rule).toContain('wrap it in `timeout 540 <cmd>`');
+    expect(rule).toContain('needs longer? split it');
+    expect(rule).not.toMatch(/timeout (5[5-9]\d|[6-9]\d\d)\b/);
+  });
+
+  it('says Monitor is not a worker tool', () => {
+    expect(rule).toContain('Monitor is NOT available');
+  });
+
   it('forbids ending the turn on a background job or a promise to pick it up', () => {
     expect(rule).toContain('Never end turn with background job still running or "I will pick up when it finishes"');
   });

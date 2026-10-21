@@ -841,11 +841,14 @@ async function briefText(
    * the turn to wait, and losing it with the run — 9.9% of all tokens, redone by the next worker.
    * Supervisor, 2026-10-04 (msg m3fbwej0): a worker still ended on a background 50x loop and
    * "I'll pick up when it finishes", so the brief names that closing move outright.
+   * 2026-10-21 audit: 17 calls still ran past the 10-min cap and were backgrounded, then polled;
+   * so the brief has the worker cap one command with `timeout 540` and split a longer suite.
    */
   const waitRule =
-    'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint. ' +
+    'NEVER WAIT IN RUN: no `sleep`, poll or retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint: Monitor is NOT available to you. ' +
     'ENDING YOUR TURN ENDS YOUR RUN: no turn comes back to collect a background job; it is killed, next worker redoes it. ' +
     'Long build or test: run in FOREGROUND, Bash `timeout` 600000, never in background. ' +
+    'Call reaching 10 min is pushed to background anyway: wrap it in `timeout 540 <cmd>` so it stops first. Suite needs longer? split it — one Bash call per file or group, each under 9 min. ' +
     'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**
