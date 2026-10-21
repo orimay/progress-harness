@@ -167,18 +167,32 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
     expect((await findTaskByShortId(db, sid))?.state).not.toBe('in_progress');
   });
 
-  // A bare re-send runs the held check silently; past Bash's 120 s default it goes to the background.
-  it('the re-send hint names the held check and asks for a 600000 ms Bash timeout', async () => {
+  // A bare re-send runs the held check silently; a Bash call over 4 min outlives the 5-min cache.
+  it('the re-send hint names the held check and has a long one waited on in 4-min slices', async () => {
     const { out } = await step({ page: 'complete', task: sid, ...DONE, check: 'npm test' });
     const hint = out.split('\n').find(l => l.includes('re-send bare')) ?? '';
     expect(hint).toContain('`npm test`');
-    expect(hint).toContain('600000');
+    expect(out).toContain(`guide step '{"page":"complete","task":"${sid}"}' > /tmp/complete.log 2>&1 & echo $!`);
+    expect(out).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/complete.log');
+    expect(out).not.toContain('600000');
   });
 
-  it('with no check held, the re-send hint asks for no timeout', async () => {
+  it('with no check held, the re-send hint asks for no wait', async () => {
     const { out } = await step({ page: 'complete', task: sid, evidence: 'screen restyled' });
     expect(out).toContain('re-send bare');
+    expect(out).not.toContain('timeout 240');
     expect(out).not.toContain('600000');
+  });
+
+  it('a check that timed out names the tracker ceiling and the 4-min slice wait, never a Bash timeout', async () => {
+    // The first complete of the run stops on the end rules; the timeout shows on the re-send.
+    await step({ page: 'complete', task: sid, ...DONE });
+    const { out } = await step({ page: 'complete', task: sid, ...DONE, check: 'sleep 3 && test -d .', timeoutMs: 1000 });
+    expect(out).toContain('(timed out)');
+    expect(out).toContain('"timeoutMs": <ms>');
+    expect(out).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/complete.log');
+    expect(out).not.toContain('Bash timeout');
+    expect((await findTaskByShortId(db, sid))?.state).toBe('in_progress');
   });
 
   it('a full re-send replaces the held payload', async () => {

@@ -66,6 +66,7 @@ describe('help complete: a suite past the check ceiling', () => {
       expect(stdout).not.toContain('whole-package suite fits inside it');
       // The ceiling is still stated — the route is an alternative to it, not a replacement.
       expect(stdout).toContain('600000');
+      expect(stdout).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/complete.log');
     },
     TEST_TIMEOUT_MS,
   );

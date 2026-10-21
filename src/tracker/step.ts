@@ -7039,6 +7039,18 @@ async function takeHeldComplete(db: Surreal, task: TaskRecord): Promise<Partial<
   }
 }
 
+/** How to wait on a complete whose check may pass 4 min. The call blocks while the check runs, and
+ * the 5-min cache means no gap between turns may pass 5 min, so the same slice rule as the task
+ * worker brief (`src/extension/harness.ts`): start it with `&`, wait in `timeout 240` slices. */
+function longCheckWait(call: string): string {
+  return (
+    `Check may pass 4 min? start complete with shell \`&\`: \`${call} > /tmp/complete.log 2>&1 & echo $!\`, ` +
+    'then wait in slices, ONE Bash call each: ' +
+    '`timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/complete.log` — repeat until job is gone. ' +
+    'Why: cache lives 5 min — Bash call over 4 min rewrites whole context.'
+  );
+}
+
 async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const { task, error } = await resolveTask(db, state.task);
   if (!task)
@@ -7238,10 +7250,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       console.log('');
       console.log(`✗ ${sid} NOT complete yet — user end rules first.`);
       for (const line of rules) console.log(line);
-      // The re-send runs the held check and prints nothing until it ends: under Bash's 120 s
-      // default a long one (`npm test`) goes to the background and dies with the turn.
-      const runs = state.check ? ` It runs \`${state.check}\` first, silent — Bash timeout 600000.` : '';
+      // The re-send runs the held check and prints nothing until it ends: a long one (`npm test`)
+      // holds the Bash call past the 5-min cache, so it is waited on in slices.
+      const runs = state.check ? ` It runs \`${state.check}\` first, silent.` : '';
       console.log(`Done → re-send bare {"page":"complete","task":"${sid}"} — tracker holds payload above.${runs} Changed it? send it whole.`);
+      if (state.check) console.log(longCheckWait(`guide step '{"page":"complete","task":"${sid}"}'`));
       return 1;
     }
   }
@@ -7631,10 +7644,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     // A slow check is not a failed one: say how to buy it more time, or the worker narrows the
     // check to fit the ceiling and verifies less than it meant to.
-    if (result.timedOut)
+    if (result.timedOut) {
       console.log(
         `Check just needs longer? re-send with "timeoutMs": <ms> (${state.timeoutMs ?? CHECK_TIMEOUT_MS} used; max 600000).`,
       );
+      console.log(longCheckWait('guide step - <<\'JSON\''));
+    }
     console.log('Do actual work, then re-send complete with check that passes.');
     return 0;
   }
@@ -15036,6 +15051,7 @@ const HELP_TOPICS: Record<string, string> = {
     'Slow check? Default budget is ' +
     `${CHECK_TIMEOUT_MS}ms and hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
     'way inside that. Narrowing check to fit clock verifies less than you meant.\n' +
+    `${longCheckWait('guide step - <<\'JSON\'')}\n` +
     'Suite too slow for even ceiling is NOT reason to check less. Run it YOURSELF,\n' +
     'off clock, keep log, and let check judge log in milliseconds, with\n' +
     "log judge project's CLAUDE.md / AGENTS.md names. That route is only worth anything if\n" +
