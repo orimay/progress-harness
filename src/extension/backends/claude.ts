@@ -141,7 +141,10 @@ export const claudeBackend: AgentBackend = {
     if (run.cwd) env.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1';
     // On a subscription the CLI defaults to the 1-hour cache, whose writes cost 2x input against
     // 1.25x for 5 minutes. MEASURED 2026-10-01: 37 of 13,463 gaps between worker turns were
-    // longer than 5 minutes, so the hour buys nothing.
+    // longer than 5 minutes, so the hour buys nothing. RE-MEASURED 2026-10-21 over 2026-10-14..21
+    // (`scripts/cache-ttl.py --since 2026-10-14`): expired-cache re-writes were 6.5% of task-lane
+    // spend, and 1h would have cost task workers +14.8% ($987 vs $860), validate +23.5%, triage
+    // +36.8%, judge +47.4%. Every single day came out dearer; only a 10h flaky-test hunt was cheaper.
     env.CLAUDE_CODE_PROMPT_CACHE_TTL = '5m';
     return { cmd: bin, args, env };
   },
