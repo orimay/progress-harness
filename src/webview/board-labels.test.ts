@@ -276,8 +276,4 @@ describe('the tab bar stays pinned', () => {
     expect(nav).toBeGreaterThan(bar);
     expect(nav).toBeLessThan(barClose);
   });
-
-  it('lets the tabs scroll sideways instead of vanishing in the narrow sidebar view', () => {
-    expect(app).toMatch(/nav:\s*'[^']*overflow-x-auto/);
-  });
 });

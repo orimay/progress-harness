@@ -281,9 +281,9 @@
       brand: 'flex items-center gap-2 min-w-0',
       subtitle: 'text-xs text-zinc-400 truncate min-w-0 hidden sm:inline',
       pills: 'flex items-center gap-2 flex-wrap',
-      // `overflow-x-auto`: this same shell also renders in the activity-bar view, which is narrow
-      // enough that the four tabs do not fit — there they scroll sideways instead of disappearing.
-      nav: 'flex gap-1 px-4 py-3 overflow-x-auto border-b border-zinc-800/70',
+      // `flex-wrap`: this same shell also renders in the activity-bar view, too narrow for one row
+      // of tabs — there they wrap onto more lines, so every tab stays in sight (no sideways scroll).
+      nav: 'flex flex-wrap gap-1 px-4 py-3 border-b border-zinc-800/70',
       main: 'flex-1 px-4 py-4 space-y-4',
       // Floats over the dimmed folder being left, so nothing below moves when it comes and goes.
       opening:
