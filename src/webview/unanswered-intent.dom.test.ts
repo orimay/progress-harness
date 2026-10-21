@@ -61,6 +61,54 @@ describe('an intent the host is slow to answer', () => {
     expect(screen.queryByText('Something went wrong')).toBeNull();
   });
 
+  /** USER REPORT, 2026-10-21: the banner stayed up although the write had landed. */
+  it('removes the banner when the late ack lands after the window', async () => {
+    send({ type: 'setPaused', paused: true } as never);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(screen.getByText('No answer yet')).toBeTruthy();
+    await ackAll();
+    expect(screen.queryByText('No answer yet')).toBeNull();
+    expect(banner()).toBeNull();
+  });
+
+  it('keeps the banner while a second timed-out intent is still unanswered', async () => {
+    send({ type: 'setPaused', paused: true } as never);
+    send({ type: 'setPaused', paused: false } as never);
+    await vi.advanceTimersByTimeAsync(35_000);
+    const [first, second] = posted.splice(0);
+    await host({ type: 'intentSettled', id: first!.id });
+    expect(screen.getByText('No answer yet')).toBeTruthy();
+    await host({ type: 'intentSettled', id: second!.id });
+    expect(screen.queryByText('No answer yet')).toBeNull();
+  });
+
+  it('turns the banner into the refusal when the late answer is a refusal', async () => {
+    send({ type: 'setPaused', paused: true } as never);
+    await vi.advanceTimersByTimeAsync(35_000);
+    const [{ id }] = posted.splice(0);
+    await host({ type: 'intentFailed', id: id!, message: 'task is locked' });
+    expect(screen.queryByText('No answer yet')).toBeNull();
+    expect(screen.getByText('task is locked')).toBeTruthy();
+  });
+
+  /** USER NOTE, 2026-10-21: "I still see this error message, even though the harness is working". */
+  it('shows no banner while the host has the intent and is still working it', async () => {
+    send({ type: 'setPaused', paused: true } as never);
+    const [{ id }] = posted.splice(0);
+    await host({ type: 'intentReceived', id: id! });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(banner()).toBeNull();
+    await host({ type: 'intentSettled', id: id! });
+    expect(banner()).toBeNull();
+  });
+
+  it('ignores an ack for an id it never sent', async () => {
+    send({ type: 'setPaused', paused: true } as never);
+    await vi.advanceTimersByTimeAsync(35_000);
+    await host({ type: 'intentSettled', id: 'never-sent' });
+    expect(screen.getByText('No answer yet')).toBeTruthy();
+  });
+
   it('still names the tracker when the host reports the tracker itself failing', async () => {
     await host({ type: 'error', message: 'snapshot failed: connection refused' });
     expect(screen.getByText('snapshot failed: connection refused')).toBeTruthy();

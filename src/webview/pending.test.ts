@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import type { WebviewIntentBody } from '../shared/protocol.ts';
-import { createPendingTracker, IntentTimeout, PENDING_TIMEOUT_MS } from './pending.ts';
+import {
+  createPendingTracker,
+  IntentTimeout,
+  PENDING_TIMEOUT_MS,
+  WORKING_TIMEOUT_MS,
+} from './pending.ts';
 
 /** A tracker whose clock and channel are the test's, so nothing here waits on real time. */
 function harness() {
   const posted: (WebviewIntentBody & { id: string })[] = [];
   const timers = new Map<number, () => void>();
+  const delays: number[] = [];
   let nextTimer = 1;
   let nextId = 1;
   const tracker = createPendingTracker({
     post: msg => posted.push(msg),
     mintId: () => `id-${nextId++}`,
-    schedule: fn => {
+    schedule: (fn, ms) => {
       const handle = nextTimer++;
       timers.set(handle, fn);
+      delays.push(ms);
       return handle;
     },
     cancel: handle => timers.delete(handle as number),
@@ -26,6 +33,7 @@ function harness() {
       for (const fn of [...timers.values()]) fn();
     },
     liveTimers: () => timers.size,
+    delays,
   };
 }
 
@@ -109,5 +117,15 @@ describe('pending intent tracker', () => {
     const h = harness();
     void h.tracker.send({ type: 'boot' });
     expect(h.tracker.accept({ type: 'confirmed', id: 'from-another-window' })).toBe(false);
+  });
+
+  it('swaps the 35s clock for the long one once the host says it has the intent', async () => {
+    const h = harness();
+    const done = h.tracker.send({ type: 'boot' });
+    expect(h.tracker.accept({ type: 'intentReceived', id: 'id-1' })).toBe(true);
+    expect(h.liveTimers()).toBe(1);
+    expect(h.delays).toEqual([PENDING_TIMEOUT_MS, WORKING_TIMEOUT_MS]);
+    h.elapse();
+    await expect(done).rejects.toThrow('has not finished it within 5 min');
   });
 });

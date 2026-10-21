@@ -894,6 +894,12 @@ export type HostMessage =
   | { type: 'intentFailed'; id: string; message: string; taskGone?: true }
   | { type: 'intentSettled'; id: string }
   /**
+   * THE HOST HAS INTENT `id` AND IS WORKING IT. NOT an ack: the outcome still follows. Posted
+   * before the write, so the webview's 35s "no answer" clock measures the host being there at all,
+   * not how long a write, a board read or a modal the user is reading takes.
+   */
+  | { type: 'intentReceived'; id: string }
+  /**
    * THE USER PICKED THE CONFIRM LABEL — intent `id` is greenlit, and the webview may paint its
    * optimistic effect now, while the write streams in behind it.
    *

@@ -11,14 +11,27 @@ import type { HostMessage, WebviewIntentBody } from '../shared/protocol.ts';
  * Kept free of `vscode` and of Vue so it can be tested as what it is: a correlation table.
  */
 
-/** Nothing may stay pending forever. The tracker's own `step` budget is 30s (see the host's
- *  `runGuide` calls); past that the answer is not coming and the caller has to un-stick its UI. */
+/** How long the host has to say it HAS the intent (`intentReceived`). Past this it is not there:
+ *  the caller has to un-stick its UI. A late answer is still honoured (`onLate`). */
 export const PENDING_TIMEOUT_MS = 35_000;
 
+/** Nothing may stay pending forever, received or not. Once received, the ack waits for the write
+ *  (30s, some `runGuide` calls 60s or 120s), the board read after it and any modal the intent
+ *  opens — this is only the floor for a host promise that never ends. */
+export const WORKING_TIMEOUT_MS = 5 * 60_000;
+
 export class IntentTimeout extends Error {
-  constructor(readonly intent: string) {
+  constructor(
+    readonly intent: string,
+    /** The id the host echoes — a late answer to it retires this timeout. */
+    readonly id: string,
+    /** Set: the host had the intent and did not finish it; unset: it never said it had it. */
+    received = false,
+  ) {
     super(
-      `no answer from the extension host within ${Math.round(PENDING_TIMEOUT_MS / 1000)}s`,
+      received
+        ? `the extension host has not finished it within ${Math.round(WORKING_TIMEOUT_MS / 60_000)} min`
+        : `no answer from the extension host within ${Math.round(PENDING_TIMEOUT_MS / 1000)}s`,
     );
   }
 }
@@ -51,6 +64,8 @@ export interface TrackerOptions {
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
   onChange?: () => void;
+  /** The host answered intent `id` after it timed out. `err` set = it refused. */
+  onLate?: (id: string, err?: Error) => void;
 }
 
 export function createPendingTracker(opts: TrackerOptions): PendingTracker {
@@ -63,16 +78,30 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
   const mintId = opts.mintId ?? (() => crypto.randomUUID());
   const waiting = new Map<
     string,
-    { reject: (err: Error) => void; resolve: () => void; timer: unknown; onConfirm?: () => void }
+    {
+      reject: (err: Error) => void;
+      resolve: () => void;
+      timer: unknown;
+      intent: string;
+      onConfirm?: () => void;
+    }
   >();
+  /** Ids settled as `IntentTimeout`: the host may still answer them, and that answer retires the
+   *  "No answer yet" the timeout put up. */
+  const timedOut = new Set<string>();
 
   const settle = (id: string, err?: Error): boolean => {
     const entry = waiting.get(id);
+    if (!entry && timedOut.delete(id)) {
+      opts.onLate?.(id, err);
+      return true;
+    }
     // An ack for an id we are not waiting on is not an error: a reload, a second board surface or
     // a duplicate frame can all produce one, and there is nothing to correct.
     if (!entry) return false;
     waiting.delete(id);
     cancel(entry.timer);
+    if (err instanceof IntentTimeout) timedOut.add(id);
     if (err) entry.reject(err);
     else entry.resolve();
     opts.onChange?.();
@@ -88,14 +117,25 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
     return true;
   };
 
+  /** The host has the intent: the 35s "is it there" clock gives way to the long one. */
+  const received = (id: string): boolean => {
+    const entry = waiting.get(id);
+    if (!entry) return false;
+    cancel(entry.timer);
+    entry.timer = schedule(() => {
+      settle(id, new IntentTimeout(entry.intent, id, true));
+    }, WORKING_TIMEOUT_MS);
+    return true;
+  };
+
   return {
     send: (intent: WebviewIntentBody, hooks?: PendingHooks): Promise<void> => {
       const id = mintId();
       return new Promise<void>((resolve, reject) => {
         const timer = schedule(() => {
-          settle(id, new IntentTimeout(intent.type));
+          settle(id, new IntentTimeout(intent.type, id));
         }, PENDING_TIMEOUT_MS);
-        waiting.set(id, { resolve, reject, timer, onConfirm: hooks?.onConfirm });
+        waiting.set(id, { resolve, reject, timer, intent: intent.type, onConfirm: hooks?.onConfirm });
         opts.onChange?.();
         // Posting LAST: a host that answers synchronously (or a fake that does, in a test) must
         // find the entry already registered, or its ack is dropped as unknown.
@@ -107,6 +147,7 @@ export function createPendingTracker(opts: TrackerOptions): PendingTracker {
       if (msg.type === 'intentFailed')
         return settle(msg.id, msg.taskGone ? new TaskGone(msg.message) : new Error(msg.message));
       if (msg.type === 'confirmed') return confirm(msg.id);
+      if (msg.type === 'intentReceived') return received(msg.id);
       return false;
     },
     pendingCount: () => waiting.size,

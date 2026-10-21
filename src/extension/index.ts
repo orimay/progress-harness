@@ -1362,6 +1362,7 @@ async function handleIntent(
   sender: vscode.Webview,
   msg: WebviewIntent,
 ): Promise<void> {
+  if (msg.id) post(sender, { type: 'intentReceived', id: msg.id });
   try {
     await runIntent(context, sender, withEditorSelection(msg, editorSelection));
     if (msg.id) post(sender, { type: 'intentSettled', id: msg.id });

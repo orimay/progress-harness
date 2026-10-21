@@ -18,7 +18,7 @@ const frameHandler = app.slice(
 
 describe('the refusal banner', () => {
   it('is fed by intent failures into its own ref', () => {
-    expect(app).toMatch(/onIntentFailure\(\(message, unanswered\) => \{\s*refusal\.value = message;/);
+    expect(app).toMatch(/onIntentFailure\(\(message, unanswered, id\) => \{[^}]*refusal\.value = message;/);
   });
 
   it('is not cleared by a snapshot or patch frame', () => {

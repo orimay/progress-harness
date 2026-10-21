@@ -8,7 +8,7 @@
   import { acceptMedia } from './attachment-media';
   import { applyFrame, board, send } from './board-store';
   import { boardReady, NOT_READ_TITLE, settingsReady } from './boot';
-  import { acceptHostMessage, onIntentFailure } from './bridge';
+  import { acceptHostMessage, onIntentFailure, onLateSettle } from './bridge';
   import AllTasksTab from './components/AllTasksTab.vue';
   import AnswersTab from './components/AnswersTab.vue';
   import BoardTab from './components/BoardTab.vue';
@@ -90,19 +90,29 @@
   const refusal = ref<null | string>(null);
   // The refusal is really a missing answer: the banner must not blame the tracker for it.
   const refusalUnanswered = ref(false);
+  /** The timed-out intents behind "No answer yet"; their late acks retire it. */
+  const unansweredIds = new Set<string>();
   const displayError = computed(() => snapshot.value.error ?? liveError.value ?? refusal.value);
   const dismissError = () => {
     liveError.value = null;
     refusal.value = null;
     refusalUnanswered.value = false;
+    unansweredIds.clear();
   };
 
   onMounted(() => {
     // A refusal that no caller is awaiting still has to be seen: the host answers a tracked intent
     // with `intentFailed` instead of the old `error` frame, so the banner is fed from here.
-    onIntentFailure((message, unanswered) => {
+    onIntentFailure((message, unanswered, id) => {
+      if (!unanswered) unansweredIds.clear();
+      if (id) unansweredIds.add(id);
       refusal.value = message;
       refusalUnanswered.value = unanswered;
+    });
+    // "No answer yet" was wrong once the answer comes: retire it when every write behind it landed.
+    onLateSettle(id => {
+      if (unansweredIds.delete(id) && unansweredIds.size === 0 && refusalUnanswered.value)
+        dismissError();
     });
     window.addEventListener('message', (ev: MessageEvent<HostMessage>) => {
       acceptHostMessage(ev.data);

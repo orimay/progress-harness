@@ -9,12 +9,21 @@ declare const acquireVsCodeApi: () => {
 const vscode = acquireVsCodeApi();
 
 /** `unanswered`: no answer came at all (`IntentTimeout`) — not a refusal, and nothing about the
- *  tracker's health is known from it. */
-const failureListeners = new Set<(message: string, unanswered: boolean) => void>();
+ *  tracker's health is known from it. `id`: the timed-out intent, for `onLateSettle` to match. */
+type FailureListener = (message: string, unanswered: boolean, id?: string) => void;
+const failureListeners = new Set<FailureListener>();
+
+const lateListeners = new Set<(id: string) => void>();
 
 const tracker = createPendingTracker({
   post: msg => {
     vscode.postMessage(plain(msg));
+  },
+  // A late refusal is a real refusal: it goes to the banner like any other. A late `taskGone` is
+  // not one (see `reportIntentFailure`), so it retires the timeout like a landed write.
+  onLate: (id, err) => {
+    if (err && !(err instanceof TaskGone)) reportIntentFailure(err);
+    else for (const listener of lateListeners) listener(id);
   },
 });
 
@@ -42,8 +51,8 @@ export function reportIntentFailure(err: unknown): void {
   // The tracker is fine; the row was stale, and the re-read the host sends removes it.
   if (err instanceof TaskGone) return;
   const message = err instanceof Error ? err.message : String(err);
-  const unanswered = err instanceof IntentTimeout;
-  for (const listener of failureListeners) listener(message, unanswered);
+  const timedOut = err instanceof IntentTimeout ? err : null;
+  for (const listener of failureListeners) listener(message, !!timedOut, timedOut?.id);
 }
 
 /** Feed EVERY host message here so acks settle their promises. Non-ack frames are ignored. */
@@ -56,6 +65,11 @@ export function pendingCount(): number {
   return tracker.pendingCount();
 }
 
-export function onIntentFailure(listener: (message: string, unanswered: boolean) => void): void {
+export function onIntentFailure(listener: FailureListener): void {
   failureListeners.add(listener);
+}
+
+/** Intent `id` timed out and was answered after all — the write landed. */
+export function onLateSettle(listener: (id: string) => void): void {
+  lateListeners.add(listener);
 }
