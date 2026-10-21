@@ -124,7 +124,9 @@ def sources(lines):
                     else:
                         fresh[label] += len(cc or "") / 4
                     text = cc if isinstance(cc, str) else "".join(x.get("text", "") for x in cc or [])
-                    stopped = stopped or "NOT complete yet — user end rules first." in text
+                    # Only a complete call is refused for end rules; reading usage.py prints the phrase too.
+                    stopped = stopped or (label == "guide complete"
+                                          and "NOT complete yet — user end rules first." in text)
                     if label == "guide start" and "✓ started " in text:
                         unit["start pages"] += 1
                         unit["start page chars"] += len(text)
