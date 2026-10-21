@@ -33,6 +33,12 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).not.toContain('600000');
   });
 
+  it('says the harness logs a growing background log, so a slice needs no progress call', () => {
+    expect(rule).toContain('Harness reads that log itself');
+    expect(rule).toContain('No progress log per slice');
+    expect(rule).not.toContain('in same message as each slice');
+  });
+
   it('says Monitor is not a worker tool', () => {
     expect(rule).toContain('Monitor is NOT available');
   });

@@ -10994,6 +10994,14 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
       'not logged: that is a harness event (a board switch or folder tab), not work done on the task.',
       'Log work done, a [finding] or a [decision] instead.',
     );
+  // The harness's own line (a background command's output, `agent-runtime.ts` `onBackground`).
+  // It is not the holder: the change notice and the moment rules stay for the worker.
+  if (CLI.caller === 'host') {
+    const entry = `[${new Date().toISOString()}] [harness] ${state.text.trim()}`;
+    await appendWorkLog(db, task.id, entry);
+    console.log(clampVerdict(`✓ logged progress on ${sid} "${orderText(task)}": ${entry}`));
+    return 0;
+  }
   // `progress` is the page a worker calls after every chunk of work, and under the VS Code harness
   // no push hook delivers the change notice — so this is where context another lane added mid-run
   // reaches the holder, instead of at `complete`'s refusal. The triage lane never holds the task,

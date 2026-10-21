@@ -95,9 +95,33 @@ export function contextOfTranscript(jsonl: string): number | undefined {
   return latest;
 }
 
+interface ToolPart {
+  type?: string;
+  id?: string;
+  name?: string;
+  input?: { command?: string };
+  tool_use_id?: string;
+  content?: unknown;
+}
+
+/** The result Bash gives a command it moved to the background (run_in_background, or the 10-min
+ *  cap): `Command running in background with ID: b1. Output is being written to: <path>. You …` */
+const BACKGROUNDED = /Output is being written to: (\S+?)\.?(?:\s|$)/;
+
+/** A shell job the worker started itself, as the brief shows it: `<cmd> > <file> 2>&1 & echo $!`.
+ *  A lone `&`, not `&&`. */
+const SHELL_JOB = />\s*(\S+)\s+2>&1\s*&(?!&)/;
+
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return (content as { text?: unknown }[]).map(c => (typeof c.text === 'string' ? c.text : '')).join('\n');
+}
+
 /**
  * The tool calls a chunk of a claude transcript opens and closes: each `tool_use` with the time its
- * turn was written, each `tool_result` by the id it answers. Lines that do not parse are skipped.
+ * turn was written, each `tool_result` by the id it answers, and the output file of each command
+ * left running in the background. Lines that do not parse are skipped.
  */
 export function toolCallsOfTranscript(jsonl: string): ToolCalls {
   const calls: ToolCalls = { opened: [], closed: [] };
@@ -111,11 +135,17 @@ export function toolCallsOfTranscript(jsonl: string): ToolCalls {
       const content = entry.message?.content;
       if (!Array.isArray(content)) continue;
       const at = Date.parse(entry.timestamp ?? '');
-      for (const part of content as { type?: string; id?: string; tool_use_id?: string }[]) {
+      for (const part of content as ToolPart[]) {
         if (part.type === 'tool_use' && part.id) {
           calls.opened.push({ id: part.id, at: Number.isNaN(at) ? Date.now() : at });
+          const job = part.name === 'Bash' ? SHELL_JOB.exec(part.input?.command ?? '') : null;
+          if (job) (calls.outputs ??= []).push(job[1]);
         }
-        if (part.type === 'tool_result' && part.tool_use_id) calls.closed.push(part.tool_use_id);
+        if (part.type === 'tool_result' && part.tool_use_id) {
+          calls.closed.push(part.tool_use_id);
+          const moved = BACKGROUNDED.exec(resultText(part.content));
+          if (moved) (calls.outputs ??= []).push(moved[1]);
+        }
       }
     } catch {
       /* a line still being written */

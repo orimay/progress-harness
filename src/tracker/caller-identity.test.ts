@@ -185,3 +185,37 @@ describe('the caller is the process, not a payload field', () => {
     expect(await listDeferred(db)).toHaveLength(0);
   });
 });
+
+// The harness logs a background command's output to the task it serves (agent-runtime.ts
+// `onBackground`). That line is the harness's, and it must not take the worker's mail.
+describe('a progress line the host writes', () => {
+  let db: Surreal;
+
+  beforeEach(async () => {
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+  });
+
+  it('is marked as the harness in the work log', async () => {
+    const task = await seedTask(db);
+    const res = await step(db, 'host', { page: 'progress', task: shortId(task.id), text: 'suite at 42%' });
+    expect(res.code).toBe(0);
+    const row = await readTask(db, task);
+    expect(row.work_log?.at(-1)).toMatch(/^\[[^\]]+\] \[harness\] suite at 42%$/);
+  });
+
+  it('leaves the change notice for the worker that holds the task', async () => {
+    const task = await seedTask(db);
+    await step(db, 'supervisor', { page: 'enrich', task: shortId(task.id), note: 'run the e2e suite too' });
+    const host = await step(db, 'host', { page: 'progress', task: shortId(task.id), text: 'suite at 42%' });
+    expect(host.out).not.toContain('CHANGED WHILE YOU WORKED IT');
+    const worker = await step(db, 'agent', { page: 'progress', task: shortId(task.id), text: 'fixed the probe' });
+    expect(worker.out).toContain('CHANGED WHILE YOU WORKED IT');
+    expect(worker.out).toContain('run the e2e suite too');
+  });
+});

@@ -125,6 +125,22 @@ export interface WorkerBrief {
    * and, when the stream goes quiet, say THAT instead.
    */
   onStep?: (step: StepObservation) => void;
+  /**
+   * Called while a command the worker left running in the background keeps writing its output
+   * file: once when the file is first seen growing, then at most every `BACKGROUND_REPORT_MS`.
+   * The host logs it to the task, so the board and a resume can see the command is still going.
+   */
+  onBackground?: (report: BackgroundReport) => void;
+}
+
+/** What a background command's output file shows, for `WorkerBrief.onBackground`. */
+export interface BackgroundReport {
+  path: string;
+  bytes: number;
+  /** The last non-empty line, ANSI codes and carriage-return redraws removed. */
+  lastLine: string;
+  /** The last `NN%` the tail of the file shows, when it shows one. */
+  percent?: number;
 }
 
 /** One `guide step` call, as the tee'd step log records it. */
@@ -207,6 +223,12 @@ const MAX_RECHECK_MS = 1_800_000;
  *  command, plus a minute for the result to reach the transcript. A worker inside its own test run
  *  is waiting, not wedged; audit 2026-10-21 found every judge ruling in 10 hours was on one. */
 const LIVE_CALL_MS = 660_000;
+
+/** How often a background command's output file is looked at. A `stat` and a 4 KB read. */
+const BACKGROUND_POLL_MS = 2_000;
+
+/** How often a growing background command is reported to the task, after its first report. */
+const BACKGROUND_REPORT_MS = 240_000;
 
 /** How much of the worker's stdout the supervisor is handed. Enough to read what it was doing. */
 const STDOUT_TAIL = 8_000;
@@ -471,7 +493,7 @@ export function planWorker(
  *  `WorkerBrief`, for `adoptWorker`. */
 export type WorkerWatch = Pick<
   WorkerBrief,
-  'idleMs' | 'onChunk' | 'onSilence' | 'onStep'
+  'idleMs' | 'onChunk' | 'onSilence' | 'onStep' | 'onBackground'
 >;
 
 /** How often an adopted worker's pid is checked: it is not our child, so no `exit` event comes. */
@@ -594,10 +616,15 @@ function watchRun(
   // Tool calls the transcript shows started and not yet answered, by id → when they started.
   const openCalls = new Map<string, number>();
   const inLiveCall = () => [...openCalls.values()].some(at => Date.now() - at < LIVE_CALL_MS);
+  // Output files of commands left running in the background, with the size last seen. A file that
+  // grows is a command still working, so the worker waiting on it is not judged.
+  const outputs = new Map<string, { bytes: number; reportedAt: number }>();
+  let outputGrewAt = 0;
   const timer = setInterval(() => {
     if (judging || settled) return;
     if (Date.now() - lastBeat < quietWindow) return;
     if (inLiveCall()) return;
+    if (Date.now() - outputGrewAt < 2 * BACKGROUND_POLL_MS) return;
     const pid = run.pid();
     if (!pid) return;
     judging = true;
@@ -750,6 +777,10 @@ function watchRun(
     for (const { id, at } of calls?.opened ?? []) openCalls.set(id, at);
     // A command that returns ends a wait, so silence is counted from its return, not from before it.
     for (const id of calls?.closed ?? []) if (openCalls.delete(id)) beat();
+    for (const file of calls?.outputs ?? []) {
+      const path = isAbsolute(file) ? file : join(run.cwd, file);
+      if (!outputs.has(path)) outputs.set(path, { bytes: 0, reportedAt: 0 });
+    }
     const tokens = contextOf?.(text.slice(0, cut));
     if (tokens === undefined || tokens === contextTokens) return;
     contextTokens = tokens;
@@ -792,6 +823,19 @@ function watchRun(
     }
   });
   const meterTimer = setInterval(() => void meter(), CONTEXT_POLL_MS);
+  const watchOutputs = serial(async () => {
+    for (const [path, seen] of outputs) {
+      const tail = await readOutputTail(path);
+      if (!tail || tail.bytes === seen.bytes) continue;
+      seen.bytes = tail.bytes;
+      outputGrewAt = Date.now();
+      beat();
+      if (Date.now() - seen.reportedAt < BACKGROUND_REPORT_MS) continue;
+      seen.reportedAt = Date.now();
+      run.onBackground?.({ path, ...tail });
+    }
+  });
+  const outputsTimer = setInterval(() => void watchOutputs(), BACKGROUND_POLL_MS);
   // Everything the worker started, sampled while it runs, so what outlives it can be stopped when
   // the run ends — see `run-descendants.ts`.
   const descendants = new RunDescendants();
@@ -819,6 +863,7 @@ function watchRun(
     clearInterval(outputTimer);
     clearInterval(meterTimer);
     clearInterval(descendantTimer);
+    clearInterval(outputsTimer);
     if (laneBeats.get(run.role) === beat) laneBeats.delete(run.role);
     void settle(patch, note);
   };
@@ -1313,6 +1358,28 @@ function tailFile(file: string): () => Promise<string> {
 }
 
 /** `fn`, with each call starting only once the previous one has settled. */
+/** The size of a background command's output file and what its tail shows; undefined when it
+ *  cannot be read (not created yet, or removed). */
+async function readOutputTail(path: string): Promise<Omit<BackgroundReport, 'path'> | undefined> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+    const { size } = await handle.stat();
+    const length = Math.min(size, 4_096);
+    const buf = Buffer.alloc(length);
+    await handle.read(buf, 0, length, size - length);
+    // oxlint-disable-next-line no-control-regex -- ANSI escapes are what is being removed.
+    const text = buf.toString('utf8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    const lastLine = text.split(/[\r\n]+/).map(l => l.trim()).filter(Boolean).at(-1) ?? '';
+    const percents = [...text.matchAll(/(\d{1,3}(?:\.\d+)?)\s?%/g)].map(m => Number(m[1])).filter(n => n <= 100);
+    return { bytes: size, lastLine, ...(percents.length ? { percent: percents.at(-1) } : {}) };
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
 function serial<T>(fn: () => Promise<T>): () => Promise<T> {
   let last: Promise<unknown> = Promise.resolve();
   return () => {

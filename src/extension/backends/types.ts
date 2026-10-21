@@ -131,6 +131,8 @@ export interface CapReset {
 export interface ToolCalls {
   opened: { id: string; at: number }[];
   closed: string[];
+  /** Output files of commands left running in the background, which the harness watches. */
+  outputs?: string[];
 }
 
 export interface AgentBackend {

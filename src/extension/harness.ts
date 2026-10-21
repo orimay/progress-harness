@@ -6,6 +6,7 @@ import { onStop, type StopInput } from '../engine/engine.ts';
 import { type HubAccount, servicesLine } from './mcp-hub.ts';
 import {
   adoptWorker,
+  type BackgroundReport,
   planWorker,
   readSpawnRecord,
   type SilenceReport,
@@ -443,6 +444,7 @@ export async function runWorker(
     agent: `worker-${role}`,
     idleMs,
     onSilence: ctx.onSilence,
+    onBackground: backgroundLogger(ctx, role, taskId),
     onStep: step => {
       ctx.onUpdate?.({
         agent: `worker-${role}`,
@@ -495,6 +497,7 @@ export async function runAdoptedWorker(
   const run = adopt(claim, {
     idleMs: ctx.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS,
     onSilence: ctx.onSilence,
+    onBackground: backgroundLogger(ctx, role, taskId),
     onStep: step =>
       ctx.onUpdate?.({
         agent: `worker-${role}`,
@@ -567,6 +570,31 @@ async function reportedResult(
     code: out.code,
     ...(out.limit ? { limit: out.limit } : {}),
     durationMs: out.durationMs,
+  };
+}
+
+/**
+ * Logs a command the worker left running in the background to the task it serves, so the work log
+ * shows the command is still going (USER, 2026-10-21: "updating the progress that hey, it's still
+ * running, test 42% complete"). Triage serves a message, not a task: nothing to log to.
+ */
+function backgroundLogger(
+  ctx: HarnessContext,
+  role: WorkerRole,
+  taskId: string | undefined,
+): ((report: BackgroundReport) => void) | undefined {
+  if (role === 'triage' || !taskId) return undefined;
+  return report => {
+    const line = report.lastLine.replaceAll('`', "'").slice(0, 200);
+    const text =
+      `Background command still running: \`${report.path}\`, ${Math.round(report.bytes / 1024)} KB of output` +
+      (report.percent === undefined ? '' : `, ${report.percent}%`) +
+      (line ? `. Last line: \`${line}\`` : '');
+    void runGuide(['step', JSON.stringify({ page: 'progress', task: taskId, text })], {
+      root: ctx.projectRoot,
+      timeoutMs: 30_000,
+      caller: 'host',
+    }).catch(() => undefined);
   };
 }
 
@@ -857,7 +885,7 @@ async function briefText(
     'CACHE LIVES 5 MIN: turn coming 5+ min after previous one rewrites whole context, ~12x cost of cache read. No Bash call over 4 min. ' +
     'Command may pass 4 min (suite, build, repeat-run loop)? Start it with shell `&`: `<cmd> > /tmp/<name>.log 2>&1 & echo $!`. ' +
     'Then wait in slices, ONE Bash call per slice: `timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/<name>.log` — repeat until job is gone. ' +
-    'Send progress log (what log shows: tests done, first failure) in same message as each slice. ' +
+    'Harness reads that log itself: logs its progress to task (last line, %) and keeps supervisor off while log grows. No progress log per slice; log only what you learn ([finding] first failure). ' +
     'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**
