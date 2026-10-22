@@ -263,7 +263,8 @@ for f in files:
         s["kind"] = "sdk-other"
     else:
         s["kind"] = "interactive"
-    task = re.search(r"\((task:[a-z0-9]+)\)", b)
+    # TASK briefs carry "(task:<id>)"; VALIDATE briefs open "task task:<id> is ...".
+    task = re.search(r"\((task:[a-z0-9]+)\)", b) or re.search(r"\btask (task:[a-z0-9]+)", b)
     s["task"] = task.group(1) if task else None
     s["folder"] = os.path.basename(os.path.dirname(f)).rsplit("-Projects-private-", 1)[-1]
     if show_sources and s["kind"].startswith("harness:"):

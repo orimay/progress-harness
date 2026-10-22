@@ -283,6 +283,17 @@ describe('a validator verdict naming commands absent from its check', () => {
     expect((await readTask(db, task)).state).toBe('validating');
   });
 
+  // Audit 6guqongt, 2026-10-22: 17 of 46 validator runs needed 2-3 completes. The suggested check
+  // carried prose ('... and storybook X.stories.ts in app/web'), and the retry wrote paths
+  // relative to the shell's cwd (app/web) when the check runs from the project root.
+  it('names the project root as the check cwd and leaves prose out of the suggested check', async () => {
+    const { sid } = await validatingTask(db);
+    const refused = await step(db, absent(sid, CHECK, `${TEST} and storybook Row.stories.ts in app/web`));
+    expect(refused.out).toContain(`runs from project root ${ROOT}`);
+    expect(refused.out).not.toContain(`"check":${JSON.stringify(`${CHECK} && ${TEST} and storybook`).slice(0, -1)}`);
+    expect(refused.out).toContain(`"check":${JSON.stringify(CHECK)}`);
+  });
+
   it('passes when the corrected check is sent', async () => {
     const { task, sid } = await validatingTask(db);
     const passed = await step(db, absent(sid, `${CHECK} && ${TEST}`, TEST));

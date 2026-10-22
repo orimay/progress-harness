@@ -222,6 +222,7 @@ import {
   openMergeCandidates,
   outrankingLeaf,
   type PickExplanation,
+  getTask,
   prioritizeTask,
   type PriorityPlacement,
   PriorityPlacementError,
@@ -2407,6 +2408,7 @@ async function renderTriagePage(
     console.log(
       'Add "acs": ["<AC 1>", "<AC 2>", ...] — list all ACs at once. Then resolve each one-at-a-time.',
     );
+    console.log('"acs" call = ACs only, no "task" object: the reply then asks how to resolve each AC.');
     console.log(
       'If zero work from this message, send: {"page":"triage","message":"<id>","acs":[],"no_work":true,"reason":"<why>"}',
     );
@@ -7546,6 +7548,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
           ? `Rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with \`&&\`. Real commands? re-send with "check":${JSON.stringify(fixed)}
 `
           : '') +
+          // Audit 6guqongt, 2026-10-22: retries wrote paths relative to the validator's shell cwd.
+          `"check" runs from project root ${stepProjectRoot()}, not your shell's cwd: paths relative to root, another dir = \`cd <dir> && <cmd>\`.
+` +
           `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
 ` +
           `Fact on disk (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof: \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question.
@@ -12157,11 +12162,19 @@ async function runSkills(db: Surreal, state: StepState): Promise<number> {
   if (state.fileTagTask) {
     const count = (await listSkills(db)).filter(r => !r.tags).length;
     const open = await openTaggingTask(db);
+    // Ranked first: lanes find skills by tag, so every task served before it works blind. Audit
+    // 6guqongt, 2026-10-22: unranked, it sat behind the UI tasks that needed its skills.
+    const tagFirst = async (id: RecordId<'task'>) => {
+      if ((await getTask(db, id))?.priority === undefined)
+        await prioritizeTask(db, id, { first: true }, 'untagged skills stay hidden from every lane until this lands');
+    };
     if (count === 0 || open) {
+      if (count && open) await tagFirst(open as RecordId<'task'>);
       console.log(JSON.stringify({ task: count && open ? shortId(open) : null }));
       return 0;
     }
     const created = await insertTask(db, { ...taggingTask(count), state: 'open', tags: [TAGGING_TASK_TAG] });
+    await tagFirst(created.id);
     console.log(JSON.stringify({ task: shortId(created.id) }));
     return 0;
   }

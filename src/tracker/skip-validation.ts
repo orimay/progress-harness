@@ -96,6 +96,16 @@ function andParts(cmd: string): string[] {
 }
 
 /**
+ * A `checked` piece written as a sentence, not a command: a bare `and`, or a closing `in <dir>`.
+ * Audit 6guqongt, 2026-10-22: '... InputTime and storybook InputTime.stories.ts in app/web' was
+ * spliced into the suggested check, which then failed.
+ */
+function isProse(part: string): boolean {
+  const bare = part.replace(/'[^']*'|"[^"]*"/g, "''");
+  return /\sand\s/.test(bare) || /\sin\s+\S+$/.test(bare);
+}
+
+/**
  * The `check` that would prove every `checked`: `ran`, then each `&&` piece of them not already a
  * branch of it, once, chained with `&&`. Task upxvxm12: validators told only "is not a command
  * that ran" retried up to 4 times; this is the line they can copy.
@@ -104,6 +114,7 @@ export function correctedCheck(checked: string[], ran: string): string {
   const have = new Set(branchKeys(ran));
   const parts = ran.trim() === '' ? [] : [ran.trim()];
   for (const part of checked.flatMap(andParts)) {
+    if (isProse(part)) continue;
     const keys = branchKeys(part);
     if (keys.length === 0 || keys.every(k => have.has(k))) continue;
     keys.forEach(k => have.add(k));

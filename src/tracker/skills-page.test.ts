@@ -2,6 +2,8 @@ import type { Surreal } from 'surrealdb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
+import { insertTask } from './db/tasks.ts';
+import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
 /** The `skills` page, driven the way the host and a lane call it. */
@@ -128,5 +130,29 @@ describe('skills page', () => {
     });
     await step(db, { page: 'skills', catalog: [{ name: 'init', hash: 'v1:init', description: '' }] });
     expect((await step(db, { page: 'skills', all: true })).out).toContain('Write CLAUDE.md.');
+  });
+});
+
+describe('tagging task', () => {
+  let db: Surreal;
+  beforeEach(async () => {
+    ({ db } = await createMemDb());
+  });
+  afterEach(async () => {
+    await db.close();
+  });
+
+  // Audit 6guqongt, 2026-10-22: in another project the tagging task sat unranked behind the
+  // UI tasks that needed its skills; 64 of 67 briefs listed focus-design-system as untagged.
+  it('ranks the tagging task first, and ranks an open one filed before this rule', async () => {
+    const ui = await insertTask(db, { title: 'ui work', summary: 'ui work', verify: 'done', state: 'open' }, { embedding: new Array<number>(384).fill(0) });
+    await step(db, { page: 'prioritize', task: shortId(ui.id) });
+    await step(db, { page: 'skills', catalog: CATALOG });
+    const { task } = JSON.parse((await step(db, { page: 'skills', fileTagTask: true })).out) as { task: string };
+    expect((await step(db, { page: "next" })).out).toContain(task);
+
+    await db.query('UPDATE task SET priority = NONE WHERE id != $ui', { ui: ui.id });
+    await step(db, { page: 'skills', fileTagTask: true });
+    expect((await step(db, { page: "next" })).out).toContain(task);
   });
 });

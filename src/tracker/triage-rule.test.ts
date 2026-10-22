@@ -190,6 +190,14 @@ describe('the all-work trigger tag (heczd4c1ch7s5a7hnla7)', () => {
   });
 });
 
+// Audit 6guqongt, 2026-10-22: 5 triage runs sent "acs" with a "task" object in one call and were refused.
+describe('the ACs-first triage step', () => {
+  it('says the "acs" call carries no task object', async () => {
+    const page = await step({ page: 'triage', message: msgSid, role: 'triage' });
+    expect(page.out).toContain('"acs" call = ACs only, no "task" object');
+  });
+});
+
 describe('guidance the user wrote on the Harness Guidance tab', () => {
   it('asks the worker to split it into entries itself, with the tags the index carries', async () => {
     await addTopicEntry(db, { tags: ['test', 'ci'], text: 'Tests run in CI\nEvery suite runs on each push.' });
