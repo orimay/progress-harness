@@ -39,6 +39,17 @@ import type { ActivityEvent, ActivityLane, ActivityKind, BoardTaskLogEntry, Work
  */
 const MAX_EVENTS = 300;
 
+/** What a lane line says about the lane: a worker starting, or the lane waiting (capped, held, queued). */
+export type FeedPhase = 'start' | 'wait';
+
+/** A start a wait follows within this long is a worker the wait stopped before it ran. */
+const START_RETRACT_MS = 60_000;
+
+/** A wait line with its countdowns ("in 14h 17m", "in 3s") taken out — the same wait however long is left. */
+function waitKey(text: string): string {
+  return text.replace(/\bin \d+[smhd](?: \d+[smhd])*/g, 'in …');
+}
+
 /**
  * A `work_log` entry as the tracker stores it: `[<ISO stamp>] <text>`, where the text may itself be
  * prefixed `[finding]` or `[decision]` (the brief asks for exactly those two markers). Anything that
@@ -69,6 +80,7 @@ export interface ActivityFeed {
     lane?: ActivityLane;
     taskId?: string;
     at?: string;
+    phase?: FeedPhase;
   }) => void;
   foldWorkLog: (
     rows: { taskId: string; entries: string[] }[],
@@ -110,26 +122,65 @@ export function createActivityFeed(): ActivityFeed {
   /** Monotonic, so two events stamped in the same millisecond still have distinct keys. */
   let seq = 0;
 
-  function push(event: Omit<ActivityEvent, 'id'>): void {
-    events.push({ ...event, id: `e${++seq}` });
-    if (events.length > MAX_EVENTS) events = events.slice(-MAX_EVENTS);
+  /** The `phase` a lane line was recorded with, by event id — see `record`. */
+  const phases = new Map<string, FeedPhase>();
+
+  function push(event: Omit<ActivityEvent, 'id'>, id = `e${++seq}`): void {
+    events.push({ ...event, id });
+    if (events.length > MAX_EVENTS) {
+      for (const gone of events.slice(0, -MAX_EVENTS)) phases.delete(gone.id);
+      events = events.slice(-MAX_EVENTS);
+    }
   }
 
-  /** Record one thing the host itself observed. Stamped now — this is the moment it happened. */
+  /**
+   * Record one thing the host itself observed. Stamped now — this is the moment it happened.
+   *
+   * A CAPPED LANE IS ONE LINE, NOT ONE EVERY 5 MINUTES. A lane held on a cap looks again on a timer,
+   * and each look re-says the same wait with a fresher countdown — and, for the task lane, first
+   * says "task worker on <id>" for a worker the cap stops before it runs. Hours of that buried the
+   * feed. So a `wait` line takes the place of the same wait (countdowns aside) anywhere in its lane's
+   * run of waits, and moves to the top with the new countdown; and a `start` a wait follows at once,
+   * with nothing between, is taken back — that worker never ran. Anything else on the lane (a worker
+   * that did run, its work-log lines, a line with no phase) ends the run, so the next wait is news.
+   */
   function record(event: {
     kind: ActivityKind;
     text: string;
     lane?: ActivityLane;
     taskId?: string;
     at?: string;
+    phase?: FeedPhase;
   }): void {
-    push({
-      at: event.at ?? new Date().toISOString(),
-      kind: event.kind,
-      text: event.text,
-      lane: event.lane,
-      taskId: event.taskId,
-    });
+    const at = event.at ?? new Date().toISOString();
+    let id: string | undefined;
+    if (event.phase === 'wait' && event.lane) {
+      const lane = events.filter(e => e.lane === event.lane);
+      const latest = lane.at(-1);
+      if (
+        latest &&
+        phases.get(latest.id) === 'start' &&
+        Date.parse(at) - Date.parse(latest.at) <= START_RETRACT_MS
+      ) {
+        dropEvent(latest.id);
+        lane.pop();
+      }
+      const key = waitKey(event.text);
+      for (let i = lane.length - 1; i >= 0 && phases.get(lane[i].id) === 'wait'; i--) {
+        if (waitKey(lane[i].text) !== key) continue;
+        id = lane[i].id;
+        dropEvent(id);
+        break;
+      }
+    }
+    id ??= `e${++seq}`;
+    if (event.phase) phases.set(id, event.phase);
+    push({ at, kind: event.kind, text: event.text, lane: event.lane, taskId: event.taskId }, id);
+  }
+
+  function dropEvent(id: string): void {
+    events = events.filter(e => e.id !== id);
+    phases.delete(id);
   }
 
   /**
@@ -221,6 +272,7 @@ export function createActivityFeed(): ActivityFeed {
    *  and a clean slate for tests. */
   function reset(at?: string): void {
     events = [];
+    phases.clear();
     seenWorkLog.clear();
     foldedTasks.clear();
     sessionStart = at ?? new Date().toISOString();

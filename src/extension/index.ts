@@ -82,7 +82,7 @@ import {
   HISTORY_TASK_CAP,
   resetActivityHistory,
 } from './activity-history.ts';
-import { type ActivityFeed, createActivityFeed } from './activity.ts';
+import { type ActivityFeed, createActivityFeed, type FeedPhase } from './activity.ts';
 import { type AdoptedWorkers, createAdoptedWorkers } from './adopted-workers.ts';
 import { scanExtras } from './agent-extras.ts';
 import { brokerSpec } from './agent-runtime.ts';
@@ -3889,13 +3889,22 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
       log(`triage supervisor [${s.root}]: ${state} — ${detail}`);
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
-      if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'triage', text: detail });
+      if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'triage', text: detail, phase: lanePhase(state) });
       void queueSnapshotPush();
     },
   });
   // Not started when the user's switch is off: the object must exist either way so resuming is a
   // `start()` and not a re-activation.
   if (!s.paused) s.triageSupervisor.start();
+}
+
+/**
+ * How a lane's state change reads in the feed, so a lane looking again on a timer collapses into one
+ * line (`ActivityFeed.record`). `stopped` is the user's own act, never folded into an earlier one.
+ */
+function lanePhase(state: string): FeedPhase | undefined {
+  if (state === 'working') return 'start';
+  return state === 'stopped' ? undefined : 'wait';
 }
 
 /** What the triage lane reads from a run that ended — its own, or one it took over. */
@@ -4041,7 +4050,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
       log(`task supervisor [${s.root}]: ${state} — ${detail}`);
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
-      if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'task', text: detail });
+      if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'task', text: detail, phase: lanePhase(state) });
       // Nothing to serve may mean everything left is deferred: arm the wake for the soonest.
       if (state === 'idle') void tendDeferred(s);
       void queueSnapshotPush();
@@ -4243,7 +4252,7 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
       log(`validate supervisor [${s.root}]: ${state} — ${detail}`);
       // `idle` is the lane saying "nothing to do", which is the one transition nobody watches a
       // feed for; every other one is a real event in the run.
-      if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'validate', text: detail });
+      if (state !== 'idle') s.activity.record({ kind: 'lane', lane: 'validate', text: detail, phase: lanePhase(state) });
       void queueSnapshotPush();
     },
     backlog: async () => {

@@ -146,6 +146,76 @@ describe('the activity feed', () => {
   });
 });
 
+describe('a lane waiting on a cap', () => {
+  const SESSION_START = '2026-10-23T08:00:00.000Z';
+  beforeEach(() => {
+    resetActivity(SESSION_START);
+  });
+
+  const capped = (left: string): string =>
+    `claude:personal is capped until Sat 00:00 (in ${left}), and its next step "OC" is capped as well (until Sat 02:00 (in 2h ${left})) — the lane waits for the reset`;
+  const waiting = (left: string): string =>
+    `2 waiting — none of them can be tried yet, the next comes back in ${left}`;
+  const OC = 'OC is capped until 30 Oct 01:04 (in 160h 16m) — the lane waits for the reset';
+
+  /** One 5-minute cycle as the lanes log it: a start that at once hits the cap, and the validate lane's queue. */
+  const cycle = (minute: number, task: string): void => {
+    const at = (s: number): string => `2026-10-23T08:${String(minute).padStart(2, '0')}:${String(s).padStart(2, '0')}.000Z`;
+    recordActivity({ kind: 'lane', lane: 'task', text: `task worker on task:${task}`, phase: 'start', at: at(0) });
+    recordActivity({ kind: 'lane', lane: 'validate', text: waiting(`${30 - minute}s`), phase: 'wait', at: at(1) });
+    recordActivity({ kind: 'lane', lane: 'task', text: capped(`${60 - minute}m`), phase: 'wait', at: at(1) });
+    recordActivity({ kind: 'lane', lane: 'validate', text: waiting(`${29 - minute}s`), phase: 'wait', at: at(2) });
+    recordActivity({ kind: 'lane', lane: 'validate', text: OC, phase: 'wait', at: at(5) });
+  };
+
+  it('holds one entry per waiting line however many cycles repeat it, countdown updated in place', () => {
+    for (const [minute, task] of [[10, 'aaa'], [15, 'bbb'], [20, 'aaa'], [25, 'bbb']] as const) cycle(minute, task);
+    const task = activityFeed().filter(e => e.lane === 'task');
+    const validate = activityFeed().filter(e => e.lane === 'validate');
+    expect(task.map(e => e.text)).toEqual([capped('35m')]);
+    expect(task[0].at).toBe('2026-10-23T08:25:01.000Z');
+    expect(validate.map(e => e.text)).toEqual([OC, waiting('4s')]);
+  });
+
+  it('names the reset time once per entry', () => {
+    cycle(10, 'aaa');
+    cycle(15, 'aaa');
+    const text = activityFeed().find(e => e.lane === 'task')?.text ?? '';
+    expect(text.match(/Sat 00:00/g)).toHaveLength(1);
+  });
+
+  it('keeps a start that did not hit the cap, and starts a new entry for a cap after real work', () => {
+    cycle(10, 'aaa');
+    recordActivity({ kind: 'lane', lane: 'task', text: 'task worker on task:ccc', phase: 'start', at: '2026-10-23T08:12:00.000Z' });
+    foldWorkLog([{ taskId: 'ccc', entries: ['[2026-10-23T08:13:00.000Z] [task] built it'] }]);
+    recordActivity({ kind: 'lane', lane: 'task', text: capped('40m'), phase: 'wait', at: '2026-10-23T08:30:00.000Z' });
+    expect(activityFeed().filter(e => e.lane === 'task').map(e => e.text)).toEqual([
+      capped('40m'),
+      'built it',
+      'task worker on task:ccc',
+      capped('50m'),
+    ]);
+  });
+
+  it('keeps a start the lane only left minutes later — that worker ran', () => {
+    recordActivity({ kind: 'lane', lane: 'task', text: 'task worker on task:ddd', phase: 'start', at: '2026-10-23T08:10:00.000Z' });
+    recordActivity({ kind: 'lane', lane: 'task', text: capped('40m'), phase: 'wait', at: '2026-10-23T08:30:00.000Z' });
+    expect(activityFeed().map(e => e.text)).toEqual([capped('40m'), 'task worker on task:ddd']);
+  });
+
+  it('never collapses a different wait into an old one', () => {
+    recordActivity({ kind: 'lane', lane: 'task', text: capped('40m'), phase: 'wait', at: '2026-10-23T08:10:00.000Z' });
+    recordActivity({ kind: 'lane', lane: 'task', text: 'claude:work is capped until 19:01 (in 9h) — the lane waits for the reset', phase: 'wait', at: '2026-10-23T08:15:00.000Z' });
+    expect(activityFeed()).toHaveLength(2);
+  });
+
+  it('leaves lines recorded without a phase alone, even identical ones', () => {
+    recordActivity({ kind: 'lane', lane: 'task', text: 'task supervisor stopped', at: '2026-10-23T08:10:00.000Z' });
+    recordActivity({ kind: 'lane', lane: 'task', text: 'task supervisor stopped', at: '2026-10-23T08:15:00.000Z' });
+    expect(activityFeed()).toHaveLength(2);
+  });
+});
+
 describe('tasks finished since this window opened', () => {
   beforeEach(() => {
     resetActivity('2026-09-16T08:00:00.000Z');
