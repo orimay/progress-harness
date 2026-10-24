@@ -74,7 +74,7 @@ describe('a capped look that goes silent', () => {
     const pidFile = `${process.env.TMPDIR ?? '/tmp'}/vision-cap-${process.pid}.pid`;
     const script = pidOf(
       `require('fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));` +
-        `process.stderr.write('level=ERROR message="stream error" error.error="AI_APICallError: Rate limit exceeded. Please try again later."\\n')`,
+        `process.stderr.write('timestamp=2026-09-25T15:58:15.388Z level=ERROR run=08899ae1 message="stream error" error.error="AI_APICallError: Rate limit exceeded. Please try again later."\\n')`,
     );
     const started = Date.now();
     const { err, exit } = await look(script, QUIET_MS);

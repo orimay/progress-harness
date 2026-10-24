@@ -719,7 +719,7 @@ function watchRun(
     const text = errCarry + err;
     errCarry = text.slice(text.lastIndexOf('\n') + 1).slice(-2_000);
     if (limit) return;
-    limit = limitInLog(text);
+    limit = limitInLog(text, undefined, run.backend);
     if (!limit) return;
     log.push(`the account is out of budget — stopped the run: ${limit.raw}`);
     run.kill();

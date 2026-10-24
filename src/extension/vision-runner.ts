@@ -136,7 +136,7 @@ export function visionRunner(opts: VisionSpawn): (prompt: string) => Promise<str
       const readCap = (chunk: string) => {
         const text = carry + chunk;
         carry = text.slice(text.lastIndexOf('\n') + 1).slice(-2_000);
-        limit ??= limitInLog(text);
+        limit ??= limitInLog(text, undefined, opts.profile.backend);
       };
       /** STOP WAITING, DO NOT STOP THE RUN. The child is left alone — killing it would throw away
        *  everything it has looked at and not yet written, which is the exact trade the worker

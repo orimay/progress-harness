@@ -112,6 +112,29 @@ describe('a run whose account runs out is stopped the moment its CLI says so', (
     // A claude CLI's stderr carries no levels: every line of it is read.
     expect(limitInLog('API Error: rate_limit_error')?.kind).toBe('rate');
   });
+
+  // 2026-10-24: an opencode worker's grep of this file echoed the line above onto stderr, and the
+  // harness held the model and killed both live runs. opencode echoes tool output raw between its
+  // `timestamp=… level=…` lines (measured on 1.18.30).
+  it('does not read opencode tool output as a cap', () => {
+    const chunk = [
+      'timestamp=2026-10-24T13:36:15.147Z level=INFO run=3723c3f4 message=loop session.id=ses_e9 step=1',
+      '\u001b[0m$ \u001b[0mgrep -rn "API Error:" src',
+      "src/extension/token-exhaustion-failover.test.ts:113: expect(limitInLog('API Error: rate_limit_error')?.kind).toBe('rate');",
+      'Error: Rate limit exceeded. Please try again later.',
+      'timestamp=2026-10-24T13:36:15.176Z level=WARN run=3723c3f4 message="429 in a tool path" path=/tmp/x',
+      '\u001b[0m',
+    ].join('\n');
+    expect(limitInLog(chunk, undefined, 'opencode')).toBeUndefined();
+  });
+
+  it("reads opencode's own 429 lines as a cap", () => {
+    const tool = 'some tool output line\n';
+    expect(limitInLog(tool + OPENCODE_CAP_LINE, undefined, 'opencode')?.kind).toBe('rate');
+    const streamed =
+      'timestamp=2026-10-08T10:35:51.794Z level=ERROR run=50d57fd4 message="stream error" providerID=opencode modelID=big-pickle error.error.message="Streaming response failed: [429] Request rate limited" error.error.type=rate_limit_error';
+    expect(limitInLog(tool + streamed, undefined, 'opencode')?.kind).toBe('rate');
+  });
 });
 
 /**

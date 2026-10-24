@@ -1112,7 +1112,7 @@ export function judgeRunner(
         // A CAPPED JUDGE IS ENDED THE MOMENT IT SAYS SO — see `limitInLog`. opencode sleeps on a
         // 429's retry-after instead of exiting, and measured 2026-09-25 two judges in a row sat out
         // the whole 420s timeout that way while the walk's next step was free.
-        const limit = done ? undefined : limitInLog(err);
+        const limit = done ? undefined : limitInLog(err, undefined, profile.backend);
         if (!limit) return;
         done = true;
         clearTimeout(timer);

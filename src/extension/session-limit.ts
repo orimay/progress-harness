@@ -190,11 +190,24 @@ export function detectSessionLimit(text: string, now = Date.now()): SessionLimit
  * Only lines a CLI prints as problems are read: opencode's `level=INFO` / `level=DEBUG` lines
  * carry session titles and paths, which can quote a task's words, and a task about rate limits
  * must not read as one. `undefined` = nothing in this chunk says the account is out.
+ *
+ * OPENCODE ECHOES TOOL OUTPUT RAW onto the same stderr, between its own `timestamp=… level=…`
+ * lines (measured 2026-10-24, opencode 1.18.30). On 2026-10-24 a worker's grep printed a test line
+ * quoting `API Error: rate_limit_error`, and the harness held the model and killed both live runs.
+ * So for opencode only its own WARN/ERROR log lines are read.
  */
-export function limitInLog(chunk: string, now = Date.now()): SessionLimit | undefined {
+export function limitInLog(
+  chunk: string,
+  now = Date.now(),
+  backend = 'claude',
+): SessionLimit | undefined {
   const problems = chunk
     .split('\n')
-    .filter(line => !/\blevel=(?:INFO|DEBUG)\b/.test(line))
+    .filter(line =>
+      backend === 'opencode'
+        ? /^timestamp=\S+ level=(?:WARN|ERROR)\b/.test(line)
+        : !/\blevel=(?:INFO|DEBUG)\b/.test(line),
+    )
     .join('\n');
   return detectSessionLimit(problems, now);
 }
