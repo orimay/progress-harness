@@ -3,9 +3,10 @@
 
 Usage: python3 scripts/usage.py [YYYY-MM-DD] [--hours N [--now ISO]] [--sources] [--json out.json]
 Reads Claude Code transcripts of both accounts (~/.claude-accounts/{work,personal}/projects)
-and prints sessions and cost per role (TASK, VALIDATE, TRIAGE, ...). Default day: today.
+and OpenCode sessions (~/.local/share/opencode/opencode.db, read-only), and prints sessions and cost per role (TASK, VALIDATE, TRIAGE, ...). Default day: today.
 --hours N: a sliding window of the N hours ending at --now (default: the moment it runs).
---sources: also split harness spend by what filled the context (brief, tool output, ...) and by task.
+--sources: also split harness spend by what filled the context (brief, tool output, ...) and by task,
+and list OpenCode runs by lane with tokens and cache share.
 """
 import json, glob, os, re, sys, collections
 from datetime import datetime, timedelta, timezone
@@ -264,8 +265,8 @@ for f in files:
     else:
         s["kind"] = "interactive"
     # TASK briefs carry "(task:<id>)"; VALIDATE briefs open "task task:<id> is ...".
-    task = re.search(r"\((task:[a-z0-9]+)\)", b) or re.search(r"\btask (task:[a-z0-9]+)", b)
-    s["task"] = task.group(1) if task else None
+    task = re.search(r"\((task:[a-z0-9]+)\)", b) or re.search(r"\btask (?:task:)?([a-z0-9]{20})\b", b)
+    s["task"] = ("task:" + task.group(1).removeprefix("task:")) if task else None
     s["folder"] = os.path.basename(os.path.dirname(f)).rsplit("-Projects-private-", 1)[-1]
     if show_sources and s["kind"].startswith("harness:"):
         cost, unit = sources(kept)
@@ -273,6 +274,46 @@ for f in files:
     del s["msgs"]
     s["models"] = dict(s["models"]); s["tools"] = dict(s["tools"])
     sessions.append(s)
+
+# OpenCode keeps its sessions in SQLite. Opened read-only: the database is live. Cost is what opencode
+# recorded per turn. Untitled "New session" ones without a brief are the harness's reset probes.
+oc_db = os.path.expanduser("~/.local/share/opencode/opencode.db")
+if os.path.exists(oc_db):
+    import sqlite3
+    db = sqlite3.connect(f"file:{oc_db}?mode=ro", uri=True)
+    lo, hi = start.timestamp() * 1000, end.timestamp() * 1000
+    for sid, title, directory in db.execute(
+            "select id, title, directory from session where time_updated >= ? and time_created < ?", (lo, hi)):
+        row = db.execute("select p.data from part p join message m on m.id = p.message_id where p.session_id = ?"
+                         " and json_extract(m.data, '$.role') = 'user' order by p.time_created limit 1", (sid,)).fetchone()
+        b = (json.loads(row[0]).get("text") or "") if row else ""
+        tot = collections.Counter(); models = collections.Counter(); first = last = None
+        for (d,) in db.execute("select data from message where session_id = ? and time_created >= ? and time_created < ?"
+                               " order by time_created", (sid, lo, hi)):
+            m = json.loads(d)
+            if m.get("role") != "assistant":
+                continue
+            t = m.get("tokens") or {}
+            tot["in"] += t.get("input", 0); tot["out"] += t.get("output", 0); tot["reasoning"] += t.get("reasoning", 0)
+            tot["cr"] += (t.get("cache") or {}).get("read", 0); tot["cw"] += (t.get("cache") or {}).get("write", 0)
+            tot["cost"] += m.get("cost") or 0
+            models[m.get("modelID")] += 1
+            ts = datetime.fromtimestamp((m.get("time") or {}).get("created", 0) / 1000).astimezone().isoformat()
+            first = first or ts; last = ts
+        if not models:
+            continue
+        if "[progress-guide harness brief]" in b:
+            role = re.search(r"brief\]\n([A-Z][A-Za-z ]+?)(?: worker|:)", b)
+            kind = "opencode:" + (role.group(1).strip() if role else "other")
+        elif title.startswith("New session - "):
+            kind = "opencode:probe"
+        else:
+            kind = "opencode:other"
+        task = re.search(r"\((task:[a-z0-9]+)\)", b) or re.search(r"\btask (?:task:)?([a-z0-9]{20})\b", b)
+        sessions.append(dict(file=f"{oc_db}#{sid}", account="opencode", kind=kind, title=title,
+                             folder=os.path.basename(directory), task=("task:" + task.group(1).removeprefix("task:")) if task else None,
+                             models=dict(models), turns=sum(models.values()), tot=dict(tot), cost=tot["cost"],
+                             first=first, last=last))
 
 if json_out:
     json.dump(sessions, open(json_out, "w"))
@@ -334,3 +375,18 @@ if show_sources:
         roles = collections.Counter(s["kind"].split(":")[1] for s in ss)
         print(f"  {folder[:22]:<23}{task or '-':<28}{len(ss):>4}{sum(s['turns'] for s in ss):>6}{c:>8.2f}{100 * c / spend:>6.1f}%  "
               + ", ".join(f"{r} {n}" for r, n in roles.most_common()))
+    oc = [s for s in sessions if s["account"] == "opencode"]
+    if oc:
+        print("\nOpenCode by lane (cost as opencode recorded it; cache share = cache read / prompt)")
+        print(f"  {'Lane':<20}{'Runs':>5}{'Turns':>7}{'Input':>10}{'Output':>9}{'Reason':>8}{'CacheR':>10}{'CacheW':>9}{'Cache':>7}{'Cost':>8}")
+        for kind in sorted({s["kind"] for s in oc}):
+            ss = [s for s in oc if s["kind"] == kind]
+            t = collections.Counter()
+            for s in ss:
+                t.update(s["tot"])
+            share = 100 * t["cr"] / ((t["in"] + t["cr"] + t["cw"]) or 1)
+            print(f"  {kind:<20}{len(ss):>5}{sum(s['turns'] for s in ss):>7}{t['in']:>10}{t['out']:>9}{t['reasoning']:>8}"
+                  f"{t['cr']:>10}{t['cw']:>9}{share:>6.1f}%{t['cost']:>8.2f}")
+        for s in sorted(oc, key=lambda s: s["first"]):
+            if s["kind"] != "opencode:probe":
+                print(f"    {s['first'][11:16]}-{s['last'][11:16]}  {s['kind']:<20}{s['task'] or '-':<28}{s['turns']:>4} turns  {s['title'][:50]}")
