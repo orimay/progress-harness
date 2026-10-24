@@ -7530,6 +7530,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const confirmedBy = new Map<number, TaskQuestion>();
   for (const q of task.questions ?? [])
     if (q.answer && !q.answer_retracted_to) for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
+  let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(
       v => !confirmedBy.has(v.ac) && acProof(v.checked, state.check ?? '', true) !== undefined,
@@ -7540,10 +7541,24 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       // retried blind. Name the rule and hand over the check that satisfies it.
       const absent = unproven.filter(v => acProof(v.checked, state.check ?? '', true) === 'is not a command that ran in this check');
       const fixed = correctedCheck(absent.map(v => v.checked!), state.check ?? '');
-      return promptError(
+      // Task otb4kccimqgmc0cro5ua, 2026-10-24: 16 refusals on 13 tasks only waited for the validator
+      // to re-send `fixed`. Every entry a command it covers? Run it here; exit 0 takes the verdict.
+      let failedRun: ReturnType<typeof runCheckSomewhere> | undefined;
+      if (absent.length === unproven.length && !isNoOpCheck(fixed) && unproven.every(v => acProof(v.checked, fixed, true) === undefined)) {
+        const run = runCheckSomewhere(fixed, stepProjectRoot(), state.timeoutMs);
+        if (run.ok) {
+          state.check = fixed;
+          assembledRun = run;
+        } else failedRun = run;
+      }
+      if (!assembledRun) return promptError(
         { ...acEcho, check: state.check },
         `${sid}: verdict rests on judgement for ${ns.map(n => `AC ${n} (${acProof(verified.get(n)!.checked, state.check ?? '', true)})`).join(', ')}. ` +
-          'Validator verdict needs each criterion proven by command that runs in its "check".',
+          'Validator verdict needs each criterion proven by command that runs in its "check".' +
+          (failedRun
+            ? `\nTracker ran check chaining them — ${fixed} — it exited ${failedRun.exitCode ?? 'without code'}${failedRun.timedOut ? ' (timed out)' : ''}` +
+              `${failedRun.output ? `:\n${clampOutput(failedRun.output, 8)}` : '.'}`
+            : ''),
         (absent.length > 0
           ? `Rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with \`&&\`. Real commands? re-send with "check":${JSON.stringify(fixed)}
 `
@@ -7625,7 +7640,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // of the tree, so a worker editing the real one cannot turn its own half-finished state into a
   // red that means nothing; a check that reaches outside (docker, a port, a database) runs in the
   // tree itself, because a container is bound to the real paths and there is only one port.
-  const result = runCheckSomewhere(state.check, root, state.timeoutMs);
+  const result = assembledRun ?? runCheckSomewhere(state.check, root, state.timeoutMs);
   if (!result.ok) {
     console.log(stepLine({ ...acEcho, evidence: state.evidence }));
     console.log('');
@@ -7787,6 +7802,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         : `✓ completed ${sid} "${orderText(task)}" — check passed (exit 0); it is now AWAITING VALIDATION, not done.`,
     ),
   );
+  if (assembledRun) console.log(`  "check" lacked some "checked" commands — tracker chained them, ran: ${state.check} → exit 0`);
   // Printed as well as stamped: the verdict line is what the validator reads back, and a receipt
   // that says DONE without saying which tree it was measured on is the receipt this exists to fix.
   if (freshness) console.log(freshness);

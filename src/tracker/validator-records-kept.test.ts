@@ -108,18 +108,19 @@ describe("a validator's own criterion records", () => {
     expect((await readTask(db, task)).state).toBe('done');
   });
 
-  it("still need their command in the verdict's check", async () => {
+  it("are chained into the verdict's check when it leaves their command out", async () => {
     const { task, sid } = await validatingTask(db);
     await step(db, recordFirst(sid));
-    const refused = await step(db, {
+    const passed = await step(db, {
       page: 'complete',
       task: sid,
       evidence: 're-ran the second',
       check: SECOND,
       acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
     });
-    expect(refused.out).toContain('verdict rests on judgement for AC 1');
-    expect((await readTask(db, task)).state).toBe('validating');
+    expect(passed.code).toBe(0);
+    expect(passed.out).toContain(`ran: ${SECOND} && ${FIRST}`);
+    expect((await readTask(db, task)).state).toBe('done');
   });
 
   it('are cleared when a reject sends the task back to a worker', async () => {

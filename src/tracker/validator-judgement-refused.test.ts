@@ -184,8 +184,9 @@ describe("a validator's read-only proof", () => {
     expect(done.questions ?? []).toHaveLength(0);
   });
 
-  it('is refused when the read is named but did not run in its check', async () => {
+  it('is refused when the read is named, did not run in its check, and fails', async () => {
     const { task, sid } = await validatingTask(db);
+    writeFileSync(file, 'STARTUP own blocks max 120 ms\n');
     const refused = await step(db, readVerdict(sid, CHECK));
     expect(refused.out).toContain('verdict rests on judgement for AC 2');
     expect((await readTask(db, task)).state).toBe('validating');
@@ -263,10 +264,11 @@ describe('a validator verdict naming commands absent from its check', () => {
 
   it('names the verbatim-branch rule and the check with every named command chained by &&', async () => {
     const { sid } = await validatingTask(db);
-    const refused = await step(db, absent(sid, CHECK, TEST));
+    const red = 'node -e "process.exit(3)" -- second';
+    const refused = await step(db, absent(sid, CHECK, red));
     expect(refused.out).toContain('verdict rests on judgement for AC 2');
     expect(refused.out).toContain('each "checked" = one command copied verbatim from "check"');
-    expect(refused.out).toContain(`"check":${JSON.stringify(`${CHECK} && ${TEST}`)}`);
+    expect(refused.out).toContain(`"check":${JSON.stringify(`${CHECK} && ${red}`)}`);
   });
 
   it('adds only the missing branch of a chained checked, once, when two criteria name it', async () => {
@@ -336,5 +338,65 @@ describe('the validating start page', () => {
     const task = await insertTask(db, { title: 'open one', summary: 'open one', verify: 'x', acs: ['a'] }, { embedding: ZERO_EMBEDDING });
     const page = await step(db, { page: 'start', task: shortId(task.id) });
     expect(page.out).not.toContain(RULE);
+  });
+});
+
+/**
+ * Task otb4kccimqgmc0cro5ua, 2026-10-24 audit: 16 refusals on 13 tasks printed the check that would
+ * pass and waited for the validator to re-send it. Every `checked` a command? The tracker runs
+ * that check itself and takes the verdict in the same call.
+ */
+describe('a validator verdict whose commands the check did not chain', () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  const TEST = 'node -e "process.exit(0)" -- second';
+  const FAIL = 'node -e "process.exit(3)"';
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  const unchained = (sid: string, ac2: string): unknown => ({
+    page: 'complete',
+    task: sid,
+    evidence: 're-ran both',
+    check: CHECK,
+    acChecks: [
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
+      { ac: 2, checked: ac2, result: 'exit 0, ran' },
+    ],
+  });
+
+  it('is accepted in one call when the assembled check exits 0', async () => {
+    const { task, sid } = await validatingTask(db);
+    const passed = await step(db, unchained(sid, TEST));
+    expect(passed.code).toBe(0);
+    expect(passed.out).not.toContain('verdict rests on judgement');
+    expect(passed.out).toContain(`${CHECK} && ${TEST}`);
+    expect((await readTask(db, task)).state).toBe('done');
+  });
+
+  it('is refused when the assembled check exits non-zero', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, unchained(sid, FAIL));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+    expect(refused.out).toContain('exited 3');
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('is refused as judgement when a checked entry is prose', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, unchained(sid, `${TEST} and storybook Row.stories.ts in app/web`));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+    expect((await readTask(db, task)).state).toBe('validating');
   });
 });
