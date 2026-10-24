@@ -52,7 +52,7 @@ afterEach(() => {
 
 async function spawn(
   profile: Profile,
-  role: 'task' | 'validate',
+  role: 'task' | 'validate' | 'triage',
   taskId: string,
 ): Promise<{ argv: string[]; stdin: string; system?: string }> {
   const { dir, out } = recordingCli(profile.backend);
@@ -185,5 +185,24 @@ describe('a validator is told how to wait on a long check', () => {
     const { system } = await spawn(claude, 'validate', 'task:hhh888');
     expect(system).not.toContain('{"page":"defer"');
     expect(system).not.toContain('$GUIDE_KEEP_FILE');
+  });
+});
+
+/**
+ * Every lane is told to be brief. User, 2026-10-24 (msg wbnquvhzc8pu4msnofhs): "each prompt could
+ * benefit from 'be brief' instruction". Brevity is for chat only: tracker prose stays complete.
+ */
+describe('every lane is told to be brief, and not to shorten tracker prose', () => {
+  const brief = (text: string | undefined): void => {
+    expect(text).toContain('BE BRIEF');
+    expect(text).toMatch(/evidence, acChecks, notes, answers, questions[^\n]*complete/);
+  };
+
+  it.each(['task', 'validate', 'triage'] as const)('claude %s worker, in its system prompt', async role => {
+    brief((await spawn(claude, role, 'task:iii999')).system);
+  });
+
+  it.each(['task', 'validate', 'triage'] as const)('opencode %s worker, on stdin', async role => {
+    brief((await spawn(opencode, role, 'task:jjj000')).stdin);
   });
 });

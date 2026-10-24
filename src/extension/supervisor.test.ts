@@ -1046,3 +1046,11 @@ describe('the judge is handed only the tools its allow-list lets it use', () => 
     expect(args).toContain('--disable-slash-commands');
   });
 });
+
+describe('the judge is told to be brief', () => {
+  it('in the silence and the exit case file', () => {
+    for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
+      expect(prompt).toContain('BE BRIEF');
+    }
+  });
+});

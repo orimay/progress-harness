@@ -1,6 +1,7 @@
 import type { Channel } from '../engine/messages.ts';
 import type { EffortLevel, LaneRole, Profile, SpawnRecord, WorkerRole } from '../shared/protocol.ts';
 import { type Capability, VSCODE_CAPABILITY } from '../engine/capability.ts';
+import { BE_BRIEF_RULE } from './be-brief.ts';
 import { type GuideCounts, normalizeCounts } from '../engine/core.ts';
 import { onStop, type StopInput } from '../engine/engine.ts';
 import { type HubAccount, servicesLine } from './mcp-hub.ts';
@@ -1141,6 +1142,8 @@ async function briefText(
     role === 'task' || role === 'triage'
       ? `— TRACKER PAGES (whole index — do NOT call {"help":"all"}) —\n${index}`
       : '',
+    // Last, after the long index: a length reminder near the end of the prompt holds best.
+    BE_BRIEF_RULE,
   ]
     .filter(line => line !== '')
     .join('\n');
