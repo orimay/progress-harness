@@ -889,6 +889,14 @@ async function briefText(
     'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
     'Waiting on service, person, reset, remote CI: {"page":"defer","task":"<id>","until":"<ISO time>","reason":"<what it waits on>","next":"<what to redo>"}, then return. {"help":"defer"}.';
   /**
+   * A VALIDATOR WAITS THE SAME WAY, MINUS DEFER. Audit 2026-10-24 (10h): validators' `sleep 240`
+   * refused 4 times, their `until grep` loops killed 5 times, all 4 cache-lost turns were validators
+   * waiting on a background check. A validator never defers or keeps a process: it returns a verdict.
+   */
+  const validateWaitRule =
+    waitRule.slice(0, waitRule.indexOf(' Waiting on service')) +
+    ' EVERY PROCESS YOU START IS KILLED AT RUN END: wait for check inside run, verdict after.';
+  /**
    * ONE FULL RUN PER ROUND. User message, 2026-10-21 (msg ydf5asqn), tokens over time: a run per
    * error re-reads the suite's cost for each one. The validator half lists every failure in its
    * reject, so the next worker does not re-run to find the next one.
@@ -1029,6 +1037,7 @@ async function briefText(
           // msg ydf5asqn, 2026-10-21: a reject naming only the first failure makes the worker re-run
           // the suite to find the next one, then the validator again. One full run, every failure.
           'CHECK RUN IN FULL ONCE: no stop at first error (no `--bail`). Output to file, read whole. EVERY failure in reject, one "acGaps" entry each — worker fixes all in one round, no re-run to find next.',
+          validateWaitRule,
           'Each "gap" = missing THING, not failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): next worker acts on those words under that criterion, cannot re-run check you did not describe.',
           'QUESTION ONLY for decision USER must make — preference, priority, trade-off not settled by repo, task, log. "Work not finished" never is. About to ask whether task stays open? Answer known: reject.',
           writingRule,

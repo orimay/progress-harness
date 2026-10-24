@@ -163,3 +163,27 @@ describe('a validator proves a past red step by reading the pre-fix revision', (
     expect(system).not.toContain('git show <c>^');
   });
 });
+
+/**
+ * A validator waits on its long check inside the run. Audit 2026-10-24 (10h): validators' `sleep 240`
+ * was refused 4 times, their `until grep` wait loops were killed 5 times, and every turn that lost the
+ * prompt cache in the window was a validator waiting on a background check.
+ */
+describe('a validator is told how to wait on a long check', () => {
+  it('forbids a standalone sleep and waits on a background job in slices under 4 min', async () => {
+    const { system } = await spawn(claude, 'validate', 'task:ggg777');
+    expect(system).toContain('no standalone `sleep`');
+    expect(system).toContain('CACHE LIVES 5 MIN');
+    expect(system).toContain('No Bash call over 4 min');
+    expect(system).toContain('> /tmp/<name>.log 2>&1 & echo $!');
+    expect(system).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"');
+    expect(system).toContain('ENDING YOUR TURN ENDS YOUR RUN');
+    expect(system).toContain('EVERY PROCESS YOU START IS KILLED AT RUN END');
+  });
+
+  it('does not send a validator to defer or keep a process past its run', async () => {
+    const { system } = await spawn(claude, 'validate', 'task:hhh888');
+    expect(system).not.toContain('{"page":"defer"');
+    expect(system).not.toContain('$GUIDE_KEEP_FILE');
+  });
+});
