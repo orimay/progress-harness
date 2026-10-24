@@ -198,6 +198,7 @@ import {
   SERVER_ERRORS_BEFORE_THE_PAUSE,
   serverErrorLine,
 } from './server-error.ts';
+import { clearOverloads, overloadLine, readOverload } from './api-overload.ts';
 import {
   ensureModelsDiscovery,
   modelsFor,
@@ -3028,6 +3029,31 @@ function clearExitStreak(s: FolderSession, lane: WorkerRole, subject: string): v
   s.exitStreak.delete(`${lane}:${subject}`);
   s.sameWayExits.delete(`${lane}:${subject}`);
   clearServerErrors(`${lane}:${subject}`);
+  clearOverloads(`${lane}:${subject}`);
+}
+
+/**
+ * A RUN THE API KILLED WITH A 529 IS NOT A RUN THAT DID NOTHING — see `api-overload.ts`.
+ *
+ * `undefined`: not a 529, the run goes on to the refusal read and the judge as before. `retry`:
+ * logged, put in the feed and on the lane's row, and the caller answers `crashed` — a pause, then
+ * the same subject again, no attempt counted, no judge. `infrastructure`: the tries are used up,
+ * and the caller passes it to the judge as `ExitFacts.overloaded`.
+ */
+function reportOverload(
+  s: FolderSession,
+  opts: { lane: WorkerRole; result: WorkerResult; subject: string; taskId?: string },
+): undefined | { retry: true } | { retry: false; infrastructure: NonNullable<ExitFacts['overloaded']> } {
+  const reading = readOverload(opts.result, `${opts.lane}:${opts.subject}`);
+  if (!reading) return undefined;
+  const line = overloadLine({ lane: opts.lane, subject: shortTaskId(opts.subject), streak: reading.streak });
+  log(`supervisor [${opts.lane}] ${line}`);
+  s.activity.record({ kind: 'system', lane: opts.lane, taskId: shortTaskId(opts.taskId), text: line });
+  s.laneReasons[opts.lane] = reading.retry
+    ? `the last run died on the API's 529 (overloaded) — retrying, ${reading.streak} of the tries used`
+    : `infrastructure failure: ${reading.streak} runs in a row died on the API's 529 (overloaded) — the supervisor is ruling on it`;
+  void queueSnapshotPush();
+  return reading.retry ? { retry: true } : { retry: false, infrastructure: { streak: reading.streak } };
 }
 
 /**
@@ -3230,6 +3256,9 @@ async function ruleOnStalledExit(
     /** Set only when the runs were REFUSED rather than fruitless, and only once retrying has stopped
      *  working — see `reportModelRefusal` and `ExitFacts['refused']`. */
     refused?: NonNullable<ExitFacts['refused']>;
+    /** Set only when the API killed the runs with a 529 and the retries are used up — see
+     *  `reportOverload` and `ExitFacts['overloaded']`. */
+    overloaded?: NonNullable<ExitFacts['overloaded']>;
   },
 ): Promise<'retry' | 'wait'> {
   const { lane, result, taskId } = opts;
@@ -3259,7 +3288,9 @@ async function ruleOnStalledExit(
     // sentence about a worker that ran, and no worker ran.
     text: opts.refused
       ? `the ${lane} lane's requests have been refused by the provider ${opts.refused.streak} times in a row on this subject — the supervisor is being asked to rule on it`
-      : `the ${lane} worker returned having done nothing${attempt > 1 ? ` (${attempt} in a row)` : ''} — the supervisor is reading the run to decide what the next one gets`,
+      : opts.overloaded
+        ? `infrastructure failure: the ${lane} run died on the API's 529 (overloaded), ${opts.overloaded.streak} tries in a row — the supervisor is reading its work log to decide what the next run gets`
+        : `the ${lane} worker returned having done nothing${attempt > 1 ? ` (${attempt} in a row)` : ''} — the supervisor is reading the run to decide what the next one gets`,
   });
   void queueSnapshotPush();
   // On disk before the judge is asked: the run dir, and the stderr.log in it, is already gone.
@@ -3274,7 +3305,9 @@ async function ruleOnStalledExit(
     quietMs: 0,
     ended: true,
     judging: true,
-    note: `the ${lane} worker came back having done nothing — reading the run to decide what the next one gets`,
+    note: opts.overloaded
+      ? `the ${lane} run died on the API's 529 (overloaded) — reading its work log to decide what the next one gets`
+      : `the ${lane} worker came back having done nothing — reading the run to decide what the next one gets`,
   };
   void queueSnapshotPush();
 
@@ -3306,6 +3339,7 @@ async function ruleOnStalledExit(
         configDir: opts.configDir,
       }),
       refused: opts.refused,
+      overloaded: opts.overloaded,
     },
     {
       judge: opts.judge,
@@ -4136,6 +4170,10 @@ async function readTaskRun(
       taskId,
     });
     if (crashed) return crashed.pause ? TaskSpawn.serverDown : TaskSpawn.crashed;
+    // KILLED BY THE API, NOT IDLE: a 529 is retried after a pause; once the tries are used up the
+    // judge rules on it as an infrastructure failure, with the run's work log — `api-overload.ts`.
+    const overloaded = reportOverload(s, { lane: 'task', result: worked, subject: taskId, taskId });
+    if (overloaded?.retry) return TaskSpawn.crashed;
     const refused = reportModelRefusal(s, {
       lane: 'task',
       assignment: runnable,
@@ -4161,6 +4199,7 @@ async function readTaskRun(
       judgeAssignment: judgeAssignment(harness.assignments),
       held: 'in_progress',
       refused: refused?.facts,
+      overloaded: overloaded?.retry === false ? overloaded.infrastructure : undefined,
     });
     return ruled === 'retry' ? TaskSpawn.stalled : TaskSpawn.deferred;
   }
@@ -4334,6 +4373,8 @@ async function readValidateRun(
       taskId,
     });
     if (crashed) return crashed.pause ? ValidateSpawn.serverDown : ValidateSpawn.crashed;
+    const overloaded = reportOverload(s, { lane: 'validate', result: ran, subject: taskId, taskId });
+    if (overloaded?.retry) return ValidateSpawn.crashed;
     const refused = reportModelRefusal(s, {
       lane: 'validate',
       assignment: runnable,
@@ -4353,6 +4394,7 @@ async function readValidateRun(
       judgeAssignment: judgeAssignment(harness.assignments),
       held: 'validating',
       refused: refused?.facts,
+      overloaded: overloaded?.retry === false ? overloaded.infrastructure : undefined,
     });
     return ruled === 'retry' ? ValidateSpawn.stalled : ValidateSpawn.deferred;
   }

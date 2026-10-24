@@ -1276,6 +1276,15 @@ export interface ExitFacts {
     /** `req_…`, which is what makes it reportable to Anthropic. */
     requestId?: string;
   };
+  /**
+   * PRESENT ONLY WHEN THE API KILLED THE RUN: its last `overloaded.streak` tries on this subject all
+   * died on a 529 and the lane's retries are used up (see `api-overload.ts`). An infrastructure
+   * failure, not an empty run — the run may have done most of the task before it died.
+   */
+  overloaded?: {
+    /** 529s in a row on this subject, this one included. */
+    streak: number;
+  };
 }
 
 /** What the footprint says, in the words a person would use. */
@@ -1287,6 +1296,14 @@ function footprintInWords(footprint: WorkerFootprint): string {
   if (footprint === 'logged')
     return 'it wrote progress line and nothing else — plan for what it was about to do, filed instead of doing';
   return `its footprint was "${footprint}"`;
+}
+
+/** What a run the API killed got done, by its tracker calls — its progress lines are work it did. */
+function overloadedInWords(steps: StepObservation[]): string {
+  const logged = steps.filter(s => s.page === 'progress').length;
+  return logged
+    ? `it wrote ${logged} \`progress\` entries to the task's work log before the API killed it`
+    : 'the API killed it before it wrote anything to the work log';
 }
 
 /**
@@ -1318,8 +1335,15 @@ export function exitPrompt(facts: ExitFacts): string {
     // message the user wrote.
     JUDGE_BRIEF_MARKER,
     '',
-    'Agent worker has just ENDED ITS RUN having accomplished nothing on tracker. Decide what',
-    'happens to work it was given.',
+    ...(facts.overloaded
+      ? [
+          'Agent worker has just been KILLED BY THE API before it could finish. Decide what happens',
+          'to work it was given.',
+        ]
+      : [
+          'Agent worker has just ENDED ITS RUN having accomplished nothing on tracker. Decide what',
+          'happens to work it was given.',
+        ]),
     '',
     // The mirror image of the silence prompt's standing correction. There, the judge kept reading a
     // live run as finished; here it must not be told to wait for a process that is gone.
@@ -1329,8 +1353,10 @@ export function exitPrompt(facts: ExitFacts): string {
     `Lane: ${facts.role}`,
     `Working on: ${facts.taskView ? 'task below' : '(no task page available)'}`,
     `Run lasted: ${seconds(facts.runningMs)}`,
-    `What it did: ${footprintInWords(facts.footprint)}`,
-    facts.attempt > 1
+    `What it did: ${facts.overloaded ? overloadedInWords(facts.steps) : footprintInWords(facts.footprint)}`,
+    facts.overloaded
+      ? `INFRASTRUCTURE FAILURE: its session ended on the API's 529 (overloaded), ${facts.overloaded.streak} tries in a row on this subject — the lane retried after a pause each time before asking you. This is NOT an empty run and NOT evidence about the task. Its work log below (in task page) is real work: read it, check on disk what it finished, and write the next run a handoff that resumes from it. "release" is usually right; "stop" only if the API stays down.`
+      : facts.attempt > 1
       ? `THIS IS RUN ${facts.attempt} IN ROW on this subject that has ended with nothing. The ${facts.attempt - 1} before it were handed back and changed nothing either.`
       : 'This is first run on this subject that has ended with nothing.',
     '',
