@@ -115,11 +115,14 @@ export function agentSettingsArgs(cwd?: string, extra?: Record<string, unknown>)
  * Every skill is denied, which drops the whole list from its prompt: OpenCode has no name-only
  * listing, so its workers find skills through the brief's tag line and the `skills` page, and load
  * one by reading the `SKILL.md` path that page prints.
+ * Shell commands get 10 minutes, as Claude Code's do: opencode's own default of 120s killed a
+ * `guide step` complete call whose checks ran longer, and the model saw a failure.
  */
 export function opencodeSpawnEnv(): Record<string, string> {
   const permission = { external_directory: 'allow', skill: { '*': 'deny' } };
   return {
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission, experimental: { continue_loop_on_deny: true } }),
+    OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS: '600000',
   };
 }
 
