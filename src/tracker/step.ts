@@ -3469,9 +3469,13 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         await appendAcToTask(db, task.id, acs[state.ac - 1]);
       } else {
         await appendAcAliasToTask(db, task.id, acs[state.ac - 1]);
+        // An alias asks nothing new: a notice here forced a reconcile and `acknowledgeReview` on
+        // a criterion the holder already owed (audit 2026-10-24).
+        continue;
       }
       // Triage may be running in PARALLEL with execution: a task somebody is working right now
-      // just acquired a new requirement, and its agent is mid-flight with the old one.
+      // just acquired a new requirement, and its agent is mid-flight with the old one. The line
+      // is the same for every AC of this message, so `stampChangeNotice` keeps one copy.
       await notifyRunningAgent(
         db,
         task,

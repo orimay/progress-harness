@@ -2521,7 +2521,10 @@ export async function stampChangeNotice(
   notice: string,
 ): Promise<void> {
   await db.query(
-    'UPDATE $id SET change_notice = string::join("\n", change_notice ?? "", $notice)',
+    // A line already pending is not appended again: one message linked AC by AC used to show
+    // its identical line once per AC.
+    `UPDATE $id SET change_notice = IF string::contains(change_notice ?? "", $notice) { change_notice }
+       ELSE { string::join("\n", change_notice ?? "", $notice) }`,
     {
       id,
       notice,
