@@ -111,9 +111,20 @@ describe('a parent with unfinished children', () => {
   it('lane worker brief carries the same two lines', async () => {
     process.env.HARNESS_WORKER = 'task';
     const parent = await seed(db, 'the umbrella');
-    const started = await step(db, { page: 'start', task: shortId(parent.id) });
+    const child = await seed(db, 'a finished piece', parent);
+    await setTaskState(db, child.id, 'done');
+    // A parent with children meets the quality gate first.
+    const started = await step(db, { page: 'start', task: shortId(parent.id), qualityReview: 'polished' });
     expect(started.text).toContain(CHILD_SCOPE);
     expect(started.text).toContain(SUBTREE_OWNED);
+  });
+
+  it('lane worker brief of a task with no children leaves both lines out', async () => {
+    process.env.HARNESS_WORKER = 'task';
+    const task = await seed(db, 'a leaf');
+    const started = await step(db, { page: 'start', task: shortId(task.id) });
+    expect(started.text).not.toContain(CHILD_SCOPE);
+    expect(started.text).not.toContain(SUBTREE_OWNED);
   });
 
   it('extend reply tells a lane worker not to work the child or its scope, and ends the run', async () => {

@@ -6192,32 +6192,31 @@ function validateLaneStop(page: string): null | number {
  * distributed to the new tasks and the original stops being the work. Here the parent is very much
  * still the work; it just needs pieces done first.
  */
-/** The two lines every surface that can see open children prints: the complete refusal and the
- * lane worker's brief. Without them a parent that kept its job after extend/split reads as free to
- * do the children's work itself and then close with `"subtreeOwned": false`. */
+/** The two lines the complete refusal and a parent's lane brief print. Without them a parent
+ * that kept its job after extend/split reads as free to do the children's work itself and then
+ * close with `"subtreeOwned": false`. */
 const CHILD_SCOPE_LINE = 'Child scope is done ONLY in the child — never in this parent.';
 const SUBTREE_OWNED_LINE =
   '"subtreeOwned": false is ONLY for follow-up work this task will NOT perform — never for scope its children own.';
 
-function subagentDispatchBlock(sid: string, task: TaskRecord, inherited: string[] = []): string {
+function subagentDispatchBlock(
+  sid: string,
+  task: TaskRecord,
+  inherited: string[] = [],
+  hasChildren = false,
+): string {
   if (harnessRole())
     return [
       '',
-      // The rule and its why are in the lane's system prompt (`noSubagentsRule` in harness.ts), and
-      // title, done-when and criteria are in ASK at the top of this page. Both used to be repeated
-      // here: 1.1% of all lane tokens, measured 2026-10-04 (task 9ptvq77m19ax5z6vxd5g).
-      '▶ NO SUBAGENTS — child task per piece; your run ends, task comes back after children:',
-      `    {"page":"extend","task":"${sid}","ask":"<the piece>","verify":"<done-when>"}`,
-      '  Several separate asks, not one job with pieces? Split:',
-      `    {"page":"split","task":"${sid}","parts":[{"title":"...","verify":"..."}]}`,
-      `  ${CHILD_SCOPE_LINE}`,
-      `  ${SUBTREE_OWNED_LINE}`,
+      // The no-subagents rule with its extend/split calls, and the progress rule, are in the lane's
+      // system prompt (`noSubagentsRule` in harness.ts); title, done-when and criteria are in ASK at
+      // the top of this page. Repeating them here was 29.8% of each start page, measured 2026-10-24
+      // (task k78fldl362tpw52jqew5). The child-scope lines stay for a task that has children.
+      ...(hasChildren ? [`  ${CHILD_SCOPE_LINE}`, `  ${SUBTREE_OWNED_LINE}`] : []),
       ...mergeCheckLines(sid, task),
       ...inherited,
       ...answeredDecisions(task),
-      '  Record what you did as you go, so resume (or validator) can read it:',
-      `    {"page":"progress","task":"${sid}","text":"<what was actually accomplished>"} — append, never rewrite.`,
-      '  When YOUR OWN work is verified, record YOUR evidence:',
+      '▶ When YOUR OWN work is verified, record YOUR evidence:',
       `    ${completionPayloadLine(sid, task)}`,
       '    one acChecks entry per criterion — "checked" is what you actually ran/read, "result" is what it showed.',
       `    ${checkCwdNote()}`,
@@ -6649,24 +6648,29 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // The notice is for the user's session watching its subagents; a lane worker is watched by the
   // extension, which reads the row, so in a lane it is only context carried on every later turn.
   if (!harnessRole()) emitTaskNotification(sid, 'started', `Agent started on task "${orderText(task)}"`);
+  const ownChildren = await getChildren(db, task.id);
+  console.log(
+    subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context), ownChildren.length > 0),
+  );
+  for (const line of returnedParentLines(sid, ownChildren)) console.log(line);
+  // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
+  // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
+  const startAttachments = attachmentListing(await attachmentsForTask(db, task));
+  if (startAttachments !== '') console.log(startAttachments);
+  // Before starting the work: the index tags that match this task (see `topicIndexListingLines`).
+  // Beside the other "what to send next" lines, never inside the brief — it is a call to make, not
+  // a fact about the task.
+  for (const line of await topicIndexListingLines(db, task)) console.log(line);
+  // The lane brief already names split and extend.
+  if (!harnessRole()) console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
+  console.log('{"help":"start"} = guidance.');
+  // The receipt LAST, so `withVerdictTrailer` has nothing to repeat: printed above the brief it was
+  // printed twice on 59 of 67 start pages, measured 2026-10-24.
   console.log(clampVerdict(`✓ started ${sid} "${orderText(task)}" [in-progress].`));
   // "Why did the router pick this?" answered at the moment of the pick, in the only two currencies
   // selection spends — rank, and what it passed over as waiting/parked.
   const why = await explainPick(db, task.id);
   if (why) console.log(explainPickLine(why));
-  console.log(subagentDispatchBlock(sid, task, await ancestryInheritedLines(db, context)));
-  for (const line of returnedParentLines(sid, await getChildren(db, task.id))) console.log(line);
-  // The files that came WITH the ask, named in the brief itself: a subagent gets only this page's
-  // text, so an attachment nobody mentions is an attachment nobody opens (user ruling q9ia45k).
-  const startAttachments = attachmentListing(await attachmentsForTask(db, task));
-  if (startAttachments !== '') console.log(startAttachments);
-  // Before starting the work: the whole index, so the worker sees every subject it could look up
-  // (see `topicIndexListingLines`). Last, beside the other "what to send next" lines, never inside
-  // the brief — it is a call to make, not a fact about the task.
-  for (const line of await topicIndexListingLines(db, task)) console.log(line);
-  // A lane worker's NO SUBAGENTS box already names both calls with this task's id.
-  if (!harnessRole()) console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
-  console.log('{"help":"start"} = guidance.');
   return 0;
 }
 
@@ -13797,33 +13801,33 @@ async function topicIndexPromptLines(db: Surreal, task: TaskRecord): Promise<str
   ];
 }
 
+/** Any tag can be read mid-task without setting it (`k3n5xw2zy2w9p9aaj57t`) — kept on a start page
+ * that lists no match, since the subject a task turns out to need is often not in its words. */
+const MID_TASK_TOPIC_LINE =
+  '  Mid-task, need rules of tag this task lacks (e.g. how to commit, how to test)? Read that tag any time, no need to set it: {"page":"topic","tag":"<tag>"}; every tag: {"page":"topic"}.';
+
 /**
- * THE INDEX AT SESSION START — every tag with its one-line description, printed on `start`, the
- * first page a worker reads (`vh0ot6vdxamb6b0y8gns`).
+ * THE INDEX AT SESSION START — every unset tag that matches the task, with its one-line
+ * description, printed on `start`, the first page a worker reads (`vh0ot6vdxamb6b0y8gns`).
  *
- * `topicIndexPromptLines` names only the three closest unset tags, which suits a pointer on a read
- * page but hides from a fresh worker whatever the lexical ranking missed. A worker judges a topic
- * the way it judges a skill, by its description, so it needs every description in front of it
- * before it builds anything — the same shape as a skill list.
- *
- * Carried tags stay in the list, marked, so the listing is the whole index; their entries were
- * already printed in full by `topicContextLines`. Empty index → no lines at all.
+ * Unlike `topicIndexPromptLines` it has no three-name cap: a worker judges a topic by its
+ * description, so every match is in front of it. Tags with no match, and tags the task already
+ * carries, are left out; the whole index is one {"page":"topic"} away. No match → only the
+ * mid-task pointer; nothing unset in the index → no lines.
  */
 async function topicIndexListingLines(db: Surreal, task: TaskRecord): Promise<string[]> {
   const candidates = await rankTopicsFor(db, embeddingText(task), task.tags, { semantic: false });
-  if (candidates.length === 0) return [];
+  // Matching, unset tags only: carried ones were printed in full by `topicContextLines`, and the
+  // rest of the index was 14.7% of each start page, measured 2026-10-24 (k78fldl362tpw52jqew5).
+  const offer = candidates.filter(c => !c.carried && c.relevance > 0);
+  if (offer.length === 0) return candidates.some(c => !c.carried) ? [MID_TASK_TOPIC_LINE] : [];
   const sid = shortId(task.id);
-  const column = Math.max(...candidates.map(c => c.tag.length)) + 2;
-  const offer = candidates.filter(c => !c.carried).map(c => c.tag);
+  const column = Math.max(...offer.map(c => c.tag.length)) + 2;
   return [
-    `Topics — ${candidates.length} tag(s) in index. Each holds rules, tools and knowledge already given for its subject: before you work on subject listed here, read its tag first — {"page":"topic","tag":"<tag>"}.`,
-    ...candidates.map(
-      c => `  ${c.tag.padEnd(column)}${c.carried ? '(on this task)  ' : ''}·  ${c.description}`,
-    ),
-    offer.length === 0
-      ? '  This task already carries every tag listed.'
-      : `  Set ones this task is about: {"page":"topic","task":"${sid}","tags":[${offer.map(t => JSON.stringify(t)).join(',')}]}`,
-    '  Mid-task, need rules of tag this task lacks (e.g. how to commit, how to test)? Read that tag any time, no need to set it: {"page":"topic","tag":"<tag>"} — or several: {"page":"topic","tags":["<a>","<b>"]}.',
+    'Topics matching this task. Each holds rules already given for its subject: read one before working on it — {"page":"topic","tag":"<tag>"}.',
+    ...offer.map(c => `  ${c.tag.padEnd(column)}·  ${c.description}`),
+    `  Set ones this task is about: {"page":"topic","task":"${sid}","tags":[${offer.map(c => JSON.stringify(c.tag)).join(',')}]}`,
+    MID_TASK_TOPIC_LINE,
   ];
 }
 

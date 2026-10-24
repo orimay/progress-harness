@@ -198,8 +198,8 @@ describe('starting a task that carries a topic', () => {
 
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     expect(out).not.toContain('this task carries');
-    // The listing of the index itself stays — there may be topics nobody has judged yet.
-    expect(out).toContain('{"page":"topic","tag":"<tag>"}');
+    // Every tag in the index is carried, so there is nothing left to list.
+    expect(out).not.toContain('Topics matching');
   });
 });
 
@@ -253,11 +253,11 @@ describe('an entry filed under two tags (user note dx4c83e7)', () => {
     expect(out).toContain(`Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`);
   });
 
-  it('the start brief shows the entry with all its tags, in the injection and the index listing', async () => {
+  it('the start brief shows the entry with all its tags in the injection, and lists no carried tag again', async () => {
     const task = await seedTask({ tags: [A11Y_TAG] });
     const { out } = await step({ page: 'start', task: shortId(task.id) });
     expect(out).toMatch(new RegExp(`\\[t[a-z0-9]{6}\\] Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}\\n    Every tappable`));
-    expect(out).toMatch(new RegExp(`${A11Y_TAG}\\s+\\(on this task\\)\\s+·  Touch targets are 44px or larger  · tags: ${UI_TAG}, ${A11Y_TAG}`));
+    expect(out).not.toMatch(new RegExp(`^\\s+${A11Y_TAG}\\s+·`, 'm'));
   });
 
   it('a read by several tags returns every entry under ANY of them, each once, with all its tags', async () => {

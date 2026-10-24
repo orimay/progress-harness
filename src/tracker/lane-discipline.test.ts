@@ -7,6 +7,7 @@ import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { getChildren, insertTask, nextLeaf } from './db/tasks.ts';
+import { addTopicEntry } from './db/topics.ts';
 import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
@@ -76,19 +77,62 @@ describe('lane discipline for harness workers', () => {
     vi.restoreAllMocks();
   });
 
-  it('tells a lane worker to file child tasks rather than spawn subagents', async () => {
+  // The lane brief (`noSubagentsRule`, the progress rule) already says all of this; the start page
+  // is re-read on every later turn. Measured 2026-10-24: the block was 29.8% of each start page.
+  it("leaves the no-subagents and progress rules to the lane brief, and keeps the complete template", async () => {
     process.env.HARNESS_WORKER = 'task';
     const task = await seedTask(db);
-    const started = await step(db, { page: 'start', task: shortId(task.id) });
-    const text = started.out.join('\n');
-    expect(text).toContain('NO SUBAGENTS');
-    // `extend`, not `split`: the task keeps its job and gathers what the children produce. A split
-    // is the other case — one request that turned out to be several asks — and is offered as such.
-    expect(text).toContain('"page":"extend"');
+    const sid = shortId(task.id);
+    const text = (await step(db, { page: 'start', task: sid })).out.join('\n');
+    expect(text).not.toContain('NO SUBAGENTS');
+    expect(text).not.toContain('"page":"extend"');
+    expect(text).not.toContain('"page":"progress"');
     // The user's session gets the opposite instruction, and must keep getting it.
     expect(text).not.toContain('DISPATCH');
-    // The contract is printed once, in ASK at the top; the box does not repeat it.
+    expect(text).toContain(`{"page":"complete","task":"${sid}"`);
+    // The contract is printed once, in ASK at the top; the page does not repeat it.
     expect(text.split('done-when: the row says so')).toHaveLength(2);
+  });
+
+  it('prints the started line once, as the last verdict, however long the page', async () => {
+    process.env.HARNESS_WORKER = 'task';
+    // An ancestor's criteria are printed under the brief: thirty of them push the page well past
+    // the verdict trailer's window.
+    const parent = await insertTask(
+      db,
+      {
+        title: 'a long parent',
+        summary: 'a long parent',
+        verify: 'the row says so',
+        acs: Array.from({ length: 30 }, (_, i) => `criterion number ${i + 1}`),
+      },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const task = await insertTask(
+      db,
+      { title: 'a child', summary: 'a child', verify: 'the row says so', parent: parent.id },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const lines = (await step(db, { page: 'start', task: shortId(task.id) })).out.join('\n').split('\n');
+    expect(lines.filter(l => l.startsWith('✓ started'))).toHaveLength(1);
+    expect(lines.filter(l => l.startsWith('✓')).at(-1)).toMatch(/^✓ started/);
+  });
+
+  it('lists only index tags that match the task, never the whole index', async () => {
+    process.env.HARNESS_WORKER = 'task';
+    await addTopicEntry(db, { tags: ['webview'], text: 'Run the full suite after a webview change.' });
+    await addTopicEntry(db, { tags: ['kitchen'], text: 'Salt the water before the pasta goes in.' });
+    const task = await seedTask(db, 'fix the webview board layout');
+    const text = (await step(db, { page: 'start', task: shortId(task.id) })).out.join('\n');
+    expect(text).toContain('Run the full suite after a webview change.');
+    expect(text).not.toContain('kitchen');
+    expect(text).not.toContain('Salt the water');
+
+    const unrelated = await seedTask(db, 'rename a database column');
+    await db.query("UPDATE $id SET state = 'done'", { id: task.id });
+    const none = (await step(db, { page: 'start', task: shortId(unrelated.id) })).out.join('\n');
+    expect(none).not.toContain('webview');
+    expect(none).not.toContain('kitchen');
   });
 
   // Measured 2026-10-20: the start page is 5.7% of lane spend, carried on every later turn.
