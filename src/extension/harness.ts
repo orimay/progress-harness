@@ -684,6 +684,9 @@ async function briefText(
     // 91.4M tokens; each such turn re-reads the whole context for one line of log.
     // Plain wording per note nbqo4eq, 2026-10-12: the bare "whole context" re-read wording was unclear to the user.
     'Send progress call IN SAME MESSAGE as your next real tool call (parallel calls, one turn) — never turn of its own. ' +
+    // Audit y6pua1f61v1zieebrrsx, 2026-10-25: wording alone left 88% of progress calls alone in their turn;
+    // one Bash command carrying both needs no parallel-call discipline.
+    'EASIEST: chain it into next Bash command — `guide step \'{"page":"progress",...}\'; <next command>` — one call, log and work together. ' +
     'Why: each turn, model re-reads whole conversation so far and is billed for all of it. ' +
     'Turn with only progress log = one extra full read for one log line. ' +
     'Log sent with next tool call = that turn gone; log still written, nothing skipped. ' +

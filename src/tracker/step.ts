@@ -11083,7 +11083,8 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
 
 /** Last line of every logged progress reply: the worker reads it just before its next turn. */
 export const PROGRESS_SAME_TURN =
-  'Next progress log: send it in SAME message as your next real tool call. ' +
+  'Next progress log: send it in SAME message as your next real tool call — ' +
+  "easiest, same Bash command: `guide step '{...}'; <next command>`. " +
   'Why: each turn, model re-reads whole conversation so far and is billed for all of it. ' +
   'Turn with only progress log = one extra full read for one log line.';
 
