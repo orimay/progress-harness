@@ -34,13 +34,19 @@ const count = (out: string, s: string): number => out.split(s).length - 1;
 
 describe('start page prints the task contract once', () => {
   let db: Surreal;
+  // These pages are what a lane worker reads; outside one (`HARNESS_WORKER` unset) the start page
+  // adds a subagent brief that repeats the contract on purpose. Pin it, never trust the shell.
+  const prevRole = process.env.HARNESS_WORKER;
 
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
+    process.env.HARNESS_WORKER = 'task';
     ({ db } = await createMemDb());
   });
 
   afterEach(async () => {
+    if (prevRole === undefined) delete process.env.HARNESS_WORKER;
+    else process.env.HARNESS_WORKER = prevRole;
     await db.close();
     vi.restoreAllMocks();
   });
