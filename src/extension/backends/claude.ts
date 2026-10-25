@@ -205,6 +205,12 @@ export const claudeBackend: AgentBackend = {
     // spend, and 1h would have cost task workers +14.8% ($987 vs $860), validate +23.5%, triage
     // +36.8%, judge +47.4%. Every single day came out dearer; only a 10h flaky-test hunt was cheaper.
     env.CLAUDE_CODE_PROMPT_CACHE_TTL = '5m';
+    // The first user message carries the auto-memory section and a gitStatus snapshot, written to
+    // the cache fresh every run. Workers keep memory in the tracker and use jj, so both are off.
+    // MEASURED 2026-10-25, claude 2.1.305, `claude -p` with a unique appended system prompt:
+    // first-turn cache write 11,538 -> 6,170 tokens (memory alone 6,452, git alone 11,109).
+    env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
+    env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS = '1';
     return { cmd: bin, args, env };
   },
 

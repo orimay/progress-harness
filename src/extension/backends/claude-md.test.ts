@@ -145,4 +145,18 @@ describe('a claude run', () => {
     );
     expect(env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('5m');
   });
+
+  it('switches off the memory section and git status in the first message', () => {
+    const { env } = claudeBackend.command(
+      {
+        profile: { name: 'claude:x', backend: 'claude', models: [] },
+        model: 'm',
+        tools: ['Read'],
+        slashCommands: true,
+      },
+      'claude',
+    );
+    expect(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
+    expect(env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS).toBe('1');
+  });
 });
