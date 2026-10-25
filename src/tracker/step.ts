@@ -6595,8 +6595,13 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
     console.log('');
     // This page does NOT start the task, so a fresh worker's cold {"role":"task"} lands here and
     // nowhere else — and it is asked to judge readiness. It carries the same contract the started
-    // page does, or that judgment is made blind.
-    for (const line of taskContractLines(sid, task, await ancestryInheritedLines(db, context)))
+    // page does, or that judgment is made blind. Title, done-when and criteria are already in ASK
+    // above; repeating them was 7.3% of start-page chars, measured 2026-10-25 (gmvecqteeluizidlt3ip).
+    for (const line of [
+      ...mergeCheckLines(sid, task),
+      ...(await ancestryInheritedLines(db, context)),
+      ...answeredDecisions(task),
+    ])
       console.log(line);
     console.log('');
     if (task.dx_notes) {
