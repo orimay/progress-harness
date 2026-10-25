@@ -160,3 +160,21 @@ describe('a claude run', () => {
     expect(env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS).toBe('1');
   });
 });
+
+describe('a worker', () => {
+  it('is not sent the user rule on jj aliases, only the other rules', () => {
+    const root = tree({
+      'cfg/rules/jj-aliases.md': 'JJ-ALIASES\n',
+      'cfg/rules/other.md': 'OTHER-RULE\n',
+      'home/.claude/rules/jj-aliases.md': 'HOME-JJ-ALIASES\n',
+      'home/.claude/rules/mine.md': 'HOME-RULE\n',
+      'home/w/CLAUDE.md': 'W-MAIN\n',
+    });
+    const text = claudeMdText(join(root, 'home', 'w'), join(root, 'cfg'), join(root, 'home'), join(root, 'm'));
+    expect(text).not.toContain('JJ-ALIASES');
+    expect(text).not.toContain('jj-aliases.md');
+    expect(text).toContain('OTHER-RULE');
+    expect(text).toContain('HOME-RULE');
+    expect(text).toContain('W-MAIN');
+  });
+});

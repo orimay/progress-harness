@@ -20,7 +20,7 @@
  */
 import { opendirSync, readFileSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { dirname, isAbsolute, join, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 
 type Kind = 'Local' | 'Managed' | 'Project' | 'User';
 
@@ -36,6 +36,14 @@ const HEADER =
   'IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.';
 
 const MAX_IMPORT_DEPTH = 4;
+
+/**
+ * Rules a worker is not sent, wherever found (`~/.claude/rules` also loads as a project rule when
+ * home is above the cwd). `jj-aliases.md` (8.1k chars) is about push, rb, adv and review
+ * aliases workers never run; the jj rules they need stay in `~/.claude/CLAUDE.md`. MEASURED
+ * 2026-10-25: 17-20% of the worker system prompt, 4.1% of harness spend.
+ */
+const SKIPPED_RULES = new Set(['jj-aliases.md']);
 
 export const MANAGED_CLAUDE_MD_DIR =
   process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode' : '/etc/claude-code';
@@ -137,7 +145,7 @@ export function claudeMdText(
       return;
     }
     const { body, conditional } = parse(raw);
-    if (rule && conditional) return;
+    if (rule && (conditional || SKIPPED_RULES.has(basename(path)))) return;
     seen.add(key);
     const text = stripComments(body).trim();
     if (text) blocks.push(`Contents of ${path} (${LABEL[kind]}):\n\n${text}`);
