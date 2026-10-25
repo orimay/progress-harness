@@ -4477,6 +4477,7 @@ async function completionReceiptLines(db: Surreal, t: TaskRecord): Promise<strin
     // "read X:10-20" copied into the verdict. The rule sits where the copied lines are read.
     'YOUR verdict: each acChecks "checked" = one command copied verbatim from YOUR "check" (chain all with `&&`), else refused. Worker\'s "read X:10-20" = `grep -q \'<line>\' X` or `sed -n 10,20p X` in "check".',
     ...(await takenFromSubtaskLines(db, t)),
+    ...judgementOnlyLines(t),
     ...userConfirmLines(t),
     ...validatorRecordLines(t),
   ];
@@ -4491,6 +4492,21 @@ function validatorRecordLines(t: TaskRecord): string[] {
       shortId(t.id) +
       '","acChecks":[{"ac":N,"unverify":true}]}',
     renderAcVerificationBoard(taskCriteria(t), new Map(t.validated_acs.map(c => [c.ac, c])), new Map()),
+  ];
+}
+
+/** Criteria the worker could only judge, not yet confirmed by the user. Audit 2026-10-25: 15
+ * validator completes were refused for these and re-sent; the way through is named before the
+ * first send. */
+function judgementOnlyLines(t: TaskRecord): string[] {
+  const confirmed = new Set(
+    (t.questions ?? []).filter(q => q.answer && !q.answer_retracted_to).flatMap(q => q.confirm_acs ?? []),
+  );
+  const ns = (t.ac_checks ?? []).filter(c => c.judgement && !c.subtask && !confirmed.has(c.ac)).map(c => c.ac);
+  if (ns.length === 0) return [];
+  return [
+    `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording)? BEFORE complete ask user, else complete is refused: ` +
+      `{"page":"question","task":"${shortId(t.id)}","confirmAcs":[${ns.join(',')}],"ask":"<per criterion: what you checked, what you saw — confirm?>","verify":"user confirms or says what is wrong","summary":"<~10 words>"}`,
   ];
 }
 

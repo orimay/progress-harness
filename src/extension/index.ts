@@ -4313,7 +4313,9 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
     // as silent, for the same ruling: the verdict is the event, not the process ending after it.
     stopWorker: taskId => {
       // Scoped to THIS lane's role — the task worker on the same id is not this lane's to stop.
-      void stopWorkersFor(taskId, 'validate');
+      // After the tool command in flight: the row turns `done` before the verdict's `guide step`
+      // exits, and a stop then killed it (audit 2026-10-25: 59 of 70 verdicts read exit 137).
+      void stopWorkersAfterCommand(taskId, 'validate');
     },
   });
   // See the twins: created always, started only when the user's switch is on.

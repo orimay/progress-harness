@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Surreal } from 'surrealdb';
@@ -68,7 +68,7 @@ async function state(task: TaskRecord): Promise<string> {
 
 /** A worker on `task`, mid-way through a Bash call: the call's shell is live and recorded in its
  *  run dir exactly as the shell wrapper records it. */
-async function workerInCommand(task: TaskRecord, ms: number): Promise<number> {
+async function workerInCommand(task: TaskRecord, ms: number, role = 'task'): Promise<number> {
   const runDir = join(dir, 'run');
   rmSync(runDir, { recursive: true, force: true });
   mkdirSync(runDir);
@@ -76,7 +76,7 @@ async function workerInCommand(task: TaskRecord, ms: number): Promise<number> {
   const pid = shell.pid!;
   writeFileSync(join(runDir, SHELLS_FILE), `${pid} ${Math.floor(Date.now() / 1000)}\n`);
   await claimWorker(
-    { pid: 9191, role: 'task', command: 'claude', subject: String(task.id), runDir },
+    { pid: 9191, role, command: 'claude', subject: String(task.id), runDir },
     file,
   );
   return pid;
@@ -157,5 +157,31 @@ describe('a worker chaining extends in one Bash command', () => {
       terminate: p => (kills.push(p), true),
     });
     expect(kills).toEqual([]);
+  });
+});
+
+/**
+ * Audit 2026-10-25: 59 of 70 passing validator verdicts came back `Exit code 137`. The row turns
+ * `done` while the validator's `guide step` complete is still exiting, and the validate lane
+ * signalled at once, so the shell was killed under a verdict that had landed.
+ */
+describe('a validator whose verdict just landed', () => {
+  it('is stopped once, only after its command exits', async () => {
+    const task = await insertTask(db, { title: 'verdict', summary: 'verdict' }, { embedding: ZERO_EMBEDDING });
+    await workerInCommand(task, 600, 'validate');
+    const kills: { pid: number; commandDone: boolean }[] = [];
+    await stopWorkersAfterCommand(String(task.id), 'validate', {
+      file,
+      alive: p => p === 9191,
+      commandOf: () => 'claude -p',
+      terminate: p => (kills.push({ pid: p, commandDone: exited(shell!) }), true),
+    });
+    expect(kills).toEqual([{ pid: 9191, commandDone: true }]);
+  });
+
+  it('is stopped by the validate lane through the wait, never at once', () => {
+    const host = readFileSync(join(import.meta.dirname, 'index.ts'), 'utf8');
+    expect(host).toContain("void stopWorkersAfterCommand(taskId, 'validate');");
+    expect(host).not.toContain("void stopWorkersFor(taskId, 'validate');");
   });
 });
