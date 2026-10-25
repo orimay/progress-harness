@@ -76,6 +76,16 @@ body {
   border-left: 3px solid rgb(63 63 70);
   color: rgb(161 161 170);
 }
+.md table {
+  margin: 0.4em 0;
+  border-collapse: collapse;
+}
+.md th,
+.md td {
+  padding: 0.2em 0.6em;
+  border: 1px solid rgb(63 63 70);
+  text-align: left;
+}
 .md code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.85em;

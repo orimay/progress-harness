@@ -38,6 +38,14 @@ function block(text: string, level: number): string {
   return `<h${level} class="md-h${level}">${inline(text.trim())}</h${level}>`;
 }
 
+function isRow(line: string): boolean {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+function cells(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+}
+
 /** Render a markdown source string to a safe HTML fragment. */
 export function renderMarkdown(src: string): string {
   const raw = src.replace(/\r\n/g, '\n').split('\n');
@@ -70,6 +78,26 @@ export function renderMarkdown(src: string): string {
     }
     if (code) {
       code.push(line);
+      continue;
+    }
+    // Table: a pipe row followed by a separator row. Blank lines between rows are skipped, since
+    // pasted tables arrive with one after every row.
+    const nextRow = (from: number) => {
+      let j = from;
+      while (j < raw.length && /^\s*$/.test(raw[j])) j++;
+      return j < raw.length && isRow(raw[j]) ? j : -1;
+    };
+    const sep = isRow(line) ? nextRow(i + 1) : -1;
+    if (sep >= 0 && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(raw[sep])) {
+      flushList();
+      const head = cells(line).map(c => `<th>${inline(c)}</th>`).join('');
+      const body: string[] = [];
+      i = sep;
+      for (let j = nextRow(i + 1); j >= 0; j = nextRow(j + 1)) {
+        body.push(`<tr>${cells(raw[j]).map(c => `<td>${inline(c)}</td>`).join('')}</tr>`);
+        i = j;
+      }
+      out.push(`<table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body.join('')}</tbody></table>`);
       continue;
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
