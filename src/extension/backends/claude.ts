@@ -205,6 +205,11 @@ export const claudeBackend: AgentBackend = {
     // spend, and 1h would have cost task workers +14.8% ($987 vs $860), validate +23.5%, triage
     // +36.8%, judge +47.4%. Every single day came out dearer; only a 10h flaky-test hunt was cheaper.
     env.CLAUDE_CODE_PROMPT_CACHE_TTL = '5m';
+    // A Bash call past 5 minutes lets that cache expire under it. MEASURED 2026-10-25: 9 of 10
+    // task-worker cache re-writes in the 10h to 2026-10-21 23:30 CEST came 2-21 s after a Bash
+    // call of 328-1058 s (`timeout 540 npx vp test ...`); the brief's "no Bash over 4 min" went
+    // unheeded. 4.5 min still fits a 240 s wait slice.
+    env.BASH_MAX_TIMEOUT_MS = '270000';
     // The first user message carries the auto-memory section and a gitStatus snapshot, written to
     // the cache fresh every run. Workers keep memory in the tracker and use jj, so both are off.
     // MEASURED 2026-10-25, claude 2.1.305, `claude -p` with a unique appended system prompt:

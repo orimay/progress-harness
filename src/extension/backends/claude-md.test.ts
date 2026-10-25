@@ -146,6 +146,21 @@ describe('a claude run', () => {
     expect(env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('5m');
   });
 
+  it('caps a Bash call below the 5-minute cache life', () => {
+    const { env } = claudeBackend.command(
+      {
+        profile: { name: 'claude:x', backend: 'claude', models: [] },
+        model: 'm',
+        tools: ['Bash'],
+        slashCommands: true,
+      },
+      'claude',
+    );
+    const max = Number(env.BASH_MAX_TIMEOUT_MS);
+    expect(max).toBeGreaterThanOrEqual(240_000);
+    expect(max).toBeLessThan(300_000);
+  });
+
   it('switches off the memory section and git status in the first message', () => {
     const { env } = claudeBackend.command(
       {
