@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/vue';
+import { nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { followUpWords } from '../extension/capture-intent.ts';
 import { parseNoteFollowUp } from '../shared/follow-up.ts';
@@ -10,6 +11,7 @@ vi.stubGlobal('acquireVsCodeApi', () => ({ postMessage: () => {} }));
 const { EMPTY_BOARD } = await import('../shared/empty-board.ts');
 const { boardReady } = await import('./boot');
 const { default: AnswersTab } = await import('./components/AnswersTab.vue');
+const { activeTab, resetFolderTabs } = await import('./nav');
 const { default: TaskRow } = await import('./components/TaskRow.vue');
 
 /**
@@ -58,17 +60,17 @@ describe('the n5zs34j follow-up on the Answers tab', () => {
     messages: [{ id: 'bxtzx6n2fc5ttfa03xx1', text: TEXT, triaged: true }],
   };
 
-  it('names the note, quotes its question and answer, then the follow-up, then "No attachments"', () => {
+  it('quotes its question and answer, then the follow-up, then "No attachments"', () => {
     boardReady.value = true;
     render(AnswersTab, {
       props: { snapshot: { ...EMPTY_BOARD, connected: true, notes: [note] }, send: () => {} },
     });
     const thread = screen.getByRole('region', {
-      name: 'Follow-up to an answer you already got — note n5zs34j',
+      name: 'Follow-up to an answer you already got',
     });
     const text = thread.textContent ?? '';
     const order = [
-      'note n5zs34j',
+      'Follow-up to an answer you already got',
       'Your earlier question',
       "I still see the 'No answer yet' error",
       'Claude’s answer',
@@ -82,6 +84,35 @@ describe('the n5zs34j follow-up on the Answers tab', () => {
     const quote = thread.querySelector('blockquote[aria-label="The earlier question and answer"]');
     expect(quote?.textContent).toContain('Mostly wrong to have it.');
     expect(quote?.textContent).not.toContain(WORDS);
+    expect(text).not.toMatch(/n5zs34j|\bnote n\w{6}\b/);
+  });
+
+  it('links to the answer it replies to: the click opens that card on the Answers tab', async () => {
+    resetFolderTabs();
+    boardReady.value = true;
+    const original: BoardNote = { id: 'n5zs34j', ask: ASK, answer: ANSWER };
+    render(AnswersTab, {
+      props: { snapshot: { ...EMPTY_BOARD, connected: true, notes: [original, note] }, send: () => {} },
+    });
+    const thread = screen.getByRole('region', { name: 'Follow-up to an answer you already got' });
+    await fireEvent.click(within(thread).getByRole('button', { name: 'Open that answer' }));
+    expect(activeTab.value).toBe('answers');
+    await nextTick();
+    await nextTick();
+    const card = screen.getByRole('article', { name: `Claude’s answer to: ${ASK}` });
+    expect(document.activeElement).toBe(card);
+    expect(screen.queryByText(/already acknowledged/)).toBeNull();
+  });
+
+  it('says the linked answer is gone once it was acknowledged', async () => {
+    resetFolderTabs();
+    boardReady.value = true;
+    render(AnswersTab, {
+      props: { snapshot: { ...EMPTY_BOARD, connected: true, notes: [note] }, send: () => {} },
+    });
+    const thread = screen.getByRole('region', { name: 'Follow-up to an answer you already got' });
+    await fireEvent.click(within(thread).getByRole('button', { name: 'Open that answer' }));
+    expect(screen.getByText(/already acknowledged/)).toBeTruthy();
   });
 
   it('lists the files when the follow-up carried some', () => {
@@ -113,9 +144,12 @@ describe('the task filed from that follow-up', () => {
       .find(b => b.hasAttribute('aria-expanded') && /message/i.test(b.textContent ?? ''));
     if (heading && heading.getAttribute('aria-expanded') === 'false') await fireEvent.click(heading);
     const thread = screen.getByRole('region', {
-      name: 'Follow-up to an answer you already got — note n5zs34j',
+      name: 'Follow-up to an answer you already got',
     });
     expect(within(thread).getByText(WORDS)).toBeTruthy();
     expect(within(thread).getByText('No attachments')).toBeTruthy();
+    expect(thread.textContent).not.toContain('n5zs34j');
+    await fireEvent.click(within(thread).getByRole('button', { name: 'Open that answer' }));
+    expect(activeTab.value).toBe('answers');
   });
 });

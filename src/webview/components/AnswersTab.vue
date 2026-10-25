@@ -5,6 +5,7 @@
   import { sendTyped } from '../board-store';
   import { boardReady, NOT_READ_TITLE } from '../boot';
   import { selectionFlag } from '../editor-selection';
+  import { focusedNoteId } from '../nav';
   import NoteCard from './NoteCard.vue';
   import SkeletonRows from './SkeletonRows.vue';
 
@@ -55,6 +56,11 @@
     }),
   );
 
+  /** "Open that answer" on a follow-up whose answer was acknowledged since: say so, not nothing. */
+  const linkedGone = computed(
+    () => !!focusedNoteId.value && !(props.snapshot.notes ?? []).some(n => n.id === focusedNoteId.value),
+  );
+
   const onAcknowledge = (noteId: string) => props.send({ type: 'acknowledgeNote', noteId });
 
   /**
@@ -94,6 +100,12 @@
 </script>
 
 <template>
+  <div
+    v-if="boardReady && linkedGone"
+    :class="[ui.empty(), 'mb-3']"
+  >
+    The answer you opened was already acknowledged, so it is no longer listed here. Its question and answer stay quoted in your follow-up.
+  </div>
   <!-- Not-read-yet is not the same as nothing-to-read; see the same split on the Tasks tab. -->
   <template v-if="!boardReady">
     <div

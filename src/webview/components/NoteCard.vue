@@ -1,10 +1,11 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
-  import { computed, nextTick, ref } from 'vue';
+  import { computed, nextTick, ref, watch } from 'vue';
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import type { BoardNote } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { renderMarkdown } from '../md';
+  import { focusedNoteId } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
   import { parseNoteFollowUp } from '../../shared/follow-up.ts';
   import AttachedFiles from './AttachedFiles.vue';
@@ -27,6 +28,21 @@
    * THIS card's box rather than into a banner the user would have to retype from.
    */
   const props = defineProps<{ note: BoardNote }>();
+
+  /** Sent here by a follow-up's "Open that answer": scroll in and take focus. */
+  const cardRef = ref<HTMLElement | null>(null);
+  const focused = computed(() => focusedNoteId.value === props.note.id);
+  watch(
+    focused,
+    on => {
+      if (!on) return;
+      void nextTick(() => {
+        cardRef.value?.scrollIntoView?.({ block: 'center' });
+        cardRef.value?.focus();
+      });
+    },
+    { immediate: true },
+  );
 
   const emit = defineEmits<{
     acknowledge: [noteId: string];
@@ -93,7 +109,8 @@
   const uiFn = tv({
     slots: {
       // THE LEAD RUNG, one per card: this screen exists for these.
-      note: `${SURFACE.lead} space-y-2`,
+      note: `${SURFACE.lead} space-y-2 outline-none`,
+      focusedNote: 'ring-2 ring-sky-500/60',
       askLabel: `${HEADING.group} mb-0.5`,
       ask: `md text-xs text-zinc-400 ${PROSE_MEASURE}`,
       answerLabel: `${HEADING.group} mb-0.5`,
@@ -123,7 +140,12 @@
 </script>
 
 <template>
-  <article :class="ui.note()">
+  <article
+    ref="cardRef"
+    tabindex="-1"
+    :aria-label="`Claude’s answer to: ${note.ask}`"
+    :class="[ui.note(), focused ? ui.focusedNote() : '']"
+  >
     <div>
       <div
         :class="ui.askLabel()"

@@ -28,6 +28,9 @@ export const focusedTaskId = ref<null | string>(null);
 /** The open question the reader is sent to on the Questions tab; its card scrolls in and takes focus. */
 export const focusedQuestionId = ref<null | string>(null);
 
+/** The answer the reader is sent to on the Answers tab (a follow-up's "Open that answer"). */
+export const focusedNoteId = ref<null | string>(null);
+
 /** The question a task link was followed FROM, so the Tasks tab can offer the way back to it. */
 export const returnToQuestion = ref<null | { id: string; ask: string }>(null);
 
@@ -52,11 +55,21 @@ export function openQuestion(questionId: string): void {
   activeTab.value = 'questions';
 }
 
+/** Show one answer on the Answers tab. */
+export function openNote(noteId: string): void {
+  focusedTaskId.value = null;
+  returnToQuestion.value = null;
+  focusedQuestionId.value = null;
+  focusedNoteId.value = noteId;
+  activeTab.value = 'answers';
+}
+
 /** Move to a tab by hand (the tab strip). Drops any focused task — that navigation is over. */
 export function openTab(tab: TabName): void {
   if (tab !== 'tasks') focusedTaskId.value = null;
   returnToQuestion.value = null;
   focusedQuestionId.value = null;
+  focusedNoteId.value = null;
   activeTab.value = tab;
 }
 
@@ -79,6 +92,7 @@ export function showFolder(root: string, stored?: { view?: string; task?: string
   activeTab.value = place.tab;
   focusedTaskId.value = place.tab === 'tasks' ? place.task : null;
   focusedQuestionId.value = null;
+  focusedNoteId.value = null;
   returnToQuestion.value = null;
 }
 
@@ -89,5 +103,6 @@ export function resetFolderTabs(): void {
   activeTab.value = 'board';
   focusedTaskId.value = null;
   focusedQuestionId.value = null;
+  focusedNoteId.value = null;
   returnToQuestion.value = null;
 }

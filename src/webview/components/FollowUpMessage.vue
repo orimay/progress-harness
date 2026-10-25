@@ -4,12 +4,13 @@
   import { parseNoteFollowUp } from '../../shared/follow-up.ts';
   import type { BoardTaskAttachment } from '../../shared/protocol.ts';
   import { HEADING, PROSE_MEASURE } from '../hierarchy';
+  import { openNote } from '../nav';
   import { renderMarkdown } from '../md';
   import AttachedFiles from './AttachedFiles.vue';
 
   /**
    * ONE USER MESSAGE, with the answer it replies to shown as such when it was sent from an answer
-   * card (`parseNoteFollowUp`): which note, its question and answer quoted, then the follow-up
+   * card (`parseNoteFollowUp`): a link to that answer, its question and answer quoted, then the follow-up
    * itself, then whether files came with it. Any other message renders as plain markdown.
    *
    * `files` are the files that came with the message. `filesListedElsewhere` = the caller already
@@ -28,8 +29,8 @@
     const f = followUp.value;
     if (!f) return '';
     return f.kind === 'followUp'
-      ? `Follow-up to an answer you already got — note ${f.noteId}`
-      : `Task asked for from an answer you already got — note ${f.noteId}`;
+      ? 'Follow-up to an answer you already got'
+      : 'Task asked for from an answer you already got';
   });
 
   const fileCount = computed(() => props.files?.length ?? 0);
@@ -37,7 +38,8 @@
   const ui = tv({
     slots: {
       wrap: 'space-y-1.5',
-      head: 'text-[11px] font-medium text-sky-300',
+      head: 'flex flex-wrap items-baseline gap-x-2 text-[11px] font-medium text-sky-300',
+      open: 'text-zinc-400 hover:text-zinc-100 underline underline-offset-2',
       quote: 'border-l-2 border-zinc-600 pl-2 space-y-1',
       label: `${HEADING.group} mb-0.5`,
       quoted: `md text-xs text-zinc-450 ${PROSE_MEASURE}`,
@@ -52,11 +54,19 @@
     :class="ui.wrap()"
     :aria-label="heading"
   >
-    <div
-      :class="ui.head()"
-      :title="`Sent from the Answers tab, about Claude’s answer in note ${followUp.noteId}. That earlier question and answer are quoted below, then what you wrote about it.`"
-    >
-      {{ heading }}
+    <div :class="ui.head()">
+      <span title="Sent from the Answers tab. The earlier question and answer are quoted below, then what you wrote about it.">
+        {{ heading }}
+      </span>
+      <!-- USER, 2026-10-25 (msg:7x0bbfffo7qifrj26w0e): a bare note id told them nothing; a link does. -->
+      <button
+        type="button"
+        :class="ui.open()"
+        title="Show that answer on the Answers tab"
+        @click="openNote(followUp.noteId)"
+      >
+        Open that answer
+      </button>
     </div>
     <blockquote
       :class="ui.quote()"

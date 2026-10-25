@@ -401,6 +401,8 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // parked stop hands the reader to the Questions tab. All three only move the view. The last two
   // live in the stop's panel, which both the hover card and the pinned panel render.
   'FlowStopPanel.vue': ['openTask(t.id)', "openTab('questions')"],
+  // "Open that answer" only moves the view to the answer card on the Answers tab.
+  'FollowUpMessage.vue': ['openNote(followUp.noteId)'],
   // The source-task link only moves the view to that task on the Tasks tab. Edit text, Add context
   // and Cancel only open or close the card's edit form; its Save is the write, and reports it.
   'FindingCard.vue': [
