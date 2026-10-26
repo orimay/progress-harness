@@ -52,3 +52,17 @@ export function pausedAtActivation(tookOver: number, stopRequested: boolean): Pa
     reason: 'the folder was not paused before this window opened, so it opens running — press Pause on the board to stop it',
   };
 }
+
+/**
+ * What an ownership turn does to the switch (msg:fk2xfmwv61jln43g7j0o, 2026-10-26: a folder's lanes
+ * "may not start"). A folder this window does not own is paused; that pause is lifted when the
+ * window turns owner — but only a pause the ownership turn made, never one the user did.
+ */
+export function ownershipSwitch(now: {
+  owner: boolean;
+  paused: boolean;
+  pausedByOwnership: boolean;
+}): 'none' | 'pause' | 'resume' {
+  if (!now.owner) return now.paused ? 'none' : 'pause';
+  return now.paused && now.pausedByOwnership ? 'resume' : 'none';
+}

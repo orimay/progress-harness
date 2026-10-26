@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
+import { LEGACY_PAUSED_KEY, ownershipSwitch, pausedAtActivation } from './paused-default.ts';
 
 /**
  * What these cases pin is the user's message hpe08doll1rxg8duftau (2026-09-26): a window opens
@@ -36,5 +36,29 @@ describe('the start/pause switch at activation', () => {
 
   it('still names the key an older build persisted, so activation can delete it', () => {
     expect(LEGACY_PAUSED_KEY).toBe('progressHarness.paused');
+  });
+});
+
+/**
+ * msg:fk2xfmwv61jln43g7j0o (2026-10-26): "lanes from another worker may not work until I switch to
+ * that folder. Or may not start". A folder this window does not own yet is paused by the ownership
+ * turn; once it turns owner, that pause — and only that one — must lift on its own.
+ */
+describe('the switch across an ownership turn', () => {
+  it('pauses a running folder this window does not own', () => {
+    expect(ownershipSwitch({ owner: false, paused: false, pausedByOwnership: false })).toBe('pause');
+  });
+
+  it('resumes a folder paused only by ownership once this window owns it', () => {
+    expect(ownershipSwitch({ owner: true, paused: true, pausedByOwnership: true })).toBe('resume');
+  });
+
+  it('keeps a pause the user made when ownership turns owner', () => {
+    expect(ownershipSwitch({ owner: true, paused: true, pausedByOwnership: false })).toBe('none');
+  });
+
+  it('changes nothing while the folder stays unowned or stays owned and running', () => {
+    expect(ownershipSwitch({ owner: false, paused: true, pausedByOwnership: true })).toBe('none');
+    expect(ownershipSwitch({ owner: true, paused: false, pausedByOwnership: false })).toBe('none');
   });
 });

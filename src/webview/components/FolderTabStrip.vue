@@ -213,6 +213,7 @@
   const statusText = (tab: FolderTab): string => {
     const parts = [tab.working ? 'agent working' : 'no agent working'];
     if (tab.supervised) parts.push('under supervision');
+    if (tab.blocked) parts.push(`lanes not starting: ${tab.blocked}`);
     if (tab.preview) parts.push('preview — double-click to pin');
     if (tab.questions) parts.push(`${tab.questions} open question${tab.questions > 1 ? 's' : ''}`);
     if (tab.answers) parts.push(`${tab.answers} answer${tab.answers > 1 ? 's' : ''} ready`);
@@ -350,6 +351,12 @@
             :class="ui.badge()"
             aria-hidden="true"
             >{{ tab.questions }}?</span
+          >
+          <span
+            v-if="tab.blocked"
+            :class="ui.badge()"
+            aria-hidden="true"
+            >!</span
           >
           <span
             v-if="tab.answers"

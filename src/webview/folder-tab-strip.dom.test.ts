@@ -190,6 +190,20 @@ describe('the folder tab strip', () => {
     expect(named('idle — no agent working').textContent).not.toContain('?');
   });
 
+  // msg:fk2xfmwv61jln43g7j0o — a folder whose lanes cannot start says why on its tab, even in the background.
+  it('says why a folder\'s lanes are not starting', () => {
+    mount([
+      tab({ root: '/w/apps', name: 'apps', active: true }),
+      tab({ root: '/w/client', name: 'client', blocked: 'another editor window is working this folder' }),
+    ]);
+    const named = (name: string) => screen.getByRole('tab', { name });
+    expect(
+      named('client — no agent working, lanes not starting: another editor window is working this folder')
+        .textContent,
+    ).toContain('!');
+    expect(named('apps — no agent working').textContent).not.toContain('!');
+  });
+
   // msg:xmy6fihujj8pzrwx0vi4 — the folder tab counts answers waiting to be read, as it counts questions.
   it('counts the answers ready in each folder beside its questions', () => {
     mount([

@@ -383,6 +383,9 @@ export interface FolderTab {
   /** Answers to the user waiting to be read in this folder (the Answers tab's count). Null when
    *  `questions` is. */
   answers: null | number;
+  /** Why this folder's lanes are not starting — another window holds the folder, or a lane failed
+   *  to start — so a tab in the background does not sit silent (msg:fk2xfmwv61jln43g7j0o). */
+  blocked?: string;
   /** The view tab (board, tasks, …) this folder was last on, kept across a window reload. Absent
    *  until the user moves off the board in it. */
   view?: string;

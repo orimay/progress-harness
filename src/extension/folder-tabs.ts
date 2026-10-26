@@ -66,6 +66,8 @@ export interface TabStatus {
   supervised: boolean;
   questions: null | number;
   answers: null | number;
+  /** Why this folder's lanes are not starting, when it is a folder reason — see `FolderTab`. */
+  blocked?: string;
 }
 
 /** Stored tabs as read back — anything that is not `{ root: string, name?: string, preview?: true,

@@ -212,7 +212,7 @@ import {
   notificationFacts,
   otherFolderNotice,
 } from './notifications.ts';
-import { LEGACY_PAUSED_KEY, pausedAtActivation } from './paused-default.ts';
+import { LEGACY_PAUSED_KEY, ownershipSwitch, pausedAtActivation } from './paused-default.ts';
 import { type AgentChoice, setAgentChoice, setKnownSkills, skillsOnFor } from './plugins.ts';
 import { builtinDescriber, cliVersion, describeRuns, syncSkillCatalog, tagInput } from './skill-tags.ts';
 import {
@@ -385,6 +385,9 @@ interface FolderSession {
   readonly root: string;
   /** The user's start/pause switch for this folder — see `applyPaused`. */
   paused: boolean;
+  /** True when `paused` is on only because this window did not own the folder — lifted by
+   *  `turnOwnership` once it does (`ownershipSwitch`). */
+  pausedByOwnership?: boolean;
   /** True while "Stop workers" is in flight — see `stopWorkersNow`. Repainted into `lane.stopping`. */
   stopping: boolean;
   /** Set by `deactivate`: the host is going away. A worker run or a silence that settles after it
@@ -582,11 +585,19 @@ async function turnOwnership(s: FolderSession): Promise<void> {
   }
   const changed = next.state !== s.ownership.state || next.detail !== s.ownership.detail;
   s.ownership = next;
-  if (next.state !== Ownership.owner && !s.paused) {
+  const owner = next.state === Ownership.owner;
+  const turn = ownershipSwitch({ owner, paused: s.paused, pausedByOwnership: s.pausedByOwnership === true });
+  if (turn === 'pause') {
     // Not `applyPaused` twice over: that function repaints and pushes by itself, and it is the one
     // that also writes the tracker's stop sentinel so a guide session on the other side of this
     // folder stops spawning too.
     await applyPaused(s, true);
+    s.pausedByOwnership = true;
+  } else if (turn === 'resume') {
+    // The pause above, lifted: without this a folder that was still held when it opened stayed
+    // paused for good, and in a background tab nothing said why (msg:fk2xfmwv61jln43g7j0o).
+    log(`${s.root} is this window's now — its lanes start`);
+    await applyPaused(s, false);
   }
   if (!changed) return;
   log(`folder ownership of ${s.root}: ${next.state} — ${next.detail}`);
@@ -639,6 +650,7 @@ async function applyPaused(s: FolderSession, next: boolean): Promise<void> {
     return;
   }
   s.paused = next;
+  s.pausedByOwnership = false;
   log(
     `spawning in ${s.root} ${next ? 'paused' : 'resumed'} by the user — kept across window reloads`,
   );
@@ -1273,7 +1285,11 @@ function applyOpeningSwitch(s: FolderSession, adopted: AdoptedWorkers): void {
 /** A newly opened folder that was not paused runs (`pausedAtActivation`), unless another window
  *  owns it. */
 function resumeOpened(s: FolderSession): void {
-  if (s.ownership.state !== Ownership.owner) return;
+  if (s.ownership.state !== Ownership.owner) {
+    // Held by another window right now: `turnOwnership` starts it once this window owns it.
+    s.pausedByOwnership = true;
+    return;
+  }
   s.paused = false;
   attachSession(s);
 }
@@ -5300,7 +5316,16 @@ function tabStatus(root: string): TabStatus {
     supervised: s ? Object.keys(s.supervised).length > 0 : false,
     questions: s?.openQuestions ?? null,
     answers: s?.readyAnswers ?? null,
+    ...(s ? tabBlocked(s) : {}),
   };
+}
+
+/** Why a folder's lanes are not starting, for its tab: another window holds it, or — in the
+ *  background, where the board does not show it — the error its lanes last hit. */
+function tabBlocked(s: FolderSession): { blocked?: string } {
+  if (s.ownership.state !== Ownership.owner) return { blocked: s.ownership.detail };
+  if (!isActive(s) && s.stickyError) return { blocked: s.stickyError };
+  return {};
 }
 
 /**
