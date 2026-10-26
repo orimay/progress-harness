@@ -734,6 +734,7 @@ describe('what a worker started does not outlive its run', () => {
     const pidFile = join(dir, 'daemon.pid');
     const failedFile = join(dir, 'failed');
     const sampledFile = join(dir, 'sampled');
+    const retryFile = join(dir, 'retry');
     const stub = join(dir, 'claude');
     writeFileSync(
       stub,
@@ -743,8 +744,12 @@ describe('what a worker started does not outlive its run', () => {
         `perl -e 'setpgrp(0,0); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "120"' ${JSON.stringify(pidFile)} &`,
         `while [ ! -s ${JSON.stringify(pidFile)} ]; do sleep 0.05; done`,
         `i=0; while [ ! -f ${JSON.stringify(failedFile)} ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done`,
-        // A clock bound, not a count of `sleep`s: under load 15 of them took 4 s.
-        `perl -MTime::HiRes=sleep,time -e '$t = time + 1; sleep 0.05 until -e $ARGV[0] || time > $t' ${JSON.stringify(sampledFile)}`,
+        // The retry must START within 1 s, well before the next 3 s tick — a clock bound, not a
+        // count of `sleep`s: under load 15 of them took 4 s. Its scan may then take seconds under
+        // load, so the run stays up until the scan is done: an earlier exit left the daemon
+        // re-parented, out of the sample, and the test failed on load alone.
+        `perl -MTime::HiRes=sleep,time -e '$t = time + 1; sleep 0.05 until -e $ARGV[0] || time > $t' ${JSON.stringify(retryFile)}`,
+        `[ -f ${JSON.stringify(retryFile)} ] && perl -MTime::HiRes=sleep,time -e '$t = time + 20; sleep 0.05 until -e $ARGV[0] || time > $t' ${JSON.stringify(sampledFile)}`,
         'exit 0',
       ].join('\n'),
     );
@@ -757,6 +762,7 @@ describe('what a worker started does not outlive its run', () => {
         '#!/bin/sh',
         `[ -s ${JSON.stringify(pidFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
         `[ -f ${JSON.stringify(failedFile)} ] || { touch ${JSON.stringify(failedFile)}; exit 1; }`,
+        `touch ${JSON.stringify(retryFile)}`,
         `/bin/ps "$@" || exit $?`,
         `touch ${JSON.stringify(sampledFile)}`,
       ].join('\n'),
