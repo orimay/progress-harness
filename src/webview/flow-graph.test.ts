@@ -115,6 +115,37 @@ describe('the stops', () => {
     expect(triaging?.data.quiet).toBe(false);
   });
 
+  it('says why the triage stop reads 0 while a triage worker runs', () => {
+    // USER REPORT, 2026-10-26: "0 being triaged, 1 worker" with messages waiting read as a contradiction.
+    const board = boardWith({
+      counts: { ...EMPTY_BOARD.counts, triaging: 0, unprocessed: 2 },
+      agents: [agent('triage', true)],
+    });
+    const triaging = flowNodes(board, WIDE).find(n => n.id === 'triaging');
+    expect(triaging?.data.count).toBe(0);
+    expect(triaging?.data.also).toMatch(/worker starting/);
+  });
+
+  it('gives no reason line when the count is not 0, or no triage worker runs', () => {
+    const held = boardWith({
+      counts: { ...EMPTY_BOARD.counts, triaging: 1, unprocessed: 2 },
+      agents: [agent('triage', true)],
+    });
+    const idle = boardWith({
+      counts: { ...EMPTY_BOARD.counts, triaging: 0, unprocessed: 2 },
+      agents: [agent('triage', false), agent('task', true)],
+    });
+    const unread = boardWith({ counts: { ...EMPTY_BOARD.counts, triaging: null }, agents: [agent('triage', true)] });
+    for (const board of [held, idle, unread]) {
+      expect(flowNodes(board, WIDE).find(n => n.id === 'triaging')?.data.also).toBeUndefined();
+    }
+  });
+
+  it('hover text on the triage stop says when it reads 0 with a worker running', () => {
+    const title = FLOW_STOPS.find(s => s.key === 'triaging')?.title ?? '';
+    expect(title).toMatch(/0 while a triage worker/);
+  });
+
   it('steps a stop back only when nothing is counted there and nothing runs there', () => {
     const board = boardWith({
       counts: { ...EMPTY_BOARD.counts, triaging: 0, open: 3 },
