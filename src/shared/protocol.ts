@@ -1898,6 +1898,12 @@ export interface LaneState {
    * `LaneSupervision`: deliberately NOT a lane row of its own.
    */
   supervised?: { task?: LaneSupervision; triage?: LaneSupervision; validate?: LaneSupervision };
+  /**
+   * Epoch ms since which the model API has been unreachable — the last worker run died on a
+   * network error. Absent while runs get through. The lanes retry by themselves meanwhile, so the
+   * board says Offline instead of painting each failed run as an error (`network-down.ts`).
+   */
+  offline?: number;
   waitingAgent: null | string;
   /**
    * What pressing "Continue work" would pick up FIRST, so the action can say what it will do

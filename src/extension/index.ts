@@ -199,6 +199,7 @@ import {
   serverErrorLine,
 } from './server-error.ts';
 import { clearOverloads, overloadLine, readOverload } from './api-overload.ts';
+import { networkLine, offlineSince, readNetwork } from './network-down.ts';
 import {
   ensureModelsDiscovery,
   modelsFor,
@@ -3099,6 +3100,27 @@ function stoppedByUser(s: FolderSession, lane: WorkerRole, subject: string): boo
 }
 
 /**
+ * A RUN THE NETWORK KILLED IS NOT A RUN THAT DID NOTHING — see `network-down.ts`.
+ *
+ * Read on EVERY run, worked or not, because the first run that gets through is what says the
+ * network is back. The change is logged and put in the feed once each way, and the board is
+ * repainted so its Offline line appears and goes. True: this run died on the network,
+ * and the caller answers its lane's retry-after-a-wait without judging or writing anything.
+ */
+function reportNetwork(s: FolderSession, lane: WorkerRole, result: WorkerResult, taskId?: string): boolean {
+  const before = offlineSince();
+  const reading = readNetwork(result);
+  if (reading.change) {
+    const line = networkLine(reading.change, lane, before === undefined ? undefined : Date.now() - before);
+    log(`supervisor [${lane}] ${line}`);
+    s.activity.record({ kind: 'system', lane, taskId: shortTaskId(taskId), text: line });
+    void queueSnapshotPush();
+  }
+  if (reading.offline) s.laneReasons[lane] = 'offline — the model API cannot be reached; retrying by itself until the network is back';
+  return reading.offline;
+}
+
+/**
  * A RUN OPENCODE'S SERVER FAILED IS NOT A RUN THAT DID NOTHING — see `server-error.ts`.
  *
  * Returns the crash when the output carries one, by which time it has been logged, put in the
@@ -3990,6 +4012,8 @@ function readTriageRun(
   ) {
     return TriageSpawn.skipped;
   }
+  // Offline: the message stays unprocessed and the lane's own wait re-serves it — `network-down.ts`.
+  if (reportNetwork(s, 'triage', triaged)) return TriageSpawn.worked;
   // This lane has no judge to protect from the event — it re-serves an unprocessed message by
   // itself — so reporting IS the whole fix here: without it a refused triage run is invisible,
   // and the board only shows the same message coming back unprocessed again and again.
@@ -4150,6 +4174,7 @@ async function readTaskRun(
   ) {
     return TaskSpawn.skipped;
   }
+  const offline = reportNetwork(s, 'task', worked, taskId);
   // ONLY A FINISHED UNIT OF WORK IS HANDED OVER. This used to enqueue on EVERY return, on the
   // strength of the worker having called `start` — so a worker that resumed, logged a next
   // step and quit sent its still-in-progress task to a validator, which then had to notice the
@@ -4174,6 +4199,9 @@ async function readTaskRun(
     // go to the judge — told the truth about it (`refused`), so it rules on the refusals and
     // not on the task.
     if (stoppedByUser(s, 'task', taskId)) return TaskSpawn.skipped;
+    // OFFLINE, NOT IDLE: the model API could not be reached. Retried after a short wait for as long
+    // as the outage lasts; never an attempt, never judged — `network-down.ts`.
+    if (offline) return TaskSpawn.crashed;
     // CRASHED, NOT IDLE: opencode's server failed the run before it got a turn. A lone crash is
     // retried after a short wait; a streak pauses the subject. Neither is an attempt and neither
     // reaches the judge — see
@@ -4372,6 +4400,7 @@ async function readValidateRun(
   ) {
     return ValidateSpawn.skipped;
   }
+  const offline = reportNetwork(s, 'validate', ran, taskId);
   // THE SAME READING AS THE TASK LANE. A validator that ended the run or moved the task filed
   // an answer; one that only read the file and exited filed nothing, and re-running it on the
   // same evidence is the loop. That exit goes to the judge, which writes the next validator a
@@ -4382,6 +4411,8 @@ async function readValidateRun(
     // the same subject has been refused `REFUSALS_BEFORE_THE_JUDGE` times in a row, which is a
     // fact about the lane and goes to the judge with the refusals named.
     if (stoppedByUser(s, 'validate', taskId)) return ValidateSpawn.skipped;
+    // Offline: the task lane's reading — retried after a wait until the network is back, never judged.
+    if (offline) return ValidateSpawn.crashed;
     // The task lane's reading of a server crash: retried after a wait, paused on a streak, never judged.
     const crashed = reportServerError(s, {
       lane: 'validate',
@@ -5960,6 +5991,7 @@ function laneState(
         ? { validate: laneReasons.validate }
         : {}),
     },
+    offline: offlineSince(),
     // ACCOUNTS ON HOLD, and what will run in their place — resolved fresh every frame, so a rule
     // the user adds while a cap is running shows up without a reload (see `limitViews`).
     limits: limitViews({

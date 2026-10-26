@@ -406,6 +406,15 @@
     // "Paused — nothing is running" over a lane nobody has looked at is a claim, not an answer.
     if (!boardReady.value)
       return { tone: 'paused' as const, text: 'Reading this folder…', title: NOT_READ_TITLE };
+    // OFFLINE OUTRANKS "WORKING": a worker alive now is a retry that will die on the same network
+    // error, and each such run is not an attempt and not judged (`network-down.ts`).
+    if (props.lane.offline !== undefined && !props.lane.paused)
+      return {
+        tone: 'paused' as const,
+        text: 'Offline — waiting for the network, lanes resume by themselves',
+        title:
+          'The last worker run could not reach the model API. Nothing is judged or written on the task; each lane retries shortly and carries on from the work log as soon as a run gets through.',
+      };
     if (tally.value.total > 0)
       return {
         tone: 'working' as const,
