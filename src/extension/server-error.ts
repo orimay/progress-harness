@@ -41,10 +41,15 @@ export interface ServerError {
  * 1. the JSON event `opencode run --format json` prints on stdout: `{"type":"error",…"Unexpected
  *    server error…"}`;
  * 2. opencode's log line: `level=ERROR … error="Unexpected server error"`, which carries the ref;
- * 3. the plain-text form: a line starting `Error: Unexpected server error`.
+ * 3. the plain-text form: a line starting `Error: Unexpected server error`, ANSI-coloured on a TTY.
+ *
+ * `Model is unavailable` (opencode's `Upstream request failed: Model is unavailable.`) is the same
+ * failure one hop further: the provider's model is down, not the task. MEASURED 2026-10-26: 15
+ * tasks parked for the user after two such deaths each, every one judged `release`.
  */
 const ERROR_LINE =
-  /^(?:.*"type"\s*:\s*"error".*|.*\blevel=ERROR\b.*|\s*Error:\s.*)Unexpected server error.*$/m;
+  // oxlint-disable-next-line no-control-regex -- ANSI colour codes before `Error:` are matched.
+  /^(?:.*"type"\s*:\s*"error".*|.*\blevel=ERROR\b.*|\s*(?:\x1b\[[0-9;]*m)*Error:\s.*)(?:Unexpected server error|Model is unavailable).*$/m;
 const REF = /\b(err_[0-9a-f]{6,})\b/;
 
 /**

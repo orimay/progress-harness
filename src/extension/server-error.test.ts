@@ -71,6 +71,20 @@ describe('runServerError — the whole run, stdout and stderr', () => {
     ).toEqual({ ref: 'err_2086ecf9' });
   });
 
+  // 2026-10-26: 15 tasks in one folder parked as "exited with code 1 twice" — every run died on
+  // the provider's model outage before any tracker call, and each went to the judge.
+  it('reads the model outage opencode prints as "Model is unavailable", log line or coloured Error: line', () => {
+    const logLine =
+      'timestamp=2026-10-26T13:09:49.101Z level=ERROR run=788701d3 message=process error="Upstream request failed: Model is unavailable."';
+    const coloured = '\x1b[91m\x1b[1mError: \x1b[0mUpstream request failed: Model is unavailable.';
+    for (const line of [logLine, coloured]) {
+      expect(runServerError({ stdoutTail: '', ended: `exited with code 1; stderr ended with:\n${line}` })).toEqual({
+        ref: undefined,
+      });
+    }
+    expect(detectServerError('the run died on "Model is unavailable" upstream')).toBeUndefined();
+  });
+
   it('still reads stdout, and is silent on an ordinary exit', () => {
     expect(runServerError({ stdoutTail: STDOUT_EVENT, ended: 'exited with code 0; nothing on stderr' })).toEqual({
       ref: undefined,
