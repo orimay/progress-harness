@@ -59,9 +59,18 @@ import type { WorkerAssignment } from './harness.ts';
 import { modelFor, standIn } from './assignments.ts';
 import { stepsFor } from './lane-chains.ts';
 
-/** Which budget ran out, as the CLI names it — `gone` is a model the CLI no longer has. Display
- *  only — every kind is handled the same way. */
-export type LimitKind = 'fast' | 'gone' | 'monthly' | 'rate' | 'session' | 'usage' | 'weekly';
+/** Which budget ran out, as the CLI names it — `gone` is a model the CLI no longer has,
+ *  `unavailable` a model the provider reported down (`modelUnavailable` in `server-error.ts`).
+ *  Display only — every kind is handled the same way. */
+export type LimitKind =
+  | 'fast'
+  | 'gone'
+  | 'monthly'
+  | 'rate'
+  | 'session'
+  | 'unavailable'
+  | 'usage'
+  | 'weekly';
 
 /** A cap read off a CLI's own output. */
 export interface SessionLimit {
@@ -445,7 +454,7 @@ export function holdStops(hold: LimitHold, model?: string): boolean {
 
 /** A hold kind that is one model's, even on a backend whose caps span models. */
 function ownToModel(kind: LimitKind): boolean {
-  return kind === 'weekly' || kind === 'gone';
+  return kind === 'weekly' || kind === 'gone' || kind === 'unavailable';
 }
 
 /**
@@ -1115,6 +1124,12 @@ export function sessionLimitLine(opts: {
       `the harness stops using it until model discovery lists it again; ${what}`
     );
   }
+  if (opts.hold.limit.kind === 'unavailable') {
+    return (
+      `the ${opts.lane} lane's model ${opts.profile}${model} is unavailable upstream${on} — ` +
+      `the harness asks it again at ${resetWords(opts.hold)}; ${what}`
+    );
+  }
   return (
     `the ${opts.lane} lane's account ${opts.profile}${model} is out of budget${on} — ` +
     `the harness holds until ${resetWords(opts.hold)}; ${what}`
@@ -1326,7 +1341,9 @@ export function sessionLimitAdvice(hold: LimitHold, fallbackTo?: string): string
   const head =
     hold.limit.kind === 'gone'
       ? `${who}: the CLI no longer offers this model. Its lanes stop using it until model discovery lists it again.`
-      : `${who} is out of budget until ${resetWords(hold)}. Its lanes resume by themselves then.`;
+      : hold.limit.kind === 'unavailable'
+        ? `${who}: the provider reports the model unavailable. Its lanes try it again at ${resetWords(hold)}.`
+        : `${who} is out of budget until ${resetWords(hold)}. Its lanes resume by themselves then.`;
   return fallbackTo
     ? `${head} Until then they run ${fallbackTo}, the fallback you configured.`
     : `${head} To keep working until then, add a step below it in the lane's chain naming another account and model.`;

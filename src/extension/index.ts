@@ -194,9 +194,11 @@ import {
 import {
   clearServerErrors,
   countServerError,
+  modelUnavailable,
   runServerError,
   SERVER_ERRORS_BEFORE_THE_PAUSE,
   serverErrorLine,
+  unavailableTaskNote,
 } from './server-error.ts';
 import { clearOverloads, overloadLine, readOverload } from './api-overload.ts';
 import { networkLine, offlineSince, readNetwork } from './network-down.ts';
@@ -2766,19 +2768,55 @@ function reportSessionLimit(
     /** The cap the run's stderr named while it ran (`WorkerResult.limit`) — read first: it is the
      *  CLI's own error line, and the reason the run is over. */
     limit?: SessionLimit;
+    /** `WorkerResult.ended` — stderr's last lines, where opencode prints "Model is unavailable". */
+    ended?: string;
     subject?: string;
     taskId?: string;
   },
 ): undefined | 'held' | 'rerouted' {
   const limit =
     opts.limit ??
-    limitInStdout(opts.text, { backend: opts.assignment.profile.backend, code: opts.code });
+    limitInStdout(opts.text, { backend: opts.assignment.profile.backend, code: opts.code }) ??
+    modelUnavailable({ stdoutTail: opts.text, ended: opts.ended });
   if (!limit) return undefined;
   // THE NEXT STEP TAKES OVER NOW — user message, 2026-09-25: "If a model runs out of tokens, the
   // other model should take over right away." `rerouted` sends the lane straight round to the
   // stand-in; `held` is the chain out of steps, and `scheduleLimitWake` resumes it at the reset.
-  return holdAccount(s, { ...opts, limit }).standIn ? 'rerouted' : 'held';
+  const rerouted = holdAccount(s, { ...opts, limit }).standIn;
+  // A model outage with no step left to take over leaves a note on the task, so the run that died
+  // is visible there and not an empty result (`unavailableTaskNote`).
+  if (!rerouted && limit.kind === 'unavailable' && opts.taskId) {
+    void noteUnavailable(s, { lane: opts.lane, assignment: opts.assignment, taskId: opts.taskId });
+  }
+  return rerouted ? 'rerouted' : 'held';
 }
+
+/** Write `unavailableTaskNote` onto the task, once per task+model for this session. */
+async function noteUnavailable(
+  s: FolderSession,
+  opts: { lane: WorkerRole; assignment: WorkerAssignment; taskId: string },
+): Promise<void> {
+  const key = `${opts.taskId}\u0000${opts.assignment.profile.name}\u0000${opts.assignment.model}`;
+  if (unavailableNoted.has(key)) return;
+  unavailableNoted.add(key);
+  const note = unavailableTaskNote({
+    lane: opts.lane,
+    profile: opts.assignment.profile.name,
+    model: opts.assignment.model,
+  });
+  try {
+    await runGuide(['step', JSON.stringify({ page: 'enrich', task: opts.taskId, note })], {
+      root: s.root,
+      timeoutMs: 30_000,
+      caller: 'supervisor',
+    });
+  } catch (err) {
+    log(`could not note the model outage on ${opts.taskId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** Task+model pairs already given `unavailableTaskNote` — one note per outage, not one per retry. */
+const unavailableNoted = new Set<string>();
 
 /** The half of `reportSessionLimit` that acts, shared with the judge's own cap (`verdict.limited`):
  *  a cap the JUDGE ran into is a cap on that account just the same, and holding it is what stops
@@ -3997,6 +4035,7 @@ function readTriageRun(
     text: triaged.stdoutTail,
     code: triaged.code,
     limit: triaged.limit,
+    ended: triaged.ended,
     subject: messageId,
   });
   if (capped) return capped === 'rerouted' ? TriageSpawn.rerouted : TriageSpawn.skipped;
@@ -4156,6 +4195,7 @@ async function readTaskRun(
     text: worked.stdoutTail,
     code: worked.code,
     limit: worked.limit,
+    ended: worked.ended,
     subject: taskId,
     taskId,
   });
@@ -4383,6 +4423,7 @@ async function readValidateRun(
     text: ran.stdoutTail,
     code: ran.code,
     limit: ran.limit,
+    ended: ran.ended,
     subject: taskId,
     taskId,
   });

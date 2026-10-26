@@ -25,6 +25,7 @@
  */
 
 import { NO_RULING_WAIT_MS } from './retry-wait.ts';
+import type { SessionLimit } from './session-limit.ts';
 
 /** A server error read off a worker's output. `ref` is present when the log line was in the tail;
  *  the error is recognised without it. */
@@ -67,6 +68,37 @@ export function detectServerError(output: string): ServerError | undefined {
  *  without it, and `ended` carries stderr's last lines. */
 export function runServerError(result: { stdoutTail: string; ended?: string }): ServerError | undefined {
   return detectServerError(`${result.stdoutTail}\n${result.ended ?? ''}`);
+}
+
+/**
+ * THE PROVIDER'S MODEL IS DOWN — read as a HOLD ON THAT MODEL, not as a crash to retry.
+ *
+ * SUPERVISOR REPORT, 2026-10-26: validate runs on 6s10rl725nwo3vt3lrmw died twice on
+ * `Upstream request failed: Model is unavailable.` (opencode / nemotron-3-ultra-free). Read as a
+ * crash, the lane retried the same model after 15s and then paused on the task, and the step the
+ * user had configured below it never ran. So the lanes read this before the crash
+ * (`reportSessionLimit` in `index.ts`) and hold the pair like a cap: the chain's next step runs at
+ * once, and the model is asked again after `LIMIT_WAIT_UNKNOWN_MS`. Only the CLI's own error lines
+ * count — the same three shapes as `ERROR_LINE` — so a worker quoting the words is not an outage.
+ */
+const UNAVAILABLE_LINE =
+  // oxlint-disable-next-line no-control-regex -- ANSI colour codes before `Error:` are matched.
+  /^(?:.*"type"\s*:\s*"error".*|.*\blevel=ERROR\b.*|\s*(?:\x1b\[[0-9;]*m)*Error:\s.*)Model is unavailable.*$/m;
+
+export function modelUnavailable(result: { stdoutTail: string; ended?: string }): SessionLimit | undefined {
+  if (!UNAVAILABLE_LINE.exec(`${result.stdoutTail}\n${result.ended ?? ''}`)) return undefined;
+  return { kind: 'unavailable', raw: 'Upstream request failed: Model is unavailable.' };
+}
+
+/** The note a task gets when its run died on an unavailable model and no other step could run:
+ *  without it the run leaves nothing on the task, which reads as a run that never happened. */
+export function unavailableTaskNote(opts: { lane: string; profile: string; model: string }): string {
+  return (
+    `The ${opts.lane} run died before it got a turn: the provider answered "Model is unavailable" for ` +
+    `${opts.profile} (${opts.model}). The task was not judged and nothing in it is in question. ` +
+    "No fallback step in the lane's chain can run right now, so the lane waits and asks the model " +
+    'again later. To keep working meanwhile, add another step to the lane\'s chain.'
+  );
 }
 
 /** How long a lane waits on a crashed subject before serving it again: `retry` after a lone crash,
