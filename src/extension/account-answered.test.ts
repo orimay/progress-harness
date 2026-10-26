@@ -67,7 +67,8 @@ const views = () =>
   limitViews({
     assignments: { task: { role: 'task', profile: work, model: 'claude-opus-5-5' } },
     profiles: [work],
-    chains: [],
+    // Sonnet is named by a lane, so its hold is one the board would show.
+    chains: [{ role: 'validate', steps: [{ profile: 'claude:work', model: 'claude-sonnet-5-5' }] }],
   });
 
 describe('a cap recorded on an account whose worker is still getting replies', () => {

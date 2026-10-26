@@ -1219,8 +1219,19 @@ export function limitViews(opts: {
   // started running two of something. Holds are keyed by profile AND model on purpose (a cap the
   // CLI pinned to one model must not stop the others), but the CARD is about an account, so the
   // holds on one account are answered together and the models they name are said out loud.
+  //
+  // A HELD MODEL NOTHING NAMES ANY MORE IS NOT SHOWN. User message, 2026-10-26: "I removed the
+  // no-longer provided model from profiles, but it still is listed in out of budget list, though
+  // no profile refers to it anymore". Nothing will run it, so its hold answers no question; read
+  // here, every frame, so holds saved before the removal go too.
+  const named = new Set([
+    ...opts.profiles.flatMap(p => p.models.map(m => holdKey(p.name, m))),
+    ...opts.chains.flatMap(c => c.steps.map(s => holdKey(s.profile, s.model))),
+    ...Object.values(opts.assignments).map(a => holdKey(a!.profile.name, a!.model)),
+  ]);
   const byProfile = new Map<string, LimitHold[]>();
   for (const hold of limitHolds(now)) {
+    if (hold.model && !named.has(holdKey(hold.profile, hold.model))) continue;
     const group = byProfile.get(hold.profile);
     if (group) group.push(hold);
     else byProfile.set(hold.profile, [hold]);

@@ -1009,7 +1009,7 @@ describe('limitViews', () => {
     });
     const views = limitViews({
       assignments: { task: asg(work) },
-      profiles: [work, personal],
+      profiles: [claude('claude:work', ['claude-opus-5', 'claude-fable-5']), personal],
       chains: taskChain(head, toPersonal),
       now,
     });
@@ -1059,6 +1059,73 @@ describe('limitViews', () => {
       now,
     });
     expect(view.fallbackTo).toBe('opencode (gpt-5-codex)');
+  });
+
+  /** User message, 2026-10-26: "I removed the no-longer provided model from profiles, but it still
+   *  is listed in out of budget list, though no profile refers to it anymore". */
+  it('drops a held model once no profile or lane names it', () => {
+    // The real clock: a hold dated by the suite's fixed `now` reads as lapsed to anything that
+    // checks it against `Date.now()`, and would vanish between the two frames for that reason.
+    const now = Date.now();
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-opus-5',
+      limit: { kind: 'gone', raw: 'gone' },
+      now,
+    });
+    const before = limitViews({
+      assignments: { task: asg(work) },
+      profiles: [work],
+      chains: taskChain(head),
+      now,
+    });
+    expect(before.map(v => v.models?.map(m => m.model))).toEqual([['claude-opus-5']]);
+    const after = limitViews({
+      assignments: { task: asg(personal) },
+      profiles: [claude('claude:work', []), personal],
+      chains: taskChain(toPersonal),
+      now,
+    });
+    expect(after).toEqual([]);
+  });
+
+  it('keeps a held model that only a profile or only a lane still names', () => {
+    for (const [profiles, chains] of [
+      [[work], taskChain(toPersonal)],
+      [[claude('claude:work', [])], taskChain(toPersonal, { ...head, off: true })],
+      [[claude('claude:work', [])], [{ role: 'judge', steps: [head] }]],
+    ] as [Profile[], LaneChain[]][]) {
+      clearAllSessionLimits();
+      noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit: { kind: 'usage', raw: 'x' }, now });
+      const views = limitViews({ assignments: {}, profiles, chains, now });
+      expect(views.map(v => v.models?.map(m => m.model))).toEqual([['claude-opus-5']]);
+    }
+  });
+
+  it('drops only the unnamed model when one account holds several', () => {
+    noteSessionLimit({ profile: 'claude:work', model: 'claude-opus-5', limit: { kind: 'usage', raw: 'x' }, now });
+    noteSessionLimit({
+      profile: 'claude:work',
+      model: 'claude-old-1',
+      limit: { kind: 'gone', raw: 'gone' },
+      now: now + 1,
+    });
+    const views = limitViews({ assignments: {}, profiles: [work], chains: taskChain(head), now });
+    expect(views.map(v => v.models?.map(m => m.model))).toEqual([['claude-opus-5']]);
+    // A same-named model on ANOTHER account is not a reference to this one.
+    const other = limitViews({
+      assignments: {},
+      profiles: [claude('claude:work', []), claude('claude:personal', ['claude-opus-5'])],
+      chains: taskChain({ profile: 'claude:personal', model: 'claude-opus-5' }),
+      now,
+    });
+    expect(other).toEqual([]);
+  });
+
+  it('still shows an account-wide hold with no model named', () => {
+    noteSessionLimit({ profile: 'claude:work', limit: { kind: 'usage', raw: 'x' }, now });
+    const views = limitViews({ assignments: {}, profiles: [claude('claude:work', [])], chains: [], now });
+    expect(views.map(v => v.profile)).toEqual(['claude:work']);
   });
 });
 describe('what the person is told', () => {
