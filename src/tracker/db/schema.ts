@@ -1679,7 +1679,7 @@ const SCHEMA_DDL = `
   -- tag-alias page owns them, and an alias the user removed must stay removed on the next apply.
   IF array::len((SELECT VALUE id FROM migration:tag_alias_seed)) = 0 {
     UPSERT tag SET name = 'ui', aliases = array::union(aliases ?? [], ['ux']) WHERE name = 'ui';
-    UPSERT tag SET name = 'vcs', aliases = array::union(aliases ?? [], ['jj', 'git', 'jujutsu']) WHERE name = 'vcs';
+    UPSERT tag SET name = 'vcs', aliases = array::union(aliases ?? [], ['git', 'version-control']) WHERE name = 'vcs';
     UPSERT tag SET name = 'test', aliases = array::union(aliases ?? [], ['tdd']) WHERE name = 'test';
     UPSERT migration:tag_alias_seed SET ran_at = time::now();
   };

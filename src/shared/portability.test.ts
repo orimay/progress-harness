@@ -110,3 +110,26 @@ describe('no code path or agent-facing text leans on a tool of this machine', ()
     expect(hits).toEqual([]);
   });
 });
+
+/**
+ * JJ IS NAMED NOWHERE IN THE HARNESS. USER RULING, 2026-10-27: jj is the author's local tool, so
+ * shipped code, prompts, scripts and AGENTS.md never name it — not even in a comment. A project
+ * that uses it says so in its own guidance. Tests may keep fixtures.
+ */
+describe('no shipped file names jj', () => {
+  it('holds no jj or jujutsu outside tests', () => {
+    const shipped = [...repoTexts().keys()].filter(
+      p =>
+        (p.startsWith(join(REPO, 'src', '/')) || p.startsWith(join(REPO, 'scripts', '/')) || p === join(REPO, 'AGENTS.md')) &&
+        !/\.test\.ts$|_test\.py$/.test(p),
+    );
+    const hits = shipped.flatMap(path =>
+      repoTexts()
+        .get(path)!
+        .split('\n')
+        .filter(line => /\b(?:jj|jujutsu)\b/i.test(line))
+        .map(line => `${relative(REPO, path)}: ${line.trim().slice(0, 100)}`),
+    );
+    expect(hits).toEqual([]);
+  });
+});

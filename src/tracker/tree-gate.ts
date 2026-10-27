@@ -10,10 +10,9 @@ import { spawnSync } from '../shared/low-priority.ts';
  */
 
 /**
- * Files changed or added under `folder` and not committed, relative to it. Asked of git, not jj: no
+ * Files changed or added under `folder` and not committed, relative to it. Asked of git: no
  * code path may lean on a tool only this machine has (user ruling 2026-09-28,
- * shared/portability.test.ts), and in a colocated jj repo git's HEAD is `@-`, so git lists exactly
- * what `jj status .` does. `null` when git does not answer: nothing to commit with, nothing to
+ * shared/portability.test.ts), and a tool layered on git keeps git's view of the tree. `null` when git does not answer: nothing to commit with, nothing to
  * refuse.
  */
 export function uncommittedFiles(folder: string): null | string[] {

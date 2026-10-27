@@ -43,7 +43,6 @@ const MAX_TAKEOVERS = 3;
 const SKIPPED_DIRS = new Set([
   '.git',
   '.guide',
-  '.jj',
   '.next',
   '.turbo',
   '.venv',
@@ -56,7 +55,7 @@ const SKIPPED_DIRS = new Set([
   'spike',
 ]);
 
-const ROOT_MARKERS = ['pnpm-workspace.yaml', '.jj', '.git'] as const;
+const ROOT_MARKERS = ['pnpm-workspace.yaml', '.git'] as const;
 
 function hasRootMarker(dir: string): boolean {
   return ROOT_MARKERS.some(m => existsSync(join(dir, m)));

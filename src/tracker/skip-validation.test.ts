@@ -10,7 +10,7 @@ describe('what counts as a weak check', () => {
       'cd /x && rg -n foo src | wc -l',
       'test -f src/a.ts && cat src/a.ts',
       'git diff --stat HEAD',
-      'jj log -r @',
+      'git log -1',
       'n=$(grep -c foo a.ts); test "$n" -gt 0',
     ])
       expect(isWeakCheck(c)).toBe(true);

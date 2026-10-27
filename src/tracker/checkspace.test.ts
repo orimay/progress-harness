@@ -77,7 +77,7 @@ describe('isolationMisfire', () => {
 describe('what the copy is made of', () => {
   it('never copies the folders that define no work', () => {
     const args = fileListFallback().join(' ');
-    for (const name of ['node_modules', '.git', '.jj', '.guide', 'dist', 'target'])
+    for (const name of ['node_modules', '.git', '.guide', 'dist', 'target'])
       expect(args).toContain(name);
   });
 

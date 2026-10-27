@@ -25,8 +25,8 @@ const INSPECTION = new Set([
   ...['uniq', 'wc', 'xargs', 'test', '[', '[['],
   ...[':', 'cd', 'echo', 'printf', 'pwd', 'true', 'exit', 'date', 'sleep'],
 ]);
-/** VCS reads: `git diff`, `jj log` — they show text, they run nothing. */
-const VCS = new Set(['git', 'jj']);
+/** VCS reads: `git diff`, `git log` — they show text, they run nothing. */
+const VCS = new Set(['git']);
 const VCS_READS = new Set(['blame', 'diff', 'grep', 'log', 'ls-files', 'show', 'st', 'status']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const PREFIXES = new Set(['builtin', 'command', 'env']);

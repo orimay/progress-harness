@@ -6,7 +6,7 @@
 
 - **`src/tracker/` is what a worker runs — but only once it is BUILT.** This extension hands each worker a generated `bin/guide` shim (`src/extension/agent-runtime.ts:169`) pointing at `$GUIDE_CLI_BIN` = `~/.vscode/extensions/local.progress-harness-0.1.0/dist/guide-cli.cjs` (`src/extension/index.ts`). So a source edit here changes nothing a worker executes until `npm run build` (which runs `scripts/sync-installed.mjs`); the window still needs a manual reload for the webview.
 - `~/.local/bin/guide` execs the installed bundle (`dist/guide-cli.cjs`), the same file every worker runs, so a HUMAN typing `guide` in a terminal drives the live tracker. Seed test data with `node <repo>/dist/guide-cli.cjs` — see item 11 below.
-- This repo's tree usually carries other lanes' uncommitted edits — stage by path, never `git commit -a` / a bare `jj commit` of everything. See **Committing here** below.
+- This repo's tree usually carries other lanes' uncommitted edits — stage by path, never commit everything at once. See **Committing here** below.
 
 ## Completing a task here: `userEffect` is required
 
@@ -16,11 +16,7 @@ A change here does nothing the user sees until the bundle is rebuilt and the win
 
 Other lanes' uncommitted edits usually sit in this tree, so commit only your own paths, by path, in one command from this folder:
 
-```sh
-jj commit -m '<message>' <path>...
-```
-
-The rest of the VCS recipe (jj, signing) is the workspace's, in the workspace root `AGENTS.md`, _Committing_.
+The VCS and its recipe (command, signing) are the workspace's: see the workspace guidance and its root `AGENTS.md`, _Committing_.
 
 ## Watching the Board during development
 

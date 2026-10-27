@@ -8,7 +8,7 @@ import { runStep } from './step.ts';
 
 /**
  * TAG ALIASES ARE DATA (`b8c7b8yrf6p6qfn60hcr`): the words topics.ts once hardcoded as one subject
- * (`ux` → `ui`, `jj`/`git`/`jujutsu` → `vcs`, `tdd` → `test`) are seeded once onto `tag.aliases`,
+ * (`ux` → `ui`, `git`/`version-control` → `vcs`, `tdd` → `test`) are seeded once onto `tag.aliases`,
  * and the `tag-alias` page edits them — topic filing reads them with no code change.
  */
 
@@ -32,7 +32,7 @@ beforeEach(async () => {
 });
 
 test('the seed aliases are tag rows, read by the page', async () => {
-  expect((await step({ page: 'tag-alias', tag: 'vcs' })).out).toContain('"vcs" aliases: "jj", "git", "jujutsu".');
+  expect((await step({ page: 'tag-alias', tag: 'vcs' })).out).toContain('"vcs" aliases: "git", "version-control".');
   expect((await step({ page: 'tag-alias', tag: 'ui' })).out).toContain('"ui" aliases: "ux".');
   expect((await step({ page: 'tag-alias', tag: 'test' })).out).toContain('"test" aliases: "tdd".');
 });

@@ -203,7 +203,7 @@ export function withinStartGrace(counts: GuideCounts, role: WorkerRole): boolean
 
 /**
  * SERIALIZATION DECISION (recorded here, not left open, per the task that asked for it):
- * during the jj-collision incident the lanes were run serially as an emergency stopgap — no
+ * during the commit-collision incident the lanes were run serially as an emergency stopgap — no
  * triage worker while a task worker was live, and vice versa — purely to stop the commit gate
  * misattributing dirt. That stopgap is now superseded: `chooseWorkers` (above) already spawns
  * BOTH lanes in the same turn whenever both have actionable work (that is its documented,

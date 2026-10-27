@@ -46,7 +46,7 @@ const DEFAULT_START_TIMEOUT_MS = 120_000;
 /**
  * Walk up from `start` looking for a project root marker.
  * Tier 1: `pnpm-workspace.yaml` (monorepo root wins over any nested repo).
- * Tier 2: `.jj` or `.git` (repo root).
+ * Tier 2: `.git` (repo root).
  * Undefined when neither tier finds a marker by the time it reaches $HOME or the filesystem root.
  */
 function searchRoot(from: string): string | undefined {
@@ -64,7 +64,7 @@ function searchRoot(from: string): string | undefined {
 
   return (
     walkUp(dir => existsSync(join(dir, 'pnpm-workspace.yaml'))) ??
-    walkUp(dir => existsSync(join(dir, '.jj')) || existsSync(join(dir, '.git')))
+    walkUp(dir => existsSync(join(dir, '.git')))
   );
 }
 
@@ -98,7 +98,7 @@ export function findProjectRoot(
   if (fromEntry) return fromEntry;
 
   throw new Error(
-    `Could not find project root (pnpm-workspace.yaml, .jj, or .git) walking up from ${cwd}` +
+    `Could not find project root (pnpm-workspace.yaml or .git) walking up from ${cwd}` +
       (entry ? ` or from the entry script ${entry}` : ''),
   );
 }

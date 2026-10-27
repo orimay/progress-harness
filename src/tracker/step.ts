@@ -2696,7 +2696,7 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '    under. Test it: would that agent look there, and does it keep unrelated rules out?',
     '    Second tag only when rule governs two subjects worked on separately ("Touch targets',
     '    are 44px or larger" is "ui" and "a11y"). Never synonyms side by side: "ui"+"ux",',
-    '    "vcs"+"jujutsu", "test"+"tdd"+"testing" are ONE subject — use tag below, or one word.',
+    '    "vcs"+"version-control", "test"+"tdd"+"testing" are ONE subject — use tag below, or one word.',
     '    New tag is lowercase-hyphenated, one subject, broad enough to gather more rules: "test",',
     '    not "blackbox-test-for-login", not "code". Flat: no "/" — rule about one area\'s UI',
     '    carries both tags ("mobile-app", "ui"). Never vague ("misc", "important",',
@@ -7966,7 +7966,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // so a caller piping through `| tail -20` (standard here, because the echoed evidence alone is
   // thousands of characters) saw only SOMEONE ELSE'S task text and could not tell whether its own
   // completion landed. Five workers then re-ran the command purely to read this line, and a
-  // re-read of complete is a re-WRITE. Same fix, same reason, as captureTail above (jj qolmqnys).
+  // re-read of complete is a re-WRITE. Same fix, same reason, as captureTail above (commit qolmqnys).
   console.log(
     clampVerdict(
       isValidationVerdict
@@ -16011,7 +16011,7 @@ const HELP_TOPICS: Record<string, string> = {
     'identical text writes nothing twice. Text comes back exactly as authored, never clamped.\n' +
     'ONE SUBJECT TAG PER ENTRY by default. Second tag only when rule governs two subjects\n' +
     'worked on separately; task carrying either is briefed with it once. Never synonyms side\n' +
-    'by side ("ui"+"ux", "vcs"+"jujutsu", "test"+"tdd"): one subject, one tag. Every title and entry is shown with\n' +
+    'by side ("ui"+"ux", "vcs"+"version-control", "test"+"tdd"): one subject, one tag. Every title and entry is shown with\n' +
     'ALL its tags: skip one found through tag whose other tags say it is not your subject.\n' +
     'Tag it way TASKS are tagged and spell it identically (e.g. "ui"):\n' +
     'tag is stored verbatim so it matches task\'s own tags.\n' +
@@ -16243,7 +16243,7 @@ const HELP_TOPICS: Record<string, string> = {
 
   'tag-alias':
     'YOU, THE WORKER, CALL IT to read or edit tag aliases. Copy this:\n' +
-    'guide step \'{"page":"tag-alias","tag":"vcs","add":["jj"]}\'\n' +
+    'guide step \'{"page":"tag-alias","tag":"vcs","add":["version-control"]}\'\n' +
     'Alias = other word for same subject. Rule filed under alias is refused and names tag\n' +
     'to use, so one subject never splits across two words.\n' +
     '  "tag": "<existing tag>"           bare = print its aliases\n' +
@@ -16972,8 +16972,8 @@ function clampVerdict(line: string): string {
 /**
  * Repeat the page's checkmark verdict on the LAST lines whenever the page kept printing after it.
  *
- * Measured cost of not doing this, three times over: `capture` (fixed by `captureTail`, jj
- * qolmqnys 7b1cb3d4), `complete` (fixed in jj upwxzoru 6419c491 - five workers re-ran it purely to
+ * Measured cost of not doing this, three times over: `capture` (fixed by `captureTail`,
+ * commit qolmqnys 7b1cb3d4), `complete` (fixed in commit upwxzoru 6419c491 - five workers re-ran it purely to
  * READ their own receipt, and a re-read of complete is a re-WRITE), and `enrich`, where a re-send
  * APPENDS a second dx_notes block, repairable only after the fact (ifcktt4ahbesca2lodz8), so an
  * unreadable receipt turns straight into permanent noise. `start` was still burying its receipt

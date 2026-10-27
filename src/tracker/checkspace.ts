@@ -176,7 +176,6 @@ export function trackedFiles(root: string): null | string[] {
 /** What a tree with no VCS never copies. Without a VCS nothing else defines "the tree". */
 export const NEVER_COPIED = [
   '.git',
-  '.jj',
   '.guide',
   'node_modules',
   'dist',
@@ -482,11 +481,11 @@ interface TreeWalk {
  * What keeps it cheap instead is pruning. Every found `node_modules` is pruned, so the farm inside
  * it is never walked, and so is everything in `NEVER_COPIED` — which matters most for `.guide`,
  * since the copies live there and walking them would mean walking a copy of the tree per copy.
- * A `.git` or `.jj` below the root marks a nested repo; whatever the walk found inside one belongs
+ * A `.git` below the root marks a nested repo; whatever the walk found inside one belongs
  * to that repo, and is dropped, so nothing is ever linked or made through its link.
  */
 function walkTree(root: string): TreeWalk {
-  const repoMarkers = ['.git', '.jj'];
+  const repoMarkers = ['.git'];
   const pruned = NEVER_COPIED.filter(
     name => name !== 'node_modules' && !repoMarkers.includes(name),
   );
