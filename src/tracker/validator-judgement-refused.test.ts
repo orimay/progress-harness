@@ -400,3 +400,101 @@ describe('a validator verdict whose commands the check did not chain', () => {
     expect((await readTask(db, task)).state).toBe('validating');
   });
 });
+
+/**
+ * msg vtf5tgfj (a component audit with 16 bug subtasks): the builder recorded "every bug child is
+ * done" as judgement, and the validator asked the user to confirm it — a subtask state the tracker
+ * reads itself. No such question; a verdict passes on it while every subtask is done, and only then.
+ */
+describe("a criterion saying every subtask is done", () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+  const CRITERIA = ['done-when: All checklist acs carry acChecks from one clean final pass', 'done-when: every bug child is done.'];
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  const auditVerdict = (sid: string): unknown => ({
+    page: 'complete',
+    task: sid,
+    evidence: 're-ran the suite, read the subtask list',
+    check: CHECK,
+    acChecks: [
+      { ac: 1, checked: CHECK, result: 'exit 0, checklist sweep green' },
+      { ac: 2, checked: 'read the start page subtask list', result: '16 subtasks, all shown done' },
+    ],
+  });
+
+  /** An audit parent with `n` bug subtasks, all done, built and awaiting a validator. */
+  async function auditAwaitingValidator(n: number): Promise<{ task: TaskRecord; sid: string; bugs: TaskRecord[] }> {
+    const task = await insertTask(
+      db,
+      { title: 'C131 PanelP2pSync audit', summary: 'C131 PanelP2pSync audit', verify: 'audit done', acs: CRITERIA },
+      { embedding: ZERO_EMBEDDING },
+    );
+    const bugs: TaskRecord[] = [];
+    for (let i = 1; i <= n; i++)
+      bugs.push(await insertTask(db, { title: `C131 bug ${i}`, summary: `C131 bug ${i}`, parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING }));
+    const sid = shortId(task.id);
+    const built = await step(db, { ...(auditVerdict(sid) as object), evidence: 'audited the panel' });
+    expect(built.code).toBe(0);
+    expect((await readTask(db, task)).state).toBe('validating');
+    return { task, sid, bugs };
+  }
+
+  it('is not handed to the validator as a confirm question', async () => {
+    const { sid } = await auditAwaitingValidator(16);
+    const brief = await step(db, { page: 'start', task: sid });
+    expect(brief.out).not.toContain('"confirmAcs":[2]');
+    expect(brief.out).not.toContain('"confirmAcs":[1,2]');
+  });
+
+  it('passes a judgement verdict on it with no question parked', async () => {
+    const { task, sid } = await auditAwaitingValidator(16);
+    const passed = await step(db, auditVerdict(sid));
+    expect(passed.out).not.toContain('confirmAcs');
+    expect(passed.code).toBe(0);
+    const done = await readTask(db, task);
+    expect(done.state).toBe('done');
+    expect(done.questions ?? []).toHaveLength(0);
+  });
+
+  it('refuses a confirm question naming it', async () => {
+    const { task, sid } = await auditAwaitingValidator(2);
+    const refused = await step(db, { page: 'question', task: sid, confirmAcs: [2], ask: 'All bug subtasks done — confirm?', verify: 'x', summary: 'Confirm bugs done' });
+    expect(refused.code).not.toBe(0);
+    expect((await readTask(db, task)).questions ?? []).toHaveLength(0);
+  });
+
+  it('is refused once a subtask is reopened', async () => {
+    const { task, sid, bugs } = await auditAwaitingValidator(2);
+    await db.query('UPDATE $id SET state = "open"', { id: bugs[1]!.id });
+    const refused = await step(db, auditVerdict(sid));
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain(shortId(bugs[1]!.id));
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('still needs proof for a criterion that only mentions subtasks in passing', async () => {
+    const task = await insertTask(
+      db,
+      { title: 'docs', summary: 'docs', verify: 'docs', acs: ['the command runs', 'docs explain how every subtask is done and validated'] },
+      { embedding: ZERO_EMBEDDING },
+    );
+    await insertTask(db, { title: 'child', summary: 'child', parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING });
+    const sid = shortId(task.id);
+    await step(db, { ...(verdict(sid) as object), evidence: 'wrote docs' });
+    const refused = await step(db, verdict(sid));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+  });
+});

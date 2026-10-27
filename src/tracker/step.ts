@@ -2230,6 +2230,24 @@ function validatedChild(c: TaskRecord): boolean {
   return (c.state === 'done' || c.state === 'archived') && (c.dx_notes ?? '').includes(VALIDATED_STAMP);
 }
 
+/** A criterion that only says every subtask is done ("done-when: every bug child is done."). */
+const ALL_SUBTASKS_DONE = /^(?:done-when:\s*)?(?:every|all)\b[\w\s-]{0,30}?\b(?:child|children|sub-?tasks?)\s+(?:is\s+|are\s+)?done\.?$/i;
+
+/**
+ * Criteria the tracker proves from subtask states, with what it read (msg vtf5tgfj: a validator
+ * asked the user to confirm "every bug child is done" on an audit task — a state the
+ * tracker holds). Empty unless the task has subtasks and each is done.
+ */
+function subtasksDoneAcs(criteria: string[], children: TaskRecord[]): Map<number, string> {
+  const seen = new Map<number, string>();
+  if (children.length === 0 || children.some(c => c.state !== 'done' && c.state !== 'archived')) return seen;
+  const read = `tracker read subtask states: all ${children.length} done (${children.map(c => shortId(c.id)).join(', ')})`;
+  criteria.forEach((c, i) => {
+    if (ALL_SUBTASKS_DONE.test(c.trim())) seen.set(i + 1, read);
+  });
+  return seen;
+}
+
 /** The headline of a subtask's last completion stamp — its validator's when it has one. */
 function childVerdict(c: TaskRecord): string {
   const notes = c.dx_notes ?? '';
@@ -4478,7 +4496,7 @@ async function completionReceiptLines(db: Surreal, t: TaskRecord): Promise<strin
     // "read X:10-20" copied into the verdict. The rule sits where the copied lines are read.
     'YOUR verdict: each acChecks "checked" = one command copied verbatim from YOUR "check" (chain all with `&&`), else refused. Worker\'s "read X:10-20" = `grep -q \'<line>\' X` or `sed -n 10,20p X` in "check".',
     ...(await takenFromSubtaskLines(db, t)),
-    ...judgementOnlyLines(t),
+    ...judgementOnlyLines(t, subtasksDoneAcs(taskCriteria(t), await getChildren(db, t.id))),
     ...userConfirmLines(t),
     ...validatorRecordLines(t),
   ];
@@ -4499,13 +4517,17 @@ function validatorRecordLines(t: TaskRecord): string[] {
 /** Criteria the worker could only judge, not yet confirmed by the user. Audit 2026-10-25: 15
  * validator completes were refused for these and re-sent; the way through is named before the
  * first send. */
-function judgementOnlyLines(t: TaskRecord): string[] {
+function judgementOnlyLines(t: TaskRecord, trackerSeen: Map<number, string>): string[] {
   const confirmed = new Set(
     (t.questions ?? []).filter(q => q.answer && !q.answer_retracted_to).flatMap(q => q.confirm_acs ?? []),
   );
-  const ns = (t.ac_checks ?? []).filter(c => c.judgement && !c.subtask && !confirmed.has(c.ac)).map(c => c.ac);
-  if (ns.length === 0) return [];
+  const judged = (t.ac_checks ?? []).filter(c => c.judgement && !c.subtask && !confirmed.has(c.ac)).map(c => c.ac);
+  const seen = judged.filter(n => trackerSeen.has(n));
+  const ns = judged.filter(n => !trackerSeen.has(n));
+  const seenLines = seen.map(n => `AC ${n}: ${trackerSeen.get(n)} — proven, no question, no command needed.`);
+  if (ns.length === 0) return seenLines;
   return [
+    ...seenLines,
     `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording)? BEFORE complete ask user, else complete is refused: ` +
       `{"page":"question","task":"${shortId(t.id)}","confirmAcs":[${ns.join(',')}],"ask":"<per criterion: what you checked, what you saw — confirm?>","verify":"user confirms or says what is wrong","summary":"<~10 words>"}`,
   ];
@@ -7245,6 +7267,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   for (const c of state.acChecks ?? []) verified.set(c.ac, c);
   for (const c of state.acCoverage ?? []) coveredBy.set(c.ac, c.subtask ?? '');
   for (const n of verified.keys()) coveredBy.delete(n);
+  // msg vtf5tgfj: "every subtask is done" is a state the tracker reads — never the user's to confirm,
+  // nor a command the validator has to find.
+  const trackerSeen = subtasksDoneAcs(criteria, children);
+  if (task.state === 'validating')
+    for (const [n, read] of trackerSeen)
+      if (!verified.has(n) && !coveredBy.has(n)) verified.set(n, { ac: n, checked: 'tracker: subtask states of this task', result: read });
   const acEcho = {
     page: 'complete',
     task: sid,
@@ -7565,7 +7593,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(
-      v => !confirmedBy.has(v.ac) && acProof(v.checked, state.check ?? '', true) !== undefined,
+      v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac) && acProof(v.checked, state.check ?? '', true) !== undefined,
     );
     if (unproven.length > 0) {
       const ns = unproven.map(v => v.ac).sort((a, b) => a - b);
@@ -7713,7 +7741,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   for (const [n, v] of verified) {
     const why = acProof(v.checked, state.check);
     const q = confirmedBy.get(n);
-    if (why) judgement.set(n, q ? `${why}; user confirmed (question ${q.id}): ${q.answer}` : why);
+    if (why && !trackerSeen.has(n)) judgement.set(n, q ? `${why}; user confirmed (question ${q.id}): ${q.answer}` : why);
   }
   // WHICH of the two completions this is. A task reaches `validating` when its own worker says it
   // is finished; it reaches `done` only when this page is sent a SECOND time, by the validator that
@@ -8216,6 +8244,17 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       'Drop "confirmAcs" and re-send, or ask it while task is validating.',
       '{"help":"question"} = park user decision.',
     );
+  if (state.confirmAcs?.length) {
+    const seen = subtasksDoneAcs(taskCriteria(task), await getChildren(db, task.id));
+    const own = state.confirmAcs.filter(n => seen.has(n));
+    if (own.length > 0)
+      return promptError(
+        { page: 'question', task: sid, confirmAcs: state.confirmAcs },
+        `${sid}: AC ${own.join(', ')} — ${seen.get(own[0])}. Tracker proves it; user is never asked.`,
+        'Drop it from "confirmAcs" (ask only what no command and no tracker state can prove), or complete — the verdict passes it.',
+        '{"help":"question"} = park user decision.',
+      );
+  }
   const questionId = newQuestionId();
   await appendTaskQuestion(db, task.id, {
     ask: state.ask,
