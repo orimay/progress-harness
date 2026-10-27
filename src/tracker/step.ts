@@ -9013,21 +9013,27 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
     if (!state.answer || state.answer.trim() === '') {
       console.log(stepLine({ page: 'note', noteId: state.noteId }));
       console.log('');
+      // An answered note reads back in full, so a report delivered as a note can be checked.
+      if (note.answer !== undefined) {
+        const where = note.acknowledged_at !== undefined ? 'acknowledged' : 'on user board';
+        console.log(`Step: note ${state.noteId} — answered, ${where}.`);
+        console.log(`Ask: ${note.ask}`);
+        console.log('Answer:');
+        console.log(note.answer);
+        console.log('');
+        console.log('Wrong? Re-send with "answer": "<corrected answer>" — it replaces this one.');
+        return 0;
+      }
       console.log(`Step: note — answer "${note.ask}".`);
       console.log('Add "answer": "<your answer>" and re-send.');
       return 0;
     }
-    if (note.answer !== undefined) {
-      return promptError(
-        { page: 'note', noteId: state.noteId },
-        `note "${state.noteId}" is already answered.`,
-        'Nothing to do — it is already parked for end-of-session report.',
-        '{"help":"note"} = accumulate-and-report Claude-owed answers.',
-      );
-    }
-    await answerNote(db, note.id, state.answer);
+    const replaced = note.answer !== undefined;
+    await answerNote(db, note.id, state.answer, { replace: true });
     console.log(
-      `✓ answer recorded on note ${state.noteId} — parked for end-of-session report (not blocking, not task).`,
+      replaced
+        ? `✓ answer on note ${state.noteId} replaced — back on user board with corrected text.`
+        : `✓ answer recorded on note ${state.noteId} — parked for end-of-session report (not blocking, not task).`,
     );
     return 0;
   }
@@ -15383,6 +15389,7 @@ const HELP_TOPICS: Record<string, string> = {
     'INVERSE of {"page":"question"} (decision Claude needs FROM user). "ask": "<what they\n' +
     'asked>", optional "answer": "<your answer>" (address it right away — preferred) and optional\n' +
     '"task": "<short-id>" for context. Answer later with "noteId": "<id>" and "answer": "...".\n' +
+    '"noteId" alone prints an answered note in full; re-sending "answer" replaces a wrong one.\n' +
     'One ask, one note: task already holding note on user\'s board refuses new one (lists it);\n' +
     'same ask reworded = answer existing one. Genuinely different ask: add "confirm": true.\n' +
     'THIS IS THE ROUTE FOR A REPLY THAT HAS TO REACH THEM: an answered note sits on the user\'s\n' +

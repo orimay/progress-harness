@@ -41,20 +41,24 @@ export async function findNoteById(db: Surreal, id: string): Promise<ClaudeNoteR
 }
 
 /** Records Claude's answer on a previously-pending note (the "address it later" path). Throws if
- * the note is already answered — same "never silently overwrite a decision" rule as `answerTask`. */
+ * the note is already answered — same "never silently overwrite a decision" rule as `answerTask` —
+ * unless `replace` is set: the answer is Claude's own words, and a wrong one must be correctable.
+ * A replaced answer clears `reported_at` and `acknowledged_at`, so the correction is back on the
+ * user's board and in the next report. */
 export async function answerNote(
   db: Surreal,
   id: RecordId<'claude_note'>,
   answer: string,
+  opts: { replace?: boolean } = {},
 ): Promise<ClaudeNoteRecord> {
   const [selfRows] = await db.query<[ClaudeNoteRecord[]]>('SELECT * FROM $id', { id });
   const self = selfRows?.[0];
   if (!self) throw new Error(`answerNote: note ${id.toString()} not found`);
-  if (self.answer !== undefined) {
+  if (self.answer !== undefined && opts.replace !== true) {
     throw new Error(`answerNote: note ${id.toString()} is already answered`);
   }
   const [rows] = await db.query<[ClaudeNoteRecord[]]>(
-    'UPDATE $id SET answer = $answer, answered_at = $now',
+    'UPDATE $id SET answer = $answer, answered_at = $now, reported_at = NONE, acknowledged_at = NONE',
     { id, answer, now: new Date() },
   );
   const updated = rows?.[0];
