@@ -172,6 +172,11 @@ export interface ValidateSupervisorDeps {
    * seconds later, into the same ruling (task:aaajausn95c0kcauaa2e, 2026-09-26: ~100 times).
    */
   heldOut?: (taskId: string) => boolean;
+  /**
+   * What the validator decided, read after its run — logged as `verdict on <id>: …` so the lane's
+   * log shows what was checked and decided (msg 7veczs8r). Absent: no verdict line.
+   */
+  verdict?: (taskId: string) => Promise<string>;
   /** Stop the validator running on this task — it no longer has one. See `enforceClaim`. */
   stopWorker?: (taskId: string, state: string) => void;
 }
@@ -419,7 +424,7 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
           drop();
           setState(
             ValidateState.working,
-            `dropped ${next} — it is "${now}" now, not awaiting validation; nothing to check`,
+            `dropped ${next} — it is "${now}" now, no longer awaiting validation`,
           );
           continue;
         }
@@ -448,6 +453,10 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
         inFlight = null;
       }
       if (stopped) return;
+      if (launched && deps.verdict) {
+        const said = await deps.verdict(next).catch(() => undefined);
+        if (said) setState(ValidateState.working, `verdict on ${next}: ${said}`);
+      }
 
       if (outcome === ValidateSpawn.skipped) {
         // The id is KEPT — the usual cause is a configuration the user fixes and then `retry()`s —

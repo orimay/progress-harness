@@ -305,6 +305,7 @@ import {
   ValidateSpawn,
   type ValidateSupervisor,
 } from './validate-supervisor.ts';
+import { describeVerdict } from './validate-verdict.ts';
 import { needsEyes, visionGate, VISION_HOLD_SUMMARY, type VisionGate } from './vision-gate.ts';
 import {
   visionDoneLine,
@@ -4392,6 +4393,7 @@ function startValidateSupervisor(context: vscode.ExtensionContext, s: FolderSess
       const db = await connectGuide(s.root);
       return (await findTaskByShortId(db, taskId))?.state ?? 'gone';
     },
+    verdict: async taskId => describeVerdict(await findTaskByShortId(await connectGuide(s.root), taskId)),
     // The row left `validating`, so the verdict is in and the validator has nothing left to check —
     // SIGTERM its group (`stopWorkersFor`, never a kill). Same shape as the task lane's, and just
     // as silent, for the same ruling: the verdict is the event, not the process ending after it.
