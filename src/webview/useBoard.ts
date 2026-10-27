@@ -1131,6 +1131,29 @@ export function workLogLabel(entries: readonly { kind: ActivityKind }[]): string
   return `Work log (${entries.length})${marked.length ? ` — ${marked.join(', ')}` : ''}`;
 }
 
+/** The heading of the nested fold holding routine entries (rule acknowledgements, heartbeats). */
+export function routineLogLabel(n: number): string {
+  return `${n} routine entr${n === 1 ? 'y' : 'ies'}`;
+}
+
+export const ROUTINE_LOG_TITLE =
+  'Lines the harness writes on its own — rules shown to the worker, background-command heartbeats. They say nothing about the work, so workers re-reading the log do not see them either.';
+
+const LONG_ENTRY = 240;
+
+/** A log entry split for the card: the first line or sentence always shown, the rest folded.
+ *  Short entries come back whole, `rest` empty. */
+export function logEntryParts(text: string): { head: string; rest: string } {
+  const t = text.trim();
+  const nl = t.indexOf('\n');
+  if (nl !== -1) return { head: t.slice(0, nl).trim(), rest: t.slice(nl + 1).trim() };
+  if (t.length <= LONG_ENTRY) return { head: t, rest: '' };
+  const end = /[.!?](\s)/.exec(t);
+  return end && end.index < LONG_ENTRY
+    ? { head: t.slice(0, end.index + 1), rest: t.slice(end.index + 2).trim() }
+    : { head: t, rest: '' };
+}
+
 export function noteIndexTitle(index: number, total: number): string {
   return `Note ${index + 1} of ${total}, oldest first — the order it was added, and the same number the tracker prints beside it.`;
 }

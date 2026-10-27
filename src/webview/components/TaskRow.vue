@@ -84,6 +84,9 @@
     WORK_LOG_TITLE,
     workLogCountTitle,
     workLogLabel,
+    logEntryParts,
+    routineLogLabel,
+    ROUTINE_LOG_TITLE,
     taskMessagesCountTitle,
     TASK_MESSAGES_TITLE,
     TASK_QUESTIONS_TITLE,
@@ -249,6 +252,8 @@
         });
   };
 
+  const usefulWorkLog = computed(() => (props.task.workLog ?? []).filter(e => !e.routine));
+  const routineWorkLog = computed(() => (props.task.workLog ?? []).filter(e => e.routine));
   const bodyLabel = computed(() => proseLabel('Description', props.task.ask));
 
   /** The parent and the unfinished subtasks, in one list — each opens that task on the Tasks tab. */
@@ -736,7 +741,7 @@
       {
         key: 'log',
         label: 'log entries',
-        n: props.task.workLog?.length ?? 0,
+        n: usefulWorkLog.value.length,
         title: workLogCountTitle,
       },
       {
@@ -1953,13 +1958,13 @@
            first: the log a resuming worker and the validator read. Folded because it grows with
            every run (user report, 2026-09-25: none of it was visible on the card). -->
       <CollapsibleSection
-        v-if="props.task.workLog?.length"
-        :label="workLogLabel(props.task.workLog)"
+        v-if="usefulWorkLog.length || routineWorkLog.length"
+        :label="workLogLabel(usefulWorkLog)"
         :title="WORK_LOG_TITLE"
       >
         <ol :class="ui.logList()">
           <li
-            v-for="(entry, i) in props.task.workLog"
+            v-for="(entry, i) in usefulWorkLog"
             :key="i"
             :class="ui.logItem()"
           >
@@ -1978,10 +1983,41 @@
             </div>
             <div
               :class="ui.prose()"
-              v-html="renderMarkdown(entry.text)"
+              v-html="renderMarkdown(logEntryParts(entry.text).head)"
             />
+            <details v-if="logEntryParts(entry.text).rest">
+              <summary>more</summary>
+              <div
+                :class="ui.prose()"
+                v-html="renderMarkdown(logEntryParts(entry.text).rest)"
+              />
+            </details>
           </li>
         </ol>
+        <CollapsibleSection
+          v-if="routineWorkLog.length"
+          :label="routineLogLabel(routineWorkLog.length)"
+          :title="ROUTINE_LOG_TITLE"
+        >
+          <ol :class="ui.logList()">
+            <li
+              v-for="(entry, i) in routineWorkLog"
+              :key="i"
+              :class="ui.logItem()"
+            >
+              <span
+                v-if="entry.at"
+                :class="ui.messageMeta()"
+                :title="activityTimeTitle(entry.at)"
+                >{{ logTimeLabel(entry.at) }}</span
+              >
+              <div
+                :class="ui.prose()"
+                v-html="renderMarkdown(entry.text)"
+              />
+            </li>
+          </ol>
+        </CollapsibleSection>
       </CollapsibleSection>
 
       <div

@@ -1189,6 +1189,8 @@ export interface BoardTaskLogEntry {
   /** The lane that wrote it, read off its `[task]` / `[triage]` / `[validator]` mark. */
   lane?: WorkerRole;
   text: string;
+  /** A rule acknowledgement or background-command heartbeat (`isRoutineLogEntry`): folded away on the card. */
+  routine?: true;
 }
 
 /**

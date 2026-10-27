@@ -32,7 +32,7 @@ describe('the host projects the whole log onto the task', () => {
     const guide = read('src/extension/guide.ts');
     expect(guide).toContain('workLog: workLogOf(t),');
     // Not the brief's window/budget: the card shows the log entire.
-    expect(guide).toContain('return log.length > 0 ? log.map(parseEntry) : undefined;');
+    expect(guide).toContain('log.map(e => (isRoutineLogEntry(e) ? { ...parseEntry(e), routine: true } : parseEntry(e)))');
     expect(read('src/shared/protocol.ts')).toMatch(/workLog\?: BoardTaskLogEntry\[\];/);
   });
 });
@@ -42,18 +42,18 @@ describe('the task card folds it', () => {
 
   it('under a disclosure, rendered only when there is a log', () => {
     expect(row).toMatch(
-      /<CollapsibleSection\s+v-if="props\.task\.workLog\?\.length"\s+:label="workLogLabel\(props\.task\.workLog\)"\s+:title="WORK_LOG_TITLE"\s*>/,
+      /<CollapsibleSection\s+v-if="usefulWorkLog\.length \|\| routineWorkLog\.length"\s+:label="workLogLabel\(usefulWorkLog\)"\s+:title="WORK_LOG_TITLE"\s*>/,
     );
   });
 
   it('labels each entry by kind and renders its text as markdown', () => {
     expect(row).toContain('ACTIVITY_KIND_COPY[entry.kind].label');
-    expect(row).toContain('v-for="(entry, i) in props.task.workLog"');
-    expect(row).toContain('renderMarkdown(entry.text)');
+    expect(row).toContain('v-for="(entry, i) in usefulWorkLog"');
+    expect(row).toContain('renderMarkdown(logEntryParts(entry.text).head)');
   });
 
   it('counts the log on the collapsed row', () => {
-    expect(row).toContain('n: props.task.workLog?.length ?? 0,');
+    expect(row).toContain('n: usefulWorkLog.value.length,');
   });
 });
 

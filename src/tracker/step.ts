@@ -281,6 +281,7 @@ import { acProof, correctedCheck } from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
+import { hiddenLogLine, usefulLog } from '../shared/log-noise.ts';
 
 /**
  * `guide step '<json>'` — the STATELESS agent protocol, guide-cli's ONLY agent interface
@@ -5859,7 +5860,7 @@ const WORK_LOG_WINDOW = 8;
 const WORK_LOG_BUDGET = 4_000;
 
 function workLogLines(task: TaskRecord, sid: string): string[] {
-  const log = task.work_log ?? [];
+  const { kept: log, hidden } = usefulLog(task.work_log ?? []);
   if (log.length === 0) return [];
   const shown: string[] = [];
   let budget = WORK_LOG_BUDGET;
@@ -5877,6 +5878,7 @@ function workLogLines(task: TaskRecord, sid: string): string[] {
           `${withheld === 1 ? 'is' : 'are'} NOT on this page: read log entire with ` +
           `{"page":"progress","task":"${sid}"} (no "text" — it prints and changes nothing):`),
     ...shown.map(entry => `  ${entry}`),
+    ...(hidden > 0 ? [`  ${hiddenLogLine(hidden)}`] : []),
   ];
 }
 
@@ -7356,15 +7358,17 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     if (msgs.length > 0) console.log(linkedMessages(msgs, state.allMessages === true));
     const qLines = questionsBlock(task);
     if (qLines) console.log(qLines);
-    if (task.work_log && task.work_log.length > 0) {
-      const prior = task.work_log.slice(0, -1);
+    const { kept: useful, hidden } = usefulLog(task.work_log ?? []);
+    if (useful.length > 0) {
+      const prior = useful.slice(0, -1);
       if (prior.length > 0) {
         console.log(
           `Work log so far (${prior.length} entr${prior.length === 1 ? 'y' : 'ies'} — real, not reconstructed):`,
         );
         for (const entry of prior) console.log(`  ${entry}`);
       }
-      const last = task.work_log[task.work_log.length - 1];
+      if (hidden > 0) console.log(`  ${hiddenLogLine(hidden)}`);
+      const last = useful[useful.length - 1];
       console.log('');
       console.log("▶ NEXT STEP (from previous worker's log):");
       console.log(`  ${last}`);
@@ -11120,11 +11124,12 @@ async function runProgress(db: Surreal, state: StepState): Promise<number> {
       'Rendered as markdown for human reader (short lines, "- " bullets, `backticks` for paths ' +
         'and commands): {"help":"writing"}.',
     );
-    const log = task.work_log ?? [];
+    const { kept: log, hidden } = usefulLog(task.work_log ?? []);
     if (log.length > 0) {
       console.log('');
       console.log(`Work log so far (${log.length} entr${log.length === 1 ? 'y' : 'ies'}):`);
       for (const entry of log) console.log(`  ${entry}`);
+      if (hidden > 0) console.log(`  ${hiddenLogLine(hidden)}`);
     }
     return 0;
   }

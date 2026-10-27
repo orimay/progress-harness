@@ -36,6 +36,7 @@ import { taskNotes } from '../tracker/dx-notes.ts';
 import { type LifecycleEvent, TrackerRuntime } from '../tracker/runtime.ts';
 import { BOARD_TABLES, type TableWatch, watchTables } from '../tracker/watch.ts';
 import { parseEntry } from './activity.ts';
+import { isRoutineLogEntry } from '../shared/log-noise.ts';
 import { startupMark } from './startup-timing.ts';
 
 export class GuideError extends Error {
@@ -219,7 +220,9 @@ function notesOf(task: TaskRecord): BoardTask['notes'] {
  */
 function workLogOf(task: TaskRecord): BoardTask['workLog'] {
   const log = task.work_log ?? [];
-  return log.length > 0 ? log.map(parseEntry) : undefined;
+  return log.length > 0
+    ? log.map(e => (isRoutineLogEntry(e) ? { ...parseEntry(e), routine: true } : parseEntry(e)))
+    : undefined;
 }
 
 /**
