@@ -1387,6 +1387,7 @@ const PAGE_FIELDS = {
   'progress': ['task', 'text'],
   'handoff': ['task', 'text', 'files'],
   'moment': ['task', 'at'],
+  'lane-rules': ['role'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
@@ -6235,7 +6236,8 @@ function subagentDispatchBlock(
       '▶ When YOUR OWN work is verified, record YOUR evidence:',
       `    ${completionPayloadLine(sid, task)}`,
       '    one acChecks entry per criterion — "checked" is what you actually ran/read, "result" is what it showed.',
-      `    ${checkCwdNote()}`,
+      // Where checks run is in the system prompt when it carries the lane-rules page.
+      ...(laneRulesInPrompt('task') ? [] : [`    ${checkCwdNote()}`]),
     ].join('\n');
   return [
     '',
@@ -6559,7 +6561,8 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // read them. One place, all four. See `topicContextLines`.
   const topicContext = await topicContextLines(db, task, task.state === 'validating' ? 'validate' : 'task');
   for (const line of topicContext) console.log(line);
-  if (task.state !== 'validating') for (const line of await momentLines(db, task, 'start')) console.log(line);
+  if (task.state !== 'validating')
+    for (const line of await momentLines(db, task, 'start', { subjectOnly: laneRulesInPrompt('task') })) console.log(line);
 
   // Whether the code this task names moved since its premise was last confirmed — see
   // tracker/premise.ts. Not for the validator: it checks the artifact, not the ask.
@@ -13915,8 +13918,13 @@ async function momentRules(db: Surreal, task: TaskRecord, moment: GuidanceMoment
  * nothing to pick, read or acknowledge: the old tag menu cost ~1.75 extra turns a task (audit
  * 9ptvq77m19ax5z6vxd5g: 112 moment turns = 3.9% of tokens). No rule fits → no lines.
  */
-async function momentLines(db: Surreal, task: TaskRecord, moment: GuidanceMoment): Promise<string[]> {
-  const rules = await momentRules(db, task, moment);
+async function momentLines(
+  db: Surreal,
+  task: TaskRecord,
+  moment: GuidanceMoment,
+  { subjectOnly = false } = {},
+): Promise<string[]> {
+  const rules = (await momentRules(db, task, moment)).filter(entry => !subjectOnly || !isSubjectFree(entry));
   if (rules.length === 0) return [];
   return [
     `USER RULES, ${MOMENT_NAME[moment]} — do each. Each covers only folder holding this .guide ("commit" = files under it):`,
@@ -13971,31 +13979,117 @@ async function runMoment(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
-async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLane): Promise<string[]> {
-  const carried = await listTopicEntriesForTags(db, briefTopicTags(task.tags ?? [], lane), { lane });
-  if (carried.length === 0) return [];
-  const cut = new Set<string>();
+/**
+ * Whether this run's system prompt already holds `lane`'s `lane-rules` page. The harness sets
+ * `GUIDE_LANE_RULES` only when it put that page there, so a user's shell, or a run whose read of it
+ * failed, still gets every rule on the start page.
+ */
+function laneRulesInPrompt(lane: GuidanceLane): boolean {
+  return process.env.GUIDE_LANE_RULES === lane;
+}
+
+/** A moment entry that reaches every task: no subject tag beside its scope tags. */
+function isSubjectFree(entry: TopicRecord): boolean {
+  return entry.tags.every(isScopeTag);
+}
+
+/** Groups of standing entries as the brief prints them, and the ids whose detail was cut. */
+function standingBlocks(carried: { tag: string; entries: TopicRecord[] }[]): { blocks: string[]; cut: string[] } {
+  const cut: string[] = [];
   const blocks = carried.flatMap(({ tag, entries }) => [
     `  ${tag} — ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}`,
     ...entries.flatMap(entry => {
       const { lines, full } = topicRuleLines(entry);
-      if (!full) cut.add(shortId(entry.id));
+      if (!full) cut.push(shortId(entry.id));
       return lines;
     }),
   ]);
+  return { blocks, cut };
+}
+
+function cutDetailLines(cut: readonly string[]): string[] {
+  return cut.length === 0
+    ? []
+    : [
+        `  Why, examples and detail are left out to save tokens. Need them? {"page":"topic","topicIds":[${cut.map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
+      ];
+}
+
+const FIX_RULE_LINE =
+  '  Rule wrong or out of date? Fix shared base, never work around it, or next worker hits same problem. Remove it: {"page":"topic","topicId":"<the [t......] id above>","clear":true}.';
+
+/** What every run of `lane` reads alike: `all-work` and the lane's own tag, no task tags. */
+function laneStanding(db: Surreal, lane: GuidanceLane): Promise<{ tag: string; entries: TopicRecord[] }[]> {
+  return listTopicEntriesForTags(db, briefTopicTags([], lane), { lane });
+}
+
+async function topicContextLines(db: Surreal, task: TaskRecord, lane: GuidanceLane): Promise<string[]> {
+  let carried = await listTopicEntriesForTags(db, briefTopicTags(task.tags ?? [], lane), { lane });
+  const inPrompt = laneRulesInPrompt(lane);
+  if (inPrompt) {
+    const shared = new Set((await laneStanding(db, lane)).flatMap(g => g.entries.map(e => String(e.id))));
+    carried = carried
+      .map(({ tag, entries }) => ({ tag, entries: entries.filter(e => !shared.has(String(e.id))) }))
+      .filter(g => g.entries.length > 0);
+  }
+  if (carried.length === 0) return [];
+  const { blocks, cut } = standingBlocks(carried);
+  if (inPrompt)
+    return [
+      `STANDING CONTEXT, this task's subject tags — same rule format as STANDING CONTEXT in your system prompt; "all-work" and "${laneTag(lane)}" rules are there.`,
+      ...blocks,
+      ...cutDetailLines(cut),
+      '',
+    ];
   return [
     'STANDING CONTEXT — shared base of rules and hints user already gave, kept so workers do not stall or ask user same thing again.',
     `  You get only rules this task needs: ones for its ${carried.length} tag(s) (subject words), plus "all-work" (every worker) and "${laneTag(lane)}" (every ${lane} worker). Rules for other roles are left out.`,
     '  Each rule: [id] title · its tags, then one short line: do A, do not do B. Follow each as part of this task. They apply only to this folder (the one holding .guide).',
     ...blocks,
-    ...(cut.size === 0
-      ? []
-      : [
-          `  Why, examples and detail are left out to save tokens. Need them? {"page":"topic","topicIds":[${[...cut].map(id => JSON.stringify(id)).join(',')}]} — keep only ids you need.`,
-        ]),
-    '  Rule wrong or out of date? Fix shared base, never work around it, or next worker hits same problem. Remove it: {"page":"topic","topicId":"<the [t......] id above>","clear":true}.',
+    ...cutDetailLines(cut),
+    FIX_RULE_LINE,
     '',
   ];
+}
+
+/**
+ * `lane-rules` — read-only: what every run of one lane reads alike — `all-work` and the lane's own
+ * rules, the task lane's subject-free start rules, and where checks run. The harness puts this page
+ * in the lane's system prompt, which the prompt cache shares across runs, and the start page leaves
+ * these blocks off for a run that has them (`laneRulesInPrompt`). Measured 2026-10-27: 2,257 of a
+ * start page's 9,233 chars were this text, written fresh to the cache by every run
+ * (`k06cpotyg4sjsu6w1ude`).
+ */
+async function runLaneRules(db: Surreal, state: StepState): Promise<number> {
+  const lane = (state.role as string | undefined) ?? '';
+  if (lane !== 'task' && lane !== 'validate')
+    return promptError(
+      { page: 'lane-rules' },
+      `"role" must be "task" or "validate"${lane === '' ? '' : `, not ${JSON.stringify(lane)}`}.`,
+      'Send: {"page":"lane-rules","role":"task"}',
+      '{"help":"all"} = every page.',
+    );
+  const { blocks, cut } = standingBlocks(await laneStanding(db, lane));
+  if (blocks.length > 0)
+    for (const line of [
+      `STANDING CONTEXT, every ${lane} run — shared base of rules and hints user already gave, kept so workers do not stall or ask user same thing again.`,
+      `  "all-work" (every worker) and "${laneTag(lane)}" (every ${lane} worker). Start page adds rules for task's own subject tags.`,
+      '  Each rule: [id] title · its tags, then one short line: do A, do not do B. Follow each as part of task. They apply only to this folder (the one holding .guide).',
+      ...blocks,
+      ...cutDetailLines(cut),
+      FIX_RULE_LINE,
+    ])
+      console.log(line);
+  if (lane !== 'task') return 0;
+  const start = (await listMomentEntries(db, 'start', 'task')).filter(isSubjectFree);
+  if (start.length > 0)
+    for (const line of [
+      `USER RULES, ${MOMENT_NAME.start}, every task — do each before work begins. Each covers only folder holding this .guide ("commit" = files under it). Start page adds ones for task's subject tags:`,
+      ...start.flatMap(topicEntryLines),
+    ])
+      console.log(line);
+  console.log(`CHECKS — "check" and acChecks of complete page: ${checkCwdNote()}`);
+  return 0;
 }
 
 /**
@@ -16405,6 +16499,7 @@ function runHelp(state: StepState): number {
       ['progress', 'Log real work-done, for handoff'],
       ['handoff', 'Context too large: log your last steps, end this session, continue in fresh one'],
       ['moment', 'Read-only: user rules for task start, progress log, task end (their pages print them)'],
+      ['lane-rules', 'Read-only: rules every run of one lane reads alike (harness puts them in its system prompt)'],
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
@@ -17129,6 +17224,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'inbox': runInbox,
   'handoff': runHandoff,
   'moment': runMoment,
+  'lane-rules': runLaneRules,
   'defer': runDefer,
   'ac': runAc,
   'revise': runRevise,

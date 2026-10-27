@@ -191,6 +191,20 @@ async function readHelpIndex(root: string): Promise<string> {
 }
 
 /**
+ * The `lane-rules` page: the standing rules every run of `role` reads alike. Empty when the read
+ * fails or nothing is filed, and then the start page keeps printing them.
+ */
+async function readLaneRules(root: string, role: 'task' | 'validate'): Promise<string> {
+  try {
+    const out = await runGuide(['step', JSON.stringify({ page: 'lane-rules', role })], { root, timeoutMs: 30_000 });
+    const at = out.search(/^(STANDING CONTEXT|USER RULES|CHECKS)/m);
+    return at === -1 ? '' : out.slice(at).trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
  * The task brief's skill block: one `tag: names` line and the `skills` page call, from the
  * tracker's tags (`skill-tags.ts`), narrowed to the skills `only` names. A lane's CLI lists skills
  * by name only (`plugins.ts`), so this is where it learns what each is for. Empty when nothing is
@@ -436,6 +450,7 @@ export async function runWorker(
     effort: asg.effort,
     brief: brief.prompt,
     system: brief.system,
+    laneRules: brief.laneRules,
     sessionArgs: session?.args,
     transcript: session?.transcript,
     guideCliBin: ctx.guideCliBin,
@@ -661,11 +676,12 @@ async function briefText(
   handedOff?: boolean,
   accounts: HubAccount[] = [],
   profile?: Profile,
-): Promise<{ system: string; prompt: string }> {
+): Promise<{ system: string; prompt: string; laneRules: boolean }> {
   const root = ctx.projectRoot;
   const skills = role === 'task' ? await readSkills(root, profile && ctx.skillNames?.(profile)) : '';
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
   const index = role === 'task' || role === 'triage' ? await readHelpIndex(root) : '';
+  const laneRules = role === 'task' || role === 'validate' ? await readLaneRules(root, role) : '';
   const work = resume ? await readWorkPage(root, taskId) : '';
   const fullLog = handedOff || role === 'validate' ? await readFullLog(root, taskId) : '';
   const roleLine =
@@ -1145,6 +1161,9 @@ async function briefText(
     role === 'task' || role === 'triage'
       ? `— TRACKER PAGES (whole index — do NOT call {"help":"all"}) —\n${index}`
       : '',
+    // The rules every run of this lane reads alike, here where the cache shares them across runs;
+    // the start page leaves them off when `GUIDE_LANE_RULES` says this prompt has them.
+    laneRules,
     // Last, after the long index: a length reminder near the end of the prompt holds best.
     BE_BRIEF_RULE,
   ]
@@ -1153,7 +1172,7 @@ async function briefText(
   const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts, role), skills, ...taskPart]
     .filter(line => line !== '')
     .join('\n');
-  return { system, prompt };
+  return { system, prompt, laneRules: laneRules !== '' };
 }
 
 /**

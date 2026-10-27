@@ -84,6 +84,8 @@ export interface WorkerBrief {
   brief: string;
   /** What every session of this role in this folder is told alike (`RunSpec.system`). */
   system?: string;
+  /** `system` holds this lane's `lane-rules` page, so the start page leaves those rules off. */
+  laneRules?: boolean;
   /** Claude: `--session-id <uuid>` or `--resume <uuid>`; opencode: `--title <t>` or `--session <id>`
    *  — see `worker-sessions.ts`. */
   sessionArgs?: string[];
@@ -386,6 +388,7 @@ export function planWorker(
     GUIDE_KEEP_FILE: join(dir, KEEP_FILE),
     ...(shell ? { SHELL: shell, CLAUDE_CODE_SHELL: shell } : {}),
     HARNESS_WORKER: brief.role,
+    ...(brief.laneRules ? { GUIDE_LANE_RULES: brief.role } : {}),
     // What `guide mcp` logs its answers on: a task or validate run's subject is its task.
     ...(brief.role !== 'triage' && brief.subject
       ? { GUIDE_TASK_ID: brief.subject }
