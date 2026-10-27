@@ -76,12 +76,17 @@ body {
   border-left: 3px solid rgb(63 63 70);
   color: rgb(161 161 170);
 }
+.md .md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
 .md table {
   margin: 0.4em 0;
   border-collapse: collapse;
 }
 .md th,
 .md td {
+  white-space: nowrap;
   padding: 0.2em 0.6em;
   border: 1px solid rgb(63 63 70);
   text-align: left;

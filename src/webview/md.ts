@@ -97,7 +97,10 @@ export function renderMarkdown(src: string): string {
         body.push(`<tr>${cells(raw[j]).map(c => `<td>${inline(c)}</td>`).join('')}</tr>`);
         i = j;
       }
-      out.push(`<table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body.join('')}</tbody></table>`);
+      // Wrapped so a wide table scrolls sideways inside its card instead of overflowing it.
+      out.push(
+        `<div class="md-table-scroll"><table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body.join('')}</tbody></table></div>`,
+      );
       continue;
     }
     const h = /^(#{1,4})\s+(.*)$/.exec(line);
