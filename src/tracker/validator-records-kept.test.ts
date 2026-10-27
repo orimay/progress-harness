@@ -156,7 +156,7 @@ describe("a validator's own criterion records", () => {
   it('survive a confirm question, which hands the task back to the validator', async () => {
     const { task, sid } = await validatingTask(db);
     await step(db, recordFirst(sid));
-    await step(db, { page: 'question', task: sid, confirmAcs: [2], ask: 'Second looks wired — confirm?', verify: 'user confirms', summary: 'Confirm second' });
+    await step(db, { page: 'question', task: sid, confirmAcs: [2], unclear: 'which wiring counts', ask: 'Second looks wired — confirm?', verify: 'user confirms', summary: 'Confirm second' });
     const qid = (await readTask(db, task)).questions?.[0]?.id;
     await step(db, { page: 'answer', task: sid, question: qid, answer: 'yes' });
     const back = await readTask(db, task);

@@ -95,6 +95,7 @@ describe("a validator's judgement-only verdict", () => {
       page: 'question',
       task: sid,
       confirmAcs: [2],
+      unclear: 'whether "reads right" means exact text',
       ask: 'The label reads "judgement only" on criterion 2 — confirm?',
       verify: 'user confirms or says what is wrong',
       summary: 'Confirm the judgement label',
@@ -134,6 +135,80 @@ describe("a validator's judgement-only verdict", () => {
     const refused = await step(db, { page: 'question', task: sid, confirmAcs: [1], ask: 'Confirm?', verify: 'x', summary: 'Confirm it' });
     expect(refused.out).toContain('not validating');
     expect((await readTask(db, task)).questions ?? []).toHaveLength(0);
+  });
+});
+
+/**
+ * msg 1jutbo5j: no command can prove a criterion, the requirement is clear, evidence is recorded —
+ * the validator judges it and says why; the user is asked only when the requirement is unclear.
+ */
+describe("a validator's own judgement on a no-command criterion", () => {
+  let db: Surreal;
+  let savedRoot: string | undefined;
+
+  beforeEach(async () => {
+    savedRoot = process.env.GUIDE_PROJECT_ROOT;
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+    if (savedRoot === undefined) delete process.env.GUIDE_PROJECT_ROOT;
+    else process.env.GUIDE_PROJECT_ROOT = savedRoot;
+  });
+
+  const judgedVerdict = (sid: string, judged: string): unknown => ({
+    page: 'complete',
+    task: sid,
+    evidence: 're-ran the command, read the recorded audit',
+    check: CHECK,
+    acChecks: [
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
+      { ac: 2, checked: LOOKED, result: 'label reads "judgement only"', judged },
+    ],
+  });
+
+  it('passes with no user question and records what was read and why it held', async () => {
+    const { task, sid } = await validatingTask(db);
+    const passed = await step(db, judgedVerdict(sid, 'criterion asks the label to read right; it reads the asked text'));
+    expect(passed.code, passed.out).toBe(0);
+    const done = await readTask(db, task);
+    expect(done.state).toBe('done');
+    expect(done.questions ?? []).toHaveLength(0);
+    const ac2 = done.ac_checks?.find(c => c.ac === 2)?.judgement ?? '';
+    expect(ac2).toContain(LOOKED);
+    expect(ac2).toContain('label reads "judgement only"');
+    expect(ac2).toContain('it reads the asked text');
+  });
+
+  it('is still refused when "judged" is blank', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, judgedVerdict(sid, '  '));
+    expect(refused.out).toContain('verdict rests on judgement for AC 2');
+    expect((await readTask(db, task)).state).toBe('validating');
+  });
+
+  it('refuses a question that only asks the user to confirm recorded work', async () => {
+    const { task, sid } = await validatingTask(db);
+    const refused = await step(db, { page: 'question', task: sid, confirmAcs: [2], ask: 'Label reads right — confirm?', verify: 'user confirms', summary: 'Confirm label' });
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toContain('"unclear"');
+    expect((await readTask(db, task)).questions ?? []).toHaveLength(0);
+  });
+
+  it('asks the user when the requirement is unclear, naming what is', async () => {
+    const { task, sid } = await validatingTask(db);
+    const asked = await step(db, {
+      page: 'question', task: sid, confirmAcs: [2],
+      unclear: '"reads right" names no wording',
+      ask: 'Which wording should the label carry?', verify: 'user names the wording', summary: 'Label wording unclear',
+    });
+    expect(asked.code, asked.out).toBe(0);
+    const parked = await readTask(db, task);
+    expect(parked.state).toBe('questions');
+    expect(parked.questions?.[0]?.ask).toContain('"reads right" names no wording');
   });
 });
 

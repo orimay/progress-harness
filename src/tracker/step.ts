@@ -374,6 +374,9 @@ interface AcCheck {
   unverify?: boolean;
   /** Recorded coverage only (`PersistedAcCheck.subtask`): taken from this subtask, not checked here. */
   subtask?: string;
+  /** Validator verdict only: no command can prove this criterion, so the validator judged it from
+   * what `checked` read and `result` showed — this says why the requirement holds. */
+  judged?: string;
 }
 
 /**
@@ -567,6 +570,9 @@ interface StepState {
   /** `question` only, from a validator: the criteria (1-based) the user is asked to confirm by eye,
    * because no command can prove them. Stored as `TaskQuestion.confirm_acs`. */
   confirmAcs?: number[];
+  /** `question` with `confirmAcs`: what in the requirement itself is unclear. A clear requirement
+   * is the validator's to judge, never the user's to confirm. */
+  unclear?: string;
   /** `question` only: the resolution that RECORDED EVIDENCE (or the code) already determines —
    * SETTLES the named question. Written by the worker, stored in `TaskQuestion.settled`, and never
    * in `answer`, so it can never be rendered or quoted back as the user's words. Requires
@@ -756,6 +762,7 @@ const $AcCheck = Type.Object({
   checked: Type.Optional(Type.String()),
   result: Type.Optional(Type.String()),
   unverify: Type.Optional(Type.Boolean()),
+  judged: Type.Optional(Type.String()),
 });
 // `gap` optional in the SCHEMA for the same reason as $AcCheck's fields — see `AcGapDraft`.
 /**
@@ -846,6 +853,7 @@ const StepSchema = Type.Object(
     question: Type.Optional(Type.String()),
     move_to: Type.Optional(Type.String()),
     confirmAcs: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
+    unclear: Type.Optional(Type.String()),
     settled: Type.Optional(Type.String()),
     text: Type.Optional(Type.String()),
     note: Type.Optional(Type.String()),
@@ -1364,6 +1372,7 @@ const PAGE_FIELDS = {
     'task',
     'ask',
     'confirmAcs',
+    'unclear',
     'verify',
     'summary',
     'question',
@@ -4528,8 +4537,8 @@ function judgementOnlyLines(t: TaskRecord, trackerSeen: Map<number, string>): st
   if (ns.length === 0) return seenLines;
   return [
     ...seenLines,
-    `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording)? BEFORE complete ask user, else complete is refused: ` +
-      `{"page":"question","task":"${shortId(t.id)}","confirmAcs":[${ns.join(',')}],"ask":"<per criterion: what you checked, what you saw — confirm?>","verify":"user confirms or says what is wrong","summary":"<~10 words>"}`,
+    `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording, audit)? You judge it from recorded evidence: met → that acChecks entry carries "judged":"<why it holds>"; not met or not shown done → reject. ` +
+      `Ask user ONLY when requirement itself is unclear: {"page":"question","task":"${shortId(t.id)}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}`,
   ];
 }
 
@@ -7593,7 +7602,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(
-      v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac) && acProof(v.checked, state.check ?? '', true) !== undefined,
+      v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac) && !v.judged?.trim() && acProof(v.checked, state.check ?? '', true) !== undefined,
     );
     if (unproven.length > 0) {
       const ns = unproven.map(v => v.ac).sort((a, b) => a - b);
@@ -7634,8 +7643,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
 ` +
           `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +
-          `No command can exist (look on screen, wording)? Ask user to confirm, task waits for answer and comes back to you: ` +
-          `{"page":"question","task":"${sid}","confirmAcs":[${ns.join(',')}],"ask":"<per criterion: what you checked, what you saw — confirm?>","verify":"user confirms or says what is wrong","summary":"<~10 words>"}.`,
+          `No command can exist (look on screen, wording, audit)? You judge it: requirement met by recorded evidence → add "judged":"<why it holds>" to that acChecks entry, re-send; not met → reject. ` +
+          `Requirement itself unclear? Only then ask user: ` +
+          `{"page":"question","task":"${sid}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}.`,
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
     }
@@ -7741,7 +7751,15 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   for (const [n, v] of verified) {
     const why = acProof(v.checked, state.check);
     const q = confirmedBy.get(n);
-    if (why && !trackerSeen.has(n)) judgement.set(n, q ? `${why}; user confirmed (question ${q.id}): ${q.answer}` : why);
+    if (why && !trackerSeen.has(n))
+      judgement.set(
+        n,
+        q
+          ? `${why}; user confirmed (question ${q.id}): ${q.answer}`
+          : task.state === 'validating' && v.judged?.trim()
+            ? `validator judged — read: ${v.checked}; saw: ${v.result}; holds because: ${v.judged.trim()}`
+            : why,
+      );
   }
   // WHICH of the two completions this is. A task reaches `validating` when its own worker says it
   // is finished; it reaches `done` only when this page is sent a SECOND time, by the validator that
@@ -8244,8 +8262,17 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
       'Drop "confirmAcs" and re-send, or ask it while task is validating.',
       '{"help":"question"} = park user decision.',
     );
+  // msg 1jutbo5j: a clear requirement is the validator's to judge; the user is asked only when the
+  // requirement itself is unclear, and the question says what is.
+  if (state.confirmAcs?.length && !state.unclear?.trim())
+    return promptError(
+      { page: 'question', task: sid, confirmAcs: state.confirmAcs },
+      `${sid}: confirm question names nothing unclear in the requirement. Validator judges clear requirement itself; user is never asked to confirm recorded work.`,
+      'Requirement clear and evidence shows it met? complete, that acChecks entry with "judged":"<why it holds>". Not shown met? reject. Requirement truly unclear? re-send with "unclear":"<what in it is unclear>".',
+      '{"help":"question"} = park user decision.',
+    );
   if (state.confirmAcs?.length) {
-    const seen = subtasksDoneAcs(taskCriteria(task), await getChildren(db, task.id));
+    const seen =subtasksDoneAcs(taskCriteria(task), await getChildren(db, task.id));
     const own = state.confirmAcs.filter(n => seen.has(n));
     if (own.length > 0)
       return promptError(
@@ -8257,7 +8284,7 @@ async function runQuestion(db: Surreal, state: StepState): Promise<number> {
   }
   const questionId = newQuestionId();
   await appendTaskQuestion(db, task.id, {
-    ask: state.ask,
+    ask: state.confirmAcs?.length ? `Unclear in the requirement: ${state.unclear!.trim()}\n\n${state.ask}` : state.ask,
     asked_at: new DateTime(),
     id: questionId,
     summary: state.summary,

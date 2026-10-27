@@ -109,7 +109,7 @@ describe('a criterion the worker could only judge', () => {
 
   it('once the user confirms, the first complete is accepted and the line is gone', async () => {
     const asked = await step(db, {
-      page: 'question', task: sid, confirmAcs: [2],
+      page: 'question', task: sid, confirmAcs: [2], unclear: "which label wording counts",
       ask: 'AC 2: label reads "Save" on screen — confirm?', verify: 'user confirms', summary: 'confirm label wording',
     });
     expect(asked.code, asked.out).toBe(0);

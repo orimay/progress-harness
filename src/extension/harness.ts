@@ -1039,7 +1039,9 @@ async function briefText(
           // asked the user (one task: 7 questions). A pre-fix file swapped into the
           // shared tree was committed by another lane as a leftover.
           'Past red step ("test seen failing first")? Fact in history — read fix commit <c>\'s parent: target line in pre-fix source `git show <c>^:<path> | grep -q \'<old line>\'`; test absent before, present now `! git show <c>^:<test> | grep -q \'<test name>\'` and `grep -q \'<test name>\' <test>`; run test for green. Never put pre-fix file back in working copy to re-run red — other lanes commit it.',
-          'confirmAcs question ONLY when no command can exist — look on screen, wording taste: {"page":"question","task":"<id>","confirmAcs":[N],"ask":"<what you checked, what you saw — confirm?>",...} — user answers, task comes back to you. Never "do you accept this proof?" — you are judge: pass or reject.',
+          // msg 1jutbo5j: no command can prove it (look on screen, wording, audit)? The validator
+          // judges it from recorded evidence; the user is asked only when the requirement is unclear.
+          'No command can exist (look on screen, wording, audit)? YOU judge it from recorded evidence (reads, measured values, subtask states): met → that acChecks entry carries "judged":"<why it holds>"; worker did not show it done → reject. confirmAcs question ONLY when requirement itself is unclear: {"page":"question","task":"<id>","confirmAcs":[N],"unclear":"<what in the requirement is unclear>","ask":"<reading you need settled>",...}. Never "confirm?" — you are judge: pass or reject.',
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
           // refuses under HARNESS_WORKER=validate; this line saves the round trip.
