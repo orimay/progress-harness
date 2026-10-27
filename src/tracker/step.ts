@@ -4537,7 +4537,7 @@ function judgementOnlyLines(t: TaskRecord, trackerSeen: Map<number, string>): st
   if (ns.length === 0) return seenLines;
   return [
     ...seenLines,
-    `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording, audit)? You judge it from recorded evidence: met → that acChecks entry carries "judged":"<why it holds>"; not met or not shown done → reject. ` +
+    `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording, audit)? You check it YOURSELF — re-read, re-measure, look; worker record may be wrong or stale: met → that acChecks entry carries "judged":"<why it holds>"; not met or not shown done → reject. ` +
       `Ask user ONLY when requirement itself is unclear: {"page":"question","task":"${shortId(t.id)}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}`,
   ];
 }
@@ -7643,7 +7643,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
 ` +
           `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +
-          `No command can exist (look on screen, wording, audit)? You judge it: requirement met by recorded evidence → add "judged":"<why it holds>" to that acChecks entry, re-send; not met → reject. ` +
+          `No command can exist (look on screen, wording, audit)? You check it YOURSELF (re-read, re-measure, look — worker record may be wrong or stale): met → add "judged":"<why it holds>" to that acChecks entry, re-send; not met → reject. ` +
           `Requirement itself unclear? Only then ask user: ` +
           `{"page":"question","task":"${sid}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}.`,
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
