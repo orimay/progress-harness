@@ -8,7 +8,7 @@ import { ClaudeSession } from '../../tracker/mcp-broker.ts';
 import { claudeSkills, scanPlugins } from '../agent-extras.ts';
 import { probeAuthStatus } from '../auth-status.ts';
 import { startClaudeLogin } from '../claude-login.ts';
-import { agentSettingsArgs, claudeSpawnEnv, NO_MCP_ARGS } from '../plugins.ts';
+import { agentSettingsArgs, claudeMdExcludes, claudeSpawnEnv, NO_MCP_ARGS } from '../plugins.ts';
 import {
   claudeAccountsRoot,
   claudeLegacyAccountId,
@@ -186,7 +186,9 @@ export const claudeBackend: AgentBackend = {
     // The CLAUDE.md files ride the system prompt too: the CLI would put them in the first user
     // message, written to the cache fresh every run (MEASURED 2026-10-02: ~2.5k), so its own
     // loading is switched off and the same files are sent here (`claude-md.ts`).
-    const claudeMd = run.cwd ? claudeMdText(run.cwd, configDirOf(run.profile)) : '';
+    const claudeMd = run.cwd
+      ? claudeMdText(run.cwd, configDirOf(run.profile), undefined, undefined, claudeMdExcludes())
+      : '';
     const system = [claudeMd, run.system].filter(Boolean).join('\n\n');
     if (system) args.push('--append-system-prompt', system);
     // `--allowedTools` only gates permission; every tool's schema is still loaded on every turn.
@@ -211,7 +213,8 @@ export const claudeBackend: AgentBackend = {
     // unheeded. 4.5 min still fits a 240 s wait slice.
     env.BASH_MAX_TIMEOUT_MS = '270000';
     // The first user message carries the auto-memory section and a gitStatus snapshot, written to
-    // the cache fresh every run. Workers keep memory in the tracker and use jj, so both are off.
+    // the cache fresh every run. Workers keep memory in the tracker and ask the repo themselves, so
+    // both are off.
     // MEASURED 2026-10-25, claude 2.1.305, `claude -p` with a unique appended system prompt:
     // first-turn cache write 11,538 -> 6,170 tokens (memory alone 6,452, git alone 11,109).
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';

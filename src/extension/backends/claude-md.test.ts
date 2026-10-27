@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { claudeMdText } from './claude-md.ts';
+import { setAgentChoice } from '../plugins.ts';
 import { claudeBackend } from './claude.ts';
 
 /**
@@ -177,19 +178,69 @@ describe('a claude run', () => {
 });
 
 describe('a worker', () => {
-  it('is not sent the user rule on jj aliases, only the other rules', () => {
-    const root = tree({
-      'cfg/rules/jj-aliases.md': 'JJ-ALIASES\n',
-      'cfg/rules/other.md': 'OTHER-RULE\n',
-      'home/.claude/rules/jj-aliases.md': 'HOME-JJ-ALIASES\n',
-      'home/.claude/rules/mine.md': 'HOME-RULE\n',
-      'home/w/CLAUDE.md': 'W-MAIN\n',
-    });
-    const text = claudeMdText(join(root, 'home', 'w'), join(root, 'cfg'), join(root, 'home'), join(root, 'm'));
-    expect(text).not.toContain('JJ-ALIASES');
-    expect(text).not.toContain('jj-aliases.md');
-    expect(text).toContain('OTHER-RULE');
-    expect(text).toContain('HOME-RULE');
-    expect(text).toContain('W-MAIN');
+  const files = {
+    'cfg/rules/local-only.md': 'LOCAL-ONLY\n',
+    'cfg/rules/other.md': 'OTHER-RULE\n',
+    'home/.claude/rules/local-only.md': 'HOME-LOCAL-ONLY\n',
+    'home/.claude/rules/mine.md': 'HOME-RULE\n',
+    'home/w/CLAUDE.md': 'W-MAIN @./w-imp.md\n',
+    'home/w/w-imp.md': 'W-IMP\n',
+  };
+  const text = (excludes?: string[]): string => {
+    const root = tree(files);
+    return claudeMdText(join(root, 'home', 'w'), join(root, 'cfg'), join(root, 'home'), join(root, 'm'), excludes);
+  };
+
+  it('is sent every rule when nothing is excluded', () => {
+    const all = text();
+    for (const word of ['LOCAL-ONLY', 'HOME-LOCAL-ONLY', 'OTHER-RULE', 'HOME-RULE', 'W-MAIN', 'W-IMP']) {
+      expect(all).toContain(word);
+    }
+  });
+
+  it('is not sent a rule file the user excluded, wherever it is found', () => {
+    const cut = text(['**/rules/local-only.md']);
+    expect(cut).not.toContain('LOCAL-ONLY');
+    expect(cut).not.toContain('local-only.md');
+    expect(cut).toContain('OTHER-RULE');
+    expect(cut).toContain('HOME-RULE');
+    expect(cut).toContain('W-MAIN');
+  });
+
+  it('matches a pattern against the whole absolute path, not the file name', () => {
+    expect(text(['local-only.md'])).toContain('LOCAL-ONLY');
+    expect(text(['*/local-only.md'])).toContain('LOCAL-ONLY');
+  });
+
+  it('can exclude a CLAUDE.md or an import, and one star stays inside one directory', () => {
+    const cut = text(['**/w/*.md']);
+    expect(cut).not.toContain('W-MAIN');
+    expect(cut).not.toContain('W-IMP');
+    expect(cut).toContain('HOME-RULE');
+  });
+
+  it('gets the exclusion set on the harness through its spawn command', () => {
+    const root = tree(files);
+    const run = {
+      profile: { name: 'claude:x', backend: 'claude' as const, models: [], configDir: join(root, 'cfg') },
+      model: 'm',
+      tools: ['Read'],
+      slashCommands: true,
+      cwd: join(root, 'home', 'w'),
+    };
+    const system = (): string => {
+      const { args } = claudeBackend.command(run, 'claude');
+      return args[args.indexOf('--append-system-prompt') + 1];
+    };
+    try {
+      setAgentChoice({ skillsOff: {}, pluginsOn: [], claudeMdExcludes: ['**/cfg/rules/local-only.md'] });
+      expect(system()).not.toContain('\n\nLOCAL-ONLY');
+      expect(system()).toContain('HOME-LOCAL-ONLY');
+      expect(system()).toContain('OTHER-RULE');
+      setAgentChoice({ skillsOff: {}, pluginsOn: [], claudeMdExcludes: [] });
+      expect(system()).toContain('\n\nLOCAL-ONLY');
+    } finally {
+      setAgentChoice({ skillsOff: {}, pluginsOn: [], claudeMdExcludes: [] });
+    }
   });
 });

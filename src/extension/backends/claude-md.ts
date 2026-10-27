@@ -20,7 +20,7 @@
  */
 import { opendirSync, readFileSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
+import { dirname, isAbsolute, join, resolve, sep } from 'path';
 
 type Kind = 'Local' | 'Managed' | 'Project' | 'User';
 
@@ -38,12 +38,35 @@ const HEADER =
 const MAX_IMPORT_DEPTH = 4;
 
 /**
- * Rules a worker is not sent, wherever found (`~/.claude/rules` also loads as a project rule when
- * home is above the cwd). `jj-aliases.md` (8.1k chars) is about push, rb, adv and review
- * aliases workers never run; the jj rules they need stay in `~/.claude/CLAUDE.md`. MEASURED
- * 2026-10-25: 17-20% of the worker system prompt, 4.1% of harness spend.
+ * `progressHarness.claudeMdExcludes` as one matcher, read like the CLI's own `claudeMdExcludes`:
+ * globs (or absolute paths) against the absolute file path, `**` across directories, `*` and `?`
+ * within one, dotfiles included, `~/` from home. A file the user keeps for their own sessions only
+ * stays out of every agent's prompt; it is re-read on every turn otherwise (MEASURED 2026-10-25:
+ * one 8.1k-char rule file was 17-20% of the worker system prompt, 4.1% of harness spend).
  */
-const SKIPPED_RULES = new Set(['jj-aliases.md']);
+function excluder(patterns: string[], home: string): (path: string) => boolean {
+  const res = patterns
+    .filter(Boolean)
+    .map(p => (p.startsWith('~/') ? join(home, p.slice(2)) : p).replaceAll('\\', '/'))
+    .map(p => {
+      const body = p
+        .split(/(\*\*\/|\*\*|\*|\?)/)
+        .map(part =>
+          part === '**/'
+            ? '(?:.*/)?'
+            : part === '**'
+              ? '.*'
+              : part === '*'
+                ? '[^/]*'
+                : part === '?'
+                  ? '[^/]'
+                  : part.replace(/[.+^${}()|[\]\\]/g, '\\$&'),
+        )
+        .join('');
+      return new RegExp(`^${body}$`);
+    });
+  return path => res.some(re => re.test(path.replaceAll('\\', '/')));
+}
 
 export const MANAGED_CLAUDE_MD_DIR =
   process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode' : '/etc/claude-code';
@@ -130,14 +153,18 @@ export function claudeMdText(
   configDir: string,
   home = homedir(),
   managedDir = MANAGED_CLAUDE_MD_DIR,
+  excludes: string[] = [],
 ): string {
   const root = real(cwd) ?? resolve(cwd);
+  const excluded = excluder(excludes, home);
   const seen = new Set<string>();
   const blocks: string[] = [];
 
   const load = (path: string, kind: Kind, rule: boolean, depth: number): void => {
     const key = real(path);
     if (!key || seen.has(key) || !isFile(key)) return;
+    // The CLI never lets managed policy be excluded.
+    if (kind !== 'Managed' && (excluded(path) || excluded(key))) return;
     let raw: string;
     try {
       raw = readFileSync(key, 'utf8');
@@ -145,7 +172,7 @@ export function claudeMdText(
       return;
     }
     const { body, conditional } = parse(raw);
-    if (rule && (conditional || SKIPPED_RULES.has(basename(path)))) return;
+    if (rule && conditional) return;
     seen.add(key);
     const text = stripComments(body).trim();
     if (text) blocks.push(`Contents of ${path} (${LABEL[kind]}):\n\n${text}`);

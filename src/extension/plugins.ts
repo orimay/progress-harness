@@ -16,12 +16,22 @@ export interface AgentChoice {
   skillsOff: Record<string, string[]>;
   /** Claude plugin ids (`name@marketplace`) switched on for every agent. */
   pluginsOn: string[];
+  /** CLAUDE.md and rule files kept out of every agent's prompt, as globs (`claude-md.ts`). */
+  claudeMdExcludes?: string[];
 }
 
-let choice: AgentChoice = { skillsOff: {}, pluginsOn: [] };
+let choice: AgentChoice = { skillsOff: {}, pluginsOn: [], claudeMdExcludes: [] };
 
 export function setAgentChoice(next: AgentChoice): void {
-  choice = { skillsOff: { ...next.skillsOff }, pluginsOn: [...next.pluginsOn] };
+  choice = {
+    skillsOff: { ...next.skillsOff },
+    pluginsOn: [...next.pluginsOn],
+    claudeMdExcludes: [...(next.claudeMdExcludes ?? [])],
+  };
+}
+
+export function claudeMdExcludes(): string[] {
+  return choice.claudeMdExcludes ?? [];
 }
 
 /** Per folder root, every skill name the host's scan found there (`agent-extras.ts`). */

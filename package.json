@@ -209,6 +209,12 @@
           "markdownDescription": "Claude plugins (`name@marketplace`) switched on for every agent the harness spawns. All others are off. Also on the Board's Profiles tab.",
           "default": []
         },
+        "progressHarness.claudeMdExcludes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "markdownDescription": "CLAUDE.md and rule files kept out of every agent the harness spawns, as globs or absolute paths matched against the file's absolute path — same form as Claude Code's own `claudeMdExcludes`, but your own sessions still load them. For a machine-local rule agents never need, e.g. `**/.claude/rules/my-aliases.md`. Managed policy files are always sent.",
+          "default": []
+        },
         "progressHarness.workerIdleMs": {
           "type": "number",
           "markdownDescription": "How long a worker may stay SILENT — no `guide step` call, no output — before it is stopped, in milliseconds. This is not a run limit: a worker that keeps working keeps running, because a run cut off mid-task loses everything it has not logged. Replaces the old `workerTimeoutMs` ceiling, which killed workers for being slow.",

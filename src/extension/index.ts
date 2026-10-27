@@ -5583,6 +5583,7 @@ function loadAgentChoice(): AgentChoice {
   return {
     skillsOff: config.get<Record<string, string[]>>('skillsOffByFolder', {}),
     pluginsOn: config.get<string[]>('pluginsOn', []),
+    claudeMdExcludes: config.get<string[]>('claudeMdExcludes', []),
   };
 }
 
