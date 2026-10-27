@@ -59,12 +59,17 @@ async function seedTask(fields: Partial<TaskRecord> = {}): Promise<TaskRecord> {
   );
 }
 
+// A harness worker shell exports this; under it the start page leaves standing rules to the prompt.
+const savedLaneRules = process.env.GUIDE_LANE_RULES;
+
 beforeEach(async () => {
   process.env.GUIDE_PROJECT_ROOT = ROOT;
+  delete process.env.GUIDE_LANE_RULES;
   ({ db } = await createMemDb());
 });
 
 afterEach(async () => {
+  if (savedLaneRules !== undefined) process.env.GUIDE_LANE_RULES = savedLaneRules;
   await db.close();
   vi.restoreAllMocks();
 });
