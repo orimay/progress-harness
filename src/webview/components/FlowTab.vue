@@ -217,12 +217,12 @@
       // left is the hairline that keeps the background pattern off the rounded border.
       canvas:
         'flex-1 rounded-xl border border-zinc-800/70 bg-zinc-950/40 overflow-hidden relative p-px',
-      card: 'rounded-lg border bg-zinc-900/80 px-3 py-2 text-left cursor-pointer transition-colors',
+      card: 'rounded-lg border bg-zinc-900/80 px-3 py-2 overflow-hidden text-left cursor-pointer transition-colors',
       value: 'text-xl font-semibold tabular-nums leading-none',
-      label: 'text-[12px] font-medium text-zinc-200 mt-1 leading-tight',
-      hint: 'text-[11px] text-zinc-400 leading-tight',
-      also: `text-[11px] ${STATUS_TEXT.question} mt-1`,
-      workers: `text-[10px] ${STATUS_TEXT.active} mt-1`,
+      label: 'text-[12px] font-medium text-zinc-200 mt-1 leading-tight truncate',
+      hint: 'text-[11px] text-zinc-400 leading-tight truncate',
+      also: `text-[11px] ${STATUS_TEXT.question} mt-1 truncate`,
+      workers: `text-[10px] ${STATUS_TEXT.active} mt-1 truncate`,
       legend: `text-[11px] text-zinc-450 ${PROSE_MEASURE}`,
     },
     variants: {
@@ -351,7 +351,7 @@
                     picked: selected === id,
                   })
                 "
-                :style="{ width: `${layout.width}px` }"
+                :style="{ width: `${layout.width}px`, maxHeight: `${layout.height}px` }"
                 @mouseenter="onCardEnter(id, $event)"
                 @mouseleave="hover.leave"
                 :title="nodeTitle(data)"
