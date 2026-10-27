@@ -78,7 +78,7 @@ export const FLOW_STOPS: FlowStop[] = [
     label: 'Being triaged',
     hint: 'a triage worker holds them',
     title:
-      'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1: a later message can follow up an earlier one, so each is triaged only after the ones before it. A message that adds to an existing task is triaged here too: the worker writes it onto that task instead of filing a new one. It reads 0 while a triage worker runs when that worker holds no message: it has just started and not opened its message yet, or it is writing context onto a task.',
+      'Messages a triage worker is reading right now. One message at a time, so this is 0 or 1: a later message can follow up an earlier one, so each is triaged only after the ones before it. A message that adds to an existing task is triaged here too: the worker writes it onto that task instead of filing a new one. Each running triage worker counts from its launch: a lane starts only for work.',
     tone: 'active',
     step: 1,
     branch: 0,
@@ -559,8 +559,8 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
 
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
   return FLOW_STOPS.map(stop => {
-    const count = countAt(snapshot.counts, stop.key);
     const workers = workersAt(stop, snapshot.agents ?? []);
+    const count = stop.key === 'triaging' ? triagingCount(snapshot.counts, workers) : countAt(snapshot.counts, stop.key);
     return {
       id: stop.key,
       type: 'stop' as const,
@@ -576,17 +576,25 @@ export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode
         also:
           stop.key === 'parked' && snapshot.counts.questions !== null
             ? `${snapshot.counts.questions} question${snapshot.counts.questions === 1 ? '' : 's'} to answer`
-            : // USER REPORT, 2026-10-26: "0 being triaged, 1 worker" read as a contradiction. The count
-              // is a checkout, stamped only once the worker opens its message.
-              stop.key === 'triaging' && count === 0 && workers > 0
-              ? 'worker starting, or adding context to a task'
-              : undefined,
+            : undefined,
         tasks: stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [],
       },
       draggable: false as const,
       selectable: true as const,
     };
   });
+}
+
+/**
+ * USER REPORT, 2026-10-27: "0 being triaged, 1 worker". The tracker count is a checkout, stamped only
+ * once the worker opens its message, and adding context to a task holds none. A triage lane is launched
+ * for one unit of work, so each live triage worker counts from launch to exit; checkouts no local
+ * worker holds (another window's) still count.
+ */
+function triagingCount(counts: BoardCounts, workers: number): null | number {
+  const checkedOut = countAt(counts, 'triaging');
+  if (checkedOut === null) return workers > 0 ? workers : null;
+  return Math.max(checkedOut, workers);
 }
 
 function countAt(counts: BoardCounts, key: keyof BoardCounts): null | number {
