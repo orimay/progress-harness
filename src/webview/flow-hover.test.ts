@@ -1,5 +1,10 @@
+// @vitest-environment happy-dom
+import { cleanup, render, screen } from '@testing-library/vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOVER_CLOSE_MS, HOVER_OPEN_MS, hoverIntent } from './flow-hover.ts';
+import type { BoardTask } from '../shared/protocol.ts';
+import FlowStopPanel from './components/FlowStopPanel.vue';
+import { FLOW_STOPS } from './flow-graph.ts';
 
 /**
  * THE FLOW TAB'S HOVER CARD: it opens only for a pointer that pauses on a stop, and it survives
@@ -70,5 +75,34 @@ describe('when the hover card goes away', () => {
     intent.enter('blocked');
     vi.advanceTimersByTime(HOVER_CLOSE_MS * 2);
     expect(seen).toEqual(['open', 'blocked']);
+  });
+});
+
+describe('what the hover card says', () => {
+  afterEach(cleanup);
+
+  const shown = (key: string) => {
+    const stop = FLOW_STOPS.find(s => s.key === key);
+    if (!stop) throw new Error(key);
+    const tasks: BoardTask[] = [{ id: 'task:a', ask: 'fix the bridge', summary: 'Bridge', state: 'open', verify: 'it holds' }];
+    render(FlowStopPanel, {
+      props: { data: { stop, count: 7, workers: 0, live: false, quiet: false, tasks }, agents: [], floating: true },
+    });
+    const lines = [...screen.getByRole('complementary').querySelectorAll('h2, span, p, button')]
+      .map(e => e.textContent?.trim() ?? '');
+    return { stop, lines };
+  };
+
+  it.each(['open', 'active', 'blocked'])('never repeats the %s node’s own name, count or hint', key => {
+    const { stop, lines } = shown(key);
+    for (const own of [stop.label, '7', stop.hint]) expect(lines).not.toContain(own);
+  });
+
+  it('still carries what the node does not show', () => {
+    const { stop, lines } = shown('open');
+    expect(lines).toContain(stop.title);
+    expect(lines).toContain('Bridge');
+    expect(lines).toContain('fix the bridge');
+    expect(lines.some(l => l.includes('it holds'))).toBe(true);
   });
 });

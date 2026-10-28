@@ -56,7 +56,11 @@
     :class="ui.root({ floating, class: floating ? STATUS_BORDER[tone()] : '' })"
     :aria-label="`${data.stop.label}: what is standing here`"
   >
-    <div :class="ui.head()">
+    <!-- Floating, the card sits beside the stop that already shows its name and count. -->
+    <div
+      v-if="!floating"
+      :class="ui.head()"
+    >
       <h2 :class="ui.title()">{{ data.stop.label }}</h2>
       <span :class="[ui.count(), STATUS_TEXT[tone()]]">{{ data.count ?? '—' }}</span>
     </div>
