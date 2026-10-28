@@ -15,33 +15,14 @@
  *
  *  Use it exactly like `vitest`: `npm test`, or `npm test -- src/tracker/triage-non-head.test.ts`.
  */
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { candidates, findNode, MIN_MAJOR } from './find-node.mjs';
 
-const MIN_MAJOR = 20;
 const here = dirname(fileURLToPath(import.meta.url));
 const vitest = join(here, '..', 'node_modules', '.bin', 'vitest');
-
-function majorOf(bin) {
-  try {
-    return Number(
-      execFileSync(bin, ['-v'], { encoding: 'utf8' }).trim().replace(/^v/, '').split('.')[0],
-    );
-  } catch {
-    return 0;
-  }
-}
-
-const candidates = [
-  process.execPath,
-  join(homedir(), '.vite-plus', 'bin', 'node'),
-  '/opt/homebrew/bin/node',
-  '/usr/local/bin/node',
-];
-const node = candidates.find(bin => existsSync(bin) && majorOf(bin) >= MIN_MAJOR);
+const node = findNode();
 
 if (!node) {
   console.error(
