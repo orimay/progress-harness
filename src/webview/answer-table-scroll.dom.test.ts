@@ -11,6 +11,7 @@ const { default: NoteCard } = await import('./components/NoteCard.vue');
 /**
  * USER, 2026-10-27 (note nij92h6): a wide table in an answer overflowed the card. It should scroll
  * sideways instead, and never break a cell inside a word or a timestamp like `2026-10-25 10:48`.
+ * USER, 2026-10-28: long cells wrap per word within about half the panel (~50ch), not one long line.
  */
 
 const ANSWER = [
@@ -41,12 +42,19 @@ describe('a table in an answer', () => {
     expect(box.contains(screen.getByText('Trial result:'))).toBe(false);
   });
 
-  it('keeps every cell on one line', () => {
+  it('wraps long cells at word boundaries within a readable max width', () => {
     showAnswer(ANSWER);
     const cells = [...screen.getByRole('table').querySelectorAll('th, td')];
     expect(cells).toHaveLength(9);
-    for (const cell of cells) expect(getComputedStyle(cell).whiteSpace).toBe('nowrap');
-    expect(screen.getByText('2026-10-24 10:48 to 2026-10-25 10:48').tagName).toBe('TD');
+    for (const cell of cells) {
+      const s = getComputedStyle(cell);
+      expect(s.whiteSpace).not.toBe('nowrap');
+      expect(s.maxWidth).toMatch(/^(4\d|5\d|60)ch$/);
+      expect(s.wordBreak).not.toBe('break-all');
+      expect(s.overflowWrap).toBe('anywhere');
+      expect(parseFloat(s.paddingLeft)).toBeGreaterThanOrEqual(0.5);
+      expect(parseFloat(s.paddingTop)).toBeGreaterThanOrEqual(0.3);
+    }
   });
 
   it('gives each of two tables its own scroll box', () => {

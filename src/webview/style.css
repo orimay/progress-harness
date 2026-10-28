@@ -86,8 +86,10 @@ body {
 }
 .md th,
 .md td {
-  white-space: nowrap;
-  padding: 0.2em 0.6em;
+  max-width: 50ch;
+  overflow-wrap: anywhere;
+  padding: 0.35em 0.75em;
+  vertical-align: top;
   border: 1px solid rgb(63 63 70);
   text-align: left;
 }
