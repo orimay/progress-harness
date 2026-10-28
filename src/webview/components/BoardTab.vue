@@ -49,17 +49,48 @@
    * instead. Taking it away would leave a window whose only way out is to be closed, which is the
    * opposite of what a second window open on a busy folder is for.
    */
-  defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
-
   /** Whether the activity log is open. Owned here because the button that opens it lives here;
    *  the dialog element's own `close` (the button, `Esc`, the backdrop) puts it back. */
   const activityOpen = ref(false);
+
+  /**
+   * NEW TASK FROM THE BOARD (msg:6q0957kizg9nlu8pzit7): "new task creation is not possible from
+   * board, where we spend the most time". Same `createTask` door as the Tasks tab's capture box, so
+   * triage derives title and criteria; the optimistic unprocessed count shows it on the Flow graph.
+   */
+  const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
+  const formOpen = ref(false);
+  const newAsk = ref('');
+  const newVerify = ref('');
+  const closeForm = () => {
+    formOpen.value = false;
+    newAsk.value = '';
+    newVerify.value = '';
+  };
+  const createTask = () => {
+    const ask = newAsk.value.trim();
+    if (!ask) return;
+    const verify = newVerify.value.trim();
+    props.send({
+      type: 'createTask',
+      ask,
+      ...(verify ? { verify } : {}),
+      ...(props.snapshot.root ? { root: props.snapshot.root } : {}),
+    });
+    closeForm();
+  };
 
   const uiFn = tv({
     slots: {
       section: 'space-y-4',
       hint: 'rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[13px] text-amber-200',
       activity: BTN.secondary,
+      newTask: BTN.primary,
+      form: 'space-y-2 rounded-xl border border-zinc-700 p-3',
+      field: 'block w-full rounded-md border border-zinc-700 bg-zinc-900 p-2 text-[13px] text-zinc-100',
+      label: 'block text-xs text-zinc-400',
+      actions: 'flex gap-2',
+      cancel: BTN.secondary,
     },
   });
 
@@ -83,6 +114,58 @@
         The triage and task lanes are not ready to run. Open the <b>Profiles</b> tab, add a Claude
         Code / opencode account, and give each of those lanes an account <b>and a model</b>.
       </section>
+
+      <button
+        v-if="!formOpen"
+        type="button"
+        :class="ui.newTask()"
+        title="File a new task in this folder without leaving the board."
+        @click="formOpen = true"
+      >
+        New task
+      </button>
+      <form
+        v-else
+        :class="ui.form()"
+        @submit.prevent="createTask"
+      >
+        <label :class="ui.label()">
+          What needs doing
+          <textarea
+            v-model="newAsk"
+            :class="ui.field()"
+            rows="3"
+            aria-label="What needs doing"
+          />
+        </label>
+        <label :class="ui.label()">
+          Done when (optional)
+          <textarea
+            v-model="newVerify"
+            :class="ui.field()"
+            rows="2"
+            aria-label="Done when (optional)"
+          />
+        </label>
+        <div :class="ui.actions()">
+          <button
+            type="submit"
+            :class="ui.newTask()"
+            :disabled="!newAsk.trim()"
+            title="File these words as a new task; triage turns them into a titled task with criteria."
+          >
+            Create task
+          </button>
+          <button
+            type="button"
+            :class="ui.cancel()"
+            title="Close the form without filing anything."
+            @click="closeForm"
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
 
       <FlowTab
         :snapshot="snapshot"

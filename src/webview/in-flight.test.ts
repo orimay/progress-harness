@@ -382,7 +382,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // a busy spinner on the button that opened a modal would be reporting a wait that is already on
   // screen behind it.
   'ActivityDialog.vue': ["emit('close')", 'openActivityHistory()'],
-  'BoardTab.vue': ['activityOpen = true'],
+  'BoardTab.vue': ['activityOpen = true', 'formOpen = true', 'closeForm'],
   // `handleTaskRefClick` is the one delegated listener behind every `task:<id>` the markdown
   // renderer paints. It is not a control at all — it sits on the page wrapper, and all it does
   // is move the view to the Tasks tab (see `task-refs.ts`).
