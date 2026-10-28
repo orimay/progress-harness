@@ -912,6 +912,9 @@ const JUDGE_TIMEOUT_MS = 420_000;
  *  mid-ruling left it re-parented to launchd — MEASURED 2026-09-25: five `opencode run` judges, each
  *  started 1–3 minutes before an `activating` line in `harness.log`, still running 6–11 h later. */
 const liveJudges = new Set<ChildProcess>();
+/** Each live judge's pending on-disk record. A release that ran before its claim landed would be
+ *  undone by it, leaving a record that names a dead pid. */
+const judgeClaims = new WeakMap<ChildProcess, Promise<void>>();
 
 /** How long a judge that was told to stop has before its whole group is SIGKILLed. */
 const JUDGE_KILL_GRACE_MS = 3_000;
@@ -925,7 +928,11 @@ export async function stopJudges(): Promise<void> {
     signalJudge(child, 'SIGKILL');
     // Released here, not left to the `exit` handler: the host is going away and may not live to
     // see that event, and a record left behind would name a pid the next activation could reuse.
-    if (child.pid) released.push(releaseWorker(child.pid, judgeRegistryPath()));
+    const pid = child.pid;
+    if (pid) {
+      const claimed = judgeClaims.get(child) ?? Promise.resolve();
+      released.push(claimed.then(() => releaseWorker(pid, judgeRegistryPath())));
+    }
   }
   liveJudges.clear();
   await Promise.all(released);
@@ -1090,11 +1097,14 @@ export function judgeRunner(
       // ON DISK TOO: `liveJudges` dies with this host, and a host that crashes skips `stopJudges`.
       // The record is what lets the next activation find the judge (`reapOrphanedJudges`).
       const pid = child.pid;
-      if (pid) void claimWorker({ pid, role: 'judge', command: cmd, root: opts?.cwd }, judgeRegistryPath());
+      const claimed = pid
+        ? claimWorker({ pid, role: 'judge', command: cmd, root: opts?.cwd }, judgeRegistryPath())
+        : Promise.resolve();
+      judgeClaims.set(child, claimed);
       child.on('exit', () => {
         dropShim();
         liveJudges.delete(child);
-        if (pid) void releaseWorker(pid, judgeRegistryPath());
+        if (pid) void claimed.then(() => releaseWorker(pid, judgeRegistryPath()));
       });
       let out = '';
       // STDERR IS READ, not merely piped. An unread pipe fills at 64KB and the child then blocks

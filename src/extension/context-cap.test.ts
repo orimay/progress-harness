@@ -171,9 +171,17 @@ describe('a worker whose session starts past the caps', () => {
     const stub = join(bin, 'claude');
     writeFileSync(
       stub,
-      ['#!/bin/sh', 'cat > /dev/null', ...turns.flatMap(t => [`echo '${t}' >> ${transcript}`, 'sleep 2'])].join(
-        '\n',
-      ),
+      [
+        '#!/bin/sh',
+        'cat > /dev/null',
+        ...turns.flatMap((t, i) => [
+          `echo '${t}' >> ${transcript}`,
+          // The harness measures the session from its first reading: wait for it, so a loaded
+          // machine cannot make that reading see the second turn too.
+          ...(i === 0 ? ['while [ ! -s "$GUIDE_CONTEXT_FILE" ]; do sleep 0.1; done'] : []),
+          'sleep 2',
+        ]),
+      ].join('\n'),
     );
     chmodSync(stub, 0o755);
     const brief: WorkerBrief = {
