@@ -822,11 +822,15 @@ async function briefText(
    * MEASURED 2026-10-12 (task 9ptvq77m19ax5z6vxd5g): Storybook audit workers filed one finding per
    * run, 3-7 restarts per task, 16.7% of all tokens in 10h; one run (session 7f709ff9) chained five
    * `guide step -` calls in one Bash command and all five landed.
+   * CHILDREN THE SAME WAY. MEASURED 2026-10-28 (task 176qves1wkwem7g1crww): 34 parents in one
+   * project filed 4+ rounds of exactly one extend each — file one, work it, come back, file next.
    */
   const noSubagentsRule =
     'NO subagents (Agent/Task tool). You are fresh agent for this unit. ' +
-    'Would-be subagent briefs become CHILD TASKS, one call each: ' +
+    'Would-be subagent briefs become CHILD TASKS: ' +
     '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
+    'PLAN ALL CHILDREN FIRST: list every piece whole ask needs, then file them ALL in ONE Bash command — ' +
+    'one `guide step -` extend per child, chained; never file one, work it, file next. ' +
     'Returns your task to pool, ENDS YOUR RUN. Children run first, one at a time; ' +
     'then task comes back — gather results, file another round, or finish. ' +
     'FINDINGS: finish whole pass first, then file EVERY finding of it in ONE Bash command — ' +

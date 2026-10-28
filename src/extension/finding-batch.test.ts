@@ -34,3 +34,13 @@ describe('filing a pass of findings', () => {
     expect(text).toContain('First extend stops your run');
   });
 });
+
+/** Parents filed one child per run (measured 2026-10-28: 34 parents took 4+ rounds of a
+ * single extend each), each round a full restart. The brief makes them plan every child first. */
+describe('planning children', () => {
+  it('task worker brief says to file every child in one Bash command', () => {
+    expect(harness).toContain('PLAN ALL CHILDREN FIRST');
+    expect(harness).toContain('file them ALL in ONE Bash command');
+    expect(harness).not.toContain('CHILD TASKS, one call each');
+  });
+});

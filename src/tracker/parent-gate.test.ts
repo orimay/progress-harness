@@ -165,6 +165,7 @@ describe('a parent with unfinished children', () => {
     expect(started.text).toContain(`${shortId(child.id)} [done] "first round"`);
     expect(started.text).toContain('WHOLE ask (body, criteria, message) covered by your own work + these children?');
     expect(started.text).toContain(`{"page":"extend","task":"${shortId(parent.id)}","ask":"<the missing piece>"`);
+    expect(started.text).toContain('file EVERY missing piece in ONE Bash command');
   });
 
   it('a leaf task gets no came-back block', async () => {

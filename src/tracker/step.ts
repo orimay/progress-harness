@@ -7043,7 +7043,7 @@ function returnedParentLines(sid: string, all: TaskRecord[]): string[] {
     `▶ CAME BACK — ${children.length} subtask(s) finished:`,
     ...children.map(c => `    ${shortId(c.id)} [${c.state}] "${orderText(c)}"`),
     '  Before complete: WHOLE ask (body, criteria, message) covered by your own work + these children?',
-    '  Gap → work it here, or file next round and stop:',
+    '  Gap → work it here, or file EVERY missing piece in ONE Bash command (one extend each, chained) and stop:',
     `    {"page":"extend","task":"${sid}","ask":"<the missing piece>","verify":"<done-when>"}`,
     '  Complete only when nothing is left.',
   ];
