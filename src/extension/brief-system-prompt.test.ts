@@ -176,7 +176,7 @@ describe('a validator is told how to wait on a long check', () => {
     expect(system).toContain('no standalone `sleep`');
     expect(system).toContain('CACHE LIVES 5 MIN');
     expect(system).toContain('No Bash call over 4 min');
-    expect(system).toContain('> /tmp/<name>.log 2>&1 & echo $!');
+    expect(system).toContain('nohup <cmd> > /tmp/<name>.log 2>&1 & echo $!');
     expect(system).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"');
     expect(system).toContain('ENDING YOUR TURN ENDS YOUR RUN');
     expect(system).toContain('EVERY PROCESS YOU START IS KILLED AT RUN END');

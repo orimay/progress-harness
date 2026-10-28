@@ -23,10 +23,16 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).not.toContain('run_in_background');
   });
 
+  it('starts long jobs under nohup and says runs have no time budget', () => {
+    expect(rule).toContain('`nohup');
+    expect(rule).toContain('plain `&` job dies with its shell');
+    expect(rule).toContain('NO time budget');
+  });
+
   it('keeps every gap between turns under the 5-min cache lifetime', () => {
     expect(rule).toContain('CACHE LIVES 5 MIN');
     expect(rule).toContain('No Bash call over 4 min');
-    expect(rule).toContain('> /tmp/<name>.log 2>&1 & echo $!');
+    expect(rule).toContain('nohup <cmd> > /tmp/<name>.log 2>&1 & echo $!');
     expect(rule).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/<name>.log');
     expect(rule).toContain('ONE Bash call per slice');
     expect(rule).not.toMatch(/timeout (2[5-9]\d|[3-9]\d\d)\b/);
