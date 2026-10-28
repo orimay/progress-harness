@@ -6,10 +6,12 @@ import {
   countTriagingMessages,
   insertMessage,
   listUnprocessedMessages,
+  markMessageAddressed,
   markMessageProcessed,
   TRIAGE_LEASE_MS,
   TRIAGE_QUEUE_WHERE,
 } from '../tracker/db/messages.ts';
+import { insertTask } from '../tracker/db/tasks.ts';
 import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-supervisor.ts';
 
 /**
@@ -62,7 +64,7 @@ function recorder(opts: { work?: boolean; delayMs?: number } = {}) {
       await settle(opts.delayMs ?? 60);
       // A real triage worker marks its one message processed through the tracker; do the same, or
       // the queue never shrinks and the supervisor would rightly keep offering the same row.
-      if (opts.work !== false) await markMessageProcessed(db, message.id as never);
+      if (opts.work !== false) await markMessageAddressed(db, message.id as never);
       return TriageSpawn.worked;
     } finally {
       inFlight -= 1;
@@ -307,7 +309,7 @@ describe('triage supervisor — spawned by a waiting message, not by a button', 
       spawn: async message => {
         seen.push(String(message.id));
         if (!workable) return TriageSpawn.skipped;
-        await markMessageProcessed(db, message.id as never);
+        await markMessageAddressed(db, message.id as never);
         return TriageSpawn.worked;
       },
     });
@@ -349,7 +351,7 @@ describe('triage supervisor — a run ends when its last triage step lands', () 
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
       spawn: async message => {
-        await markMessageProcessed(db, message.id);
+        await markMessageAddressed(db, message.id);
         // The closing summary turn: the run would sit here until something stops it.
         await new Promise<void>(resolve => {
           release = resolve;
@@ -478,6 +480,79 @@ describe('triage supervisor — an event that lands mid-drain is not lost', () =
     await until(() => rec.seen.length === 1);
     expect(rec.seen).toEqual([arrived]);
     expect(rec.maxInFlight).toBe(1);
+    await sup.stop();
+  });
+});
+
+describe('triage supervisor — a message waiting on its fulfillment verdict gets a worker too', () => {
+  const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
+
+  /** A worker that gives the message its fulfillment verdict, as the triage page asks it to. */
+  function fulfiller(opts: { delayMs?: number } = {}) {
+    const seen: string[] = [];
+    let verdictIn = false;
+    const spawn = async (message: { id: unknown }): Promise<TriageSpawn> => {
+      seen.push(String(message.id));
+      await settle(opts.delayMs ?? 60);
+      await markMessageAddressed(db, message.id as never);
+      verdictIn = true;
+      return TriageSpawn.worked;
+    };
+    return {
+      spawn,
+      seen,
+      get verdictIn() {
+        return verdictIn;
+      },
+    };
+  }
+
+  it('spawns for a triaged message whose linked work is all gone, and lets the worker finish', async () => {
+    const msg = await insertMessage(db, 'triaged long ago, never confirmed');
+    await markMessageProcessed(db, msg.id);
+    const rec = fulfiller({ delayMs: 600 });
+    const stopped: string[] = [];
+
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      // Only a stop that lands BEFORE the verdict cuts the worker short.
+      stopWorker: m => {
+        if (!rec.verdictIn) stopped.push(String(m.id));
+      },
+    });
+    sup.start();
+
+    await until(() => rec.seen.length === 1);
+    expect(rec.seen).toEqual([String(msg.id)]);
+    // A message landing mid-run must not read as "its message left the queue".
+    await insertMessage(db, 'a later message');
+    await until(() => rec.seen.length === 2 && sup.state() === TriageState.idle);
+    expect(stopped).toEqual([]);
+    expect(rec.seen[0]).toBe(String(msg.id));
+    await sup.stop();
+  });
+
+  it('spawns the moment the last linked task finishes, with no message write', async () => {
+    const msg = await insertMessage(db, 'asks for one thing');
+    await markMessageProcessed(db, msg.id);
+    const task = await insertTask(
+      db,
+      { title: 'the one thing', summary: 'the one thing' },
+      NO_EMBED,
+    );
+    await db.query("UPDATE $id SET messages = [$m]", { id: task.id, m: msg.id });
+    const rec = fulfiller();
+
+    const sup = createTriageSupervisor({ connect: () => Promise.resolve(db), spawn: rec.spawn });
+    sup.start();
+    await until(() => sup.state() === TriageState.idle);
+    await settle();
+    expect(rec.seen).toEqual([]);
+
+    await db.query("UPDATE $id SET state = 'done'", { id: task.id });
+    await until(() => rec.seen.length === 1);
+    expect(rec.seen).toEqual([String(msg.id)]);
     await sup.stop();
   });
 });

@@ -67,7 +67,7 @@ export const FLOW_STOPS: FlowStop[] = [
     label: 'Messages to triage',
     hint: 'not yet turned into tasks',
     title:
-      'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first.',
+      'Messages you sent that no triage worker has read yet, and messages whose tasks are all finished and wait for a triage worker to confirm the request is met. A triage worker turns each one into tasks and questions, oldest first.',
     tone: 'open',
     step: 0,
     branch: 0,

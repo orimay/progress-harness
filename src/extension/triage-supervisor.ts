@@ -40,6 +40,7 @@
 import type { Surreal } from 'surrealdb';
 import type { MessageRecord } from '../tracker/db/schema.ts';
 import {
+  listFulfillmentReadyMessages,
   listUnprocessedMessages,
   releaseTriageCheckout,
   requeueUntaskedMessages,
@@ -130,6 +131,17 @@ export interface TriageSupervisor {
   state: () => TriageState;
 }
 
+/**
+ * The lane's whole queue: unprocessed messages, else ones waiting on their fulfillment verdict —
+ * the same order the triage page serves them in. Reading only the first half left a message whose
+ * tasks were all done with no worker, ever (core/client, 2026-10-28). A task finishing is what
+ * makes a message ready, so the lane watches `task` as well as `message`.
+ */
+async function messageWork(db: Surreal): Promise<MessageRecord[]> {
+  const unprocessed = await listUnprocessedMessages(db);
+  return unprocessed.length > 0 ? unprocessed : listFulfillmentReadyMessages(db);
+}
+
 export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSupervisor {
   const waitFor = deps.retryWaitMs ?? NO_RULING_WAIT_MS;
 
@@ -189,7 +201,12 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
   const enforceClaim = async (db: Surreal): Promise<void> => {
     const running = inFlight;
     if (!running || signalled === String(running.id)) return;
-    const waiting = await listUnprocessedMessages(db).catch(() => undefined);
+    // Held to the half it was served from: a message landing mid-verdict empties neither.
+    const waiting = await (
+      running.processed_at === undefined
+        ? listUnprocessedMessages(db)
+        : listFulfillmentReadyMessages(db)
+    ).catch(() => undefined);
     if (!waiting || waiting.some(m => String(m.id) === String(running.id))) return;
     // Re-checked after the read: a burst of live events runs this concurrently.
     if (inFlight !== running || signalled === String(running.id)) return;
@@ -234,7 +251,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       // Unfiltered on purpose: a message can become eligible by UPDATE too (a triage run that
       // released it), and the authoritative answer is the SELECT `drain` runs, never the event.
       // Claim first, then drain: a running worker absorbs `drain` into the in-flight promise.
-      const watch = await watchTables(db, ['message'], () => {
+      const watch = await watchTables(db, ['message', 'task'], () => {
         void enforceClaim(db).finally(() => void drain());
       });
       if (stopped) await watch.kill().catch(() => undefined);
@@ -297,7 +314,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
 
       // A message with criteria but no linked task is not triaged — back into the queue it goes.
       await requeueUntaskedMessages(db);
-      queue = await listUnprocessedMessages(db);
+      queue = await messageWork(db);
 
       // DID THE LAST WORKER PROCESS THE MESSAGE IT WAS GIVEN? Asked HERE, about the id that was
       // actually served, and not — as it was until 2026-09-21 — about whatever id the selection

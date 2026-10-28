@@ -13,6 +13,7 @@ import {
   foldTaskMessages,
   foldTaskOrigins,
   INBOX_QUERY,
+  listFulfillmentReadyMessages,
   PARKED_FINDINGS_QUERY,
   RESOLVED_FINDINGS_QUERY,
   TRIAGING_COUNT_QUERY,
@@ -313,7 +314,10 @@ export async function readBoard(
   // second fallback would only re-open the hole it exists to close.
   return {
     counts: foldCounts(rows.tally, rows.live, rows.blockers),
-    unprocessed: rows.unprocessed[0]?.count ?? 0,
+    // Plus every message waiting on its fulfillment verdict: the triage lane serves those too, and
+    // counted nowhere they sat off the board while a worker was owed (core/client, 2026-10-28).
+    unprocessed:
+      (rows.unprocessed[0]?.count ?? 0) + (await listFulfillmentReadyMessages(db)).length,
     triaging: rows.triaging[0]?.count ?? 0,
     tasks: dedupeById(rows.live),
     attachments: foldTaskAttachments(rows.live, rows.messages, rows.attachments),

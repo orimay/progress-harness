@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { LaneStep, Profile } from '../shared/protocol.ts';
 import type { TaskRecord } from '../tracker/db/schema.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
-import { insertMessage, markMessageProcessed } from '../tracker/db/messages.ts';
+import { insertMessage, markMessageAddressed } from '../tracker/db/messages.ts';
 import { getTask, insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { planWorker, type WorkerBrief } from './agent-runtime.ts';
 import type { JudgeRunError } from './judge-audit.ts';
@@ -364,7 +364,7 @@ describe('the other two lanes go straight round on `rerouted` as well', () => {
           first = false;
           return TriageSpawn.rerouted;
         }
-        await markMessageProcessed(db, m.id);
+        await markMessageAddressed(db, m.id);
         return TriageSpawn.worked;
       },
     });
