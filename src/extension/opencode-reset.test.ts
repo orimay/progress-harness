@@ -8,6 +8,8 @@ import {
   retryAfterMs,
   ZEN_BASE,
 } from './opencode-reset.ts';
+import { modelUnavailable } from './server-error.ts';
+import { LIMIT_WAIT_UNKNOWN_MS, limitWaitMs, RESET_MARGIN_MS } from './session-limit.ts';
 
 /**
  * MEASURED 2026-10-17 against the live gateway, which is where every expectation below comes from.
@@ -95,7 +97,7 @@ describe('probing through the CLI', () => {
         return BIG_PICKLE_429.clone();
       }) as unknown as typeof fetch,
     });
-    expect(answer).toBe(now + 53_240_000);
+    expect(answer).toEqual({ at: now + 53_240_000 });
     expect(seen.provider).toBe('opencode');
     expect(seen.baseURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(seen.stopped).toBe(true);
@@ -106,7 +108,7 @@ describe('probing through the CLI', () => {
     });
   });
 
-  it('says nothing for the 403 a request from outside OpenCode gets', async () => {
+  it('says why for the 403 a request from outside OpenCode gets', async () => {
     const answer = await probeOpencodeReset({
       model: 'opencode/big-pickle',
       bin: '/usr/bin/opencode',
@@ -114,16 +116,71 @@ describe('probing through the CLI', () => {
       run: cli({}),
       fetchImpl: (async () => FREE_TIER_403.clone()) as unknown as typeof fetch,
     });
-    expect(answer).toBeUndefined();
+    expect(answer).toEqual({
+      why: "opencode's gateway answered HTTP 403 “OpenCode's free tier can only be used from within OpenCode.” with no retry-after, so it names no reset time",
+    });
   });
 
-  it('says nothing for a 429 that carries no header', async () => {
+  it('says why for a 429 that carries no header', async () => {
     const answer = await probeOpencodeReset({
       model: 'opencode/big-pickle',
       bin: '/usr/bin/opencode',
       now,
       run: cli({}),
       fetchImpl: (async () => new Response('{}', { status: 429 })) as unknown as typeof fetch,
+    });
+    expect(answer).toEqual({
+      why: "opencode's gateway answered HTTP 429 with no retry-after, so it names no reset time",
+    });
+  });
+
+  /**
+   * MEASURED 2026-10-28: `opencode/nemotron-3-ultra-free` through the forwarder got
+   *
+   *     HTTP 400
+   *     {"error":{"type":"server_error","message":"Upstream request failed: Model is unavailable."}}
+   *
+   * and no header, while the CLI printed only "Model is unavailable" — a cap with no instant.
+   */
+  const NEMOTRON_400 = '{"error":{"type":"server_error","message":"Upstream request failed: Model is unavailable."}}';
+  const nemotronCap = modelUnavailable({ stdoutTail: 'Error: Upstream request failed: Model is unavailable.' }, now);
+
+  it('dates an unavailable nemotron cap from the gateway retry-after, whatever the status', async () => {
+    expect(nemotronCap?.resetsAt).toBeUndefined();
+    const answer = await probeOpencodeReset({
+      model: 'opencode/nemotron-3-ultra-free',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli({}),
+      fetchImpl: (async () =>
+        new Response(NEMOTRON_400, { status: 400, headers: { 'retry-after': '7206' } })) as unknown as typeof fetch,
+    });
+    expect(answer).toEqual({ at: now + 7_206_000 });
+    const at = (answer as { at: number }).at;
+    expect(limitWaitMs({ ...nemotronCap!, resetsAt: at }, now)).toBe(7_206_000 + RESET_MARGIN_MS);
+    expect(limitWaitMs(nemotronCap!, now)).toBe(LIMIT_WAIT_UNKNOWN_MS);
+  });
+
+  it('says why an unavailable nemotron cap has no reset, quoting the gateway', async () => {
+    const answer = await probeOpencodeReset({
+      model: 'opencode/nemotron-3-ultra-free',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli({}),
+      fetchImpl: (async () => new Response(NEMOTRON_400, { status: 400 })) as unknown as typeof fetch,
+    });
+    expect(answer).toEqual({
+      why: "opencode's gateway answered HTTP 400 “Upstream request failed: Model is unavailable.” with no retry-after, so it names no reset time",
+    });
+  });
+
+  it('says nothing about a reply that is not a refusal', async () => {
+    const answer = await probeOpencodeReset({
+      model: 'opencode/nemotron-3-ultra-free',
+      bin: '/usr/bin/opencode',
+      now,
+      run: cli({}),
+      fetchImpl: (async () => new Response('{}', { status: 200, headers: { 'retry-after': '60' } })) as unknown as typeof fetch,
     });
     expect(answer).toBeUndefined();
   });

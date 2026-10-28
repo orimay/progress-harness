@@ -120,12 +120,14 @@ export interface BackendAuth {
   accountsRoot?(): string;
 }
 
-/** A cap's reset, asked of the provider when the CLI named none. */
-export interface CapReset {
-  at: number;
-  /** Where the time came from, printed beside the countdown. */
-  label: string;
-}
+/** A cap's reset, asked of the provider when the CLI named none — or why the provider names none. */
+export type CapReset =
+  | {
+      at: number;
+      /** Where the time came from, printed beside the countdown. */
+      label: string;
+    }
+  | { why: string };
 
 /** Tool calls read off a transcript chunk: those it starts (with when) and those it answers. */
 export interface ToolCalls {

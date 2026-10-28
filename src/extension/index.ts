@@ -2910,6 +2910,18 @@ async function timeCap(assignment: WorkerAssignment<LaneRole>, limit: SessionLim
   // Nothing may be resurrected: if the hold has already gone (the reset passed, or the user cleared
   // it), re-noting the cap here would hold an account nobody has seen fail since.
   if (!limitHold(profile, assignment.model)) return;
+  // No time exists to read: the recheck stands, and the hold's own words say why.
+  if ('why' in reset) {
+    noteSessionLimit({
+      profile,
+      model: assignment.model,
+      capsSpanModels: backendFor(assignment.profile).capsSpanModels,
+      limit: { ...limit, raw: `${limit.raw} — ${reset.why}` },
+    });
+    log(`session limit [${profile}] ${assignment.model}: ${reset.why}`);
+    void queueSnapshotPush();
+    return;
+  }
   const hold = noteSessionLimit({
     profile,
     model: assignment.model,

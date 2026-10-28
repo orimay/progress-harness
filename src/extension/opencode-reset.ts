@@ -91,9 +91,23 @@ async function bodyOf(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** The gateway's answer: when the cap lifts, or why it names no time. */
+export type ProbeAnswer = { at: number } | { why: string };
+
+/** `error.message` from the gateway's JSON error body, if it has one. */
+function gatewayMessage(body: string): string {
+  try {
+    const message = (JSON.parse(body) as { error?: { message?: unknown } }).error?.message;
+    return typeof message === 'string' ? message : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
- * Ask the gateway, through the CLI, when this model's cap lifts. Returns the epoch ms, or
- * `undefined` when it will not say.
+ * Ask the gateway, through the CLI, when this model's cap lifts. Returns the epoch ms, the reason
+ * a refusal named no time (MEASURED 2026-10-28: `nemotron-3-ultra-free` "Model is unavailable" is
+ * a 400 with no header), or `undefined` when nothing came back.
  *
  * Sent only after a cap has already been read off the CLI, so the answer is a 429 in every case
  * this exists for; in the race where the cap lifted in between, the run is stopped at the first
@@ -108,7 +122,7 @@ export async function probeOpencodeReset(opts: {
   fetchImpl?: typeof fetch;
   run?: ProbeRun;
   timeoutMs?: number;
-}): Promise<number | undefined> {
+}): Promise<ProbeAnswer | undefined> {
   const provider = providerOf(opts.model);
   const base = provider ? ZEN_BASE[provider] : undefined;
   const call = opts.fetchImpl ?? globalThis.fetch;
@@ -117,7 +131,7 @@ export async function probeOpencodeReset(opts: {
   return new Promise(resolve => {
     let settled = false;
     let cli: undefined | { stop(): void };
-    const finish = (at: number | undefined) => {
+    const finish = (at: ProbeAnswer | undefined) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -141,11 +155,19 @@ export async function probeOpencodeReset(opts: {
           headers,
           body: req.method === 'GET' ? undefined : await bodyOf(req),
         });
-        const after = up.status === 429 ? retryAfterMs(up.headers.get('retry-after')) : undefined;
+        // Any refusal may carry the header, not only a 429: an unavailable model answers 400.
+        const refused = up.status >= 400;
+        const after = refused ? retryAfterMs(up.headers.get('retry-after')) : undefined;
+        const said = refused && after === undefined ? gatewayMessage(await up.text().catch(() => '')) : '';
         res.writeHead(up.status, { 'content-type': up.headers.get('content-type') ?? 'application/json' });
         res.end();
         void up.body?.cancel().catch(() => {});
-        finish(after === undefined ? undefined : (opts.now ?? Date.now()) + after);
+        if (after !== undefined) finish({ at: (opts.now ?? Date.now()) + after });
+        else if (refused)
+          finish({
+            why: `opencode's gateway answered HTTP ${up.status}${said ? ` “${said}”` : ''} with no retry-after, so it names no reset time`,
+          });
+        else finish(undefined);
       })().catch(() => {
         res.writeHead(502).end();
         finish(undefined);
