@@ -23,6 +23,7 @@ import {
   type WorkerRole,
 } from '../shared/protocol.ts';
 import type { Status } from './status-palette.ts';
+import { waitingCount } from './flow-graph.ts';
 
 /** The tones components paint with; each component maps these into its own tv variants. */
 export type Tone = Status | 'ok' | 'warn';
@@ -247,9 +248,10 @@ export function laneQueue(
   role: WorkerRole,
   counts: BoardCounts,
   validatePending: number | undefined,
+  triageWorkers = 0,
 ): { count: null | number; text: string; title: string } {
   const queue = {
-    triage: { count: counts.unprocessed, title: 'Messages you sent that the triage lane has not filed as tasks or questions yet.' },
+    triage: { count: waitingCount(counts, triageWorkers), title: 'Messages you sent that the triage lane has not filed as tasks or questions yet.' },
     task: { count: counts.open, title: 'Tasks ready to work — the same number as the Ready to work tile. Tasks waiting on other tasks or on you are not counted: this lane cannot pick them up.' },
     validate: { count: validatePending ?? 0, title: 'Finished tasks handed over by the task lane and not checked yet, the one being checked included. Checked oldest first, one at a time; the queue survives a window reload.' },
   }[role];

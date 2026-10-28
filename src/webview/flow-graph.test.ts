@@ -136,6 +136,19 @@ describe('the stops', () => {
     expect(triaging?.data.also).toBeUndefined();
   });
 
+  it('does not count a message being triaged under Messages to triage too', () => {
+    const counts = (unprocessed: number, triaging: number, agents: BoardAgent[]) => {
+      const nodes = flowNodes(boardWith({ counts: { ...EMPTY_BOARD.counts, triaging, unprocessed }, agents }), WIDE);
+      return [nodes.find(n => n.id === 'unprocessed')?.data.count, nodes.find(n => n.id === 'triaging')?.data.count];
+    };
+    // Worker launched, message not checked out yet: tracker still counts it as waiting.
+    expect(counts(1, 0, [agent('triage', true)])).toEqual([0, 1]);
+    expect(counts(3, 0, [agent('triage', true)])).toEqual([2, 1]);
+    // Checked out: the tracker already took it off the waiting tally.
+    expect(counts(0, 1, [agent('triage', true)])).toEqual([0, 1]);
+    expect(counts(2, 0, [])).toEqual([2, 0]);
+  });
+
   it('never counts fewer than the messages checked out, nor finished or other-lane workers', () => {
     const count = (triaging: null | number, agents: BoardAgent[]) =>
       flowNodes(boardWith({ counts: { ...EMPTY_BOARD.counts, triaging }, agents }), WIDE).find(n => n.id === 'triaging')

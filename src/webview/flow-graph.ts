@@ -558,15 +558,18 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
 }
 
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
+  const triageWorkers = (snapshot.agents ?? []).filter(a => a.alive && a.role === 'triage').length;
   return FLOW_STOPS.map(stop => {
     const workers = workersAt(stop, snapshot.agents ?? []);
     const tasks = stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [];
     const count =
       stop.key === 'triaging'
         ? triagingCount(snapshot.counts, workers)
-        : stop.holds === 'tasks'
-          ? listedCount(countAt(snapshot.counts, stop.key), tasks.length)
-          : countAt(snapshot.counts, stop.key);
+        : stop.key === 'unprocessed'
+          ? waitingCount(snapshot.counts, triageWorkers)
+          : stop.holds === 'tasks'
+            ? listedCount(countAt(snapshot.counts, stop.key), tasks.length)
+            : countAt(snapshot.counts, stop.key);
     return {
       id: stop.key,
       type: 'stop' as const,
@@ -601,6 +604,18 @@ function triagingCount(counts: BoardCounts, workers: number): null | number {
   const checkedOut = countAt(counts, 'triaging');
   if (checkedOut === null) return workers > 0 ? workers : null;
   return Math.max(checkedOut, workers);
+}
+
+/**
+ * USER REPORT, 2026-10-28: a message "Being triaged" was also counted in "Messages to triage". The
+ * tracker takes a message off `unprocessed` only once it is checked out; the workers `triagingCount`
+ * adds above the checkouts hold one not yet checked out, so it leaves the waiting count here.
+ */
+export function waitingCount(counts: BoardCounts, workers: number): null | number {
+  const waiting = countAt(counts, 'unprocessed');
+  if (waiting === null) return null;
+  const uncheckedOut = Math.max(0, workers - (countAt(counts, 'triaging') ?? 0));
+  return Math.max(0, waiting - uncheckedOut);
 }
 
 /**

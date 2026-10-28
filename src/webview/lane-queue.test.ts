@@ -23,6 +23,12 @@ describe('each lane counts its own queue', () => {
     expect(laneQueue('triage', counts(), 0)).toMatchObject({ count: 2, text: '2 waiting' });
   });
 
+  it('triage does not count a message a live triage worker holds but has not checked out', () => {
+    expect(laneQueue('triage', counts(), 0, 1)).toMatchObject({ count: 1, text: '1 waiting' });
+    expect(laneQueue('triage', counts({ unprocessed: 1 }), 0, 1)).toMatchObject({ count: 0 });
+    expect(laneQueue('triage', counts({ triaging: 1 }), 0, 1)).toMatchObject({ count: 2 });
+  });
+
   it('task counts tasks ready to work', () => {
     expect(laneQueue('task', counts(), 0)).toMatchObject({ count: 4, text: '4 waiting' });
   });
@@ -44,7 +50,7 @@ describe('RightNowPanel paints the queue on the lane head line', () => {
   const panel = readFileSync(resolve(import.meta.dirname, 'components/RightNowPanel.vue'), 'utf8');
 
   it('computes it per lane and prints it inside the head', () => {
-    expect(panel).toContain('queue: laneQueue(role, props.counts, props.lane.validatePending)');
+    expect(panel).toContain('queue: laneQueue(role, props.counts, props.lane.validatePending, painted.value.byRole.triage.filter(a => a.alive).length)');
     const head = panel.slice(panel.indexOf('<div :class="ui.laneHead()">'), panel.indexOf('<div :class="ui.does()">'));
     expect(head).toContain('{{ l.queue.text }}');
   });

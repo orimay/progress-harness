@@ -518,7 +518,7 @@
         supervision,
         // What this lane would pick up next, counted on its head line — an idle pill over a
         // backlog otherwise reads as "nothing to do" when the opposite is true.
-        queue: laneQueue(role, props.counts, props.lane.validatePending),
+        queue: laneQueue(role, props.counts, props.lane.validatePending, painted.value.byRole.triage.filter(a => a.alive).length),
         chain,
         phaseTitle:
           phase === LanePhase.held
