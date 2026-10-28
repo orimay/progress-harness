@@ -79,15 +79,17 @@ body {
 .md .md-table-scroll {
   max-width: 100%;
   overflow-x: auto;
+  container-type: inline-size;
 }
 .md table {
+  width: max-content;
   margin: 0.4em 0;
   border-collapse: collapse;
 }
 .md th,
 .md td {
-  max-width: 50ch;
-  overflow-wrap: anywhere;
+  max-width: min(75cqi, 75ch);
+  overflow-wrap: break-word;
   padding: 0.35em 0.75em;
   vertical-align: top;
   border: 1px solid rgb(63 63 70);

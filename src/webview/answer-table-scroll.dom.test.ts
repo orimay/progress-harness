@@ -11,7 +11,9 @@ const { default: NoteCard } = await import('./components/NoteCard.vue');
 /**
  * USER, 2026-10-27 (note nij92h6): a wide table in an answer overflowed the card. It should scroll
  * sideways instead, and never break a cell inside a word or a timestamp like `2026-10-25 10:48`.
- * USER, 2026-10-28: long cells wrap per word within about half the panel (~50ch), not one long line.
+ * USER, 2026-10-28: long cells wrap per word, not one long line.
+ * USER, 2026-10-28 (later): columns must not squash to fit the narrow sidebar; a cell may grow to
+ * min(75cqi, 75ch) of the scroll box, and the box scrolls.
  */
 
 const ANSWER = [
@@ -39,6 +41,8 @@ describe('a table in an answer', () => {
     const table = screen.getByRole('table');
     const box = table.parentElement!;
     expect(getComputedStyle(box).overflowX).toBe('auto');
+    expect(getComputedStyle(box).containerType).toBe('inline-size');
+    expect(getComputedStyle(table).width).toBe('max-content');
     expect(box.contains(screen.getByText('Trial result:'))).toBe(false);
   });
 
@@ -49,9 +53,9 @@ describe('a table in an answer', () => {
     for (const cell of cells) {
       const s = getComputedStyle(cell);
       expect(s.whiteSpace).not.toBe('nowrap');
-      expect(s.maxWidth).toMatch(/^(4\d|5\d|60)ch$/);
+      expect(s.maxWidth).toBe('min(75cqi, 75ch)');
       expect(s.wordBreak).not.toBe('break-all');
-      expect(s.overflowWrap).toBe('anywhere');
+      expect(s.overflowWrap).toBe('break-word');
       expect(parseFloat(s.paddingLeft)).toBeGreaterThanOrEqual(0.5);
       expect(parseFloat(s.paddingTop)).toBeGreaterThanOrEqual(0.3);
     }
