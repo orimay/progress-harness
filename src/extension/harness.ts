@@ -720,6 +720,10 @@ async function briefText(
     'Hard rule. Supervisor cannot tell slow from stuck; only you can. ' +
     // Supervisor handoff on ye8x7481nq38h42621lt, 2026-09-25: a worker spent its whole turn on a
     // progress note describing what it was about to do, then returned without touching a file.
+    // USER, 2026-10-28 (task 048lh9d1ty66pztd38zg): plan like superpowers writing-plans, but never
+    // bother the user to offer approaches. Sources: docs/planning-and-splitting.md.
+    'PLAN SILENTLY, ONCE: non-trivial work → files, steps, check per step; log it as one [decision]. ' +
+    'Never ask user just to pick approach — take best one, log why. Small clear task: just do it. ' +
     'WORK BEFORE YOU WRITE ABOUT WORK. No re-planning — ask, criteria, log = plan. Open target files now; ' +
     'real change in first few minutes. Progress entry reports work done, never replaces it. ' +
     'Turn ending on what you WOULD do = no progress. ' +
@@ -831,6 +835,11 @@ async function briefText(
     '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
     'PLAN ALL CHILDREN FIRST: list every piece whole ask needs, then file them ALL in ONE Bash command — ' +
     'one `guide step -` extend per child, chained; never file one, work it, file next. ' +
+    'SPLIT ONLY WHEN PIECES COST LESS THAN ONE GO: each child restarts, re-reads brief and code. ' +
+    'Fits one run → do it whole, no children. Cut only where one piece could pass review while its neighbour fails; ' +
+    'fold setup, tests, docs into piece that needs them. ' +
+    'ONE LEVEL AT A TIME: file direct children only; each child decides its own split. ' +
+    'Child needs sibling done first → {"page":"depends"} edge, same command. ' +
     'Returns your task to pool, ENDS YOUR RUN. Children run first, one at a time; ' +
     'then task comes back — gather results, file another round, or finish. ' +
     'FINDINGS: finish whole pass first, then file EVERY finding of it in ONE Bash command — ' +
