@@ -1275,6 +1275,32 @@ describe('an opencode account that is out of budget', () => {
  * worker crash, two in a row parked the task, and the next stand-in was never tried. The cause is
  * in opencode's own log line, verbatim below.
  */
+/**
+ * AN UPSTREAM THAT REJECTS THE CREDENTIAL — measured 2026-10-28: `opencode run --print-logs --model
+ * opencode-go/beam-free 'say ok'` logs this at ERROR and keeps retrying; killed at 40s.
+ */
+describe('an opencode model whose upstream rejects the credential', () => {
+  const CRED_LINE =
+    'timestamp=2026-10-28T21:04:12.001Z level=ERROR service=llm providerID=opencode-go modelID=beam-free error="AI_APICallError: Upstream request failed: Invalid credential"';
+  const now = 1_700_000_000_000;
+
+  it.each(['opencode-go/beam-free', 'opencode-go/iceman-contributor-free'])(
+    '%s: the live stderr read stops the run with the credential reason',
+    model => {
+      const limit = limitInLog(`build · ${model}\n${CRED_LINE}\n`, now, 'opencode');
+      expect(limit?.kind).toBe('unavailable');
+      expect(limit?.raw).toContain('Invalid credential');
+    },
+  );
+
+  it('is not read off an INFO line or prose quoting it', () => {
+    expect(
+      limitInLog('timestamp=x level=INFO message=title text="Upstream request failed: Invalid credential"', now, 'opencode'),
+    ).toBeUndefined();
+    expect(limitInLog('the task says Invalid credential', now, 'opencode')).toBeUndefined();
+  });
+});
+
 describe('an opencode model that no longer exists', () => {
   const GONE_LINE =
     'timestamp=2026-10-17T08:34:58.544Z level=ERROR run=2ddc3bd0 message=failed ref=err_7cd39281 error="ProviderModelNotFoundError: Model not found: opencode/muse-spark-1.3-contributor-free. Did you mean: beam-free, deepseek-v4.1-flash-free, glm-5.3-flash-free?"';

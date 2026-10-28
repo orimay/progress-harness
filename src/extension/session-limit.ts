@@ -124,6 +124,10 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp; opensLine?: true; claudeOnl
   // `level=ERROR` log line names the cause. Held like a cap: the lanes step past it, and the
   // 15-minute re-ask notices a model that comes back.
   { kind: 'gone', re: /\bProviderModelNotFoundError: Model not found\b/ },
+  // AN UPSTREAM THAT REJECTS THE CREDENTIAL. MEASURED 2026-10-28: `opencode-go/beam-free` and
+  // `opencode-go/iceman-contributor-free` log `AI_APICallError: Upstream request failed: Invalid
+  // credential` at ERROR and `opencode run` retries forever. Held like a down model.
+  { kind: 'unavailable', re: /\bUpstream request failed: Invalid credential\b/ },
   // The claude CLI's line for the same fact, MEASURED 2026-10-17: `claude -p --model
   // claude-nonexistent-9` exits 1 with it as its whole stdout.
   { kind: 'gone', re: /There(?:'|’)s an issue with the selected model\b/, opensLine: true },
