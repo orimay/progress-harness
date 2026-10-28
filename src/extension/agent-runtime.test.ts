@@ -276,6 +276,55 @@ describe('a run ends on a RULING, never on a clock', () => {
     expect(out.durationMs).toBeLessThan(15_000);
   }, 40_000);
 
+  it('asks the judge about a triage run past its bound even while it keeps making tracker calls, and acts on its stop', async () => {
+    // MEASURED 2026-10-28: an OC triage run spent 1404s on one message, logging all the way, and
+    // nobody looked — the judge was only ever asked about silence.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-triage-bound-'));
+    stubWorker(dir, 30_000, 400);
+    const reports: { quietMs: number; overrunMs?: number }[] = [];
+    const out = await withStubbedPath(dir, () =>
+      planWorker(
+        briefOf({
+          role: 'triage',
+          idleMs: 60_000,
+          runBoundMs: 1_000,
+          onSilence: report => {
+            reports.push({ quietMs: report.quietMs, overrunMs: report.overrunMs });
+            return { action: 'stop', reason: 'triage looping on one message' };
+          },
+        }),
+      )(),
+    );
+    expect(reports.length).toBe(1);
+    expect(reports[0].quietMs).toBeLessThan(5_000);
+    expect(reports[0].overrunMs).toBeGreaterThanOrEqual(1_000);
+    expect(out.canceled).toBe(true);
+    expect(out.stopped?.reason).toBe('triage looping on one message');
+    expect(out.durationMs).toBeLessThan(15_000);
+  }, 40_000);
+
+  it('does not bound a triage run that finishes inside its bound', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ph-triage-inbound-'));
+    stubWorker(dir, 2_000, 400);
+    let asked = 0;
+    const out = await withStubbedPath(dir, () =>
+      planWorker(
+        briefOf({
+          role: 'triage',
+          idleMs: 60_000,
+          runBoundMs: 20_000,
+          onSilence: () => {
+            asked++;
+            return { action: 'stop', reason: 'x' };
+          },
+        }),
+      )(),
+    );
+    expect(asked).toBe(0);
+    expect(out.canceled).toBe(false);
+    expect(out.code).toBe(0);
+  }, 40_000);
+
   it('never acts on a ruling about a worker that has spoken since — the ruling is stale', async () => {
     // The judge reads a transcript for a minute or two. A worker that logs a step meanwhile has
     // answered the only question being asked, and a `stop` that lands afterwards would kill a run

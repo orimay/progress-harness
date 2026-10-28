@@ -382,6 +382,9 @@ export function heuristicVerdict(
   facts: SilenceFacts,
 ): null | SupervisorVerdict {
   const { descendants, quietMs, steps } = facts;
+  // A run past its length bound is the judge's to read: busy children or a fresh step say nothing
+  // about a loop.
+  if (facts.overrunMs !== undefined) return null;
   if (descendants === null) return null;
   if (descendants.length > 0) {
     const busy = descendants.some(p => p.busy);
@@ -545,6 +548,12 @@ export function judgePrompt(facts: SilenceFacts): string {
     `Working on: ${facts.subject ?? '(not recorded)'}`,
     `Running for: ${seconds(facts.runningMs)}`,
     `Silent for: ${seconds(facts.quietMs)} (no tracker call, no output)`,
+    ...(facts.overrunMs === undefined
+      ? []
+      : [
+          '',
+          `ASKED FOR LENGTH, NOT SILENCE: run passed its bound (${seconds(facts.overrunMs)}). Still talking does not mean progress. One triage = one message. Read its tracker calls: same pages over and over, no message settled → "stop" with "release", say in "note" what loops. Real progress, near done → "wait".`,
+        ]),
     '',
     'Tracker calls it made, oldest first:',
     steps,

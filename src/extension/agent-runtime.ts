@@ -104,6 +104,11 @@ export interface WorkerBrief {
    *  is asked what to do about it. It is not a deadline and nothing is stopped when it elapses:
    *  it is only how often a quiet worker gets looked at (see `onSilence`). */
   idleMs: number;
+  /** How long one run may go on, TALKING OR NOT, before the judge is asked about it anyway — then
+   *  again every bound after. Silence alone never catches a run that loops on tracker calls: an
+   *  OC triage ran 1404s on one message, logging all the way, and nobody looked (2026-10-28).
+   *  Defaults to `TRIAGE_RUN_BOUND_MS` for triage, none for the other roles. */
+  runBoundMs?: number;
   /**
    * THE JUDGE. Called when the worker has been quiet for `idleMs`, with everything known about the
    * run, and its ruling decides whether the worker keeps going or is stopped.
@@ -168,6 +173,9 @@ export interface SilenceReport {
   pid: number;
   /** How long it has been since the last `guide step` call or byte of output. */
   quietMs: number;
+  /** Set when the judge is asked because the run passed `WorkerBrief.runBoundMs`, not because it
+   *  went quiet. The run's length at that moment. */
+  overrunMs?: number;
   /** How long the worker has been running in total — a wedge at minute two reads differently. */
   runningMs: number;
   /** Every `guide step` call it made, oldest first. Empty = it never reached the tracker at all. */
@@ -212,6 +220,9 @@ const OUTPUT_POLL_MS = 500;
 
 /** How often the run's transcript is read for its context size — one turn takes seconds anyway. */
 const CONTEXT_POLL_MS = 2_000;
+
+/** One triage run handles ONE message; past this it is looked at however busy it seems. */
+export const TRIAGE_RUN_BOUND_MS = 600_000;
 
 /** How often the silence watchdog looks; the window itself is `WorkerBrief.idleMs`. */
 const IDLE_CHECK_MS = 5_000;
@@ -496,7 +507,7 @@ export function planWorker(
  *  `WorkerBrief`, for `adoptWorker`. */
 export type WorkerWatch = Pick<
   WorkerBrief,
-  'idleMs' | 'onChunk' | 'onSilence' | 'onStep' | 'onBackground'
+  'idleMs' | 'runBoundMs' | 'onChunk' | 'onSilence' | 'onStep' | 'onBackground'
 >;
 
 /** How often an adopted worker's pid is checked: it is not our child, so no `exit` event comes. */
@@ -611,6 +622,9 @@ function watchRun(
   let quietWindow = run.idleMs;
   // A ruling is in flight. Nothing else may be asked, and nothing may act on a stale one.
   let judging = false;
+  // The run length at which the judge is next asked regardless of silence (see `runBoundMs`).
+  const bound = run.runBoundMs ?? (run.role === 'triage' ? TRIAGE_RUN_BOUND_MS : undefined);
+  let nextBound = bound;
   const steps: StepObservation[] = [];
   const beat = () => {
     lastBeat = Date.now();
@@ -625,11 +639,16 @@ function watchRun(
   let outputGrewAt = 0;
   const timer = setInterval(() => {
     if (judging || settled) return;
-    if (Date.now() - lastBeat < quietWindow) return;
-    if (inLiveCall()) return;
-    if (Date.now() - outputGrewAt < 2 * BACKGROUND_POLL_MS) return;
+    const runningMs = Date.now() - run.started;
+    const overrun = nextBound !== undefined && runningMs >= nextBound;
+    if (!overrun) {
+      if (Date.now() - lastBeat < quietWindow) return;
+      if (inLiveCall()) return;
+      if (Date.now() - outputGrewAt < 2 * BACKGROUND_POLL_MS) return;
+    }
     const pid = run.pid();
     if (!pid) return;
+    if (overrun && bound !== undefined) nextBound = runningMs + bound;
     judging = true;
     // The state the ruling is ABOUT. If the worker speaks while the supervisor deliberates,
     // the ruling is about a worker that no longer exists — see the guard below.
@@ -640,7 +659,8 @@ function watchRun(
       subject: run.subject,
       pid,
       quietMs,
-      runningMs: Date.now() - run.started,
+      ...(overrun ? { overrunMs: runningMs } : {}),
+      runningMs,
       backend: run.backend,
       cwd: run.cwd,
       configDir: run.configDir,
@@ -669,7 +689,8 @@ function watchRun(
       .then(ruling => {
         // Settled, gone, or ALIVE AGAIN — a worker that logged a step while the judge was
         // reading has answered the only question being asked, and its ruling is now stale.
-        if (settled || !run.pid() || lastBeat !== beatAt) return;
+        // An overrun ask is not about silence, so a step logged meanwhile does not make it stale.
+        if (settled || !run.pid() || (!overrun && lastBeat !== beatAt)) return;
         if (ruling.action === 'stop') {
           silenced = true;
           stopped = { reason: ruling.reason, release: ruling.release === true };
