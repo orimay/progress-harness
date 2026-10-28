@@ -142,6 +142,35 @@ const RESET_CLOCK =
   /\b(?:resets?|will reset)(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([^)]{1,40})\))?/i;
 /** `resets in 42 minutes`. */
 const RESET_RELATIVE = /\bresets?\s+in\s+(\d{1,4})\s*(second|minute|hour)s?\b/i;
+/**
+ * EACH PROVIDER'S OWN WAY OF NAMING THE WAIT, as its API or CLI prints it into the error:
+ *  - `retry-after: 42` (seconds; Anthropic, OpenAI, OpenRouter, any HTTP 429) / `retry-after-ms: 1500`
+ *  - `anthropic-ratelimit-tokens-reset: 2026-10-28T12:30:00Z` (Anthropic API, RFC 3339)
+ *  - `x-ratelimit-reset-requests: 1m30s` (OpenAI header) / `X-RateLimit-Reset: 1761654600000` (OpenRouter, epoch)
+ *  - `Please try again in 6m0s` (OpenAI), `try again in 2 hours 5 minutes` (Codex CLI)
+ *  - `"retryDelay":"37s"` / `Please retry in 37.5s` (Gemini), `retrying in 7206s` (opencode)
+ */
+const RETRY_AFTER = /\bretry-after(-ms)?"?\s*[:=]\s*"?(\d+(?:\.\d+)?)"?(?![\w.])/i;
+const RESET_ISO =
+  /\b(?:anthropic-)?ratelimit-[a-z-]*reset"?\s*[:=]\s*"?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))/i;
+const RESET_HEADER_EPOCH = /\bx-ratelimit-reset"?\s*[:=]\s*"?(\d{10,13})\b/i;
+const DURATION = String.raw`(?:\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)(?![a-z]),?\s*(?:and\s+)?)+`;
+const WAIT_IN = new RegExp(
+  String.raw`(?:\bx-ratelimit-reset-[a-z]+"?\s*[:=]\s*"?|"retryDelay"\s*:\s*"|\b(?:try again|retry|retrying)\s+in\s+)(${DURATION})`,
+  'i',
+);
+const DURATION_PART = /(\d+(?:\.\d+)?)\s*(ms|millisecond|s|sec|second|m|min|minute|h|hr|hour|d|day)s?(?![a-z])/gi;
+const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+function durationMs(text: string): number {
+  let ms = 0;
+  for (const [, n, unit] of text.matchAll(DURATION_PART)) {
+    const u = unit.toLowerCase();
+    ms += Number(n) * UNIT_MS[u.startsWith('mil') || u === 'ms' ? 'ms' : u[0]];
+  }
+  return Math.round(ms);
+}
+
 /** `resets next month` / `resets tomorrow` — a real answer with no usable instant in it. */
 const RESET_VAGUE = /\bresets?\s+(next (?:month|week)|tomorrow|monthly|weekly)\b/i;
 
@@ -247,7 +276,24 @@ function quoteAround(flat: string, re: RegExp): string {
 }
 
 /** The reset instant and the CLI's own phrase for it, from whichever form the message used. */
-function readReset(flat: string, now: number): { resetsAt?: number; resetLabel?: string } {
+export function readReset(flat: string, now: number): { resetsAt?: number; resetLabel?: string } {
+  const after = RETRY_AFTER.exec(flat);
+  if (after) {
+    const ms = Math.round(Number(after[2]) * (after[1] ? 1 : 1000));
+    return { resetsAt: now + ms, resetLabel: `retry-after ${after[2]}${after[1] ? 'ms' : 's'}` };
+  }
+  const iso = RESET_ISO.exec(flat);
+  if (iso && !Number.isNaN(Date.parse(iso[1]))) return { resetsAt: Date.parse(iso[1]), resetLabel: iso[1] };
+  const headerEpoch = RESET_HEADER_EPOCH.exec(flat);
+  if (headerEpoch) {
+    const n = Number(headerEpoch[1]);
+    const ms = n > 1e12 ? n : n * 1000;
+    return { resetsAt: ms, resetLabel: new Date(ms).toISOString() };
+  }
+  const waitIn = WAIT_IN.exec(flat);
+  if (waitIn && durationMs(waitIn[1]) > 0) {
+    return { resetsAt: now + durationMs(waitIn[1]), resetLabel: `in ${waitIn[1].trim().replace(/[,.]$/, '')}` };
+  }
   const epoch = RESET_EPOCH.exec(flat);
   if (epoch) {
     const n = Number(epoch[1]);
@@ -1344,7 +1390,11 @@ export function sessionLimitAdvice(hold: LimitHold, fallbackTo?: string): string
       : hold.limit.kind === 'unavailable'
         ? `${who}: the provider reports the model unavailable. Its lanes try it again at ${resetWords(hold)}.`
         : `${who} is out of budget until ${resetWords(hold)}. Its lanes resume by themselves then.`;
+  const guess =
+    hold.limit.kind !== 'gone' && hold.limit.resetsAt === undefined
+      ? ` The provider named no reset time, so ${LIMIT_WAIT_UNKNOWN_MS / 60_000}m is a guess.`
+      : '';
   return fallbackTo
-    ? `${head} Until then they run ${fallbackTo}, the fallback you configured.`
-    : `${head} To keep working until then, add a step below it in the lane's chain naming another account and model.`;
+    ? `${head}${guess} Until then they run ${fallbackTo}, the fallback you configured.`
+    : `${head}${guess} To keep working until then, add a step below it in the lane's chain naming another account and model.`;
 }

@@ -25,7 +25,7 @@
  */
 
 import { NO_RULING_WAIT_MS } from './retry-wait.ts';
-import type { SessionLimit } from './session-limit.ts';
+import { readReset, type SessionLimit } from './session-limit.ts';
 
 /** A server error read off a worker's output. `ref` is present when the log line was in the tail;
  *  the error is recognised without it. */
@@ -85,9 +85,14 @@ const UNAVAILABLE_LINE =
   // oxlint-disable-next-line no-control-regex -- ANSI colour codes before `Error:` are matched.
   /^(?:.*"type"\s*:\s*"error".*|.*\blevel=ERROR\b.*|\s*(?:\x1b\[[0-9;]*m)*Error:\s.*)Model is unavailable.*$/m;
 
-export function modelUnavailable(result: { stdoutTail: string; ended?: string }): SessionLimit | undefined {
-  if (!UNAVAILABLE_LINE.exec(`${result.stdoutTail}\n${result.ended ?? ''}`)) return undefined;
-  return { kind: 'unavailable', raw: 'Upstream request failed: Model is unavailable.' };
+export function modelUnavailable(
+  result: { stdoutTail: string; ended?: string },
+  now = Date.now(),
+): SessionLimit | undefined {
+  const text = `${result.stdoutTail}\n${result.ended ?? ''}`;
+  if (!UNAVAILABLE_LINE.exec(text)) return undefined;
+  const { resetsAt, resetLabel } = readReset(text.replace(/\s+/g, ' '), now);
+  return { kind: 'unavailable', raw: 'Upstream request failed: Model is unavailable.', resetsAt, resetLabel };
 }
 
 /** The note a task gets when its run died on an unavailable model and no other step could run:
