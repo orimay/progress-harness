@@ -2611,6 +2611,8 @@ async function guidanceLines(
       : []),
     '  ENTRIES — one per independent rule. Two unrelated instructions are two entries; one rule with',
     '    its reasons and examples is one entry.',
+    '  KEEP ALL DETAIL — never summarise. Every path, command, `code` span, list item, skip and',
+    '    never-rule survives in some entry, verbatim where quoted. Filing that drops one is refused.',
     ...(await ruleWritingLines(db)),
     ...(agentPlaces ? placementLines() : []),
     'Send every entry in ONE call:',
@@ -2619,6 +2621,29 @@ async function guidanceLines(
     'on same call. Reads like work only ("use skill X")? Still rule: file it. Message closes only',
     'once entry is filed from it.',
   ];
+}
+
+/**
+ * GUIDANCE KEEPS EVERY INSTRUCTION (task biyvz9l3yz3pymycso1u). A weak model filed a seven-source
+ * guidance message as one line naming none of them. Model-independent gate: every `code` span of
+ * the message appears verbatim in the filed text, and every line with 3+ content words keeps at
+ * least half of them. Returns the dropped spans and lines; empty when nothing is lost.
+ */
+function guidanceDropped(message: string, filed: string): string[] {
+  const words = (s: string) =>
+    (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(w => w.length >= 4).map(w => w.replace(/s$/, ''));
+  const kept = new Set(words(filed));
+  const flat = filed.replace(/\s+/g, ' ');
+  const spans = [...new Set([...message.matchAll(/`([^`\n]+)`/g)].map(m => m[1].replace(/\s+/g, ' ')))];
+  const lines = message
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => !l.startsWith('#'))
+    .filter(l => {
+      const own = [...new Set(words(l))];
+      return own.length >= 3 && own.filter(w => kept.has(w)).length * 2 < own.length;
+    });
+  return [...spans.filter(s => !flat.includes(s)).map(s => `\`${s}\``), ...lines];
 }
 
 /**
@@ -2932,6 +2957,16 @@ async function fileTriageRule(
       }
     }
     checked.push({ tags, text, rule: rule.rule ?? '', olds: olds.filter(e => e !== undefined) });
+  }
+  if (message.guidance) {
+    const dropped = guidanceDropped(message.text, checked.map(c => `${c.text}\n${c.rule}`).join('\n'));
+    if (dropped.length > 0)
+      return promptError(
+        echo,
+        `entries drop ${dropped.length} instruction(s) of guidance — nothing was filed:\n${dropped.map(d => `    - ${d}`).join('\n')}`,
+        'Keep every source, path, command, skip and never-rule from message: quote each `code` span verbatim and keep each line\'s words. Split into more entries rather than summarise.',
+        help,
+      );
   }
   for (const { tags, text, rule, olds } of checked) {
     // Guidance keeps its link to the message it was split from, so the Guidance tab can show the
