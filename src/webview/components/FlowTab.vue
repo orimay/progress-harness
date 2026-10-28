@@ -59,8 +59,8 @@
 
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
-  const summary = computed(() => flowSummary(props.snapshot.counts));
-  const remaining = computed(() => flowRemaining(props.snapshot.counts));
+  const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
+  const remaining = computed(() => flowRemaining(props.snapshot.counts, props.snapshot.tasks ?? []));
 
   /** The stop the reader is looking INTO. Null = the graph alone, which is the resting state. */
   const selected = ref<null | string>(null);

@@ -66,6 +66,15 @@ describe('the stops', () => {
         questions: 2,
         remaining: 14,
       },
+      // Task stops count the tasks their cards list (USER REPORT, 2026-10-28).
+      tasks: [
+        ...Array.from({ length: 7 }, (_, i) => task({ id: `o${i}`, state: 'open' })),
+        ...Array.from({ length: 3 }, (_, i) => task({ id: `b${i}`, state: 'blocked' })),
+        task({ id: 'a', state: 'in_progress' }),
+        ...Array.from({ length: 2 }, (_, i) => task({ id: `p${i}`, state: 'open', stateRaw: 'questions' })),
+        task({ id: 'v', state: 'validating' }),
+        ...Array.from({ length: 4 }, (_, i) => task({ id: `d${i}`, state: 'done' })),
+      ],
     });
     const byKey = Object.fromEntries(flowNodes(board, WIDE).map(n => [n.id, n.data.count]));
     expect(byKey).toEqual({
@@ -146,6 +155,7 @@ describe('the stops', () => {
   it('steps a stop back only when nothing is counted there and nothing runs there', () => {
     const board = boardWith({
       counts: { ...EMPTY_BOARD.counts, triaging: 0, open: 3 },
+      tasks: [task({ id: 'o', state: 'open' })],
       agents: [agent('triage', false)],
     });
     const byKey = Object.fromEntries(flowNodes(board, WIDE).map(n => [n.id, n.data]));
@@ -444,7 +454,7 @@ describe('the sentence under the graph', () => {
   });
 
   it('gives the unfinished total as a number of its own, null when unread', () => {
-    expect(flowRemaining({ ...EMPTY_BOARD.counts, remaining: 12 })).toBe(12);
+    expect(flowRemaining({ ...EMPTY_BOARD.counts, remaining: 12 }, [task({ id: 'o', state: 'open' })])).toBe(1);
     expect(flowRemaining({ ...EMPTY_BOARD.counts, remaining: 0 })).toBe(0);
     expect(flowRemaining(EMPTY_BOARD.counts)).toBeNull();
   });
@@ -461,5 +471,40 @@ describe('the sentence under the graph', () => {
   it('says an empty tracker is finished, and an unread one is unread', () => {
     expect(flowSummary({ ...EMPTY_BOARD.counts, remaining: 0 })).toContain('every task');
     expect(flowSummary(EMPTY_BOARD.counts)).toContain('did not answer');
+  });
+});
+
+describe('stop counts match the tasks listed', () => {
+  it('counts the one task being checked even when the tally says 0', () => {
+    const tasks = [task({ id: 'v', state: 'validating' })];
+    const board = boardWith({ tasks, counts: { ...EMPTY_BOARD.counts, validating: 0, remaining: 0 } });
+    const node = flowNodes(board, WIDE).find(n => n.id === 'validating');
+    expect(node?.data.count).toBe(1);
+    expect(node?.data.tasks.map(t => t.id)).toEqual(['v']);
+    expect(node?.data.quiet).toBe(false);
+  });
+
+  it('every task stop count equals its list, and the live stops sum to the total', () => {
+    const tasks = [
+      task({ id: 'a', state: 'open' }),
+      task({ id: 'b', state: 'blocked' }),
+      task({ id: 'c', state: 'open', stateRaw: 'questions' }),
+      task({ id: 'd', state: 'in_progress' }),
+      task({ id: 'e', state: 'validating' }),
+      task({ id: 'f', state: 'done' }),
+    ];
+    const counts = { ...EMPTY_BOARD.counts, open: 7, blocked: 0, parked: 3, active: 0, validating: 0, remaining: 2 };
+    const board = boardWith({ tasks, counts });
+    const nodes = flowNodes(board, WIDE).filter(n => n.data.stop.holds === 'tasks');
+    for (const n of nodes) expect(n.data.count, n.id).toBe(n.data.tasks.length);
+    const live = nodes.filter(n => n.id !== 'doneSession').reduce((s, n) => s + (n.data.count ?? 0), 0);
+    expect(live).toBe(5);
+    expect(flowRemaining(counts, tasks)).toBe(5);
+  });
+
+  it('keeps "not read" when the tracker sent nothing and no tasks crossed', () => {
+    const nodes = flowNodes(boardWith({ tasks: [] }), WIDE);
+    expect(nodes.find(n => n.id === 'validating')?.data.count).toBeNull();
+    expect(flowRemaining(EMPTY_BOARD.counts, [])).toBeNull();
   });
 });

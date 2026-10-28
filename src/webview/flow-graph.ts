@@ -560,7 +560,13 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
   return FLOW_STOPS.map(stop => {
     const workers = workersAt(stop, snapshot.agents ?? []);
-    const count = stop.key === 'triaging' ? triagingCount(snapshot.counts, workers) : countAt(snapshot.counts, stop.key);
+    const tasks = stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [];
+    const count =
+      stop.key === 'triaging'
+        ? triagingCount(snapshot.counts, workers)
+        : stop.holds === 'tasks'
+          ? listedCount(countAt(snapshot.counts, stop.key), tasks.length)
+          : countAt(snapshot.counts, stop.key);
     return {
       id: stop.key,
       type: 'stop' as const,
@@ -577,7 +583,7 @@ export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode
           stop.key === 'parked' && snapshot.counts.questions !== null
             ? `${snapshot.counts.questions} question${snapshot.counts.questions === 1 ? '' : 's'} to answer`
             : undefined,
-        tasks: stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [],
+        tasks,
       },
       draggable: false as const,
       selectable: true as const,
@@ -595,6 +601,15 @@ function triagingCount(counts: BoardCounts, workers: number): null | number {
   const checkedOut = countAt(counts, 'triaging');
   if (checkedOut === null) return workers > 0 ? workers : null;
   return Math.max(checkedOut, workers);
+}
+
+/**
+ * USER REPORT, 2026-10-28: "0 being checked" over a card listing the task being checked. A task
+ * stop counts the tasks its card lists, so the number and the list never disagree and the stops add
+ * up to the total. Null stays only when the tracker sent nothing and no task crossed either.
+ */
+function listedCount(tally: null | number, listed: number): null | number {
+  return tally === null && listed === 0 ? null : listed;
 }
 
 function countAt(counts: BoardCounts, key: keyof BoardCounts): null | number {
@@ -653,8 +668,12 @@ export function flowEdges(snapshot: BoardSnapshot, layout: FlowLayout): FlowEdge
  * number beside the sentence (USER, 2026-10-02: "it could also show total tasks that are not
  * finished"). Null = the tracker sent no number, which the template shows as a dash.
  */
-export function flowRemaining(counts: BoardCounts): null | number {
-  return countAt(counts, 'remaining');
+export function flowRemaining(counts: BoardCounts, tasks: readonly BoardTask[] = []): null | number {
+  const live = tasks.filter(t => {
+    const at = stopOfTask(t);
+    return at !== null && at !== 'doneSession';
+  }).length;
+  return listedCount(countAt(counts, 'remaining'), live);
 }
 
 /**
