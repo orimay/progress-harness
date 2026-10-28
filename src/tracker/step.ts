@@ -2241,7 +2241,7 @@ function validatedChild(c: TaskRecord): boolean {
 }
 
 /** A criterion that only says every subtask is done ("done-when: every bug child is done."). */
-const ALL_SUBTASKS_DONE = /^(?:done-when:\s*)?(?:every|all)\b[\w\s-]{0,30}?\b(?:child|children|sub-?tasks?)\s+(?:is\s+|are\s+)?done\.?$/i;
+const ALL_SUBTASKS_DONE = /^(?:done-when:\s*)?(?:every|all)\b[\w\s-]{0,30}?\b(?:child|children|sub-?tasks?)\s+(?:(?:is|are|show|shows|shown|marked|as)\s+)*done\.?$/i;
 
 /**
  * Criteria the tracker proves from subtask states, with what it read (msg vtf5tgfj: a validator

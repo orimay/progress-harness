@@ -551,6 +551,37 @@ describe("a criterion saying every subtask is done", () => {
     expect((await readTask(db, task)).questions ?? []).toHaveLength(0);
   });
 
+  // msg doyi01vu: question qutf3ng asked the user whether "All 16 bug subtasks show as done".
+  it.each(['All 16 bug subtasks show as done', 'every bug subtask is shown done', 'all children are marked done'])(
+    'settles "%s" from subtask states, no question parked',
+    async wording => {
+      const task = await insertTask(
+        db,
+        { title: 'audit', summary: 'audit', verify: 'audit done', acs: ['the command runs', wording] },
+        { embedding: ZERO_EMBEDDING },
+      );
+      for (let i = 1; i <= 3; i++)
+        await insertTask(db, { title: `bug ${i}`, summary: `bug ${i}`, parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING });
+      const sid = shortId(task.id);
+      expect((await step(db, { ...(verdict(sid) as object), evidence: 'audited' })).code).toBe(0);
+      const asked = await step(db, { page: 'question', task: sid, confirmAcs: [2], unclear: 'which list', ask: 'Confirm?', verify: 'x', summary: 'Confirm bugs done' });
+      expect(asked.code).not.toBe(0);
+      expect(asked.out).toContain('Tracker proves it');
+      const passed = await step(db, verdict(sid));
+      expect(passed.code).toBe(0);
+      const done = await readTask(db, task);
+      expect(done.state).toBe('done');
+      expect(done.questions ?? []).toHaveLength(0);
+    },
+  );
+
+  it('still parks a confirm question for a criterion needing human judgement', async () => {
+    const { task, sid } = await auditAwaitingValidator(2);
+    const asked = await step(db, { page: 'question', task: sid, confirmAcs: [1], unclear: 'whether "clean" allows N/A items', ask: 'Does N/A count as clean?', verify: 'user says which reading holds', summary: 'Does N/A count as clean' });
+    expect(asked.code).toBe(0);
+    expect((await readTask(db, task)).questions?.map(q => q.confirm_acs)).toEqual([[1]]);
+  });
+
   it('is refused once a subtask is reopened', async () => {
     const { task, sid, bugs } = await auditAwaitingValidator(2);
     await db.query('UPDATE $id SET state = "open"', { id: bugs[1]!.id });
