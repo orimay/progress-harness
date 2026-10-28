@@ -24,6 +24,10 @@ export default defineConfig({
       'src/webview/**/*.test.ts',
     ],
     environment: 'node',
+    // Default is one fork per core; two suites at once (worker + validator) then oversubscribe the
+    // CPU until a 2s file hits the 30s timeout and new forks time out starting. Half the cores
+    // keeps a single run fast and two parallel runs inside the machine.
+    maxWorkers: '50%',
     testTimeout: 30_000,
     hookTimeout: 60_000,
   },
