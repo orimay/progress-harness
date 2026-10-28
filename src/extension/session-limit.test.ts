@@ -250,6 +250,16 @@ describe('limitInStdout', () => {
         ?.kind,
     ).toBe('rate');
   });
+
+  it("never reads Claude's own cap sentence as an opencode model's cap", () => {
+    const quoted = "You've hit your weekly limit · resets Oct 30 at 11pm (Europe/Amsterdam)";
+    expect(limitInStdout(`done\n${quoted}\n`, { backend: 'opencode', code: 0 })).toBeUndefined();
+    expect(limitInStdout(`${quoted}`, { backend: 'opencode', code: 1 })).toBeUndefined();
+    expect(
+      limitInLog(`timestamp=2026-10-26T14:31:15Z level=ERROR msg=${quoted}`, undefined, 'opencode'),
+    ).toBeUndefined();
+    expect(limitInStdout(quoted, { backend: 'claude', code: 1 })?.kind).toBe('weekly');
+  });
 });
 
 describe('limitWaitMs', () => {
