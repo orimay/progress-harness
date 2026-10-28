@@ -916,7 +916,7 @@ async function briefText(
     'NEVER WAIT BY ENDING TURN: no standalone `sleep`, no retry loop. "Blocked: standalone sleep" = do not wait, ignore its Monitor hint: Monitor is NOT available to you. ' +
     'ENDING YOUR TURN ENDS YOUR RUN: no turn comes back to collect a background job; it is killed, next worker redoes it. ' +
     'CACHE LIVES 5 MIN: turn coming 5+ min after previous one rewrites whole context, ~12x cost of cache read. No Bash call over 4 min. ' +
-    'Command may pass 4 min (suite, build, repeat-run loop)? Start it with shell `&`: `<cmd> > /tmp/<name>.log 2>&1 & echo $!`. ' +
+    'Command may pass 4 min (suite, build, repeat-run loop)? Start it under `nohup`: `nohup <cmd> > /tmp/<name>.log 2>&1 & echo $!` — plain `&` job dies with its shell when Bash call returns. Run has NO time budget: 30+ min job is fine while you poll it. ' +
     'Then wait in slices, ONE Bash call per slice: `timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/<name>.log` — repeat until job is gone. ' +
     'Harness reads that log itself: logs its progress to task (last line, %) and keeps supervisor off while log grows. No progress log per slice; log only what you learn ([finding] first failure). ' +
     'Never end turn with background job still running or "I will pick up when it finishes" — that work is lost unverified. ' +
