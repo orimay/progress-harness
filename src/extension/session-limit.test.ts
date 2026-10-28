@@ -1613,3 +1613,35 @@ describe('retrying a model that is out of tokens', () => {
     expect(pick([opus]).assignment?.model).toBe('claude-opus-5');
   });
 });
+
+/**
+ * OPENCODE'S FREE-TIER CAP AS IT IS PRINTED NOW — measured 2026-10-28 21:04 (`opencode run
+ * --print-logs`, 40s timeout) on deepseek-v4.1-flash-free, glm-5.3-flash-free, mimo-v2.6-flash-free
+ * and nemotron-3.5-super-vl-free. The run never exits: it logs these two lines and waits. The
+ * wording is "Free usage limit reached", which neither older free-tier phrase matched.
+ */
+describe('an opencode free model out of quota', () => {
+  const CAP_LINES = [
+    'timestamp=2026-10-28T21:04:45.308Z level=ERROR run=2a4f3c87 message="stream error" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_e7babd92bffecQkzkAJ6qEA0KA small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"',
+    'timestamp=2026-10-28T21:04:49.984Z level=ERROR run=2a4f3c87 message="stream error" providerID=opencode modelID=deepseek-v4.1-flash-free session.id=ses_e7babd92bffecQkzkAJ6qEA0KA small=true agent=title mode=primary error.error="AI_RetryError: Failed after 3 attempts. Last error: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"',
+  ];
+  const now = 1_700_000_000_000;
+  beforeEach(() => clearAllSessionLimits());
+
+  it.each(CAP_LINES)('is read off the live stderr line as a cap: %#', line => {
+    expect(limitInLog(`${line}\n`, now, 'opencode')).toBeDefined();
+  });
+
+  it('holds the model, and the model is free again once the hold runs out', () => {
+    const limit = limitInLog(CAP_LINES.join('\n'), now, 'opencode')!;
+    noteSessionLimit({ profile: 'oc', model: 'opencode/deepseek-v4.1-flash-free', limit, now });
+    expect(limitHold('oc', 'opencode/deepseek-v4.1-flash-free', now + 60_000)).toBeDefined();
+    expect(limitHold('oc', 'opencode/deepseek-v4.1-flash-free', now + LIMIT_WAIT_UNKNOWN_MS + 1)).toBeUndefined();
+  });
+
+  it('is not read off an INFO line that only quotes it', () => {
+    expect(
+      limitInLog('timestamp=2026-10-28T21:04:45Z level=INFO message=title text="Free usage limit reached"', now, 'opencode'),
+    ).toBeUndefined();
+  });
+});
