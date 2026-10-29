@@ -833,6 +833,8 @@ async function briefText(
     'NO subagents (Agent/Task tool). You are fresh agent for this unit. ' +
     'Would-be subagent briefs become CHILD TASKS: ' +
     '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
+    'PER-ITEM ASK: ask lists N independent items (specs, files, endpoints), each with its own measure → ' +
+    'one child per item, filed in your first minutes; "do it whole" never covers a list of separate items. ' +
     'PLAN ALL CHILDREN FIRST: list every piece whole ask needs, then file them ALL in ONE Bash command — ' +
     'one `guide step -` extend per child, chained; never file one, work it, file next. ' +
     'SPLIT ONLY WHEN PIECES COST LESS THAN ONE GO: each child restarts, re-reads brief and code. ' +

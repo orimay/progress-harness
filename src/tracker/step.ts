@@ -1914,9 +1914,10 @@ export function printObstaclePrompt(): void {
     '  Nothing can carry it:              {"page":"capture","ask":"...","verify":"...","summary":"...","confirm":true}',
   );
   console.log(
-    '  NOT {"page":"extend"} / {"page":"split"} — those add SUBTASK to task you just',
+    '  FOLLOW-UP PROBLEMS ONLY go through capture, not {"page":"extend"} / {"page":"split"}: on a task you just',
   );
-  console.log('  did, and child that is not done blocks its completion. capture files at ROOT.');
+  console.log('  finished, a new child blocks its completion. capture files at ROOT. (Per-item work of the ask itself');
+  console.log('  belongs in child tasks filed at start — this is not a ban on children.)');
   console.log('Nothing got in your way? Then there is nothing to file — return.');
 }
 
@@ -6754,6 +6755,10 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // Beside the other "what to send next" lines, never inside the brief — it is a call to make, not
   // a fact about the task.
   for (const line of await topicIndexListingLines(db, task)) console.log(line);
+  // An AC over "each of the top N" is N separate units: workers did them in one run, or dropped
+  // most, when nothing told them to split (task b8obtg89j17ph375b3ad, 10 specs, 0 extends).
+  const perItem = perItemSplitLine(sid, task, ownChildren.length > 0);
+  if (perItem !== '') console.log(perItem);
   // The lane brief already names split and extend.
   if (!harnessRole()) console.log('Decompose? {"page":"split"} Tasks: {"page":"extend"}');
   console.log('{"help":"start"} = guidance.');
@@ -13956,6 +13961,19 @@ async function topicIndexPromptLines(db: Surreal, task: TaskRecord): Promise<str
     '  Judge which apply — they hold rules you would otherwise be told again — and set them: ' +
       `{"page":"topic","task":"${sid}"}`,
   ];
+}
+
+const PER_ITEM_PATTERN = /\beach of (?:the )?(?:top |first |last )?(\d+|two|three|four|five|six|seven|eight|nine|ten)\b/i;
+
+/** Start-page nudge: ACs that measure "each of the top N" items → file one child per item. */
+export function perItemSplitLine(sid: string, task: TaskRecord, hasChildren: boolean): string {
+  if (hasChildren) return '';
+  const hit = [task.title, task.verify ?? '', ...(task.acs ?? [])].map(t => PER_ITEM_PATTERN.exec(t)).find(m => m);
+  if (!hit) return '';
+  return (
+    `PER-ITEM WORK: criteria say "${hit[0]}" — N independent items, each with its own measure. ` +
+    `File one child per item now, all in ONE Bash command: {"page":"extend","task":"${sid}","ask":"<item>","verify":"<its measure>"}.`
+  );
 }
 
 /** Any tag can be read mid-task without setting it (`k3n5xw2zy2w9p9aaj57t`) — kept on a start page
