@@ -53,3 +53,31 @@ describe('board new-task control', () => {
     expect(screen.queryByRole('textbox', { name: 'What needs doing' })).toBeNull();
   });
 });
+
+describe('board new-task Cmd+Enter (msg:ttcrvqpjxcoc6t8cirvr)', () => {
+  it('Cmd+Enter in the ask files the task like Create task', async () => {
+    await open();
+    await fireEvent.update(ask(), 'Fix it');
+    await fireEvent.keyDown(ask(), { key: 'Enter', metaKey: true });
+    expect(sent).toEqual([{ type: 'createTask', ask: 'Fix it' }]);
+    expect(screen.queryByRole('textbox', { name: 'What needs doing' })).toBeNull();
+  });
+
+  it('Cmd+Enter in done-when also files', async () => {
+    await open();
+    await fireEvent.update(ask(), 'A');
+    await fireEvent.update(done(), 'B');
+    await fireEvent.keyDown(done(), { key: 'Enter', metaKey: true });
+    expect(sent).toEqual([{ type: 'createTask', ask: 'A', verify: 'B' }]);
+  });
+
+  it('plain Enter does not file; Cmd+Enter on blank ask sends nothing', async () => {
+    await open();
+    await fireEvent.update(ask(), 'A');
+    await fireEvent.keyDown(ask(), { key: 'Enter' });
+    expect(sent).toEqual([]);
+    await fireEvent.update(ask(), '  ');
+    await fireEvent.keyDown(ask(), { key: 'Enter', metaKey: true });
+    expect(sent).toEqual([]);
+  });
+});

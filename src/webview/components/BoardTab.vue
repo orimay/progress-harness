@@ -128,6 +128,7 @@
         v-else
         :class="ui.form()"
         @submit.prevent="createTask"
+        @keydown.meta.enter.prevent="createTask"
       >
         <label :class="ui.label()">
           What needs doing
