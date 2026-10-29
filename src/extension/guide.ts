@@ -773,6 +773,8 @@ export function runGuide(
     timeoutMs?: number;
     /** Who this call speaks for. Only `user` may write as the user (step.ts `runStep`). */
     caller?: 'host' | 'supervisor' | 'user';
+    /** Piped to the command, for a `-` argument that reads from stdin. */
+    stdin?: string;
   },
 ): Promise<string> {
   const { timeoutMs = 120_000 } = opts ?? {};
@@ -784,7 +786,7 @@ export function runGuide(
     }, timeoutMs);
   });
   return Promise.race([
-    runtime.call(args, '', { caller: opts?.caller }).then(res => {
+    runtime.call(args, opts?.stdin ?? '', { caller: opts?.caller }).then(res => {
       const out = (res.stdout + (res.stdout && res.stderr ? `\n${res.stderr}` : res.stderr)).trim();
       if (res.code !== 0) throw new GuideError(`guide-cli exited ${res.code}`, res.code, out);
       return res.stdout.trim();

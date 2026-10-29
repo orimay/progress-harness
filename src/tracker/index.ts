@@ -1033,10 +1033,11 @@ async function main(): Promise<void> {
 
   if (cmd === 'capture-message') {
     const db = await connectForCli();
-    const text = CLI.argv[3];
+    // `-` reads the words from stdin: EDR kills a process whose argv holds 986+ chars.
+    const text = CLI.argv[3] === '-' ? await readStdin() : CLI.argv[3];
     if (!text || text.trim() === '') {
       console.log(
-        'capture-message: no message text given (usage: guide capture-message "<user words>")',
+        'capture-message: no message text given (usage: guide capture-message "<user words>" | guide capture-message - < words)',
       );
       await db.close();
       throw new ExitSignal(0);

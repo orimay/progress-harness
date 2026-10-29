@@ -102,7 +102,7 @@ describe('followUpNote -> capture-message words', () => {
     expect(src).toContain('followUpNote(msg.noteId, msg.ask)');
     // The note is read from the tracker, not taken off the webview's copy of it.
     expect(src).toContain('await findNoteById(await connectGuide(), noteId)');
-    expect(src).toContain("runGuide(['capture-message', words])");
+    expect(src).toContain("runGuide(['capture-message', '-'], { stdin: words })");
   });
 
   it('is declared in the protocol the webview and host share', () => {
@@ -168,7 +168,7 @@ describe('createTaskFromNote -> capture-message words', () => {
     expect(src).toContain("case 'createTaskFromNote':");
     expect(src).toContain('taskFromNote(msg.noteId, msg.ask)');
     expect(src).toContain('taskFromNoteWords(ask, await answeredNote(noteId))');
-    expect(src).toContain("runGuide(['capture-message', words])");
+    expect(src).toContain("runGuide(['capture-message', '-'], { stdin: words })");
   });
 
   it('files a MESSAGE for triage, never a task the webview wrote itself', () => {

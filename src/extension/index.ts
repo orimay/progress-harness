@@ -5177,7 +5177,7 @@ async function acknowledgeNote(noteId: string): Promise<void> {
 async function followUpNote(noteId: string, ask: string): Promise<void> {
   if (ask.trim() === '') return;
   const words = followUpWords(ask, await answeredNote(noteId));
-  await runGuide(['capture-message', words]);
+  await runGuide(['capture-message', '-'], { stdin: words });
 }
 
 /**
@@ -5190,7 +5190,7 @@ async function followUpNote(noteId: string, ask: string): Promise<void> {
  */
 async function taskFromNote(noteId: string, ask: string): Promise<void> {
   const words = taskFromNoteWords(ask, await answeredNote(noteId));
-  await runGuide(['capture-message', words]);
+  await runGuide(['capture-message', '-'], { stdin: words });
 }
 
 /**
