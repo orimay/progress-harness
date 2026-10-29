@@ -15123,7 +15123,9 @@ async function runRouter(db: Surreal, state: StepState): Promise<number> {
   // turned around here rather than at each branch.
   const stop = validateLaneStop('');
   if (stop !== null) return stop;
-  const role = state.role;
+  // USER REPORT (msg i0oeepcyyew4ej7pw2ku): a triage worker's bare '{}' served an orphaned task.
+  // The spawn env names the lane, so a payload without "role" still stays in it.
+  const role = state.role ?? (harnessRole() === 'triage' ? 'triage' : undefined);
   const lane = role ? { role } : {};
   if (role !== 'task') {
     await requeueUntaskedMessages(db);
