@@ -161,6 +161,7 @@ import {
 } from './guide.ts';
 import { type HarnessContext, type WorkerAssignment, type WorkerResult, type WorkerUpdate } from './harness.ts';
 import { runAdoptedWorker, runWorker } from './harness.ts';
+import { findingContext } from './finding-worker.ts';
 import { startHeartbeat } from './host-heartbeat.ts';
 import { inboxActivity, type InboxIntent, inboxPayload } from './inbox-intent.ts';
 import { intentFailureMessage, TaskNotFound } from './intent-failure.ts';
@@ -3999,6 +4000,7 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
       });
       return readTriageRun(s, runnable, String(message.id), triaged);
     },
+    spawnFinding: message => spawnTriageFinding(context, s, message),
     // The message left the queue, so its last triage step landed — SIGTERM the worker's group
     // before it spends a closing summary turn. Silent, same ruling as the task lane's `stopWorker`.
     stopWorker: message => {
@@ -4022,6 +4024,55 @@ function startTriageSupervisor(context: vscode.ExtensionContext, s: FolderSessio
   // Not started when the user's switch is off: the object must exist either way so resuming is a
   // `start()` and not a re-activation.
   if (!s.paused) s.triageSupervisor.start();
+}
+
+/**
+ * ONE triage worker pinned to an approved finding, beside the head worker (msg i0oeepcyyew4ej7pw2ku).
+ * Everything lane-keyed belongs to the head run, so this one paints its own row and is judged on its
+ * own (`findingContext`); its stop is keyed by its own message id, so neither run stops the other.
+ */
+async function spawnTriageFinding(
+  context: vscode.ExtensionContext,
+  s: FolderSession,
+  message: MessageRecord,
+): Promise<TriageSpawn> {
+  const harness = buildHarnessContext(context, s);
+  const triage = harness?.assignments.triage;
+  if (!harness || !triage) return TriageSpawn.skipped;
+  const picked = await runnableFor(s, 'triage', triage);
+  if (!picked) return TriageSpawn.skipped;
+  const runnable = picked.assignment;
+  await describedForTriage(s, harness, runnable, message);
+  const trackerCli: JudgeTracker = { guideCliBin: harness.guideCliBin, nodeBin: harness.nodeBin };
+  const judge = judgeFor(s, harness.assignments, trackerCli, { lane: 'triage', taskId: undefined });
+  const own = findingContext(harness, {
+    onUpdate: upd => {
+      applyWorkerUpdate({ ...upd, root: s.root });
+      if (upd.state !== 'working') s.activity.record({ kind: 'worker', lane: upd.lane, text: upd.message });
+      void queueSnapshotPush();
+    },
+    onSilence: async report => {
+      if (s.closed) return { action: 'wait', reason: 'the host is shutting down' };
+      const verdict = await superviseSilence(
+        { ...report, descendants: await descendantsOf(report.pid) },
+        { judge },
+      ).catch((err: unknown) => ({
+        action: 'wait' as const,
+        reason: `the supervisor itself failed (${err instanceof Error ? err.message : String(err)}) — leaving the worker running`,
+        recheckMs: undefined,
+      }));
+      log(`supervisor [triage finding]: ${verdict.action} — ${verdict.reason}`);
+      return verdict.action === 'wait'
+        ? { action: 'wait', reason: verdict.reason, recheckMs: verdict.recheckMs }
+        : { action: 'stop', reason: verdict.reason, release: verdict.action === 'release' };
+    },
+  });
+  const triaged = await runWorker(own, runnable, {
+    role: 'triage',
+    messageId: String(message.id),
+    messageText: message.text,
+  });
+  return readTriageRun(s, runnable, String(message.id), triaged);
 }
 
 /**
