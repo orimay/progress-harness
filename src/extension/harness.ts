@@ -42,6 +42,7 @@ import type { SessionLimit } from './session-limit.ts';
  * spawn/hold/release across lanes. Residency caps and budgets all live in the shared gate.
  */
 import { runGuide } from './guide.ts';
+import { stoppedDirtyEntry } from './stopped-dirty.ts';
 import { planSession } from './worker-sessions.ts';
 import { validatorResumePart } from './validator-resume.ts';
 
@@ -544,6 +545,7 @@ async function reportedResult(
   taskId: string | undefined,
   out: WorkerOutcome,
 ): Promise<WorkerResult> {
+  await logStoppedDirty(ctx, role, out.workedTaskId ?? taskId, out);
   if (out.canceled) {
     ctx.onUpdate?.({
       agent: `worker-${role}`,
@@ -587,6 +589,28 @@ async function reportedResult(
     ...(out.limit ? { limit: out.limit } : {}),
     durationMs: out.durationMs,
   };
+}
+
+/**
+ * A run the HARNESS ended (supervisor, user, account cap, context cap) leaves its uncommitted files
+ * in the task's work log, so the next worker reads them first — see `stopped-dirty.ts`. A run that
+ * ended on its own said what it left. Triage serves a message, not a task.
+ */
+async function logStoppedDirty(
+  ctx: HarnessContext,
+  role: WorkerRole,
+  taskId: string | undefined,
+  out: WorkerOutcome,
+): Promise<void> {
+  if (role === 'triage' || !taskId) return;
+  if (!(out.canceled || out.stopped || out.limit || out.contextCapped)) return;
+  const text = await stoppedDirtyEntry(ctx.projectRoot, out.ended.split(';')[0] ?? 'stopped');
+  if (!text) return;
+  await runGuide(['step', JSON.stringify({ page: 'progress', task: taskId, text })], {
+    root: ctx.projectRoot,
+    timeoutMs: 30_000,
+    caller: 'host',
+  }).catch(() => undefined);
 }
 
 /**

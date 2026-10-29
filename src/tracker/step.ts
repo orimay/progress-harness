@@ -6624,6 +6624,13 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   // worker already has, which is the order that survives a caller handing back only the head of
   // this page.
   for (const line of askFirstLines(sid, task)) console.log(line);
+  // A harness stop that left uncommitted files, when nothing was logged since: the first thing the
+  // next worker must deal with (see `src/extension/stopped-dirty.ts`).
+  const lastEntry = (task.work_log ?? []).at(-1);
+  if (!readOnly && lastEntry?.includes('[stopped-dirty]')) {
+    console.log('⚠ PREVIOUS RUN WAS STOPPED WITH UNCOMMITTED CHANGES — handle them first:');
+    console.log(`  ${lastEntry}`);
+  }
   // Where the task sits, right under what it asks — before the unbounded sections below.
   const context = await loadRecursiveContext(db, task.id);
   for (const line of ancestryLines(context, { messageCount: true })) console.log(line);
