@@ -1736,6 +1736,20 @@ export function foldNextLeaf(
   return pickLeaf(byParent, servingRanks(byParent), byId, skip);
 }
 
+/**
+ * Every task the task lane would take RIGHT NOW: its pick, then its pick with that one passed over,
+ * and so on — no state changes, so nothing that waits on running work or on its own children is in
+ * it. The ONE predicate behind the "Ready to work" count and the rows that stop lists
+ * (msg:ighayr2oojd3jzm05h3w), so the bucket and the lane cannot disagree.
+ */
+export function foldReadyNow(forest: TaskRecord[], blockers: TaskRecord[]): Set<string> {
+  const ready = new Set<string>();
+  const skip = (t: TaskRecord): boolean => ready.has(t.id.toString());
+  for (let leaf = foldNextLeaf(forest, blockers, skip); leaf; leaf = foldNextLeaf(forest, blockers, skip))
+    ready.add(leaf.id.toString());
+  return ready;
+}
+
 /** The whole-tree walk behind `nextLeaf`, split out so the start-side ban can ask the same
  * question ("what would the router serve right now?") without re-querying. */
 function pickLeaf(
@@ -1758,6 +1772,8 @@ export interface ServeOrder {
   order: string[];
   /** The ids among `order` the router will serve: the successive picks. */
   served: Set<string>;
+  /** The ids the task lane would take right now (`foldReadyNow`) — what "Ready to work" lists. */
+  ready: Set<string>;
   /** Every `open` row the replay never picks, keyed like `order`: what holds it and why. */
   holds: Map<string, Hold>;
 }
@@ -1893,7 +1909,7 @@ export function foldServeOrder(forest: TaskRecord[], blockers: TaskRecord[]): Se
       holds.set(key, holdOf(copies.get(key) as TaskRecord, copies, byParent, priorities, memo));
     }
   }
-  return { order, served, holds };
+  return { order, served, ready: foldReadyNow(forest, blockers), holds };
 }
 
 /**
@@ -2754,13 +2770,17 @@ export function foldCounts(
   // ancestor read as `open` — "Ready to work" on the Flow tab — while the router prunes it and the
   // task lane sat idle beside it (task ernq3rsptyxo1nlvhapq). Such a row — and one deferred
   // itself, which the router skips too — is waiting, so it is `blocked`. Every pruning ancestor is
-  // live, hence already among `rows`.
-  const { unreachable } = selectionView([...indexById([...rows, ...blockers]).values()]);
+  // live, hence already among `rows`. `foldReadyNow` IS the lane's own walk, so any open row it
+  // does not take is waiting.
+  const ready = foldReadyNow(rows, blockers);
   for (const task of rows) {
     const id = task.id.toString();
     const derived = states.get(id);
-    const waiting = unreachable.has(id) || isDeferred(task);
-    const effective = derived === 'open' && waiting ? 'blocked' : derived;
+    const waiting = !ready.has(id);
+    // The validate lane takes EVERY `validating` row (`listTasksAwaitingValidation`), children or
+    // blockers regardless, so that is the bucket it sits in (msg:ighayr2oojd3jzm05h3w).
+    const effective =
+      task.state === 'validating' ? 'validating' : derived === 'open' && waiting ? 'blocked' : derived;
     // Guarded, not indexed blindly: an unguarded lookup buckets any row outside `TaskState` under
     // the literal key `undefined`, which then reaches the `--json` surface as `"undefined": null`
     // (NaN). An unknown state stays in `remaining` and in no bucket — exactly what it did before

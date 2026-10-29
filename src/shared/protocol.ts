@@ -1404,6 +1404,9 @@ export interface BoardTask {
   /** Open, but the router will not reach it until a question, a defer or an ancestor's hold
    *  resolves — painted under Blocked rather than among the work it is not part of yet. */
   held?: boolean;
+  /** Taken by the task lane right now (`foldReadyNow`): the rows "Ready to work" lists. `false` on
+   *  an open row the lane does not take yet; absent when the host did not say. */
+  ready?: boolean;
   /** On a `held` row: what holds it (`foldServeOrder`'s `holds`). `id` is short; for `self` it is
    *  the row's own id. */
   heldBy?: { id: string; summary: string; via: 'ancestor' | 'blocker' | 'self' | 'subtask'; why: string };

@@ -473,12 +473,14 @@ function sortTasks(a: BoardTask, b: BoardTask): number {
 }
 
 /** Where the router will serve `t` (`foldServeOrder`), and whether it is held out of that run. */
-function serveFields(t: TaskRecord, serve: ServeOrder | undefined): Pick<BoardTask, 'held' | 'heldBy' | 'serveIndex'> {
+function serveFields(t: TaskRecord, serve: ServeOrder | undefined): Pick<BoardTask, 'held' | 'heldBy' | 'ready' | 'serveIndex'> {
   if (!serve) return {};
   const key = t.id.toString();
   const index = serve.order.indexOf(key);
   if (index === -1) return {};
-  if (t.state !== 'open' || serve.served.has(key)) return { serveIndex: index };
+  if (serve.ready.has(key)) return { serveIndex: index, ready: true };
+  if (t.state !== 'open') return { serveIndex: index };
+  if (serve.served.has(key)) return { serveIndex: index, ready: false };
   const hold = serve.holds.get(key);
   const heldBy = hold && {
     id: shortId(hold.by.id),
@@ -486,7 +488,7 @@ function serveFields(t: TaskRecord, serve: ServeOrder | undefined): Pick<BoardTa
     via: hold.via,
     why: hold.why,
   };
-  return { serveIndex: index, held: true, ...(heldBy ? { heldBy } : {}) };
+  return { serveIndex: index, held: true, ready: false, ...(heldBy ? { heldBy } : {}) };
 }
 
 /**

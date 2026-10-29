@@ -67,7 +67,7 @@ export const FLOW_STOPS: FlowStop[] = [
     label: 'Messages to triage',
     hint: 'not yet turned into tasks',
     title:
-      'Messages you sent that no triage worker has read yet, and messages whose tasks are all finished and wait for a triage worker to confirm the request is met. A triage worker turns each one into tasks and questions, oldest first.',
+      'Messages you sent that no triage worker has read yet. A triage worker turns each one into tasks and questions, oldest first.',
     tone: 'open',
     step: 0,
     branch: 0,
@@ -543,7 +543,7 @@ export function stopOfTask(task: BoardTask): keyof BoardCounts | null {
   // `blocked` is a BOARD state, never a tracker one: the tracker says `open` and the board works
   // out that something is in the way. Both spellings land here, and so does an open row the router
   // holds back (an ancestor's question, a defer) — the same rule the Tasks view paints it by.
-  if (task.state === 'blocked' || task.held) return 'blocked';
+  if (task.state === 'blocked' || task.held || task.ready === false) return 'blocked';
   return 'open';
 }
 
@@ -568,7 +568,7 @@ function placeTasks(tasks: readonly BoardTask[], agents: readonly BoardAgent[]):
   const working = tasks.filter(t => stopOfTask(t) === 'active');
   const keep = working.find(t => claimed.has(t.id)) ?? working[0];
   return tasks.map(t =>
-    stopOfTask(t) === 'active' && t !== keep ? { ...t, state: 'open', stateRaw: 'open' } : t,
+    stopOfTask(t) === 'active' && t !== keep ? { ...t, state: 'open', stateRaw: 'open', ready: true } : t,
   );
 }
 
