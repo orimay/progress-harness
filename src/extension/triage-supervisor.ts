@@ -113,6 +113,13 @@ export interface TriageSupervisorDeps {
    * `enforceClaim` below.
    */
   stopWorker?: (message: MessageRecord) => void;
+  /**
+   * Run ONE triage worker on an approved FINDING while the head worker runs (msg
+   * i0oeepcyyew4ej7pw2ku): a finding never amends a user message, so head order does not bind it,
+   * and it must not wait out a run that may take an hour. The worker pins the finding — the triage
+   * page serves a pinned finding off-head. Absent = findings wait their turn in the one slot.
+   */
+  spawnFinding?: (message: MessageRecord) => Promise<TriageSpawn>;
 }
 
 export interface TriageSupervisor {
@@ -209,6 +216,45 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     deps.stopWorker?.(running);
   };
 
+  /** The finding a second worker is on beside the head worker, or null. */
+  let findingInFlight: null | MessageRecord = null;
+
+  /**
+   * THE FINDING SLOT: while the head worker runs, the oldest approved finding it is not on gets a
+   * worker of its own — one at a time, and only while the head slot is busy (idle, the head slot
+   * serves findings in order like any message). Re-run on every live event and when a finding
+   * worker returns.
+   */
+  const serveFinding = async (db: Surreal): Promise<void> => {
+    if (!deps.spawnFinding || findingInFlight || stopped || !inFlight) return;
+    const waiting = await listUnprocessedMessages(db).catch(() => []);
+    if (findingInFlight || stopped || !inFlight) return;
+    const head = String(inFlight.id);
+    const at = Date.now();
+    const next = waiting.find(
+      m =>
+        m.author === 'agent' &&
+        String(m.id) !== head &&
+        (resting.get(String(m.id))?.until ?? 0) <= at,
+    );
+    if (!next) return;
+    findingInFlight = next;
+    await deps
+      .spawnFinding(next)
+      .catch(() => TriageSpawn.skipped)
+      .finally(() => {
+        findingInFlight = null;
+      });
+    await releaseTriageCheckout(db, next.id).catch(() => undefined);
+    const after = await listUnprocessedMessages(db).catch(() => []);
+    // Came back unprocessed: rest it, so the slot does not spin on one stuck finding.
+    if (after.some(m => String(m.id) === String(next.id))) {
+      resting.set(String(next.id), { count: 2, until: Date.now() + waitFor });
+    }
+    void drain();
+    void serveFinding(db);
+  };
+
   const scheduleWake = (ms: number): void => {
     if (wake !== null || stopped) return;
     wake = setTimeout(() => {
@@ -247,7 +293,10 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       // released it), and the authoritative answer is the SELECT `drain` runs, never the event.
       // Claim first, then drain: a running worker absorbs `drain` into the in-flight promise.
       const watch = await watchTables(db, ['message', 'task'], () => {
-        void enforceClaim(db).finally(() => void drain());
+        void enforceClaim(db).finally(() => {
+          void drain();
+          void serveFinding(db);
+        });
       });
       if (stopped) await watch.kill().catch(() => undefined);
       else attached = { db, watch };
@@ -356,9 +405,21 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
         scheduleWake(laneRestUntil - at);
         return;
       }
-      const next = queue.find(m => (resting.get(String(m.id))?.until ?? 0) <= at);
+      const next = queue.find(
+        m =>
+          String(m.id) !== String(findingInFlight?.id) &&
+          (resting.get(String(m.id))?.until ?? 0) <= at,
+      );
       if (next === undefined) {
-        const soonest = Math.min(...queue.map(m => resting.get(String(m.id))?.until ?? 0));
+        // Only the finding the side slot is on is left: its return drains again.
+        if (queue.every(m => String(m.id) === String(findingInFlight?.id))) {
+          setState(TriageState.working, `triage worker on ${String(findingInFlight?.id)}`);
+          return;
+        }
+        const soonest = Math.min(
+          ...queue
+            .filter(m => String(m.id) !== String(findingInFlight?.id))
+            .map(m => resting.get(String(m.id))?.until ?? 0));
         const worst = queue
           .map(m => ({ key: String(m.id), rest: resting.get(String(m.id)) }))
           .find(m => m.rest?.until === soonest);
@@ -374,6 +435,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
       attempted = key;
       setState(TriageState.working, `triage worker on ${key}`);
       inFlight = next;
+      void serveFinding(db);
       const outcome = await deps
         .spawn(next)
         .catch(() => TriageSpawn.skipped)

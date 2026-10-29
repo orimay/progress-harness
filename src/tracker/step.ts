@@ -3127,7 +3127,13 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   // context via {"page":"chain"}); everything after it waits its turn. A pin that names any
   // other message is refused, so out-of-order verdicts are structurally impossible.
   const unprocessed = await listUnprocessedMessages(db);
-  const message = unprocessed[0] ?? null;
+  // A PINNED FINDING IS ITS OWN HEAD (msg i0oeepcyyew4ej7pw2ku): a parked finding never amends a
+  // user message, so order does not bind it, and it must not wait behind a triage run on the head.
+  const pinnedFinding =
+    state.message === undefined
+      ? undefined
+      : unprocessed.find(m => m.author === 'agent' && shortId(m.id) === state.message);
+  const message = pinnedFinding ?? unprocessed[0] ?? null;
   if (!message) {
     // A pin is a claim about WHICH message this verdict judges. With an empty pool there is no
     // head to match it against, so routing onward would print a work page while the verdict is

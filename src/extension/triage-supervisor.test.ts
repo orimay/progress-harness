@@ -10,6 +10,8 @@ import {
   markMessageProcessed,
   TRIAGE_LEASE_MS,
   TRIAGE_QUEUE_WHERE,
+  approveFinding,
+  parkFinding,
 } from '../tracker/db/messages.ts';
 import { insertTask } from '../tracker/db/tasks.ts';
 import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-supervisor.ts';
@@ -537,6 +539,64 @@ describe('triage supervisor — a message whose tasks are done is addressed by t
     await untilAddressed(msg.id);
     expect(await addressedAt(msg.id)).toBeDefined();
     expect(seen).toEqual([]);
+    await sup.stop();
+  });
+});
+
+describe('triage supervisor — a finding does not queue behind a running worker', () => {
+  it('serves an approved finding beside a long head run, one finding at a time', async () => {
+    const head = await insertMessage(db, 'user ask the long run holds');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const headSeen: string[] = [];
+    const rec = recorder({ delayMs: 150 });
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async message => {
+        headSeen.push(String(message.id));
+        await held;
+        await markMessageAddressed(db, message.id as never);
+        return TriageSpawn.worked;
+      },
+      spawnFinding: rec.spawn,
+    });
+    sup.start();
+    await until(() => headSeen.length === 1);
+
+    const a = await parkFinding(db, 'finding A about the run', 'bug');
+    const b = await parkFinding(db, 'finding B', 'bug');
+    await approveFinding(db, a.id);
+    await approveFinding(db, b.id);
+
+    await until(() => rec.seen.length === 2, 8_000);
+    expect(rec.seen).toEqual([String(a.id), String(b.id)]);
+    expect(rec.maxInFlight).toBe(1);
+    expect(headSeen).toEqual([String(head.id)]);
+
+    release();
+    await sup.stop();
+  });
+
+  it('never hands a waiting user message to the finding slot', async () => {
+    await insertMessage(db, 'head');
+    let release!: () => void;
+    const held = new Promise<void>(resolve => (release = resolve));
+    const rec = recorder();
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async () => {
+        await held;
+        return TriageSpawn.worked;
+      },
+      spawnFinding: rec.spawn,
+    });
+    sup.start();
+    await insertMessage(db, 'later user ask');
+    const unapproved = await parkFinding(db, 'not approved', 'bug');
+    await settle(600);
+    expect(rec.seen).toEqual([]);
+    expect(unapproved).toBeDefined();
+    release();
     await sup.stop();
   });
 });
