@@ -314,6 +314,8 @@ import {
   type VisionContext,
 } from './vision-run.ts';
 import { visionRunner } from './vision-runner.ts';
+import { researchCommand, ResearchRuns } from './research-runner.ts';
+import type { ResearchRecord } from '../tracker/db/schema.ts';
 import {
   type AdoptedClaim,
   adoptForeignWorkers,
@@ -4148,6 +4150,8 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
         resume: task.state === 'in_progress',
       }).finally(() => {
         if (s.taskRunning === running) s.taskRunning = undefined;
+        // The run is over, finished or killed: research it spawned has nobody left to read it.
+        researchRuns.stopParent(taskId);
       });
       return readTaskRun(s, harness, runnable, taskId, worked);
     },
@@ -4166,6 +4170,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
       // and it answers to the validate lane's own claim, not to this one. After the tool command
       // in flight: it may be a chain of extends, and only the first has landed.
       void stopWorkersAfterCommand(String(task.id), 'task');
+      researchRuns.stopParent(String(task.id));
     },
     // The lane's own `skipped` wording is a guess about configuration; when the host knows the
     // real reason (an account out of budget until a stated time) it answers instead.
@@ -6167,12 +6172,53 @@ const LIVE_PUSH_DEBOUNCE_MS = 120;
 
 /** Debounced `queueSnapshotPush`, called from one folder's live-query callback. The lanes hear it
  *  whatever the board shows; the board is repainted only when it is showing this folder. */
+/** One cap for research runs across every folder of this host; each run speaks for its folder. */
+const researchRoots = new Map<string, { root: string; profile: WorkerAssignment['profile']; model: string }>();
+const researchRuns = new ResearchRuns({
+  cwd: process.cwd(),
+  command: ({ taskId, record }) => {
+    const { root, profile, model } = researchRoots.get(`${taskId}/${record.id}`)!;
+    return { ...researchCommand(profile, model), cwd: root };
+  },
+  report: (taskId, id, outcome) => {
+    const root = researchRoots.get(`${taskId}/${id}`)!.root;
+    researchRoots.delete(`${taskId}/${id}`);
+    const payload = JSON.stringify({ page: 'research', task: taskId, id, ...outcome });
+    log(`research ${id} on ${taskId}: ${'answer' in outcome ? 'answered' : outcome.timedOut ? 'timed out' : 'failed'}`);
+    // The tracker refuses a record no longer running (its parent left in-progress): nothing to do.
+    void runGuide(['step', payload], { root, timeoutMs: 30_000 }).catch(err => log(`research ${id}: ${String(err)}`));
+  },
+});
+
+/** Start every research record the task lane's live run has spawned and nobody is running yet. */
+async function tendResearch(s: FolderSession): Promise<void> {
+  const running = s.taskRunning;
+  if (!running) return;
+  try {
+    const db = await connectToRoot(s);
+    const [rows] = await db.query<[{ research?: ResearchRecord[] }[]]>('SELECT research FROM type::record($id)', {
+      id: running.taskId,
+    });
+    for (const r of rows?.[0]?.research ?? []) {
+      if (r.state !== 'running' || s.taskRunning !== running) continue;
+      const key = `${running.taskId}/${r.id}`;
+      if (!researchRoots.has(key)) {
+        researchRoots.set(key, { root: s.root, profile: running.assignment.profile, model: running.assignment.model });
+      }
+      researchRuns.start(running.taskId, r);
+    }
+  } catch (err) {
+    log(`research: could not read ${running.taskId} — ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function scheduleLivePush(s: FolderSession): void {
   // NOT debounced with the repaint. The task lane enforces its claim off its own `task` LIVE
   // subscription (`task-supervisor.ts`); the validate lane has no subscription of its own, so the
   // board watch — which already covers the `task` table — is where it hears that a row it is
   // validating has moved. Asking late means a validator keeps the lane's one slot for as long as
   // the debounce, so the check runs on the event and only the PAINT waits.
+  void tendResearch(s);
   void s.validateSupervisor?.enforceClaim();
   clearTimeout(s.livePushTimer);
   s.livePushTimer = setTimeout(() => {
