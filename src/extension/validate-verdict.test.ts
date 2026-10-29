@@ -38,12 +38,6 @@ describe('the validate lane log says what each validator decided', () => {
     expect(describeVerdict(null)).toContain('gone');
   });
 
-  it('an approval with no per-criterion records says none were filed, not a blank', () => {
-    const line = describeVerdict({ state: 'done' });
-    expect(line).toContain('approved');
-    expect(line).toContain('no per-criterion');
-  });
-
   it('a very long check is cut so one line stays readable', () => {
     const line = describeVerdict({ state: 'done', validated_acs: [{ ac: 1, checked: 'x'.repeat(5000), result: 'ok' }] });
     expect(line.length).toBeLessThan(1200);
@@ -78,5 +72,19 @@ describe('the validate lane log says what each validator decided', () => {
     await settle();
     expect(details.some(d => d.includes('SHOULD-NOT-APPEAR'))).toBe(false);
     await sup.stop();
+  });
+});
+
+describe('a verdict with no per-criterion checks is not an approval', () => {
+  it('done with no checks reads as a rejection', () => {
+    const line = describeVerdict({ state: 'done' });
+    expect(line).not.toContain('approved');
+    expect(line).toContain('rejected');
+  });
+
+  it('done with checks only on ac_checks still names them', () => {
+    const line = describeVerdict({ state: 'done', ac_checks: [{ ac: 1, checked: 'npm test', result: '40 passed' }] });
+    expect(line).toContain('approved');
+    expect(line).toContain('40 passed');
   });
 });

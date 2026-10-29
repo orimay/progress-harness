@@ -2191,6 +2191,9 @@ function vacuous(text: string): boolean {
   return VACUOUS_VERIFICATION.has(normalized);
 }
 
+/** A verdict entry that admits the criterion was not re-run or measured (msg flxnk7bcrb63stgncy27). */
+const UNMEASURED = /\b(?:not\s+(?:re-?run|measured|verified|checked|run)|unmeasured|unverified|could\s+not\s+(?:run|measure|verify))\b/i;
+
 /** A failure explained away as chance — the word a validator's verdict may use only with a logged
  *  reason (the complete page's flake gate). */
 const FLAKE = /\bflak(e|es|ed|y|iness)\b/i;
@@ -7713,6 +7716,33 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
     }
+    // msg flxnk7bcrb63stgncy27: a validator wrote "lint not re-run by me", "CI gain unmeasured" and
+    // approved. What it says it did not measure is not met by its verdict.
+    const admitted = [...verified.values()].filter(v => UNMEASURED.test(`${v.result ?? ''} ${v.judged ?? ''}`));
+    if (admitted.length > 0)
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: verdict says it did not measure ${admitted.map(v => `AC ${v.ac}`).join(', ')} — you may not approve what you did not re-run or measure.`,
+        `Run it now and record what came back, or reject: {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.`,
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
+  } else {
+    // msg flxnk7bcrb63stgncy27: 7 criteria "judgement only", check `grep -q '## Open leads'
+    // progress.md` — a file the worker wrote — and the task moved on. One command that runs the
+    // work, or the user's confirm, must stand behind at least one criterion.
+    const own = [...verified.values()];
+    if (
+      own.length > 0 &&
+      own.every(v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac) && acProof(v.checked, state.check ?? '') !== undefined)
+    )
+      return promptError(
+        { ...acEcho, check: state.check },
+        `${sid}: Every criterion rests on judgement — ${own
+          .map(v => `AC ${v.ac} (${acProof(v.checked, state.check ?? '')})`)
+          .join(', ')}. Grep of a file you wrote, or a look, proves nothing about the work.`,
+        'Name the command that shows the result (test, build, measurement) as a criterion\'s "checked", chained into "check", and re-send. Work not done? Do it, or hand off.',
+        '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
+      );
   }
   // ─── Work done since the last log entry is logged before done ──────────────────────────────
   // Measured 2026-10-04 (msg rebiwfoz): a worker logged at 01:45, worked 13 more minutes and

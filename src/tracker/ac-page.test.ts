@@ -125,7 +125,7 @@ describe('the ac page (durable per-AC verification)', () => {
       evidence: 'verified against the report',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 2, checked: 'npm test -- src/final.ts', result: 'exit 0, one test passed' },
+        { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, one test passed' },
       ],
     });
     expect(done.code).toBe(0);
@@ -135,8 +135,8 @@ describe('the ac page (durable per-AC verification)', () => {
     // from the validate lane to finish the task. What this test is about — the persisted checks —
     // is unchanged by which of the two states the row is in.
     expect(stored.state).toBe('validating');
-    // The completion's own record: the seeded criterion kept, the new one added, each marked
-    // judgement only — neither command is a branch of the check that ran.
+    // The completion's own record: the seeded criterion kept and marked judgement only (a read),
+    // the new one added — a branch of the check that ran, so a proof.
     expect(stored.ac_checks).toEqual([
       {
         ac: 1,
@@ -146,14 +146,13 @@ describe('the ac page (durable per-AC verification)', () => {
       },
       {
         ac: 2,
-        checked: 'npm test -- src/final.ts',
+        checked: 'node -e "process.exit(0)"',
         result: 'exit 0, one test passed',
-        judgement: 'is not a command that ran in this check',
       },
     ]);
     expect(stored.dx_notes ?? '').toContain('Criteria proofs (2), not yet validated:');
     expect(stored.dx_notes ?? '').toContain('checked: grep "lead" src/report.md');
-    expect(stored.dx_notes ?? '').toContain('checked: npm test -- src/final.ts');
+    expect(stored.dx_notes ?? '').toContain('checked: node -e "process.exit(0)"');
   });
 
   it('a persisted check alone does not complete the OTHER criterion — it must still be verified', async () => {
@@ -190,7 +189,7 @@ describe('the ac page (durable per-AC verification)', () => {
       evidence: 'verified against the report',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 2, checked: 'npm test -- src/final.ts', result: 'exit 0, one test passed' },
+        { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, one test passed' },
       ],
     });
     expect((await readTask(db, task)).state).toBe('validating');

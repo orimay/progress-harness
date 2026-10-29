@@ -140,8 +140,8 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
 
   const DONE = {
     evidence: 'screen restyled',
-    check: 'test -d .',
-    acChecks: [{ ac: 1, checked: 'opened the settings screen', result: 'matches the design system' }],
+    check: 'node -e "process.exit(0)"',
+    acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, restyle script ran' }],
   };
 
   it('first complete stops with the rules in full; the re-send goes on', async () => {
@@ -188,7 +188,7 @@ describe('complete prints the end rules once per run, no acknowledge call', () =
   it('a check that timed out names the tracker ceiling and the 4-min slice wait, never a Bash timeout', async () => {
     // The first complete of the run stops on the end rules; the timeout shows on the re-send.
     await step({ page: 'complete', task: sid, ...DONE });
-    const { out } = await step({ page: 'complete', task: sid, ...DONE, check: 'sleep 3 && test -d .', timeoutMs: 1000 });
+    const { out } = await step({ page: 'complete', task: sid, ...DONE, check: 'sleep 3 && node -e "process.exit(0)"', timeoutMs: 1000 });
     expect(out).toContain('(timed out)');
     expect(out).toContain('"timeoutMs": <ms>');
     expect(out).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/complete.log');

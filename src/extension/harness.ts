@@ -1044,6 +1044,9 @@ async function briefText(
           // Receipt marks each criterion "proof: judgement only" and lists floors that could not
           // run (no git, no typecheck script). Nothing machine stood behind those; the validator is.
           'Receipt says "judgement only" on criterion, or "Not checked by machine: ..."? No machine proved it — check that one hardest, by running the work, not by reading it.',
+          // msg flxnk7bcrb63stgncy27: a validator wrote "lint not re-run by me", "CI gain unmeasured"
+          // and approved. The user: the validator can judge the real result, so it does.
+          'You validate the RESULT of the work itself and decide if work is GENUINELY done — not whether worker wrote it down. Grep of a file worker wrote is no proof. Your own entry saying "not re-run by me" or "unmeasured" = may NOT approve: run/measure it now, or reject. Busy machine is no excuse — measure with what you have.',
           // msg 1iiri14g: a validator's own judgement-only entry is refused. Proof is a command in
           // its check, or the user's answer to a confirm question.
           // msg yd4roqgm: "read/grep = refused" sent every log line, file fact and bundle timestamp

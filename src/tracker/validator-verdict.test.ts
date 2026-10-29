@@ -154,7 +154,7 @@ describe("a validator's verdict", () => {
         task: sid,
         acChecks: [
           { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3' },
-          { ac: 2, checked: 'grep second src/b.ts', result: 'one hit on line 9' },
+          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds' },
         ],
       });
       expect(recorded.code).toBe(0);

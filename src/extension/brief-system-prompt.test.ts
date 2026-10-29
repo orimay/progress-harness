@@ -190,6 +190,18 @@ describe('a validator is told how to wait on a long check', () => {
 });
 
 /**
+ * msg flxnk7bcrb63stgncy27: a validator wrote "lint not re-run by me", "CI gain unmeasured" and
+ * approved. It validates the RESULT of the work and judges if the work is genuinely done.
+ */
+describe('a validator judges the result itself and may not approve what it did not re-run', () => {
+  it('says so in the validate brief', async () => {
+    const { system } = await spawn(claude, 'validate', 'task:iii999');
+    expect(system).toContain('You validate the RESULT of the work itself');
+    expect(system).toContain('"not re-run by me" or "unmeasured" = may NOT approve');
+  });
+});
+
+/**
  * Every lane is told to be brief. User, 2026-10-24 (msg wbnquvhzc8pu4msnofhs): "each prompt could
  * benefit from 'be brief' instruction". Brevity is for chat only: tracker prose stays complete.
  */

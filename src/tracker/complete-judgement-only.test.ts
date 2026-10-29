@@ -1,0 +1,101 @@
+import type { Surreal } from 'surrealdb';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TaskRecord } from './db/schema.ts';
+import { ArgvKind } from './argv.ts';
+import { createMemDb } from './db/engine.ts';
+import { insertTask } from './db/tasks.ts';
+import { shortId } from './display.ts';
+import { runStep } from './step.ts';
+
+/**
+ * A completion whose every criterion rests on judgement — or on grepping a file the worker wrote
+ * itself — proves nothing, and a validator that says it did not re-run the work may not approve
+ * it (msg flxnk7bcrb63stgncy27: `grep -q '## Open leads' progress.md` passed while leads stayed open).
+ */
+
+const ZERO_EMBEDDING = new Array<number>(384).fill(0);
+const ROOT = mkdtempSync(join(tmpdir(), 'harness-judgement-only-root-'));
+writeFileSync(join(ROOT, 'leads.md'), 'x\n');
+const RUNS = 'node -e "process.exit(0)"';
+const READS = 'grep -q "x" leads.md';
+
+async function step(db: Surreal, payload: unknown): Promise<{ code: number; out: string }> {
+  const out: string[] = [];
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    out.push(args.map(a => String(a)).join(' '));
+  });
+  const code = await runStep(db, JSON.stringify(payload), ArgvKind.requests);
+  log.mockRestore();
+  return { code, out: out.join('\n') };
+}
+
+async function stateOf(db: Surreal, id: TaskRecord['id']): Promise<string | undefined> {
+  const [rows] = await db.query<[TaskRecord[]]>('SELECT state FROM $id', { id });
+  return rows?.[0]?.state;
+}
+
+describe('complete refuses proof that is judgement only', () => {
+  let db: Surreal;
+  let task: TaskRecord;
+  let sid: string;
+
+  beforeEach(async () => {
+    process.env.GUIDE_PROJECT_ROOT = ROOT;
+    ({ db } = await createMemDb());
+    task = await insertTask(
+      db,
+      { title: 'cut suite time', summary: 'cut suite time', verify: 'suite faster', acs: ['suite is faster', 'no test fails'] },
+      { embedding: ZERO_EMBEDDING },
+    );
+    sid = shortId(task.id);
+  });
+
+  afterEach(async () => {
+    await db.close();
+    vi.restoreAllMocks();
+  });
+
+  it('refuses when every criterion only reads a file', async () => {
+    const r = await step(db, {
+      page: 'complete', task: sid, evidence: 'leads written', check: READS,
+      acChecks: [{ ac: 1, checked: READS, result: "line 1 holds x" }, { ac: 2, checked: READS, result: "line 1 holds x, so lead listed" }],
+    });
+    expect(r.out).toContain('Every criterion rests on judgement');
+    expect(await stateOf(db, task.id)).not.toBe('validating');
+  });
+
+  it('refuses when no criterion names a command at all', async () => {
+    const r = await step(db, {
+      page: 'complete', task: sid, evidence: 'looked', check: RUNS,
+      acChecks: [{ ac: 1, checked: 'read src/a.ts:1-9', result: "line 4 returns early on empty input" }, { ac: 2, checked: 'looked at it', result: "footer shows new label" }],
+    });
+    expect(r.out).toContain('Every criterion rests on judgement');
+    expect(await stateOf(db, task.id)).not.toBe('validating');
+  });
+
+  it('accepts when one criterion has a command that runs the work', async () => {
+    const r = await step(db, {
+      page: 'complete', task: sid, evidence: 'ran it', check: `${RUNS} && ${READS}`,
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READS, result: "line 1 holds x" }],
+    });
+    expect(r.code).toBe(0);
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
+  it('refuses a validator verdict that says the work was not re-run', async () => {
+    await step(db, {
+      page: 'complete', task: sid, evidence: 'ran it', check: RUNS,
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: RUNS, result: "exit 0, 0 of 120 tests failed" }],
+    });
+    expect(await stateOf(db, task.id)).toBe('validating');
+    const r = await step(db, {
+      page: 'complete', task: sid, evidence: 'approve', check: RUNS,
+      acChecks: [{ ac: 1, checked: RUNS, result: "exit 0, suite 80s; lint not re-run by me" }, { ac: 2, checked: RUNS, result: "CI gain unmeasured, local 3 runs 80s" }],
+    });
+    expect(r.out).toContain('may not approve');
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+});
