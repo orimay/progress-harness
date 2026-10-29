@@ -423,6 +423,7 @@ setInterval(() => {}, 1000);
       env: {
         ...process.env,
         TMPDIR: dir,
+        PROGRESS_HARNESS_STATE_DIR: join(dir, 'progress-harness'),
         PATH: `${dir}:${process.env.PATH ?? ''}`,
       },
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -511,8 +512,10 @@ setInterval(() => {}, 1000);
     chmodSync(join(dir, 'claude'), 0o755);
     const { host, claim } = await startInHost(dir);
     // The registry this test reads and `adoptWorker` releases from is the host's, not the real one.
+    const previousState = process.env.PROGRESS_HARNESS_STATE_DIR;
     const previousTmp = process.env.TMPDIR;
     process.env.TMPDIR = dir;
+    process.env.PROGRESS_HARNESS_STATE_DIR = join(dir, 'progress-harness');
     try {
       host.kill('SIGKILL');
       await new Promise(r => host.once('exit', r));
@@ -545,6 +548,7 @@ setInterval(() => {}, 1000);
       expect(existsSync(claim.runDir!)).toBe(false);
     } finally {
       process.env.TMPDIR = previousTmp;
+      process.env.PROGRESS_HARNESS_STATE_DIR = previousState;
       try {
         process.kill(-claim.pid, 'SIGTERM');
       } catch {

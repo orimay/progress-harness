@@ -239,8 +239,15 @@ describe('reaping workers a previous window left running', () => {
   it('writes the registry where a process that has already died can still be read from', async () => {
     // The path matters: extension state dies with the host, and the whole point is to find entries
     // written by a host that is gone.
-    expect(registryPath()).toContain('progress-harness');
-    expect(registryPath().endsWith('workers.json')).toBe(true);
+    // The suite moves it to a dir of its own (src/test-state-dir.ts); this is the default.
+    const moved = process.env.PROGRESS_HARNESS_STATE_DIR;
+    delete process.env.PROGRESS_HARNESS_STATE_DIR;
+    try {
+      expect(registryPath()).toContain('progress-harness');
+      expect(registryPath().endsWith('workers.json')).toBe(true);
+    } finally {
+      process.env.PROGRESS_HARNESS_STATE_DIR = moved;
+    }
   });
 });
 

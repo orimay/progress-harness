@@ -24,6 +24,8 @@ export default defineConfig({
       'src/webview/**/*.test.ts',
     ],
     environment: 'node',
+    // Moves workers.json and judges.json off the real window's copy; see the file.
+    setupFiles: ['src/test-state-dir.ts'],
     // Default is one fork per core; two suites at once (worker + validator) then oversubscribe the
     // CPU until a 2s file hits the 30s timeout and new forks time out starting. Half the cores
     // keeps a single run fast and two parallel runs inside the machine.
