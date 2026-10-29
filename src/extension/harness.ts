@@ -691,6 +691,26 @@ export function folderLine(root: string): string {
   );
 }
 
+/**
+ * The brief's last part: the start page, or — when it could not be read (timeout under load) — the
+ * worker's own subject (triage: its message, else the triage page). Undefined for a task worker with
+ * no task: that worker must not be spawned.
+ */
+export function startFromPart(
+  next: string,
+  role: 'task' | 'triage',
+  taskId?: string,
+  messageId?: string,
+): string | undefined {
+  if (next.trim()) return `Start from this page:\n${next}`;
+  const payload =
+    role === 'triage'
+      ? messageId ? { page: 'triage', message: messageId } : { page: 'triage' }
+      : taskId && { page: 'start', task: taskId };
+  if (!payload) return undefined;
+  return `Start page could not be read. Start on your own subject: guide step '${JSON.stringify(payload)}'`;
+}
+
 async function briefText(
   ctx: HarnessContext,
   role: WorkerRole,
@@ -704,6 +724,10 @@ async function briefText(
   const root = ctx.projectRoot;
   const skills = role === 'task' ? await readSkills(root, profile && ctx.skillNames?.(profile)) : '';
   const next = role === 'task' || role === 'triage' ? await readNext(root) : '';
+  const startPart = role === 'task' || role === 'triage' ? startFromPart(next, role, taskId, messageId) : '';
+  // An unreadable start page with no subject to fall back on: no brief, so no worker. A blank
+  // "Start from this page:" sent a triage worker into an hour of task work via bare `{}`.
+  if (startPart === undefined) throw new Error(`${role} worker not spawned: start page unreadable`);
   const index = role === 'task' || role === 'triage' ? await readHelpIndex(root) : '';
   const laneRules = role === 'task' || role === 'validate' ? await readLaneRules(root, role) : '';
   const work = resume ? await readWorkPage(root, taskId) : '';
@@ -1183,7 +1207,7 @@ async function briefText(
                 ]
               : []),
           ]
-        : [`Start from this page:\n${next}`];
+        : [startPart];
   // THE PER-TASK PART GOES LAST, THE REST INTO THE SYSTEM PROMPT. MEASURED 2026-10-02 with
   // `claude -p` on sonnet: the first user message is written to the prompt cache fresh in every
   // session, and the brief in it was ~4.4K of that write (14.1K with it, 9.6K with a one-line
