@@ -855,8 +855,14 @@ async function briefText(
    */
   const noSubagentsRule =
     'NO subagents (Agent/Task tool). You are fresh agent for this unit. ' +
-    'Would-be subagent briefs become CHILD TASKS: ' +
-    '{"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
+    'Would-be subagent brief: read-only investigation → RESEARCH CHILD; work that edits → CHILD TASK. ' +
+    'RESEARCH CHILD = question needing many reads (not one grep): ' +
+    '{"page":"research","task":"<id>","question":"<what to find out>","context":"<facts, file paths, what you already know>","skills":["<name>"]}. ' +
+    'It sees ONLY what you hand it: no brief, no rules, no skills unless named in "skills". ' +
+    'Runs in parallel — keep working, do not wait on it. Read answer: {"page":"research","task":"<id>","id":"<rid>"}; ' +
+    'list all: no "id". Read every answered one before complete. Caps: 3 running per task, 5 per run; ' +
+    'running ones die when your run ends. ' +
+    'CHILD TASK: {"page":"extend","task":"<id>","ask":"<the piece>","verify":"<done-when>"}. ' +
     'PER-ITEM ASK: ask lists N independent items (specs, files, endpoints), each with its own measure → ' +
     'one child per item, filed in your first minutes; "do it whole" never covers a list of separate items. ' +
     'PLAN ALL CHILDREN FIRST: list every piece whole ask needs, then file them ALL in ONE Bash command — ' +

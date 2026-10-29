@@ -557,6 +557,9 @@ export function boardTaskOf(
     acChecks: t.ac_checks?.length
       ? t.ac_checks.map(c => ({ ac: c.ac, checked: c.checked, result: c.result, ...(c.judgement ? { judgement: c.judgement } : {}), ...(c.subtask ? { subtask: c.subtask } : {}) }))
       : undefined,
+    research: t.research?.length
+      ? t.research.map(r => ({ id: r.id, question: r.question, state: r.state, createdAt: r.created_at, ...(r.state === 'answered' && !r.read ? { unread: true } : {}) }))
+      : undefined,
     priority: t.priority !== undefined ? Number(t.priority).toFixed(2) : undefined,
     rank: t.priority !== undefined ? Number(t.priority) : undefined,
     finding: t.finding ? true : undefined,

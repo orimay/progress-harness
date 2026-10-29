@@ -1341,6 +1341,17 @@ export interface BoardTaskAcCheck {
  * about what it is, so the row still has to be left to find out. The one-liner travels with the id
  * for the same reason the state pill carries a word as well as a colour.
  */
+/** One research run a task spawned (`TaskRecord.research`), as the board lists it under the task. */
+export interface BoardTaskResearch {
+  id: string;
+  question: string;
+  state: 'running' | 'answered' | 'failed' | 'timed-out' | 'abandoned';
+  /** Answered and the parent has not read it back yet. */
+  unread?: boolean;
+  /** ISO time of the spawn. */
+  createdAt: string;
+}
+
 export interface BoardTaskRef {
   /** The full tracker id — the same handle `BoardTask.id` carries, so a reader can look it up. */
   id: string;
@@ -1384,6 +1395,8 @@ export interface BoardTask {
    * has any checks at all.
    */
   acChecks?: BoardTaskAcCheck[];
+  /** Research runs this task spawned, oldest first. Absent = none. */
+  research?: BoardTaskResearch[];
   /** The precedence rank AS PRINTED (2 decimals) — a label, never an ordering key. */
   priority?: string;
   /**

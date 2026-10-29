@@ -43,6 +43,17 @@ Evidence must be real — never fabricate check. `check` is executed, not descri
 - Any redirect you will read back gets UNIQUE path — `mktemp -t <purpose>`, or filename carrying task id. Scratchpad is SHARED by every worker in session, so conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so failed `cd` cannot reach read. Pattern: `mktemp` + `trap rm` + prove run happened by grepping for runner's own summary.
 - **Debug run in full once.** Test/lint/typecheck run to see what breaks = whole run, output saved to file, all errors in it. Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. FULL run before complete.
 
+## Research children
+
+Would-be subagent brief: read-only investigation → RESEARCH CHILD; work that edits → CHILD TASK (`extend`). No Agent/Task tool.
+
+- When: question needing many reads (not one grep) — where X is set, who calls Y, why Z breaks.
+- Spawn: `guide step '{"page":"research","task":"<id>","question":"<what to find out>","context":"<facts, file paths, what you already know>","skills":["<name>"]}'`
+- It sees ONLY what you hand it: no brief, no rules, no skills. Put every fact and path it needs in `"context"`; name each skill in `"skills"` — child gets nothing else.
+- Runs in parallel — keep working, do not wait on it.
+- Read answer: `{"page":"research","task":"<id>","id":"<rid>"}` (marks it read); list all: no `"id"`. Read every answered one before complete.
+- Caps: 3 running per task, 5 per run, 6 tracker-wide; 15 min timeout. Running ones die when your run ends.
+
 ## Commit
 
 Only if task asks for it. Commit only files you changed, named by path — never whole working copy, which may hold other workers' edits. How to commit here (which VCS, which helper, which message form) is project's to say: read its CLAUDE.md / AGENTS.md and follow it exactly. Then read commit back and confirm every path you meant is in it — VCS can accept path it could not match and commit nothing for it. Never rewrite history you did not write.

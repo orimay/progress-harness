@@ -93,6 +93,7 @@
     taskTitleOf,
   } from '../useBoard';
   import { openTask } from '../nav';
+  import { now } from '../clock';
   import { orderedSubtasks, subtaskStatus } from '../task-order';
   import AnswerFiles from './AnswerFiles.vue';
   import CollapsibleSection from './CollapsibleSection.vue';
@@ -724,6 +725,17 @@
    */
   const acsTotal = computed(() => props.task.acsTotal ?? props.task.acs?.length ?? 0);
   const acsVerified = computed(() => acChecks.value.size);
+
+  /** A research row's state in words; an answered one nobody read back says so. */
+  const researchState = (r: { state: string; unread?: boolean }): string =>
+    r.state === 'timed-out' ? 'timed out' : r.state === 'answered' && r.unread ? 'answered, unread' : r.state;
+  /** How long ago the run was spawned: `3m`, `1h`, `2d`; empty when the time is unreadable. */
+  const researchAge = (iso: string): string => {
+    const ms = now.value - new Date(iso).getTime();
+    if (Number.isNaN(ms)) return '';
+    const m = Math.max(0, Math.floor(ms / 60_000));
+    return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+  };
 
   /** The counts, in one list, so the template does not repeat a `v-if` per number. Each is dropped
    *  at zero rather than painted as `0 notes`: a row saying a task has none of something spends the
@@ -1687,6 +1699,34 @@
                 :class="ui.acIndex()"
                 :title="acSubtaskTitle(i, acChecks.get(i + 1)!.subtask!)"
                 >{{ acSubtaskLabel(acChecks.get(i + 1)!.subtask!) }}</span
+              >
+            </li>
+          </ul>
+        </CollapsibleSection>
+      </template>
+
+      <template v-if="props.task.research?.length">
+        <CollapsibleSection
+          :label="`Research (${props.task.research.length})`"
+          title="Read-only questions this task handed to research runs beside it: each run's question, state and age."
+        >
+          <ul :class="ui.acList()">
+            <li
+              v-for="r in props.task.research"
+              :key="r.id"
+              :class="ui.acItem()"
+            >
+              <span
+                :class="ui.acIndex()"
+                :title="`Research run ${r.id}: ${researchState(r)}.`"
+                >{{ researchState(r) }}</span
+              >
+              <span :class="ui.prose()">{{ r.question }}</span>
+              <span
+                v-if="researchAge(r.createdAt)"
+                :class="ui.acIndex()"
+                :title="`Spawned ${r.createdAt}`"
+                >{{ researchAge(r.createdAt) }}</span
               >
             </li>
           </ul>
