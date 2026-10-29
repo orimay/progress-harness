@@ -334,6 +334,7 @@ import {
   type WorkerClaim,
   workersElsewhere,
 } from './worker-registry.ts';
+import { loadHold, readLoad } from './load-gate.ts';
 import { recordedSession } from './worker-sessions.ts';
 
 /** The single webview board. Only one at a time; reusing a panel avoids a fresh Vue boot each open. */
@@ -4117,6 +4118,7 @@ function startTaskSupervisor(context: vscode.ExtensionContext, s: FolderSession)
     // because `in_progress` is a display of a hold and not a lock. The registry is the only store
     // that knows a process is on it, so the dispatch path is given it.
     liveWorkers: () => aliveClaims(),
+    loadHold: () => loadHold(readLoad(), aliveClaims()),
     spawn: async task => {
       const harness = buildHarnessContext(context, s);
       const assignment = harness?.assignments.task;

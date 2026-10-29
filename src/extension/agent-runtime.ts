@@ -43,6 +43,7 @@ import {
   type ContextReading,
   contextHookReply,
 } from './context-cap.ts';
+import { loadNote, readLoad } from './load-gate.ts';
 import { appendLogLine } from './log-file.ts';
 import {
   DESCENDANT_POLL_MS,
@@ -792,7 +793,23 @@ function watchRun(
   // A session born past the soft cap (system prompt, tools and brief alone) is measured from its
   // first reading: capping it on the absolute size would stop it before it could act at all.
   let caps: { soft: number; hard: number } | undefined;
+  let lastReading: ContextReading | undefined;
+  // MACHINE BUSY — see `load-gate.ts`. Read on every meter tick, metered run or not; the hook file
+  // is rewritten only when the note changes.
+  let busyNote: string | undefined;
+  const writeHook = () => {
+    try {
+      writeFileSync(join(run.dir, CONTEXT_HOOK_FILE), contextHookReply(lastReading, busyNote) ?? '');
+    } catch {
+      /* the run dir is gone: the run is ending */
+    }
+  };
   const meter = serial(async () => {
+    const note = loadNote(readLoad());
+    if ((note === undefined) !== (busyNote === undefined)) {
+      busyNote = note;
+      writeHook();
+    }
     if (!transcript) return;
     const text = transcriptCarry + (await transcript());
     const cut = text.lastIndexOf('\n') + 1;
@@ -822,15 +839,13 @@ function watchRun(
         : { soft: CONTEXT_SOFT_CAP, hard: CONTEXT_HARD_CAP };
     const { soft, hard } = caps;
     const reading: ContextReading = { tokens, soft, hard };
+    lastReading = reading;
     try {
       writeFileSync(join(run.dir, 'context.json'), JSON.stringify(reading));
-      writeFileSync(
-        join(run.dir, CONTEXT_HOOK_FILE),
-        contextHookReply(reading) ?? '',
-      );
     } catch {
       /* the run dir is gone: the run is ending */
     }
+    writeHook();
     const who = `worker ${run.role}${run.subject ? ` on ${run.subject}` : ''}`;
     if (tokens >= soft && !softLogged) {
       softLogged = true;

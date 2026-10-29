@@ -199,6 +199,11 @@ export interface TaskSupervisorDeps {
    * that does not wire it gets.
    */
   exclusiveHold?: () => null | { cmd: string };
+  /**
+   * THE MACHINE IS BUSY AND A TASK WORKER ALREADY RUNS ON IT (`load-gate.ts`): the lane holds its
+   * next spawn, a second CPU-heavy worker would only make every timing noise. Absent = never held.
+   */
+  loadHold?: () => null | { load: number; threshold: number; running: number };
   /** How often a lane held by such a window looks again. The window closes with no live event, so
    *  this is the only thing that ends the hold. */
   exclusiveRecheckMs?: number;
@@ -769,6 +774,16 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
         setState(
           TaskState.held,
           `holding the next spawn while an exclusive check runs in the project root (${held.cmd}) — a worker started now would edit the tree under it`,
+        );
+        lookAgainIn(recheckMs);
+        return;
+      }
+
+      const busy = deps.loadHold?.() ?? null;
+      if (busy) {
+        setState(
+          TaskState.held,
+          `holding the next spawn: machine busy (load ${busy.load.toFixed(0)}, over ${busy.threshold.toFixed(0)}) with ${busy.running} task worker(s) already running`,
         );
         lookAgainIn(recheckMs);
         return;

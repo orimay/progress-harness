@@ -34,11 +34,16 @@ export const CONTEXT_HOOK_FILE = 'context-hook.json';
  * What the worker's PostToolUse hook prints once the session is past the soft cap: the cap notice
  * as context after EVERY tool result. MEASURED 2026-09-26: of 48 sessions past the soft cap, 8 ever
  * saw the notice while it rode only on `guide step` replies — a worker deep in its task runs Bash,
- * not the tracker. Undefined under the soft cap.
+ * not the tracker. `extra` (the machine-busy note, `load-gate.ts`) rides the same reply, since the
+ * hook prints one file. Undefined when neither has anything to say.
  */
-export function contextHookReply(reading: ContextReading): string | undefined {
-  const text = capBannerText(reading);
-  if (!text) return undefined;
+export function contextHookReply(
+  reading: ContextReading | undefined,
+  extra?: string,
+): string | undefined {
+  const parts = [reading && capBannerText(reading), extra].filter(Boolean);
+  if (parts.length === 0) return undefined;
+  const text = parts.join('\n\n');
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text },
   });

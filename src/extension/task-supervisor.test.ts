@@ -255,6 +255,28 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     expect(String(task.id)).toBeTruthy();
   });
 
+  it('holds the next spawn while the machine is busy, and spawns once it is not', async () => {
+    await insertTask(db, { title: 'a task on a busy machine', summary: 'busy' }, NO_EMBED);
+    const rec = recorder();
+    let busy = true;
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      loadHold: () => (busy ? { load: 130, threshold: 15, running: 1 } : null),
+      exclusiveRecheckMs: 50,
+    });
+    sup.start();
+
+    await until(() => sup.state() === TaskState.held);
+    await settle(200);
+    expect(rec.seen).toHaveLength(0);
+    busy = false;
+    await until(() => rec.seen.length === 1);
+    expect(rec.seen).toHaveLength(1);
+
+    await sup.stop();
+  });
+
   it('hands the claim BACK when no worker could be started — a hold nobody holds is worse', async () => {
     const task = await insertTask(
       db,

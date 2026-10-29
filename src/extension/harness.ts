@@ -861,6 +861,11 @@ async function briefText(
     'Only verification and commit left, no criterion still open? Log progress "[done] <what is finished>", then finish instead of handing off; past cap complete refuses open criteria without it. ' +
     'Task stays in progress; fresh worker continues from your log. Below cap keep going — restart re-reads brief and code, costs more than it saves. ' +
     'Past hard cap harness stops run itself; unlogged = lost.';
+  // MACHINE BUSY — see `load-gate.ts`. USER, 2026-10-29: deferring to a quieter moment is not
+  // always an option, so the worker keeps working with what exists.
+  const busyRule =
+    'MACHINE BUSY: harness adds "⚠ MACHINE BUSY" note after each tool result while load is high — wall-clock timings then INVALID. ' +
+    'Keep working: compare CPU time or counts, repeat runs, report noise. Never defer, revert or drop change only because wall-time gain cannot be measured.';
   /**
    * PARK WHAT IS NOT YOURS. User message, 2026-09-25: agents find bugs, failing tests, leftovers
    * and improvements unrelated to their task, and those must become Claude messages the user
@@ -1104,6 +1109,7 @@ async function briefText(
             answerRule,
             noSubagentsRule,
             handoffRule,
+            busyRule,
             parkRule,
             imageRule,
             editRule,
@@ -1123,6 +1129,7 @@ async function briefText(
             answerRule,
             noSubagentsRule,
             handoffRule,
+            busyRule,
             parkRule,
             imageRule,
             editRule,
