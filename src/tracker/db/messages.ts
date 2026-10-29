@@ -1037,6 +1037,18 @@ export async function listFulfillmentReadyMessages(db: Surreal): Promise<Message
   return unaddressed.filter(u => u.pendingTasks.length === 0).map(u => u.message);
 }
 
+/**
+ * THE FULFILLMENT RULE, applied by the machine: a message whose linked tasks are all done (or
+ * all gone) is addressed — no triage worker is spent on the verdict. Idempotent; run on every
+ * task change and once at startup, which is also the backfill of old data. Returns how many
+ * messages it closed.
+ */
+export async function addressFulfilledMessages(db: Surreal): Promise<number> {
+  const ready = await listFulfillmentReadyMessages(db);
+  for (const m of ready) await markMessageAddressed(db, m.id);
+  return ready.length;
+}
+
 /** Every task whose `messages` array references `messageId`, oldest first — the reverse lookup
  * behind the fulfillment check's trigger and the `chain` page's message view. */
 export async function getTasksLinkingMessage(

@@ -112,12 +112,13 @@ describe('capture "followUpOf": a follow-up stays linked to the originating mess
   );
 
   it(
-    'without "followUpOf" the task links to nothing and the board reads all done',
+    'without "followUpOf" the task links to nothing and the message is addressed',
     () => {
       const { status, stdout } = step([capture({}), PROBE]);
       expect(status).toBe(0);
       expect(tasks(stdout).find(t => t.title === FOLLOW_UP)?.messages ?? []).toEqual([]);
-      expect(stdout).toContain('all tasks done');
+      // Origin done and nothing unfinished linked: the message is addressed by the machine.
+      expect(stdout).not.toContain('linked task unfinished');
     },
     TEST_TIMEOUT_MS,
   );

@@ -484,75 +484,59 @@ describe('triage supervisor — an event that lands mid-drain is not lost', () =
   });
 });
 
-describe('triage supervisor — a message waiting on its fulfillment verdict gets a worker too', () => {
+describe('triage supervisor — a message whose tasks are done is addressed by the machine', () => {
   const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 
-  /** A worker that gives the message its fulfillment verdict, as the triage page asks it to. */
-  function fulfiller(opts: { delayMs?: number } = {}) {
-    const seen: string[] = [];
-    let verdictIn = false;
-    const spawn = async (message: { id: unknown }): Promise<TriageSpawn> => {
-      seen.push(String(message.id));
-      await settle(opts.delayMs ?? 60);
-      await markMessageAddressed(db, message.id as never);
-      verdictIn = true;
-      return TriageSpawn.worked;
-    };
-    return {
-      spawn,
-      seen,
-      get verdictIn() {
-        return verdictIn;
-      },
-    };
+  async function addressedAt(id: unknown): Promise<unknown> {
+    const [rows] = await db.query<[{ addressed_at?: unknown }[]]>('SELECT addressed_at FROM $id', { id });
+    return rows?.[0]?.addressed_at;
   }
 
-  it('spawns for a triaged message whose linked work is all gone, and lets the worker finish', async () => {
+  async function untilAddressed(id: unknown): Promise<void> {
+    for (let i = 0; i < 200 && (await addressedAt(id)) === undefined; i++) await settle(25);
+  }
+
+  it('on startup closes an old message whose work is all gone, with no worker', async () => {
     const msg = await insertMessage(db, 'triaged long ago, never confirmed');
     await markMessageProcessed(db, msg.id);
-    const rec = fulfiller({ delayMs: 600 });
-    const stopped: string[] = [];
-
+    const seen: string[] = [];
     const sup = createTriageSupervisor({
       connect: () => Promise.resolve(db),
-      spawn: rec.spawn,
-      // Only a stop that lands BEFORE the verdict cuts the worker short.
-      stopWorker: m => {
-        if (!rec.verdictIn) stopped.push(String(m.id));
+      spawn: async m => {
+        seen.push(String(m.id));
+        return TriageSpawn.worked;
       },
     });
     sup.start();
-
-    await until(() => rec.seen.length === 1);
-    expect(rec.seen).toEqual([String(msg.id)]);
-    // A message landing mid-run must not read as "its message left the queue".
-    await insertMessage(db, 'a later message');
-    await until(() => rec.seen.length === 2 && sup.state() === TriageState.idle);
-    expect(stopped).toEqual([]);
-    expect(rec.seen[0]).toBe(String(msg.id));
+    await until(() => sup.state() === TriageState.idle);
+    await untilAddressed(msg.id);
+    expect(await addressedAt(msg.id)).toBeDefined();
+    expect(seen).toEqual([]);
     await sup.stop();
   });
 
-  it('spawns the moment the last linked task finishes, with no message write', async () => {
+  it('addresses the message the moment its last task is done, with no worker', async () => {
     const msg = await insertMessage(db, 'asks for one thing');
     await markMessageProcessed(db, msg.id);
-    const task = await insertTask(
-      db,
-      { title: 'the one thing', summary: 'the one thing' },
-      NO_EMBED,
-    );
-    await db.query("UPDATE $id SET messages = [$m]", { id: task.id, m: msg.id });
-    const rec = fulfiller();
-
-    const sup = createTriageSupervisor({ connect: () => Promise.resolve(db), spawn: rec.spawn });
+    const task = await insertTask(db, { title: 'the one thing', summary: 'the one thing' }, NO_EMBED);
+    await db.query('UPDATE $id SET messages = [$m]', { id: task.id, m: msg.id });
+    const seen: string[] = [];
+    const sup = createTriageSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: async m => {
+        seen.push(String(m.id));
+        return TriageSpawn.worked;
+      },
+    });
     sup.start();
     await until(() => sup.state() === TriageState.idle);
     await settle();
-    expect(rec.seen).toEqual([]);
+    expect(await addressedAt(msg.id)).toBeUndefined();
 
     await db.query("UPDATE $id SET state = 'done'", { id: task.id });
-    await until(() => rec.seen.length === 1);
-    expect(rec.seen).toEqual([String(msg.id)]);
+    await untilAddressed(msg.id);
+    expect(await addressedAt(msg.id)).toBeDefined();
+    expect(seen).toEqual([]);
     await sup.stop();
   });
 });

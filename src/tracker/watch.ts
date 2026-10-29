@@ -2,7 +2,6 @@ import type { Surreal, Uuid } from 'surrealdb';
 import type { MessageRecord, TaskRecord } from './db/schema.ts';
 import { isRetryableConflict } from './db/conflict.ts';
 import {
-  listFulfillmentReadyMessages,
   listUnprocessedMessages,
   requeueUntaskedMessages,
 } from './db/messages.ts';
@@ -95,8 +94,7 @@ export async function eligibleRow(
     await requeueUntaskedMessages(db);
     const unprocessed = await listUnprocessedMessages(db);
     if (unprocessed[0]) return unprocessed[0];
-    const fulfillmentReady = await listFulfillmentReadyMessages(db);
-    return fulfillmentReady[0] ?? null;
+    return null;
   }
   return nextLeaf(db);
 }

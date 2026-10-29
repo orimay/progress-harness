@@ -447,18 +447,11 @@ describe('readBoard: where each task came from', () => {
   });
 });
 
-describe('readBoard — a message waiting on its fulfillment verdict is message work on the board', () => {
-  it('counts it with the messages to triage, and drops it once addressed', async () => {
-    const waiting = await insertMessage(db, 'all its tasks are done');
-    await markMessageProcessed(db, waiting.id);
-    const pending = await insertMessage(db, 'its task is still open');
-    await markMessageProcessed(db, pending.id);
-    const task = await insertTask(db, { title: 'open one', summary: 'open one' }, NO_EMBED);
-    await db.query('UPDATE $id SET messages = [$m]', { id: task.id, m: pending.id });
+describe('readBoard — messages to triage counts only unprocessed messages', () => {
+  it('leaves a processed message with finished work out of the count', async () => {
+    const done = await insertMessage(db, 'all its tasks are done');
+    await markMessageProcessed(db, done.id);
     await insertMessage(db, 'not triaged yet');
-
-    expect((await readBoard(db)).unprocessed).toBe(2);
-    await markMessageAddressed(db, waiting.id);
     expect((await readBoard(db)).unprocessed).toBe(1);
   });
 });

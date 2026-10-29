@@ -82,9 +82,10 @@ import {
   type InboxMessageRow,
   inboxState,
   listClaudeMessages,
-  listFulfillmentReadyMessages,
+  addressFulfilledMessages,
   listHeldFindings,
   listParkedFindings,
+  listFulfillmentReadyMessages,
   listUnprocessedMessages,
   requeueUntaskedMessages,
   markMessageAddressed,
@@ -4412,7 +4413,10 @@ async function runInbox(db: Surreal, state: StepState): Promise<number> {
  * The selection itself is `db/messages.ts`'s `listFulfillmentReadyMessages`, shared with `watch`:
  * the router and the lane check must agree about what the triage lane owns, or the check reports
  * an empty queue for work the router would have served (task 71cd20ht71ytonzc71cp). */
-const fulfillmentReady = listFulfillmentReadyMessages;
+const fulfillmentReady = async (db: Surreal): Promise<MessageRecord[]> => {
+  await addressFulfilledMessages(db);
+  return [];
+};
 
 /**
  * What THIS message must be judged against: the AC board triage recorded on it. A message triaged
@@ -8055,13 +8059,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // Only THIS task's messages: the whole tracker's ready pool printed 60–272 lines of other tasks'
   // messages on every complete (msg:6iav0l36nwcfkw26nzki).
   const own = new Set((task.messages ?? []).map(m => m.toString()));
-  const ready = (await fulfillmentReady(db)).filter(m => own.has(m.id.toString()));
+  // The verdict is now the machine's: every linked task done = addressed (task n64iugj9uypwd6f2ijta).
+  const ready = (await listFulfillmentReadyMessages(db)).filter(m => own.has(m.id.toString()));
+  for (const m of ready) await markMessageAddressed(db, m.id);
   if (ready.length > 0) {
-    console.log(
-      `${ready.length} linked message(s) now fully covered — fulfillment verdict is triage's lane, not yours:`,
-    );
+    console.log(`${ready.length} linked message(s) now fully covered — marked addressed:`);
     for (const m of ready) console.log(`  msg:${shortId(m.id)}  ${clampNotice(m.text)}`);
-    console.log('Report that back; parent spawns triage lane to give verdict.');
     console.log('');
   }
   // STOP here — do NOT route onward. A finishing worker reads its own tool output as instruction,

@@ -40,7 +40,7 @@
 import type { Surreal } from 'surrealdb';
 import type { MessageRecord } from '../tracker/db/schema.ts';
 import {
-  listFulfillmentReadyMessages,
+  addressFulfilledMessages,
   listUnprocessedMessages,
   releaseTriageCheckout,
   requeueUntaskedMessages,
@@ -132,14 +132,13 @@ export interface TriageSupervisor {
 }
 
 /**
- * The lane's whole queue: unprocessed messages, else ones waiting on their fulfillment verdict —
- * the same order the triage page serves them in. Reading only the first half left a message whose
- * tasks were all done with no worker, ever (core/client, 2026-10-28). A task finishing is what
- * makes a message ready, so the lane watches `task` as well as `message`.
+ * The lane's whole queue: unprocessed messages only. A message whose tasks are all done is
+ * addressed here by the machine (no verdict worker) — this runs at startup (the backfill) and on
+ * every task change, since the lane watches `task` as well as `message`.
  */
 async function messageWork(db: Surreal): Promise<MessageRecord[]> {
-  const unprocessed = await listUnprocessedMessages(db);
-  return unprocessed.length > 0 ? unprocessed : listFulfillmentReadyMessages(db);
+  await addressFulfilledMessages(db);
+  return listUnprocessedMessages(db);
 }
 
 export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSupervisor {
@@ -202,11 +201,7 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     const running = inFlight;
     if (!running || signalled === String(running.id)) return;
     // Held to the half it was served from: a message landing mid-verdict empties neither.
-    const waiting = await (
-      running.processed_at === undefined
-        ? listUnprocessedMessages(db)
-        : listFulfillmentReadyMessages(db)
-    ).catch(() => undefined);
+    const waiting = await listUnprocessedMessages(db).catch(() => undefined);
     if (!waiting || waiting.some(m => String(m.id) === String(running.id))) return;
     // Re-checked after the read: a burst of live events runs this concurrently.
     if (inFlight !== running || signalled === String(running.id)) return;
