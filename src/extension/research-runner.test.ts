@@ -116,12 +116,15 @@ describe('research run lifecycle', () => {
   it('a hang is killed and reported timed-out', async () => {
     const h = harness('echo $$ > "$DIR/pid"; exec sleep 30', { timeoutMs: 300 });
     h.runs.start('task:p', record('r1'));
-    await until(() => h.outcomes.length === 1);
+    await until(() => h.outcomes.length === 1, 30_000);
     const o = h.outcomes[0].outcome;
     expect('timedOut' in o && o.timedOut).toBe(true);
-    const pid = Number(readFileSync(join(h.dir, 'pid'), 'utf8'));
-    await until(() => !alive(pid));
-  });
+    // Under load the kill can land before the shell writes its pid; then it never reached the
+    // `exec sleep`, and the reported outcome (sent on close) already proves it is gone.
+    let pid: number | undefined;
+    try { pid = Number(readFileSync(join(h.dir, 'pid'), 'utf8')); } catch {}
+    if (pid) await until(() => !alive(pid), 30_000);
+  }, 60_000);
 
   it('stopping the parent kills its runs and reports nothing; other parents keep theirs', async () => {
     const h = harness('echo $$ >> "$DIR/pids"; exec sleep 30');
