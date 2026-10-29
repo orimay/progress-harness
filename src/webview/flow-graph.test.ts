@@ -238,6 +238,37 @@ describe('where a task is standing', () => {
     expect(nodes.find(n => n.id === 'unprocessed')?.data.tasks).toEqual([]);
     expect(nodes.find(n => n.id === 'blocked')?.data.tasks.map(t => t.id)).toEqual(['b']);
   });
+
+  // USER REPORT, 2026-10-28: the task lane showed 2 tasks Being worked on; one lane works one task.
+  describe('one task per lane at Being worked on', () => {
+    const two = [task({ id: 'x', state: 'in_progress' }), task({ id: 'y', state: 'in_progress' })];
+    const at = (board: BoardSnapshot, key: string) =>
+      flowNodes(board, WIDE).find(n => n.id === key)?.data;
+
+    it('shows only the task the live worker holds; the other at Ready', () => {
+      const worker = { ...agent('task', true), taskId: 'y' };
+      const board = boardWith({ tasks: two, agents: [worker] });
+      expect(at(board, 'active')?.tasks.map(t => t.id)).toEqual(['y']);
+      expect(at(board, 'active')?.count).toBe(1);
+      expect(at(board, 'open')?.tasks.map(t => t.id)).toEqual(['x']);
+    });
+
+    it('shows at most one when no worker names its task', () => {
+      const board = boardWith({ tasks: two });
+      expect(at(board, 'active')?.tasks).toHaveLength(1);
+      expect(at(board, 'open')?.tasks).toHaveLength(1);
+    });
+
+    it('ignores a dead worker and a non-task lane claiming a task', () => {
+      const agents = [{ ...agent('task', false), taskId: 'x' }, { ...agent('validate', true), taskId: 'x' }];
+      const board = boardWith({ tasks: two, agents });
+      expect(at(board, 'active')?.tasks.map(t => t.id)).toEqual(['x']);
+    });
+
+    it('keeps a single in-progress task at Being worked on', () => {
+      expect(at(boardWith({ tasks: [two[0]] }), 'active')?.tasks.map(t => t.id)).toEqual(['x']);
+    });
+  });
 });
 
 describe('the arrows', () => {

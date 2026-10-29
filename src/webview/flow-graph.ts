@@ -557,11 +557,27 @@ function workersAt(stop: FlowStop, agents: readonly BoardAgent[]): number {
   return agents.filter(a => a.alive && a.role === stop.lane).length;
 }
 
+/**
+ * USER REPORT, 2026-10-28: "task lane shows 2 tasks Being worked on". One lane works one task, but
+ * a leftover `in_progress` row (a reaped holder, another window's run) still reads `in_progress`.
+ * The stop holds the task a live task worker names; with no such claim, the first one. Every other
+ * `in_progress` row is held by nobody, so it stands at Ready: the lane resumes it from there.
+ */
+function placeTasks(tasks: readonly BoardTask[], agents: readonly BoardAgent[]): BoardTask[] {
+  const claimed = new Set(agents.filter(a => a.alive && a.role === 'task' && a.taskId).map(a => a.taskId));
+  const working = tasks.filter(t => stopOfTask(t) === 'active');
+  const keep = working.find(t => claimed.has(t.id)) ?? working[0];
+  return tasks.map(t =>
+    stopOfTask(t) === 'active' && t !== keep ? { ...t, state: 'open', stateRaw: 'open' } : t,
+  );
+}
+
 export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode[] {
+  const placed = placeTasks(snapshot.tasks ?? [], snapshot.agents ?? []);
   const triageWorkers = (snapshot.agents ?? []).filter(a => a.alive && a.role === 'triage').length;
   return FLOW_STOPS.map(stop => {
     const workers = workersAt(stop, snapshot.agents ?? []);
-    const tasks = stop.holds === 'tasks' ? tasksAtStop(snapshot.tasks ?? [], stop.key) : [];
+    const tasks = stop.holds === 'tasks' ? tasksAtStop(placed, stop.key) : [];
     const count =
       stop.key === 'triaging'
         ? triagingCount(snapshot.counts, workers)
