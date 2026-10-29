@@ -856,7 +856,7 @@ async function briefText(
     'LOG EACH [finding] AND [decision] THE MOMENT YOU HAVE IT — log is ALL successor gets. ' +
     'HAND OFF ONLY AT CONTEXT CAP. Past it harness adds "⚠ CONTEXT CAP" note after each tool result — expected, act on it: ' +
     'finish current thought, log it, then ONE call {"page":"handoff","task":"<id>","text":"<exact next step>","files":["<path>:<from>-<to>"]} and return ("files" = what you already read). ' +
-    'Only verification and commit left? Finish them instead of handing off. ' +
+    'Only verification and commit left, no criterion still open? Log progress "[done] <what is finished>", then finish instead of handing off; past cap complete refuses open criteria without it. ' +
     'Task stays in progress; fresh worker continues from your log. Below cap keep going — restart re-reads brief and code, costs more than it saves. ' +
     'Past hard cap harness stops run itself; unlogged = lost.';
   /**

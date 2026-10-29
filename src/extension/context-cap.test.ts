@@ -82,7 +82,7 @@ describe('the tracker says so once the session is past the soft cap', () => {
 
   it('lets a worker with only verification and commit left finish instead of handing off', () => {
     const banner = contextCapBanner(file(112_400));
-    expect(banner).toContain('ONLY VERIFICATION AND COMMIT LEFT (build, tests, commit, complete)? Do NOT hand off: finish them now.');
+    expect(banner).toContain('ONLY VERIFICATION AND COMMIT LEFT (build, tests, commit, complete) and no criterion still open? Do NOT hand off');
     expect(banner).toContain('"files":["<path>:<from>-<to>", ...]');
   });
 });

@@ -281,6 +281,7 @@ import { acProof, correctedCheck } from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
+import { contextCapBanner } from './context-cap.ts';
 import { hiddenLogLine, usefulLog } from '../shared/log-noise.ts';
 
 /**
@@ -7199,6 +7200,25 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       `Answer first: {"page":"answer","task":"${sid}","question":"<id shown in questions block>","answer":"<their words>"}.`,
       `Wrong task? Move it, never delete it: {"page":"question","task":"${sid}","question":"<id>","move_to":"<the task it is really about>"}.`,
     );
+  }
+  // Past the context cap, an open criterion is unfinished work, not "verification left": hand off
+  // unless the last progress entry says `[done]`. Measured on b8obtg89j17ph375b3ad: capped at
+  // 22:14, completed at 22:22 with 9 of 10 specs unfixed. A validator is not the builder; exempt.
+  if (task.state !== 'validating' && contextCapBanner()) {
+    const recorded = new Set((task.ac_checks ?? []).map(c => c.ac));
+    const open = taskCriteria(task)
+      .map((_, i) => i + 1)
+      .filter(n => !recorded.has(n));
+    const last = (task.work_log ?? []).at(-1) ?? '';
+    if (open.length > 0 && !last.includes('[done]')) {
+      return promptError(
+        { page: 'complete', task: sid },
+        `${sid} is past context cap with criteria ${open.join(', ')} still open — finishing now would close unfinished work.`,
+        `Hand off: {"page":"progress","task":"${sid}","text":"<what you did and found>"}, then ONE {"page":"handoff","task":"${sid}","text":"<exact next step>","files":["<path>:<from>-<to>"]}, and return.\n` +
+          `Work really done and only complete left? Log it first: {"page":"progress","task":"${sid}","text":"[done] <what is finished, what shows it>"}, then re-send complete.`,
+        '{"help":"handoff"} = continue in fresh session.',
+      );
+    }
   }
   const followUp = openUserFollowUp(task);
   if (followUp) {

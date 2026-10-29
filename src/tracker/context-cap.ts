@@ -32,7 +32,8 @@ export function capBannerText(reading: {
   return [
     `⚠ CONTEXT CAP (from harness that runs you) — this session is at ${k(tokens)} tokens, past its ${k(soft)} cap.`,
     'This is COST cap, not your context window: every turn re-reads whole session, and account pays for all of it.',
-    'ONLY VERIFICATION AND COMMIT LEFT (build, tests, commit, complete)? Do NOT hand off: finish them now.',
+    'ONLY VERIFICATION AND COMMIT LEFT (build, tests, commit, complete) and no criterion still open? Do NOT hand off: log progress "[done] <what is finished>", finish them now.',
+    'Criterion still unfixed = work, not verification: hand off. complete refuses open criteria past cap without that [done] entry.',
     'Successor would re-read same files only to run them; handoffs at that step loop.',
     'Anything else left: finish ONLY thought you are on — seconds of work, not new direction. Then:',
     '  1. progress: what you did and found since your last entry, [finding]/[decision] included.',
