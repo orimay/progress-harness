@@ -6,6 +6,7 @@ import type {
   ContextRecord,
   MessageAcMet,
   MessageRecord,
+  ResearchRecord,
   TaskQuestion,
   TaskRecord,
   TaskState,
@@ -420,6 +421,14 @@ type ContextView = (typeof ContextView)[keyof typeof ContextView];
 
 /** Everything a step request may carry. */
 interface StepState {
+  /** `research` only: skills the parent teaches the research run. */
+  skills?: string[];
+  /** `research` only: one record's id, to read it or record its outcome. */
+  id?: string;
+  /** `research` only, with `id`: the run failed, and why. */
+  failed?: string;
+  /** `research` only, with `failed`: the failure was a timeout. */
+  timedOut?: boolean;
   page?: string;
   message?: string;
   /** `revise` only: DEPRECATED alias for `body` (see `runRevise`). Kept so existing callers do
@@ -917,6 +926,10 @@ const StepSchema = Type.Object(
     on: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())])),
     until: Type.Optional(Type.String()),
     next: Type.Optional(Type.String()),
+    skills: Type.Optional(Type.Array(Type.String())),
+    id: Type.Optional(Type.String()),
+    failed: Type.Optional(Type.String()),
+    timedOut: Type.Optional(Type.Boolean()),
     position: Type.Optional(Type.Integer()),
     folder: Type.Optional(Type.String()),
     parent: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -1401,6 +1414,7 @@ const PAGE_FIELDS = {
   'moment': ['task', 'at'],
   'lane-rules': ['role'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
+  'research': ['task', 'question', 'context', 'skills', 'id', 'answer', 'failed', 'timedOut'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
   'inbox': ['edit', 'text', 'takeover', 'release', 'delete', 'confirm', 'fromUser'],
@@ -7963,6 +7977,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     ...(task.pending_review ? { pending_review: undefined } : {}),
   });
   const { unblocked, expiring } = await completeTask(db, task.id, { allowOpenChildren: disclaimsSubtree });
+  const unreadResearch = (task.research ?? []).filter(r => r.state === 'answered' && !r.read);
+  if (unreadResearch.length > 0) {
+    console.log(
+      `⚠ unread research answer(s): ${unreadResearch.map(r => r.id).join(', ')} — read with {"page":"research","task":"${shortId(task.id)}","id":"<id>"}.`,
+    );
+  }
   const reloadAsk =
     userEffect?.kind === 'reload'
       ? `Reload Window to see it (Developer: Reload Window) — ${userEffect.text}`
@@ -11366,6 +11386,114 @@ function sameNextStep(a: string, b: string): boolean {
   if (x.size === 0 || y.size === 0) return false;
   const shared = [...x].filter(w => y.has(w)).length;
   return shared / (x.size + y.size - shared) >= 0.6;
+}
+
+const RESEARCH_PER_TASK = 3;
+const RESEARCH_PER_RUN = 5;
+const RESEARCH_GLOBAL = 6;
+
+const researchLine = (r: ResearchRecord): string =>
+  `  ${r.id} [${r.state}${r.state === 'answered' && !r.read ? ', unread' : ''}] ${r.question}`;
+
+/**
+ * `research` — a task spawns research records answered beside it, seeing only the context and
+ * skills handed over. Records live on the task row (`TaskRecord.research`), so nothing that walks
+ * tasks sees them. Without `question`/`id` it lists them.
+ */
+async function runResearch(db: Surreal, state: StepState): Promise<number> {
+  const usage =
+    'Send: {"page":"research","task":"<id>","question":"<what to find out>","context":"<all it needs>","skills":["<name>"]}';
+  const { task, error } = await resolveTask(db, state.task);
+  if (!task) return promptError({ page: 'research' }, error ?? 'task not found.', usage, '{"help":"research"}');
+  const sid = shortId(task.id);
+  const records = task.research ?? [];
+
+  if (state.id) {
+    const at = records.findIndex(r => r.id === state.id);
+    if (at < 0) return promptError({ page: 'research', task: sid }, `no research ${state.id} on ${sid}.`, usage);
+    const r = records[at];
+    let next: ResearchRecord = r;
+    if (state.answer?.trim() || state.failed?.trim()) {
+      if (r.state !== 'running') {
+        return promptError({ page: 'research', task: sid }, `research ${r.id} is ${r.state}, not running.`, usage);
+      }
+      next = state.answer?.trim()
+        ? { ...r, state: 'answered', answer: state.answer.trim() }
+        : { ...r, state: state.timedOut ? 'timed-out' : 'failed', answer: state.failed!.trim() };
+      console.log(`✓ research ${r.id} is ${next.state}.`);
+    } else {
+      if (r.state !== 'running') next = { ...r, read: true };
+      console.log(`research ${r.id} [${r.state}] on ${sid}`);
+      console.log(`  question: ${r.question}`);
+      console.log(`  context: ${r.context}`);
+      console.log(`  skills: ${r.skills.length ? r.skills.join(', ') : 'none'}`);
+      if (r.answer) console.log(`  ${r.state === 'answered' ? 'answer' : 'reason'}: ${r.answer}`);
+    }
+    if (next !== r) await updateTaskFields(db, task.id, { research: records.map((x, i) => (i === at ? next : x)) });
+    return 0;
+  }
+
+  if (!state.question?.trim()) {
+    if (state.context !== undefined || state.skills !== undefined) {
+      return promptError({ page: 'research', task: sid }, '"question" is missing.', usage);
+    }
+    console.log(`${records.length} research record(s) on ${sid}`);
+    for (const r of records) console.log(researchLine(r));
+    return 0;
+  }
+
+  const question = state.question.trim();
+  const norm = (q: string) => q.trim().toLowerCase();
+  const same = records.find(r => r.state === 'running' && norm(r.question) === norm(question));
+  if (same) {
+    console.log(`research ${same.id} is already running on ${sid} for this question; no second one.`);
+    return 0;
+  }
+  if (task.state !== 'in_progress') {
+    return promptError({ page: 'research', task: sid }, `${sid} is ${task.state}; only an in-progress task spawns research.`, usage);
+  }
+  const running = records.filter(r => r.state === 'running').length;
+  if (running >= RESEARCH_PER_TASK) {
+    return promptError(
+      { page: 'research', task: sid },
+      `${sid} already has ${RESEARCH_PER_TASK} running research records; read one back or wait for an answer first.`,
+      usage,
+    );
+  }
+  const runStart = task.started_at ? msOf(task.started_at) : 0;
+  if (records.filter(r => Date.parse(r.created_at) >= runStart).length >= RESEARCH_PER_RUN) {
+    return promptError(
+      { page: 'research', task: sid },
+      `${sid} spawned ${RESEARCH_PER_RUN} research records this run, the most one run may; do the rest yourself.`,
+      usage,
+    );
+  }
+  const [rows] = await db.query<[{ research?: ResearchRecord[] }[]]>(
+    'SELECT research FROM task WHERE research != NONE',
+  );
+  const globalRunning = (rows ?? []).flatMap(t => t.research ?? []).filter(r => r.state === 'running').length;
+  if (globalRunning >= RESEARCH_GLOBAL) {
+    return promptError(
+      { page: 'research', task: sid },
+      `${RESEARCH_GLOBAL} research records already running tracker-wide; do it yourself or wait.`,
+      usage,
+    );
+  }
+  let id: string;
+  do id = `r${Math.random().toString(36).slice(2, 8)}`;
+  while (records.some(r => r.id === id));
+  const record: ResearchRecord = {
+    id,
+    question,
+    context: state.context?.trim() ?? '',
+    skills: (state.skills ?? []).filter(s => typeof s === 'string' && s.trim()).map(s => s.trim()),
+    state: 'running',
+    read: false,
+    created_at: new Date().toISOString(),
+  };
+  await updateTaskFields(db, task.id, { research: [...records, record] });
+  console.log(`✓ research ${id} running on ${sid}. Keep working; read it later with {"page":"research","task":"${sid}","id":"${id}"}.`);
+  return 0;
 }
 
 /**
@@ -15999,6 +16127,17 @@ const HELP_TOPICS: Record<string, string> = {
     'JSON\n' +
     '"clear": true resumes deferred task at once (user\'s or host\'s call).',
 
+  'research':
+    'RESEARCH RUN BESIDE YOUR TASK. Question answered in parallel while you keep working. It sees\n' +
+    'ONLY "context" you hand it, plus "skills" you name — no standing rules, no task brief.\n' +
+    'Never served as task, never blocks complete. Caps: 3 running per task, 5 per run, 6 tracker-wide.\n' +
+    'Same question still running on same task → existing record back, no second one.\n' +
+    'Spawn: {"page":"research","task":"<id>","question":"<what to find out>","context":"<all it needs>","skills":["<name>"]}\n' +
+    'List: {"page":"research","task":"<id>"}  ·  Read one (marks it read): add "id":"<rid>".\n' +
+    'Record outcome (runner side): "id" + "answer", or "id" + "failed":"<why>" (+ "timedOut":true).\n' +
+    'Read every answered record before complete — complete warns about unread ones. Running records\n' +
+    'turn abandoned when your task completes or stops.',
+
   'park':
     'File something you found that is NOT your task\'s work — bug, failing test, uncommitted\n' +
     'leftovers, improvement — as Claude message, instead of fixing it inside wrong task\n' +
@@ -16685,6 +16824,7 @@ function runHelp(state: StepState): number {
       ['moment', 'Read-only: user rules for task start, progress log, task end (their pages print them)'],
       ['lane-rules', 'Read-only: rules every run of one lane reads alike (harness puts them in its system prompt)'],
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
+      ['research', 'Spawn research run beside your task (only context you hand it), read its answer'],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
       ['context', 'Read shared context table (find finding by its words)'],
@@ -17410,6 +17550,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'moment': runMoment,
   'lane-rules': runLaneRules,
   'defer': runDefer,
+  'research': runResearch,
   'ac': runAc,
   'revise': runRevise,
   'delete': runDelete,

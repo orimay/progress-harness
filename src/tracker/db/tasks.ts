@@ -4753,6 +4753,11 @@ export async function setTaskState(
   } else if (before.state === 'in_progress') {
     // Leaving in-progress — the run is over; the stamp must not outlive it.
     setClauses.push('started_at = NONE');
+    // Research the run spawned has nobody left to read it.
+    if (before.research?.some(r => r.state === 'running')) {
+      setClauses.push('research = $research');
+      params.research = before.research.map(r => (r.state === 'running' ? { ...r, state: 'abandoned' } : r));
+    }
   }
   if (state === 'done' && before.priority !== undefined) {
     // Lift the mark on completion — see the doc comment above.

@@ -574,6 +574,13 @@ export interface TaskRecord {
    */
   ac_checks?: PersistedAcCheck[];
   /**
+   * Research records this task spawned via the `research` page: questions answered beside the
+   * task, with only the context and skills the task handed over. Stored on the parent, never as
+   * child rows, so the router, pending-children count and `complete` gate never see them. Running
+   * ones turn `abandoned` when the task leaves in-progress (see `setTaskState`).
+   */
+  research?: ResearchRecord[];
+  /**
    * The VALIDATOR's own per-AC records, written by the `ac` page while the task is `validating`
    * (USER, 2026-10-14: a validator restarted, say on another model, must not start over). Kept
    * apart from `ac_checks`, which hold the builder's claims and never seed a verdict. Seed the
@@ -582,6 +589,23 @@ export interface TaskRecord {
    * rework may break what was checked.
    */
   validated_acs?: PersistedAcCheck[];
+}
+
+export type ResearchState = 'running' | 'answered' | 'failed' | 'timed-out' | 'abandoned';
+
+/** One research record on a task (`TaskRecord.research`). `id` is short, unique within the task. */
+export interface ResearchRecord {
+  id: string;
+  question: string;
+  context: string;
+  skills: string[];
+  state: ResearchState;
+  /** The answer, or why it failed / timed out. */
+  answer?: string;
+  /** The parent read the finished record back; `complete` warns about answered ones still unread. */
+  read: boolean;
+  /** ISO time of the spawn; counts it against the parent's current run. */
+  created_at: string;
 }
 
 /**
@@ -1157,6 +1181,15 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].result   ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].judgement ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].subtask  ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS research      ON task TYPE option<array<object>>; -- research records the task spawned (see TaskRecord.research)
+  DEFINE FIELD IF NOT EXISTS research[*].id       ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS research[*].question ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS research[*].context  ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS research[*].skills   ON task TYPE array<string>;
+  DEFINE FIELD IF NOT EXISTS research[*].state    ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS research[*].answer   ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS research[*].read     ON task TYPE bool;
+  DEFINE FIELD IF NOT EXISTS research[*].created_at ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS validated_acs ON task TYPE option<array<object>>; -- the validator's own per-AC records (see TaskRecord.validated_acs)
   DEFINE FIELD IF NOT EXISTS validated_acs[*].ac      ON task TYPE number;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].checked ON task TYPE string;
