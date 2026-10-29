@@ -252,6 +252,9 @@ const FROZEN_JUDGE_MS = 5_400_000;
  */
 const HARD_WEDGE_MS = 5_400_000;
 
+/** Pages that mean a worker is WORKING a task, which a triage run never does. */
+const TASK_WORK_PAGES = new Set(['start', 'work', 'progress', 'complete', 'handoff']);
+
 /** How often a `wait` says to look again by default. */
 const RECHECK_MS = 300_000;
 
@@ -382,6 +385,19 @@ export function heuristicVerdict(
   facts: SilenceFacts,
 ): null | SupervisorVerdict {
   const { descendants, quietMs, steps } = facts;
+  // A TRIAGE run that started working a task is in the wrong lane, whatever its process table says:
+  // busy children there are task work, not triage (msg i0oeepcyyew4ej7pw2ku — judged at 30 min and
+  // told to wait, it ran an hour). `release`, not `stop`: the message goes back to triage, and the
+  // task it strayed into is not frozen with a question about a run that was never its own.
+  if (facts.role === 'triage') {
+    const strayed = steps.find(s => s.task?.startsWith('task:') && TASK_WORK_PAGES.has(s.page ?? ''));
+    if (strayed) {
+      return {
+        action: 'release',
+        reason: `triage run is doing task work (${strayed.page} on ${strayed.task}) — ended, its message goes back to triage`,
+      };
+    }
+  }
   // A run past its length bound is the judge's to read: busy children or a fresh step say nothing
   // about a loop.
   if (facts.overrunMs !== undefined) return null;

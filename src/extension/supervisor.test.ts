@@ -1054,3 +1054,41 @@ describe('the judge is told to be brief', () => {
     }
   });
 });
+
+describe('a triage run doing task work', () => {
+  const triage = (steps: { page?: string; task?: string; at: string }[], over = {}) =>
+    factsOf({ role: 'triage', subject: 'msg:m', taskView: undefined, steps, quietMs: 1_800_000, ...over });
+
+  it('is ended, even with busy children under it', async () => {
+    const facts = triage(
+      [
+        { page: undefined, at: 't0' },
+        { page: 'start', task: 'task:x', at: 't1' },
+        { page: 'progress', task: 'task:x', at: 't2' },
+      ],
+      { descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '0:09.00' }] },
+    );
+    const verdict = await superviseSilence(facts, { judge: async () => '{"action":"wait","reason":"busy"}' });
+    expect(verdict.action).not.toBe('wait');
+    expect(verdict.reason).toContain('task:x');
+  });
+
+  it('is left alone while it only triages', () => {
+    const verdict = heuristicVerdict(
+      triage([{ page: 'triage', at: 't1' }, { page: 'capture', task: 'task:new', at: 't2' }], {
+        descendants: [{ pid: 2, command: 'rg -n x', busy: true, cpu: '0:01.00' }],
+      }),
+    );
+    expect(verdict?.action).toBe('wait');
+  });
+
+  it('is never a task lane rule', () => {
+    const verdict = heuristicVerdict(
+      factsOf({
+        steps: [{ page: 'start', task: 'task:a', at: 't1' }],
+        descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '0:09.00' }],
+      }),
+    );
+    expect(verdict?.action).toBe('wait');
+  });
+});
