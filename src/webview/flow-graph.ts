@@ -583,7 +583,8 @@ export function flowNodes(snapshot: BoardSnapshot, layout: FlowLayout): FlowNode
         ? triagingCount(snapshot.counts, workers)
         : stop.key === 'unprocessed'
           ? waitingCount(snapshot.counts, triageWorkers)
-          : stop.holds === 'tasks'
+          : // The board lists live tasks only, so a finished one is almost never on the list.
+            stop.holds === 'tasks' && stop.key !== 'doneSession'
             ? listedCount(countAt(snapshot.counts, stop.key), tasks.length)
             : countAt(snapshot.counts, stop.key);
     return {

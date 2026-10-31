@@ -540,10 +540,17 @@ describe('stop counts match the tasks listed', () => {
     const counts = { ...EMPTY_BOARD.counts, open: 7, blocked: 0, parked: 3, active: 0, validating: 0, remaining: 2 };
     const board = boardWith({ tasks, counts });
     const nodes = flowNodes(board, WIDE).filter(n => n.data.stop.holds === 'tasks');
-    for (const n of nodes) expect(n.data.count, n.id).toBe(n.data.tasks.length);
+    for (const n of nodes.filter(n => n.id !== 'doneSession')) expect(n.data.count, n.id).toBe(n.data.tasks.length);
     const live = nodes.filter(n => n.id !== 'doneSession').reduce((s, n) => s + (n.data.count ?? 0), 0);
     expect(live).toBe(5);
     expect(flowRemaining(counts, tasks)).toBe(5);
+  });
+
+  it('counts tasks finished this session though the board lists no finished task', () => {
+    // USER REPORT, 2026-11-01: ~100 tasks finished in one open window, "Finished here" stayed 0.
+    // The board lists only live tasks, so a count taken off the list is always 0 here.
+    const board = boardWith({ tasks: [], counts: { ...EMPTY_BOARD.counts, doneSession: 82 } });
+    expect(flowNodes(board, WIDE).find(n => n.id === 'doneSession')?.data.count).toBe(82);
   });
 
   it('keeps "not read" when the tracker sent nothing and no tasks crossed', () => {
