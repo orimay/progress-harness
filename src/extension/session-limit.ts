@@ -100,6 +100,9 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp; opensLine?: true; claudeOnl
   // brief whose attachment description, indented under `att:b1h7`, quoted `You've hit your weekly
   // limit · resets Oct 10 at 12am`, and OC plus its whole fallback chain held on the quote.
   { kind: 'session', re: /\byou(?:'|’)?ve hit your session limit\b/i, opensLine: true, claudeOnly: true },
+  // MEASURED 2026-10-29 (a workspace `.guide/harness.log`): `You've hit your 5-hour limit · resets 7pm` —
+  // unread, 21 tasks each got two dead runs and a parked question.
+  { kind: 'session', re: /\byou(?:'|’)?ve hit your \d{1,2}-hour limit\b/i, opensLine: true, claudeOnly: true },
   { kind: 'weekly', re: /\byou(?:'|’)?ve hit your weekly limit\b/i, opensLine: true, claudeOnly: true },
   { kind: 'monthly', re: /\byou(?:'|’)?ve hit your monthly limit\b/i, opensLine: true, claudeOnly: true },
   { kind: 'fast', re: /\byou(?:'|’)?ve hit your fast limit\b/i, opensLine: true, claudeOnly: true },

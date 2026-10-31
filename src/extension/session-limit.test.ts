@@ -72,6 +72,11 @@ describe('detectSessionLimit', () => {
     expect(detectSessionLimit("You've hit your weekly limit")?.kind).toBe('weekly');
     expect(detectSessionLimit('Claude usage limit reached')?.kind).toBe('usage');
     expect(detectSessionLimit('5-hour limit reached, resets at 3pm')?.kind).toBe('usage');
+    // MEASURED 2026-10-29, a workspace `.guide/harness.log`: the cap line the CLI printed.
+    const fiveHour = detectSessionLimit("prose\nYou've hit your 5-hour limit · resets 7pm (Europe/Amsterdam)\n");
+    expect(fiveHour?.kind).toBe('session');
+    expect(fiveHour?.resetLabel).toBe('7pm (Europe/Amsterdam)');
+    expect(detectSessionLimit("the docs say you've hit your 5-hour limit")).toBeUndefined();
   });
 
   it('reads the API-level error, which is what opencode prints through', () => {
