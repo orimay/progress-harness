@@ -245,6 +245,21 @@ describe('limitInStdout', () => {
     );
   });
 
+  // THE "LAUNCHER EXITS CODE 1 AFTER ~2s" REPORT WAS THIS. MEASURED 2026-10-29 16:20:41 and
+  // 16:20:52 (`.guide/harness.log.1`): two task runs on 6efkid76v1kc2qcnh3r9 exited 1 within
+  // seconds, no `guide step` call, stderr holding only claude's settings warning — and every claude
+  // call that minute answered `You've hit your 5-hour limit`. Not a launcher fault and not
+  // opencode's server error: the account was capped, and the 5-hour form was not read as a cap, so
+  // the runs went to the judge as "exited with code 1" and the task was parked.
+  it('reads a capped claude worker that exits code 1 with the 5-hour sentence as its output', () => {
+    const limit = limitInStdout("You've hit your 5-hour limit · resets 7pm (Europe/Amsterdam)\n", {
+      backend: 'claude',
+      code: 1,
+    });
+    expect(limit?.kind).toBe('session');
+    expect(limit?.resetLabel).toBe('7pm (Europe/Amsterdam)');
+  });
+
   it('still reads opencode output whole', () => {
     expect(
       limitInStdout('starting\nAI_APICallError: Rate limit exceeded', { backend: 'opencode', code: 0 })
