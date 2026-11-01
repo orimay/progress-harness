@@ -2688,6 +2688,29 @@ async function refuseUnfiledGuidance(
 }
 
 /**
+ * A MESSAGE THAT OWES A TASK cannot close as zero work (task hzyvknei8sxb010xpy0s). Two shapes:
+ * an explicit "file / create / log a task" ask, and a rule that only points at another task's
+ * rules — msg:f0lmx5mag7j8gmyoawz8 and msg:fv3ar477w3q892szba5c ("all the rules of task:<id> must
+ * become mandatory") were closed as standing rules with no task, though the prompt already said a
+ * rule needing change is also work, and the user had to re-ask until one was filed.
+ */
+function refuseOwedTask(message: MessageRecord, echo: Record<string, unknown>): number | undefined {
+  const text = message.text;
+  const asksForTask = /\b(file|create|log|open|add|make)\s+(a|an|the|new|one)?\s*(new\s+)?(bug\s+)?task\b/i.test(text);
+  const pointsAtTaskRules = /\brules?\s+(of|from|in)\s+task:\w+/i.test(text);
+  if (!asksForTask && !pointsAtTaskRules) return undefined;
+  const msgSid = shortId(message.id);
+  return promptError(
+    echo,
+    asksForTask
+      ? `msg:${msgSid} asks for a task — it cannot close as zero work; message stays open.`
+      : `msg:${msgSid} asks for a task — its rule only points at another task's rules, so agents cannot follow it until that work is done; message stays open.`,
+    `File the task it asks for: {"page":"triage","message":"${msgSid}","ac":1,"triage":"extract",...}, or link the existing one ("triage":"link"). A rule it states still goes in "rule" on that call.`,
+    '{"help":"triage"} = AC-first process.',
+  );
+}
+
+/**
  * WHERE AN ENTRY APPLIES, whole — for guidance whose user left placement to the agent
  * (`guidance_agent_places`). Self-contained: an agent with only this section places a rule right.
  * Built from the tag lists, so a new lane or moment cannot go unexplained.
@@ -3304,6 +3327,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       }
       const unfiled = await refuseUnfiledGuidance(db, message, { page: 'triage', message: msgSid, acs: [], no_work: true, reason: why });
       if (unfiled !== undefined) return unfiled;
+      const owed = refuseOwedTask(message, { page: 'triage', message: msgSid, acs: [], no_work: true, reason: why });
+      if (owed !== undefined) return owed;
       await markMessageProcessed(db, message.id);
       await markMessageAddressed(db, message.id);
       await recordMessageVerdictReason(db, message.id, why);
@@ -7757,10 +7782,13 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         `Run it now and record what came back, or reject: {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.`,
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
-  } else {
+  }
+  {
     // msg flxnk7bcrb63stgncy27: 7 criteria "judgement only", check `grep -q '## Open leads'
     // progress.md` — a file the worker wrote — and the task moved on. One command that runs the
-    // work, or the user's confirm, must stand behind at least one criterion.
+    // work, the user's confirm, or a done subtask must stand behind at least one criterion.
+    // USER REPORT, 2026-11-01: k7vu1byv was approved on `grep -q` of a log and a "judged" line, the
+    // run itself never happened — so the validator's verdict meets this rule too.
     const own = [...verified.values()];
     if (
       own.length > 0 &&
