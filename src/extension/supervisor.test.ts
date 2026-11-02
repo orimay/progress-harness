@@ -913,6 +913,28 @@ describe('ruling on a worker that already exited', () => {
     expect(verdict.action).toBe('release');
   });
 
+  it('holds a 5-hour-capped judge until its reset, counting nothing and asking nobody', async () => {
+    // MEASURED 2026-10-29 (Progress output log): task runs exited code 1 in ~2s, and the judge on
+    // the same account answered both asks with this sentence. Read as prose, each run was released
+    // and the second parked a question on the task.
+    let asked = 0;
+    const verdict = await ruleOnExit(
+      exitOf({ runningMs: 2_000, attempt: ASK_THE_USER_AFTER, ended: 'exited with code 1' }),
+      {
+        judge: async () => {
+          asked += 1;
+          return 'You’ve hit your 5-hour limit · resets 7pm (Europe/Amsterdam)';
+        },
+      },
+    );
+    expect(asked).toBe(1);
+    expect(verdict.action).toBe('wait');
+    expect(verdict.question).toBeUndefined();
+    expect(verdict.limited?.kind).toBe('session');
+    expect(verdict.limited?.resetLabel).toContain('7pm');
+    expect(verdict.limited?.resetsAt).toBeGreaterThan(Date.now());
+  });
+
   it('names a LOGGED-OUT judge for what it is, and asks nobody about the task', async () => {
     // MEASURED 2026-09-21. Every judge call for two minutes returned `Not logged in · Please run
     // /login` — on stdout, so it parsed as prose: two calls per run, and after four runs the user

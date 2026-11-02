@@ -85,6 +85,20 @@ describe('complete refuses proof that is judgement only', () => {
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 
+  it('refuses a validator verdict whose every criterion is a read or a judgement', async () => {
+    // USER REPORT, 2026-11-01: k7vu1byv went to done on `grep -q` of a log, the run never happened.
+    await step(db, {
+      page: 'complete', task: sid, evidence: 'ran it', check: RUNS,
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: RUNS, result: "exit 0, 0 of 120 tests failed" }],
+    });
+    const r = await step(db, {
+      page: 'complete', task: sid, evidence: 'approve', check: READS,
+      acChecks: [{ ac: 1, checked: READS, result: 'line 1 holds x' }, { ac: 2, checked: 'read leads.md:1', result: 'suite green in log', judged: 'log says green' }],
+    });
+    expect(r.out).toContain('Every criterion rests on judgement');
+    expect(await stateOf(db, task.id)).toBe('validating');
+  });
+
   it('refuses a validator verdict that says the work was not re-run', async () => {
     await step(db, {
       page: 'complete', task: sid, evidence: 'ran it', check: RUNS,
