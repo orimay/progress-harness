@@ -242,17 +242,17 @@
     ></div>
     <div
       v-if="imagePaths.length"
-      class="flex flex-wrap gap-2"
+      class="my-4 flex flex-col items-center gap-6"
     >
       <figure
         v-for="path in imagePaths"
         :key="path"
-        class="max-w-full"
+        class="m-0 max-w-full text-center"
       >
         <button
           v-if="imageSrc(path)"
           type="button"
-          class="block p-0 border-0 bg-transparent cursor-zoom-in"
+          class="mx-auto block p-0 border-0 bg-transparent cursor-zoom-in"
           :title="attachmentOpenTitle(path)"
           :aria-label="`Open ${path} in the editor`"
           @click="openInEditor({ name: path, path })"
@@ -263,7 +263,7 @@
             class="max-h-96 max-w-full rounded border border-zinc-700"
           />
         </button>
-        <figcaption class="text-xs text-zinc-400">{{ imageFailed(path) ?? path }}</figcaption>
+        <figcaption class="mt-2 text-xs text-zinc-400 break-all">{{ imageFailed(path) ?? path }}</figcaption>
       </figure>
     </div>
 

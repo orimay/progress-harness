@@ -40,6 +40,10 @@ describe('a question whose text names local image files shows them inline', () =
     await nextTick();
     const img = card.getByRole('img', { name: '~/shots/a.png' }) as HTMLImageElement;
     expect(img.src).toBe('data:image/png;base64,AAAA');
+    // USER 2026-11-02: path as a caption BELOW the image.
+    const figure = img.closest('figure')!;
+    expect(figure.querySelector('figcaption')?.textContent).toBe('~/shots/a.png');
+    expect(img.compareDocumentPosition(figure.querySelector('figcaption')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The answer box stays on the same card.
     expect(card.getByRole('textbox')).toBeTruthy();
   });
