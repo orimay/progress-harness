@@ -5,6 +5,7 @@
   import { BTN, HEADING, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import type { BoardQuestion, BoardTask, CaptureAttachment } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
+  import { localImagePaths, mediaState, requestMedia } from '../attachment-media';
   import { previewOf, renderMarkdown } from '../md';
   import { focusedQuestionId, openQuestion, openTaskFromQuestion } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
@@ -24,6 +25,18 @@
    * to keep in step.
    */
   const props = defineProps<{ question: BoardQuestion; task?: BoardTask; siblings?: BoardQuestion[] }>();
+
+  /** Screenshots the ask names by path, painted here so the user compares them where they answer. */
+  const imagePaths = computed(() => localImagePaths(props.question.ask));
+  watch(imagePaths, paths => paths.forEach(path => requestMedia(`file:${path}`)), { immediate: true });
+  const imageSrc = (path: string): string | undefined => {
+    const state = mediaState(`file:${path}`);
+    return state?.status === 'ready' ? state.src : undefined;
+  };
+  const imageFailed = (path: string): string | undefined => {
+    const state = mediaState(`file:${path}`);
+    return state?.status === 'failed' ? state.message : undefined;
+  };
 
   // `restore` travels WITH the answer: the box empties on the click, and the tab that sends it puts
   // the words back here — in this card's own box — if the host refuses them.
@@ -226,6 +239,24 @@
       :class="ui.full()"
       v-html="renderMarkdown(question.ask)"
     ></div>
+    <div
+      v-if="imagePaths.length"
+      class="flex flex-wrap gap-2"
+    >
+      <figure
+        v-for="path in imagePaths"
+        :key="path"
+        class="max-w-full"
+      >
+        <img
+          v-if="imageSrc(path)"
+          :src="imageSrc(path)"
+          :alt="path"
+          class="max-h-96 max-w-full rounded border border-zinc-700"
+        />
+        <figcaption class="text-xs text-zinc-400">{{ imageFailed(path) ?? path }}</figcaption>
+      </figure>
+    </div>
 
     <div
       v-if="question.verify"

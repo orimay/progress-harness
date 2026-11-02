@@ -88,3 +88,14 @@ export function resetMedia(): void {
 function set(id: string, state: MediaState): void {
   states.value = { ...states.value, [id]: state };
 }
+
+/**
+ * IMAGE FILES A TEXT NAMES BY PATH. USER, 2026-11-02: a worker that could not attach its
+ * screenshots listed them in the question as `~/focus-rs5-shots/*.png`, and the user had to open
+ * each by hand to compare. Absolute or `~/` paths only, no spaces; each fetched as `file:<path>`.
+ */
+const IMAGE_PATH = /(?<![\w./~-])(?:~\/|\/)[^\s`'"()<>[\]]+\.(?:png|jpe?g|gif|webp|svg)\b/gi;
+
+export function localImagePaths(text: string): string[] {
+  return [...new Set(text.match(IMAGE_PATH) ?? [])];
+}

@@ -121,6 +121,7 @@ import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
 import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
 import { fileCapture } from './folder-capture.ts';
+import { readLocalImage } from './local-image.ts';
 import {
   claim as claimFolder,
   hostIsAlive,
@@ -1738,6 +1739,11 @@ async function sendActivityHistory(
 }
 
 async function sendAttachment(sender: vscode.Webview, attachmentId: string): Promise<void> {
+  if (attachmentId.startsWith('file:')) {
+    const image = await readLocalImage(attachmentId.slice('file:'.length));
+    post(sender, { type: 'attachment', id: attachmentId, ...image });
+    return;
+  }
   const row = await attachmentBySid(await connectGuide(), attachmentId);
   if (!row) throw new Error(`no attachment att:${attachmentId} in this tracker`);
   post(sender, { type: 'attachment', id: attachmentId, mime: row.mime, data: row.data });
