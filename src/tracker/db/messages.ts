@@ -581,6 +581,14 @@ export const UNPROCESSED_COUNT_QUERY =
   // so reading row 0 silently caps the tally at 1.
   `SELECT count() as count FROM message WHERE ${TRIAGE_QUEUE_WHERE} GROUP ALL`;
 
+/** User messages triaged but not yet judged fulfilled — `listUnaddressedMessages`' set, counted. */
+export const UNFULFILLED_COUNT_QUERY =
+  "SELECT count() as count FROM message WHERE processed_at != NONE AND addressed_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+
+/** ALL-TIME count of fulfilled user messages; the board turns rises in it into "this session". */
+export const FULFILLED_COUNT_QUERY =
+  "SELECT count() as count FROM message WHERE addressed_at != NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+
 export async function countUnprocessedMessages(db: Surreal): Promise<number> {
   const [result] = await db.query<[{ count: number }[]]>(UNPROCESSED_COUNT_QUERY);
   return result?.[0]?.count ?? 0;

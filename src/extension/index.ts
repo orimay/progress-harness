@@ -5913,6 +5913,7 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
   if (delta) log(delta);
   s.lastBoardFacts = facts;
   if (counts?.done !== undefined) s.activity.noteDoneTotal(counts.done);
+  if (counts?.fulfilled !== undefined) s.activity.noteFulfilledTotal(counts.fulfilled);
   if (counts !== null && !boardError) s.stickyError = null;
   else if (boardError) s.stickyError = boardError;
   if (counts) {
@@ -5941,6 +5942,8 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
       doneSession: s.activity.doneThisSession(),
       triaging: counts?.triaging ?? null,
       unprocessed: counts?.unprocessed ?? null,
+      unfulfilled: counts?.unfulfilled ?? null,
+      fulfilledSession: s.activity.fulfilledThisSession(),
     },
     tasks,
     questions,
@@ -6170,7 +6173,11 @@ function laneChainTraces(s: FolderSession): {
  * one number this host owns itself (it counts returns, not rows), so it stays real.
  */
 function unreadCounts(s: FolderSession): BoardCounts {
-  return { ...UNREAD_COUNTS, doneSession: s.activity.doneThisSession() };
+  return {
+    ...UNREAD_COUNTS,
+    doneSession: s.activity.doneThisSession(),
+    fulfilledSession: s.activity.fulfilledThisSession(),
+  };
 }
 
 /**

@@ -1150,6 +1150,10 @@ export interface BoardCounts {
   doneSession: number;
   triaging: null | number;
   unprocessed: null | number;
+  /** User messages triaged but not yet judged fulfilled. `null` = not read. */
+  unfulfilled?: null | number;
+  /** Messages fulfilled since this window opened — host-counted like `doneSession`. */
+  fulfilledSession?: number;
 }
 
 /**

@@ -299,7 +299,12 @@ export class TrackerRuntime {
    * transaction (`readBoard`), and only the live lane, which is a file on disk rather than a row,
    * is read here.
    */
-  boardCountsFrom(c: TaskCounts, unprocessed: number, triaging: number): BoardCounts {
+  boardCountsFrom(
+    c: TaskCounts,
+    unprocessed: number,
+    triaging: number,
+    messages?: { unfulfilled: number; fulfilled: number },
+  ): BoardCounts {
     // THE TWO INBOX TILES PARTITION THE QUEUE — they do not overlap.
     //
     // `unprocessed` is every message the tracker has not finished triaging, and a message a triage
@@ -328,6 +333,7 @@ export class TrackerRuntime {
       // All-time, straight off the tally. The board derives its per-session "finished" figure from
       // the rises in this number rather than asking the tracker a second, time-windowed question.
       done: c.done,
+      ...messages,
       liveLane: readLiveLane(this.root),
       taskCount: c.remaining,
     };

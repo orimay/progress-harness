@@ -14,6 +14,7 @@
     type FlowNodeData,
     flowNodes,
     flowRemaining,
+    flowMessages,
     flowSummary,
     layoutFor,
   } from '../flow-graph';
@@ -60,6 +61,7 @@
   const nodes = computed(() => flowNodes(props.snapshot, layout.value));
   const edges = computed(() => flowEdges(props.snapshot, layout.value));
   const summary = computed(() => flowSummary({ ...props.snapshot.counts, remaining: remaining.value }));
+  const messages = computed(() => flowMessages(props.snapshot.counts));
   const remaining = computed(() => flowRemaining(props.snapshot.counts, props.snapshot.tasks ?? []));
 
   /** The stop the reader is looking INTO. Null = the graph alone, which is the resting state. */
@@ -284,6 +286,12 @@
         <span :class="ui.totalValue()">{{ remaining === null ? '—' : remaining }}</span>
         <span :class="ui.totalLabel()">not finished</span>
         <span v-if="summary" :class="ui.summary()">· {{ summary }}</span>
+      </p>
+      <p
+        :class="ui.legend()"
+        title="Messages you sent whose tasks are filed but not all judged done, and the ones judged fulfilled since this window opened."
+      >
+        {{ messages }}
       </p>
       <p :class="ui.legend()">
         Hover a stop to see what is standing there, click to keep it open · dashed arrows are the

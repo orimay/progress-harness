@@ -45,6 +45,10 @@ export interface GuideCounts {
    * above — a counts literal that predates it still normalizes.
    */
   done?: number;
+  /** User messages triaged but not yet judged fulfilled. Absent = not read. */
+  unfulfilled?: number;
+  /** ALL-TIME fulfilled user messages; the board turns rises in it into "this session", like `done`. */
+  fulfilled?: number;
   /**
    * THE GRACEFUL STOP: someone asked for both lanes to quiesce (the stop button in the Progress
    * Harness UI, or `guide pause` — the tracker's `.guide/stop-requested` sentinel, reported as

@@ -89,6 +89,8 @@ export interface ActivityFeed {
   ) => { taskId: string; at: string }[];
   noteDoneTotal: (total: number) => void;
   doneThisSession: () => number;
+  noteFulfilledTotal: (total: number) => void;
+  fulfilledThisSession: () => number;
   feed: (limit?: number) => ActivityEvent[];
   reset: (at?: string) => void;
 }
@@ -263,6 +265,20 @@ export function createActivityFeed(): ActivityFeed {
     return doneSession;
   }
 
+  // Messages fulfilled this session: the same rises-only fold, over the all-time fulfilled total.
+  let lastFulfilledTotal: null | number = null;
+  let fulfilledSession = 0;
+
+  function noteFulfilledTotal(total: number): void {
+    if (!Number.isFinite(total)) return;
+    if (lastFulfilledTotal !== null && total > lastFulfilledTotal) fulfilledSession += total - lastFulfilledTotal;
+    lastFulfilledTotal = total;
+  }
+
+  function fulfilledThisSession(): number {
+    return fulfilledSession;
+  }
+
   /** The feed as the board paints it: NEWEST FIRST — the answer to "what just happened" is the top line. */
   function feed(limit = MAX_EVENTS): ActivityEvent[] {
     return events.slice(-limit).reverse();
@@ -279,7 +295,18 @@ export function createActivityFeed(): ActivityFeed {
     seq = 0;
     lastDoneTotal = null;
     doneSession = 0;
+    lastFulfilledTotal = null;
+    fulfilledSession = 0;
   }
 
-  return { record, foldWorkLog, noteDoneTotal, doneThisSession, feed, reset };
+  return {
+    record,
+    foldWorkLog,
+    noteDoneTotal,
+    doneThisSession,
+    noteFulfilledTotal,
+    fulfilledThisSession,
+    feed,
+    reset,
+  };
 }

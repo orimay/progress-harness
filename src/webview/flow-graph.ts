@@ -723,6 +723,13 @@ export function flowSummary(counts: BoardCounts): null | string {
   return null;
 }
 
+/** The Flow view's message line: messages still waiting to be fulfilled, and fulfilled this session. */
+export function flowMessages(counts: BoardCounts): string {
+  const waiting = countAt(counts, 'unfulfilled');
+  const noun = waiting === 1 ? 'message' : 'messages';
+  return `${waiting ?? '—'} ${noun} not yet fulfilled · ${counts.fulfilledSession ?? 0} fulfilled this session`;
+}
+
 /**
  * WHAT A STOP'S PANEL SAYS ABOUT ONE TASK beyond its title — the facts that decide whether the
  * reader needs to open it. USER REQUEST, 2026-09-25: _"flow, when hovering blocks, must show extra

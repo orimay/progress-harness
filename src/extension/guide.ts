@@ -660,7 +660,10 @@ export async function getBoardData(root?: string): Promise<BoardData> {
       const revived = await runtime.reviveIfDeauthenticated(db);
       if (revived) board = await readBoard(revived);
     }
-    const counts = runtime.boardCountsFrom(board.counts, board.unprocessed, board.triaging);
+    const counts = runtime.boardCountsFrom(board.counts, board.unprocessed, board.triaging, {
+      unfulfilled: board.unfulfilled,
+      fulfilled: board.fulfilled,
+    });
     const open = board.questions;
     const owed = board.notes;
     const active = board.tasks;

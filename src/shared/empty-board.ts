@@ -27,6 +27,8 @@ export const UNREAD_COUNTS: BoardCounts = {
   doneSession: 0,
   triaging: null,
   unprocessed: null,
+  unfulfilled: null,
+  fulfilledSession: 0,
 };
 
 export const EMPTY_BOARD: BoardSnapshot = {

@@ -15,7 +15,9 @@ import {
   INBOX_QUERY,
   PARKED_FINDINGS_QUERY,
   RESOLVED_FINDINGS_QUERY,
+  FULFILLED_COUNT_QUERY,
   TRIAGING_COUNT_QUERY,
+  UNFULFILLED_COUNT_QUERY,
   UNPROCESSED_COUNT_QUERY,
 } from './messages.ts';
 import { ANSWERED_UNACKNOWLEDGED_NOTES_QUERY } from './notes.ts';
@@ -73,6 +75,10 @@ export interface BoardRead {
   counts: TaskCounts;
   unprocessed: number;
   triaging: number;
+  /** User messages triaged but not yet fulfilled. */
+  unfulfilled: number;
+  /** All-time fulfilled user messages. */
+  fulfilled: number;
   /** Every live task, the list the board paints — `listActiveTasks`' set, from the same instant. */
   tasks: TaskRecord[];
   /**
@@ -172,6 +178,8 @@ interface BoardRows extends SelectionRows {
   inbox: InboxMessageRow[];
   unprocessed: { count: number }[];
   triaging: { count: number }[];
+  unfulfilled: { count: number }[];
+  fulfilled: { count: number }[];
 }
 
 /**
@@ -207,13 +215,15 @@ LET $resolvedFindings = (${RESOLVED_FINDINGS_QUERY});
 LET $findingSettings = (${FINDING_SETTINGS_QUERY});
 LET $unprocessed = (${UNPROCESSED_COUNT_QUERY});
 LET $triaging = (${TRIAGING_COUNT_QUERY});
+LET $unfulfilled = (${UNFULFILLED_COUNT_QUERY});
+LET $fulfilled = (${FULFILLED_COUNT_QUERY});
 RETURN {
   live: $live, marked: $marked, ancestors: $ancestors, tally: $tally, inProgress: $inProgress,
   blockers: $blockers, relatedTo: $relatedTo, finishedChildren: $finishedChildren, openQuestions: $openQuestions, questioned: $questioned, notes: $notes, noteTasks: $noteTasks,
   messages: $messages, attachments: $attachments,
   findings: $findings, resolvedFindings: $resolvedFindings, findingSettings: $findingSettings,
   inbox: $inbox,
-  unprocessed: $unprocessed, triaging: $triaging
+  unprocessed: $unprocessed, triaging: $triaging, unfulfilled: $unfulfilled, fulfilled: $fulfilled
 };
 COMMIT;`;
 
@@ -256,6 +266,8 @@ const ROW_SETS = [
   'inbox',
   'unprocessed',
   'triaging',
+  'unfulfilled',
+  'fulfilled',
 ] as const;
 
 function assertRowSets(rows: BoardRows): void {
@@ -315,6 +327,8 @@ export async function readBoard(
     counts: foldCounts(rows.tally, rows.live, rows.blockers),
     unprocessed: rows.unprocessed[0]?.count ?? 0,
     triaging: rows.triaging[0]?.count ?? 0,
+    unfulfilled: rows.unfulfilled[0]?.count ?? 0,
+    fulfilled: rows.fulfilled[0]?.count ?? 0,
     tasks: dedupeById(rows.live),
     attachments: foldTaskAttachments(rows.live, rows.messages, rows.attachments),
     messages: foldTaskMessages(rows.live, rows.messages),

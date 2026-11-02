@@ -10,10 +10,11 @@ describe('the board before it has read anything', () => {
   it('claims nothing it does not know', () => {
     // Every TRACKER number unknown — `0` is a claim, and the Flow stops print `—` for null.
     // `doneSession` is the exception and says so where it is defined: it counts worker
-    // returns in this window, not rows, and none have happened.
-    const { doneSession, ...fromTheTracker } = UNREAD_COUNTS;
+    // returns in this window, not rows, and none have happened. `fulfilledSession` likewise.
+    const { doneSession, fulfilledSession, ...fromTheTracker } = UNREAD_COUNTS;
     expect(Object.values(fromTheTracker).every(v => v === null)).toBe(true);
     expect(doneSession).toBe(0);
+    expect(fulfilledSession).toBe(0);
     expect(EMPTY_BOARD.connected).toBe(false);
     expect(EMPTY_BOARD.tasks).toEqual([]);
   });
