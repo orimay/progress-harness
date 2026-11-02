@@ -3,14 +3,22 @@ import { contextHookReply } from './context-cap.ts';
 import { loadHold, loadNote } from './load-gate.ts';
 import type { WorkerClaim } from './worker-registry.ts';
 
-const claim = (role: string) => ({ role }) as unknown as WorkerClaim;
+const claim = (role: string, root = '/a') => ({ role, root }) as unknown as WorkerClaim;
 
 describe('load gate', () => {
   it('holds a second task worker only when busy and one already runs', () => {
-    expect(loadHold({ load: 130, cores: 10 }, [claim('task')])).toMatchObject({ running: 1 });
-    expect(loadHold({ load: 130, cores: 10 }, [])).toBeNull();
-    expect(loadHold({ load: 130, cores: 10 }, [claim('triage'), claim('validate')])).toBeNull();
-    expect(loadHold({ load: 8, cores: 10 }, [claim('task')])).toBeNull();
+    expect(loadHold({ load: 130, cores: 10 }, [claim('task')], '/a')).toMatchObject({ running: 1 });
+    expect(loadHold({ load: 130, cores: 10 }, [], '/a')).toBeNull();
+    expect(loadHold({ load: 130, cores: 10 }, [claim('triage'), claim('validate')], '/a')).toBeNull();
+    expect(loadHold({ load: 8, cores: 10 }, [claim('task')], '/a')).toBeNull();
+  });
+
+  it('a folder with no task worker of its own is never held by workers in other folders', () => {
+    const elsewhere = [claim('task', '/b'), claim('task', '/c')];
+    expect(loadHold({ load: 130, cores: 10 }, elsewhere, '/a')).toBeNull();
+    expect(loadHold({ load: 130, cores: 10 }, [...elsewhere, claim('task')], '/a')).toMatchObject({
+      running: 1,
+    });
   });
 
   it('threshold boundary: 15 on 10 cores is not busy, just over is', () => {

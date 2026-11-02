@@ -1,5 +1,5 @@
 import { availableParallelism, loadavg } from 'node:os';
-import type { WorkerClaim } from './worker-registry.ts';
+import { inRoot, type WorkerClaim } from './worker-registry.ts';
 
 /**
  * THE MACHINE IS BUSY, SO ITS TIMINGS MEAN NOTHING.
@@ -29,13 +29,18 @@ export function machineBusy({ load, cores }: LoadReading): boolean {
   return load > cores * LOAD_BUSY_PER_CORE;
 }
 
-/** Why the task lane holds its next spawn, or null: busy AND a task worker already running. */
+/**
+ * Why the task lane of `root` holds its next spawn, or null: busy AND a task worker of THIS folder
+ * already running. Workers in other folders do not count: OBSERVED 2026-11-02, one in another
+ * project held a folder with none of its own for as long as the load stayed high.
+ */
 export function loadHold(
   reading: LoadReading,
   live: WorkerClaim[],
+  root: string,
 ): null | { load: number; threshold: number; running: number } {
   if (!machineBusy(reading)) return null;
-  const running = live.filter(c => c.role === 'task').length;
+  const running = live.filter(c => c.role === 'task' && inRoot(c, root)).length;
   if (running === 0) return null;
   return { load: reading.load, threshold: reading.cores * LOAD_BUSY_PER_CORE, running };
 }
