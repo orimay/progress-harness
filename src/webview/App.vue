@@ -16,7 +16,6 @@
   import FindingsTab from './components/FindingsTab.vue';
   import FolderTabStrip from './components/FolderTabStrip.vue';
   import GuidanceTab from './components/GuidanceTab.vue';
-  import ImagePreviewDialog from './components/ImagePreviewDialog.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
   import SkillsTab from './components/SkillsTab.vue';
@@ -466,6 +465,5 @@
          task card's attachments, a held question's file, a thumbnail under the capture box). It
          lives here rather than on the cards because only one image is ever up at a time and a
          `<dialog>` per row would be one more element in the DOM for every task on the board. -->
-    <ImagePreviewDialog />
   </div>
 </template>

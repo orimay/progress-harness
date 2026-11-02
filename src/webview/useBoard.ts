@@ -1206,16 +1206,11 @@ export function attachmentPreviewTitle(name: string, kind: string): string {
  * USER, 2026-09-22: _"attached images could live closer to input, with preview on click"_. The
  * copy on the card is capped (`max-h-64`) so a screenshot cannot push the task off the screen it
  * was filed to explain — at that size a screenshot of a board is a shape, and none of the text in
- * it can be read. Clicking it opens the same bytes at full size over the panel.
+ * it can be read. Clicking it opens the same bytes at full size in the editor area.
  */
 export function attachmentOpenTitle(name: string): string {
-  return `Click to see ${name} at full size over the board. The copy here is deliberately small so it cannot push the rest of the task off screen; nothing else is fetched, it is the same image already loaded.`;
+  return `Click to open ${name} at full size in the editor area. The copy here is deliberately small so it cannot push the rest of the task off screen.`;
 }
-
-/** The one control that is always on the full-size view, said in words beside the key that does
- *  the same thing — a modal with no visible way out is a trap for anyone not reaching for Esc. */
-export const IMAGE_PREVIEW_CLOSE_TITLE =
-  'Put the image away and go back to the board. Esc does the same, and so does a click on the dimmed area around it.';
 
 /** Alt text: the description when an agent wrote one, the file's own name when nobody has. */
 export function attachmentAltText(name: string, description?: string): string {

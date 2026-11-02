@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { closeImagePreview, openImagePreview, previewImage } from './image-preview.ts';
-import { attachmentOpenTitle, IMAGE_PREVIEW_CLOSE_TITLE } from './useBoard.ts';
+import { describe, expect, it } from 'vitest';
+import { attachmentOpenTitle } from './useBoard.ts';
 
 /**
  * THE PICTURE IS BY THE BOX YOU TYPE IN, AND A CLICK MAKES IT BIG.
@@ -25,36 +24,6 @@ import { attachmentOpenTitle, IMAGE_PREVIEW_CLOSE_TITLE } from './useBoard.ts';
 const root = resolve(import.meta.dirname, '../..');
 const read = (rel: string): string => readFileSync(resolve(root, rel), 'utf8');
 const templateOf = (src: string): string => src.slice(src.indexOf('<template>'));
-
-describe('the one image that is up', () => {
-  beforeEach(() => closeImagePreview());
-
-  it('starts with nothing up, so a board that was never clicked paints no dialog', () => {
-    expect(previewImage.value).toBeNull();
-  });
-
-  it('holds what it was handed — a src the caller already has, never an id to go and fetch', () => {
-    // The whole point: no second read of a 12 MB file for a picture that is on screen already.
-    openImagePreview({ name: 'clipboard-2.png', src: 'data:image/png;base64,AAA', alt: 'the board' });
-    expect(previewImage.value).toEqual({
-      name: 'clipboard-2.png',
-      src: 'data:image/png;base64,AAA',
-      alt: 'the board',
-    });
-  });
-
-  it('REPLACES rather than stacks: one image is up at a time, and it is the last one asked for', () => {
-    openImagePreview({ name: 'a.png', src: 'data:image/png;base64,AAA', alt: 'a' });
-    openImagePreview({ name: 'b.png', src: 'data:image/png;base64,BBB', alt: 'b' });
-    expect(previewImage.value?.name).toBe('b.png');
-  });
-
-  it('clears on close, so the dialog can drop the decoded image instead of holding it', () => {
-    openImagePreview({ name: 'a.png', src: 'data:image/png;base64,AAA', alt: 'a' });
-    closeImagePreview();
-    expect(previewImage.value).toBeNull();
-  });
-});
 
 describe('the files on a task sit against the box you write in', () => {
   const template = templateOf(read('src/webview/components/TaskRow.vue'));
@@ -99,7 +68,7 @@ describe('a click on an image opens it full size', () => {
   it('opens the HELD QUESTION’s file the same way — one gesture, not two', () => {
     // The vision-hold preview is the surface where reading the picture matters most: the person
     // answering is the only reader it will ever have.
-    expect(row.match(/@click="showFile\(file\)"/g) ?? []).toHaveLength(2);
+    expect(row.match(/@click="showFile\(file\)"/g) ?? []).toHaveLength(3);
   });
 
   it('leaves the VIDEO alone: a click on a player is a play', () => {
@@ -111,7 +80,7 @@ describe('a click on an image opens it full size', () => {
   it('hands over the src the card is already painting, and fetches nothing', () => {
     const src = read('src/webview/components/TaskRow.vue');
     expect(src).toContain('src: mediaSrc(file.id),');
-    expect(src).toContain("import { openImagePreview } from '../image-preview';");
+    expect(src).toContain("import { openInEditor } from '../open-in-editor';");
   });
 
   it('does the same for a pasted thumbnail, before the task is even filed', () => {
@@ -124,47 +93,9 @@ describe('a click on an image opens it full size', () => {
   it('explains the gesture before it is made', () => {
     expect(attachmentOpenTitle('clipboard-2.png')).toContain('clipboard-2.png');
     expect(attachmentOpenTitle('clipboard-2.png').length).toBeGreaterThan(24);
-    expect(IMAGE_PREVIEW_CLOSE_TITLE).toMatch(/Esc/);
     // The cursor is the only hint a picture can carry without words.
     expect(read('src/webview/components/TaskRow.vue')).toContain('cursor-zoom-in');
     expect(read('src/webview/components/TasksTab.vue')).toContain('cursor-zoom-in');
   });
 });
 
-describe('the full-size view', () => {
-  const dialog = read('src/webview/components/ImagePreviewDialog.vue');
-
-  it('is a native <dialog> opened modally — Esc, the focus trap and the backdrop come with it', () => {
-    expect(dialog).toContain('<dialog');
-    expect(dialog).toContain('dialog.showModal()');
-    // `@close` fires for EVERY way it can be dismissed, so the module follows the element rather
-    // than the other way round — otherwise Esc leaves the state saying an image is still up.
-    expect(dialog).toContain('@close="closeImagePreview()"');
-  });
-
-  it('closes on a click on the dim area around the picture, and only there', () => {
-    expect(dialog).toContain('if (e.target === el.value) closeImagePreview();');
-  });
-
-  it('builds nothing while it is shut', () => {
-    // A closed `<dialog>` stays in the document; an `<img src>` left inside it holds a whole
-    // decoded screenshot for a board nobody is looking at through it.
-    expect(dialog).toContain('v-if="previewImage"');
-  });
-
-  it('shows the picture at its own size, never cropped and never upscaled', () => {
-    expect(dialog).toContain('object-contain');
-    expect(dialog).toMatch(/max-w-full max-h-\[\d+vh\]/);
-  });
-
-  it('names the file it is showing and says how to get out', () => {
-    expect(dialog).toContain('{{ previewImage.name }}');
-    expect(dialog).toContain(':title="IMAGE_PREVIEW_CLOSE_TITLE"');
-  });
-
-  it('is mounted ONCE, by the shell, rather than per task card', () => {
-    const app = read('src/webview/App.vue');
-    expect(app).toContain("import ImagePreviewDialog from './components/ImagePreviewDialog.vue';");
-    expect(app).toContain('<ImagePreviewDialog />');
-  });
-});

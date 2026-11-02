@@ -4,7 +4,7 @@
   import { BTN } from '../hierarchy';
   import type { CaptureAttachment } from '../../shared/protocol.ts';
   import { board } from '../board-store';
-  import { openImagePreview } from '../image-preview';
+  import { openInEditor } from '../open-in-editor';
   import {
     attachableFilesFrom,
     attachmentsFromFiles,
@@ -79,7 +79,7 @@
   };
 
   const show = (a: CaptureAttachment, index: number) =>
-    openImagePreview({ name: a.name, src: previewUrl(a), alt: `Attached image ${index + 1}: ${a.name}` });
+    openInEditor({ name: a.name, src: previewUrl(a), alt: `Attached image ${index + 1}: ${a.name}` });
 
   defineExpose({ paste, dragOver, drop });
 

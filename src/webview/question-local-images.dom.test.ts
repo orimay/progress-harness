@@ -52,3 +52,19 @@ describe('a question whose text names local image files shows them inline', () =
     expect(posted.filter(m => (m as { type?: string }).type === 'loadAttachment')).toEqual([]);
   });
 });
+
+describe('a click on an inline image opens it in the editor', () => {
+  it('a question image asks the host to open its path', async () => {
+    boardReady.value = true;
+    render(QuestionsTab, { props: { snapshot, send: () => {} } });
+    acceptMedia({ type: 'attachment', id: 'file:~/shots/a.png', mime: 'image/png', data: 'AAAA' });
+    await nextTick();
+    screen.getByRole('button', { name: 'Open ~/shots/a.png in the editor' }).click();
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'openInEditor', path: '~/shots/a.png' }));
+  });
+  it('openInEditor hands over the bytes on screen', async () => {
+    const { openInEditor } = await import('./open-in-editor');
+    openInEditor({ name: 'v.mp4', src: 'data:video/mp4;base64,AQID' });
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'openInEditor', name: 'v.mp4', src: 'data:video/mp4;base64,AQID' }));
+  });
+});

@@ -6,10 +6,11 @@
   import type { BoardQuestion, BoardTask, CaptureAttachment } from '../../shared/protocol.ts';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import { localImagePaths, mediaState, requestMedia } from '../attachment-media';
+  import { openInEditor } from '../open-in-editor';
   import { previewOf, renderMarkdown } from '../md';
   import { focusedQuestionId, openQuestion, openTaskFromQuestion } from '../nav';
   import { autoGrow, isSubmitChord, submitChordLabel } from '../textbox';
-  import { taskLinkTitle, taskTitleOf } from '../useBoard';
+  import { attachmentOpenTitle, taskLinkTitle, taskTitleOf } from '../useBoard';
   import AnswerFiles from './AnswerFiles.vue';
   import AttachedFiles from './AttachedFiles.vue';
   import IdChip from './IdChip.vue';
@@ -248,12 +249,20 @@
         :key="path"
         class="max-w-full"
       >
-        <img
+        <button
           v-if="imageSrc(path)"
-          :src="imageSrc(path)"
-          :alt="path"
-          class="max-h-96 max-w-full rounded border border-zinc-700"
-        />
+          type="button"
+          class="block p-0 border-0 bg-transparent cursor-zoom-in"
+          :title="attachmentOpenTitle(path)"
+          :aria-label="`Open ${path} in the editor`"
+          @click="openInEditor({ name: path, path })"
+        >
+          <img
+            :src="imageSrc(path)"
+            :alt="path"
+            class="max-h-96 max-w-full rounded border border-zinc-700"
+          />
+        </button>
         <figcaption class="text-xs text-zinc-400">{{ imageFailed(path) ?? path }}</figcaption>
       </figure>
     </div>

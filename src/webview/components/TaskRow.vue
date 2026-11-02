@@ -13,7 +13,7 @@
   } from '../../shared/protocol.ts';
   import { parseNoteFollowUp } from '../../shared/follow-up.ts';
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
-  import { openImagePreview } from '../image-preview';
+  import { openInEditor } from '../open-in-editor';
   import { board, send, sendTyped } from '../board-store';
   import { selectionFlag } from '../editor-selection';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
@@ -195,7 +195,7 @@
    * Images only. A video is its own control: a click on it is a play, not a magnifier.
    */
   const showFile = (file: BoardTaskAttachment): void => {
-    openImagePreview({
+    openInEditor({
       name: file.name,
       src: mediaSrc(file.id),
       alt: attachmentAltText(file.name, file.description),
@@ -2177,14 +2177,23 @@
                     :alt="attachmentAltText(file.name, file.description)"
                   />
                 </button>
-                <video
-                  v-else-if="previewKind(file.mime) === 'video' && mediaReady(file.id)"
-                  :class="ui.fileVideo()"
-                  :src="mediaSrc(file.id)"
-                  controls
-                  preload="metadata"
-                  :title="attachmentPreviewTitle(file.name, 'video')"
-                ></video>
+                <div v-else-if="previewKind(file.mime) === 'video' && mediaReady(file.id)">
+                  <video
+                    :class="ui.fileVideo()"
+                    :src="mediaSrc(file.id)"
+                    controls
+                    preload="metadata"
+                    :title="attachmentPreviewTitle(file.name, 'video')"
+                  ></video>
+                  <button
+                    type="button"
+                    class="text-[11px] text-sky-400 hover:underline"
+                    :title="attachmentOpenTitle(file.name)"
+                    @click="showFile(file)"
+                  >
+                    Open in editor
+                  </button>
+                </div>
                 <span
                   v-else-if="mediaFailed(file.id)"
                   :class="ui.pill({ tone: 'fault' })"

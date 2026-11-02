@@ -18,7 +18,7 @@
   import { focusedTaskId, openQuestion, returnToQuestion } from '../nav';
   import { linkedTaskState, requestLinkedTask } from '../linked-task';
   import { renderMarkdown } from '../md';
-  import { openImagePreview } from '../image-preview';
+  import { openInEditor } from '../open-in-editor';
   import { IntentTimeout } from '../pending';
   import {
     attachableFilesFrom,
@@ -429,7 +429,7 @@
    * named square instead and never becomes a door.
    */
   const showPasted = (a: CaptureAttachment, index: number) =>
-    openImagePreview({
+    openInEditor({
       name: a.name,
       src: previewUrl(a),
       alt: `Pasted image ${index + 1}: ${a.name}`,

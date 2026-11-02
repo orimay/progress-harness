@@ -121,7 +121,7 @@ import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
 import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
 import { fileCapture } from './folder-capture.ts';
-import { readLocalImage } from './local-image.ts';
+import { editorFileFor, readLocalImage } from './local-image.ts';
 import {
   claim as claimFolder,
   hostIsAlive,
@@ -1524,6 +1524,10 @@ async function runIntent(
       return sendActivityHistory(sender, msg.before, msg.limit);
     case 'loadAttachment':
       return sendAttachment(sender, msg.attachmentId);
+    case 'openInEditor':
+      return editorFileFor(msg, join(tmpdir(), 'progress-harness-open')).then(file =>
+        vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file)),
+      );
     case 'loadFinishedTasks': {
       const archived = msg.archived === true;
       const offset = msg.offset ?? 0;

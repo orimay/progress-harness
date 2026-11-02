@@ -619,6 +619,9 @@ export type WebviewIntentBody =
    */
   | { type: 'loadActivityHistory'; before?: string; limit?: number }
   | { type: 'loadAttachment'; attachmentId: string }
+  /** A click on an inline image or video: open it full size in the editor area. `path` = a local
+   *  image a question named; `src` = the `data:` URL the board is already painting. */
+  | { type: 'openInEditor'; name: string; path?: string; src?: string }
   /** The All tasks tab opened, or the live set changed under it: one page of done tasks from
    *  `offset` (default 0) — archived ones too when `archived` is set, which only the user's opt-in
    *  does — answered by the `finishedTasks` frame below. */

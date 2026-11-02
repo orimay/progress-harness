@@ -5,7 +5,7 @@
   import { BTN, PROSE_MEASURE, SURFACE } from '../hierarchy';
   import type { BoardInboxMessage, BoardTaskAttachment } from '../../shared/protocol.ts';
   import { mediaState, previewKind, requestMedia } from '../attachment-media';
-  import { openImagePreview } from '../image-preview';
+  import { openInEditor } from '../open-in-editor';
   import { BUSY_TITLE, controlKey, isBusy } from '../in-flight';
   import FollowUpMessage from './FollowUpMessage.vue';
   import { humanSize } from '../paste-images';
@@ -102,7 +102,7 @@
     return state?.status === 'failed' ? state.message : undefined;
   };
   const showFile = (file: BoardTaskAttachment): void => {
-    openImagePreview({
+    openInEditor({
       name: file.name,
       src: mediaSrc(file.id),
       alt: attachmentAltText(file.name, file.description),
@@ -208,14 +208,23 @@
               :alt="attachmentAltText(file.name, file.description)"
             />
           </button>
-          <video
-            v-else-if="previewKind(file.mime) === 'video' && mediaReady(file.id)"
-            :class="ui.fileImage()"
-            :src="mediaSrc(file.id)"
-            controls
-            preload="metadata"
-            :title="attachmentPreviewTitle(file.name, 'video')"
-          ></video>
+          <div v-else-if="previewKind(file.mime) === 'video' && mediaReady(file.id)">
+            <video
+              :class="ui.fileImage()"
+              :src="mediaSrc(file.id)"
+              controls
+              preload="metadata"
+              :title="attachmentPreviewTitle(file.name, 'video')"
+            ></video>
+            <button
+              type="button"
+              class="text-[11px] text-sky-400 hover:underline"
+              :title="attachmentOpenTitle(file.name)"
+              @click="showFile(file)"
+            >
+              Open in editor
+            </button>
+          </div>
           <span
             v-else-if="mediaFailure(file.id) !== undefined"
             :class="ui.fileMeta()"

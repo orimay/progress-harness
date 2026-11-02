@@ -388,10 +388,6 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   // is move the view to the Tasks tab (see `task-refs.ts`).
   'App.vue': ['openTab(t.name)', 'handleTaskRefClick'],
   'ErrorBanner.vue': ["emit('dismiss')"],
-  // Putting an image up full size and taking it down again. Both move bytes that are ALREADY on
-  // screen (`image-preview.ts` is handed the `src` the small copy is painting), so there is no
-  // host round trip to report and nothing a second press could duplicate.
-  'ImagePreviewDialog.vue': ['closeImagePreview()', 'onBackdrop'],
   // Opening the row at the bottom of a lane's chain writes NOTHING: the draft lives in the card
   // until it names both an account and a model, and it is the model picker inside that row which
   // reaches the host (user ruling, 2026-09-24: "Must be no preselected model on account, user must
@@ -413,13 +409,14 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   ],
   // The disclosure, and the link to the task the question is parked on: the second only moves the
   // view to that task on the Tasks tab (`nav.ts`), exactly like the chip on a worker row.
-  'QuestionCard.vue': ['expanded = true', 'openOwnTask', 'openParent', 'openQuestion(other.id)'],
+  // A click on a named image opens it in the editor area: it writes nothing to the tracker.
+  'QuestionCard.vue': ['expanded = true', 'openOwnTask', 'openParent', 'openQuestion(other.id)', 'openInEditor({ name: path, path })'],
   'RightNowPanel.vue': ['openTask(a.taskId)', 'openTask(t.id)'],
   // The window's editor-selection switch: a ref in `editor-selection.ts`, never persisted. It only
   // decides whether the NEXT send carries `withSelection`; that send is the write, and reports it.
   'SelectionToggle.vue': ['includeSelection = !includeSelection'],
-  // The disclosure, and opening an attachment at full size — the second paints the bytes the card
-  // has already fetched into the one dialog `App.vue` mounts, and reaches nothing.
+  // The disclosure, and opening an attachment at full size — the second opens the bytes the card
+  // has already fetched in the editor area, and writes nothing to the tracker.
   // Closing a context note's edit box writes nothing; Edit, Save and Remove report their writes.
   // Opening a parent, subtask or linked task only moves the view to that task on the Tasks tab
   // (`nav.ts`).
