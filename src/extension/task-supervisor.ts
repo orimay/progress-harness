@@ -293,12 +293,21 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
   /** The pending "look again" timer — an exclusive window that may have closed, a wait that may
    *  be up, or a hold nothing else will wake. One timer for all three: each only ever means
-   *  "re-run the drain later". */
+   *  "re-run the drain later". The SOONER deadline wins: a 2s busy re-check asked while a 180s
+   *  grace wait is pending used to be dropped, leaving a ready task unserved for the long wait. */
   let recheck: null | ReturnType<typeof setTimeout> = null;
+  let recheckAt = Infinity;
   const lookAgainIn = (ms: number): void => {
-    if (recheck !== null || stopped) return;
+    if (stopped) return;
+    const at = Date.now() + ms;
+    if (recheck !== null) {
+      if (at >= recheckAt) return;
+      clearTimeout(recheck);
+    }
+    recheckAt = at;
     recheck = setTimeout(() => {
       recheck = null;
+      recheckAt = Infinity;
       if (!stopped) void drain();
     }, ms);
   };
@@ -696,6 +705,9 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       .finally(() => {
         draining = null;
         if (drainAgain && !stopped && state === TaskState.idle) void drain();
+        // A held pass still owes the absorbed write a look — after the short re-check, not at once
+        // (no spin), and not after the hold's own long wait (a task finished meanwhile sat unserved).
+        else if (drainAgain && !stopped) lookAgainIn(recheckMs);
       });
     return draining;
   };

@@ -255,10 +255,19 @@ export function createTriageSupervisor(deps: TriageSupervisorDeps): TriageSuperv
     void serveFinding(db);
   };
 
+  // The SOONER deadline wins (see task-supervisor.ts `lookAgainIn`).
+  let wakeAt = Infinity;
   const scheduleWake = (ms: number): void => {
-    if (wake !== null || stopped) return;
+    if (stopped) return;
+    const at = Date.now() + ms;
+    if (wake !== null) {
+      if (at >= wakeAt) return;
+      clearTimeout(wake);
+    }
+    wakeAt = at;
     wake = setTimeout(() => {
       wake = null;
+      wakeAt = Infinity;
       if (!stopped) void drain();
     }, ms);
   };

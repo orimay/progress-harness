@@ -277,6 +277,33 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     await sup.stop();
   });
 
+  it('a long pending wait does not swallow a sooner busy re-check: a ready task is picked up once the machine frees', async () => {
+    const other = await insertTask(db, { title: 'another lane just claimed this', summary: 'foreign' }, NO_EMBED);
+    await updateTaskFields(db, other.id, { state: 'in_progress', started_at: new Date() } as never, NO_EMBED);
+    const rec = recorder();
+    let busy = false;
+    const sup = createTaskSupervisor({
+      connect: () => Promise.resolve(db),
+      spawn: rec.spawn,
+      loadHold: () => (busy ? { load: 130, threshold: 15, running: 1 } : null),
+      exclusiveRecheckMs: 50,
+    });
+    sup.start();
+    // Held on the fresh foreign claim: a re-check is now pending for the whole grace window.
+    await until(() => sup.state() === TaskState.held);
+
+    await insertTask(db, { title: 'ready behind it', summary: 'ready' }, NO_EMBED);
+    busy = true;
+    await updateTaskFields(db, other.id, { state: 'done' }, NO_EMBED);
+    await settle(300);
+    expect(rec.seen).toHaveLength(0);
+
+    busy = false;
+    await until(() => rec.seen.length === 1, 2_000);
+    expect(rec.seen).toHaveLength(1);
+    await sup.stop();
+  });
+
   it('hands the claim BACK when no worker could be started — a hold nobody holds is worse', async () => {
     const task = await insertTask(
       db,

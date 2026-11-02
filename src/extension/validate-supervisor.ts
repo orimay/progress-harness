@@ -224,12 +224,20 @@ export function createValidateSupervisor(deps: ValidateSupervisorDeps): Validate
   const recheckMs = deps.exclusiveRecheckMs ?? DEFAULT_EXCLUSIVE_RECHECK_MS;
   const serverErrorWait = deps.serverErrorWaitMs ?? SERVER_ERROR_WAIT_MS;
   /** The pending "look again" timer — an exclusive window that may have closed, a wait that may
-   *  be up, or a hold nothing else will wake. */
+   *  be up, or a hold nothing else will wake. The SOONER deadline wins (see task-supervisor.ts). */
   let recheck: null | ReturnType<typeof setTimeout> = null;
+  let recheckAt = Infinity;
   const lookAgainIn = (ms: number): void => {
-    if (recheck !== null || stopped) return;
+    if (stopped) return;
+    const at = Date.now() + ms;
+    if (recheck !== null) {
+      if (at >= recheckAt) return;
+      clearTimeout(recheck);
+    }
+    recheckAt = at;
     recheck = setTimeout(() => {
       recheck = null;
+      recheckAt = Infinity;
       if (!stopped && started) void drain();
     }, ms);
   };
