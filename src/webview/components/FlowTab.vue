@@ -66,6 +66,8 @@
 
   /** The stop the reader is looking INTO. Null = the graph alone, which is the resting state. */
   const selected = ref<null | string>(null);
+  const dataById = computed(() => new Map(nodes.value.map(n => [n.id, n.data])));
+  const dataOf = (id: string) => dataById.value.get(id)!;
   const openStop = computed(() => nodes.value.find(n => n.id === selected.value)?.data ?? null);
   const onNodeClick = ({ node }: NodeMouseEvent) => {
     selected.value = selected.value === node.id ? null : node.id;
@@ -330,7 +332,10 @@
             @node-click="onNodeClick"
             @move-start="hover.close"
           >
-            <template #node-stop="{ id, data }">
+            <!-- The card reads its data from `nodes` by id, not from the slot's `data`: Vue Flow
+                 skips a `:nodes` change that lands while it is syncing its own store, and the
+                 cards then kept the old counts until a reload (user, 2026-11-03). -->
+            <template #node-stop="{ id }">
               <!-- Invisible, one pair per side: an arrow takes the short way round (see
                    `linkHandles`), and a Vue Flow handle is a source or a target, never both. -->
               <Handle
@@ -350,6 +355,10 @@
                 :position="h.position"
                 :style="{ opacity: 0, pointerEvents: 'none' }"
               />
+              <template
+                v-for="data in [dataOf(id)]"
+                :key="id"
+              >
               <div
                 :class="
                   ui.card({
@@ -397,6 +406,7 @@
                   ● {{ data.workers }} worker{{ data.workers === 1 ? '' : 's' }} here
                 </div>
               </div>
+              </template>
             </template>
 
             <Background
