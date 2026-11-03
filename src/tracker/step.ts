@@ -15619,6 +15619,8 @@ const HELP_TOPICS: Record<string, string> = {
     '("ask", "verify", "summary", optional "type" ("task"|"feedback" — those two values only,\n' +
     'nothing else is accepted; bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
     "Use when you spot work that user didn't directly ask for, or when splitting large task.\n" +
+    'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
+    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
     'FOLLOW-UP WORK for task you are on? Add "followUpOf":"<that task id>": new task is\n' +
     'its subtask (root when that task is already done), linked to every message it carries, so\n' +
     'each message\'s fulfillment board lists it and waits for it. Complete your own task with\n' +
@@ -16019,6 +16021,8 @@ const HELP_TOPICS: Record<string, string> = {
     '"<done-when>", optional "summary", optional "acs": ["<outcome>", ...].\n' +
     'One criterion per independently checkable outcome: send them as "acs", or separate them\n' +
     'in "verify" with ";" and each clause is recorded as its own criterion.\n' +
+    'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
+    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
     'It is NOT standalone filing: new task is CHILD, and its parent cannot complete\n' +
     'while it is unfinished. Use extend only for work parent genuinely owns. Follow-up work\n' +
     'user\'s request still needs, but that must not hold up parent, goes to\n' +
@@ -16375,6 +16379,8 @@ const HELP_TOPICS: Record<string, string> = {
     'proof too (what a reader runs or checks it against). Criterion nobody can check is not\n' +
     'criterion: rewrite it until it says how it would be SEEN to be met. Wording that only\n' +
     'claims quality ("works properly", "cleaner") is refused at triage, revise and extend.\n' +
+    'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
+    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
     'AN AC THAT ORDERS WORK — a wait, a {"page":"depends"} edge — must read the state of\n' +
     'every task it names FIRST: a wait on an already-finished task is no wait at all. The\n' +
     'page writes it and flags it, but it holds nothing until that task is reopened\n' +
@@ -16859,6 +16865,8 @@ const HELP_TOPICS: Record<string, string> = {
     'reach). ACs sent that way are APPENDED and deduped, never replaced, so criteria task was\n' +
     'triaged out of message for survive addition. {"page":"show"} lists them and\n' +
     '{"page":"complete"} checks each one.\n' +
+    'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
+    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
     'Removing one is SEPARATE field, because append-only left wrongly-merged scope\n' +
     'unrecoverable by any supported call: "acDrops": [2,3] drops criteria by 1-based number\n' +
     '{"page":"show"} prints, and is REFUSED until you add "confirm": true — refusal quotes\n' +
