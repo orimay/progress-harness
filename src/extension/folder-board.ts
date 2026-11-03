@@ -39,3 +39,20 @@ export function failedBoard(
   const { trackerPending: _, ...blank } = pending;
   return { ...blank, connected: false, error };
 }
+
+/**
+ * BACKGROUND PRELOAD: read every folder but `active`, one at a time, each after the host has had a
+ * turn, so a later switch paints from that folder's last read at once. A failed read is skipped:
+ * the switch then reads it as before.
+ */
+export async function preloadFolders(
+  roots: readonly string[],
+  active: string,
+  read: (root: string) => Promise<unknown>,
+): Promise<void> {
+  for (const root of roots) {
+    if (root === active) continue;
+    await new Promise(resolve => setImmediate(resolve));
+    await read(root).catch(() => undefined);
+  }
+}

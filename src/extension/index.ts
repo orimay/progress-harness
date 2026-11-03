@@ -119,7 +119,7 @@ import { cachedFor } from './config-cache.ts';
 import { type EditorSelection, selectionView, withEditorSelection } from './editor-selection.ts';
 import { FindingLedger } from './finding-ledger.ts';
 import { findingsActivity, type FindingsIntent, findingsPayload } from './findings-intent.ts';
-import { failedBoard, mayPaint, switchBoard } from './folder-board.ts';
+import { failedBoard, mayPaint, preloadFolders, switchBoard } from './folder-board.ts';
 import { fileCapture } from './folder-capture.ts';
 import { editorFileFor, readLocalImage } from './local-image.ts';
 import {
@@ -5830,11 +5830,14 @@ export function invalidateConfigSection(): void {
 }
 
 /** Build the ACTIVE folder's dashboard snapshot by querying the vendored tracker in-process. */
-async function buildSnapshot(): Promise<BoardSnapshot> {
-  const s = activeSession();
+async function buildSnapshot(s = activeSession()): Promise<BoardSnapshot> {
   const root = s.root;
-  setGuideRuntime(root);
-  setLogFileRoot(root);
+  // A background read of another folder (`preloadFolders`) must not move the active runtime or log.
+  const active = isActive(s);
+  if (active) {
+    setGuideRuntime(root);
+    setLogFileRoot(root);
+  }
   const projectDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
   // Who is signed in is asked in the background, never awaited: this frame paints what is already
   // known (`peek`), and the probe repaints only if it learned something new. The cache holds an
@@ -5843,7 +5846,9 @@ async function buildSnapshot(): Promise<BoardSnapshot> {
   // Settings, accounts and the root scan come from the config cache: none of them can be changed
   // by a tracker write, and re-reading them on every work-log line was synchronous disk work on
   // the extension host thread several times a second (see `config-cache.ts`).
-  const config = configSection.read(root);
+  // The cache holds one folder: a background read borrows it rather than evicting the active one.
+  const held = active ? undefined : configSection.peek();
+  const config = held ? { ...held, rootHasTracker: hasGuideDir(root) } : configSection.read(root);
   const { roots, dev } = config;
   const hasTracker = config.rootHasTracker;
   // A root with no tracker is NOT read: `getBoardData` connects, and connecting is what used to
@@ -6190,6 +6195,8 @@ function unreadCounts(s: FolderSession): BoardCounts {
  * `snapshot.value` in the webview through this one pump, so a fresh read and a live event are
  * indistinguishable downstream.
  */
+let preloaded = false;
+
 const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
   try {
     const snap = await buildSnapshot();
@@ -6203,6 +6210,17 @@ const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
     postBoard(panel?.webview, snap);
     postBoard(boardView?.webview, snap);
     timeSwitch(snap);
+    // Once the opened folder has painted, the other tabs are read behind it, so switching to one
+    // paints its board at once (user, 2026-11-03).
+    const context = hostContext;
+    if (!preloaded && context) {
+      preloaded = true;
+      void preloadFolders(
+        tabs().list().map(t => t.root),
+        projectRootDir(),
+        root => buildSnapshot(openSession(context, root)),
+      );
+    }
     // NOT awaited: a stale roster sends the CLIs a probe that can take seconds, and every board
     // intent's ack waits for this run. The refresh queues its own repaint when the roster changed.
     void maybeRefreshModels();
