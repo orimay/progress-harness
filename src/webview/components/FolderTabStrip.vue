@@ -212,6 +212,8 @@
   /** What the tab's status says in words — the dot and badge are only its picture. */
   const statusText = (tab: FolderTab): string => {
     const parts = [tab.working ? 'agent working' : 'no agent working'];
+    if (tab.flow)
+      parts.push(`${tab.flow.open} open, ${tab.flow.active} active, ${tab.flow.validating} validating`);
     if (tab.supervised) parts.push('under supervision');
     if (tab.blocked) parts.push(`lanes not starting: ${tab.blocked}`);
     if (tab.preview) parts.push('preview — double-click to pin');

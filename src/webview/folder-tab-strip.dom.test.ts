@@ -217,6 +217,17 @@ describe('the folder tab strip', () => {
     expect(named('idle — no agent working').textContent).not.toContain('↩');
   });
 
+  // msg:mqleovkkk8px95934opb — a background folder's flow counts are kept fresh and read on its tab.
+  it('says how many tasks stand open, active and validating in each folder', () => {
+    mount([
+      tab({ root: '/w/apps', name: 'apps', active: true }),
+      tab({ root: '/w/client', name: 'client', working: true, flow: { open: 3, active: 1, validating: 0 } }),
+      tab({ root: '/w/new', name: 'new', flow: null }),
+    ]);
+    screen.getByRole('tab', { name: 'client — agent working, 3 open, 1 active, 0 validating' });
+    screen.getByRole('tab', { name: 'new — no agent working' });
+  });
+
   // The tab's dot is the folder's lane dot in small: violet while a lane is under supervision —
   // even once that lane's worker has ended — green while a worker runs, a hollow ring when idle.
   it('paints its dot violet when a lane is under supervision, green when working, a ring when idle', () => {

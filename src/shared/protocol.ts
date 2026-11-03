@@ -383,6 +383,10 @@ export interface FolderTab {
   /** Answers to the user waiting to be read in this folder (the Answers tab's count). Null when
    *  `questions` is. */
   answers: null | number;
+  /** How many tasks stand open, active and validating in this folder — the Flow tab's main stops,
+   *  kept fresh in the background too (msg:mqleovkkk8px95934opb). Null until read; absent in
+   *  callers that never read it. */
+  flow?: null | { open: number; active: number; validating: number };
   /** Why this folder's lanes are not starting — another window holds the folder, or a lane failed
    *  to start — so a tab in the background does not sit silent (msg:fk2xfmwv61jln43g7j0o). */
   blocked?: string;

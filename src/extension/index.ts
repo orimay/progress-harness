@@ -477,6 +477,18 @@ interface FolderSession {
   openQuestions: null | number;
   /** Answers waiting to be read, from the same read as `openQuestions`. Null until read. */
   readyAnswers: null | number;
+  /** Open, active and validating task counts from the same read — the tab's flow numbers, so a
+   *  background folder never shows a working dot over an empty flow (msg:mqleovkkk8px95934opb). */
+  flow: TabStatus['flow'];
+}
+
+/** The tab's flow numbers out of a tracker read; null when any of them was not read. */
+function flowOf(
+  counts: null | { open?: null | number; active?: null | number; validating?: null | number },
+): TabStatus['flow'] {
+  const { open, active, validating } = counts ?? {};
+  if (open == null || active == null || validating == null) return null;
+  return { open, active, validating };
 }
 
 /** Every folder this window has open, by absolute root. */
@@ -1233,6 +1245,7 @@ function openSession(context: vscode.ExtensionContext, root: string): FolderSess
     stickyError: null,
     openQuestions: null,
     readyAnswers: null,
+    flow: null,
   };
   sessions.set(root, s);
   log(
@@ -5470,6 +5483,7 @@ function tabStatus(root: string): TabStatus {
     supervised: s ? Object.keys(s.supervised).length > 0 : false,
     questions: s?.openQuestions ?? null,
     answers: s?.readyAnswers ?? null,
+    flow: s?.flow ?? null,
     ...(s ? tabBlocked(s) : {}),
   };
 }
@@ -5505,9 +5519,16 @@ async function refreshTabQuestions(s: FolderSession): Promise<void> {
     });
     const questions = counts?.questions ?? null;
     const answers = counts ? notes.length : null;
-    if (questions === s.openQuestions && answers === s.readyAnswers) return;
+    const flow = flowOf(counts);
+    if (
+      questions === s.openQuestions &&
+      answers === s.readyAnswers &&
+      JSON.stringify(flow) === JSON.stringify(s.flow)
+    )
+      return;
     s.openQuestions = questions;
     s.readyAnswers = answers;
+    s.flow = flow;
     await queueSnapshotPush();
   } catch (err) {
     log(
@@ -5521,6 +5542,9 @@ async function refreshTabQuestions(s: FolderSession): Promise<void> {
 function attachSession(s: FolderSession): void {
   if (!hasGuideDir(s.root)) return;
   void releaseStrandedHolds(s);
+  // A background folder is read once now, not first on its next tracker write: its tab must not
+  // sit blank (or green over no numbers) until something there happens to change.
+  if (!isActive(s)) void refreshTabQuestions(s);
   try {
     // One subscription at a time: re-attaching over a live one would orphan its live query. An
     // EXISTING watch is told to look again instead: it holds no timer, so a watch created against
@@ -5924,6 +5948,7 @@ async function buildSnapshot(s = activeSession()): Promise<BoardSnapshot> {
   if (counts) {
     s.openQuestions = counts.questions ?? null;
     s.readyAnswers = notes.length;
+    s.flow = flowOf(counts);
   }
   const snapshot: BoardSnapshot = {
     connected: counts !== null,

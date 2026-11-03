@@ -66,6 +66,7 @@ export interface TabStatus {
   supervised: boolean;
   questions: null | number;
   answers: null | number;
+  flow?: null | { open: number; active: number; validating: number };
   /** Why this folder's lanes are not starting, when it is a folder reason — see `FolderTab`. */
   blocked?: string;
 }
