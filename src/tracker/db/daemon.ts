@@ -144,6 +144,28 @@ async function isDaemonAnswering(port: number, namespace: string): Promise<boole
 }
 
 /**
+ * Whether the daemon on `port` answers a query over plain HTTP. Only meaningful next to a FAILED
+ * `isDaemonAnswering`: storage answering while the RPC socket does not is the wedged-websocket
+ * shape `stopWedgedWebsocketDaemon` clears. A daemon still opening its store answers neither.
+ */
+async function isHttpAnswering(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`http://${HOST}:${port}/sql`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Basic ${Buffer.from('root:root').toString('base64')}`,
+      },
+      body: 'RETURN 1;',
+      signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * PID of whatever process is actually LISTENing on `port` right now, or null if nothing is (or
  * `lsof` itself is unavailable). Used only to settle a startup race (see `startDaemon`) — checking
  * `child.exitCode` alone is not enough, because a losing sibling's own bind failure can take
@@ -325,20 +347,84 @@ export async function terminatePid(pid: number, graceMs = SHUTDOWN_GRACE_MS): Pr
   return !isPidAlive(pid);
 }
 
+/** How long the HTTP-yes / websocket-no split must hold before the holder counts as wedged, so a
+ * single slow websocket handshake under load never costs a daemon restart. */
+const WEDGE_CONFIRM_MS = 15_000;
+/** How long the first SIGTERM's graceful drain gets before we check whether it is stuck. */
+const WEDGE_DRAIN_MS = 30_000;
+
+/** The process calls `stopWedgedWebsocketDaemon` makes. Parameters only so that every branch can
+ * be asserted without a real wedged daemon. */
+export interface WedgeStopper {
+  signal: (pid: number) => void;
+  isAlive: (pid: number) => boolean;
+  ports: (pid: number) => Promise<number[] | undefined>;
+  sleep: (ms: number) => Promise<void>;
+}
+
+const realWedgeStopper: WedgeStopper = {
+  signal: pid => process.kill(pid, 'SIGTERM'),
+  isAlive: pid => isPidAlive(pid),
+  ports: pid => listeningPortsForPid(pid),
+  sleep,
+};
+
+async function waitForExit(pid: number, ms: number, stopper: WedgeStopper): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (!stopper.isAlive(pid)) return true;
+    await stopper.sleep(250);
+  }
+  return !stopper.isAlive(pid);
+}
+
+/**
+ * Stop a daemon whose store answers over HTTP but whose websocket RPC no longer accepts sessions,
+ * so a fresh one can be spawned on the same store. Returns true once the process is gone.
+ *
+ * Measured on pid 37935 (surreal 3.2.4, 2026-11-03): one dead client connection (`CLOSED`) kept a
+ * server-side task alive forever. New websocket upgrades got no reply at all while `/sql` answered
+ * in under 1ms, and SIGTERM's graceful shutdown tore the listener down and then waited on that
+ * same task indefinitely. A SECOND SIGTERM is surreal's own "terminate immediately" — still a
+ * signal surreal handles, not a SIGKILL — and it exited in 3s with the store intact (it reopened
+ * with every task, after WAL replay). `terminatePid`'s no-escalation rule stands for every other
+ * shape: the second signal is sent only once the listener is gone (graceful shutdown provably
+ * started, so no client can be mid-write), and never when `lsof` cannot say.
+ */
+export async function stopWedgedWebsocketDaemon(
+  pid: number,
+  stopper: WedgeStopper = realWedgeStopper,
+  drainMs = WEDGE_DRAIN_MS,
+  graceMs = SHUTDOWN_GRACE_MS,
+): Promise<boolean> {
+  try {
+    stopper.signal(pid);
+  } catch {
+    return true;
+  }
+  if (await waitForExit(pid, drainMs, stopper)) return true;
+  const ports = await stopper.ports(pid);
+  if (ports === undefined || ports.length > 0) return false;
+  try {
+    stopper.signal(pid);
+  } catch {
+    return true;
+  }
+  return waitForExit(pid, graceMs, stopper);
+}
+
 /**
  * The `surreal` build this CLI spawns, pinned instead of implied by whatever happens to sit in
- * `~/.surrealdb`. 3.0.0 is not a preference: it is the version the rest of this package is already
- * verified against — `AGENTS.md`'s empirically-verified-facts bullet ("native 3.0.0 + wasm 3.0.3")
- * and `schema.ts`'s note that the schema applies "on both the native v3.0.0 daemon and
- * @surrealdb/wasm 3.0.3 mem:// — no capability flags". Record references and the `<~(table FIELD
- * field)` reverse lookup the whole schema depends on were measured on THIS build.
+ * `~/.surrealdb`. 3.2.4 is the build every project daemon on this machine runs, and `schema.ts`
+ * records the schema as re-verified on it (first measured on 3.0.0). Never pin backwards: a store
+ * written by a newer engine must not be reopened by an older one.
  *
  * Deliberately a const here rather than package.json or a config file of its own: `ensureBinary`
  * is the only consumer. Exported only so a test can assert the mismatch report against the pin
  * instead of re-typing the string. NOTE `package.json`'s `surrealdb` dependency is the CLIENT
  * library on a different version line — do not "reconcile" the two.
  */
-export const SURREAL_VERSION = '3.0.0';
+export const SURREAL_VERSION = '3.2.4';
 
 /** `surreal version` prints `3.0.0 for macos on aarch64`; the leading semver is the whole answer.
  * Measured on this machine 2026-09-07 — `~/.surrealdb/surreal version` exits 0 with that line. */
@@ -1080,13 +1166,17 @@ async function adoptStoreDaemon(
   namespace: string,
 ): Promise<ProjectDaemon | undefined> {
   const deadline = Date.now() + startTimeoutMs();
+  // pid → when it was first seen answering HTTP but not the websocket (see `stopWedgedWebsocketDaemon`)
+  const wsWedgedSince = new Map<number, number>();
   for (;;) {
     const pids = await daemonPidsForStore(root);
     if (pids.length === 0) return undefined;
     const holders: StoreHolder[] = await Promise.all(
       pids.map(async pid => ({ pid, ports: await listeningPortsForPid(pid) })),
     );
+    let stoppedWedged = false;
     for (const holder of holders) {
+      let wsWedged = false;
       for (const port of holder.ports ?? []) {
         // `isDaemonAnswering`, not `portServesNamespace`: identity is already settled by the store
         // path in this process's own command line, and asking whether the namespace is LISTED
@@ -1097,8 +1187,21 @@ async function adoptStoreDaemon(
           rememberHolder(root, holder.pid, port);
           return { namespace, port };
         }
+        if (await isHttpAnswering(port)) wsWedged = true;
+      }
+      if (!wsWedged) {
+        wsWedgedSince.delete(holder.pid);
+        continue;
+      }
+      const since = wsWedgedSince.get(holder.pid) ?? Date.now();
+      wsWedgedSince.set(holder.pid, since);
+      if (Date.now() - since >= WEDGE_CONFIRM_MS && (await stopWedgedWebsocketDaemon(holder.pid))) {
+        wsWedgedSince.delete(holder.pid);
+        stoppedWedged = true;
       }
     }
+    // the store may be free now: look again before the deadline can refuse it
+    if (stoppedWedged) continue;
     if (Date.now() >= deadline) {
       throw new Error(storeHolderRefusal(root, holders, startTimeoutMs()));
     }
