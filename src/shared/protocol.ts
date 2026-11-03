@@ -631,8 +631,9 @@ export type WebviewIntentBody =
   | { type: 'openInEditor'; name: string; path?: string; src?: string }
   /** The All tasks tab opened, or the live set changed under it: one page of done tasks from
    *  `offset` (default 0) — archived ones too when `archived` is set, which only the user's opt-in
-   *  does — answered by the `finishedTasks` frame below. */
-  | { type: 'loadFinishedTasks'; archived?: boolean; offset?: number }
+   *  does — answered by the `finishedTasks` frame below. `root`: the folder asked for, read and
+   *  echoed even when the host has switched since. */
+  | { type: 'loadFinishedTasks'; archived?: boolean; offset?: number; root?: string }
   /** A link landed on a task the snapshot does not carry (done or archived): that ONE task, in
    *  full, answered by the `task` frame below. */
   | { type: 'loadTask'; taskId: string }

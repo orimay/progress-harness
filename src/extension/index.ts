@@ -1544,13 +1544,16 @@ async function runIntent(
     case 'loadFinishedTasks': {
       const archived = msg.archived === true;
       const offset = msg.offset ?? 0;
-      const root = projectRootDir();
+      // The folder the tab asked for, not the one active now: a request sent just after a switch
+      // reached the host while it was still on the folder left (msg:e5enzewi3jffdpkn53o4). Only an
+      // open folder is read — reading connects, and a connect must not land in a stray directory.
+      const root = msg.root && sessions.has(msg.root) ? msg.root : projectRootDir();
       return post(sender, {
         type: 'finishedTasks',
         archived,
         offset,
         root,
-        ...(await getFinishedTasks(archived, offset)),
+        ...(await getFinishedTasks(archived, offset, root)),
       });
     }
     case 'loadTask':

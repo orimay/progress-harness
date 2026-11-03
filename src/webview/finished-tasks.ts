@@ -32,7 +32,7 @@ export function loadFinishedTasks(root: null | string): void {
   status.value = 'loading';
   failure.value = null;
   const archived = includeArchived.value;
-  void sendTracked({ type: 'loadFinishedTasks', ...(archived ? { archived } : {}) }).catch((err: unknown) => {
+  void sendTracked({ type: 'loadFinishedTasks', ...(archived ? { archived } : {}), ...(root ? { root } : {}) }).catch((err: unknown) => {
     status.value = 'failed';
     failure.value = err instanceof Error ? err.message : String(err);
   });

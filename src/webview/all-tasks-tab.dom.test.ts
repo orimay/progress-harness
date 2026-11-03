@@ -98,6 +98,13 @@ afterEach(() => {
 });
 
 describe('the All tasks tab', () => {
+  // USER REPORT (msg:e5enzewi3jffdpkn53o4): coming from another folder showed no done tasks. The
+  // request named no folder, so the host answered for the folder IT had active — the one left —
+  // and the tab dropped that answer as another folder's. The request names its folder.
+  it('asks for the done tasks of the folder it shows', () => {
+    expect(posted.at(-1)).toMatchObject({ type: 'loadFinishedTasks', root: ROOT });
+  });
+
   it('lists unfinished tasks first, then done ones by completion date, newest first', () => {
     expect(rows()).toEqual(['live1', 'live2', 'new', 'old']);
   });
