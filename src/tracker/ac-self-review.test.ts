@@ -48,6 +48,7 @@ describe('AC self-review before complete', () => {
     expect(text).toMatch(SELF_REVIEW);
     expect(text).toContain('{"page":"extend"');
     expect(text).toContain('{"page":"split"');
+    expect(text).toMatch(/ONE subtask for all unmet/);
   });
 
   it('the worker start page lists the criteria and carries the self-review line', async () => {
@@ -62,6 +63,7 @@ describe('AC self-review before complete', () => {
     expect(text).toContain('first probe criterion');
     expect(text).toMatch(SELF_REVIEW);
     expect(text).toContain('{"page":"extend"');
+    expect(text).toMatch(/ONE subtask for all unmet/);
   });
 
   it('the start page without criteria stays free of the self-review line', async () => {

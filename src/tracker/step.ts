@@ -6408,7 +6408,7 @@ const SUBTREE_OWNED_LINE =
 /** Printed before the completion payload: the worker judges each criterion itself first, and an
  * unmet one becomes a subtask instead of a forced `complete`. */
 const AC_SELF_REVIEW_LINE =
-  'BEFORE complete: review each criterion against your work, decide met or not. Unmet one → do it now, or file it as subtask ({"page":"extend"}; one ask that is really several → {"page":"split"}); never force complete over it.';
+  'BEFORE complete: review each criterion against your work, decide met or not. Unmet ones → do them now, or file ONE subtask for all unmet ones ({"page":"extend"}); too big for one go → {"page":"split"}. Never force complete over unmet criterion.';
 
 function subagentDispatchBlock(
   sid: string,
@@ -15678,8 +15678,8 @@ const HELP_TOPICS: Record<string, string> = {
     'when truly done — guide runs it now). No passing command, no completion.\n' +
     '\n' +
     'BEFORE calling it: review each criterion against your work and decide met or not.\n' +
-    'Unmet one → do it now, or file it as subtask ({"page":"extend"}; one ask that is\n' +
-    'really several → {"page":"split"}). Never force complete over unmet criterion.\n' +
+    'Unmet ones → do them now, or file ONE subtask for all unmet ones ({"page":"extend"});\n' +
+    'too big for one go → {"page":"split"}. Never force complete over unmet criterion.\n' +
     '\n' +
     'What check may and may not be: {"help":"complete-check"}.\n' +
     'What evidence is worth anything: {"help":"complete-evidence"}.\n' +
