@@ -21,6 +21,8 @@ import {
   claimMessageForTriage,
   insertMessage,
   latestMessage,
+  markMessageProcessed,
+  saveMessageAcs,
 } from './messages.ts';
 import { insertNote } from './notes.ts';
 import { shortId } from './schema.ts';
@@ -57,7 +59,7 @@ async function ids(db: Surreal, table: string): Promise<string[]> {
 async function move(seed: Parameters<typeof collectMoveBundle>[1]) {
   const bundle = await collectMoveBundle(source, seed);
   await writeBundle(target, bundle, TARGET_ROOT);
-  return { bundle, report: await removeBundle(source, bundle) };
+  return { bundle, report: await removeBundle(source, bundle, TARGET_ROOT) };
 }
 
 describe('moving a task to another folder', () => {
@@ -147,6 +149,84 @@ describe('moving a task to another folder', () => {
     expect(report.unblocked).toEqual([String(waiting.id)]);
     const [[left]] = await source.query<[TaskRecord[]]>('SELECT * FROM $id', { id: waiting.id });
     expect(left.blocked_by ?? []).toEqual([]);
+  });
+});
+
+describe('moving a task that shares its message with tasks that stay', () => {
+  async function shared() {
+    const message = await insertMessage(source, 'build A and B');
+    await saveMessageAcs(source, message.id, ['login page renders', 'export writes a csv file']);
+    await markMessageProcessed(source, message.id);
+    const a = await mk(source, { title: 'build A', acs: ['login page renders'] });
+    const b = await mk(source, { title: 'build B', acs: ['export writes a csv file'] });
+    await appendMessageToTask(source, a.id, message.id);
+    await appendMessageToTask(source, b.id, message.id);
+    return { message, a, b };
+  }
+  const row = async (db: Surreal, id: MessageRecord['id']) =>
+    (await db.query<[MessageRecord[]]>('SELECT * FROM $id', { id }))[0][0];
+
+  it('moves only the named task, and the target gets a copy holding only its criteria', async () => {
+    const { message, a, b } = await shared();
+
+    const { bundle } = await move({ task: a.id });
+
+    expect(bundle.tasks.map(t => shortId(t.id))).toEqual([shortId(a.id)]);
+    expect(await ids(target, 'task')).toEqual([shortId(a.id)]);
+    expect(await ids(source, 'task')).toEqual([shortId(b.id)]);
+    const [copies] = await target.query<[MessageRecord[]]>('SELECT * FROM message');
+    expect(copies).toHaveLength(1);
+    expect(shortId(copies[0].id)).not.toBe(shortId(message.id));
+    expect(copies[0].text).toBe('build A and B');
+    expect(copies[0].acs).toEqual(['login page renders']);
+    const [[movedA]] = await target.query<[TaskRecord[]]>('SELECT * FROM $id', { id: a.id });
+    expect(movedA.messages?.map(String)).toEqual([String(copies[0].id)]);
+  });
+
+  it('the original keeps the other criteria and links the moved one to the copy', async () => {
+    const { message, a } = await shared();
+
+    await move({ task: a.id });
+
+    const [copies] = await target.query<[MessageRecord[]]>('SELECT id FROM message');
+    const original = await row(source, message.id);
+    expect(original.acs).toEqual(['login page renders', 'export writes a csv file']);
+    expect(original.transferred).toEqual([
+      { ac: 1, folder: TARGET_ROOT, copy: String(copies[0].id) },
+    ]);
+    expect(original.transferred_at).toBeUndefined();
+  });
+
+  it('a message whose every criterion moved reads as transferred, never fulfilled', async () => {
+    const message = await insertMessage(source, 'build A');
+    await saveMessageAcs(source, message.id, ['login page renders']);
+    await markMessageProcessed(source, message.id);
+    const a = await mk(source, { title: 'build A', acs: ['login page renders'] });
+    const helper = await mk(source, { title: 'side note, covers nothing' });
+    await appendMessageToTask(source, a.id, message.id);
+    await appendMessageToTask(source, helper.id, message.id);
+    expect((await readBoard(source)).unfulfilled).toBe(1);
+
+    await move({ task: a.id });
+
+    const original = await row(source, message.id);
+    expect(original.transferred_at).toBeDefined();
+    expect(original.addressed_at).toBeUndefined();
+    const board = await readBoard(source);
+    expect(board.unfulfilled).toBe(0);
+    expect(board.fulfilled).toBe(0);
+    expect(await ids(source, 'task')).toEqual([shortId(helper.id)]);
+  });
+
+  it('a message every task of which moves still moves whole, id kept', async () => {
+    const { message, a, b } = await shared();
+    const parent = await mk(source, { title: 'parent' });
+    await source.query('UPDATE $ids SET parent = $p', { ids: [a.id, b.id], p: parent.id });
+
+    await move({ task: parent.id });
+
+    expect(await ids(target, 'message')).toEqual([shortId(message.id)]);
+    expect(await ids(source, 'message')).toEqual([]);
   });
 });
 

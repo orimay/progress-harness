@@ -583,7 +583,7 @@ export const UNPROCESSED_COUNT_QUERY =
 
 /** User messages triaged but not yet judged fulfilled — `listUnaddressedMessages`' set, counted. */
 export const UNFULFILLED_COUNT_QUERY =
-  "SELECT count() as count FROM message WHERE processed_at != NONE AND addressed_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL";
+  "SELECT count() as count FROM message WHERE processed_at != NONE AND addressed_at = NONE AND transferred_at = NONE AND (author = NONE OR author != 'claude') GROUP ALL";
 
 /** ALL-TIME count of fulfilled user messages; the board turns rises in it into "this session". */
 export const FULFILLED_COUNT_QUERY =
@@ -612,7 +612,7 @@ export const UNTASKED_REQUEUE_REASON =
 export async function requeueUntaskedMessages(db: Surreal): Promise<MessageRecord[]> {
   const [rows] = await db.query<[MessageRecord[]]>(
     "SELECT * FROM message WHERE processed_at != NONE AND (author = NONE OR author != 'claude') " +
-      'AND array::len(acs ?? []) > 0 AND duplicate_of = NONE AND verdict_by = NONE',
+      'AND array::len(acs ?? []) > 0 AND duplicate_of = NONE AND verdict_by = NONE AND transferred_at = NONE',
   );
   const candidates = rows ?? [];
   if (candidates.length === 0) return [];
@@ -997,7 +997,7 @@ export interface UnaddressedMessage {
 export async function listUnaddressedMessages(db: Surreal): Promise<UnaddressedMessage[]> {
   // USER messages only — same provenance filter (and rationale) as `listUnprocessedMessages`.
   const [rows] = await db.query<[MessageRecord[]]>(
-    "SELECT * FROM message WHERE processed_at != NONE AND addressed_at = NONE AND (author = NONE OR author != 'claude') ORDER BY created_at ASC, id ASC",
+    "SELECT * FROM message WHERE processed_at != NONE AND addressed_at = NONE AND transferred_at = NONE AND (author = NONE OR author != 'claude') ORDER BY created_at ASC, id ASC",
   );
   const messages = rows ?? [];
   if (messages.length === 0) return [];

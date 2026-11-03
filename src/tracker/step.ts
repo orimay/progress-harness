@@ -12777,6 +12777,12 @@ function bundleLines(bundle: MoveBundle): string[] {
     bundle.contexts.length > 0 ? `${bundle.contexts.length} context entr(y/ies), copied` : '',
   ].filter(Boolean);
   if (extras.length > 0) lines.push(`  plus ${extras.join(', ')}`);
+  // A message shared with tasks that stay is split: a copy with the moved criteria goes along.
+  for (const { original, copy, moved } of bundle.splits)
+    lines.push(
+      `  msg:${shortId(original.id)} split: copy msg:${shortId(copy.id)} takes AC ${moved.join(', ') || 'none'}; ` +
+        'original stays here, those ACs marked transferred',
+    );
   return lines;
 }
 
@@ -12887,7 +12893,7 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
   } finally {
     await target.close().catch(() => undefined);
   }
-  const report = await removeBundle(db, bundle);
+  const report = await removeBundle(db, bundle, folder);
   console.log(
     clampVerdict(
       `✓ moved ${bundle.tasks.length} task(s) and ${bundle.messages.length} message(s) to ${folder}.`,

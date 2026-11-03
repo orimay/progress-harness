@@ -29,6 +29,7 @@
  * `created_at` travels with the row (schema.ts lets a create carry it), and moved messages are
  * threaded into the target's chain by that time, so the chain stays in time order in both stores.
  */
+import { randomBytes } from 'node:crypto';
 import type { Surreal } from 'surrealdb';
 import { RecordId } from 'surrealdb';
 import type {
@@ -39,7 +40,7 @@ import type {
   TaskRecord,
 } from './schema.ts';
 import { getTasksLinkingMessage, inboxState } from './messages.ts';
-import { deleteTaskDeep, getDescendants } from './tasks.ts';
+import { acsRestate, deleteTaskDeep, getDescendants } from './tasks.ts';
 
 /** What a move starts from: the row the user pointed at. */
 export type MoveSeed = { message: RecordId<'message'> } | { task: RecordId<'task'> };
@@ -52,6 +53,24 @@ export interface MoveBundle {
   attachments: AttachmentRecord[];
   /** Copied, not moved — see the module comment. */
   contexts: ContextRecord[];
+  /** Messages a moved task shares with tasks that stay: split, not moved — see `MessageSplit`. */
+  splits: MessageSplit[];
+}
+
+/**
+ * A message shared by moved tasks and tasks that stay (user request on task my1tf1pm97z9gcr0afsu:
+ * moving one task must not drag every task that shares its message). The target gets `copy` — the
+ * message under a NEW id, carrying only the criteria the moved tasks cover — and the moved tasks
+ * point at it. The original stays with every criterion; the moved ones are marked transferred,
+ * linking to the copy, and a message left with none of its own reads as transferred.
+ */
+export interface MessageSplit {
+  original: MessageRecord;
+  copy: MessageRecord;
+  /** 1-based indices into `original.acs` that moved. */
+  moved: number[];
+  /** The original's attachments, copied along (the original keeps its own). */
+  attachments: AttachmentRecord[];
 }
 
 /** States a live lane holds a task in. A worker in there keeps writing to THIS store, so the
@@ -59,6 +78,10 @@ export interface MoveBundle {
 const HELD_STATES = new Set(['in_progress', 'validating']);
 
 const key = (id: RecordId): string => id.toString();
+
+/** A new record id in SurrealDB's own shape (20 chars, 0-9a-z). */
+const freshId = (): string =>
+  Array.from(randomBytes(20), b => '0123456789abcdefghijklmnopqrstuvwxyz'[b % 36]).join('');
 
 async function readTask(db: Surreal, id: RecordId<'task'>): Promise<TaskRecord | undefined> {
   const [rows] = await db.query<[TaskRecord[]]>('SELECT * FROM $id', { id });
@@ -83,8 +106,9 @@ export async function collectMoveBundle(db: Surreal, seed: MoveSeed): Promise<Mo
   const messageQueue: RecordId<'message'>[] = [];
 
   if ('task' in seed) {
-    if (!(await readTask(db, seed.task))) throw new Error(`task ${key(seed.task)} not found`);
-    taskQueue.push(seed.task);
+    const root = await readTask(db, seed.task);
+    if (!root) throw new Error(`task ${key(seed.task)} not found`);
+    return collectTaskBundle(db, root);
   } else {
     if (!(await readMessage(db, seed.message)))
       throw new Error(`message ${key(seed.message)} not found`);
@@ -115,8 +139,62 @@ export async function collectMoveBundle(db: Surreal, seed: MoveSeed): Promise<Mo
     }
   }
 
-  const taskIds = [...tasks.values()].map(t => t.id);
-  const messageRows = [...messages.values()];
+  return finishBundle(db, [...tasks.values()], [...messages.values()], []);
+}
+
+/**
+ * A task seed moves its subtree and nothing beside it. A message only moves whole when every task
+ * filed from it is in the subtree; one shared with a task that stays is split (`MessageSplit`).
+ */
+async function collectTaskBundle(db: Surreal, root: TaskRecord): Promise<MoveBundle> {
+  const tasks: TaskRecord[] = [root];
+  for (const d of await getDescendants(db, root.id)) {
+    const full = await readTask(db, d.id);
+    if (full) tasks.push(full);
+  }
+  const inTasks = new Set(tasks.map(t => key(t.id)));
+  const messageIds = new Map(tasks.flatMap(t => t.messages ?? []).map(id => [key(id), id]));
+  const messages: MessageRecord[] = [];
+  const splits: MessageSplit[] = [];
+  for (const id of messageIds.values()) {
+    const message = await readMessage(db, id);
+    if (!message) continue;
+    const linking = await getTasksLinkingMessage(db, message.id);
+    if (linking.every(t => inTasks.has(key(t.id)))) {
+      messages.push(message);
+      continue;
+    }
+    const carriers = tasks.filter(t => t.messages?.some(m => key(m) === key(id)));
+    const acs = message.acs ?? [];
+    const moved = acs.flatMap((ac, i) =>
+      carriers.some(t => [...(t.acs ?? []), ...(t.ac_aliases ?? [])].some(a => acsRestate(a, ac)))
+        ? [i + 1]
+        : [],
+    );
+    const copy: MessageRecord = {
+      ...message,
+      id: new RecordId('message', freshId()),
+      acs: message.acs ? moved.map(n => acs[n - 1] as string) : undefined,
+      ac_met: undefined,
+      transferred: undefined,
+      transferred_at: undefined,
+    };
+    const [attachments] = message.attachments?.length
+      ? await db.query<[AttachmentRecord[]]>('SELECT * FROM $ids', { ids: message.attachments })
+      : [[] as AttachmentRecord[]];
+    splits.push({ original: message, copy, moved, attachments: attachments ?? [] });
+  }
+  return finishBundle(db, tasks, messages, splits);
+}
+
+/** Notes, attachments and context rows of the collected tasks and messages. */
+async function finishBundle(
+  db: Surreal,
+  taskRows: TaskRecord[],
+  messageRows: MessageRecord[],
+  splits: MessageSplit[],
+): Promise<MoveBundle> {
+  const taskIds = taskRows.map(t => t.id);
   const [notes] = await db.query<[ClaudeNoteRecord[]]>(
     'SELECT * FROM claude_note WHERE task IN $ids',
     { ids: taskIds },
@@ -125,13 +203,14 @@ export async function collectMoveBundle(db: Surreal, seed: MoveSeed): Promise<Mo
   const [attachments] = attachmentIds.length
     ? await db.query<[AttachmentRecord[]]>('SELECT * FROM $ids', { ids: attachmentIds })
     : [[] as AttachmentRecord[]];
-  const contextIds = [...tasks.values()].flatMap(t => t.context_refs ?? []);
+  const contextIds = taskRows.flatMap(t => t.context_refs ?? []);
   const [contexts] = contextIds.length
     ? await db.query<[ContextRecord[]]>('SELECT * FROM $ids', { ids: contextIds })
     : [[] as ContextRecord[]];
 
   return {
-    tasks: [...tasks.values()],
+    tasks: taskRows,
+    splits,
     messages: messageRows.sort((a, b) => a.created_at.toString().localeCompare(b.created_at.toString())),
     notes: notes ?? [],
     attachments: attachments ?? [],
@@ -159,7 +238,8 @@ function withoutStamps<T extends object>(row: T): Omit<T, 'updated_at'> {
 /** The bundle's rows as the target should store them: links to rows left behind are dropped. */
 function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, object[]> {
   const inTasks = new Set(bundle.tasks.map(t => key(t.id)));
-  const inMessages = new Set(bundle.messages.map(m => key(m.id)));
+  const copyOf = new Map(bundle.splits.map(s => [key(s.original.id), s.copy.id]));
+  const inMessages = new Set([...bundle.messages.map(m => key(m.id)), ...[...copyOf.values()].map(key)]);
   const inContexts = new Set(bundle.contexts.map(c => key(c.id)));
   const keepTasks = (ids?: RecordId<'task'>[]) => ids?.filter(id => inTasks.has(key(id)));
 
@@ -168,14 +248,14 @@ function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, o
     parent: t.parent && inTasks.has(key(t.parent)) ? t.parent : undefined,
     blocked_by: keepTasks(t.blocked_by),
     related_to: keepTasks(t.related_to),
-    messages: t.messages?.filter(id => inMessages.has(key(id))),
+    messages: t.messages?.map(id => copyOf.get(key(id)) ?? id).filter(id => inMessages.has(key(id))),
     merge_candidates: t.merge_candidates?.filter(c => inTasks.has(c.other)),
     creator: targetRoot,
   }));
 
   // `prev` is set by THREAD_BY_TIME once the rows are in. A triage checkout is a lane of THIS
   // folder reading the row; it never travels, so the target's triage picks the message up.
-  const messages = bundle.messages.map(m => ({
+  const messages = [...bundle.messages, ...bundle.splits.map(s => s.copy)].map(m => ({
     ...withoutStamps(m),
     prev: undefined,
     triage_started_at: undefined,
@@ -193,6 +273,7 @@ function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, o
 
   return {
     attachment: bundle.attachments.map(withoutStamps),
+    shared_attachment: bundle.splits.flatMap(s => s.attachments).map(withoutStamps),
     message: messages,
     task: tasks,
     claude_note: bundle.notes.map(withoutStamps),
@@ -224,6 +305,8 @@ export async function writeBundle(
     [
       'BEGIN TRANSACTION;',
       'INSERT INTO attachment $attachment;',
+      // A split message's attachments are copied: the original keeps its own.
+      'INSERT IGNORE INTO attachment $shared_attachment;',
       'INSERT INTO message $message;',
       'INSERT INTO task $task.map(|$r| object::extend($r, { tags: fn::tag_refs($r.tags) }));',
       'INSERT INTO claude_note $claude_note;',
@@ -247,7 +330,23 @@ export interface RemovalReport {
  * Messages that stay behind and chained onto a moved one are re-pointed past it first, so the
  * source's message chain stays one chain.
  */
-export async function removeBundle(source: Surreal, bundle: MoveBundle): Promise<RemovalReport> {
+export async function removeBundle(
+  source: Surreal,
+  bundle: MoveBundle,
+  targetRoot: string,
+): Promise<RemovalReport> {
+  for (const { original, copy, moved } of bundle.splits) {
+    const transferred = [
+      ...(original.transferred ?? []),
+      ...moved.map(ac => ({ ac, folder: targetRoot, copy: key(copy.id) })),
+    ];
+    const done = new Set(transferred.map(t => t.ac));
+    const all = (original.acs ?? []).every((_, i) => done.has(i + 1));
+    await source.query(
+      `UPDATE $id SET transferred = $transferred${all ? ', transferred_at = time::now()' : ''}`,
+      { id: original.id, transferred },
+    );
+  }
   const inTasks = new Set(bundle.tasks.map(t => key(t.id)));
   const moved = new Map(bundle.messages.map(m => [key(m.id), m]));
   const survivingPrev = (id: RecordId<'message'> | undefined): RecordId<'message'> | undefined => {

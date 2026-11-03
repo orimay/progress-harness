@@ -58,9 +58,9 @@ const SEED = [
 
 /** A spawned CLI is the `agent` caller; `asUser` runs the requests as the user's own dashboard
  *  through the mem-engine-only `@@AS_USER@@` token (index.ts). */
-function step(requests: object[], asUser = false) {
+function step(requests: object[], asUser = false, seed: object[] = SEED) {
   const seedPath = join(mkdtempSync(join(tmpdir(), 'harness-move-folder-seed-')), 'seed.json');
-  writeFileSync(seedPath, JSON.stringify(SEED));
+  writeFileSync(seedPath, JSON.stringify(seed));
   const argv = requests.map(r => `${asUser ? '@@AS_USER@@' : ''}${JSON.stringify(r)}`);
   const result = spawnSync('bun', [CLI, 'step', ...argv], {
     encoding: 'utf8',
@@ -70,10 +70,33 @@ function step(requests: object[], asUser = false) {
   return { status: result.status, stdout: result.stdout ?? '' };
 }
 
-function dumped(stdout: string, tag: 'MESSAGES_JSON' | 'TASKS_JSON'): { id: string }[] {
+type Dumped = { id: string; transferred?: { ac: number; folder: string; copy: string }[]; transferred_at?: string };
+
+function dumped(stdout: string, tag: 'MESSAGES_JSON' | 'TASKS_JSON'): Dumped[] {
   const line = stdout.split('\n').reverse().find(l => l.startsWith(`${tag}:`));
-  return line ? (JSON.parse(line.slice(tag.length + 1)) as { id: string }[]) : [];
+  return line ? (JSON.parse(line.slice(tag.length + 1)) as Dumped[]) : [];
 }
+
+/** Two tasks filed from ONE message, each covering one of its criteria. */
+const SHARED_ACS = ['login page renders', 'export writes a csv file'];
+const SHARED_SEED = [
+  {
+    fixedId: 'mvlogin00001',
+    title: 'login page',
+    summary: 'login page',
+    state: 'open',
+    acs: [SHARED_ACS[0]],
+    fixedMessages: [{ id: 'mvshared0001', text: 'login and export', processed: true, linked: true, acs: SHARED_ACS }],
+  },
+  {
+    fixedId: 'mvexport0001',
+    title: 'csv export',
+    summary: 'csv export',
+    state: 'open',
+    acs: [SHARED_ACS[1]],
+    fixedMessages: [{ id: 'mvshared0001', text: 'login and export', linked: true }],
+  },
+];
 
 describe('the move-folder page', () => {
   it(
@@ -114,6 +137,46 @@ describe('the move-folder page', () => {
 
   // The message→task cascade is proven across two real stores in db/folder-move.test.ts; the seed
   // cannot pin the id of a LINKED message, so this checks the page's "message" door on its own.
+  it(
+    'moves only the named task when its message is shared, and splits the message',
+    () => {
+      const { status, stdout } = step(
+        [{ page: 'move-folder', task: 'mvlogin00001', folder: OTHER, confirm: true }],
+        false,
+        SHARED_SEED,
+      );
+      expect(status).toBe(0);
+      expect(stdout).toContain('✓ moved 1 task(s) and 0 message(s)');
+      expect(stdout).toMatch(/msg:mvshared0001 split: copy msg:\S+ takes AC 1;/);
+      expect(dumped(stdout, 'TASKS_JSON').map(t => t.id)).toEqual(['task:mvexport0001']);
+      const [original] = dumped(stdout, 'MESSAGES_JSON');
+      expect(original?.id).toBe('message:mvshared0001');
+      expect(original?.transferred?.map(t => [t.ac, t.folder])).toEqual([[1, OTHER]]);
+      expect(original?.transferred_at).toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'the last task to leave a shared message takes the message whole',
+    () => {
+      const { status, stdout } = step(
+        [
+          { page: 'move-folder', task: 'mvlogin00001', folder: OTHER, confirm: true },
+          { page: 'move-folder', task: 'mvexport0001', folder: OTHER, confirm: true },
+        ],
+        false,
+        SHARED_SEED,
+      );
+      expect(status).toBe(0);
+      expect(dumped(stdout, 'TASKS_JSON')).toEqual([]);
+      const ids = dumped(stdout, 'MESSAGES_JSON').map(m => m.id);
+      // The last task to leave takes the message whole: nothing here links it any more.
+      expect(ids).not.toContain('message:mvshared0001');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it(
     'moves a message named by id',
     () => {

@@ -50,6 +50,7 @@ import {
   latestMessage,
   markMessageAddressed,
   markMessageTriageStarted,
+  saveMessageAcs,
 } from './db/messages.ts';
 import { insertNote, listUnreportedAnsweredNotes, markNotesReported } from './db/notes.ts';
 import { dateOf, newQuestionId } from './db/schema.ts';
@@ -100,6 +101,8 @@ interface SeedTask {
     linked?: boolean;
     /** With `finding`: parked WHILE WORKING ON this task, as `park` with "task" records it. */
     foundDuring?: boolean;
+    /** The message's AC board. */
+    acs?: string[];
   }[];
   answer?: string;
   tags?: string[];
@@ -388,6 +391,15 @@ async function seedFromFile(db: Surreal, path: string): Promise<void> {
       await markMessageTriageStarted(db, message.id);
     }
     for (const fm of fixedMessages ?? []) {
+      // An id an earlier seed task already created is the SAME message, shared: link it only.
+      const [[existing]] = await db.query<[unknown[]]>('SELECT id FROM type::record($mid)', {
+        mid: `message:${fm.id}`,
+      });
+      if (existing) {
+        if (fm.linked === true)
+          await appendMessageToTask(db, created.id, new RecordId('message', fm.id));
+        continue;
+      }
       const prev = await latestMessage(db);
       await db.query(
         `CREATE type::record($mid) SET text = $text, ${fm.finding === true ? "author = 'agent', finding_kind = 'bug'" : "author = 'user'"}${prev ? ', prev = $prev' : ''}${fm.foundDuring === true ? ', task_context = $task_context' : ''}`,
@@ -398,6 +410,7 @@ async function seedFromFile(db: Surreal, path: string): Promise<void> {
           ...(fm.foundDuring === true ? { task_context: created.id } : {}),
         },
       );
+      if (fm.acs) await saveMessageAcs(db, new RecordId('message', fm.id), fm.acs);
       if (fm.processed === true) {
         await markMessageAddressed(db, new RecordId('message', fm.id));
       }
@@ -569,6 +582,8 @@ async function dumpMessages(db: Surreal): Promise<void> {
     approved_at: m.approved_at ? dateOf(m.approved_at).toISOString() : undefined,
     finding_held_at: m.finding_held_at ? dateOf(m.finding_held_at).toISOString() : undefined,
     acs: m.acs,
+    transferred: m.transferred,
+    transferred_at: m.transferred_at ? dateOf(m.transferred_at).toISOString() : undefined,
     // `?? undefined` keeps a pre-field row (NONE — `DEFINE FIELD` does not backfill) dumping as
     // absent rather than as an empty list, which is the distinction the board reads.
     ac_met: m.ac_met?.map(c => ({

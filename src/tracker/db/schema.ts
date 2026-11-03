@@ -746,6 +746,13 @@ export interface MessageRecord {
    * left the queue WITHOUT a verdict (or predates the field — `DEFINE FIELD` does not backfill).
    */
   verdict_by?: string;
+  /** Criteria that left with a task moved to another folder (db/folder-move.ts): AC `ac` (1-based)
+   * now lives on message `copy` in the tracker at `folder`. A link only — progress is not
+   * mirrored. ABSENT = nothing transferred. */
+  transferred?: { ac: number; folder: string; copy: string }[];
+  /** Every criterion was transferred: the message is done HERE without being fulfilled here, so
+   * it counts neither as unfulfilled nor as fulfilled. ABSENT = not transferred whole. */
+  transferred_at?: Timestamp;
   /** WHY the tracker sent this message back to triage (db/messages.ts `requeueUntaskedMessages`);
    * the triage page prints it. ABSENT = never requeued. */
   requeue_reason?: string;
@@ -1547,6 +1554,14 @@ const SCHEMA_DDL = `
     -- backfill, and a verdict already given cannot have its reasoning reconstructed.
 
   DEFINE FIELD IF NOT EXISTS requeue_reason ON message TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS transferred          ON message TYPE option<array<object>>;
+  DEFINE FIELD IF NOT EXISTS transferred[*].ac     ON message TYPE int;
+  DEFINE FIELD IF NOT EXISTS transferred[*].folder ON message TYPE string;
+  DEFINE FIELD IF NOT EXISTS transferred[*].copy   ON message TYPE string;
+  DEFINE FIELD IF NOT EXISTS transferred_at        ON message TYPE option<datetime>;
+    -- db/folder-move.ts: criteria moved with a task to another folder, linked to the copy there.
+    -- transferred_at = every criterion moved; the row then counts as neither unfulfilled nor
+    -- fulfilled. NONE = nothing / not everything transferred.
     -- WHY the tracker put a processed message back in the triage queue (db/messages.ts
     -- requeueUntaskedMessages). Printed on the triage page. NONE = never requeued.
 
