@@ -6234,9 +6234,9 @@ function unreadCounts(s: FolderSession): BoardCounts {
  */
 let preloaded = false;
 
-const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
+const { push: queueSnapshotPush } = createSnapshotPusher(async ({ queuedMs }) => {
   try {
-    const snap = await buildSnapshot();
+    const snap = await timedRead(projectRootDir(), queuedMs, () => buildSnapshot());
     // A read of the folder the board has since switched away from is dropped, not painted: it
     // would cover the picked folder's board, already on screen from its last read, with the old
     // folder's for as long as the picked folder's own read takes (seconds, 2026-09-30).
@@ -6255,7 +6255,7 @@ const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
       void preloadFolders(
         tabs().list().map(t => t.root),
         projectRootDir(),
-        root => buildSnapshot(openSession(context, root)),
+        root => timedRead(root, 0, () => buildSnapshot(openSession(context, root)), 'preload'),
       );
     }
     // NOT awaited: a stale roster sends the CLIs a probe that can take seconds, and every board
@@ -6268,7 +6268,24 @@ const { push: queueSnapshotPush } = createSnapshotPusher(async () => {
     postBoard(panel?.webview, shown);
     postBoard(boardView?.webview, shown);
   }
-});
+}, projectRootDir);
+
+/**
+ * Logs one board read: wait in the pump, wall time, and host CPU time (user+sys) spent meanwhile.
+ * CPU is process-wide, so reads running at once each count the others' work too.
+ */
+async function timedRead<T>(root: string, queuedMs: number, read: () => Promise<T>, kind = 'board'): Promise<T> {
+  const at = Date.now();
+  const cpu = process.cpuUsage();
+  try {
+    return await read();
+  } finally {
+    const used = process.cpuUsage(cpu);
+    log(
+      `READ ${kind} ${root}: queued ${queuedMs} ms, built ${Date.now() - at} ms, cpu ${Math.round((used.user + used.system) / 1000)} ms`,
+    );
+  }
+}
 
 /**
  * The folder switch being timed: where to, when the pick arrived, and how many frames of another

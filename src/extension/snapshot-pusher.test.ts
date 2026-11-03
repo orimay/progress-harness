@@ -150,3 +150,65 @@ describe('createSnapshotPusher — a push settles with the read that covers it',
     expect(settled).toBe(true);
   });
 });
+
+describe('createSnapshotPusher — a folder read never queues behind another folder', () => {
+  it('starts the switched-to folder read at once while the old folder read is in flight', async () => {
+    let root = 'A';
+    let releaseA!: () => void;
+    const gateA = new Promise<void>(resolve => {
+      releaseA = resolve;
+    });
+    const order: string[] = [];
+    const { push } = createSnapshotPusher(
+      async () => {
+        const mine = root;
+        order.push(`start${mine}`);
+        if (mine === 'A') await gateA;
+        order.push(`end${mine}`);
+      },
+      () => root,
+    );
+    const a = push();
+    root = 'B';
+    await push();
+    expect(order).toEqual(['startA', 'startB', 'endB']);
+    releaseA();
+    await a;
+  });
+
+  it('still runs two pushes of the same folder one at a time', async () => {
+    let active = 0;
+    let peak = 0;
+    const { push } = createSnapshotPusher(
+      async () => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        active--;
+      },
+      () => 'A',
+    );
+    await Promise.all([push(), push(), push()]);
+    expect(peak).toBe(1);
+  });
+
+  it('tells the run how long its push waited in the queue', async () => {
+    const waits: number[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let n = 0;
+    const { push } = createSnapshotPusher(async ({ queuedMs }) => {
+      waits.push(queuedMs);
+      if (n++ === 0) await gate;
+    });
+    const first = push();
+    const second = push();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    release();
+    await Promise.all([first, second]);
+    expect(waits[0]).toBeLessThan(20);
+    expect(waits[1]).toBeGreaterThanOrEqual(25);
+  });
+});

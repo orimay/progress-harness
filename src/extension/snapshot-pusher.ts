@@ -29,7 +29,8 @@
  * Revisit only if a measured steady-state read is slow enough to lag the board. The only timings
  * logged so far are cold-start reads (`STARTUP ... readBoard returned`).
  */
-export type SnapshotRun = () => Promise<void>;
+/** `queuedMs`: how long the oldest push this run covers waited before the run started. */
+export type SnapshotRun = (info: { queuedMs: number }) => Promise<void>;
 
 export interface SnapshotPusher {
   /** Request a repaint. Resolves when the ONE run that reads the requested state has landed: the run
@@ -41,16 +42,36 @@ export interface SnapshotPusher {
   push: () => Promise<void>;
 }
 
-export function createSnapshotPusher(run: SnapshotRun): SnapshotPusher {
+/**
+ * `key` names the folder a push reads (read at push time). Each folder has its own pump: a push for
+ * the folder just switched to starts at once instead of waiting behind the left folder's read
+ * (68-86 s after a reload, 2026-11-03). The left folder's late read is dropped by `mayPaint`.
+ */
+export function createSnapshotPusher(run: SnapshotRun, key: () => string = () => ''): SnapshotPusher {
+  const pumps = new Map<string, () => Promise<void>>();
+  return {
+    push: () => {
+      const k = key();
+      let pump = pumps.get(k);
+      if (!pump) {
+        pump = createPump(run);
+        pumps.set(k, pump);
+      }
+      return pump();
+    },
+  };
+}
+
+function createPump(run: SnapshotRun): () => Promise<void> {
   let inflight = false;
   // The follow-up every push made during the current run shares; started the moment that run ends.
-  let followUp: undefined | { promise: Promise<void>; start: () => void };
+  let followUp: undefined | { promise: Promise<void>; start: () => void; at: number };
 
-  const start = (): Promise<void> => {
+  const start = (at: number): Promise<void> => {
     inflight = true;
     return (async () => {
       try {
-        await run();
+        await run({ queuedMs: Date.now() - at });
       } finally {
         inflight = false;
         // Synchronously, so no push can slip between "not inflight" and the follow-up starting.
@@ -61,19 +82,18 @@ export function createSnapshotPusher(run: SnapshotRun): SnapshotPusher {
     })();
   };
 
-  return {
-    push: (): Promise<void> => {
-      if (!inflight) return start();
-      if (!followUp) {
-        let begin!: () => void;
-        const promise = new Promise<void>((resolve, reject) => {
-          begin = () => {
-            start().then(resolve, reject);
-          };
-        });
-        followUp = { promise, start: begin };
-      }
-      return followUp.promise;
-    },
+  return (): Promise<void> => {
+    if (!inflight) return start(Date.now());
+    if (!followUp) {
+      let begin!: () => void;
+      const at = Date.now();
+      const promise = new Promise<void>((resolve, reject) => {
+        begin = () => {
+          start(at).then(resolve, reject);
+        };
+      });
+      followUp = { promise, start: begin, at };
+    }
+    return followUp.promise;
   };
 }
