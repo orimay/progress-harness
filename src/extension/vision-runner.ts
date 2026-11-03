@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Profile } from '../shared/protocol.ts';
 import { runCommand, type SpawnCommand } from './backends/index.ts';
+import { GUIDE_SHIM } from './guide-shim.ts';
 import { limitInLog, type SessionLimit } from './session-limit.ts';
 
 /**
@@ -94,7 +95,7 @@ export function visionRunner(opts: VisionSpawn): (prompt: string) => Promise<str
       const binDir = join(dir, 'bin');
       mkdirSync(binDir, { recursive: true });
       const shim = join(binDir, 'guide');
-      writeFileSync(shim, ['#!/bin/sh', 'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"'].join('\n'));
+      writeFileSync(shim, GUIDE_SHIM);
       chmodSync(shim, 0o755);
 
       const { cmd, args, env: accountEnv } = visionCommand(opts.profile, opts.model);

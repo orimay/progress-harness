@@ -43,6 +43,7 @@ import {
   type ContextReading,
   contextHookReply,
 } from './context-cap.ts';
+import { GUIDE_SHIM } from './guide-shim.ts';
 import { loadNote, readLoad } from './load-gate.ts';
 import { appendLogLine } from './log-file.ts';
 import {
@@ -369,10 +370,7 @@ export function planWorker(
   // never invoked, no step log was ever created, and the harness judged the run as wedged while it
   // was writing progress lines.
   const shim = join(binDir, 'guide');
-  writeFileSync(
-    shim,
-    ['#!/bin/sh', 'exec "$GUIDE_NODE_BIN" "$GUIDE_CLI_BIN" "$@"'].join('\n'),
-  );
+  writeFileSync(shim, GUIDE_SHIM);
   chmodSync(shim, 0o755);
 
   // The shell every tool command runs in records its pid, so what it backgrounds is found by its
