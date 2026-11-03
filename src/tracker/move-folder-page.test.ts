@@ -100,6 +100,24 @@ const SHARED_SEED = [
 
 describe('the move-folder page', () => {
   it(
+    'refuses a finding whose parent stays behind, naming both and the way on',
+    () => {
+      const seed = [
+        { fixedId: 'mvticket0001', title: 'the ticket', summary: 'the ticket', state: 'open' },
+        { fixedId: 'mvfind000001', title: 'a finding', summary: 'a finding', state: 'open', finding: true, parentIndex: 0 },
+      ];
+      const { status, stdout } = step([{ page: 'move-folder', task: 'mvfind000001', folder: OTHER }], false, seed);
+      expect(status).toBe(1);
+      expect(stdout).toContain('mvfind000001');
+      expect(stdout).toContain('mvticket0001');
+      expect(stdout).toContain('would land at root');
+      expect(stdout).toContain('Fix: move parent mvticket0001 instead');
+      expect(stdout).toContain('Nothing moved.');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'previews what would move, and writes nothing without confirm',
     () => {
       const { status, stdout } = step([

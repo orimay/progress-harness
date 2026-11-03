@@ -236,6 +236,13 @@ function withoutStamps<T extends object>(row: T): Omit<T, 'updated_at'> {
 }
 
 /** The bundle's rows as the target should store them: links to rows left behind are dropped. */
+/** Findings whose parent stays behind: the target would get them at root, which its
+ *  `task_finding_never_root` event refuses. */
+export function rootedFindings(bundle: MoveBundle): TaskRecord[] {
+  const inTasks = new Set(bundle.tasks.map(t => key(t.id)));
+  return bundle.tasks.filter(t => t.finding === true && t.parent && !inTasks.has(key(t.parent)));
+}
+
 function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, object[]> {
   const inTasks = new Set(bundle.tasks.map(t => key(t.id)));
   const copyOf = new Map(bundle.splits.map(s => [key(s.original.id), s.copy.id]));
@@ -302,7 +309,11 @@ export async function writeBundle(
   // Every other table must not collide — an id already present means this bundle already moved,
   // and the transaction fails rather than overwrite a row that has lived on in the target.
   // Rows were read with tag names; the target has its own `tag` ids, so names map back there.
-  await target.query(
+  // Every statement after the failing one reports only "failed transaction": throw the first
+  // real error instead, so the caller sees the cause. The prototype's `query` keeps `.responses()`,
+  // which the tag-name wrapper (`readTagNames`) drops; nothing read here holds a tag.
+  const query = (Object.getPrototypeOf(target).query as Surreal['query']).bind(target);
+  const responses = await query(
     [
       'BEGIN TRANSACTION;',
       'INSERT INTO attachment $attachment;',
@@ -319,7 +330,9 @@ export async function writeBundle(
       'COMMIT TRANSACTION;',
     ].join('\n'),
     rows,
-  );
+  ).responses();
+  const failed = responses.flatMap(r => (r.success ? [] : [r.error.message]));
+  if (failed.length > 0) throw new Error(failed.find(m => !/failed transaction/.test(m)) ?? failed[0]);
 }
 
 /** What the source lost links to, for the page to report. */

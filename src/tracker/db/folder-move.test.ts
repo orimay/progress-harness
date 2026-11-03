@@ -13,6 +13,7 @@ import {
   collectMoveBundle,
   heldTasks,
   removeBundle,
+  rootedFindings,
   triagingMessages,
   writeBundle,
 } from './folder-move.ts';
@@ -362,4 +363,24 @@ describe('what a move refuses', () => {
     await expect(writeBundle(target, bundle, TARGET_ROOT)).rejects.toThrow();
     expect(await ids(target, 'task')).toEqual([shortId(task.id)]);
   });
+  it('names the real cause when the target write fails, not the failed transaction', async () => {
+    const task = await mk(source, { title: 'moved twice' });
+    const bundle = await collectMoveBundle(source, { task: task.id });
+    await writeBundle(target, bundle, TARGET_ROOT);
+
+    const err = await writeBundle(target, bundle, TARGET_ROOT).then(() => undefined, (e: Error) => e);
+    expect(err?.message).toMatch(/already exists/);
+    expect(err?.message).not.toMatch(/failed transaction/);
+  });
+  it('lists a finding whose parent stays behind', async () => {
+    const parent = await mk(source, { title: 'ticket' });
+    const finding = await mk(source, { title: 'found', parent: parent.id, finding: true } as never);
+    await mk(source, { title: 'found under found', parent: finding.id, finding: true } as never);
+
+    expect(rootedFindings(await collectMoveBundle(source, { task: finding.id })).map(t => String(t.id))).toEqual([
+      String(finding.id),
+    ]);
+    expect(rootedFindings(await collectMoveBundle(source, { task: parent.id }))).toEqual([]);
+  });
 });
+

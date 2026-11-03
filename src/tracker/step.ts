@@ -44,6 +44,7 @@ import { createMemDb } from './db/engine.ts';
 import {
   collectMoveBundle,
   heldTasks,
+  rootedFindings,
   type MoveBundle,
   triagingMessages,
   removeBundle,
@@ -12945,6 +12946,18 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
     );
 
   const bundle = await collectMoveBundle(db, seed);
+  // The target refuses a finding at root (`task_finding_never_root`): say so before writing.
+  const rooted = rootedFindings(bundle);
+  if (rooted.length > 0) {
+    console.log(stepLine(echo));
+    console.log('');
+    console.log(`⚠ ${rooted.length} finding(s) in this move would land at root in ${folder}, where a finding never sits:`);
+    for (const t of rooted)
+      console.log(`  ${shortId(t.id)}  "${orderText(t)}" — its parent ${shortId(t.parent!)} stays here`);
+    const parents = [...new Set(rooted.map(t => shortId(t.parent!)))].join(', ');
+    console.log(`  Fix: move parent ${parents} instead (it takes the finding along), or {"page":"move"} the finding under another task first. Nothing moved.`);
+    return 1;
+  }
   // The user's move takes a worked task off its run too: its row leaves this folder, so the lane
   // here stops the worker (`enforceClaim` reads it as gone), and the target's lanes pick the task
   // up in the state it had. An agent's move still refuses — the run is another agent's work.
@@ -13003,6 +13016,8 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
   const target = await folderStore(folder);
   try {
     await writeBundle(target, bundle, folder);
+  } catch (err) {
+    return promptError(echo, `writing to ${folder} failed: ${(err as Error).message}. Nothing moved.`, 'Fix cause, then move again.', help);
   } finally {
     await closeFolderStore(target);
   }
