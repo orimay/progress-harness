@@ -255,7 +255,7 @@ function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, o
 
   // `prev` is set by THREAD_BY_TIME once the rows are in. A triage checkout is a lane of THIS
   // folder reading the row; it never travels, so the target's triage picks the message up.
-  const messages = [...bundle.messages, ...bundle.splits.map(s => s.copy)].map(m => ({
+  const forTarget = (m: MessageRecord) => ({
     ...withoutStamps(m),
     prev: undefined,
     triage_started_at: undefined,
@@ -263,7 +263,7 @@ function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, o
     duplicate_of: m.duplicate_of && inMessages.has(key(m.duplicate_of)) ? m.duplicate_of : undefined,
     task_context: m.task_context && inTasks.has(key(m.task_context)) ? m.task_context : undefined,
     ac_met: m.ac_met?.filter(entry => inTasks.has(key(entry.task))),
-  }));
+  });
 
   const contexts = bundle.contexts.map(c => ({
     ...withoutStamps(c),
@@ -274,7 +274,8 @@ function rowsForTarget(bundle: MoveBundle, targetRoot: string): Record<string, o
   return {
     attachment: bundle.attachments.map(withoutStamps),
     shared_attachment: bundle.splits.flatMap(s => s.attachments).map(withoutStamps),
-    message: messages,
+    message: bundle.messages.map(forTarget),
+    copies: bundle.splits.map(s => forTarget(s.copy)),
     task: tasks,
     claude_note: bundle.notes.map(withoutStamps),
     context: contexts,
@@ -308,6 +309,9 @@ export async function writeBundle(
       // A split message's attachments are copied: the original keeps its own.
       'INSERT IGNORE INTO attachment $shared_attachment;',
       'INSERT INTO message $message;',
+      // A split's copy may already be there: triage routes each criterion to one copy per folder,
+      // so a later criterion appends to the copy the earlier one made (`transferCriterion`).
+      'INSERT IGNORE INTO message $copies;',
       'INSERT INTO task $task.map(|$r| object::extend($r, { tags: fn::tag_refs($r.tags) }));',
       'INSERT INTO claude_note $claude_note;',
       'INSERT IGNORE INTO context $context.map(|$r| object::extend($r, { tags: fn::tag_refs($r.tags) }));',
@@ -376,6 +380,54 @@ export async function removeBundle(
   for (const ids of [noteIds, messageIds, attachmentIds])
     if (ids.length > 0) await source.query('DELETE $ids', { ids });
   return { unblocked };
+}
+
+/**
+ * TRIAGE ROUTING — criterion `ac` of a message, already filed here as `taskId`, belongs to the
+ * folder `targetRoot` (another tracker). Each folder holds ONE copy of the message: the first
+ * criterion routed there creates it, later ones append to it. The task moves under the copy, and
+ * the original marks the criterion transferred with a link to it (`removeBundle`). The copy
+ * arrives triaged: its tasks are already filed, so the target's triage must not take it again.
+ * Returns the copy's id.
+ */
+export async function transferCriterion(
+  source: Surreal,
+  target: Surreal,
+  messageId: RecordId<'message'>,
+  ac: number,
+  taskId: RecordId<'task'>,
+  targetRoot: string,
+): Promise<string> {
+  const message = await readMessage(source, messageId);
+  const task = await readTask(source, taskId);
+  if (!message || !task) throw new Error(`message ${key(messageId)} or task ${key(taskId)} not found`);
+  const text = message.acs?.[ac - 1] as string;
+  const earlier = message.transferred?.find(t => t.folder === targetRoot);
+  const [kept] = earlier
+    ? await target.query<[MessageRecord[]]>(
+        'UPDATE $id SET acs = array::append(acs ?? [], $ac) RETURN AFTER',
+        { id: new RecordId('message', earlier.copy.replace(/^message:/, '')), ac: text },
+      )
+    : [[] as MessageRecord[]];
+  const copy: MessageRecord = kept?.[0] ?? {
+    ...message,
+    id: new RecordId('message', freshId()),
+    acs: [text],
+    processed_at: new Date() as unknown as MessageRecord['processed_at'],
+    ac_met: undefined,
+    transferred: undefined,
+    transferred_at: undefined,
+  };
+  const [attachments] =
+    !kept?.[0] && message.attachments?.length
+      ? await source.query<[AttachmentRecord[]]>('SELECT * FROM $ids', { ids: message.attachments })
+      : [[] as AttachmentRecord[]];
+  const bundle = await finishBundle(source, [task], [], [
+    { original: message, copy, moved: [ac], attachments: attachments ?? [] },
+  ]);
+  await writeBundle(target, bundle, targetRoot);
+  await removeBundle(source, bundle, targetRoot);
+  return key(copy.id);
 }
 
 /** Parse a `task:x` / `message:x` / bare id into a seed. */

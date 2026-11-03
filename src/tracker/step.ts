@@ -49,6 +49,7 @@ import {
   removeBundle,
   seedFrom,
   writeBundle,
+  transferCriterion,
 } from './db/folder-move.ts';
 import { hasGuideDir, ringChangeBell } from './db/guide-dir.ts';
 import { readFindingSettings, SettingKey, writeSetting } from './db/settings.ts';
@@ -664,7 +665,8 @@ interface StepState {
   /** `defer` only: what to redo when the task comes back, and what follows. */
   next?: string;
   position?: number;
-  /** `move-folder` only: the folder (a tracker root) the task or message moves to. */
+  /** `move-folder`: the folder (a tracker root) the task or message moves to. Triage `extract`:
+   * the folder the criterion belongs to — another tracker gets it, an untracked one is noted. */
   folder?: string;
   /** `null` is a VALUE here, distinct from absent: `move` reads it as "lift to root", while
    * absent means "not told yet" and re-prompts. */
@@ -1322,6 +1324,7 @@ const SHARED_FIELDS = ['page', 'role', 'help'] as const;
 const PAGE_FIELDS = {
   'triage': [
     'message',
+    'folder',
     'triage',
     'acs',
     'acsReplace',
@@ -3293,7 +3296,9 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
   // call's own `resolved` claim — so an AC a task already covers can never read unresolved again.
   const linkedTasks = await getTasksLinkingMessage(db, message.id);
   const covered = coveredAcs(state.acs ?? [], linkedTasks);
-  const resolved = mergeResolved(state, covered);
+  // A criterion routed to another folder's tracker is resolved here: its task lives there.
+  const transferredAcs = new Set((message.transferred ?? []).map(t => t.ac));
+  const resolved = [...new Set([...mergeResolved(state, covered), ...transferredAcs])];
   if (state.acs !== undefined && resolved.some(n => n > state.acs!.length)) {
     return promptError(
       triageEcho(msgSid, { ...state, resolved: [] }),
@@ -3446,7 +3451,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     // with nothing said. The shortcut stays (work genuinely finished externally needs no task),
     // but it is now STATED, never inherited: the ACs no task carries are named and the call must
     // come back with "confirm":true. Announce before the write, same as the merge gate above.
-    const claimedOnly = resolved.filter(n => !covered.has(n));
+    const claimedOnly = resolved.filter(n => !covered.has(n) && !transferredAcs.has(n));
     if (claimedOnly.length > 0 && state.confirm !== true) {
       await renderTriagePage(db, message, state);
       console.log('');
@@ -3459,7 +3464,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     }
     // A message with criteria and no linked task is not triaged: `requeueUntaskedMessages` would
     // send it straight back, so the verdict is refused here instead of looping through the queue.
-    if (linkedTasks.length === 0) {
+    if (linkedTasks.length === 0 && !message.transferred_at) {
       return promptError(
         { page: 'triage', message: msgSid, triage: 'done' },
         `"done" refused — msg:${msgSid} has ${acs.length} criteri${acs.length === 1 ? 'on' : 'a'} and no linked task, so none of its work would be filed.`,
@@ -3832,7 +3837,7 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
       console.log('Tags: tag = reusable TOPIC many tasks share, never task, id or one-off detail. REUSE existing. New when none fit: one or two lowercase words ("webview", "worker-registry"). Zero OK. "showTagDescriptions": true = list with meanings.');
       console.log('{"help":"tags"} = rules and best practices.');
       console.log(
-        'Optional: "type" ("task"|"feedback"), "tags" (["tag-a", "tag-b"]), "constraints" — then "confirm": true.',
+        'Optional: "type" ("task"|"feedback"), "tags" (["tag-a", "tag-b"]), "constraints", "folder" (AC belongs to another project folder) — then "confirm": true.',
       );
       return 0;
     }
@@ -3862,6 +3867,12 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
 
   const tags = normalizeList(state.tags);
   const type = state.type ?? 'task';
+  // The folder the criterion belongs to: another tracker takes it, one with no tracker is noted on
+  // a local task — filed without asking.
+  const here = resolve(stepProjectRoot());
+  const named = state.folder?.trim() ? resolve(here, state.folder) : undefined;
+  const routeTo = named && named !== here && hasGuideDir(named) ? named : undefined;
+  const untracked = named && named !== here && !routeTo ? named : undefined;
   const tagsRefused = await newTaskTagRefused(db, carried, tags, '{"help":"extract"} = per-AC fields.');
   if (tagsRefused !== undefined) return tagsRefused;
 
@@ -3878,6 +3889,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     console.log(`  tags:        ${tags.length > 0 ? tags.join(', ') : '(none)'}`);
     console.log(`  constraints: ${state.constraints ?? '(none)'}`);
     console.log(`  links to:    msg:${msgSid}`);
+    if (routeTo) console.log(`  folder:      ${routeTo} — task and this criterion go to its tracker`);
+    if (untracked) console.log(`  folder:      ${untracked} — no tracker there, task stays here`);
     console.log('');
     console.log('');
     console.log(
@@ -3900,12 +3913,40 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
     state: TYPE_TO_STATE[type],
     tags,
     files: normalizeFiles(stepProjectRoot(), state.files ?? []),
-    ...(state.constraints ? { dx_notes: noteBlock({ text: `Constraints: ${state.constraints}` }) } : {}),
+    ...(state.constraints || untracked
+      ? {
+          dx_notes: [
+            state.constraints && noteBlock({ text: `Constraints: ${state.constraints}` }),
+            untracked && noteBlock({ text: `Touches folder ${untracked}, which has no tracker — filed here.` }),
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        }
+      : {}),
   });
   await describeTags(db, state.tagDescriptions ?? {});
   // markProcessed: false — same as the link path: only the "done" verdict processes the message.
   await appendMessageToTask(db, created.id, message.id, { markProcessed: false });
   reportEffect(`extract — AC ${state.ac} created task ${shortId(created.id)}`);
+  if (routeTo) {
+    const target = await folderStore(routeTo);
+    let copy: string;
+    try {
+      copy = await transferCriterion(db, target, message.id, state.ac, created.id, routeTo);
+    } finally {
+      await closeFolderStore(target);
+    }
+    reportEffect(`extract — AC ${state.ac} transferred to ${routeTo}`);
+    await renderTriagePage(
+      db,
+      message,
+      { ...state, resolved: [...resolved, state.ac] },
+      clampVerdict(
+        `✓ AC ${state.ac} resolved — transferred to ${routeTo}: task ${shortId(created.id)} filed there under ${copy}.`,
+      ),
+    );
+    return 0;
+  }
   const propMatches = await offerTagPropagation(db, tags, beforeTags);
   if (propMatches.length > 0) {
     console.log(
@@ -12791,6 +12832,24 @@ function bundleLines(bundle: MoveBundle): string[] {
  * to it along in the same call (db/folder-move.ts owns what "linked" means and the write order).
  * Two-phase like `delete`: without `"confirm":true` it lists what would move and writes nothing.
  */
+const memFolderStores = new Map<string, Promise<Surreal>>();
+
+/** Another folder's store. On the mem engine each folder keeps one store for the process, so what
+ *  was written there can be read back. */
+export function folderStore(folder: string): Promise<Surreal> {
+  if (process.env.GUIDE_ENGINE !== 'mem') return connectDb(folder);
+  let store = memFolderStores.get(folder);
+  if (!store) {
+    store = createMemDb().then(m => m.db);
+    memFolderStores.set(folder, store);
+  }
+  return store;
+}
+
+async function closeFolderStore(store: Surreal): Promise<void> {
+  if (process.env.GUIDE_ENGINE !== 'mem') await store.close().catch(() => undefined);
+}
+
 async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
   const echo = { page: 'move-folder', task: state.task, message: state.message, folder: state.folder };
   const help = '{"help":"move-folder"} = move work to another folder.';
@@ -12887,11 +12946,11 @@ async function runMoveFolder(db: Surreal, state: StepState): Promise<number> {
       );
   }
 
-  const target = process.env.GUIDE_ENGINE === 'mem' ? (await createMemDb()).db : await connectDb(folder);
+  const target = await folderStore(folder);
   try {
     await writeBundle(target, bundle, folder);
   } finally {
-    await target.close().catch(() => undefined);
+    await closeFolderStore(target);
   }
   const report = await removeBundle(db, bundle, folder);
   console.log(
@@ -15471,6 +15530,8 @@ const HELP_TOPICS: Record<string, string> = {
     '"constraints". Then "confirm": true.\n' +
     '"files": EVERY file you read in code to understand problem, root-relative. Later start asks\n' +
     'worker to re-check premise when one of them changed after triage — list them all.\n' +
+    '"folder": AC belongs to ANOTHER project folder. Folder with tracker: task and AC go there\n' +
+    '(one message copy per folder), AC here reads transferred. No tracker: task stays here, noted.\n' +
     'No work implied? Skip task, claim zero-work at triage\n' +
     '({"acs":[],"no_work":true}).\n' +
     'Every prose field renders as MARKDOWN for human reader — format, plain language, one\n' +
