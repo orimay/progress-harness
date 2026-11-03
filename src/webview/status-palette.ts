@@ -73,8 +73,13 @@ export const STATUS_BORDER: Record<Status, string> = {
 };
 
 /** A worker's dot. */
-export const STATUS_DOT: Pick<Record<Status, string>, 'active' | 'disabled' | 'supervised'> = {
+export const STATUS_DOT: Pick<
+  Record<Status, string>,
+  'active' | 'disabled' | 'fault' | 'open' | 'supervised'
+> = {
   active: 'bg-emerald-400',
+  open: 'bg-sky-400',
+  fault: 'bg-rose-400',
   supervised: 'bg-violet-400',
   disabled: 'bg-zinc-500',
 };

@@ -249,6 +249,27 @@ describe('the folder tab strip', () => {
     );
   });
 
+  it('paints a paused folder blue and a stopped one red, and names the state', () => {
+    mount([
+      tab({ root: '/w/run', name: 'run', active: true, working: true, state: 'running' }),
+      tab({ root: '/w/held', name: 'held', working: true, supervised: true, state: 'paused' }),
+      tab({ root: '/w/off', name: 'off', state: 'stopped' }),
+    ]);
+    const dot = (name: RegExp) => [
+      ...screen.getByRole('tab', { name }).querySelector('[aria-hidden="true"]')!.classList,
+    ];
+    expect(dot(/^run/)).toContain('bg-emerald-400');
+    expect(dot(/^held/)).toContain('bg-sky-400');
+    expect(dot(/^held/).filter(c => c.startsWith('bg-'))).toEqual(['bg-sky-400']);
+    expect(dot(/^off/)).toContain('bg-rose-400');
+    expect(dot(/^off/)).not.toContain('border');
+    expect(screen.getByRole('tab', { name: /^held/ }).getAttribute('aria-label')).toMatch(/paused/);
+    expect(screen.getByRole('tab', { name: /^off/ }).getAttribute('aria-label')).toMatch(/stopped/);
+    expect(screen.getByRole('tab', { name: /^run/ }).getAttribute('aria-label')).not.toMatch(
+      /paused|stopped/,
+    );
+  });
+
   it('moves focus between tabs with the arrow keys, wrapping at the ends', async () => {
     mount();
     const apps = screen.getByRole('tab', { name: /apps/ });

@@ -212,6 +212,7 @@
   /** What the tab's status says in words — the dot and badge are only its picture. */
   const statusText = (tab: FolderTab): string => {
     const parts = [tab.working ? 'agent working' : 'no agent working'];
+    if (tab.state === 'paused' || tab.state === 'stopped') parts.unshift(tab.state);
     if (tab.flow)
       parts.push(`${tab.flow.open} open, ${tab.flow.active} active, ${tab.flow.validating} validating`);
     if (tab.supervised) parts.push('under supervision');
@@ -267,9 +268,21 @@
       supervised: {
         true: { dot: STATUS_DOT.supervised },
       },
+      // Paused blue, stopped red: the folder's own switch outranks what its last worker is doing.
+      state: {
+        running: {},
+        paused: { dot: `border-0 ${STATUS_DOT.open}` },
+        stopped: { dot: `border-0 ${STATUS_DOT.fault}` },
+      },
     },
     compoundVariants: [{ working: false, supervised: true, class: { dot: 'border-0' } }],
-    defaultVariants: { active: false, preview: false, working: false, supervised: false },
+    defaultVariants: {
+      active: false,
+      preview: false,
+      working: false,
+      supervised: false,
+      state: 'running',
+    },
   });
 
   const ui = uiFn();
@@ -344,7 +357,7 @@
           </svg>
           <span
             v-else
-            :class="ui.dot({ working: tab.working, supervised: tab.supervised })"
+            :class="ui.dot({ working: tab.working, supervised: tab.supervised, state: tab.state })"
             aria-hidden="true"
           />
           <span :class="ui.name({ preview: tab.preview })">{{ tab.name }}</span>

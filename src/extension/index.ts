@@ -5481,6 +5481,8 @@ function tabStatus(root: string): TabStatus {
   return {
     working: s ? claimsHere(s).length > 0 : false,
     supervised: s ? Object.keys(s.supervised).length > 0 : false,
+    // Paused by another window's ownership is not the user's pause: the ! badge says that one.
+    state: !s ? 'stopped' : s.paused && !s.pausedByOwnership ? 'paused' : 'running',
     questions: s?.openQuestions ?? null,
     answers: s?.readyAnswers ?? null,
     flow: s?.flow ?? null,

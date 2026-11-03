@@ -64,6 +64,7 @@ export type AddOutcome = (typeof AddOutcome)[keyof typeof AddOutcome];
 export interface TabStatus {
   working: boolean;
   supervised: boolean;
+  state?: 'paused' | 'running' | 'stopped';
   questions: null | number;
   answers: null | number;
   flow?: null | { open: number; active: number; validating: number };

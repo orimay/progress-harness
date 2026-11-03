@@ -377,6 +377,9 @@ export interface FolderTab {
   working: boolean;
   /** Whether one of this folder's lanes is under supervision (`Snapshot.supervised` there). */
   supervised: boolean;
+  /** Whether this folder's lanes run: `paused` by the user (blue dot), `stopped` with no live
+   *  session (red dot). Absent reads as running. */
+  state?: 'paused' | 'running' | 'stopped';
   /** Open questions for the user in this folder. Null until the folder has been read once (or
    *  when it has no tracker to read). */
   questions: null | number;

@@ -30,7 +30,13 @@ describe('the status palette', () => {
       expect(STATUS_TEXT[status], status).toContain(`text-${hue}-`);
       expect(STATUS_BORDER[status], status).toContain(`border-${hue}-`);
     }
-    expect(STATUS_DOT).toEqual({ active: 'bg-emerald-400', supervised: 'bg-violet-400', disabled: 'bg-zinc-500' });
+    expect(STATUS_DOT).toEqual({
+      active: 'bg-emerald-400',
+      open: 'bg-sky-400',
+      fault: 'bg-rose-400',
+      supervised: 'bg-violet-400',
+      disabled: 'bg-zinc-500',
+    });
   });
 
   it('gives every coloured status a hue of its own', () => {
