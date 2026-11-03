@@ -6405,6 +6405,10 @@ function validateLaneStop(page: string): null | number {
 const CHILD_SCOPE_LINE = 'Child scope is done ONLY in the child — never in this parent.';
 const SUBTREE_OWNED_LINE =
   '"subtreeOwned": false is ONLY for follow-up work this task will NOT perform — never for scope its children own.';
+/** Printed before the completion payload: the worker judges each criterion itself first, and an
+ * unmet one becomes a subtask instead of a forced `complete`. */
+const AC_SELF_REVIEW_LINE =
+  'BEFORE complete: review each criterion against your work, decide met or not. Unmet one → do it now, or file it as subtask ({"page":"extend"}; one ask that is really several → {"page":"split"}); never force complete over it.';
 
 function subagentDispatchBlock(
   sid: string,
@@ -6423,6 +6427,7 @@ function subagentDispatchBlock(
       ...mergeCheckLines(sid, task),
       ...inherited,
       ...answeredDecisions(task),
+      ...((task.acs ?? []).length > 0 ? [AC_SELF_REVIEW_LINE] : []),
       '▶ When YOUR OWN work is verified, record YOUR evidence:',
       `    ${completionPayloadLine(sid, task)}`,
       '    one acChecks entry per criterion — "checked" is what you actually ran/read, "result" is what it showed.',
@@ -15671,6 +15676,10 @@ const HELP_TOPICS: Record<string, string> = {
     'Finish task. Requires BOTH "evidence" (prose: what you verified, against NAMED\n' +
     'artifact, fresh after last change) AND "check" (shell command that exits 0 only\n' +
     'when truly done — guide runs it now). No passing command, no completion.\n' +
+    '\n' +
+    'BEFORE calling it: review each criterion against your work and decide met or not.\n' +
+    'Unmet one → do it now, or file it as subtask ({"page":"extend"}; one ask that is\n' +
+    'really several → {"page":"split"}). Never force complete over unmet criterion.\n' +
     '\n' +
     'What check may and may not be: {"help":"complete-check"}.\n' +
     'What evidence is worth anything: {"help":"complete-evidence"}.\n' +
