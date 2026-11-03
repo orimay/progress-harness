@@ -369,3 +369,24 @@ describe('reload with a running and a paused folder', () => {
     ]);
   });
 });
+
+describe('extension start with three known folders, one paused', () => {
+  it('starts the two that were not paused, whichever tab is active', async () => {
+    const a = folder({ tracker: true });
+    const b = folder({ tracker: true });
+    const c = folder({ tracker: true });
+    const before = host();
+    const tabs = FolderTabs.restore(before, a);
+    await tabs.add(b);
+    await tabs.add(c);
+    await tabs.activate(a);
+    requestStop(b);
+
+    const after = host(before.state);
+    FolderTabs.restore(after, a);
+    const running = after.opened.filter(root => !pausedAtActivation(0, stopRequested(root)).paused);
+
+    expect(after.opened).toEqual([a, b, c]);
+    expect(running).toEqual([a, c]);
+  });
+});
