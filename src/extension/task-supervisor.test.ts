@@ -691,6 +691,37 @@ describe('task supervisor — spawned by a servable task, not by a button', () =
     }
   });
 
+  it('starts the queued task at once when resumed, even while its first attach is still connecting', async () => {
+    // The resume button runs `start()` and then `retry()`; a slow connect left the second call
+    // with no db, and the first attach landed with nobody draining — the lane sat idle on work.
+    const queued = await insertTask(db, { title: 'queued before start', summary: 'queued' }, NO_EMBED);
+    const rec = recorder();
+    const sup = createTaskSupervisor({
+      connect: () => settle(150).then(() => db),
+      spawn: rec.spawn,
+    });
+    sup.start();
+    sup.retry();
+    await until(() => rec.seen.length === 1, 2_000);
+    expect(rec.seen).toEqual([String(queued.id)]);
+    await sup.stop();
+  });
+
+  it('starts the queued task at once when restarted while a stopped attach is still connecting', async () => {
+    const queued = await insertTask(db, { title: 'queued across a restart', summary: 'q' }, NO_EMBED);
+    const rec = recorder();
+    const sup = createTaskSupervisor({
+      connect: () => settle(150).then(() => db),
+      spawn: rec.spawn,
+    });
+    sup.start();
+    await sup.stop();
+    sup.start();
+    await until(() => rec.seen.length === 1, 2_000);
+    expect(rec.seen).toEqual([String(queued.id)]);
+    await sup.stop();
+  });
+
   it('stops spawning once stopped', async () => {
     const rec = recorder();
     const sup = createTaskSupervisor({
