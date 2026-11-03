@@ -10267,6 +10267,12 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
       `  acs: ${storedAcs.length} → ${storedAcs.length + newAcs.length}${already > 0 ? ` (${already} already on task, appended nothing)` : ''} — completion gate now checks each one:`,
     );
     for (const [i, ac] of [...storedAcs, ...newAcs].entries()) console.log(`    ${i + 1}. ${ac}`);
+    // USER ASK (msg xi6v2q1nfykjzfx3uz6r): new criteria can widen what the task is about, so the
+    // heading and tags written before them may no longer fit — prompt, never rewrite silently.
+    if (newAcs.length > 0 && fields.summary === undefined && fields.tags === undefined)
+      console.log(
+        `  New ACs may widen task: check summary "${task.summary}" and tags [${task.tags.join(', ')}] still fit. Not? Re-send {"page":"revise","task":"${sid}","summary":"<~10 words>","tags":["..."]}. ACs = what completion verifies; extra context goes to "body" or enrich, not acs.`,
+      );
   }
   if (dropsInput !== undefined) {
     console.log(
