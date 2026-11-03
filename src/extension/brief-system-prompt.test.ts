@@ -219,3 +219,16 @@ describe('every lane is told to be brief, and not to shorten tracker prose', () 
     brief((await spawn(opencode, role, 'task:jjj000')).stdin);
   });
 });
+
+/** Task 3s1sfe52nl5n77chfino: builder and validator briefs both state per-criterion proof, tool-neutral. */
+describe('the per-criterion proof rule', () => {
+  it('rides both the task and the validate brief, naming no library or tool', async () => {
+    for (const role of ['task', 'validate'] as const) {
+      const { stdin } = await spawn(claude, role, 'task:eee555');
+      const line = stdin.split('\n').find(l => l.startsWith('EVERY CRITERION PROVEN ON ITS OWN'));
+      expect(line).toBeDefined();
+      expect(line).toContain('"exception"');
+      expect(line).not.toMatch(/vitest|jest|playwright|storybook|npm/i);
+    }
+  });
+});

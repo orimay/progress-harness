@@ -622,6 +622,8 @@ export interface PersistedAcCheck {
   /** Set by `complete` on a branch task: this criterion is taken from that subtask's own
    * verification instead of checked here. `checked`/`result` then say whose and what it showed. */
   subtask?: string;
+  /** The proof exception this entry named instead of a run (1, 2, 4 or 5 — see `READ_EXCEPTIONS`). */
+  exception?: number;
 }
 
 /**
@@ -1188,6 +1190,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].result   ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].judgement ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].subtask  ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].exception ON task TYPE option<number>;
   DEFINE FIELD IF NOT EXISTS research      ON task TYPE option<array<object>>; -- research records the task spawned (see TaskRecord.research)
   DEFINE FIELD IF NOT EXISTS research[*].id       ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS research[*].question ON task TYPE string;
@@ -1201,6 +1204,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS validated_acs[*].ac      ON task TYPE number;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].checked ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].result  ON task TYPE string;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].exception ON task TYPE option<number>;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;

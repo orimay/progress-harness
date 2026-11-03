@@ -83,12 +83,12 @@ describe('the ac page (durable per-AC verification)', () => {
       page: 'ac',
       task: sid,
       acChecks: [
-        { ac: 1, checked: 'grep "verify the AC record" src/main.ts', result: 'one hit on line 42' },
+        { ac: 1, checked: 'grep "verify the AC record" src/main.ts', result: 'one hit on line 42', exception: 1 },
       ],
     });
     expect(record.code).toBe(0);
     expect((await readTask(db, task)).ac_checks).toEqual([
-      { ac: 1, checked: 'grep "verify the AC record" src/main.ts', result: 'one hit on line 42' },
+      { ac: 1, checked: 'grep "verify the AC record" src/main.ts', result: 'one hit on line 42', exception: 1 },
     ]);
 
     const bad = await step(db, {
@@ -115,7 +115,7 @@ describe('the ac page (durable per-AC verification)', () => {
     const recorded = await step(db, {
       page: 'ac',
       task: sid,
-      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found' }],
+      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found', exception: 1 }],
     });
     expect(recorded.code).toBe(0);
 
@@ -143,6 +143,7 @@ describe('the ac page (durable per-AC verification)', () => {
         checked: 'grep "lead" src/report.md',
         result: 'lead statement found',
         judgement: 'checked by command that only reads text, not one that runs the work',
+        exception: 1,
       },
       {
         ac: 2,
@@ -161,7 +162,7 @@ describe('the ac page (durable per-AC verification)', () => {
     await step(db, {
       page: 'ac',
       task: sid,
-      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found' }],
+      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found', exception: 1 }],
     });
 
     const refused = await step(db, {
@@ -181,7 +182,7 @@ describe('the ac page (durable per-AC verification)', () => {
     await step(db, {
       page: 'ac',
       task: sid,
-      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found' }],
+      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found', exception: 1 }],
     });
     await step(db, {
       page: 'complete',
@@ -209,7 +210,7 @@ describe('the ac page (durable per-AC verification)', () => {
     await step(db, {
       page: 'ac',
       task: sid,
-      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found' }],
+      acChecks: [{ ac: 1, checked: 'grep "lead" src/report.md', result: 'lead statement found', exception: 1 }],
     });
 
     const withTally = await step(db, { page: 'work', task: sid });

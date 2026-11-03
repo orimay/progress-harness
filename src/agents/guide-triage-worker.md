@@ -13,6 +13,7 @@ Run via Bash (no permission needed):
 
 - `guide step '{"role":"triage"}'` — shows triage page, checks out message to you. Copy `STEP <json>` line and run it.
 - Work ONE message to completion, then return. Never call step again for second message.
+- Every criterion you write names its proof kind: a run (test, build, command and its output), a read that fails when false (fact on disk the work did not write), or the user confirming a look or wording. Wording that only claims a quality ("works properly", "cleaner") is refused — rephrase it to say how it would be seen met.
 
 **Command is `guide` — shim on your PATH, and the only route harness can see.** It execs tracker build extension is running and sets `GUIDE_STEP_LOG`, so every `step` call you make lands in run's step log. Any other entry point is different build and writes no step log, so harness sees silence and judges run wedged. Use `guide` in every `step` call, including any payload script you compose; it works from any cwd, so nothing has to `cd` first.
 

@@ -86,7 +86,7 @@ describe('a criterion the worker could only judge', () => {
     );
     sid = shortId(task.id);
     taskId = task.id;
-    const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"' };
+    const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"', exception: 1 };
     const first = await step(db, { page: 'complete', task: sid, evidence: 'did it', check: CHECK, acChecks: [proven(1), judged] });
     expect(first.code, first.out).toBe(0);
     process.env.HARNESS_WORKER = 'validate';

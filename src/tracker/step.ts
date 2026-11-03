@@ -280,7 +280,7 @@ import {
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
 import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
-import { acProof, correctedCheck } from './skip-validation.ts';
+import { acProof, correctedCheck, READ_EXCEPTIONS, readsWrittenFile, unprovableAcs, workerWrittenFiles } from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
 import { splitDoneWhen } from './done-when.ts';
@@ -382,6 +382,9 @@ interface AcCheck {
   /** Validator verdict only: no command can prove this criterion, so the validator judged it from
    * what `checked` read and `result` showed — this says why the requirement holds. */
   judged?: string;
+  /** Which proof exception this entry rests on instead of a run (`READ_EXCEPTIONS`; 1 = no command
+   * can exist). */
+  exception?: number;
 }
 
 /**
@@ -777,6 +780,7 @@ const $AcCheck = Type.Object({
   result: Type.Optional(Type.String()),
   unverify: Type.Optional(Type.Boolean()),
   judged: Type.Optional(Type.String()),
+  exception: Type.Optional(Type.Integer()),
 });
 // `gap` optional in the SCHEMA for the same reason as $AcCheck's fields — see `AcGapDraft`.
 /**
@@ -3234,6 +3238,8 @@ async function runTriage(db: Surreal, state: StepState): Promise<number> {
         '{"help":"acs"} = AC-first: list all independently verifiable outcomes.',
       );
     }
+    const vague = unprovableAcRefusal({ page: 'triage', message: msgSid }, state.acs);
+    if (vague !== undefined) return vague;
   }
   // A standing rule the message states goes to the topic index — filed before the verdict so a
   // refused tag or title stops the call with nothing written.
@@ -4676,6 +4682,19 @@ function judgementOnlyLines(t: TaskRecord, trackerSeen: Map<number, string>): st
     `Worker proved AC ${ns.join(', ')} by judgement only. Command can prove it? put it in "check". No command can exist (look on screen, wording, audit)? You check it YOURSELF — re-read, re-measure, look; worker record may be wrong or stale: met → that acChecks entry carries "judged":"<why it holds>"; not met or not shown done → reject. ` +
       `Ask user ONLY when requirement itself is unclear: {"page":"question","task":"${shortId(t.id)}","confirmAcs":[${ns.join(',')}],"unclear":"<what in the requirement is unclear>","ask":"<the reading you need settled>","verify":"user says which reading holds","summary":"<~10 words>"}`,
   ];
+}
+
+/** Criteria worded as a quality with nothing that would show it (task 3s1sfe52nl5n77chfino):
+ * refused at authoring, so no worker inherits a criterion only judgement could close. */
+function unprovableAcRefusal(echo: Record<string, unknown>, acs: string[]): number | undefined {
+  const bad = unprovableAcs(acs);
+  if (bad.length === 0) return undefined;
+  return promptError(
+    echo,
+    `AC ${bad.map(n => `${n} "${acs[n - 1]}"`).join(', ')} names no proof — nothing says how it would be seen met.`,
+    'Rephrase each to name its proof kind: a run (test, build, command and its output), a read that fails when false (fact on disk the work did not write), or the user confirming a look or wording. Nothing written; re-send.',
+    '{"help":"criteria"} = acceptance criteria as spec, each naming its proof.',
+  );
 }
 
 /** The user's answers to a validator's confirm questions: the validator reads them before ruling. */
@@ -7809,9 +7828,9 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
 ` +
           `Command can prove it? put it in "check" and as that criterion's "checked", re-send.
 ` +
-          `Fact on disk (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof: \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question.
+          `Fact on disk the work did not write (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof, entry carries "exception":2 (removal: "exception":5): \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question. File the worker wrote is never proof.
 ` +
-          `Past red step ("test seen failing first")? Read fix commit <c>'s parent: \`git show <c>^:<path> | grep -q '<old line>'\`, \`! git show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
+          `Past red step ("test seen failing first")? Entry carries "exception":4, read fix commit <c>'s parent: \`git show <c>^:<path> | grep -q '<old line>'\`, \`! git show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
 ` +
           `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +
@@ -7834,21 +7853,37 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   }
   {
     // msg flxnk7bcrb63stgncy27: 7 criteria "judgement only", check `grep -q '## Open leads'
-    // progress.md` — a file the worker wrote — and the task moved on. One command that runs the
-    // work, the user's confirm, or a done subtask must stand behind at least one criterion.
-    // USER REPORT, 2026-11-01: k7vu1byv was approved on `grep -q` of a log and a "judged" line, the
-    // run itself never happened — so the validator's verdict meets this rule too.
-    const own = [...verified.values()];
-    if (
-      own.length > 0 &&
-      own.every(v => !confirmedBy.has(v.ac) && !trackerSeen.has(v.ac) && acProof(v.checked, state.check ?? '') !== undefined)
-    )
+    // progress.md` — a file the worker wrote — and the task moved on. USER REPORT, 2026-11-01:
+    // k7vu1byv was approved on `grep -q` of a log. Task 3s1sfe52nl5n77chfino: one proven criterion
+    // used to carry the rest; now EACH needs a run, the user's confirm, a done subtask, or a named
+    // exception — and a fact read never of a file the work wrote.
+    const check = state.check ?? '';
+    let written: Set<string> | undefined;
+    const gaps: string[] = [];
+    for (const v of verified.values()) {
+      if (confirmedBy.has(v.ac) || trackerSeen.has(v.ac) || acProof(v.checked, check) === undefined) continue;
+      if (task.state === 'validating' ? v.judged?.trim() : v.exception === 1) continue;
+      if (v.exception !== undefined && READ_EXCEPTIONS.has(v.exception) && acProof(v.checked, check, true) === undefined) {
+        if (v.exception !== 2) continue;
+        written ??= workerWrittenFiles(stepProjectRoot(), task.started_at ? msOf(task.started_at) : undefined);
+        const own = readsWrittenFile(v.checked!, written);
+        if (own === undefined) continue;
+        gaps.push(`AC ${v.ac} reads ${own}, a file the work wrote — never proof`);
+        continue;
+      }
+      gaps.push(`AC ${v.ac} has no run-based proof (${acProof(v.checked, check)})`);
+    }
+    if (gaps.length > 0)
       return promptError(
         { ...acEcho, check: state.check },
-        `${sid}: Every criterion rests on judgement — ${own
-          .map(v => `AC ${v.ac} (${acProof(v.checked, state.check ?? '')})`)
-          .join(', ')}. Grep of a file you wrote, or a look, proves nothing about the work.`,
-        'Name the command that shows the result (test, build, measurement) as a criterion\'s "checked", chained into "check", and re-send. Work not done? Do it, or hand off.',
+        `${sid}: ${gaps.join('; ')}. Each criterion needs its own proof; one proven criterion does not carry another.`,
+        'Proof = a run that can fail (test, build, script, measurement) as that criterion\'s "checked", chained into "check". ' +
+          'Read stands only as named exception on its entry: "exception":2 fact on disk the work did not write (read that fails when false), ' +
+          '"exception":4 red step of test-first read from fix commit\'s parent, "exception":5 removal shown by negated read. ' +
+          (task.state === 'validating'
+            ? 'No command can exist (look, wording, audit)? "judged":"<why it holds>", or reject.'
+            : 'No command can exist (look, wording, audit)? "exception":1 — validator judges it or asks user.') +
+          ' File you wrote is never proof. Work not done? Do it, or hand off.',
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
   }
@@ -8046,6 +8081,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         checked: v.checked!,
         result: v.result!,
         ...(judgement.has(v.ac) ? { judgement: judgement.get(v.ac)! } : {}),
+        ...(v.exception !== undefined ? { exception: v.exception } : {}),
       })),
       ...[...coveredBy].map(([ac, sub]) => ({
         ac,
@@ -9890,6 +9926,8 @@ async function runExtend(db: Surreal, state: StepState): Promise<number> {
   // clauses when it names more than one. Stored, not left to the `taskCriteria` fallback, so a
   // later `revise` "acs" APPENDS to them instead of replacing the whole done-when as the criterion.
   const sentAcs = (state.acs ?? []).map(a => a.trim()).filter(a => a !== '');
+  const vagueSent = unprovableAcRefusal({ page: 'extend', task: sid }, sentAcs);
+  if (vagueSent !== undefined) return vagueSent;
   const clauses = splitDoneWhen(state.verify);
   const acs = sentAcs.length > 0 ? sentAcs : clauses.length > 1 ? clauses : undefined;
   const created = await insertTask(db, {
@@ -10018,6 +10056,10 @@ async function runRevise(db: Surreal, state: StepState): Promise<number> {
   // against.
   const acsInput =
     state.acs !== undefined ? state.acs.map(a => a.trim()).filter(a => a !== '') : undefined;
+  if (acsInput !== undefined) {
+    const vague = unprovableAcRefusal({ page: 'revise', task: sid }, acsInput);
+    if (vague !== undefined) return vague;
+  }
   // …with ONE exception, and it is the inverse operation, never a silent one: `acDrops` REMOVES
   // criteria by 1-based index. Append-only left a mis-merged scope unrecoverable by any supported
   // call, so the only route was a direct `updateTaskFields` bypass — unaudited, unlogged and
@@ -11708,17 +11750,18 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = per-AC verification.',
       );
     }
-    current.set(n, { ac: n, checked: c.checked, result: c.result });
+    current.set(n, { ac: n, checked: c.checked, result: c.result, ...(c.exception !== undefined ? { exception: c.exception } : {}) });
   }
   await updateTaskFields(db, task.id, {
     [field]:
       current.size === 0
         ? undefined
-        : [...current.values()].map(({ ac, checked, result, subtask }) => ({
+        : [...current.values()].map(({ ac, checked, result, subtask, exception }) => ({
             ac,
             checked: checked!,
             result: result!,
             ...(subtask ? { subtask } : {}),
+            ...(exception !== undefined ? { exception } : {}),
           })),
   });
   for (const c of checks) {
@@ -15674,7 +15717,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-acs':
     'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"read README.md lines 10-14","result":"line 12 names --x"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2}]}\n' +
     'JSON\n' +
     'WHAT COUNTS AS VERIFIED CRITERION. ACs are task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
@@ -15683,6 +15726,16 @@ const HELP_TOPICS: Record<string, string> = {
     'one entry per criterion. Bulk confirmation ("acDecisions": [1,2,3]) is REJECTED:\n' +
     'index says nothing about what was checked. Task with NO acs still has one criterion —\n' +
     'its done-when.\n' +
+    'EACH CRITERION NEEDS ITS OWN PROOF, AND PROOF IS A RUN: test, build, script or\n' +
+    'measurement that can fail, named as that entry\'s "checked" and chained into "check".\n' +
+    'One proven criterion never carries another. Read stands only as named exception on\n' +
+    'its entry — "exception":2 fact on disk the work did not write (read that fails when\n' +
+    'false), "exception":4 red step of test-first read from fix commit\'s parent,\n' +
+    '"exception":5 removal shown by negated read; "exception":1 when no command can exist\n' +
+    '(look, wording, audit) — validator judges it or asks user. File you wrote is never\n' +
+    'proof; green test may encode the bug; story with no assertions shows presence only.\n' +
+    'Validator verdict holds to same rule: reads only as exception 2, 4 or 5, own\n' +
+    'judgement ("judged") only where no command can exist.\n' +
     'BRANCH task (one with subtasks) is asked only about criteria its subtasks do not\n' +
     'cover: page prints parent ACs and subtask ACs side by side, and YOU make\n' +
     'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +
@@ -16315,9 +16368,13 @@ const HELP_TOPICS: Record<string, string> = {
     '"task":"<short-id>","acs":["<AC>"]} writes or adds them on ANY task, and is the only path for\n' +
     'task that has no message behind it; {"page":"extend"} files CHILD and takes no "acs", so\n' +
     "child's criteria are that revise call, made right after it, on new id.\n" +
-    'EACH ONE is single checkable statement that names what would PROVE it — command to run,\n' +
-    'file+lines to read, surface to look at. Criterion nobody can check is not\n' +
-    'criterion: rewrite it until it says how it would be SEEN to be met.\n' +
+    'EACH ONE is single checkable statement that names what would PROVE it, its PROOF KIND —\n' +
+    'a run (test, build,\n' +
+    'command and its output), a read that fails when false (fact on disk the work did not\n' +
+    'write), or user confirming a look or wording. Doc or research deliverable names its\n' +
+    'proof too (what a reader runs or checks it against). Criterion nobody can check is not\n' +
+    'criterion: rewrite it until it says how it would be SEEN to be met. Wording that only\n' +
+    'claims quality ("works properly", "cleaner") is refused at triage, revise and extend.\n' +
     'AN AC THAT ORDERS WORK — a wait, a {"page":"depends"} edge — must read the state of\n' +
     'every task it names FIRST: a wait on an already-finished task is no wait at all. The\n' +
     'page writes it and flags it, but it holds nothing until that task is reopened\n' +

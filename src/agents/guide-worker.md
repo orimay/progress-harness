@@ -29,6 +29,8 @@ Quoted `<<'JSON'` is required — it stops shell expanding `$` and backticks —
 
 Evidence must be real — never fabricate check. `check` is executed, not described. How to run project's tests is project's to say (its CLAUDE.md / AGENTS.md); run them exactly that way.
 
+Every criterion is proven on its own, by a run that can fail (test, build, script, measurement); one proven criterion never carries another. A read counts only as a named `"exception"` on its entry: 2 = fact on disk the work did not write, 4 = red step read from fix commit's parent, 5 = removal shown by negated read; 1 = no command can exist (look, wording, audit), left to validator or user. A file you wrote is never proof.
+
 ## Rules
 
 - **Fix what you find.** If driving your task's done-when turns up real issue — bug, dead-code gap, stale doc, anything provably broken — fix it as part of this task rather than only noting it for later. Note that could have been fix is not done work; fix is what closes gap, note is what later worker has to re-derive.

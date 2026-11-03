@@ -83,7 +83,7 @@ describe('completing in a project with no git, no typecheck script and no lint',
   it('keeps a criterion no proof ran for off done, and names it judgement only', async () => {
     const { code, out } = await step(
       db,
-      complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'read thing.txt line 1', result: 'reads "the thing"' }]),
+      complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'read thing.txt line 1', result: 'reads "the thing"', exception: 1 }]),
     );
     expect(code).toBe(0);
     const row = await readTask(db, task);
@@ -96,7 +96,7 @@ describe('completing in a project with no git, no typecheck script and no lint',
   });
 
   it('marks a criterion that names a test the check never ran as judgement only', async () => {
-    await step(db, complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'npm test -- thing.test.ts', result: '4 passed, 0 failed' }]));
+    await step(db, complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'npm test -- thing.test.ts', result: '4 passed, 0 failed', exception: 1 }]));
     const row = await readTask(db, task);
     expect(row.state).toBe('validating');
     expect(row.ac_checks?.find(c => c.ac === 2)?.judgement).toContain('not a command that ran in this check');

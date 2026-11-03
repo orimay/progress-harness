@@ -37,7 +37,7 @@ function complete(sid: string) {
     evidence: 'report written, check run',
     check: 'node -e "process.exit(0)"',
     acChecks: [
-      { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'line 4: the lead statement' },
+      { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'line 4: the lead statement', exception: 1 },
       { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed' },
     ],
   };

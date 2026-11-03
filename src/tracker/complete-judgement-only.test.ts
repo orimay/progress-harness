@@ -63,7 +63,7 @@ describe('complete refuses proof that is judgement only', () => {
       page: 'complete', task: sid, evidence: 'leads written', check: READS,
       acChecks: [{ ac: 1, checked: READS, result: "line 1 holds x" }, { ac: 2, checked: READS, result: "line 1 holds x, so lead listed" }],
     });
-    expect(r.out).toContain('Every criterion rests on judgement');
+    expect(r.out).toContain('has no run-based proof');
     expect(await stateOf(db, task.id)).not.toBe('validating');
   });
 
@@ -72,17 +72,18 @@ describe('complete refuses proof that is judgement only', () => {
       page: 'complete', task: sid, evidence: 'looked', check: RUNS,
       acChecks: [{ ac: 1, checked: 'read src/a.ts:1-9', result: "line 4 returns early on empty input" }, { ac: 2, checked: 'looked at it', result: "footer shows new label" }],
     });
-    expect(r.out).toContain('Every criterion rests on judgement');
+    expect(r.out).toContain('has no run-based proof');
     expect(await stateOf(db, task.id)).not.toBe('validating');
   });
 
-  it('accepts when one criterion has a command that runs the work', async () => {
+  it('refuses when one criterion runs the work and another only reads', async () => {
+    // Task 3s1sfe52nl5n77chfino: one proven criterion no longer carries the rest.
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'ran it', check: `${RUNS} && ${READS}`,
       acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READS, result: "line 1 holds x" }],
     });
-    expect(r.code).toBe(0);
-    expect(await stateOf(db, task.id)).toBe('validating');
+    expect(r.out).toContain('AC 2 has no run-based proof');
+    expect(await stateOf(db, task.id)).not.toBe('validating');
   });
 
   it('refuses a validator verdict whose every criterion is a read or a judgement', async () => {
@@ -95,7 +96,7 @@ describe('complete refuses proof that is judgement only', () => {
       page: 'complete', task: sid, evidence: 'approve', check: READS,
       acChecks: [{ ac: 1, checked: READS, result: 'line 1 holds x' }, { ac: 2, checked: 'read leads.md:1', result: 'suite green in log', judged: 'log says green' }],
     });
-    expect(r.out).toContain('Every criterion rests on judgement');
+    expect(r.out).toContain('has no run-based proof');
     expect(await stateOf(db, task.id)).toBe('validating');
   });
 

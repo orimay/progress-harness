@@ -153,7 +153,7 @@ describe("a validator's verdict", () => {
         page: 'ac',
         task: sid,
         acChecks: [
-          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3' },
+          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3', exception: 1 },
           { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds' },
         ],
       });

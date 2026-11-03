@@ -57,7 +57,9 @@ async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: str
     { embedding: ZERO_EMBEDDING },
   );
   const sid = shortId(task.id);
-  const built = await step(db, { ...(verdict(sid) as object), evidence: 'built the label' });
+  const v = verdict(sid) as { acChecks: object[] };
+  // The builder declares the look as exception 1: no command can exist for it.
+  const built = await step(db, { ...v, acChecks: [v.acChecks[0], { ...v.acChecks[1], exception: 1 }], evidence: 'built the label' });
   expect(built.code).toBe(0);
   expect((await readTask(db, task)).state).toBe('validating');
   return { task, sid };
@@ -245,7 +247,7 @@ describe("a validator's read-only proof", () => {
     check,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
-      { ac: 2, checked: READ, result: 'exit 0, line found' },
+      { ac: 2, checked: READ, result: 'exit 0, line found', exception: 2 },
     ],
   });
 
@@ -506,7 +508,7 @@ describe("a criterion saying every subtask is done", () => {
     check: CHECK,
     acChecks: [
       { ac: 1, checked: CHECK, result: 'exit 0, checklist sweep green' },
-      { ac: 2, checked: 'read the start page subtask list', result: '16 subtasks, all shown done' },
+      { ac: 2, checked: 'read the start page subtask list', result: '16 subtasks, all shown done', exception: 1 },
     ],
   });
 
@@ -599,7 +601,8 @@ describe("a criterion saying every subtask is done", () => {
     );
     await insertTask(db, { title: 'child', summary: 'child', parent: task.id, state: 'done' }, { embedding: ZERO_EMBEDDING });
     const sid = shortId(task.id);
-    await step(db, { ...(verdict(sid) as object), evidence: 'wrote docs' });
+    const v = verdict(sid) as { acChecks: object[] };
+    await step(db, { ...v, acChecks: [v.acChecks[0], { ...v.acChecks[1], exception: 1 }], evidence: 'wrote docs' });
     const refused = await step(db, verdict(sid));
     expect(refused.out).toContain('verdict rests on judgement for AC 2');
   });

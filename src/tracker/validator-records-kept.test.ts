@@ -54,7 +54,7 @@ async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: str
     check: FIRST,
     acChecks: [
       { ac: 1, checked: FIRST, result: 'exit 0, first runs' },
-      { ac: 2, checked: LOOKED, result: 'second is wired' },
+      { ac: 2, checked: LOOKED, result: 'second is wired', exception: 1 },
     ],
   });
   expect(built.code).toBe(0);

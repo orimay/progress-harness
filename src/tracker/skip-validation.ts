@@ -1,3 +1,4 @@
+import { execSync } from '../shared/low-priority.ts';
 import { isNoOpCheck, parseBranches } from './gate.ts';
 
 /**
@@ -121,4 +122,52 @@ export function correctedCheck(checked: string[], ran: string): string {
     parts.push(part);
   }
   return parts.join(' && ');
+}
+
+/**
+ * WHICH READS COUNT AS PROOF (task 3s1sfe52nl5n77chfino). A criterion's own proof is a run; a read
+ * stands only under a named exception: 2 = an on-disk fact the work did not write, 4 = the red step
+ * of test-first read from the fix commit's parent, 5 = a removal read negated. Exception 1 (no
+ * command can exist) goes to a judgement and the user; 3 (a file the worker wrote) is never proof;
+ * 6 (done subtasks) the tracker sees itself.
+ */
+export const READ_EXCEPTIONS = new Set([2, 4, 5]);
+
+/** Wording that claims a quality and names nothing that would show it. */
+const VAGUE =
+  /\b(works?|working|properly|correctly|as expected|better|cleaner|nicer|improved?|robust|looks? (good|right|fine)|user[- ]friendly|intuitive|seamless(ly)?)\b/i;
+const PROOF_KIND =
+  /\b(tests?|specs?|runs?|build|exits?|output|prints?|shows?|returns?|measur\w*|counts?|logs?|files?|lines?|commands?|reads?|confirms?|screen|page|board|refus\w*|errors?|pass(es)?|fails?|renders?|displays?|says?|lists?|names?)\b/i;
+
+/** 1-based indexes of criteria worded as a quality with no proof kind named. */
+export function unprovableAcs(acs: string[]): number[] {
+  return acs.flatMap((a, i) => (VAGUE.test(a) && !PROOF_KIND.test(a) ? [i + 1] : []));
+}
+
+/** Files under `root` the work wrote: uncommitted changes plus commits since `sinceMs`. Not a repo → none. */
+export function workerWrittenFiles(root: string, sinceMs: number | undefined): Set<string> {
+  const out = new Set<string>();
+  const git = (args: string): string => {
+    try {
+      return execSync(`git ${args}`, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return '';
+    }
+  };
+  for (const line of git('status --porcelain --untracked-files=all').split('\n'))
+    if (line.length > 3) out.add(line.slice(3).split(' -> ').pop()!.trim());
+  if (sinceMs !== undefined)
+    for (const line of git(`log --since=@${Math.floor(sinceMs / 1000)} --name-only --format=`).split('\n'))
+      if (line.trim()) out.add(line.trim());
+  return out;
+}
+
+/** The first file in `written` that `checked` names as an argument, if any. */
+export function readsWrittenFile(checked: string, written: Set<string>): string | undefined {
+  for (const branch of parseBranches(checked))
+    for (const t of branch.slice(1)) {
+      const p = t.replace(/^\.\//, '');
+      if (written.has(p)) return p;
+    }
+  return undefined;
 }

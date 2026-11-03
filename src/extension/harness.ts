@@ -740,6 +740,11 @@ async function briefText(
         : resume
           ? `TASK worker: RESUME task ${taskId ?? '(the in-progress one)'} where previous worker stopped, then return.`
           : `TASK worker: execute exactly ONE task${taskId ? ` (${taskId})` : ''}, then return.`;
+  /** Task 3s1sfe52nl5n77chfino: one proven criterion used to carry the rest. Builder and validator alike. */
+  const proofRule =
+    role === 'task' || role === 'validate'
+      ? '\nEVERY CRITERION PROVEN ON ITS OWN, BY A RUN: test, build, script or measurement that can fail, as that criterion\'s "checked", chained into "check". One proven criterion never carries another. A read stands only as named "exception" on its entry: 2 = fact on disk the work did not write, read that fails when false; 4 = red step of test-first, read from fix commit\'s parent; 5 = removal, negated read. 1 = no command can exist (look, wording, audit): validator judges it or asks user. File the worker wrote is never proof. Green test may encode the bug; story with no assertions shows presence, not behaviour. {"help":"complete-acs"}.'
+      : '';
   /** The progress-log mandate — the ONLY record a later resume or the validator has of this run. */
   const progressRule =
     'LOG PROGRESS AFTER EACH REAL CHUNK — resume starts from it, not zero: ' +
@@ -1250,7 +1255,7 @@ async function briefText(
   ]
     .filter(line => line !== '')
     .join('\n');
-  const prompt = ['[progress-guide harness brief]', roleLine, mcpLine(accounts, role), skills, ...taskPart]
+  const prompt = ['[progress-guide harness brief]', roleLine + proofRule, mcpLine(accounts, role), skills, ...taskPart]
     .filter(line => line !== '')
     .join('\n');
   return { system, prompt, laneRules: laneRules !== '' };
