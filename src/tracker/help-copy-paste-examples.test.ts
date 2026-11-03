@@ -87,3 +87,15 @@ describe('agent help pages carry a copy-paste call', () => {
     TEST_TIMEOUT_MS,
   );
 });
+
+describe('merge-then-split rule reaches the pages that decide overlap', () => {
+  it.each(['contract-merge', 'triage'])(
+    '%s states merge-then-split for partly overlapping open tasks',
+    (topic) => {
+      const text = help(topic);
+      expect(text).toContain('MERGE-THEN-SPLIT');
+      expect(text).toMatch(/do not fully overlap/);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});

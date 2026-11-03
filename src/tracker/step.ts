@@ -15556,6 +15556,10 @@ const HELP_TOPICS: Record<string, string> = {
     'Before finishing create/enrich, place it among open work: {"page":"prioritize"} ranks it\n' +
     'ahead of or behind specific tasks; {"page":"depends"} declares hard wait when it must never\n' +
     'run before another lands.\n' +
+    'MERGE-THEN-SPLIT, by default: AC whose OPEN tasks share its topic but do not fully overlap\n' +
+    '(one says "enrichment updates tags", another "enrichment updates embedding") → merge/group\n' +
+    'them first, keeping each task\'s own context and ACs, then split group into grouped,\n' +
+    'sequenced subtasks. Detail: {"help":"contract-merge"}.\n' +
     "MESSAGE PIN that is NOT head is ANSWERED, not refused: you get its body, head's id and ONE\n" +
     'recording exit — {"page":"triage","message":"<id>","covered_by":"<msg-or-task-id>"} — for\n' +
     'when it repeats earlier message or ask existing task carries. That links and disposes named\n' +
