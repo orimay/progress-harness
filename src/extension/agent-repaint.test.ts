@@ -131,6 +131,6 @@ describe('a worker transition repaints the board by itself', () => {
     // The subscription itself, and the repaint it drives. `activate` makes it; `resetAgents` in
     // `deactivate` drops it.
     expect(src).toContain('onAgentsChanged(() => {');
-    expect(src).toMatch(/onAgentsChanged\(\(\) => \{\s*void queueSnapshotPush\(\);\s*\}\);/);
+    expect(src).toMatch(/onAgentsChanged\(\(\) => \{[^}]*withLiveAgents\([\s\S]*?void queueSnapshotPush\(\);\s*\}\);/);
   });
 });
