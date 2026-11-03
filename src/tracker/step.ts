@@ -5180,6 +5180,9 @@ async function runFulfillment(db: Surreal, state: StepState): Promise<number> {
     // Written on the verdict's own call, never as a follow-up: a rationale that arrives separately
     // is a rationale for a verdict already on the record without one.
     if (reason) await recordMessageVerdictReason(db, message.id, reason);
+    // A verdict was given, so `requeueUntaskedMessages` must leave it alone: without this a message
+    // whose tasks were deleted was reopened by the next sweep (34 messages, 2026-11-03).
+    await recordMessageVerdictBy(db, message.id, state.role ?? 'unstated');
     console.log(stepLine({ ...echo, ...(state.confirm === true ? { confirm: true } : {}) }));
     console.log(
       `✓ msg:${msgSid} addressed — fulfilled in full (${criteria.length} criteri${criteria.length === 1 ? 'on' : 'a'}, each answered).`,
