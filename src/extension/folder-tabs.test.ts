@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createGuideDir, hasGuideDir } from '../tracker/db/guide-dir.ts';
+import { createGuideDir, hasGuideDir, requestStop, stopRequested } from '../tracker/db/guide-dir.ts';
 import {
   ACTIVE_TAB_KEY,
   AddOutcome,
@@ -11,6 +11,7 @@ import {
   OPEN_TABS_KEY,
   type TabsState,
 } from './folder-tabs.ts';
+import { pausedAtActivation } from './paused-default.ts';
 
 /**
  * The open folder tabs, driven the way the host drives them: against real scratch folders (so
@@ -345,5 +346,26 @@ describe('activating a tab', () => {
     settle();
     await saved;
     expect(state.data.get(ACTIVE_TAB_KEY)).toBe(b);
+  });
+});
+
+describe('reload with a running and a paused folder', () => {
+  it('opens every saved tab, the unopened running one runs and the paused one stays paused', async () => {
+    const running = folder({ tracker: true });
+    const paused = folder({ tracker: true });
+    const before = host();
+    const tabs = FolderTabs.restore(before, paused);
+    await tabs.add(running);
+    await tabs.activate(paused);
+    requestStop(paused);
+
+    const after = host(before.state);
+    FolderTabs.restore(after, paused);
+    const opening = after.opened.map(root => [root, pausedAtActivation(0, stopRequested(root)).paused]);
+
+    expect(opening).toEqual([
+      [paused, true],
+      [running, false],
+    ]);
   });
 });
