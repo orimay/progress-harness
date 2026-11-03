@@ -84,6 +84,7 @@ import {
 } from './activity-history.ts';
 import { type ActivityFeed, createActivityFeed, type FeedPhase } from './activity.ts';
 import { type AdoptedWorkers, createAdoptedWorkers } from './adopted-workers.ts';
+import { withLiveAgents } from './agents-repaint.ts';
 import { scanExtras } from './agent-extras.ts';
 import { brokerSpec } from './agent-runtime.ts';
 import { noteWorkerActivity, pidAlive } from './agent-runtime.ts';
@@ -953,6 +954,12 @@ function activateOwn(context: vscode.ExtensionContext): void {
   // future caller of `applyWorkerUpdate` has to remember to ask. Subscribed before anything can
   // spawn a worker; `deactivate` drops it with `resetAgents`.
   onAgentsChanged(() => {
+    const s = activeSession();
+    const now = withLiveAgents(s.lastSnapshot, s.root, agentsWithTaskSummaries(s, s.lastSnapshot?.tasks ?? []));
+    if (now) {
+      postBoard(panel?.webview, now);
+      postBoard(boardView?.webview, now);
+    }
     void queueSnapshotPush();
   });
   // Accounts are read off the host thread and land a moment later; a list that differs from the
