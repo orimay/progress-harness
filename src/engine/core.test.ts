@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AgentWait, LiveAgent } from './liveness.ts';
 import { CLAUDE_CAPABILITY, UNKNOWN_CAPABILITY } from './capability.ts';
 import { runCliOperation } from './cli.ts';
@@ -850,9 +853,7 @@ describe('onEditGuard', () => {
     expect(r.action === 'block' && r.message).not.toContain('guide-worker');
   });
 
-  // Only one guide-cli tracker daemon exists on this machine (fixed port — see
-  // db/daemon.ts `PORT`), so a block can be answering for a DIFFERENT project than the one the
-  // edited file lives in. `trackerRoot` names the source so that is never silently confusing.
+  // Trackers are per project (see `EditGuardInput.trackerRoot`); `trackerRoot` names the source.
   it('names which project the counts came from when trackerRoot is supplied', () => {
     const r = onEditGuard({
       counts: { ...done, open: 3 },
@@ -870,6 +871,38 @@ describe('onEditGuard', () => {
     const r = guard({ ...done, open: 3 });
     expect(r.action).toBe('block');
     expect(r.action === 'block' && r.message).not.toContain('tracker at');
+  });
+
+  describe('file outside the tracker that supplied the counts', () => {
+    const base = mkdtempSync(join(tmpdir(), 'edit-guard-'));
+    const outer = join(base, 'outer');
+    const inner = join(outer, 'inner');
+    const bare = join(base, 'bare');
+    for (const d of [join(outer, '.guide'), join(inner, '.guide'), join(outer, 'src'), bare]) {
+      mkdirSync(d, { recursive: true });
+    }
+    const edit = (filePath: string, trackerRoot = outer) =>
+      onEditGuard({ counts: { ...done, open: 3 }, tool: 'Edit', channel, trackerRoot, filePath });
+
+    it('blocks a file under the tracker root', () => {
+      expect(edit(join(outer, 'src', 'a.ts')).action).toBe('block');
+    });
+    it('blocks a not-yet-existing file in a missing dir under the tracker root', () => {
+      expect(edit(join(outer, 'new', 'deep', 'b.ts')).action).toBe('block');
+    });
+    it('allows a file in a folder with no tracker of its own', () => {
+      expect(edit(join(bare, 'c.ts')).action).toBe('allow');
+    });
+    it('allows a file owned by a nested project with its own tracker', () => {
+      expect(edit(join(inner, 'd.ts')).action).toBe('allow');
+    });
+    it('blocks a nested-project file when that nested tracker supplied the counts', () => {
+      expect(edit(join(inner, 'd.ts'), inner).action).toBe('block');
+    });
+    it('a sibling whose name only prefixes the root is not under it', () => {
+      mkdirSync(`${outer}-x`, { recursive: true });
+      expect(edit(join(`${outer}-x`, 'e.ts')).action).toBe('allow');
+    });
   });
 });
 
