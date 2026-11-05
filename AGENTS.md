@@ -8,6 +8,17 @@
 - `~/.local/bin/guide` execs the installed bundle (`dist/guide-cli.cjs`), the same file every worker runs, so a HUMAN typing `guide` in a terminal drives the live tracker. Seed test data with `node <repo>/dist/guide-cli.cjs` — see item 11 below.
 - This repo's tree usually carries other lanes' uncommitted edits — stage by path, never commit everything at once. See **Committing here** below.
 
+## One tracker per project, and the edit guard only polices its own
+
+Investigated 2026-11-05 so nobody re-investigates. Several guide-cli trackers coexist on this machine, one per project:
+
+- Each project's `.guide/` holds its own `namespace` and `port` (`src/tracker/db/project-registry.ts` `readOrCreateNamespace`, `readRecordedPort`).
+- `resolveProjectDaemon` (`src/tracker/db/daemon.ts`) starts or adopts one daemon per project; `PORT` 27184 is only the first project's preferred port, a busy one makes the next project claim a free port and record it.
+- The store is picked by `GUIDE_DB_DIR`, else `findProjectRoot()` (nearest `pnpm-workspace.yaml`, then `.git`, from cwd, then from the entry script).
+- On disk: `Projects/private/.guide` port 50069, `vscode-ext/progress-harness/.guide` 52371, `apps/focus-assistant/.guide` 64698.
+
+So the edit guard (`onEditGuard`, `src/engine/engine.ts`) takes the edited `filePath` beside `trackerRoot` and blocks only files that tracker owns: the nearest ancestor folder holding `.guide` must be `trackerRoot`. A file in a folder with no tracker, or in a nested project with its own `.guide`, is allowed. A block still names the tracker it counted from.
+
 ## Completing a task here: `userEffect` is required
 
 A change here does nothing the user sees until the bundle is rebuilt and the window reloaded. So every `complete` of work in this tree carries `"userEffect"`: `"reload: <what the user sees after Developer: Reload Window>"`, or `"none: <why nothing user-visible changed>"`. The tracker stamps it into the verification record; it no longer enforces it (it knows no project's layout), so this file does.

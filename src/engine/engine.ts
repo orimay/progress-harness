@@ -13,6 +13,8 @@
  * user input wins over the backlog).
  */
 
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type { AgentWait, LiveAgent } from './liveness.ts';
 import { type Capability, UNKNOWN_CAPABILITY } from './capability.ts';
 import {
@@ -602,16 +604,35 @@ export interface EditGuardInput {
   /** Explicit user override — disables subagent delegation entirely. */
   subagentsEnabled?: boolean;
   /**
-   * The project root the `counts` above were read from (guide-cli's own `findProjectRoot()`,
-   * echoed back on `counts --json` as `root`). There is exactly one guide-cli tracker daemon
-   * on this machine (one fixed port, see db/daemon.ts `ensureDaemon`), so it always answers for
-   * whichever project last claimed it — which is not necessarily the project the edited file
-   * lives in (a session anchored at project A that edits a file under project B still asks A's
-   * tracker, because the hook resolves the tracker from the session's project dir, not the
-   * edited path). Optional so older `counts --json` payloads (pre-root field) still decode.
-   * Surfaced in the block message so a cross-project block is never silently confusing.
+   * The project root the `counts` above were read from (echoed back on `counts --json` as
+   * `root`). Optional so older `counts --json` payloads (pre-root field) still decode.
+   * Surfaced in the block message so a block always names its source.
+   *
+   * Trackers are per project, not per machine (investigated 2026-11-05): each project's `.guide`
+   * holds its own `namespace` and `port`, and `resolveProjectDaemon` (db/daemon.ts) starts or
+   * adopts one daemon per project, so several run side by side. A session anchored at project A
+   * still asks A's tracker even when it edits a file elsewhere — hence `filePath` below.
    */
   trackerRoot?: string;
+  /** Absolute path of the file being modified. With `trackerRoot`, the guard only polices files
+   * that tracker owns — see `ownedByTracker`. */
+  filePath?: string;
+}
+
+/**
+ * Does the tracker at `trackerRoot` own `filePath`? The owner is the nearest ancestor folder
+ * holding a `.guide` store. A file under no tracker, or under a nested project with its own
+ * tracker, belongs to someone else: its edits are not this tracker's to block.
+ */
+function ownedByTracker(filePath: string, trackerRoot: string): boolean {
+  const root = resolve(trackerRoot);
+  let dir = dirname(resolve(filePath));
+  for (;;) {
+    if (existsSync(join(dir, '.guide'))) return dir === root;
+    const up = dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
 }
 
 export type EditGuardResult = { action: 'allow' } | { action: 'block'; message: string };
@@ -633,6 +654,9 @@ export type EditGuardResult = { action: 'allow' } | { action: 'block'; message: 
 export function onEditGuard(input: EditGuardInput): EditGuardResult {
   if (!input.counts) return { action: 'allow' };
   if (input.counts.active > 0 || input.counts.open <= 0) return { action: 'allow' };
+  if (input.filePath && input.trackerRoot && !ownedByTracker(input.filePath, input.trackerRoot)) {
+    return { action: 'allow' };
+  }
   const workerMode =
     chooseWorkMode({
       capability: input.capability ?? UNKNOWN_CAPABILITY,

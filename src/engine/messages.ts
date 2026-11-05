@@ -561,10 +561,7 @@ export function editGuardBlock(opts: {
   counts: GuideCounts;
   tool: string;
   worker?: boolean;
-  /** Which project's tracker these counts came from — see `EditGuardInput.trackerRoot`.
-   * There is only one guide-cli tracker daemon per machine, so a session anchored at one
-   * project asks that project's tracker even for edits to files elsewhere; naming the root
-   * here keeps a cross-project block from reading as a silent, unexplained refusal. */
+  /** Which project's tracker these counts came from — see `EditGuardInput.trackerRoot`. */
   trackerRoot?: string;
 }): string {
   const { open } = opts.counts;
