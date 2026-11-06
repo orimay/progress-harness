@@ -15,7 +15,7 @@ Investigated 2026-11-05 so nobody re-investigates. Several guide-cli trackers co
 - Each project's `.guide/` holds its own `namespace` and `port` (`src/tracker/db/project-registry.ts` `readOrCreateNamespace`, `readRecordedPort`).
 - `resolveProjectDaemon` (`src/tracker/db/daemon.ts`) starts or adopts one daemon per project; `PORT` 27184 is only the first project's preferred port, a busy one makes the next project claim a free port and record it.
 - The store is picked by `GUIDE_DB_DIR`, else `findProjectRoot()` (nearest `pnpm-workspace.yaml`, then `.git`, from cwd, then from the entry script).
-- On disk: `Projects/private/.guide` port 50069, `vscode-ext/progress-harness/.guide` 52371, `apps/focus-assistant/.guide` 64698.
+- On disk: each project's `.guide/` records its own port, e.g. a parent workspace and a nested project each hold a different one.
 
 So the edit guard (`onEditGuard`, `src/engine/engine.ts`) takes the edited `filePath` beside `trackerRoot` and blocks only files that tracker owns: the nearest ancestor folder holding `.guide` must be `trackerRoot`. A file in a folder with no tracker, or in a nested project with its own `.guide`, is allowed. A block still names the tracker it counted from.
 
