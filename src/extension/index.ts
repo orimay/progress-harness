@@ -595,7 +595,14 @@ async function turnOwnership(s: FolderSession): Promise<void> {
   // fresh first, so a turn before the first background read never counts them as none.
   await loadClaims();
   try {
-    const decision = ownershipStep(s.root, thisWindow(), OWNERSHIP_PROBES);
+    let decision = ownershipStep(s.root, thisWindow(), OWNERSHIP_PROBES);
+    // A reload starts this window while the old one is still shutting down, so activation's sweep
+    // skips its workers as hosted elsewhere. Once that window is gone, take them over here: waiting
+    // for them to exit idles the folder for as long as their tasks take.
+    if (decision.state === Ownership.waiting && (await adoptLeftovers()) > 0) {
+      await loadClaims();
+      decision = ownershipStep(s.root, thisWindow(), OWNERSHIP_PROBES);
+    }
     next = { state: decision.state, detail: decision.detail };
   } catch (err) {
     // An unreadable record is not a reason to block a board: a folder nobody can be proven to own
@@ -625,6 +632,29 @@ async function turnOwnership(s: FolderSession): Promise<void> {
   log(`folder ownership of ${s.root}: ${next.state} — ${next.detail}`);
   s.activity.record({ kind: 'system', text: next.detail });
   await queueSnapshotPush();
+}
+
+let adopting: Promise<number> | undefined;
+
+/** Takes over workers whose spawning window is gone (`adoptForeignWorkers` skips any whose host is
+ *  still alive), puts them on the board, and returns how many. One pass at a time across folders. */
+function adoptLeftovers(): Promise<number> {
+  const workers = adoptedWorkers;
+  if (!workers) return Promise.resolve(0);
+  adopting ??= adoptForeignWorkers()
+    .then(adopted => {
+      workers.adopt(adopted);
+      for (const worker of adopted) {
+        const text = `took over the ${worker.role} worker (pid ${worker.pid})${worker.subject ? ` on ${worker.subject}` : ''} left running by a previous window`;
+        log(`${text} in ${worker.root ?? 'its folder'}`);
+        sessions.get(worker.root ?? projectRootDir())?.activity.record({ kind: 'system', text, taskId: worker.subject });
+      }
+      return adopted.length;
+    })
+    .finally(() => {
+      adopting = undefined;
+    });
+  return adopting;
 }
 
 /** Start the turn, and keep turning, until the folder is closed (`closeSession`). */
