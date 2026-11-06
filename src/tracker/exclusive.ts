@@ -7,7 +7,7 @@ import { CHECK_TIMEOUT_MS } from './gate.ts';
  * THE WINDOW A CHECK THAT CANNOT BE ISOLATED GETS.
  *
  * Most checks run in a private copy of the tree, so nobody editing the real one can affect them
- * (`checkspace.ts`). Some cannot: a check that reaches docker, a port, a database socket or a
+ * (`checkspace.ts`). Some cannot: a check that reaches a container, a port, a database socket or a
  * browser is bound to the real paths and to the one port this machine has, so it runs in the tree
  * itself. While it does, a worker started on another task edits the files under it — and the red
  * that comes back is about the edit, not about the work.

@@ -1,0 +1,10 @@
+{"cmd":"test -f package.json","place":"copy","ok":true,"why":"in private copy of tree, so nobody editing real one could affect it"}
+{"cmd":"test -d node_modules/.bin","place":"copy","ok":true,"why":"in private copy of tree, so nobody editing real one could affect it"}
+{"cmd":"test -d .git","place":"copy","ok":true,"why":"in private copy of tree, so nobody editing real one could affect it"}
+{"cmd":"test ! -e dist","place":"copy","ok":true,"why":"in private copy of tree, so nobody editing real one could affect it"}
+{"cmd":"docker ps","place":"real","ok":false,"why":"in project root, because it drives containers"}
+{"cmd":"curl -s localhost:1","place":"real","ok":false,"why":"in project root, because it binds port"}
+{"cmd":"node -e \"process.exit(1)\"","place":"copy","ok":false,"why":"in private copy of tree, so nobody editing real one could affect it"}
+{"cmd":"echo EADDRINUSE >&2; exit 1 # N","place":"real","ok":false,"why":"in project root, because port it wants is already taken"}
+{"cmd":"test -f apps/pwa/.nuxt/tsconfig.json","place":"copy","ok":true,"why":"in private copy of tree, so nobody editing real one could affect it"}
+{"cmd":"test -f apps/pwa/package.json","place":"copy","ok":true,"why":"in private copy of tree, so nobody editing real one could affect it"}

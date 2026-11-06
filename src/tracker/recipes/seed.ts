@@ -1,0 +1,100 @@
+/**
+ * SEED RECIPES — today's check behaviour, written as data.
+ *
+ * This file is the only place in the check code that names a tool, a library or a command. The
+ * code in `../checkspace.ts` knows only the operation names and their contracts below; the
+ * commands come from here. A later step stores recipes in the database and lets the harness learn
+ * and revise them; until then this seed is the one recipe set, and it reproduces the behaviour the
+ * code used to hard-code, verdict for verdict.
+ */
+
+/** A word-match on a command or its output, and the words to explain it with. */
+export interface Marker {
+  /** RegExp source. */
+  re: string;
+  /** RegExp flags. */
+  flags?: string;
+  why: string;
+}
+
+/** A folder a framework generates in place, and the command that generates it. */
+export interface Generated {
+  /** Folder name, matched anywhere in the tree. */
+  folder: string;
+  /** argv, run in the folder's parent inside the copy. */
+  cmd: string[];
+  /** Folder, relative to each ancestor package, put first on PATH for `cmd`. */
+  binDir: string;
+}
+
+export interface Recipes {
+  /** Command shapes that reach outside the tree, so must run in the real tree. */
+  realTree: Marker[];
+  /** Failure output that means the copy was the wrong place, not the code. */
+  misfire: Marker[];
+  /** argv printing the tree's files, one path per line. Empty or failing = no file list. */
+  fileList: string[];
+  /**
+   * The copy's sync. argv prefix; the code appends the file-list or exclude arguments, then
+   * `<root>/` and `<copy>/`. It must delete from the copy what left the tree.
+   */
+  sync: { cmd: string[]; fileListFlag: string; exclude: string };
+  /** Names never copied and never walked when there is no file list. */
+  neverCopied: string[];
+  /** Folder names linked into the copy from the tree, never copied. */
+  linked: string[];
+  /** Names marking a nested repository: what lies under one belongs to it, and is linked whole. */
+  repoMarkers: string[];
+  /** Empty folders made at the copy's top, so file walkers treat it as a tree of its own. */
+  boundary: string[];
+  generated: Generated[];
+}
+
+export const SEED: Recipes = {
+  realTree: [
+    { re: String.raw`\bdocker\b|\bdocker-compose\b|\bpodman\b`, why: 'it drives containers' },
+    { re: String.raw`\bcompose\s+(up|run|exec|build)\b`, why: 'it drives containers' },
+    { re: String.raw`\bkubectl\b|\bminikube\b`, why: 'it drives cluster' },
+    { re: String.raw`\b(psql|mysql|redis-cli|mongosh)\b`, why: 'it talks to database' },
+    { re: String.raw`\bplaywright\b|\bcypress\b|\bselenium\b`, why: 'it drives browser' },
+    { re: String.raw`(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+`, why: 'it binds port' },
+    { re: String.raw`--port[= ]\d+|\bPORT=\d+`, why: 'it binds port' },
+    {
+      re: String.raw`\bvp (?:dev|serve|preview)\b|\bnpm run (?:dev|start|serve)\b`,
+      why: 'it starts server',
+    },
+  ],
+  misfire: [
+    { re: 'EADDRINUSE|address already in use', flags: 'i', why: 'port it wants is already taken' },
+    {
+      re: 'cannot connect to the docker daemon|docker: command not found',
+      flags: 'i',
+      why: 'it needs docker',
+    },
+    { re: 'ECONNREFUSED', why: 'it expects service that is not running beside it' },
+    {
+      re: 'no such container|network .* not found',
+      flags: 'i',
+      why: 'it expects containers that live elsewhere',
+    },
+  ],
+  fileList: ['git', 'ls-files', '--cached', '--others', '--exclude-standard'],
+  sync: { cmd: ['rsync', '-a', '--delete'], fileListFlag: '--files-from=', exclude: '--exclude' },
+  neverCopied: [
+    '.git',
+    '.guide',
+    'node_modules',
+    'dist',
+    'build',
+    'target',
+    '.venv',
+    '.next',
+    '.cache',
+    'coverage',
+    '.nuxt',
+  ],
+  linked: ['node_modules'],
+  repoMarkers: ['.git'],
+  boundary: ['.git'],
+  generated: [{ folder: '.nuxt', cmd: ['nuxt', 'prepare'], binDir: 'node_modules/.bin' }],
+};

@@ -17,6 +17,7 @@ import { basename, delimiter, join, relative } from 'node:path';
 import { stampGuideIgnore } from './db/guide-dir.ts';
 import { holdExclusive } from './exclusive.ts';
 import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
+import { type Marker, SEED } from './recipes/seed.ts';
 
 /**
  * WHERE A CHECK RUNS — a COPY of the tree, or the tree itself.
@@ -27,8 +28,8 @@ import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from '.
  * gate will happily stamp in. The fix is not a lock (nothing can lock the user's own editor):
  * it is to stop reading the moving tree. The check runs in a COPY, which nobody is editing.
  *
- * But a copy is not always the right place. A check that reaches OUTSIDE the tree — docker, a
- * port, a database socket, a browser — is bound to the real paths and to the one port the machine
+ * But a copy is not always the right place. A check that reaches OUTSIDE the tree — a container,
+ * a port, a database socket, a browser — is bound to the real paths and to the one port the machine
  * has; in a copy it either fails to start or fights the real run. Those run in the tree itself,
  * and the isolation is bought differently: the harness holds the next spawn and runs them in the
  * window it made. That half lives in the extension; this module answers WHERE, prepares the copy,
@@ -36,25 +37,22 @@ import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from '.
  *
  * Three rules hold the design together:
  *   - a misjudged place is never a failed check. If the copy turns out to have been wrong (the
- *     command wanted docker and said so), the run is thrown away, the command is REMEMBERED as
+ *     command wanted a container and said so), the run is thrown away, the command is REMEMBERED as
  *     one that needs the real tree, and it is re-run there. The worker sees one verdict.
- *   - degradation costs throughput, never correctness: no git, no rsync, no free copy —
+ *   - degradation costs throughput, never correctness: no file list, no sync tool, no free copy —
  *     every one of those falls back to the real tree, which is exactly what happens today.
- *   - `node_modules` is ALWAYS a symlink, never a copy. Copying it breaks pnpm's symlink farm and
- *     the suite dies with MODULE_NOT_FOUND (measured 2026-09-19); linking it ran 21/21.
+ *   - folders the recipe marks `linked` are ALWAYS symlinks, never copies. Copying a package
+ *     manager's symlink farm breaks module resolution (measured 2026-09-19); linking it ran 21/21.
+ *
+ * Every tool, library and command name lives in the recipe data (`recipes/seed.ts`); this file
+ * knows only the operations and their contracts.
  */
 
-/** Markers that a command reaches outside the tree, and the words to explain it with. */
-const REAL_TREE_MARKERS: { re: RegExp; why: string }[] = [
-  { re: /\bdocker\b|\bdocker-compose\b|\bpodman\b/, why: 'it drives containers' },
-  { re: /\bcompose\s+(up|run|exec|build)\b/, why: 'it drives containers' },
-  { re: /\bkubectl\b|\bminikube\b/, why: 'it drives cluster' },
-  { re: /\b(psql|mysql|redis-cli|mongosh)\b/, why: 'it talks to database' },
-  { re: /\bplaywright\b|\bcypress\b|\bselenium\b/, why: 'it drives browser' },
-  { re: /(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/, why: 'it binds port' },
-  { re: /--port[= ]\d+|\bPORT=\d+/, why: 'it binds port' },
-  { re: /\bvp (?:dev|serve|preview)\b|\bnpm run (?:dev|start|serve)\b/, why: 'it starts server' },
-];
+const R = SEED;
+const compile = (ms: Marker[]): { re: RegExp; why: string }[] =>
+  ms.map(m => ({ re: new RegExp(m.re, m.flags), why: m.why }));
+const REAL_TREE = compile(R.realTree);
+const MISFIRE = compile(R.misfire);
 
 /**
  * The reason this command must run in the real tree, or null when a copy will do.
@@ -64,20 +62,9 @@ const REAL_TREE_MARKERS: { re: RegExp; why: string }[] = [
  * the real tree is where every check runs today.
  */
 export function needsRealTree(cmd: string): null | string {
-  for (const m of REAL_TREE_MARKERS) if (m.re.test(cmd)) return m.why;
+  for (const m of REAL_TREE) if (m.re.test(cmd)) return m.why;
   return null;
 }
-
-/** What a failed run looks like when the COPY was the wrong place, not the code. */
-const MISFIRE_MARKERS: { re: RegExp; why: string }[] = [
-  { re: /EADDRINUSE|address already in use/i, why: 'port it wants is already taken' },
-  { re: /cannot connect to the docker daemon|docker: command not found/i, why: 'it needs docker' },
-  { re: /ECONNREFUSED/, why: 'it expects service that is not running beside it' },
-  {
-    re: /no such container|network .* not found/i,
-    why: 'it expects containers that live elsewhere',
-  },
-];
 
 /**
  * Why this output says the copy was the wrong place, or null when the failure is about the code.
@@ -87,7 +74,7 @@ const MISFIRE_MARKERS: { re: RegExp; why: string }[] = [
  * never a false red — that is the whole trade.
  */
 export function isolationMisfire(output: string): null | string {
-  for (const m of MISFIRE_MARKERS) if (m.re.test(output)) return m.why;
+  for (const m of MISFIRE) if (m.re.test(output)) return m.why;
   return null;
 }
 
@@ -154,17 +141,19 @@ function ask(cmd: string, args: string[], cwd: string): null | string {
 /**
  * THE FILE LIST THE COPY IS MADE OF — the tree as its VCS understands it, which is the only
  * definition of "the tree" that excludes build output and caches without a hand-written list.
- * Tracked files plus untracked ones git does not ignore, since a file a worker just wrote is part
- * of what it checks. null when git does not answer, and null is not a failure — see
- * `fileListFallback`, which is what a folder under no VCS at all copies by.
+ * The recipe's `fileList` operation: tracked files plus untracked ones the VCS does not ignore,
+ * since a file a worker just wrote is part of what it checks. null when it does not answer, and
+ * null is not a failure — see `fileListFallback`, which is what a folder under no VCS copies by.
  *
- * Only paths that are there: git still lists a tracked file deleted from the working tree and a
- * tracked symlink whose target is gone, and macOS rsync (openrsync) gives up the whole copy at the
- * first listed path it cannot stat. One dangling link kept an app's copies empty for weeks, every
+ * Only paths that are there: a VCS may still list a tracked file deleted from the working tree and
+ * a tracked symlink whose target is gone, and a sync tool may give up the whole copy at the first
+ * listed path it cannot stat. One dangling link kept an app's copies empty for weeks, every
  * check falling back to the real tree (task q9pv03xv6u1rnkoccwqs).
  */
 export function trackedFiles(root: string): null | string[] {
-  const out = ask('git', ['ls-files', '--cached', '--others', '--exclude-standard'], root);
+  const [cmd, ...args] = R.fileList;
+  if (!cmd) return null;
+  const out = ask(cmd, args, root);
   if (out === null) return null;
   const files = out
     .split('\n')
@@ -174,30 +163,18 @@ export function trackedFiles(root: string): null | string[] {
 }
 
 /** What a tree with no VCS never copies. Without a VCS nothing else defines "the tree". */
-export const NEVER_COPIED = [
-  '.git',
-  '.guide',
-  'node_modules',
-  'dist',
-  'build',
-  'target',
-  '.venv',
-  '.next',
-  '.cache',
-  'coverage',
-  '.nuxt',
-];
+export const NEVER_COPIED = R.neverCopied;
 
-/** `rsync` arguments for a tree with no file list: everything but the fixed ignore set. */
+/** Sync arguments for a tree with no file list: everything but the fixed ignore set. */
 export function fileListFallback(): string[] {
-  return NEVER_COPIED.flatMap(name => ['--exclude', name]);
+  return NEVER_COPIED.flatMap(name => [R.sync.exclude, name]);
 }
 
 /**
  * NOBODY WAITS FOR THE FIRST COPY.
  *
  * The first sync of a big tree is not cheap — measured on this monorepo: 53s for 133M, and every
- * sync after it under a second, because rsync only moves what moved. Paying those 53s inside a
+ * sync after it under a second, because the sync only moves what moved. Paying those 53s inside a
  * worker's first `complete` is not acceptable (it read as a hung check: two guide-cli tests timed
  * out at 25s on exactly this), and it is not necessary either. So a sync gets a BUDGET. If the
  * copy is already warm the budget is generous and the sync is the incremental one; if it is not,
@@ -209,38 +186,39 @@ const FIRST_SYNC_BUDGET_MS = 5000;
 const SYNC_BUDGET_MS = 30_000;
 
 /** The copy is warm once a full sync has finished for it. Kept BESIDE the copy, never inside it:
- *  `--delete` prunes anything in the destination that the file list does not name. */
+ *  the sync deletes anything in the destination that the file list does not name. */
 function warmMarker(dir: string): string {
   return `${dir}.warm`;
 }
 
-/** The rsync arguments and stdin for this tree — one definition for the foreground sync and the
- *  background warmer alike. */
+/** The recipe's sync argv and stdin for this tree — one definition for the foreground sync and the
+ *  background warmer alike. `listFrom` is where the file list is read: `-` = stdin. */
 function syncCommand(
   root: string,
   dir: string,
-): { args: string[]; files: null | string[]; input?: string } {
+  listFrom = '-',
+): { argv: string[]; files: null | string[]; input?: string } {
   const files = trackedFiles(root);
-  const args = [
-    '-a',
-    '--delete',
-    ...(files ? ['--files-from=-'] : fileListFallback()),
+  const argv = [
+    ...R.sync.cmd,
+    ...(files ? [`${R.sync.fileListFlag}${listFrom}`] : fileListFallback()),
     `${root}/`,
     `${dir}/`,
   ];
-  return { args, files, input: files ? `${files.join('\n')}\n` : undefined };
+  return { argv, files, input: files ? `${files.join('\n')}\n` : undefined };
 }
 
 /**
  * Bring `dir` up to date with `root` within the budget. NOT a fresh copy: the copy is kept between
  * runs and only what moved is moved. Returns what the walk found, for `generateFolders`; null when
- * the budget ran out or rsync refused — both mean "run in the real tree this time", and neither
+ * the budget ran out or the sync refused — both mean "run in the real tree this time", and neither
  * loses anything already copied.
  */
 function syncCopy(root: string, dir: string, budgetMs: number): null | TreeWalk {
   mkdirSync(dir, { recursive: true });
-  const { args, files, input } = syncCommand(root, dir);
-  const r = spawnSync('rsync', args, {
+  const { argv, files, input } = syncCommand(root, dir);
+  const [cmd, ...args] = argv;
+  const r = spawnSync(cmd, args, {
     cwd: root,
     encoding: 'utf8',
     input,
@@ -259,12 +237,12 @@ function syncCopy(root: string, dir: string, budgetMs: number): null | TreeWalk 
 /**
  * A FILE DELETED FROM THE TREE IS DELETED FROM THE COPY.
  *
- * `--delete` cannot do it on the git path: with `--files-from` rsync does not recurse, and it only
+ * The sync cannot do it on the file-list path: given a list it does not recurse, and it only
  * deletes inside directories it recurses into. So the copy kept every file ever removed from the
  * tree, and a check ran a test file that no longer existed and failed on it (`stale-host.test.ts`,
- * task 6f619b8uls737k5l0q0t). Anything the file list does not name goes, except the `.git`
- * boundary stamp and the `node_modules` links, which are the copy's own and are made after this,
- * and the folders in `GENERATED`, which cost a generator run to make again.
+ * task 6f619b8uls737k5l0q0t). Anything the file list does not name goes, except the boundary
+ * stamps and the linked folders, which are the copy's own and are made after this, and the
+ * generated folders, which cost a generator run to make again.
  */
 function pruneUnlisted(dir: string, files: string[]): void {
   const listed = new Set(files);
@@ -276,8 +254,9 @@ function pruneUnlisted(dir: string, files: string[]): void {
     for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
       const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
       if (listed.has(path)) continue;
-      if (path === '.git' || (entry.name === 'node_modules' && entry.isSymbolicLink())) continue;
-      if (entry.name in GENERATED && entry.isDirectory()) continue;
+      if (R.boundary.includes(path)) continue;
+      if (R.linked.includes(entry.name) && entry.isSymbolicLink()) continue;
+      if (GENERATED.has(entry.name) && entry.isDirectory()) continue;
       if (entry.isDirectory() && dirs.has(path)) walk(path);
       else rmSync(join(dir, path), { recursive: true, force: true });
     }
@@ -288,37 +267,39 @@ function pruneUnlisted(dir: string, files: string[]): void {
 /**
  * THE COPY IS A TREE OF ITS OWN, AND HAS TO SAY SO.
  *
- * Every tool that walks files while respecting `.gitignore` — Tailwind's source scanner, eslint,
- * ripgrep — collects the ignore files of its ANCESTORS as well as its own, and stops climbing at
- * the first directory holding a `.git`. The copy lives under `.guide/`, and `.guide/.gitignore`
+ * Every tool that walks files while respecting VCS ignore files — style scanners, linters, search
+ * tools — collects the ignore files of its ANCESTORS as well as its own, and stops climbing at the
+ * first directory holding a repo marker. The copy lives under `.guide/`, whose own ignore file
  * says `*` (`stampGuideIgnore`, so the tracker's state never shows up as thousands of new files).
  * Nothing in the copy is ignored BY the copy — but from inside it, every file in it is ignored by
  * a rule two directories up, and a scanner that believes that finds an empty tree.
  *
- * It is not a hypothetical: a client app's browser-mode vitest projects passed
- * in the real tree and failed in the copy because Tailwind found no source files there, emitted no
- * utilities, and a spec measuring what `grow` does measured a layout with no `grow` in it — a
- * green-looking suite with one wrong number in it, which is the worst shape a false red can take
- * (task 8478l00j0c2c7snz7xxh; measured 2026-09-23: 14/14 in the tree, 13/14 in the copy, and 14/14
- * in the copy again with `.guide/.gitignore` moved aside for the length of the run).
+ * It is not a hypothetical: a client app's browser-mode test projects passed in the real tree and
+ * failed in the copy because the style scanner found no source files there, emitted no utilities,
+ * and a spec measuring what `grow` does measured a layout with no `grow` in it — a green-looking
+ * suite with one wrong number in it, which is the worst shape a false red can take (task
+ * 8478l00j0c2c7snz7xxh; measured 2026-09-23: 14/14 in the tree, 13/14 in the copy, and 14/14 in
+ * the copy again with the ignore file moved aside for the length of the run).
  *
- * An empty `.git` directory is the whole fix: it is what those walkers look for, and it costs git
- * itself nothing — inside the stamped copy `git status` and `git ls-files` print the same
- * `fatal: not a git repository` they print in a directory with no `.git` at all. `.git` is in
- * `NEVER_COPIED`, so rsync neither copies over it nor `--delete`s it away.
+ * An empty marker folder (the recipe's `boundary`) is the whole fix: it is what those walkers look
+ * for, and the VCS itself treats it as no repo at all. It is in `neverCopied`, so the sync neither
+ * copies over it nor deletes it.
  */
 function stampTreeBoundary(dir: string): void {
-  try {
-    mkdirSync(join(dir, '.git'), { recursive: true });
-  } catch {
-    // Unstamped, the copy still runs every check that does not walk files by gitignore.
+  for (const name of R.boundary) {
+    try {
+      mkdirSync(join(dir, name), { recursive: true });
+    } catch {
+      // Unstamped, the copy still runs every check that does not walk files by ignore rules.
+    }
   }
 }
 
 /**
  * Finish the copy out of band, and mark it warm when it is done. One warmer per copy: the lock is
  * the same `O_EXCL` claim the pool uses, so a stream of checks arriving while the first copy is
- * still being made starts exactly one.
+ * still being made starts exactly one. The warmer is this same runtime with a few lines of script:
+ * run the sync, mark warm on success, drop the lock either way.
  */
 export function warmInBackground(root: string, dir: string): void {
   const lock = `${dir}.warming`;
@@ -335,22 +316,22 @@ export function warmInBackground(root: string, dir: string): void {
     return;
   }
   try {
-    const { args, input } = syncCommand(root, dir);
     const listFile = `${dir}.files`;
-    const rsyncArgs = input
-      ? args.map(a => (a === '--files-from=-' ? `--files-from=${listFile}` : a))
-      : args;
+    const { argv, input } = syncCommand(root, dir, listFile);
     if (input) writeFileSync(listFile, input);
-    const child = spawn(
-      'sh',
-      [
-        '-c',
-        `rsync "$@" && touch ${JSON.stringify(warmMarker(dir))}; rm -f ${JSON.stringify(lock)}`,
-        'sh',
-        ...rsyncArgs,
-      ],
-      { cwd: root, detached: true, stdio: 'ignore' },
-    );
+    const script = [
+      "const { spawnSync } = require('node:child_process');",
+      "const fs = require('node:fs');",
+      'const [marker, lock, cmd, ...args] = process.argv.slice(1);',
+      "const r = spawnSync(cmd, args, { stdio: 'ignore' });",
+      "if (!r.error && r.status === 0) fs.writeFileSync(marker, '');",
+      'fs.rmSync(lock, { force: true });',
+    ].join('\n');
+    const child = spawn(process.execPath, ['-e', script, warmMarker(dir), lock, ...argv], {
+      cwd: root,
+      detached: true,
+      stdio: 'ignore',
+    });
     child.unref();
   } catch {
     rmSync(lock, { force: true });
@@ -361,15 +342,15 @@ export function warmInBackground(root: string, dir: string): void {
 const STALE_WARM_MS = 10 * 60_000;
 
 /**
- * EVERY `node_modules` IN THE TREE, LINKED RATHER THAN COPIED — including the nested ones, because
- * a pnpm workspace puts one in every package and a package whose own is missing resolves nothing.
- * `--delete` above removes a link whose target went away, so this runs after every sync.
+ * EVERY LINKED FOLDER IN THE TREE, LINKED RATHER THAN COPIED — including the nested ones, because
+ * a workspace puts one in every package and a package whose own is missing resolves nothing.
+ * The sync removes a link whose target went away, so this runs after every sync.
  */
 function linkModules(root: string, dir: string, found: TreeWalk): void {
   for (const rel of found.modules) {
     const link = join(dir, rel);
     if (existsSync(link)) continue;
-    // Only where the package itself was copied. A `node_modules` under something the copy does not
+    // Only where the package itself was copied. A linked folder under something the copy does not
     // have — build output, an ignored folder — would conjure that folder back into being as a
     // shell holding one symlink, and nothing in the copy would ever resolve through it.
     if (!existsSync(join(link, '..'))) continue;
@@ -383,13 +364,13 @@ function linkModules(root: string, dir: string, found: TreeWalk): void {
 }
 
 /**
- * PACKAGES THE TREE'S VCS DOES NOT OWN, LINKED LIKE `node_modules`.
+ * PACKAGES THE TREE'S VCS DOES NOT OWN, LINKED LIKE THE LINKED FOLDERS.
  *
  * A workspace can name packages its VCS ignores: a symlink to a package that lives outside the
- * tree, or a nested repo with its own `.git`. git lists neither, so the copy had neither, and a
- * tsconfig reference to one failed with ENOENT before a single test ran (task jjvuba4wvd6gzwl09c9g).
- * They are not the tree's work, so — like `node_modules` — they are linked, never copied. Unlike
- * it, their parent folder may itself be ignored, so it is made.
+ * tree, or a nested repo with its own marker. The file list names neither, so the copy had
+ * neither, and a tsconfig reference to one failed with ENOENT before a single test ran (task
+ * jjvuba4wvd6gzwl09c9g). They are not the tree's work, so they are linked, never copied. Unlike
+ * the linked folders, their parent folder may itself be ignored, so it is made.
  */
 function linkUnowned(dir: string, found: TreeWalk): void {
   for (const [rel, target] of found.unowned) {
@@ -398,7 +379,7 @@ function linkUnowned(dir: string, found: TreeWalk): void {
       lstatSync(link);
       continue;
     } catch {
-      // Not in the copy — git did not list it, which is why it is linked here.
+      // Not in the copy — the file list did not name it, which is why it is linked here.
     }
     try {
       mkdirSync(join(link, '..'), { recursive: true });
@@ -410,15 +391,15 @@ function linkUnowned(dir: string, found: TreeWalk): void {
 }
 
 /**
- * FOLDERS A FRAMEWORK GENERATES, AND THE COMMAND THAT GENERATES THEM.
+ * FOLDERS A FRAMEWORK GENERATES, AND THE COMMAND THAT GENERATES THEM (the recipe's `generated`).
  *
- * Ignored, yet read as source: the app's tsconfig extends `.nuxt/tsconfig.app.json`, and its test
- * setup reads `.nuxt/imports.d.ts`. Copying the real one does not work — Nuxt writes import paths
- * relative to it that climb out of the tree, so from inside the deeper copy they land in the wrong
- * folder. The copy runs the generator itself, from the app's own `node_modules/.bin`.
+ * Ignored, yet read as source: an app's tsconfig can extend a generated config and its test setup
+ * read generated type files. Copying the real one does not work — the generator may write import
+ * paths relative to it that climb out of the tree, so from inside the deeper copy they land in the
+ * wrong folder. The copy runs the generator itself, from the app's own bin folder.
  */
-const GENERATED: Record<string, string[]> = { '.nuxt': ['nuxt', 'prepare'] };
-/** One generator run, generously: `nuxt prepare` took 11s on a client app. */
+const GENERATED = new Map(R.generated.map(g => [g.folder, g]));
+/** One generator run, generously: one took 11s on a client app. */
 const GENERATE_BUDGET_MS = 120_000;
 /** Kept in the copy's generated folder: when the real one last moved, as of the copy's run. */
 const GENERATED_FROM = '.checkspace-source';
@@ -429,22 +410,22 @@ function newestEntry(folder: string): number {
 }
 
 /**
- * Generate every folder in `GENERATED` the real tree has, in the copy, for the copy. Re-run only
+ * Generate every generated folder the real tree has, in the copy, for the copy. Re-run only
  * when the real one moved since: the copy follows the real tree, which is what a check run there
- * would have read. False when a generator failed — the check then runs in the real tree.
+ * would have read. The failing folder when a generator failed — the check then runs in the real
+ * tree; null when all are ready.
  */
-function generateFolders(root: string, dir: string, found: TreeWalk): boolean {
+function generateFolders(root: string, dir: string, found: TreeWalk): null | string {
   for (const rel of found.generated) {
-    const name = basename(rel);
+    const recipe = GENERATED.get(basename(rel));
     const pkg = join(dir, rel, '..');
-    if (!existsSync(pkg)) continue;
+    if (!recipe || !existsSync(pkg)) continue;
     const source = String(newestEntry(join(root, rel)));
     const stamp = join(dir, rel, GENERATED_FROM);
     if (existsSync(stamp) && readFileSync(stamp, 'utf8') === source) continue;
     const bins: string[] = [];
-    for (let at = pkg; at.startsWith(dir); at = join(at, '..'))
-      bins.push(join(at, 'node_modules', '.bin'));
-    const [cmd, ...args] = GENERATED[name];
+    for (let at = pkg; at.startsWith(dir); at = join(at, '..')) bins.push(join(at, recipe.binDir));
+    const [cmd, ...args] = recipe.cmd;
     const r = spawnSync(cmd, args, {
       cwd: pkg,
       encoding: 'utf8',
@@ -454,16 +435,17 @@ function generateFolders(root: string, dir: string, found: TreeWalk): boolean {
       },
       timeout: GENERATE_BUDGET_MS,
     });
-    if (r.error || r.status !== 0) return false;
+    if (r.error || r.status !== 0) return rel;
     writeFileSync(stamp, source);
   }
-  return true;
+  return null;
 }
 
 /** What one walk of the real tree found for the copy to link or generate, as tree-relative paths. */
 interface TreeWalk {
-  /** Folders in `GENERATED`. */
+  /** Generated folders. */
   generated: string[];
+  /** Linked folders. */
   modules: string[];
   /** Ignored-by-VCS packages, each with the real path its link points at. */
   unowned: [string, string][];
@@ -472,62 +454,43 @@ interface TreeWalk {
 /**
  * ONE WALK OF THE TREE for everything the copy links or generates.
  *
- * EVERY `node_modules` means every: no depth limit. The search used to stop at `-maxdepth 4`,
- * which in one monorepo found 14 of the 19 and missed a client app's `node_modules` — the package
- * whose test suites this whole module exists to run — because it sits five directories down (task
- * 8478l00j0c2c7snz7xxh). A depth is the wrong knob anyway: how deep a workspace nests its packages
- * is the workspace's business.
+ * EVERY linked folder means every: no depth limit. The search used to stop at depth 4, which in
+ * one monorepo found 14 of the 19 and missed a client app's — the package whose test suites this
+ * whole module exists to run — because it sits five directories down (task 8478l00j0c2c7snz7xxh).
+ * A depth is the wrong knob anyway: how deep a workspace nests its packages is its own business.
  *
- * What keeps it cheap instead is pruning. Every found `node_modules` is pruned, so the farm inside
- * it is never walked, and so is everything in `NEVER_COPIED` — which matters most for `.guide`,
+ * What keeps it cheap instead is pruning. Every found linked folder is pruned, so the farm inside
+ * it is never walked, and so is everything in `neverCopied` — which matters most for `.guide`,
  * since the copies live there and walking them would mean walking a copy of the tree per copy.
- * A `.git` below the root marks a nested repo; whatever the walk found inside one belongs
- * to that repo, and is dropped, so nothing is ever linked or made through its link.
+ * Symlinks are reported, never followed. A repo marker below the root marks a nested repo;
+ * whatever the walk found inside one belongs to that repo, and is dropped, so nothing is ever
+ * linked or made through its link.
  */
 function walkTree(root: string): TreeWalk {
-  const repoMarkers = ['.git'];
-  const pruned = NEVER_COPIED.filter(
-    name => name !== 'node_modules' && !repoMarkers.includes(name),
+  const repoMarkers = R.repoMarkers;
+  const pruned = new Set(
+    NEVER_COPIED.filter(name => !R.linked.includes(name) && !repoMarkers.includes(name)),
   );
-  const anyName = (names: string[]): string[] => [
-    '(',
-    ...names.flatMap((name, index) => (index === 0 ? ['-name', name] : ['-o', '-name', name])),
-    ')',
-  ];
-  const out = ask(
-    'find',
-    [
-      '.',
-      ...anyName(repoMarkers),
-      '-prune',
-      '-print',
-      '-o',
-      ...anyName(Object.keys(GENERATED)),
-      '-type',
-      'd',
-      '-prune',
-      '-print',
-      '-o',
-      ...anyName(pruned),
-      '-prune',
-      '-o',
-      '-type',
-      'd',
-      '-name',
-      'node_modules',
-      '-prune',
-      '-print',
-      '-o',
-      '-type',
-      'l',
-      '-print',
-    ],
-    root,
-  );
-  const paths = (out ?? '')
-    .split('\n')
-    .map(line => relative('.', line.trim()))
-    .filter(rel => rel !== '' && !rel.startsWith('..'));
+  const paths: string[] = [];
+  const visit = (rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(rel === '' ? root : join(root, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      if (repoMarkers.includes(entry.name)) paths.push(path);
+      else if (GENERATED.has(entry.name) && entry.isDirectory()) paths.push(path);
+      else if (pruned.has(entry.name)) continue;
+      else if (entry.isDirectory()) {
+        if (R.linked.includes(entry.name)) paths.push(path);
+        else visit(path);
+      } else if (entry.isSymbolicLink()) paths.push(path);
+    }
+  };
+  visit('');
   const repos = paths
     .filter(rel => repoMarkers.includes(basename(rel)))
     .map(rel => relative('.', join(rel, '..')))
@@ -540,11 +503,11 @@ function walkTree(root: string): TreeWalk {
   const modules: string[] = [];
   for (const rel of paths) {
     if (inRepo(rel) || repoMarkers.includes(basename(rel))) continue;
-    if (basename(rel) in GENERATED) generated.push(rel);
-    else if (basename(rel) === 'node_modules') modules.push(rel);
+    if (GENERATED.has(basename(rel))) generated.push(rel);
+    else if (R.linked.includes(basename(rel))) modules.push(rel);
     else {
       // A symlink: unowned only when it leads out of the tree. One pointing inside is the tree's
-      // own, and git lists it if it is tracked.
+      // own, and the file list names it if it is tracked.
       try {
         const target = realpathSync(join(root, rel));
         if (!target.startsWith(`${root}/`)) unowned.push([rel, target]);
@@ -663,8 +626,9 @@ export function runCheckSomewhere(
       return real('in project root — copy of tree could not be made');
     }
     if (!warm) writeFileSync(warmMarker(claimed.dir), '');
-    if (!generateFolders(root, claimed.dir, found))
-      return real('in project root — copy could not generate its framework folder (`.nuxt`)');
+    const failed = generateFolders(root, claimed.dir, found);
+    if (failed)
+      return real(`in project root — copy could not generate its framework folder (\`${failed}\`)`);
     const result = runCheck(cmd, claimed.dir, timeoutMs, spawn);
     const misfire = result.ok ? null : isolationMisfire(result.output);
     if (misfire) {
