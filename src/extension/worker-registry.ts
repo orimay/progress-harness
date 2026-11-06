@@ -309,6 +309,33 @@ export function liveGroup(pid: number): number | undefined {
   }
 }
 
+/** Every live process whose parent chain reaches `root`, from one `ps` reading; none when `ps`
+ *  cannot answer. */
+export function descendantsOf(root: number): number[] {
+  let out: string;
+  try {
+    out = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5000 });
+  } catch {
+    return [];
+  }
+  const children = new Map<number, number[]>();
+  for (const line of out.split('\n')) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (!pid) continue;
+    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  }
+  const found: number[] = [];
+  const queue = [root];
+  while (queue.length) {
+    for (const child of children.get(queue.pop() as number) ?? []) {
+      if (found.includes(child) || child === root) continue;
+      found.push(child);
+      queue.push(child);
+    }
+  }
+  return found;
+}
+
 export function signal(
   pid: number,
   groupOf: (pid: number) => number | undefined = liveGroup,
@@ -322,6 +349,16 @@ export function signal(
   // editor that spawned us is not a recoverable mistake, so the group form is used only when the
   // process table still says this pid leads its group, and the single process otherwise.
   const grouped = groupOf(pid) === pid;
+  // The group misses what left it (a detached daemon, a check runner in its own group), and once
+  // the worker is gone those re-parent to init and no walk finds them. So the tree below the pid is
+  // read and stopped FIRST, while its parent chain still reaches the worker.
+  for (const child of descendantsOf(pid)) {
+    try {
+      process.kill(child, 'SIGTERM');
+    } catch {
+      /* already gone */
+    }
+  }
   try {
     process.kill(grouped ? -pid : pid, 'SIGTERM');
     return true;

@@ -426,11 +426,8 @@ export function planWorker(
       // activation instead.
       const kill = () => {
         if (!child?.pid) return;
-        try {
-          process.kill(-child.pid, 'SIGTERM');
-        } catch {
-          child.kill('SIGTERM');
-        }
+        // The whole tree below it too — see `signal`.
+        if (!signal(child.pid)) child.kill('SIGTERM');
       };
       const finish = watchRun(
         {
