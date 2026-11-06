@@ -123,4 +123,34 @@ describe('defer page', () => {
     expect((await step(db, { page: 'defer', task: shortId(task.id), clear: true })).code).toBe(0);
     expect(await listDeferred(db)).toHaveLength(0);
   });
+
+  it.each(['user:staleness-triage', 'ci', 'mcp:'])('refuses condition %s that nothing can clear', async on => {
+    const task = await seed();
+    const { code, out } = await step(db, { page: 'defer', task: shortId(task.id), on, reason: 'x', next: 'n' });
+    expect(code).toBe(1);
+    expect(out).toContain('"mcp:<service>"');
+    expect(out).toContain('"until"');
+    expect(await listDeferred(db)).toHaveLength(0);
+  });
+
+  it('show states a deferral above the body, and on the parent names the child holding it', async () => {
+    const parent = await insertTask(db, { title: 'Umbrella', summary: 'Umbrella' }, { embedding: ZERO_EMBEDDING });
+    const child = await insertTask(
+      db,
+      { title: 'Needs jira', summary: 'Needs jira', parent: parent.id },
+      { embedding: ZERO_EMBEDDING },
+    );
+    await setTaskState(db, child.id, 'in_progress');
+    await step(db, { page: 'defer', task: shortId(child.id), on: 'mcp:jira', reason: 'sign in to jira', next: 'n' });
+
+    const own = (await step(db, { page: 'show', task: shortId(child.id) })).out;
+    const ownLine = own.split('\n').findIndex(l => /Deferred.*mcp:jira.*sign in to jira/.test(l));
+    expect(ownLine).toBeGreaterThan(-1);
+    expect(ownLine).toBeLessThan(own.split('\n').indexOf('Body:'));
+
+    const up = (await step(db, { page: 'show', task: shortId(parent.id) })).out;
+    const upLine = up.split('\n').findIndex(l => l.includes(shortId(child.id)) && /mcp:jira.*sign in to jira/.test(l));
+    expect(upLine).toBeGreaterThan(-1);
+    expect(upLine).toBeLessThan(up.split('\n').indexOf('Body:'));
+  });
 });

@@ -1789,23 +1789,26 @@ export interface Hold {
   why: string;
 }
 
+/** A standing deferral in words — "deferred until <time> on <condition>: <reason>". */
+export function deferralText(task: TaskRecord): string {
+  const parts = ['deferred'];
+  if (task.deferred_until !== undefined && msOf(task.deferred_until) > Date.now()) {
+    const when = new Date(msOf(task.deferred_until)).toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    parts.push(`until ${when}`);
+  }
+  if (task.deferred_on) parts.push(`on ${task.deferred_on}`);
+  const head = parts.join(' ');
+  return task.deferred_reason ? `${head}: ${task.deferred_reason}` : head;
+}
+
 /** Why `task` holds its own subtree (`prunesSubtree`), in words; undefined when it does not. */
 function ownHoldReason(task: TaskRecord, byId: Map<string, TaskRecord>): string | undefined {
-  if (isDeferred(task)) {
-    const parts = ['deferred'];
-    if (task.deferred_until !== undefined && msOf(task.deferred_until) > Date.now()) {
-      const when = new Date(msOf(task.deferred_until)).toLocaleString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-      parts.push(`until ${when}`);
-    }
-    if (task.deferred_on) parts.push(`on ${task.deferred_on}`);
-    const head = parts.join(' ');
-    return task.deferred_reason ? `${head}: ${task.deferred_reason}` : head;
-  }
+  if (isDeferred(task)) return deferralText(task);
   if (hasOpenQuestion(task)) return 'waiting on your answer to its question';
   const blocker = outsideBlockers(task, byId)[0];
   if (blocker) {

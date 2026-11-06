@@ -183,6 +183,8 @@ import {
   countUnprioritizedOpen,
   CycleError,
   deferTask,
+  deferralText,
+  isDeferred,
   deleteTaskDeep,
   dependencyChain,
   effectiveState,
@@ -11189,6 +11191,13 @@ async function showTask(db: Surreal, task: TaskRecord, retiredNotes = false): Pr
     ...(task.parent ? [`parent ${shortId(task.parent)}`] : []),
   ];
   console.log(`${sid}  ${meta.join('  ·  ')}`);
+  // A deferral holds the task (and reads as "blocked" on its parent); say so here, not only in the log.
+  if (isDeferred(task)) console.log(`Deferred: ${deferralText(task).replace(/^deferred /, '')}`);
+  for (const c of children) {
+    if (c.state === 'open' && isDeferred(c)) {
+      console.log(`Held by subtask ${shortId(c.id)} "${c.summary || c.title}" — ${deferralText(c)}`);
+    }
+  }
   console.log('Body:');
   for (const line of task.title.split('\n')) console.log(`  ${line}`);
   if (task.summary && task.summary !== task.title) console.log(`Summary: ${task.summary}`);
@@ -11655,6 +11664,16 @@ async function runDefer(db: Surreal, state: StepState): Promise<number> {
     return promptError({ page: 'defer', task: sid }, `"until" is not a time: ${state.until}.`, usage);
   }
   if (!until && !on) return promptError({ page: 'defer', task: sid }, 'nothing to wait for.', usage);
+  // The host lifts only `mcp:*` conditions (`tendDeferred`); any other one holds the task forever.
+  if (on && !/^mcp:\S+$/.test(on)) {
+    return promptError(
+      { page: 'defer', task: sid },
+      `"on":"${on}" — nothing can clear it, so task would never be served again. ` +
+        'Only clearable conditions: "mcp:<service>" (host lifts it once that service is usable) or "mcp:*". ' +
+        'Waiting on anything else: "until":"<ISO time>", or a {"page":"question"} for the user.',
+      usage,
+    );
+  }
   if (!state.reason?.trim()) return promptError({ page: 'defer', task: sid }, '"reason" is missing.', usage);
   if (!state.next?.trim()) {
     return promptError(
