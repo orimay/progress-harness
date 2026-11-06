@@ -29,18 +29,27 @@ describe('after a reload the flow shows the workers running now, not the first b
       agent({ role: 'task', alive: true, taskId: 'task:a' }),
       agent({ role: 'validate', alive: true, taskId: 'task:b' }),
     ];
-    const shown = withLiveAgents(firstBoard, ROOT, now)!;
+    const shown = withLiveAgents(firstBoard, ROOT, now, EMPTY_BOARD);
     expect(workers(shown)).toMatchObject({ triaging: 0, active: 1, validating: 1 });
     expect(workers(firstBoard)).toMatchObject({ triaging: 1, active: 0, validating: 0 });
   });
 
   it('keeps the rest of the board as it was', () => {
-    const shown = withLiveAgents(firstBoard, ROOT, [])!;
+    const shown = withLiveAgents(firstBoard, ROOT, [], EMPTY_BOARD);
     expect({ ...shown, agents: firstBoard.agents }).toEqual(firstBoard);
   });
 
-  it('paints nothing over another folder’s board or when no board was read yet', () => {
-    expect(withLiveAgents(firstBoard, '/p/other', [])).toBeNull();
-    expect(withLiveAgents(undefined, ROOT, [])).toBeNull();
+  it('before any board of the folder is read, repaints the not-yet-read frame with the workers', () => {
+    const pending: BoardSnapshot = { ...EMPTY_BOARD, root: ROOT, trackerPending: true, agents: [] };
+    const now = [
+      agent({ role: 'task', alive: true, taskId: 'task:a' }),
+      agent({ role: 'validate', alive: true, taskId: 'task:b' }),
+    ];
+    for (const last of [undefined, { ...firstBoard, root: '/p/other' }]) {
+      const shown = withLiveAgents(last, ROOT, now, pending);
+      expect(shown.root).toBe(ROOT);
+      expect(shown.trackerPending).toBe(true);
+      expect(workers(shown)).toMatchObject({ triaging: 0, active: 1, validating: 1 });
+    }
   });
 });

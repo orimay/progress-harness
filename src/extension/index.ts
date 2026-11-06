@@ -985,11 +985,14 @@ function activateOwn(context: vscode.ExtensionContext): void {
   // spawn a worker; `deactivate` drops it with `resetAgents`.
   onAgentsChanged(() => {
     const s = activeSession();
-    const now = withLiveAgents(s.lastSnapshot, s.root, agentsWithTaskSummaries(s, s.lastSnapshot?.tasks ?? []));
-    if (now) {
-      postBoard(panel?.webview, now);
-      postBoard(boardView?.webview, now);
-    }
+    const now = withLiveAgents(
+      s.lastSnapshot,
+      s.root,
+      agentsWithTaskSummaries(s, s.lastSnapshot?.tasks ?? []),
+      trackerPendingSnapshot(),
+    );
+    postBoard(panel?.webview, now);
+    postBoard(boardView?.webview, now);
     void queueSnapshotPush();
   });
   // Accounts are read off the host thread and land a moment later; a list that differs from the
