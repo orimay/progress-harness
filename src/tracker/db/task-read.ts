@@ -5,7 +5,7 @@ import type { MessageProvenance } from './messages.ts';
 import type { TaskRecord } from './schema.ts';
 import { foldTaskAttachments } from './attachments.ts';
 import { foldTaskMessages, foldTaskOrigins } from './messages.ts';
-import { FINISHED_CHILDREN_QUERY, foldFinishedChildren, LIVE_STATES } from './tasks.ts';
+import { ancestorWalk, FINISHED_CHILDREN_QUERY, foldFinishedChildren, LIVE_STATES } from './tasks.ts';
 
 /**
  * ONE TASK, IN ANY STATE, with everything its board row is built from — the same row sets
@@ -27,7 +27,7 @@ BEGIN;
 LET $rows = (SELECT * OMIT embedding FROM $id);
 LET $children = (SELECT * OMIT embedding FROM task WHERE parent = $id AND state IN ${LIVE_STATES});
 LET $finishedChildren = (${FINISHED_CHILDREN_QUERY('[$id]')});
-LET $above = array::distinct(array::flatten($rows.map(|$t| $t.{..+collect}.parent ?? []))).filter(|$p| $p != NONE);
+${ancestorWalk('$rows')}
 LET $ancestors = (SELECT * OMIT embedding FROM $above);
 LET $blockRefs = array::distinct(array::flatten($rows.map(|$t| $t.blocked_by ?? []))).filter(|$b| $b != NONE);
 LET $blockers = (SELECT * OMIT embedding FROM $blockRefs);

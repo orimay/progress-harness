@@ -207,16 +207,29 @@ export const QUESTIONED_TASKS_QUERY =
  *
  * ONE QUERY, ONE INSTANT. The ancestors used to be climbed a level at a time, one round trip per
  * level, each seeing a DIFFERENT state of the table — a `move` landing between two of them could
- * hand the walk a forest that never existed. `{..+collect}.parent` follows the whole `parent`
+ * hand the walk a forest that never existed. `ancestorWalk` follows the whole `parent`
  * chain inside the database, so the seeds and everything above them are read together; the levels
  * are then rebuilt in JS by `assembleSelectionForest`, which is also what reproduces the
  * archived-stop rule, since the recursive walk goes THROUGH an archived parent and this must not.
  */
+/**
+ * Every row above `<seeds>` along `parent`, as the ids `$above`, inside the caller's transaction.
+ * The recursive walk starts only from parents that are not seeds themselves: a seed's ancestors
+ * are its parent plus that parent's, and a parent that is a seed already hands in its own parent.
+ * Walking from every seed re-climbed shared chains once per seed: measured 2026-11-06 on a
+ * 5044-row tracker, 753 seeds took 4.4-16s (94% of every board read) against under 1ms here.
+ */
+export const ancestorWalk = (seeds: string): string => `
+LET $seedIds = ${seeds}.map(|$t| $t.id);
+LET $parents = array::distinct(${seeds}.map(|$t| $t.parent)).filter(|$p| $p != NONE);
+LET $outside = array::complement($parents, $seedIds);
+LET $above = array::distinct(array::concat($parents, array::flatten($outside.map(|$p| $p.{..+collect}.parent ?? [])))).filter(|$p| $p != NONE);`;
+
 export const SELECTION_FOREST_STATEMENTS = `
 LET $live = (${LIVE_TASKS_QUERY});
 LET $marked = array::concat((SELECT * OMIT embedding FROM task WHERE priority > ${MIN_FINITE_PRIORITY}), (SELECT * OMIT embedding FROM task WHERE finding = true AND parent.state IN ${LIVE_STATES}));
 LET $seed = array::concat($live, $marked)[WHERE state != 'archived'];
-LET $above = array::distinct(array::flatten($seed.map(|$t| $t.{..+collect}.parent ?? []))).filter(|$p| $p != NONE);
+${ancestorWalk('$seed')}
 LET $ancestors = (SELECT * OMIT embedding FROM $above);`;
 
 /** The three row sets `assembleSelectionForest` folds into the forest. */
