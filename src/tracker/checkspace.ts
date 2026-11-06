@@ -17,7 +17,7 @@ import { basename, delimiter, join, relative } from 'node:path';
 import { stampGuideIgnore } from './db/guide-dir.ts';
 import { holdExclusive } from './exclusive.ts';
 import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
-import { type Marker, SEED } from './recipes/seed.ts';
+import { type Marker, type Recipes, SEED } from './recipes/seed.ts';
 
 /**
  * WHERE A CHECK RUNS — a COPY of the tree, or the tree itself.
@@ -48,11 +48,29 @@ import { type Marker, SEED } from './recipes/seed.ts';
  * knows only the operations and their contracts.
  */
 
-const R = SEED;
 const compile = (ms: Marker[]): { re: RegExp; why: string }[] =>
   ms.map(m => ({ re: new RegExp(m.re, m.flags), why: m.why }));
-const REAL_TREE = compile(R.realTree);
-const MISFIRE = compile(R.misfire);
+let R: Recipes = SEED;
+let REAL_TREE = compile(R.realTree);
+let MISFIRE = compile(R.misfire);
+let GENERATED = new Map(R.generated.map(g => [g.folder, g]));
+
+/**
+ * Swap the recipe set every operation below reads. The caller resolves it through the store
+ * (`recipes/store.ts` `loadRecipes`) for the folder the check runs in; until then, the seed.
+ */
+export function useRecipes(next: Recipes): void {
+  R = next;
+  REAL_TREE = compile(R.realTree);
+  MISFIRE = compile(R.misfire);
+  GENERATED = new Map(R.generated.map(g => [g.folder, g]));
+  NEVER_COPIED = R.neverCopied;
+}
+
+/** The recipe set in force. */
+export function activeRecipes(): Recipes {
+  return R;
+}
 
 /**
  * The reason this command must run in the real tree, or null when a copy will do.
@@ -163,7 +181,7 @@ export function trackedFiles(root: string): null | string[] {
 }
 
 /** What a tree with no VCS never copies. Without a VCS nothing else defines "the tree". */
-export const NEVER_COPIED = R.neverCopied;
+export let NEVER_COPIED = R.neverCopied;
 
 /** Sync arguments for a tree with no file list: everything but the fixed ignore set. */
 export function fileListFallback(): string[] {
@@ -398,7 +416,6 @@ function linkUnowned(dir: string, found: TreeWalk): void {
  * paths relative to it that climb out of the tree, so from inside the deeper copy they land in the
  * wrong folder. The copy runs the generator itself, from the app's own bin folder.
  */
-const GENERATED = new Map(R.generated.map(g => [g.folder, g]));
 /** One generator run, generously: one took 11s on a client app. */
 const GENERATE_BUDGET_MS = 120_000;
 /** Kept in the copy's generated folder: when the real one last moved, as of the copy's run. */

@@ -13,7 +13,8 @@ import type {
   TopicRecord,
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
-import { runCheckSomewhere } from './checkspace.ts';
+import { runCheckSomewhere, useRecipes } from './checkspace.ts';
+import { loadRecipes } from './recipes/store.ts';
 import { CLI } from './cli-env.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
@@ -7798,6 +7799,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const confirmedBy = new Map<number, TaskQuestion>();
   for (const q of task.questions ?? [])
     if (q.answer && !q.answer_retracted_to) for (const n of q.confirm_acs ?? []) confirmedBy.set(n, q);
+  // Checkspace decides WHERE and HOW from the recipe store, as this folder sees it.
+  useRecipes(await loadRecipes(db, stepProjectRoot()));
   let assembledRun: ReturnType<typeof runCheckSomewhere> | undefined;
   if (task.state === 'validating') {
     const unproven = [...verified.values()].filter(

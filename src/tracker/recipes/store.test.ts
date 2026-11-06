@@ -1,0 +1,121 @@
+import type { Surreal } from 'surrealdb';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createMemDb } from '../db/engine.ts';
+import { activeRecipes, needsRealTree, useRecipes } from '../checkspace.ts';
+import { SEED } from './seed.ts';
+import {
+  loadRecipes,
+  MACHINE,
+  pinRecipe,
+  recipeHistory,
+  resolveRecipe,
+  reviseRecipe,
+} from './store.ts';
+
+let db: Surreal;
+beforeEach(async () => {
+  ({ db } = await createMemDb());
+});
+
+const human = { reason: 'set by test', source: 'user' };
+
+describe('scope', () => {
+  it('nearest folder beats parent folder beats machine level', async () => {
+    await reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 'machine', expect: 0, ...human });
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/w', body: 'w', expect: 0, ...human });
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/w/a', body: 'a', expect: 0, ...human });
+    expect((await resolveRecipe(db, 'fakeTool', '/w/a/b/c'))?.body).toBe('a');
+    expect((await resolveRecipe(db, 'fakeTool', '/w/ab'))?.body).toBe('w');
+    expect((await resolveRecipe(db, 'fakeTool', '/elsewhere'))?.body).toBe('machine');
+    expect(await resolveRecipe(db, 'nothing', '/w/a')).toBeNull();
+  });
+});
+
+describe('compare-and-set', () => {
+  it('second writer on the same version gets a conflict and the current version', async () => {
+    await reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 1, expect: 0, ...human });
+    const [x, y] = await Promise.all([
+      reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 'x', expect: 1, ...human }),
+      reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 'y', expect: 1, ...human }),
+    ]);
+    const outcomes = [x, y].map(r => ('conflict' in r ? 'conflict' : 'ok')).sort();
+    expect(outcomes).toEqual(['conflict', 'ok']);
+    const lost = 'conflict' in x ? x : y;
+    expect(lost).toMatchObject({ conflict: { current: 2 } });
+    expect((await resolveRecipe(db, 'fakeTool', '/'))?.version).toBe(2);
+  });
+
+  it('stale version is refused even when nobody races', async () => {
+    await reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 1, expect: 0, ...human });
+    const r = await reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 2, expect: 0, ...human });
+    expect(r).toMatchObject({ conflict: { current: 1 } });
+  });
+});
+
+describe('pin', () => {
+  it('pinned op refuses automatic revision but takes a human one', async () => {
+    await reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 1, expect: 0, ...human });
+    await pinRecipe(db, 'fakeTool', MACHINE, true);
+    const auto = await reviseRecipe(db, {
+      op: 'fakeTool', scope: MACHINE, body: 2, expect: 1, reason: 'learnt', source: 'harness', auto: true,
+    });
+    expect(auto).toMatchObject({ refused: expect.stringContaining('pinned') as string });
+    expect((await resolveRecipe(db, 'fakeTool', '/'))?.body).toBe(1);
+    const manual = await reviseRecipe(db, { op: 'fakeTool', scope: MACHINE, body: 3, expect: 1, ...human });
+    expect(manual).toMatchObject({ version: 2 });
+  });
+});
+
+describe('composition', () => {
+  it('refuses a cycle and names its path', async () => {
+    await reviseRecipe(db, { op: 'a', scope: MACHINE, body: 0, uses: ['b'], expect: 0, ...human });
+    await reviseRecipe(db, { op: 'b', scope: MACHINE, body: 0, uses: ['c'], expect: 0, ...human });
+    const r = await reviseRecipe(db, { op: 'c', scope: MACHINE, body: 0, uses: ['a'], expect: 0, ...human });
+    expect(r).toMatchObject({ refused: expect.stringContaining('c → a → b → c') as string });
+    expect(await resolveRecipe(db, 'c', '/')).toBeNull();
+  });
+
+  it('refuses an op that uses itself', async () => {
+    const r = await reviseRecipe(db, { op: 'a', scope: MACHINE, body: 0, uses: ['a'], expect: 0, ...human });
+    expect(r).toMatchObject({ refused: expect.stringContaining('a → a') as string });
+  });
+
+  it('accepts a diamond', async () => {
+    await reviseRecipe(db, { op: 'd', scope: MACHINE, body: 0, expect: 0, ...human });
+    await reviseRecipe(db, { op: 'b', scope: MACHINE, body: 0, uses: ['d'], expect: 0, ...human });
+    await reviseRecipe(db, { op: 'c', scope: MACHINE, body: 0, uses: ['d'], expect: 0, ...human });
+    const r = await reviseRecipe(db, { op: 'a', scope: MACHINE, body: 0, uses: ['b', 'c'], expect: 0, ...human });
+    expect(r).toMatchObject({ version: 1 });
+  });
+});
+
+describe('history', () => {
+  it('lists every version with its reason and source', async () => {
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/w', body: 1, expect: 0, reason: 'first', source: 'seed' });
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/w', body: 2, expect: 1, reason: 'second', source: 'user' });
+    await reviseRecipe(db, { op: 'fakeTool', scope: '/w', body: 3, expect: 1, reason: 'stale', source: 'user' });
+    const h = await recipeHistory(db, 'fakeTool', '/w');
+    expect(h.map(v => [v.version, v.reason, v.source, v.body])).toEqual([
+      [1, 'first', 'seed', 1],
+      [2, 'second', 'user', 2],
+    ]);
+  });
+});
+
+describe('checkspace resolves through the store', () => {
+  it('a folder recipe changes what checkspace decides; unset ops fall back to seed', async () => {
+    await reviseRecipe(db, {
+      op: 'realTree', scope: '/w', expect: 0, ...human,
+      body: [{ re: String.raw`\bfaketool\b`, why: 'it drives fake tool' }],
+    });
+    try {
+      useRecipes(await loadRecipes(db, '/w/sub'));
+      expect(needsRealTree('faketool run')).toBe('it drives fake tool');
+      expect(activeRecipes().fileList).toEqual(SEED.fileList);
+      useRecipes(await loadRecipes(db, '/other'));
+      expect(needsRealTree('faketool run')).toBeNull();
+    } finally {
+      useRecipes(SEED);
+    }
+  });
+});
