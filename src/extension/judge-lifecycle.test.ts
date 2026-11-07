@@ -93,7 +93,7 @@ it('a running judge is recorded on disk, and stopJudges leaves no record behind'
   await withStubJudge(60_000, async (ruling, pids) => {
     // The record is written beside the spawn, not before it: a loaded machine can run the stub first.
     let recorded: WorkerClaim | undefined;
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + slow(10_000);
     while (!recorded && Date.now() < deadline) {
       recorded = (await listClaims(judgeRegistryPath())).find(c => c.pid === pids.judge);
       if (!recorded) await new Promise(r => setTimeout(r, 50));

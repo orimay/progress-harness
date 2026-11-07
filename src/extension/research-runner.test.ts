@@ -41,7 +41,7 @@ function harness(body: string, opts: { limit?: number; timeoutMs?: number } = {}
   return { runs, outcomes, dir };
 }
 
-const until = async (ok: () => boolean, ms = 5_000) => {
+const until = async (ok: () => boolean, ms = slow(5_000)) => {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error('condition never held');

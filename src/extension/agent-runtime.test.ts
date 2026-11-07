@@ -702,7 +702,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(daemon).toBeGreaterThan(0);
       // Until the reap stops it, however long a loaded machine takes: the bound is the test's own
       // timeout, less the time the run and `finally` need.
-      const deadline = Date.now() + 20_000;
+      const deadline = Date.now() + slow(20_000);
       while (Date.now() < deadline && alive(daemon))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
@@ -769,7 +769,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(daemon).toBeGreaterThan(0);
       // Until the reap stops it, however long a loaded machine takes: the bound is the test's own
       // timeout, less the time `finally` needs to put PATH back.
-      const deadline = Date.now() + 20_000;
+      const deadline = Date.now() + slow(20_000);
       while (Date.now() < deadline && alive(daemon))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
@@ -832,7 +832,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(out.code).toBe(0);
       daemon = Number(readFileSync(pidFile, 'utf8'));
       expect(daemon).toBeGreaterThan(0);
-      const deadline = Date.now() + 20_000;
+      const deadline = Date.now() + slow(20_000);
       while (Date.now() < deadline && alive(daemon))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
@@ -885,7 +885,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(out.code).toBe(0);
       daemon = Number(readFileSync(pidFile, 'utf8'));
       expect(daemon).toBeGreaterThan(0);
-      const deadline = Date.now() + 20_000;
+      const deadline = Date.now() + slow(20_000);
       while (Date.now() < deadline && alive(daemon))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(daemon)).toBe(false);
@@ -926,7 +926,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(out.code).toBe(0);
       watcher = Number(readFileSync(pidFile, 'utf8'));
       expect(watcher).toBeGreaterThan(0);
-      const deadline = Date.now() + 8_000;
+      const deadline = Date.now() + slow(8_000);
       while (Date.now() < deadline && alive(watcher))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(watcher)).toBe(false);
@@ -964,7 +964,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(out.code).toBe(0);
       watcher = Number(readFileSync(pidFile, 'utf8'));
       expect(watcher).toBeGreaterThan(0);
-      const deadline = Date.now() + 8_000;
+      const deadline = Date.now() + slow(8_000);
       while (Date.now() < deadline && alive(watcher))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(watcher)).toBe(false);
@@ -1004,7 +1004,7 @@ describe('what a worker started does not outlive its run', () => {
       expect(out.code).toBe(0);
       stubborn = Number(readFileSync(pidFile, 'utf8'));
       expect(stubborn).toBeGreaterThan(0);
-      const deadline = Date.now() + 8_000;
+      const deadline = Date.now() + slow(8_000);
       while (Date.now() < deadline && alive(stubborn))
         await new Promise(r => setTimeout(r, 100));
       expect(alive(stubborn)).toBe(false);

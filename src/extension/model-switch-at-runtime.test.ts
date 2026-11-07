@@ -6,6 +6,7 @@ import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { workerCommand } from './agent-runtime.ts';
 import { resolveAssignments } from './assignments.ts';
 import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * SWITCHING THE MODEL WHILE WORKERS RUN — what the Board's next-worker control promises, asserted
@@ -30,7 +31,7 @@ function settle(ms = 40): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (cond()) return;

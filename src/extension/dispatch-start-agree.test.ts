@@ -7,6 +7,7 @@ import { ArgvKind } from '../tracker/argv.ts';
 import { shortId } from '../tracker/display.ts';
 import { runStep } from '../tracker/step.ts';
 import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * Task yey570nhdgtlnqzrcet1: the task lane passes over an in-progress task another window's worker
@@ -82,7 +83,7 @@ function claimOf(taskId: string): WorkerClaim {
   };
 }
 
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline && !cond()) await new Promise(r => setTimeout(r, 25));
 }

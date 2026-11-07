@@ -17,6 +17,7 @@ import { noteHandle } from '../tracker/dx-notes.ts';
 import { runStep } from '../tracker/step.ts';
 import { type ParkRepeat, RELEASE_MARK, releaseStrandedTasks } from './stranded-tasks.ts';
 import { createTaskSupervisor, TaskSpawn } from './task-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 
@@ -131,7 +132,7 @@ describe('releasing tasks whose worker is gone', () => {
     });
     try {
       sup.start();
-      const deadline = Date.now() + 5_000;
+      const deadline = Date.now() + slow(5_000);
       while (served.length < 3 && Date.now() < deadline)
         await new Promise(resolve => setTimeout(resolve, 25));
     } finally {
@@ -194,7 +195,7 @@ describe('a task whose own note says just close it', () => {
     });
     try {
       sup.start();
-      const deadline = Date.now() + 5_000;
+      const deadline = Date.now() + slow(5_000);
       while (served.length < 1 && Date.now() < deadline)
         await new Promise(resolve => setTimeout(resolve, 25));
       await new Promise(resolve => setTimeout(resolve, 100));

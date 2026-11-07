@@ -34,6 +34,7 @@ import {
   sameWayQuestion,
   type SameWayStreaks,
 } from './same-way-exits.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give: a
@@ -63,7 +64,7 @@ function settle(ms = 400): Promise<void> {
 }
 
 /** Poll a condition inside the test only — the code under test is never polled by this. */
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (cond()) return;

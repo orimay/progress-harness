@@ -7,6 +7,7 @@ import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { type HarnessContext, runAdoptedWorker, type WorkerUpdate } from './harness.ts';
 import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A reload leaves the previous window's task worker running, and this window takes it over
@@ -20,7 +21,7 @@ function settle(ms = 400): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (cond()) return;

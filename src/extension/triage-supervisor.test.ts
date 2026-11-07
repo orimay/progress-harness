@@ -15,6 +15,7 @@ import {
 } from '../tracker/db/messages.ts';
 import { insertTask } from '../tracker/db/tasks.ts';
 import { createTriageSupervisor, TriageSpawn, TriageState } from './triage-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * What these cases pin is the behaviour the user asked for and the button model could not give:
@@ -35,7 +36,7 @@ function settle(ms = 400): Promise<void> {
 }
 
 /** Poll a condition inside the test only — the code under test is never polled by this. */
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (cond()) return;

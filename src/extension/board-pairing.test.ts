@@ -13,6 +13,7 @@ import {
   setGuideRuntime,
   watchBoard,
 } from './guide.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * THE BOARD IS A PAIRED LIVE SELECT + SELECT, IN THAT ORDER.
@@ -40,7 +41,7 @@ import {
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 
 /** Poll a condition inside the test only — the code under test is never polled by this. */
-async function until(cond: () => boolean, ms = 10_000): Promise<boolean> {
+async function until(cond: () => boolean, ms = slow(10_000)): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (cond()) return true;

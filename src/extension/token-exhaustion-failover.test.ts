@@ -234,7 +234,7 @@ describe('the judge is not left sitting on an exhausted model', () => {
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 
 const settle = (ms = 60) => new Promise<void>(resolve => setTimeout(resolve, ms));
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline && !cond()) await settle(25);
 }

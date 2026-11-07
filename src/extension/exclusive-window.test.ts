@@ -4,6 +4,7 @@ import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask, updateTaskFields } from '../tracker/db/tasks.ts';
 import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
 import { createValidateSupervisor, ValidateSpawn, ValidateState } from './validate-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * THE WINDOW, from the side that has to respect it. A check that cannot run in a copy runs in the
@@ -18,7 +19,7 @@ function settle(ms = 30): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (cond()) return;
