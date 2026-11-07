@@ -33,6 +33,9 @@ export interface TrialInput {
   /** Source fingerprint the trial ran against; stamped on adoption. */
   fingerprint?: string;
   trialRoot?: string;
+  /** false = run the trial, write nothing (proposal awaiting user approval). Default true. */
+  adopt?: boolean;
+
 }
 
 export interface TrialResult {
@@ -109,7 +112,7 @@ export async function trialRecipe(db: Surreal, t: TrialInput): Promise<TrialResu
   const body = redactValue(t.rev.body);
   const passed = run.code === 0;
   const result: TrialResult = { adopted: false, exitCode: run.code, output };
-  if (passed) {
+  if (passed && t.adopt !== false) {
     const w = await reviseRecipe(db, { ...t.rev, body });
     if ("version" in w) {
       Object.assign(result, { adopted: true, version: w.version });

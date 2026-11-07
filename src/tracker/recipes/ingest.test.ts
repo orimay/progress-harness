@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArgvKind } from '../argv.ts';
+import { CLI } from '../cli-env.ts';
 import { createMemDb } from '../db/engine.ts';
 import { runStep } from '../step.ts';
 
@@ -26,6 +27,16 @@ function tool(name: string, code: number): string[] {
   writeFileSync(join(root, name), `#!/bin/sh\n[ -f marker ] || exit 9\nexit ${code}\n`);
   chmodSync(join(root, name), 0o755);
   return [`./${name}`];
+}
+
+/** The user's own dashboard call: the tracker derives `fromUser` from the caller. */
+async function asUser(payload: unknown) {
+  CLI.caller = 'user';
+  try {
+    return await step(payload);
+  } finally {
+    CLI.caller = 'agent';
+  }
 }
 
 const read = async (op: string) => (await step({ page: 'recipe', op })).out;
@@ -70,10 +81,10 @@ describe('ingest page', () => {
     await paste([{ op: 'opA', recipe: { cmd: ['a'] }, reason: 'docs', trial: tool('ok.sh', 0) }]);
     const id = idOf((await step({ page: 'ingest' })).out, 'opA');
     expect(id).toBeTruthy();
-    const agent = await step({ page: 'ingest', approve: id });
-    expect(agent.code).not.toBe(0);
+    expect((await step({ page: 'ingest', approve: id })).code).not.toBe(0);
+    expect((await step({ page: 'ingest', approve: id, fromUser: true })).code).not.toBe(0);
     expect(await read('opA')).toMatch(/no recipe/i);
-    const user = await step({ page: 'ingest', approve: id, fromUser: true });
+    const user = await asUser({ page: 'ingest', approve: id });
     expect(user.code).toBe(0);
     expect(await read('opA')).toContain('"cmd":["a"]');
     expect((await step({ page: 'ingest' })).out).toMatch(/applied/);
@@ -85,12 +96,12 @@ describe('ingest page', () => {
       { op: 'opC', recipe: 'c', reason: 'r', trial: tool('ok.sh', 0) },
     ]);
     const list = (await step({ page: 'ingest' })).out;
-    const b = await step({ page: 'ingest', approve: idOf(list, 'opB'), fromUser: true });
+    const b = await asUser({ page: 'ingest', approve: idOf(list, 'opB') });
     expect(b.code).not.toBe(0);
     expect(await read('opB')).toMatch(/no recipe/i);
-    const d = await step({ page: 'ingest', dismiss: idOf(list, 'opC'), fromUser: true });
+    const d = await asUser({ page: 'ingest', dismiss: idOf(list, 'opC') });
     expect(d.code).toBe(0);
-    expect(await step({ page: 'ingest', approve: idOf(list, 'opC'), fromUser: true })).toMatchObject({ code: 1 });
+    expect(await asUser({ page: 'ingest', approve: idOf(list, 'opC') })).toMatchObject({ code: 1 });
     expect(await read('opC')).toMatch(/no recipe/i);
   });
 

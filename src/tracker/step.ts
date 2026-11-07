@@ -26,6 +26,7 @@ import {
   useRecipes,
 } from './checkspace.ts';
 import { loadRecipes } from './recipes/store.ts';
+import { runIngestPage } from './recipes/ingest.ts';
 import { runLearnPage, runRecipePage } from './recipes/pages.ts';
 import { CLI } from './cli-env.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
@@ -464,6 +465,9 @@ interface StepState {
   pin?: boolean;
   revert?: number;
   uses?: string[];
+  /** `ingest` only: docs link or pasted note, and the recipe proposals read from it. */
+  source?: string;
+  proposals?: unknown;
   /** `revise` only: replacement task BODY — the multi-paragraph text every page prints as the
    * task's identity (stored as `TaskRecord.title`). Every OTHER page that writes it does so
    * through `ask`/`template`/`parts`; this is the one deliberate exception, for correcting it
@@ -840,6 +844,8 @@ const StepSchema = Type.Object(
     pin: Type.Optional(Type.Boolean()),
     revert: Type.Optional(Type.Integer({ minimum: 1 })),
     uses: Type.Optional(Type.Array(Type.String())),
+    source: Type.Optional(Type.String()),
+    proposals: Type.Optional(Type.Unknown()),
     acs: Type.Optional(Type.Array(Type.String())),
     finding: Type.Optional(Type.Boolean()),
     acDrops: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
@@ -1442,6 +1448,7 @@ const PAGE_FIELDS = {
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
   'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'revert', 'reason', 'uses'],
   'learn': ['task', 'op', 'recipe', 'trial', 'reason', 'uses'],
+  'ingest': ['task', 'source', 'proposals', 'approve', 'dismiss', 'fromUser'],
   'research': ['task', 'question', 'context', 'skills', 'id', 'answer', 'failed', 'timedOut'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
@@ -16382,6 +16389,13 @@ const HELP_TOPICS: Record<string, string> = {
     'Trial runs in throwaway copy; exit 0 = adopted at this folder, else nothing written.\n' +
     'Op already stored here → refused; change it with {"page":"recipe"} instead.',
 
+  'ingest':
+    'INGEST = user pasted docs link or note about how checks run → turn it into recipe PROPOSALS.\n' +
+    'Read source, then one proposal per recipe change it implies:\n' +
+    '{"page":"ingest","source":"<link or note>","proposals":[{"op":"<op>","recipe":<body>,"reason":"<what source says>","trial":["<argv>"]}]}\n' +
+    'Each trial runs in throwaway copy; pass = awaiting-approval, fail = trial-failed. NOTHING applied.\n' +
+    'List: {"page":"ingest"}. Apply/dismiss = USER only ("fromUser":true); agent never approves.',
+
   'defer':
     'WAIT WITHOUT WAITING. Task blocked until time (service out of tokens until reset) or until\n' +
     'user acts (account signed out) → defer, return. Never sleep, poll or loop: run holds lane,\n' +
@@ -17110,6 +17124,7 @@ function runHelp(state: StepState): number {
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
       ['recipe', 'Read, revise, pin or revert one check operation (how/where checks run); writes pass a trial first'],
       ['learn', 'Record NEW check operation from a finding (e.g. check failed for tool reason); passes a trial first'],
+      ['ingest', 'Pasted docs link or note → trialled recipe proposals; user approves before any is applied'],
       ['research', 'Spawn research run beside your task (only context you hand it), read its answer'],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
@@ -17838,6 +17853,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'defer': runDefer,
   'recipe': (db: Surreal, st: StepState) => runRecipePage(db, stepProjectRoot(), st),
   'learn': (db: Surreal, st: StepState) => runLearnPage(db, stepProjectRoot(), st),
+  'ingest': (db: Surreal, st: StepState) => runIngestPage(db, stepProjectRoot(), st),
   'research': runResearch,
   'ac': runAc,
   'revise': runRevise,
