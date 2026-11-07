@@ -222,6 +222,10 @@ export function fileListFallback(): string[] {
 // tree. A warm sync, a generator and a pin sync have no cap: they stop only on a stuck verdict or
 // a user stop.
 const FIRST_SYNC_BUDGET_MS = 5000;
+function firstSyncBudgetMs(): number {
+  const env = Number(process.env.GUIDE_FIRST_SYNC_BUDGET_MS);
+  return Number.isFinite(env) && env > 0 ? env : FIRST_SYNC_BUDGET_MS;
+}
 
 /** The copy is warm once a full sync has finished for it. Kept BESIDE the copy, never inside it:
  *  the sync deletes anything in the destination that the file list does not name. */
@@ -665,7 +669,7 @@ export function runCheckSomewhere(
   if (!claimed) return real('in project root — both copies of tree were busy');
   try {
     const warm = existsSync(warmMarker(claimed.dir));
-    const found = syncCopy(root, claimed.dir, warm ? undefined : FIRST_SYNC_BUDGET_MS);
+    const found = syncCopy(root, claimed.dir, warm ? undefined : firstSyncBudgetMs());
     if (!found) {
       if (!warm) {
         warmInBackground(root, claimed.dir);

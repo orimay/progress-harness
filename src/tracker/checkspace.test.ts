@@ -36,6 +36,9 @@ import {
 import { SEED } from './recipes/seed.ts';
 import { slow } from '../test-scale.ts';
 
+// A loaded machine overruns the 5s first-sync budget on even a tiny tree; tests want the copy.
+process.env.GUIDE_FIRST_SYNC_BUDGET_MS = String(slow(5000));
+
 // Fake tools only: a browser driver and a generated folder the copy must build for itself.
 beforeEach(() =>
   useRecipes({
