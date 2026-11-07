@@ -18,6 +18,7 @@ import { stampGuideIgnore } from './db/guide-dir.ts';
 import { holdExclusive } from './exclusive.ts';
 import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
 import { type Marker, type Recipes, SEED } from './recipes/seed.ts';
+import { safeMode } from './recipes/store.ts';
 
 /**
  * WHERE A CHECK RUNS — a COPY of the tree, or the tree itself.
@@ -623,6 +624,7 @@ export function runCheckSomewhere(
   // to run it where it says than to pretend it was isolated.
   // Either spelling counts: a check written against the root the caller handed us names the tree
   // just as surely as one written against its resolved path.
+  if (safeMode()) return real('in project root — safe mode is on (GUIDE_SAFE_MODE)');
   if (cmd.includes(root) || cmd.includes(given))
     return real('in project root — check names it by absolute path');
 

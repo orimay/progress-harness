@@ -202,7 +202,14 @@ export async function recipeHistory(
 }
 
 /** The whole recipe set as `folder` sees it: each op from the store, else from the seed. */
+/** SAFE MODE: `GUIDE_SAFE_MODE=1` turns off every learned recipe; checks run in the real tree. */
+export function safeMode(): boolean {
+  const v = process.env.GUIDE_SAFE_MODE?.trim();
+  return !!v && v !== '0';
+}
+
 export async function loadRecipes(db: Surreal, folder: string): Promise<Recipes> {
+  if (safeMode()) return SEED;
   const out: Record<string, unknown> = { ...SEED };
   for (const op of Object.keys(SEED)) {
     const found = await resolveRecipe(db, op, folder);
