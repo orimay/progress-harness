@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * A REPLY TO THE USER READS FOR SOMEONE WHO NEVER SAW THE TASK. User message hg35f0ujcy34li1t49mr
@@ -24,7 +25,7 @@ afterAll(() => {
 function writingHelp(): string {
   const result = spawnSync('bun', [CLI, 'step', JSON.stringify({ help: 'writing' })], {
     encoding: 'utf8',
-    timeout: 25_000,
+    timeout: slow(25_000),
     env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: root },
   });
   expect(result.status).toBe(0);
@@ -39,7 +40,7 @@ describe('a reply to the user carries its own context', () => {
     expect(answers).toContain('where to see it');
     expect(answers).toContain('No task ids, page names, internal feature terms');
     expect(answers).toContain('commit hashes as only context');
-  }, 30_000);
+  }, slow(30_000));
 
   it('the lane brief answer rule says the same', () => {
     const harness = readFileSync(join(HERE, '..', 'extension', 'harness.ts'), 'utf8');

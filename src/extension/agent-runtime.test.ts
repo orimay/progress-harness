@@ -22,6 +22,7 @@ import {
 } from './agent-runtime.ts';
 import { listClaims, type WorkerClaim } from './worker-registry.ts';
 import { WorkerShapes } from './worker-shapes.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * Does the per-stage effort level REACH the worker process? Presence in a dropdown proves nothing,
@@ -208,7 +209,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     expect(out.canceled).toBe(false);
     expect(out.code).toBe(0);
     expect(out.durationMs).toBeGreaterThan(1_500);
-  }, 20_000);
+  }, slow(20_000));
 
   it('LEAVES a silent worker running when no supervisor is attached', async () => {
     // The old behaviour killed it here, on the timer alone. A host that declines to supervise must
@@ -223,7 +224,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     expect(out.code).toBe(0);
     // It lived out its own life rather than the window's.
     expect(out.durationMs).toBeGreaterThan(2_500);
-  }, 40_000);
+  }, slow(40_000));
 
   it('asks the supervisor about a silent worker, and keeps it on a `wait` ruling', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-idle-wait-'));
@@ -244,7 +245,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     expect(reports.length).toBeGreaterThan(0);
     expect(out.canceled).toBe(false);
     expect(out.log.some(l => l.includes('a test run is in flight'))).toBe(true);
-  }, 40_000);
+  }, slow(40_000));
 
   it('stops a silent worker ONLY when the supervisor rules that it should, and carries its words', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-idle-wedged-'));
@@ -274,7 +275,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     });
     // Stopped on the ruling, not on some fixed run length: far short of the 30s it wanted.
     expect(out.durationMs).toBeLessThan(15_000);
-  }, 40_000);
+  }, slow(40_000));
 
   it('asks the judge about a triage run past its bound even while it keeps making tracker calls, and acts on its stop', async () => {
     // MEASURED 2026-10-28: an OC triage run spent 1404s on one message, logging all the way, and
@@ -301,7 +302,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     expect(out.canceled).toBe(true);
     expect(out.stopped?.reason).toBe('triage looping on one message');
     expect(out.durationMs).toBeLessThan(15_000);
-  }, 40_000);
+  }, slow(40_000));
 
   it('does not bound a triage run that finishes inside its bound', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-triage-inbound-'));
@@ -323,7 +324,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     expect(asked).toBe(0);
     expect(out.canceled).toBe(false);
     expect(out.code).toBe(0);
-  }, 40_000);
+  }, slow(40_000));
 
   it('never acts on a ruling about a worker that has spoken since — the ruling is stale', async () => {
     // The judge reads a transcript for a minute or two. A worker that logs a step meanwhile has
@@ -347,7 +348,7 @@ describe('a run ends on a RULING, never on a clock', () => {
     );
     expect(out.canceled).toBe(false);
     expect(out.stopped).toBeUndefined();
-  }, 40_000);
+  }, slow(40_000));
 });
 
 describe('a worker outlives the host that spawned it', () => {
@@ -387,7 +388,7 @@ describe('a worker outlives the host that spawned it', () => {
     } finally {
       process.env.PATH = previousPath;
     }
-  }, 20_000);
+  }, slow(20_000));
 
   /** Start a worker through `planWorker` inside a plain node HOST process, which prints the claim the
    *  registry holds for it and then waits — to be killed the way a window reload kills it. TMPDIR
@@ -490,7 +491,7 @@ setInterval(() => {}, 1000);
       }
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, slow(30_000));
 
   it('is watched by a host that did not start it, once the one that did is gone', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-outlive-adopt-'));
@@ -556,7 +557,7 @@ setInterval(() => {}, 1000);
       }
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, slow(30_000));
 });
 
 describe('what a worker DID, read from the calls it made', () => {
@@ -710,7 +711,7 @@ describe('what a worker started does not outlive its run', () => {
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 45_000);
+  }, slow(45_000));
 
   it('stops it when the process table is read slower than the run takes to end', async () => {
     // MEASURED 2026-10-01 on task:j7yu674wr1qpy9tfje07: under a full suite one `ps` took 1.7 s, and
@@ -777,7 +778,7 @@ describe('what a worker started does not outlive its run', () => {
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 40_000);
+  }, slow(40_000));
 
   it('stops it when the run’s first reading of the process table fails', async () => {
     // MEASURED 2026-10-03: under 16 parallel runs of this file a full `ps` took up to 4.6 s, and
@@ -840,7 +841,7 @@ describe('what a worker started does not outlive its run', () => {
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 45_000);
+  }, slow(45_000));
 
   it('stops it when the reap’s own reading of the process table fails once', async () => {
     // The run sampled the daemon; the reap's first reading comes back null and a later one works.
@@ -894,7 +895,7 @@ describe('what a worker started does not outlive its run', () => {
       if (daemon && alive(daemon)) process.kill(daemon, 'SIGTERM');
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 45_000);
+  }, slow(45_000));
 
   it('stops a watch-mode server a Bash call backgrounded and returned from at once', async () => {
     // MEASURED 2026-10-03: a worker's `vp run storydeck &` outlived the run. The Bash-tool shell
@@ -934,7 +935,7 @@ describe('what a worker started does not outlive its run', () => {
       if (watcher && alive(watcher)) process.kill(watcher, 'SIGTERM'); // takes its child along
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 25_000);
+  }, slow(25_000));
 
   it('stops one a backend started from a shell inside the worker’s own process group', async () => {
     // A backend that does not give each tool shell a group of its own: the shell, and what it
@@ -972,7 +973,7 @@ describe('what a worker started does not outlive its run', () => {
       if (watcher && alive(watcher)) process.kill(watcher, 'SIGTERM'); // takes its child along
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 25_000);
+  }, slow(25_000));
 
   it('stops one that lives through the first SIGTERM', async () => {
     // MEASURED 2026-10-03: the test above failed about once in ten full suites. node's `--watch`
@@ -1012,7 +1013,7 @@ describe('what a worker started does not outlive its run', () => {
       if (stubborn && alive(stubborn)) process.kill(stubborn, 'SIGKILL'); // it swallows SIGTERM
       rmSync(dir, { force: true, recursive: true });
     }
-  }, 25_000);
+  }, slow(25_000));
 });
 
 function alive(pid: number): boolean {
@@ -1094,5 +1095,5 @@ describe('a finished run keeps how it ended after its run dir is gone', () => {
     expect(idle.out.ended).toBe(
       'exited with code 0; nothing on stderr and nothing on stdout',
     );
-  }, 20_000);
+  }, slow(20_000));
 });

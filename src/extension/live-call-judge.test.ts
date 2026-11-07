@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { planWorker, type WorkerBrief } from './agent-runtime.ts';
+import { slow } from '../test-scale.ts';
 
 // A worker inside a foreground command is not silent: it waits on the command, and Bash caps that
 // at 10 minutes. Judging it there spent a supervisor run on every full-length test run (audit,
@@ -71,28 +72,28 @@ const judgedWhile = async (lines: () => string[]) => {
 describe('the silence judge and a live foreground command', () => {
   it('does not judge a worker whose command started just now', async () => {
     expect(await judgedWhile(() => [call('t1', Date.now())])).toBe(0);
-  }, 30_000);
+  }, slow(30_000));
 
   it('does not judge a worker whose command is one minute short of the Bash cap', async () => {
     expect(await judgedWhile(() => [call('t1', Date.now() - BASH_CAP_MS + 60_000)])).toBe(0);
-  }, 30_000);
+  }, slow(30_000));
 
   it('judges a worker whose only command has returned', async () => {
     expect(await judgedWhile(() => [call('t1', Date.now()), result('t1')])).toBeGreaterThan(0);
-  }, 30_000);
+  }, slow(30_000));
 
   it('judges a worker whose open command is past the Bash cap plus margin', async () => {
     expect(await judgedWhile(() => [call('t1', Date.now() - BASH_CAP_MS - 120_000)])).toBeGreaterThan(0);
-  }, 30_000);
+  }, slow(30_000));
 
   it('judges a silent worker with no command at all', async () => {
     expect(await judgedWhile(() => [])).toBeGreaterThan(0);
-  }, 30_000);
+  }, slow(30_000));
 
   it('a fresh call that returned does not hold for a stale one still open', async () => {
     const now = Date.now();
     expect(
       await judgedWhile(() => [call('old', now - BASH_CAP_MS - 120_000), call('t1', now), result('t1')]),
     ).toBeGreaterThan(0);
-  }, 30_000);
+  }, slow(30_000));
 });

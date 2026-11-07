@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * A worker shell pins `GUIDE_DB_DIR` to its own folder, so `cd B && GUIDE_PROJECT_ROOT=$PWD guide
@@ -13,8 +14,8 @@ import { afterAll, describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 const storeRoot = mkdtempSync(join(tmpdir(), 'harness-not-found-a-'));
 const otherFolder = mkdtempSync(join(tmpdir(), 'harness-not-found-b-'));

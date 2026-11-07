@@ -15,6 +15,7 @@ import { applyWorkerUpdate, liveAgents, resetAgents } from './agents.ts';
 import type { WorkerOutcome } from './agent-runtime.ts';
 import { type HarnessContext, runAdoptedWorker, runWorker } from './harness.ts';
 import { opencodeSpawnEnv } from './plugins.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A RUN SAYS WHAT IT WAS SPAWNED WITH — supervisor, 2026-09-30: three validators of a spawn-env fix
@@ -142,5 +143,5 @@ describe('a spawned worker run records what it carried', () => {
     expect(
       liveAgents().find(a => a.name === 'worker-validate')?.spawned,
     ).toEqual(row?.spawned);
-  }, 20_000);
+  }, slow(20_000));
 });

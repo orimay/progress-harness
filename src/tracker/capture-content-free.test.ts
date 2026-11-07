@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createMemDb } from './db/engine.ts';
 import { listUnprocessedMessages } from './db/messages.ts';
 import { captureSweptPrompts, planSweep } from './db/transcript.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * Content-free user turns must never become triage work (task jbqnmtjprxld88hzoy0g).
@@ -23,8 +24,8 @@ import { captureSweptPrompts, planSweep } from './db/transcript.ts';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 interface DumpedMessage {
   id: string;

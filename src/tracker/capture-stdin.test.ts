@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * `capture-message -` reads the words from stdin. EDR kills a process whose argv holds 986+ chars,
@@ -11,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const TIMEOUT_MS = 30_000;
+const TIMEOUT_MS = slow(30_000);
 
 function run(argv: string[], input?: string) {
   const root = mkdtempSync(join(tmpdir(), 'harness-capture-stdin-'));
@@ -19,7 +20,7 @@ function run(argv: string[], input?: string) {
   return spawnSync('bun', [CLI, ...argv], {
     encoding: 'utf8',
     input,
-    timeout: 25_000,
+    timeout: slow(25_000),
     env: { ...process.env, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: root },
   });
 }

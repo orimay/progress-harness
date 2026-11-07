@@ -10,6 +10,7 @@ import { insertMessage } from './db/messages.ts';
 import { shortId } from './db/schema.ts';
 import { listAllTasks } from './db/tasks.ts';
 import { runStep } from './step.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A task's `summary` is its short one-line title (USER REPORT, msg ibuhz1qi3gg43918u7ha): the
@@ -18,8 +19,8 @@ import { runStep } from './step.ts';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), 'harness-summary-title-root-'));
 mkdirSync(join(ISOLATED_ROOT, '.guide'), { recursive: true });

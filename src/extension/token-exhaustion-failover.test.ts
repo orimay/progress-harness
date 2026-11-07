@@ -23,6 +23,7 @@ import { judgeRunner } from './supervisor.ts';
 import { createTaskSupervisor, TaskSpawn, TaskState } from './task-supervisor.ts';
 import { createTriageSupervisor, TriageSpawn } from './triage-supervisor.ts';
 import { createValidateSupervisor, ValidateSpawn } from './validate-supervisor.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A MODEL THAT RUNS OUT OF TOKENS HANDS OVER AT ONCE; A CHAIN THAT IS ALL OUT STOPS AND COMES BACK.
@@ -92,7 +93,7 @@ describe('a run whose account runs out is stopped the moment its CLI says so', (
     expect(out.durationMs).toBeLessThan(10_000);
     expect(out.limit?.kind).toBe('rate');
     expect(out.limit?.raw).toContain('Rate limit exceeded');
-  }, 20_000);
+  }, slow(20_000));
 
   it('does not read a task that merely talks about rate limits as a cap', async () => {
     // A session title (INFO) quoting the task's words is not the CLI reporting a problem.
@@ -103,7 +104,7 @@ describe('a run whose account runs out is stopped the moment its CLI says so', (
     const out = await withPath(dir, () => planWorker(briefOf({}))());
     expect(out.limit).toBeUndefined();
     expect(out.durationMs).toBeGreaterThan(1_400);
-  }, 20_000);
+  }, slow(20_000));
 
   it('reads only the lines a CLI prints as problems', () => {
     expect(limitInLog(OPENCODE_CAP_LINE)?.kind).toBe('rate');
@@ -173,19 +174,19 @@ describe('a triage run on a model opencode dropped', () => {
     const out = await withPath(dyingOpencode(GONE), () => planWorker(briefOf(triage))());
     expect(out.limit?.kind).toBe('gone');
     expect(out.limit?.raw).toContain('muse-spark-1.3-contributor-free');
-  }, 20_000);
+  }, slow(20_000));
 
   it('reads the cap off the second line alone', async () => {
     const out = await withPath(dyingOpencode([GONE[1]!]), () => planWorker(briefOf(triage))());
     expect(out.limit?.kind).toBe('gone');
-  }, 20_000);
+  }, slow(20_000));
 
   it('hands back no cap for a run that dies on the bare server error alone', async () => {
     const out = await withPath(dyingOpencode(['level=INFO message=bootstrapping']), () =>
       planWorker(briefOf(triage))(),
     );
     expect(out.limit).toBeUndefined();
-  }, 20_000);
+  }, slow(20_000));
 });
 
 describe('the judge is not left sitting on an exhausted model', () => {
@@ -201,7 +202,7 @@ describe('the judge is not left sitting on an exhausted model', () => {
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(err?.limit?.kind).toBe('rate');
     expect(err?.message).toContain('out of budget');
-  }, 20_000);
+  }, slow(20_000));
 
   it('walks past a held pair, so the judge rules on the next step of the chain', () => {
     const steps: LaneStep[] = [

@@ -10,6 +10,7 @@ import { shortId } from '../tracker/display.ts';
 import { runStep } from '../tracker/step.ts';
 import { resetAgents } from './agents.ts';
 import { type HarnessContext, runWorker } from './harness.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * WHERE AN ANSWER AND WHERE A DECISION GO, IN THE TEXT A LANE WORKER ACTUALLY READS.
@@ -102,19 +103,19 @@ describe('the brief a task worker is handed at start', () => {
     const { system } = await spawn(claude, 'task', 'task:aaa111');
     for (const fact of ROUTES) expect(system).toContain(fact);
     expect(system).toContain('CONTEXT FOR AGENTS, NOT SOMETHING THE USER READS');
-  }, 30_000);
+  }, slow(30_000));
 
   it('carries the same rule on stdin for a backend with no system prompt', async () => {
     const { system, stdin } = await spawn(opencode, 'task', 'task:bbb222');
     expect(stdin.startsWith(MARKER)).toBe(true);
     expect(system).toBeUndefined();
     for (const fact of ROUTES) expect(stdin).toContain(fact);
-  }, 30_000);
+  }, slow(30_000));
 
   it('briefs the triage lane too — it answers users as well', async () => {
     const { system } = await spawn(claude, 'triage', 'task:ccc333');
     for (const fact of ROUTES) expect(system).toContain(fact);
-  }, 30_000);
+  }, slow(30_000));
 });
 
 describe('the work page the brief embeds', () => {
@@ -149,7 +150,7 @@ describe('the work page the brief embeds', () => {
     } finally {
       await db.close();
     }
-  }, 30_000);
+  }, slow(30_000));
 });
 
 describe('the help pages a worker reaches for when it has prose to write', () => {
@@ -170,7 +171,7 @@ describe('the help pages a worker reaches for when it has prose to write', () =>
     } finally {
       await db.close();
     }
-  }, 30_000);
+  }, slow(30_000));
 
   it('{"help":"enrich"} refuses the delivery reading outright', async () => {
     process.env.GUIDE_PROJECT_ROOT = mkdtempSync(join(tmpdir(), 'ph-answer-enrich-root-'));
@@ -190,7 +191,7 @@ describe('the help pages a worker reaches for when it has prose to write', () =>
     } finally {
       await db.close();
     }
-  }, 30_000);
+  }, slow(30_000));
 });
 
 describe('the agent doc a delegated worker is spawned with', () => {
@@ -219,7 +220,7 @@ describe('the decide-or-ask rule', () => {
     expect(system).toContain('Park decisions as questions ONLY for real preference calls');
     expect(system).toContain('USER note proposes change you agree with');
     expect(system).toContain('log [decision]');
-  }, 30_000);
+  }, slow(30_000));
 
   it('the note precedence line acts on an agreed USER note instead of asking', async () => {
     process.env.GUIDE_PROJECT_ROOT = mkdtempSync(join(tmpdir(), 'ph-decide-show-root-'));
@@ -249,7 +250,7 @@ describe('the decide-or-ask rule', () => {
     } finally {
       await db.close();
     }
-  }, 30_000);
+  }, slow(30_000));
 });
 
 /**
@@ -265,7 +266,7 @@ describe('the short-title rule for "summary"', () => {
       expect(system).toContain('TASK "summary" = SHORT TITLE: one line');
       expect(system).toContain('max 220 chars');
       expect(system).toContain('"ask" (task body)');
-    }, 30_000);
+    }, slow(30_000));
   }
 
   for (const doc of ['guide-worker.md', 'guide-triage-worker.md']) {

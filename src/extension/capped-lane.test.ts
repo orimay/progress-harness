@@ -14,6 +14,7 @@ import {
   pickFor,
   traceStillRunning,
 } from './session-limit.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A CAPPED ACCOUNT RUNS NO LANE — user report, 2026-10-01: the triage lane painted claude:work
@@ -221,12 +222,12 @@ describe('a worker whose account+model is capped by another run', () => {
     const next = pickFor({ role: 'triage', steps: TRIAGE.slice(2), profiles: PROFILES });
     expect(next.assignment?.profile.name).toBe('claude:personal');
     expect(next.assignment?.model).toBe('claude-sonnet-5-5');
-  }, 20_000);
+  }, slow(20_000));
 
   it('runs on when the cap is on another model of the same account', async () => {
     const out = await run('claude-opus-5-5', 'claude-sonnet-5-5', 2.5);
     expect(out.limit).toBeUndefined();
     expect(out.code).toBe(0);
     expect(out.durationMs).toBeGreaterThan(2_000);
-  }, 20_000);
+  }, slow(20_000));
 });

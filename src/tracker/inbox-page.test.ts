@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * THE USER'S HANDS ON UNTRIAGED MESSAGES — the `inbox` page behind the Tasks view's message list.
@@ -21,8 +22,8 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
 function asUser(request: string): string {
   return request.includes('"fromUser":true') ? `@@AS_USER@@${request}` : request;
 }
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), 'harness-inbox-root-'));
 mkdirSync(join(ISOLATED_ROOT, '.guide'), { recursive: true });

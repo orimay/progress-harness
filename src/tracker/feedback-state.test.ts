@@ -11,6 +11,7 @@ import {
   listAcknowledgedNotes,
   listAnsweredUnacknowledgedNotes,
 } from './db/notes.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * The state formerly called `clarify` is now `feedback` (user decision, question qgcmnb5): the old
@@ -23,8 +24,8 @@ import {
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 const root = mkdtempSync(join(tmpdir(), 'harness-feedback-root-'));
 mkdirSync(join(root, '.guide'), { recursive: true });

@@ -11,6 +11,7 @@ import {
   limitViews,
   noteSessionLimit,
 } from './session-limit.ts';
+import { slow } from '../test-scale.ts';
 
 /** One assistant turn as the claude CLI writes it into its transcript. */
 const turn = (input: number) =>
@@ -90,7 +91,7 @@ describe('a cap recorded on an account whose worker is still getting replies', (
 
     expect(limitHold('claude:work', 'claude-sonnet-5-5')).toBeUndefined();
     expect(views()).toEqual([]);
-  }, 30_000);
+  }, slow(30_000));
 
   it('keeps a weekly cap another model has of its own', async () => {
     noteSessionLimit({
@@ -102,5 +103,5 @@ describe('a cap recorded on an account whose worker is still getting replies', (
     await runOpus();
 
     expect(limitHold('claude:work', 'claude-fable-5-1')).toBeDefined();
-  }, 30_000);
+  }, slow(30_000));
 });

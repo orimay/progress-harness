@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * USER ASK (msg xi6v2q1nfykjzfx3uz6r): new ACs can carry context the summary and tags missed, so
@@ -11,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const TEST_TIMEOUT_MS = 30_000;
+const TEST_TIMEOUT_MS = slow(30_000);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-revise-acs-root-'));
 mkdirSync(join(ROOT, '.guide'), { recursive: true });
 const { HARNESS_WORKER: _lane, ...PARENT_ENV } = process.env;
@@ -23,7 +24,7 @@ function step(req: object) {
   writeFileSync(seedPath, JSON.stringify(SEED));
   const r = spawnSync('bun', [CLI, 'step', JSON.stringify(req)], {
     encoding: 'utf8',
-    timeout: 25_000,
+    timeout: slow(25_000),
     env: { ...PARENT_ENV, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: ROOT, GUIDE_SEED: seedPath },
   });
   const out = r.stdout ?? '';

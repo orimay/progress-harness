@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { signal } from './worker-registry.ts';
+import { slow } from '../test-scale.ts';
 
 /** A stop reaches every process below the worker, also one that left its group. */
 const alive = (pid: number) => {
@@ -11,7 +12,7 @@ const alive = (pid: number) => {
     return false;
   }
 };
-const until = async (ok: () => boolean, ms = 10_000) => {
+const until = async (ok: () => boolean, ms = slow(10_000)) => {
   for (const end = Date.now() + ms; Date.now() < end; ) {
     if (ok()) return true;
     await new Promise(r => setTimeout(r, 100));
@@ -49,7 +50,7 @@ describe('stopping a worker', () => {
         }
       }
     }
-  }, 30_000);
+  }, slow(30_000));
 
   it('signals nothing for a pid that is gone', () => {
     expect(signal(2 ** 22 - 3)).toBe(false);

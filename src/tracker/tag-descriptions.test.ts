@@ -11,6 +11,7 @@ import { shortId } from './db/schema.ts';
 import { describeTags } from './db/tags.ts';
 import { insertTask } from './db/tasks.ts';
 import { runStep } from './step.ts';
+import { slow } from '../test-scale.ts';
 
 /** Asked with "showTagDescriptions": true, the triage and capture tag lists print each tag's description
  *  beside its name (msg pab9et8nduedkmteg2y0); bare lists are `new-tag-description.test.ts`. */
@@ -39,14 +40,14 @@ it('capture lists each used tag with its description, and says when it has none'
     ],
     {
       encoding: 'utf8',
-      timeout: 25_000,
+      timeout: slow(25_000),
       env: { ...PARENT_ENV, GUIDE_ENGINE: 'mem', GUIDE_EMBEDDER: 'zero', GUIDE_PROJECT_ROOT: ROOT, GUIDE_SEED: seedPath },
     },
   );
   expect(result.stdout).toContain('Tags (by usage):\n');
   expect(result.stdout).toContain('  ui(2) — what the user sees and clicks\n');
   expect(result.stdout).toContain('  webview(2) — (no description yet)\n');
-}, 30_000);
+}, slow(30_000));
 
 it('the triage extract step lists each used tag with its description, and says when it has none', async () => {
   const saved = process.env.GUIDE_PROJECT_ROOT;

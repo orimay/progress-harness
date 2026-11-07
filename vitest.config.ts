@@ -1,5 +1,13 @@
 import vue from '@vitejs/plugin-vue';
+import { availableParallelism, loadavg } from 'node:os';
 import { defineConfig } from 'vitest/config';
+
+// Load per core, once at start, clamped 1..6: every test cap is multiplied by it (see
+// src/test-scale.ts). Forks inherit the env, so the config and the tests agree.
+process.env.TEST_TIME_SCALE ??= String(
+  Math.min(6, Math.max(1, Math.round((loadavg()[0] / availableParallelism()) * 10) / 10)),
+);
+const scale = Number(process.env.TEST_TIME_SCALE);
 
 /** The vendored engine + tracker suites run under vitest; the webview/extension build uses the
  *  vite configs, not this file. The extension host's dev-host smoke lives in
@@ -30,7 +38,7 @@ export default defineConfig({
     // CPU until a 2s file hits the 30s timeout and new forks time out starting. Half the cores
     // keeps a single run fast and two parallel runs inside the machine.
     maxWorkers: '50%',
-    testTimeout: 30_000,
-    hookTimeout: 60_000,
+    testTimeout: 30_000 * scale,
+    hookTimeout: 60_000 * scale,
   },
 });

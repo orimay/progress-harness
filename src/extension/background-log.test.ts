@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { type BackgroundReport, planWorker, type WorkerBrief } from './agent-runtime.ts';
+import { slow } from '../test-scale.ts';
 
 // A worker whose command went to the background waits on that command's output file. While the file
 // grows the run is working, not wedged: the harness reads it, reports it, and does not call the judge.
@@ -84,7 +85,7 @@ describe('a command the worker left running in the background', () => {
     expect(reports[0].lastLine).toMatch(/^\d+% done$/);
     expect(reports[0].percent).toBeGreaterThanOrEqual(0);
     expect(reports[0].bytes).toBeGreaterThan(0);
-  }, 30_000);
+  }, slow(30_000));
 
   it('is found from a shell `&` that sends output to a file', async () => {
     const { asked, reports, log } = await run(
@@ -93,16 +94,16 @@ describe('a command the worker left running in the background', () => {
     );
     expect(asked).toBe(0);
     expect(reports[0]?.path).toBe(log);
-  }, 30_000);
+  }, slow(30_000));
 
   it('does not spare a worker whose background output stopped growing', async () => {
     const { asked, reports } = await run(l => bash('t1', 'npm test', backgrounded(l)), false);
     expect(asked).toBeGreaterThan(0);
     expect(reports).toEqual([]);
-  }, 30_000);
+  }, slow(30_000));
 
   it('a foreground redirect with no `&` is not taken for a background job', async () => {
     const { reports } = await run(l => bash('t1', `npm test > ${l} 2>&1 && echo done`, 'done'), true);
     expect(reports).toEqual([]);
-  }, 30_000);
+  }, slow(30_000));
 });

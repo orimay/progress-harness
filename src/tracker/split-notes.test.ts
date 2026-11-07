@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * quz78yp's ruling: a split with notes must DISTRIBUTE them, not duplicate every note onto
@@ -15,7 +16,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
 /** The distribution test makes three step calls in a row; under full-suite load each can take
  *  most of a spawn budget, so its test budget covers all three. */
 const THREE_STEPS_TIMEOUT_MS = 3 * SPAWN_TIMEOUT_MS;

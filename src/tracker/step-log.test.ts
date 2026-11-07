@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { readStepLog } from '../extension/agent-runtime.ts';
 import { withStepLog } from './step-log.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * The harness reads this file to know a worker is alive. MEASURED 2026-09-17: the tee lived in a
@@ -136,7 +137,7 @@ describe('a throwaway tracker run inside a worker', () => {
     const { HARNESS_WORKER: _lane, ...env } = process.env;
     spawnSync('bun', [cli, 'step', '{"page":"start","task":"tskstray001"}'], {
       encoding: 'utf8',
-      timeout: 25_000,
+      timeout: slow(25_000),
       env: {
         ...env,
         GUIDE_ENGINE: 'mem',
@@ -146,5 +147,5 @@ describe('a throwaway tracker run inside a worker', () => {
       },
     });
     expect((await readStepLog(log)).workedTaskId).toBeUndefined();
-  }, 30_000);
+  }, slow(30_000));
 });

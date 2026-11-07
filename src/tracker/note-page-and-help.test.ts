@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * Two routing papercuts that cost a worker several cycles (task 7wicrt9oolgg460evd71):
@@ -20,8 +21,8 @@ import { afterAll, describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 const root = mkdtempSync(join(tmpdir(), 'harness-note-help-root-'));
 mkdirSync(join(root, '.guide'), { recursive: true });

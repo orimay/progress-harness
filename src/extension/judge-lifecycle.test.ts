@@ -13,6 +13,7 @@ import { expect, it } from 'vitest';
 import type { Profile } from '../shared/protocol.ts';
 import { judgeRunner, reapOrphanedJudges, stopJudges } from './supervisor.ts';
 import { judgeRegistryPath, listClaims, type WorkerClaim } from './worker-registry.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A JUDGE DOES NOT OUTLIVE THE HOST THAT ASKED IT. MEASURED 2026-09-25: five `opencode run` judges
@@ -56,7 +57,7 @@ it('stopJudges ends a judge that is still thinking', async () => {
     if (pid && alive(pid)) process.kill(pid, 'SIGTERM');
     rmSync(dir, { force: true, recursive: true });
   }
-}, 20_000);
+}, slow(20_000));
 
 /** How long the timeout tests give the stub. MEASURED 2026-09-30: with 1.5s, full-suite load (and 30
  *  `yes` on 10 cores) failed these tests with `{ judge: true, kid: true }` although nothing outlived
@@ -64,7 +65,7 @@ it('stopJudges ends a judge that is still thinking', async () => {
  *  written either pid when the SIGTERM came, so it died, the pid wait gave up, and the test polled
  *  `alive(0)` — always true. Now it matches that 5s wait, and `withStubJudge` fails a stub that was
  *  not set up before its ruling as exactly that. */
-const STUB_TIMEOUT_MS = 5_000;
+const STUB_TIMEOUT_MS = slow(5_000);
 
 /**
  * A JUDGE THE HOST GAVE UP ON IS ENDED, TREE AND ALL. The give-up used to SIGTERM the direct child
@@ -80,7 +81,7 @@ it('a judge that times out is killed along with the processes it started', async
       kid: false,
     });
   });
-}, 30_000);
+}, slow(30_000));
 
 /**
  * A JUDGE IS RECORDED ON DISK WHILE IT RUNS, and forgotten once it is ended. `liveJudges` dies with
@@ -102,7 +103,7 @@ it('a running judge is recorded on disk, and stopJudges leaves no record behind'
     await ruling;
     expect((await listClaims(judgeRegistryPath())).some(c => c.pid === pids.judge)).toBe(false);
   });
-}, 30_000);
+}, slow(30_000));
 
 it('a judge that times out leaves no record behind', async () => {
   await withStubJudge(STUB_TIMEOUT_MS, async (ruling, pids) => {
@@ -110,7 +111,7 @@ it('a judge that times out leaves no record behind', async () => {
     await until(() => !alive(pids.judge), 10_000);
     expect((await listClaims(judgeRegistryPath())).some(c => c.pid === pids.judge)).toBe(false);
   });
-}, 30_000);
+}, slow(30_000));
 
 /**
  * A JUDGE WHOSE HOST DIED WITHOUT `deactivate` IS KILLED ON THE NEXT ACTIVATION. The record names a
@@ -147,7 +148,7 @@ it('reapOrphanedJudges kills a judge a dead host left running, and forgets it', 
     if (alive(pid)) process.kill(-pid, 'SIGKILL');
     rmSync(dir, { force: true, recursive: true });
   }
-}, 20_000);
+}, slow(20_000));
 
 it('stopJudges ends a judge that ignores SIGTERM, and what it started', async () => {
   await withStubJudge(60_000, async (ruling, pids) => {
@@ -159,7 +160,7 @@ it('stopJudges ends a judge that ignores SIGTERM, and what it started', async ()
       kid: false,
     });
   });
-}, 30_000);
+}, slow(30_000));
 
 /** Put a stub `opencode` first on PATH that ignores SIGTERM and starts a child of its own, start
  *  a judge on it, and hand the test the ruling (`answered` or the rejection's message) and both

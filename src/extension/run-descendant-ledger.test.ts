@@ -9,6 +9,7 @@ import {
   recordRunDescendants,
   RunDescendants,
 } from './run-descendants.ts';
+import { slow } from '../test-scale.ts';
 
 const alive = (pid: number): boolean => {
   try {
@@ -74,7 +75,7 @@ describe.skipIf(process.platform === 'win32')('a dead worker’s orphans are rea
     expect(alive(reused)).toBe(true);
     // Ledgers of dead runs are dropped: a second activation stops nothing.
     expect(await reapDeadRunLedgers(dir)).toEqual([]);
-  }, 60_000);
+  }, slow(60_000));
 
   it('a missing ledger dir stops nothing', async () => {
     expect(await reapDeadRunLedgers(join(tmpdir(), 'ph-ledger-none-xyz'))).toEqual([]);

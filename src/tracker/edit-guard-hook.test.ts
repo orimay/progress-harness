@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * `guide edit-guard` is the PreToolUse hook for Edit/Write: it reads the hook payload on stdin and
@@ -12,7 +13,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const TIMEOUT = 30_000;
+const TIMEOUT = slow(30_000);
 const { HARNESS_WORKER: _lane, GUIDE_PROJECT_ROOT: _r, GUIDE_DB_DIR: _d, ...PARENT_ENV } =
   process.env;
 

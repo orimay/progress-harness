@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { daemonPidsForStore } from './db/daemon.ts';
 import { TrackerRuntime } from './runtime.ts';
+import { slow } from '../test-scale.ts';
 
 // No `GUIDE_EMBEDDER`: this file runs the tracker in-process and never spawns `cli-main.ts`.
 
@@ -151,7 +152,7 @@ describe('TrackerRuntime (in-process)', () => {
     // 90s, not the default 30s: reading the process table is allowed to RETRY a `ps` that times
     // out under load (see `processListing`), so the worst case here is 30s of waiting for the one
     // answer that must never be guessed at.
-  }, 90_000);
+  }, slow(90_000));
 });
 
 /**

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { ResearchRecord } from '../tracker/db/schema.ts';
 import type { Profile } from '../shared/protocol.ts';
 import { researchCommand, researchPrompt, ResearchRuns, type ResearchOutcome } from './research-runner.ts';
+import { slow } from '../test-scale.ts';
 
 const CLAUDE: Profile = { name: 'claude:work', backend: 'claude', models: [] };
 
@@ -124,7 +125,7 @@ describe('research run lifecycle', () => {
     let pid: number | undefined;
     try { pid = Number(readFileSync(join(h.dir, 'pid'), 'utf8')); } catch {}
     if (pid) await until(() => !alive(pid), 30_000);
-  }, 60_000);
+  }, slow(60_000));
 
   it('stopping the parent kills its runs and reports nothing; other parents keep theirs', async () => {
     const h = harness('echo $$ >> "$DIR/pids"; exec sleep 30');

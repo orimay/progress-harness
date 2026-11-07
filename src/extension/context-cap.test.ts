@@ -7,6 +7,7 @@ import { planWorker, type WorkerBrief } from './agent-runtime.ts';
 import { contextOfTranscript } from './backends/claude.ts';
 import { CONTEXT_HARD_CAP, CONTEXT_SOFT_CAP } from './context-cap.ts';
 import { flushLogLines, setLogFileRoot } from './log-file.ts';
+import { slow } from '../test-scale.ts';
 
 /** One assistant turn as the claude CLI writes it into its transcript. */
 const turn = (input: number, read: number, write: number) =>
@@ -155,7 +156,7 @@ describe('a worker whose session grows past the caps', () => {
     expect(log).toContain(
       'context cap: worker task on task:long at 170K tokens (hard cap 160K) — stopped; the next worker starts a fresh session from the work log',
     );
-  }, 40_000);
+  }, slow(40_000));
 });
 
 describe('a worker whose session starts past the caps', () => {
@@ -209,18 +210,18 @@ describe('a worker whose session starts past the caps', () => {
     const out = await play([turn(2, 5_000, CONTEXT_HARD_CAP + 95_000)]);
     expect(out.contextTokens).toBe(CONTEXT_HARD_CAP + 100_002);
     expect(out.contextCapped).toBeUndefined();
-  }, 30_000);
+  }, slow(30_000));
 
   it('is not stopped for a context that stays level across many turns', async () => {
     const level = CONTEXT_HARD_CAP + 100_000;
     const out = await play(Array.from({ length: 6 }, (_, i) => turn(i + 1, level, 0)));
     expect(out.contextTokens).toBe(level + 6);
     expect(out.contextCapped).toBeUndefined();
-  }, 40_000);
+  }, slow(40_000));
 
   it('is still stopped once it grows the hard cap past where it started', async () => {
     const start = CONTEXT_HARD_CAP + 100_000;
     const out = await play([turn(0, start, 0), turn(0, start + CONTEXT_HARD_CAP, 0), 'x', 'x', 'x', 'x', 'x', 'x']);
     expect(out.contextCapped).toBe(true);
-  }, 40_000);
+  }, slow(40_000));
 });

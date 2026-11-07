@@ -45,6 +45,18 @@ function setup(script: string, judgeSays: Verdict, extra: { etaMs?: number; star
   return { watch, asked, stopped: () => stopped };
 }
 
+/** A loaded machine gives one thread far under the busy share of a core: spin 8 threads. */
+const SPIN = "const{Worker}=require('worker_threads');for(let i=0;i<7;i++)new Worker('for(;;){}',{eval:true});for(;;){}";
+
+/** Ticks until the judge is asked once (a starved spin may read idle for a few windows). */
+async function untilAsked(watch: { tick(): Promise<unknown> }, asked: number[]) {
+  await watch.tick();
+  for (let i = 0; asked.length === 0 && i < 30; i++) {
+    await wait(600);
+    await watch.tick();
+  }
+}
+
 async function ticks(watch: { tick(): Promise<unknown> }, n: number) {
   await watch.tick();
   for (let i = 0; i < n; i++) {
@@ -55,8 +67,8 @@ async function ticks(watch: { tick(): Promise<unknown> }, n: number) {
 
 describe('stuck watch', () => {
   it('an empty busy loop is judged stuck and stopped', async () => {
-    const { watch, asked, stopped } = setup('for(;;){}', 'stuck');
-    await ticks(watch, 2);
+    const { watch, asked, stopped } = setup(SPIN, 'stuck');
+    await untilAsked(watch, asked);
     expect(asked.length).toBeGreaterThan(0);
     expect(watch.state().verdict).toBe('stuck');
     expect(stopped()).toBe(1);
@@ -92,7 +104,8 @@ describe('stuck watch', () => {
   });
 
   it('a not-stuck verdict backs off before the judge is asked again', async () => {
-    const { watch, asked, stopped } = setup('for(;;){}', 'working');
+    const { watch, asked, stopped } = setup(SPIN, 'working');
+    await untilAsked(watch, asked);
     await ticks(watch, 4);
     expect(asked.length).toBe(1);
     expect(stopped()).toBe(0);

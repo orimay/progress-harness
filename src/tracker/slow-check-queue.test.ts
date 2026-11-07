@@ -11,6 +11,7 @@ import { getTask, insertTask, nextLeaf } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { judgeSlowChecks, runStep } from './step.ts';
 import { slowCheckRows } from './checkspace.ts';
+import { slow } from '../test-scale.ts';
 
 /**
  * A check learnt slow from its history is queued on a pinned snapshot of the tree: the task waits
@@ -143,7 +144,7 @@ describe('slow check queued on pinned snapshot', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ task: slow.id.toString(), cmd: CHECK, state: 'passed' });
     expect(Date.parse(rows[0]!.queuedAt)).toBeLessThanOrEqual(Date.parse(rows[0]!.at));
-  }, 60_000);
+  }, slow(60_000));
 
   async function queueFailing(): Promise<TaskRecord> {
     const task = await insertTask(db, { title: 'red', summary: 'red', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
@@ -174,7 +175,7 @@ describe('slow check queued on pinned snapshot', () => {
     expect(seen[2]).toMatch(/^reopened: failed twice \(exit 1\), task reopened with output$/);
     expect(slowCheckRows(root)).toHaveLength(1);
     expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
-  }, 60_000);
+  }, slow(60_000));
 
   it('a queued check whose process died is run again by the next judge, and the queue is kept on disk', async () => {
     writeFileSync(join(root, 'ready'), '');
@@ -209,7 +210,7 @@ describe('slow check queued on pinned snapshot', () => {
     await new Promise(r => setTimeout(r, 300));
     expect(await judgeUntil(db, async () => (await getTask(db, task.id))?.state === 'validating')).toBe(true);
     expect(seen).toContain('running: run was lost (process gone), started again');
-  }, 60_000);
+  }, slow(60_000));
 
   it('a fast check runs inline and the task moves on', async () => {
     writeFileSync(join(root, 'ready'), '');
@@ -222,5 +223,5 @@ describe('slow check queued on pinned snapshot', () => {
     expect(again.out).not.toContain('queued');
     expect((await getTask(db, task.id))?.state).toBe('validating');
     expect(slowCheckRows(root)).toEqual([]);
-  }, 60_000);
+  }, slow(60_000));
 });

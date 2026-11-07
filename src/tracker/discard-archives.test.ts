@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { slow } from '../test-scale.ts';
 
 /**
  * WHAT THE BOARD'S "DISCARD" ACTUALLY DOES TO THE TASK.
@@ -20,8 +21,8 @@ import { describe, expect, it } from 'vitest';
  */
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli-main.ts');
-const SPAWN_TIMEOUT_MS = 25_000;
-const TEST_TIMEOUT_MS = 30_000;
+const SPAWN_TIMEOUT_MS = slow(25_000);
+const TEST_TIMEOUT_MS = slow(30_000);
 
 /** An empty project folder, so the spawned CLI never adopts the developer's real repo/transcript. */
 const ISOLATED_ROOT = mkdtempSync(join(tmpdir(), 'harness-discard-root-'));

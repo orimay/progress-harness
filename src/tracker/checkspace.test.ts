@@ -34,6 +34,7 @@ import {
   warmInBackground,
 } from './checkspace.ts';
 import { SEED } from './recipes/seed.ts';
+import { slow } from '../test-scale.ts';
 
 // Fake tools only: a browser driver and a generated folder the copy must build for itself.
 beforeEach(() =>
@@ -347,7 +348,7 @@ describe('runCheckSomewhere', () => {
     // The detached runner writes into `pinned/` until it drops `.running`; cleanup must not race it.
     const running = result!.replace(/\.result\.json$/, '.running');
     while (existsSync(running)) await new Promise(done => setTimeout(done, 50));
-  }, 120_000);
+  }, slow(120_000));
 
   it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {
     // The hole this closes: `tree()` builds a root with no `.guide/`, and the copy pool creates

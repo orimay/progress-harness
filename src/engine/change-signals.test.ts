@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSampler, type SignalSnapshot } from './change-signals.ts';
 import { useTestTimeout } from './test-timeout.ts';
+import { slow } from '../test-scale.ts';
 
 useTestTimeout();
 
@@ -68,7 +69,7 @@ describe('change signals sampler', () => {
     }
     expect(snap.cpuBusy).toBe(true);
     expect(snap.moved.cpuTime).toBe(true);
-  }, 60_000);
+  }, slow(60_000));
 
   it('a probe value change counts as progress', async () => {
     const { pid, cwd } = run('setInterval(()=>{},1000)');
