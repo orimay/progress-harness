@@ -346,11 +346,17 @@ describe('runCheckSomewhere', () => {
   it('a pinned snapshot whose sync runs past the old 300s cap is still queued', async () => {
     const root = treeWithNuxtApp();
     useToolSpawn(slowTool);
-    const result = queueSlowCheck(root, 'true', 'src');
+    // `sleep 1` holds the detached runner open past queueing, so cleanup would race it every time.
+    const result = queueSlowCheck(root, 'sleep 1', 'src');
     expect(result).not.toBeNull();
     // The detached runner writes into `pinned/` until it drops `.running`; cleanup must not race it.
     const running = result!.replace(/\.result\.json$/, '.running');
+    expect(existsSync(running)).toBe(true);
     while (existsSync(running)) await new Promise(done => setTimeout(done, 50));
+    expect(JSON.parse(readFileSync(result!, 'utf8')).exitCode).toBe(0);
+    const pinned = join(result!, '..');
+    rmSync(pinned, { recursive: true });
+    expect(existsSync(pinned)).toBe(false);
   }, slow(120_000));
 
   it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {
