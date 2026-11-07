@@ -3,7 +3,7 @@
 // `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -25,9 +25,12 @@ import {
   learnRealTree,
   learntRealTree,
   needsRealTree,
+  queueSlowCheck,
   runCheckSomewhere,
   trackedFiles,
+  type ToolSpawn,
   useRecipes,
+  useToolSpawn,
   warmInBackground,
 } from './checkspace.ts';
 import { SEED } from './recipes/seed.ts';
@@ -315,6 +318,32 @@ describe('runCheckSomewhere', () => {
     const run = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
     expect(run.place).toBe('real');
     expect(run.output).toBe('the real tree');
+  });
+
+  // Fake slow tool: stands in for 600s of sync or generator work, cut short only when a deadline
+  // below that is handed to it. Otherwise it really runs, so the copy is real.
+  const slowTool: ToolSpawn = (cmd, args, opts) =>
+    typeof opts.timeout === 'number' && opts.timeout < 600_000
+      ? ({ pid: 1, output: [], stdout: '', stderr: '', status: null, signal: 'SIGTERM',
+          error: Object.assign(new Error('t'), { code: 'ETIMEDOUT' }) } as ReturnType<ToolSpawn>)
+      : spawnSync(cmd, args, opts);
+  afterEach(() => useToolSpawn(undefined));
+
+  it('a warm sync and a generator running past their old caps still give a copy run', () => {
+    const root = treeWithNuxtApp();
+    runCheckSomewhere('true', root);
+    useToolSpawn(slowTool);
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(root, 'apps', 'web', '.fakegen', 'where'), later, later);
+    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root);
+    expect(run.place).toBe('copy');
+    expect(preparedCount(root)).toBe(2);
+  });
+
+  it('a pinned snapshot whose sync runs past the old 300s cap is still queued', () => {
+    const root = treeWithNuxtApp();
+    useToolSpawn(slowTool);
+    expect(queueSlowCheck(root, 'true', 'src')).not.toBeNull();
   });
 
   it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {

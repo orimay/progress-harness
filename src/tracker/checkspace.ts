@@ -60,6 +60,13 @@ let REAL_TREE = compile(R.realTree);
 let MISFIRE = compile(R.misfire);
 let GENERATED = new Map(R.generated.map(g => [g.folder, g]));
 
+/** How the copy runs its own tools (sync, generator). Swappable so a test can stand in a slow one. */
+export type ToolSpawn = typeof spawnSync;
+let toolSpawn: ToolSpawn = spawnSync;
+export function useToolSpawn(next: ToolSpawn | undefined): void {
+  toolSpawn = next ?? spawnSync;
+}
+
 /**
  * Swap the recipe set every operation below reads. The caller resolves it through the store
  * (`recipes/store.ts` `loadRecipes`) for the folder the check runs in; until then, the seed.
@@ -241,7 +248,7 @@ function syncCopy(root: string, dir: string, budgetMs: number): null | TreeWalk 
   mkdirSync(dir, { recursive: true });
   const { argv, files, input } = syncCommand(root, dir);
   const [cmd, ...args] = argv;
-  const r = spawnSync(cmd, args, {
+  const r = toolSpawn(cmd, args, {
     cwd: root,
     encoding: 'utf8',
     input,
@@ -448,7 +455,7 @@ function generateFolders(root: string, dir: string, found: TreeWalk): null | str
     const bins: string[] = [];
     for (let at = pkg; at.startsWith(dir); at = join(at, '..')) bins.push(join(at, recipe.binDir));
     const [cmd, ...args] = recipe.cmd;
-    const r = spawnSync(cmd, args, {
+    const r = toolSpawn(cmd, args, {
       cwd: pkg,
       encoding: 'utf8',
       env: {
