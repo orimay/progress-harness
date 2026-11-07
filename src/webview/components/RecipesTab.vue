@@ -27,9 +27,15 @@
   async function reload() {
     ops.value = await props.store.list();
   }
-  async function act(p: Promise<void>) {
-    await p;
-    await reload();
+  const busy = ref(false);
+  async function act(run: () => Promise<void>) {
+    busy.value = true;
+    try {
+      await run();
+      await reload();
+    } finally {
+      busy.value = false;
+    }
   }
   function startEdit(o: RecipeOp) {
     editing.value = key(o);
@@ -37,7 +43,7 @@
   }
   async function save(o: RecipeOp) {
     editing.value = null;
-    await act(props.store.edit(o.op, o.scope, draft.value));
+    await act(() => props.store.edit(o.op, o.scope, draft.value));
   }
 
   onMounted(reload);
@@ -70,10 +76,16 @@
       <span class="ml-auto flex gap-1">
         <button
           type="button"
-          @click="act(store.pin(o.op, o.scope, !o.pinned))"
+          :title="o.pinned ? 'Let the harness revise this recipe again' : 'Stop the harness revising this recipe on its own'"
+          :disabled="busy"
+          :aria-busy="busy"
+          @click="act(() => store.pin(o.op, o.scope, !o.pinned))"
         >{{ o.pinned ? 'Unpin' : 'Pin' }}</button>
         <button
           type="button"
+          title="Change the command; it runs through the trial before it lands"
+          :disabled="busy"
+          :aria-busy="busy"
           @click="startEdit(o)"
         >Edit</button>
       </span>
@@ -87,9 +99,17 @@
         aria-label="Command"
         class="w-full font-mono"
       />
-      <button type="submit">Save</button>
+      <button
+        type="submit"
+        title="Save the change and run it through the trial"
+        :disabled="busy"
+        :aria-busy="busy"
+      >Save</button>
       <button
         type="button"
+        title="Drop the edit"
+        :disabled="busy"
+        :aria-busy="busy"
         @click="editing = null"
       >Cancel</button>
     </form>
@@ -105,7 +125,10 @@
         <button
           v-if="h.version !== o.history.at(-1)!.version"
           type="button"
-          @click="act(store.revert(o.op, o.scope, h.version))"
+          :title="`Make version ${h.version} the current recipe again`"
+          :disabled="busy"
+          :aria-busy="busy"
+          @click="act(() => store.revert(o.op, o.scope, h.version))"
         >Revert to v{{ h.version }}</button>
         <pre
           v-for="l in diff(o, o.history.length - 1 - i)"
