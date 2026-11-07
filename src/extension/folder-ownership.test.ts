@@ -3,7 +3,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Ownership } from '../shared/protocol.ts';
-import { loadClaims } from './worker-registry.ts';
+import { adoptForeignWorkers, INSTANCE_ID, loadClaims } from './worker-registry.ts';
 import {
   claim,
   decide,
@@ -260,6 +260,32 @@ describe('counting a host’s live workers', () => {
     expect(liveWorkersOfHost(B.host, deps)).toBe(1);
     // A pid that has exited is not a live worker, whoever spawned it.
     expect(liveWorkersOfHost(A.host, { ...deps, alive: (pid: number) => pid !== 10 })).toBe(1);
+  });
+});
+
+describe('a reload whose old host died with workers still running', () => {
+  it('waits on them, then owns the folder once this host has adopted them', async () => {
+    const registry = join(dir, 'workers.json');
+    const dead = { instance: 'old', host: 89887 };
+    const self: WindowId = { instance: INSTANCE_ID, host: process.pid };
+    const orphan = (pid: number, subject: string) => ({
+      ...dead, pid, subject, role: 'task', command: 'claude', runDir: `/tmp/run-${pid}`, startedAt: '',
+    });
+    writeFileSync(registry, JSON.stringify([orphan(66587, 't1'), orphan(80046, 't2')]));
+    writeOwner(ROOT, { owner: dead, since: 1 }, file);
+    const procs = { file: registry, alive: (pid: number) => pid !== dead.host, commandOf: () => 'claude -p' };
+    const probes = { hostAlive: procs.alive, liveWorkersOf: (pid: number) => liveWorkersOfHost(pid, procs) };
+
+    await loadClaims(registry);
+    expect(step(ROOT, self, probes, file).state).toBe(Ownership.waiting);
+
+    const adopted = await adoptForeignWorkers(procs);
+    expect(adopted.map(c => c.subject)).toEqual(['t1', 't2']);
+    await loadClaims(registry);
+    expect(step(ROOT, self, probes, file).state).toBe(Ownership.owner);
+    expect(readOwner(ROOT, file)?.owner).toEqual(self);
+    // Both still claimed, now under this host — the task lane's live-worker guard keeps seeing them.
+    expect(liveWorkersOfHost(self.host, procs)).toBe(2);
   });
 });
 
