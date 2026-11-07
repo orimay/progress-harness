@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { open, readFile } from 'fs/promises';
-import { tmpdir } from 'os';
+import { availableParallelism, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { StringDecoder } from 'string_decoder';
 import type { EffortLevel, Profile, SpawnRecord } from '../shared/protocol.ts';
@@ -49,6 +49,8 @@ import { appendLogLine } from './log-file.ts';
 import {
   DESCENDANT_POLL_MS,
   KEEP_FILE,
+  LOAD_SUSTAIN_SAMPLES,
+  loadExcess,
   parseKeptPids,
   parseShellRecords,
   readProcessTable,
@@ -56,6 +58,7 @@ import {
   recordRunDescendants,
   dropRunLedger,
   SHELLS_FILE,
+  type ProcRow,
   type ShellRecord,
   shellGroupLeftovers,
   shellWrapper,
@@ -795,9 +798,12 @@ function watchRun(
   // MACHINE BUSY — see `load-gate.ts`. Read on every meter tick, metered run or not; the hook file
   // is rewritten only when the note changes.
   let busyNote: string | undefined;
+  // LOAD GUARD — set once the run's own processes were cut back; see `loadExcess`.
+  let guardNote: string | undefined;
   const writeHook = () => {
+    const extra = [busyNote, guardNote].filter(Boolean).join('\n\n') || undefined;
     try {
-      writeFileSync(join(run.dir, CONTEXT_HOOK_FILE), contextHookReply(lastReading, busyNote) ?? '');
+      writeFileSync(join(run.dir, CONTEXT_HOOK_FILE), contextHookReply(lastReading, extra) ?? '');
     } catch {
       /* the run dir is gone: the run is ending */
     }
@@ -880,14 +886,33 @@ function watchRun(
   // 2026-10-01: under load one `ps` took 1.7 s, and a short run's only sample landed after the run
   // ended — dropping it meant the daemon it held was never stopped.
   let sampling: Promise<void> | undefined;
+  // `GUIDE_LOAD_GUARD_CORES` pins the core count for tests only.
+  const cores = Number(process.env.GUIDE_LOAD_GUARD_CORES) || availableParallelism();
+  let overLimit = 0;
+  const guardLoad = async (root: number, rows: ProcRow[], shells: ShellRecord[]) => {
+    const excess = spareKept(loadExcess(root, rows, shells, cores), await readKept(run.dir), rows);
+    overLimit = excess.length ? overLimit + 1 : 0;
+    if (overLimit < LOAD_SUSTAIN_SAMPLES) return;
+    overLimit = 0;
+    const stopped = stopLeftovers(excess);
+    if (!stopped.length) return;
+    const who = `worker ${run.role}${run.subject ? ` on ${run.subject}` : ''}`;
+    const line = `load guard: ${who} kept more than ${2 * cores} processes busy on ${cores} cores — stopped ${stopped.length} it backgrounded: ${stopped.join(', ')}`;
+    log.push(line);
+    appendLogLine(line);
+    guardNote = `⚠ LOAD GUARD (from harness that runs you) — you held more than ${2 * cores} processes busy on ${cores} cores; the harness stopped ${stopped.length} you backgrounded (pids ${stopped.join(', ')}). Never load the shared machine on purpose. To test under load, slow the code under test instead (scaled timeouts, fake clocks, the run's own concurrency limits).`;
+    writeHook();
+  };
   const descendantTimer = setInterval(() => {
     const root = run.pid();
     if (!root || sampling) return;
     sampling = readProcessTable()
-      .then(rows => {
+      .then(async rows => {
         if (!rows) return;
         descendants.observe(root, rows);
-        return recordRunDescendants(runLedgerDir(), root, descendants, rows);
+        const shells = [{ pid: root, at: run.started }, ...(await readShells(run.dir))];
+        await guardLoad(root, rows, shells);
+        return recordRunDescendants(runLedgerDir(), root, descendants, rows, shells);
       })
       .finally(() => {
         sampling = undefined;

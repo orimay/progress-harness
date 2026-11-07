@@ -86,6 +86,9 @@ describe('a claude worker gets the standing rules as its system prompt', () => {
     expect(a.system).toContain('each turn, model re-reads whole conversation so far and is billed for all of it');
     expect(a.system).toContain('Turn with only progress log = one extra full read for one log line');
     expect(a.system).toContain('log still written, nothing skipped');
+    expect(a.system).toContain('NEVER LOAD SHARED MACHINE ON PURPOSE');
+    expect(a.system).toContain('slow code under test instead');
+    expect(a.system).toContain('Never write task or criterion that prescribes loading machine');
     expect(a.system).not.toContain('task:aaa111');
     // Whatever differs between two sessions would be written to the cache again in each of them.
     expect(b.system?.replace(/ph-brief-root-\w+/g, '')).toBe(

@@ -682,7 +682,7 @@ describe('what a worker started does not outlive its run', () => {
       join(dir, 'ps'),
       [
         '#!/bin/sh',
-        `[ -f ${JSON.stringify(armedFile)} ] && [ ! -f ${JSON.stringify(sampledFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
+        `[ -f ${JSON.stringify(armedFile)} ] && [ ! -f ${JSON.stringify(sampledFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,stat=,lstart=,command= ] || exec /bin/ps "$@"`,
         `out=$(/bin/ps -o "$2" -p "$(cat ${JSON.stringify(runPidFile)}),$(cat ${JSON.stringify(pidFile)})") || exit $?`,
         `touch ${JSON.stringify(sampledFile)}`,
         'printf "%s\\n" "$out"',
@@ -814,7 +814,7 @@ describe('what a worker started does not outlive its run', () => {
       join(dir, 'ps'),
       [
         '#!/bin/sh',
-        `[ -s ${JSON.stringify(pidFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
+        `[ -s ${JSON.stringify(pidFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,stat=,lstart=,command= ] || exec /bin/ps "$@"`,
         `[ -f ${JSON.stringify(failedFile)} ] || { touch ${JSON.stringify(failedFile)}; exit 1; }`,
         `touch ${JSON.stringify(retryFile)}`,
         `/bin/ps "$@" || exit $?`,
@@ -869,7 +869,7 @@ describe('what a worker started does not outlive its run', () => {
       join(dir, 'ps'),
       [
         '#!/bin/sh',
-        `[ -s ${JSON.stringify(pidFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,lstart=,command= ] || exec /bin/ps "$@"`,
+        `[ -s ${JSON.stringify(pidFile)} ] && [ "$1" = -axo ] && [ "$2" = pid=,ppid=,pgid=,stat=,lstart=,command= ] || exec /bin/ps "$@"`,
         `[ -f ${JSON.stringify(endedFile)} ] && [ ! -f ${JSON.stringify(failedFile)} ] && { touch ${JSON.stringify(failedFile)}; exit 1; }`,
         `/bin/ps "$@" || exit $?`,
         `touch ${JSON.stringify(sampledFile)}`,
@@ -974,6 +974,50 @@ describe('what a worker started does not outlive its run', () => {
       rmSync(dir, { force: true, recursive: true });
     }
   }, slow(25_000));
+
+  it('stops busy loops a Bash call backgrounded with nohup while the worker is still running', async () => {
+    // OBSERVED 2026-11-07: a worker held 320 `nohup yes &` for hours; the run-end reap came too
+    // late. Cores pinned to 1, so 3 busy loops are 3x cores. The stub stays alive until they are
+    // gone (or 30 s pass) and writes which it was — the run-end reap cannot have done it.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-loadguard-'));
+    const pids = join(dir, 'burners.pid');
+    const result = join(dir, 'result');
+    const stub = join(dir, 'claude');
+    writeFileSync(
+      stub,
+      [
+        '#!/bin/sh',
+        'cat > /dev/null',
+        `perl -e 'setpgrp(0,0); exec @ARGV' "$SHELL" -c 'for i in 1 2 3; do nohup yes >/dev/null 2>&1 & echo $! >> ${JSON.stringify(pids)}; done'`,
+        'n=0',
+        'while [ $n -lt 60 ]; do',
+        `  left=0; for p in $(cat ${JSON.stringify(pids)}); do kill -0 $p 2>/dev/null && left=1; done`,
+        `  if [ $left = 0 ]; then echo stopped > ${JSON.stringify(result)}; exit 0; fi`,
+        '  sleep 0.5; n=$((n+1))',
+        'done',
+        `echo running > ${JSON.stringify(result)}`,
+        'exit 0',
+      ].join('\n'),
+    );
+    chmodSync(stub, 0o755);
+    const previousPath = process.env.PATH;
+    const previousCores = process.env.GUIDE_LOAD_GUARD_CORES;
+    process.env.PATH = `${dir}:${previousPath ?? ''}`;
+    process.env.GUIDE_LOAD_GUARD_CORES = '1';
+    try {
+      const out = await planWorker(briefOf({}))();
+      expect(out.code).toBe(0);
+      expect(readFileSync(result, 'utf8').trim()).toBe('stopped');
+      expect(out.log.join('\n')).toMatch(/load guard/);
+    } finally {
+      process.env.PATH = previousPath;
+      if (previousCores === undefined) delete process.env.GUIDE_LOAD_GUARD_CORES;
+      else process.env.GUIDE_LOAD_GUARD_CORES = previousCores;
+      for (const pid of readFileSync(pids, 'utf8').split(/\s+/).filter(Boolean).map(Number))
+        if (alive(pid)) process.kill(pid, 'SIGKILL');
+      rmSync(dir, { force: true, recursive: true });
+    }
+  }, slow(60_000));
 
   it('stops one that lives through the first SIGTERM', async () => {
     // MEASURED 2026-10-03: the test above failed about once in ten full suites. node's `--watch`

@@ -861,6 +861,7 @@ async function briefText(
   const criteriaRule =
     'ACCEPTANCE CRITERIA ARE SPEC, AND THEY COME FIRST — test-first, not form at end. ' +
     'FILING work (triage, capture, extend): criteria before anyone executes, each naming its proof. ' +
+    'Never write task or criterion that prescribes loading machine (CPU burners, stress tools, extra processes to raise load) — name slowed code under test instead. ' +
     'DOING work: making them true IS work. ' +
     'Work reveals demand they miss (edge case, other caller, second surface)? ' +
     'ADD it: {"page":"revise","task":"<id>","acs":["<new criterion>"]} — appends, dedupes, loses nothing agreed. ' +
@@ -931,7 +932,11 @@ async function briefText(
   // always an option, so the worker keeps working with what exists.
   const busyRule =
     'MACHINE BUSY: harness adds "⚠ MACHINE BUSY" note after each tool result while load is high — wall-clock timings then INVALID. ' +
-    'Keep working: compare CPU time or counts, repeat runs, report noise. Never defer, revert or drop change only because wall-time gain cannot be measured.';
+    'Keep working: compare CPU time or counts, repeat runs, report noise. Never defer, revert or drop change only because wall-time gain cannot be measured. ' +
+    // OBSERVED 2026-11-07: a task told its worker to hold load at 300-500 with `nohup yes &`; it
+    // starved every lane for hours. The in-run guard is `loadExcess` in `run-descendants.ts`.
+    'NEVER LOAD SHARED MACHINE ON PURPOSE: no CPU burners, stress tools, or extra processes to raise load — other lanes and user share it; harness stops them ("⚠ LOAD GUARD"). ' +
+    'To test behaviour under load, slow code under test instead: scaled timeouts/time, fake clocks, run\'s own concurrency limits.';
   /**
    * PARK WHAT IS NOT YOURS. User message, 2026-09-25: agents find bugs, failing tests, leftovers
    * and improvements unrelated to their task, and those must become Claude messages the user

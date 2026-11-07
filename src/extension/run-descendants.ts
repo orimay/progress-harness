@@ -28,12 +28,15 @@ export interface ProcRow {
   ppid: number;
   /** The process group — survives re-parenting. Absent on Windows, which has none. */
   pgid?: number;
+  /** `ps -o stat=` — `R…` is runnable. Absent on Windows. */
+  state?: string;
   /** `ps -o lstart=`, raw — only ever compared, never parsed. */
   started: string;
   command: string;
 }
 
-const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/;
+// `stat` optional: a row without it (an older `ps` format) still parses, its state unknown.
+const ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(?:(\S+)\s+)?(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/;
 
 export function parseProcessTable(out: string): ProcRow[] {
   const rows: ProcRow[] = [];
@@ -44,8 +47,9 @@ export function parseProcessTable(out: string): ProcRow[] {
         pid: Number(m[1]),
         ppid: Number(m[2]),
         pgid: Number(m[3]),
-        started: m[4],
-        command: m[5],
+        ...(m[4] ? { state: m[4] } : {}),
+        started: m[5],
+        command: m[6],
       });
   }
   return rows;
@@ -89,7 +93,7 @@ function readProcessTableOnce(): Promise<null | ProcRow[]> {
   return new Promise(resolve => {
     execFile(
       win ? 'powershell.exe' : 'ps',
-      win ? ['-NoProfile', '-NonInteractive', '-Command', WIN_TABLE] : ['-axo', 'pid=,ppid=,pgid=,lstart=,command='],
+      win ? ['-NoProfile', '-NonInteractive', '-Command', WIN_TABLE] : ['-axo', 'pid=,ppid=,pgid=,stat=,lstart=,command='],
       { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 15_000 },
       (err, out) => resolve(err ? null : win ? parseWindowsTable(out) : parseProcessTable(out)),
     );
@@ -312,6 +316,53 @@ export function shellGroupLeftovers(
 }
 
 /**
+ * ── A RUN THAT LOADS THE WHOLE MACHINE, CUT BACK WHILE IT IS ALIVE ───────────────────────────────
+ *
+ * OBSERVED 2026-11-07: a worker started 320 `nohup yes >/dev/null &` to hold load at 300-500 on 10
+ * cores, as its task's text prescribed. The run-end reap is right, but the run lasted 3.5 hours,
+ * and every other lane and the laptop starved meanwhile. So each sample also counts the runnable
+ * processes in the run's tree and its recorded shell groups. Past `2 x cores` (a full test suite
+ * holds about one per core) the ones the worker no longer waits on — re-parented out of its live
+ * tree, which is where `nohup … &` lands — are returned to stop. The caller asks for it to be
+ * sustained over several samples first.
+ */
+export function loadLimit(cores: number): number {
+  return 2 * cores;
+}
+
+export function loadExcess(
+  root: number,
+  rows: ProcRow[],
+  shells: ShellRecord[],
+  cores: number,
+  self = process.pid,
+): ProcRow[] {
+  const children = new Map<number, ProcRow[]>();
+  for (const row of rows) {
+    const list = children.get(row.ppid);
+    if (list) list.push(row);
+    else children.set(row.ppid, [row]);
+  }
+  const tree = new Map<number, ProcRow>();
+  for (const queue = [root]; queue.length; )
+    for (const child of children.get(queue.pop() as number) ?? [])
+      if (!tree.has(child.pid) && child.pid !== root) {
+        tree.set(child.pid, child);
+        queue.push(child.pid);
+      }
+  const run = new Map(tree);
+  for (const row of shellGroupLeftovers(shells, rows, self)) run.set(row.pid, row);
+  run.delete(root);
+  run.delete(self);
+  const runnable = [...run.values()].filter(row => row.state?.startsWith('R'));
+  if (runnable.length <= loadLimit(cores)) return [];
+  return runnable.filter(row => !tree.has(row.pid) && !outlivesRun(row.command));
+}
+
+/** Consecutive over-limit samples before `loadExcess` is acted on: ~9 s at `DESCENDANT_POLL_MS`. */
+export const LOAD_SUSTAIN_SAMPLES = 3;
+
+/**
  * ── WHAT A TASK DELIBERATELY LEFT RUNNING ────────────────────────────────────────────────────────
  *
  * User message, 2026-10-03 (msg akfrdnzix84sughamnkf): a task may leave a process it started
@@ -355,6 +406,8 @@ export function spareKept(procs: ProcRow[], kept: number[], rows: ProcRow[]): Pr
 interface RunLedger {
   worker: { pid: number; started?: string };
   procs: ProcRow[];
+  /** The run's Bash-call shells: what they backgrounded re-parents before any sample sees it. */
+  shells?: ShellRecord[];
 }
 
 export function runLedgerPath(dir: string, root: number): string {
@@ -367,10 +420,12 @@ export async function recordRunDescendants(
   root: number,
   descendants: RunDescendants,
   rows: ProcRow[],
+  shells: ShellRecord[] = [],
 ): Promise<void> {
   const ledger: RunLedger = {
     worker: { pid: root, started: rows.find(row => row.pid === root)?.started },
     procs: descendants.seenProcs(),
+    shells,
   };
   try {
     await mkdir(dir, { recursive: true });
@@ -404,14 +459,15 @@ export async function reapDeadRunLedgers(dir: string): Promise<number[]> {
     }
     const live = byPid.get(ledger.worker.pid);
     if (live && (ledger.worker.started === undefined || live.started === ledger.worker.started)) continue;
-    const left = ledger.procs.filter(
-      proc =>
-        proc.pid !== process.pid &&
-        proc.pid !== ledger.worker.pid &&
-        sameProc(byPid.get(proc.pid), proc) &&
-        !outlivesRun(proc.command),
+    const left = new Map(
+      [
+        ...ledger.procs.filter(proc => sameProc(byPid.get(proc.pid), proc) && !outlivesRun(proc.command)),
+        ...shellGroupLeftovers(ledger.shells ?? [], rows),
+      ]
+        .filter(proc => proc.pid !== process.pid && proc.pid !== ledger.worker.pid)
+        .map(proc => [proc.pid, proc]),
     );
-    stopped.push(...stopLeftovers(left));
+    stopped.push(...stopLeftovers([...left.values()]));
     await rm(path, { force: true }).catch(() => undefined);
   }
   return stopped;

@@ -77,6 +77,30 @@ describe.skipIf(process.platform === 'win32')('a dead worker’s orphans are rea
     expect(await reapDeadRunLedgers(dir)).toEqual([]);
   }, slow(60_000));
 
+  it('stops a nohup child of a recorded Bash-call shell group no sample saw, once the worker is gone', async () => {
+    // OBSERVED 2026-11-07: after a force-stop, 280 `nohup yes` and a `nohup npm test` (ppid 1) ran
+    // on. The Bash-call shell exits at once, so only its process group still names the run.
+    const dir = mkdtempSync(join(tmpdir(), 'ph-ledger-'));
+    const at = Date.now();
+    const shell = spawn('sh', ['-c', 'nohup sleep 300 >/dev/null 2>&1 & echo $!'], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const orphan = await new Promise<number>(r => shell.stdout.once('data', d => r(Number(String(d).trim()))));
+    spawned.push(orphan);
+    expect(await until(() => !alive(shell.pid as number))).toBe(true);
+    const worker = spawn('sleep', ['300'], { stdio: 'ignore' });
+    spawned.push(worker.pid as number);
+    const rows = (await readProcessTable()) ?? [];
+    await recordRunDescendants(dir, worker.pid as number, new RunDescendants(), rows, [
+      { pid: shell.pid as number, at: Math.floor(at / 1000) * 1000 },
+    ]);
+    worker.kill('SIGKILL');
+    expect(await until(() => !alive(worker.pid as number))).toBe(true);
+    expect(await reapDeadRunLedgers(dir)).toEqual([orphan]);
+    expect(await until(() => !alive(orphan))).toBe(true);
+  }, slow(60_000));
+
   it('a missing ledger dir stops nothing', async () => {
     expect(await reapDeadRunLedgers(join(tmpdir(), 'ph-ledger-none-xyz'))).toEqual([]);
   });

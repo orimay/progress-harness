@@ -8,6 +8,7 @@ import {
   parseKeptPids,
   parseProcessTable,
   parseShellRecords,
+  loadExcess,
   type ProcRow,
   readProcessTable,
   RunDescendants,
@@ -28,16 +29,17 @@ const row = (pid: number, ppid: number, command = 'node x', started = T0): ProcR
 });
 
 describe('a worker’s descendants are tracked past the moment they re-parent', () => {
-  it('parses `ps -axo pid=,ppid=,pgid=,lstart=,command=` rows, single-digit days included', () => {
+  it('parses `ps -axo pid=,ppid=,pgid=,stat=,lstart=,command=` rows, single-digit days included', () => {
     const rows = parseProcessTable(
-      '  101     1   101 Fri Sep  5 14:20:24 2026     /opt/homebrew/bin/opencode run --model m\n' +
-        '92165 88000 63609 Tue Sep 22 16:43:29 2026     node cli.js daemon\n',
+      '  101     1   101 Ss   Fri Sep  5 14:20:24 2026     /opt/homebrew/bin/opencode run --model m\n' +
+        '92165 88000 63609 R+   Tue Sep 22 16:43:29 2026     node cli.js daemon\n',
     );
     expect(rows).toEqual([
       {
         pid: 101,
         ppid: 1,
         pgid: 101,
+        state: 'Ss',
         started: 'Fri Sep  5 14:20:24 2026',
         command: '/opt/homebrew/bin/opencode run --model m',
       },
@@ -45,6 +47,7 @@ describe('a worker’s descendants are tracked past the moment they re-parent', 
         pid: 92165,
         ppid: 88000,
         pgid: 63609,
+        state: 'R+',
         started: 'Tue Sep 22 16:43:29 2026',
         command: 'node cli.js daemon',
       },
@@ -200,5 +203,52 @@ describe('a process the task declared kept outlives the reap', () => {
       kept.kill('SIGKILL');
       other.kill('SIGKILL');
     }
+  });
+});
+
+describe('a run that loads the whole machine is cut back while it is alive', () => {
+  const busy = (pid: number, ppid: number, pgid: number, command = 'yes'): ProcRow => ({
+    pid,
+    ppid,
+    pgid,
+    state: 'R',
+    started: T1,
+    command,
+  });
+  const ROOT = 500;
+  const SHELL = 600;
+  const shells = [{ pid: SHELL, at: Date.parse(T1) }];
+  const worker: ProcRow = { pid: ROOT, ppid: 1, pgid: ROOT, state: 'S', started: T0, command: 'claude' };
+  const orphans = (n: number) => Array.from({ length: n }, (_, i) => busy(700 + i, 1, SHELL));
+
+  it('stops 3x cores busy loops a Bash call left re-parented to init', () => {
+    const excess = loadExcess(ROOT, [worker, ...orphans(12)], shells, 4);
+    expect(excess.map(r => r.pid).sort()).toEqual(orphans(12).map(r => r.pid));
+  });
+
+  it('leaves a run with cores-many busy processes alone (a full test suite)', () => {
+    expect(loadExcess(ROOT, [worker, ...orphans(4)], shells, 4)).toEqual([]);
+  });
+
+  it('trips only past twice the cores: 2x is still allowed, 2x+1 is not', () => {
+    expect(loadExcess(ROOT, [worker, ...orphans(8)], shells, 4)).toEqual([]);
+    expect(loadExcess(ROOT, [worker, ...orphans(9)], shells, 4)).toHaveLength(9);
+  });
+
+  it('never stops what the worker still waits on — its own live child tree', () => {
+    const tree = Array.from({ length: 12 }, (_, i) => busy(800 + i, ROOT, ROOT, 'node suite'));
+    const rows = [worker, ...tree, ...orphans(3)];
+    const excess = loadExcess(ROOT, rows, shells, 4);
+    expect(excess.map(r => r.pid).sort()).toEqual([700, 701, 702]);
+  });
+
+  it('counts sleeping processes for nothing', () => {
+    const idle = orphans(30).map(r => ({ ...r, state: 'S' }));
+    expect(loadExcess(ROOT, [worker, ...idle], shells, 4)).toEqual([]);
+  });
+
+  it('never touches busy processes outside the run (other lanes, the user)', () => {
+    const foreign = Array.from({ length: 40 }, (_, i) => busy(900 + i, 1, 900 + i));
+    expect(loadExcess(ROOT, [worker, ...foreign], shells, 4)).toEqual([]);
   });
 });
