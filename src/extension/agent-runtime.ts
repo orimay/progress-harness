@@ -1021,9 +1021,14 @@ export function endedHow(end: {
     .slice(-6)
     .join('\n')
     .slice(-1_000);
+  // A CLI THAT DIES ON ITS ACCOUNT PRINTS WHY TO STDOUT. MEASURED 2026-11-06: exit 1, empty stderr,
+  // stdout `Claude Code can't use your Claude subscription…` — the question only said "code 1".
+  const out = end.stdoutTail.trim().split('\n').slice(-6).join('\n').slice(-1_000);
   const said = err
     ? `; stderr ended with:\n${err}`
-    : `; nothing on stderr${end.stdoutTail.trim() ? '' : ' and nothing on stdout'}`;
+    : out && end.code !== 0
+      ? `; nothing on stderr; stdout ended with:\n${out}`
+      : `; nothing on stderr${out ? '' : ' and nothing on stdout'}`;
   return how + said;
 }
 

@@ -3675,6 +3675,7 @@ async function ruleOnStalledExit(
     ? sameWayQuestion({
         title: taskHeadline(taskView),
         way: endedWay(result.ended),
+        ended: result.ended,
         count: sameWay,
         reason: verdict.reason,
       })

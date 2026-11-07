@@ -41,12 +41,15 @@ export function countSameWay(streaks: SameWayStreaks, key: string, ended: string
 export function sameWayQuestion(opts: {
   title?: string;
   way: string;
+  /** The whole ending (`WorkerResult.ended`): what the last run printed is quoted from it. */
+  ended?: string;
   count: number;
   reason: string;
 }): { ask: string; summary: string; verify: string } {
   const names = opts.title ? `the task "${opts.title}"` : 'this task';
+  const printed = opts.ended?.match(/(?:stderr|stdout) ended with:\n([\s\S]+)$/)?.[1].trim();
   return {
-    ask: `The last ${opts.count} workers on ${names} all ended the same way: ${opts.way}. The supervisor would have released it again (${opts.reason}), but a third run would most likely end the same way, so it is with you instead. Nothing picks the task up until you answer. Should it be tried again as it stands, or does something need to change first?`,
+    ask: `The last ${opts.count} workers on ${names} all ended the same way: ${opts.way}. The supervisor would have released it again (${opts.reason}), but a third run would most likely end the same way, so it is with you instead. Nothing picks the task up until you answer. Should it be tried again as it stands, or does something need to change first?${printed ? `\n\nThe last run printed:\n\n~~~\n${printed}\n~~~` : ''}`,
     summary: `${opts.count} runs ended "${opts.way}" — retry, or change it first?`,
     verify: 'the user has said whether this task is retried as-is or reworked',
   };

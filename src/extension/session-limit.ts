@@ -63,6 +63,7 @@ import { stepsFor } from './lane-chains.ts';
  *  `unavailable` a model the provider reported down (`modelUnavailable` in `server-error.ts`).
  *  Display only — every kind is handled the same way. */
 export type LimitKind =
+  | 'account'
   | 'fast'
   | 'gone'
   | 'monthly'
@@ -134,6 +135,12 @@ const LIMIT_PATTERNS: { kind: LimitKind; re: RegExp; opensLine?: true; claudeOnl
   // The claude CLI's line for the same fact, MEASURED 2026-10-17: `claude -p --model
   // claude-nonexistent-9` exits 1 with it as its whole stdout.
   { kind: 'gone', re: /There(?:'|’)s an issue with the selected model\b/, opensLine: true },
+  // AN ACCOUNT THE PROVIDER WILL NOT SERVE — billing, not budget. MEASURED 2026-11-06 22:00-22:40:
+  // claude:personal answered every call with `Claude Code can't use your Claude subscription,
+  // usually because a payment is past due` (exit 1); unread, 34 tasks were parked in 40 minutes.
+  // No reset is named, so it holds LIMIT_WAIT_UNKNOWN_MS and is re-probed.
+  { kind: 'account', re: /Claude Code can(?:'|’)?t use your Claude subscription\b/, opensLine: true, claudeOnly: true },
+  { kind: 'account', re: /\bCredit balance is too low\b/, opensLine: true, claudeOnly: true },
 ];
 
 /** `resets_at` as the API reports it: unix seconds (or ms, which is why the width is measured). */
