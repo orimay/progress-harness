@@ -278,6 +278,7 @@ describe('the case file and the judge’s own command line', () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
       expect(prompt).toContain('No builds, no tests');
+      expect(prompt).not.toMatch(/`(tsc|npm test|vitest)`/);
       expect(prompt).toContain('write output into tree worker uses');
       expect(prompt).toContain('Rule "release", exact command');
       expect(prompt).not.toContain('run the check it was supposed to make pass');

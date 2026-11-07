@@ -6,22 +6,16 @@
 import { accessSync, constants } from 'fs';
 import { join } from 'path';
 import { cwd } from 'process';
+import { type Recipes, SEED } from '../tracker/recipes/seed.ts';
 
-export function resolveExecutable(name: string): null | string {
+export function resolveExecutable(name: string, r: Recipes = SEED): null | string {
   const candidates: string[] = [];
   const pathEnv = (process.env.PATH ?? '').split(':').filter(Boolean);
   for (const dir of pathEnv) candidates.push(join(dir, name));
 
   const home = process.env.HOME;
   if (home) {
-    candidates.push(
-      join(home, '.opencode', 'bin', name),
-      join(home, '.local', 'bin', name),
-      join(home, '.bun', 'bin', name),
-      join(home, '.npm-global', 'bin', name),
-      join(home, 'bin', name),
-      join(home, '.opencode', 'node_modules', '.bin', name),
-    );
+    for (const dir of r.homeBinDirs) candidates.push(join(home, dir, name));
   }
   // Conventional multi-user locations (e.g. Homebrew on Apple Silicon).
   candidates.push(join('/opt/homebrew', 'bin', name), join('/usr/local', 'bin', name));

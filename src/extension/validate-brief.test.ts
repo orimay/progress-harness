@@ -27,7 +27,7 @@ describe('the validate brief', () => {
   });
 
   it('forbids the build that syncs the installed extension', () => {
-    expect(validateTail).toContain('never run `npm run build` in progress-harness');
+    expect(validateTail).toContain('noInstallBuildRule(),');
   });
 
   it('allows "flake" only with a logged [finding] reason', () => {

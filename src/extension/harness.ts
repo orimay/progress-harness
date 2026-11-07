@@ -42,6 +42,7 @@ import type { SessionLimit } from './session-limit.ts';
  * spawn/hold/release across lanes. Residency caps and budgets all live in the shared gate.
  */
 import { runGuide } from './guide.ts';
+import { type Recipes, SEED } from '../tracker/recipes/seed.ts';
 import { stoppedDirtyEntry } from './stopped-dirty.ts';
 import { planSession } from './worker-sessions.ts';
 import { validatorResumePart } from './validator-resume.ts';
@@ -696,6 +697,11 @@ export function folderLine(root: string): string {
  * worker's own subject (triage: its message, else the triage page). Undefined for a task worker with
  * no task: that worker must not be spawned.
  */
+/** Validator line forbidding the folder's install-build; command text comes from recipe data. */
+export function noInstallBuildRule(r: Recipes = SEED): string {
+  return `NO BUILD THAT INSTALLS: never run \`${r.installBuild}\` in progress-harness (it syncs installed extension the user runs) — refused for validators. Read, test, typecheck only. Criterion says bundle rebuilt? \`test ~/.vscode/extensions/local.progress-harness-0.1.0/dist/<file> -nt <changed src file>\` in "check" proves it.`;
+}
+
 export function startFromPart(
   next: string,
   role: 'task' | 'triage',
@@ -1128,7 +1134,7 @@ async function briefText(
           // Same analysis: a validator ran `npm run build`, which copies the bundle into the
           // installed extension — a side effect on the user's live tool. `sync-installed.mjs`
           // refuses under HARNESS_WORKER=validate; this line saves the round trip.
-          'NO BUILD THAT INSTALLS: never run `npm run build` in progress-harness (it syncs installed extension the user runs) — refused for validators. Read, test, typecheck only. Criterion says bundle rebuilt? `test ~/.vscode/extensions/local.progress-harness-0.1.0/dist/<file> -nt <changed src file>` in "check" proves it.',
+          noInstallBuildRule(),
           // Same analysis: a validator saw a test fail, could not reproduce it, and passed calling
           // it "a flake". `complete` on a validating task refuses that word without a logged reason.
           'Test failed, then passed on re-run? Not a pass by itself. Call it flake ONLY with reason logged first — {"page":"progress","task":"<id>","text":"[finding] flake: <test> — <why not this task: fails on parent commit too / N re-runs, which failed>"}. Cannot say why = reject.',

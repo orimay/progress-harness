@@ -56,6 +56,10 @@ export interface Recipes {
   cliTools: string[];
   /** Project-root marker files, by tier: the first tier that finds one walking up wins. */
   rootMarkers: string[][];
+  /** Command that builds this folder AND installs the result where the user runs it. Validators never run it. */
+  installBuild: string;
+  /** Home-relative bin folders searched for an executable after PATH. */
+  homeBinDirs: string[];
 }
 
 export const SEED: Recipes = {
@@ -109,4 +113,6 @@ export const SEED: Recipes = {
   testSubcommandRunners: ['bun', 'vp'],
   cliTools: ['npm', 'pnpm', 'yarn', 'npx', 'bun', 'vp', 'vpx', 'vpr', 'tsc', 'git', 'grep', 'node', 'python3?', 'curl'],
   rootMarkers: [['pnpm-workspace.yaml'], ['.git']],
+  installBuild: 'npm run build',
+  homeBinDirs: ['.opencode/bin', '.local/bin', '.bun/bin', '.npm-global/bin', 'bin', '.opencode/node_modules/.bin'],
 };
