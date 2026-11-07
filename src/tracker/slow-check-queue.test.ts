@@ -40,7 +40,7 @@ function git(root: string, ...args: string[]): void {
 function folder(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-slow-check-')));
   git(root, 'init');
-  writeFileSync(join(root, 'slowtool.sh'), 'echo run >> "$HOME_MARK.count"\nsleep 1.5\npwd > "$HOME_MARK"\necho tool-said-no-ready\ntest -f ready\n');
+  writeFileSync(join(root, 'slowtool.sh'), 'echo run >> "$HOME_MARK.count"\nwhile [ -f "$HOME_MARK.hold" ]; do sleep 0.1; done\nsleep 1.5\npwd > "$HOME_MARK"\necho tool-said-no-ready\ntest -f ready\n');
   git(root, 'add', '.');
   git(root, 'commit', '-m', 'tool');
   return root;
@@ -191,6 +191,8 @@ describe('slow check queued on pinned snapshot', () => {
     writeFileSync(join(root, 'ready'), '');
     git(root, 'add', '.');
     git(root, 'commit', '-m', 'ready again');
+    // Held until killed, so a starved machine cannot let it finish first.
+    writeFileSync(`${process.env.HOME_MARK}.hold`, '');
     expect((await complete(db, task)).out).toContain('queued on pinned snapshot');
     // Harness restart: the run is killed before it reports.
     const pinned = join(root, '.guide');
@@ -207,6 +209,7 @@ describe('slow check queued on pinned snapshot', () => {
         process.kill(pid, 'SIGKILL');
       }
     }
+    rmSync(`${process.env.HOME_MARK}.hold`);
     await new Promise(r => setTimeout(r, 300));
     expect(await judgeUntil(db, async () => (await getTask(db, task.id))?.state === 'validating')).toBe(true);
     expect(seen).toContain('running: run was lost (process gone), started again');

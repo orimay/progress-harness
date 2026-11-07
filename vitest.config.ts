@@ -37,7 +37,8 @@ export default defineConfig({
     // Default is one fork per core; two suites at once (worker + validator) then oversubscribe the
     // CPU until a 2s file hits the 30s timeout and new forks time out starting. Half the cores
     // keeps a single run fast and two parallel runs inside the machine.
-    maxWorkers: '50%',
+    // Under heavy load forks can miss vitest's fixed 60s start timeout; fewer forks start faster.
+    maxWorkers: scale >= 4 ? '25%' : '50%',
     testTimeout: 30_000 * scale,
     hookTimeout: 60_000 * scale,
   },
