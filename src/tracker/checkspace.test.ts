@@ -404,7 +404,7 @@ describe('a copy that is still being made', () => {
     const dir = join(realpathSync(root), '.guide', 'checkspace', 'a');
     mkdirSync(dir, { recursive: true });
     warmInBackground(realpathSync(root), dir);
-    const until = Date.now() + 10_000;
+    const until = Date.now() + slow(10_000);
     while (existsSync(`${dir}.warming`) && Date.now() < until)
       await new Promise(done => setTimeout(done, 50));
     expect(existsSync(`${dir}.warm`)).toBe(true);
