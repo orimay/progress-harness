@@ -13,7 +13,15 @@ import type {
   TopicRecord,
 } from './db/schema.ts';
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
-import { runCheckSomewhere, useRecipes } from './checkspace.ts';
+import {
+  isSlowCheck,
+  pinnedResult,
+  queueSlowCheck,
+  recordCheckDuration,
+  runCheckSomewhere,
+  SLOW_CHECK_CONDITION,
+  useRecipes,
+} from './checkspace.ts';
 import { loadRecipes } from './recipes/store.ts';
 import { runLearnPage, runRecipePage } from './recipes/pages.ts';
 import { CLI } from './cli-env.ts';
@@ -7976,7 +7984,27 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // of the tree, so a worker editing the real one cannot turn its own half-finished state into a
   // red that means nothing; a check that reaches outside (docker, a port, a database) runs in the
   // tree itself, because a container is bound to the real paths and there is only one port.
-  const result = assembledRun ?? runCheckSomewhere(state.check, root, state.timeoutMs);
+  // A check learnt SLOW runs off the lane, on a pinned snapshot of this exact tree — see
+  // checkspace.ts. The task waits deferred; a re-sent complete on the same tree takes the result.
+  const pinFootprint = assembledRun ? null : treeFootprint(root);
+  const pinned = pinFootprint ? pinnedResult(root, state.check, formatFootprint(pinFootprint)) : null;
+  if (!assembledRun && !pinned && pinFootprint && task.state === 'in_progress' && isSlowCheck(root, state.check)) {
+    const waitsOn = queueSlowCheck(root, state.check, formatFootprint(pinFootprint));
+    if (waitsOn) {
+      await deferTask(db, task.id, {
+        on: `${SLOW_CHECK_CONDITION}${waitsOn}`,
+        reason: `slow check queued on pinned snapshot of tree: ${state.check}`,
+        next: 're-send same complete without changing files; it takes the snapshot result',
+      });
+      console.log(`⏳ ${sid}: check is slow by its history — queued on pinned snapshot of tree, not run inline.`);
+      console.log('Task deferred until it finishes, then served again: re-send same complete, no file changes, to take its result.');
+      console.log('RETURN NOW. Lane is free for another task.');
+      return 0;
+    }
+  }
+  const startedAt = Date.now();
+  const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root, state.timeoutMs);
+  if (!assembledRun && !pinned) recordCheckDuration(root, state.check, Date.now() - startedAt);
   if (!result.ok) {
     console.log(stepLine({ ...acEcho, evidence: state.evidence }));
     console.log('');

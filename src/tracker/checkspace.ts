@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from '../shared/low-priority.ts';
+import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   closeSync,
   existsSync,
   lstatSync,
@@ -15,8 +17,9 @@ import {
 } from 'node:fs';
 import { basename, delimiter, join, relative } from 'node:path';
 import { stampGuideIgnore } from './db/guide-dir.ts';
+import { setConditionCleared } from './db/tasks.ts';
 import { holdExclusive } from './exclusive.ts';
-import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck } from './gate.ts';
+import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck, unreportedTestRun } from './gate.ts';
 import { type Marker, type Recipes, SEED } from './recipes/seed.ts';
 import { safeMode } from './recipes/store.ts';
 
@@ -671,3 +674,127 @@ export function runCheckSomewhere(
 export function clearCheckspace(root: string): void {
   rmSync(spaceRoot(root), { recursive: true, force: true });
 }
+
+/**
+ * SLOW CHECKS — LEARNT FROM HISTORY, RUN OFF THE LANE.
+ *
+ * Every check's last duration is kept per command. One whose last run took at least the slow
+ * threshold is not run inline again: `complete` pins a fresh file-for-file copy of the tree as it
+ * stands, runs the check there in a detached process, and defers the task until the result lands —
+ * so the lane serves another task meanwhile. The copy is pinned (its own folder, never synced
+ * again), so edits made by whoever takes the lane next cannot reach the run. The result is keyed by
+ * command AND tree footprint: a re-sent `complete` reuses it only for the very tree it judged.
+ */
+const DEFAULT_SLOW_CHECK_MS = 120_000;
+function slowCheckMs(): number {
+  const env = Number(process.env.GUIDE_SLOW_CHECK_MS);
+  return Number.isFinite(env) && env > 0 ? env : DEFAULT_SLOW_CHECK_MS;
+}
+
+function durationsFile(root: string): string {
+  return join(spaceRoot(root), 'durations.json');
+}
+
+function readDurations(root: string): Record<string, number> {
+  try {
+    return JSON.parse(readFileSync(durationsFile(root), 'utf8')) as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+/** Remember how long this command took. Lost memory costs one inline run, never a verdict. */
+export function recordCheckDuration(root: string, cmd: string, ms: number): void {
+  try {
+    makeSpaceRoot(root);
+    writeFileSync(durationsFile(root), JSON.stringify({ ...readDurations(root), [cmd.trim()]: ms }));
+  } catch {
+    // See above.
+  }
+}
+
+/** Did this command's last run take the slow threshold or longer? */
+export function isSlowCheck(root: string, cmd: string): boolean {
+  return (readDurations(root)[cmd.trim()] ?? 0) >= slowCheckMs();
+}
+
+/** The deferral condition a queued check holds its task on. */
+export const SLOW_CHECK_CONDITION = 'check:';
+setConditionCleared(on => on.startsWith(SLOW_CHECK_CONDITION) && existsSync(on.slice(SLOW_CHECK_CONDITION.length)));
+
+function pinnedDir(root: string, cmd: string, footprint: string): string {
+  const key = createHash('sha256').update(`${cmd.trim()}\0${footprint}`).digest('hex').slice(0, 16);
+  return join(spaceRoot(root), 'pinned', key);
+}
+
+/** The finished run for this command on this exact tree, or null when none has landed. */
+export function pinnedResult(root: string, cmd: string, footprint: string): CheckRun | null {
+  const dir = pinnedDir(root, cmd, footprint);
+  try {
+    const r = JSON.parse(readFileSync(`${dir}.result.json`, 'utf8')) as { exitCode: number; ms: number; output: string };
+    recordCheckDuration(root, cmd, r.ms);
+    const output = r.output.trim();
+    const unreported = r.exitCode === 0 ? unreportedTestRun(cmd, output) : undefined;
+    return {
+      ok: r.exitCode === 0 && unreported === undefined,
+      exitCode: r.exitCode,
+      output,
+      timedOut: false,
+      unreported,
+      cwd: dir,
+      place: 'copy',
+      why: 'in pinned snapshot of tree, queued as slow check',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pin a copy of the tree and start the check there, detached. Returns the result file the task
+ * waits on, or null when no copy could be made — the caller then runs the check inline.
+ */
+export function queueSlowCheck(root: string, cmd: string, footprint: string): null | string {
+  if (safeMode()) return null;
+  const dir = pinnedDir(root, cmd, footprint);
+  const result = `${dir}.result.json`;
+  if (existsSync(`${dir}.running`)) return result;
+  makeSpaceRoot(root);
+  const found = syncCopy(root, dir, PIN_BUDGET_MS);
+  if (!found || generateFolders(root, dir, found)) {
+    rmSync(dir, { recursive: true, force: true });
+    return null;
+  }
+  writeFileSync(`${dir}.running`, '');
+  const script = [
+    "const { spawnSync } = require('node:child_process');",
+    "const fs = require('node:fs');",
+    'const [dir, result, cmd] = process.argv.slice(1);',
+    'const t = Date.now();',
+    "const r = spawnSync(cmd, { shell: true, cwd: dir, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });",
+    "const out = { exitCode: r.status ?? 1, ms: Date.now() - t, output: (r.stdout ?? '') + (r.stderr ?? '') };",
+    "fs.writeFileSync(result + '.tmp', JSON.stringify(out));",
+    "fs.renameSync(result + '.tmp', result);",
+    "fs.rmSync(dir + '.running', { force: true });",
+    'fs.rmSync(dir, { recursive: true, force: true });',
+  ].join('\n');
+  const child = spawn(process.execPath, ['-e', script, dir, result, cmd], {
+    cwd: dir,
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  // The harness ends every process a run started; this one is the task's own wait, so it is kept.
+  const keep = process.env.GUIDE_KEEP_FILE;
+  if (keep && child.pid) {
+    try {
+      appendFileSync(keep, `${child.pid}\n`);
+    } catch {
+      // Killed at run end, the result never lands; the next complete queues it again.
+    }
+  }
+  return result;
+}
+
+/** A full first copy of a large tree, generously. */
+const PIN_BUDGET_MS = 300_000;

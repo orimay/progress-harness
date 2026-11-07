@@ -1669,9 +1669,19 @@ function isDescendant(ref: RecordId<'task'>, task: TaskRecord, byId?: Map<string
   return false;
 }
 
+/**
+ * Conditions this process can see cleared on its own, without the host. Node-side code registers
+ * one (checkspace.ts: a queued slow check's result file has landed); the webview never does, so
+ * there every condition stands until the host clears it.
+ */
+let conditionCleared: (on: string) => boolean = () => false;
+export function setConditionCleared(fn: (on: string) => boolean): void {
+  conditionCleared = fn;
+}
+
 /** Deferred by the `defer` page and not yet due: a condition still standing, or a time not reached. */
 export function isDeferred(task: TaskRecord, now = Date.now()): boolean {
-  if (task.deferred_on) return true;
+  if (task.deferred_on) return !conditionCleared(task.deferred_on);
   return task.deferred_until !== undefined && msOf(task.deferred_until) > now;
 }
 
