@@ -42,6 +42,7 @@ async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
     if (cond()) return;
     await settle(25);
   }
+  throw new Error(`until: condition still false after ${ms}ms`);
 }
 
 let db: Surreal;
@@ -418,7 +419,8 @@ describe('triage supervisor — "Being triaged" counts only a checkout a worker 
     });
     sup.start();
 
-    await until(() => sup.state() === TriageState.idle && countDuringRun !== -1);
+    // Unprocessed, it is served once more, then rests: the lane ends supervised, never idle.
+    await until(() => sup.state() === TriageState.supervised && countDuringRun !== -1);
     expect(countDuringRun).toBe(1);
     expect(await countTriagingMessages(db)).toBe(0);
     const [row] = (await listUnprocessedMessages(db)).filter(m => String(m.id) === String(left.id));
