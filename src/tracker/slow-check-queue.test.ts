@@ -1,6 +1,6 @@
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +9,7 @@ import { ArgvKind } from './argv.ts';
 import { createMemDb } from './db/engine.ts';
 import { getTask, insertTask, nextLeaf } from './db/tasks.ts';
 import { shortId } from './display.ts';
-import { runStep } from './step.ts';
+import { judgeSlowChecks, runStep } from './step.ts';
 
 /**
  * A check learnt slow from its history is queued on a pinned snapshot of the tree: the task waits
@@ -38,7 +38,7 @@ function git(root: string, ...args: string[]): void {
 function folder(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-slow-check-')));
   git(root, 'init');
-  writeFileSync(join(root, 'slowtool.sh'), 'sleep 1.5\npwd > "$HOME_MARK"\ntest -f ready\n');
+  writeFileSync(join(root, 'slowtool.sh'), 'echo run >> "$HOME_MARK.count"\nsleep 1.5\npwd > "$HOME_MARK"\necho tool-said-no-ready\ntest -f ready\n');
   git(root, 'add', '.');
   git(root, 'commit', '-m', 'tool');
   return root;
@@ -52,6 +52,17 @@ const complete = (db: Surreal, task: TaskRecord) =>
     check: CHECK,
     acChecks: [{ ac: 1, checked: CHECK, result: 'exited 0 after sleeping, ready file found' }],
   });
+
+async function judgeUntil(db: Surreal, cond: () => Promise<boolean>): Promise<boolean> {
+  for (let i = 0; i < 200; i++) {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await judgeSlowChecks(db);
+    log.mockRestore();
+    if (await cond()) return true;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return false;
+}
 
 async function waitFor(cond: () => boolean, ms: number): Promise<boolean> {
   for (const end = Date.now() + ms; Date.now() < end; ) {
@@ -110,22 +121,69 @@ describe('slow check queued on pinned snapshot', () => {
     expect(await waitFor(() => existsSync(mark), 15_000)).toBe(true);
     expect(execFileSync('cat', [mark], { encoding: 'utf8' }).trim()).not.toBe(root);
 
-    // Result landed: the task is served again, and re-sent complete takes it without re-running.
-    expect(
-      await waitFor(() => false, 0) ||
-        (await (async () => {
-          for (let i = 0; i < 150; i++) {
-            const served = await nextLeaf(db, t => t.id.toString() === other.id.toString());
-            if (served) return shortId(served.id) === shortId(slow.id);
-            await new Promise(r => setTimeout(r, 100));
-          }
-          return false;
-        })()),
-    ).toBe(true);
-    await step(db, { page: 'start', task: shortId(slow.id) });
-    const done = await complete(db, slow);
-    expect(done.out).not.toContain('NOT completed');
-    expect((await getTask(db, slow.id))?.state).toBe('validating');
+    // The harness judges the landed result: the task completes with no worker re-sending.
+    expect(await judgeUntil(db, async () => (await getTask(db, slow.id))?.state === 'validating')).toBe(true);
+  }, 60_000);
+
+  async function queueFailing(): Promise<TaskRecord> {
+    const task = await insertTask(db, { title: 'red', summary: 'red', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
+    await step(db, { page: 'start', task: shortId(task.id) });
+    expect((await complete(db, task)).out).toContain('NOT completed'); // inline, teaches duration
+    expect((await complete(db, task)).out).toContain('queued on pinned snapshot');
+    return task;
+  }
+
+  const runs = () => (existsSync(`${mark}.count`) ? readFileSync(`${mark}.count`, 'utf8').trim().split('\n').length : 0);
+
+  it('a check failing twice reopens the task with its output, after exactly one retry', async () => {
+    const task = await queueFailing();
+    const dependent = await insertTask(db, { title: 'dep', summary: 'dep', verify: 'x', acs: ['x'] }, { embedding: ZERO_EMBEDDING });
+    await step(db, { page: 'depends', task: shortId(dependent.id), on: [shortId(task.id)] });
+    // While judging, the task stays deferred and is not served.
+    expect(await nextLeaf(db)).toBeNull();
+    expect(await judgeUntil(db, async () => !(await getTask(db, task.id))?.deferred_on)).toBe(true);
+    const after = (await getTask(db, task.id))!;
+    expect(after.state).not.toBe('validating');
+    expect(after.state).not.toBe('done');
+    const log = (after.work_log ?? []).join('\n');
+    expect(log).toContain('FAILED twice');
+    expect(log).toContain('tool-said-no-ready');
+    expect(runs()).toBe(3); // one inline, two queued
+    expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
+  }, 60_000);
+
+  it('a queued check whose process died is run again by the next judge, and the queue is kept on disk', async () => {
+    writeFileSync(join(root, 'ready'), '');
+    git(root, 'add', '.');
+    git(root, 'commit', '-m', 'ready');
+    const task = await insertTask(db, { title: 'r', summary: 'r', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
+    await step(db, { page: 'start', task: shortId(task.id) });
+    process.env.GUIDE_SLOW_CHECK_MS = '600000';
+    rmSync(join(root, 'ready'));
+    git(root, 'commit', '-am', 'unready');
+    expect((await complete(db, task)).out).toContain('NOT completed');
+    process.env.GUIDE_SLOW_CHECK_MS = '1000';
+    writeFileSync(join(root, 'ready'), '');
+    git(root, 'add', '.');
+    git(root, 'commit', '-m', 'ready again');
+    expect((await complete(db, task)).out).toContain('queued on pinned snapshot');
+    // Harness restart: the run is killed before it reports.
+    const pinned = join(root, '.guide');
+    const running = execFileSync('sh', ['-c', `find "${pinned}" -name '*.running'`], { encoding: 'utf8' })
+      .split('\n')
+      .filter(Boolean)
+      .filter(f => readFileSync(f, 'utf8').trim() !== '');
+    expect(running.length).toBeGreaterThan(0);
+    for (const f of running) {
+      const pid = Number(readFileSync(f, 'utf8'));
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        process.kill(pid, 'SIGKILL');
+      }
+    }
+    await new Promise(r => setTimeout(r, 300));
+    expect(await judgeUntil(db, async () => (await getTask(db, task.id))?.state === 'validating')).toBe(true);
   }, 60_000);
 
   it('a fast check runs inline and the task moves on', async () => {

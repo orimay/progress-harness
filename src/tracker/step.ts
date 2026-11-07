@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
-import { DateTime, type RecordId, type Surreal } from 'surrealdb';
+import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import { type Static, Type } from 'typebox';
 import { Value } from 'typebox/value';
 import type {
@@ -16,7 +16,10 @@ import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
 import {
   isSlowCheck,
   pinnedResult,
+  pendingSlowChecks,
   queueSlowCheck,
+  relaunchSlowCheck,
+  settleSlowCheck,
   recordCheckDuration,
   runCheckSomewhere,
   SLOW_CHECK_CONDITION,
@@ -7989,15 +7992,18 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const pinFootprint = assembledRun ? null : treeFootprint(root);
   const pinned = pinFootprint ? pinnedResult(root, state.check, formatFootprint(pinFootprint)) : null;
   if (!assembledRun && !pinned && pinFootprint && task.state === 'in_progress' && isSlowCheck(root, state.check)) {
-    const waitsOn = queueSlowCheck(root, state.check, formatFootprint(pinFootprint));
+    const waitsOn = queueSlowCheck(root, state.check, formatFootprint(pinFootprint), {
+      task: task.id.toString(),
+      payload: currentRawStep ?? '',
+    });
     if (waitsOn) {
       await deferTask(db, task.id, {
         on: `${SLOW_CHECK_CONDITION}${waitsOn}`,
         reason: `slow check queued on pinned snapshot of tree: ${state.check}`,
-        next: 're-send same complete without changing files; it takes the snapshot result',
+        next: 'nothing: the harness judges it — a pass completes the task, a check failing twice reopens it with the output',
       });
       console.log(`⏳ ${sid}: check is slow by its history — queued on pinned snapshot of tree, not run inline.`);
-      console.log('Task deferred until it finishes, then served again: re-send same complete, no file changes, to take its result.');
+      console.log('Harness judges it: pass completes task, failure is retried once, then reopens task with output attached.');
       console.log('RETURN NOW. Lane is free for another task.');
       return 0;
     }
@@ -17967,6 +17973,66 @@ export let routedAllClear = false;
  * whole wasted round trip. Nothing else in the router may branch on it; `runStep` itself cannot
  * observe the door, which is exactly why the door has to say.
  */
+/** The raw payload of the step being served — what a queued slow check replays once judged. */
+let currentRawStep: string | undefined;
+let judging = false;
+
+/**
+ * THE SLOW-CHECK JUDGE. Runs at every tracker call, so any harness process that reaches the
+ * tracker drives it, and a restart loses nothing: the queue is on disk. A pass replays the stored
+ * complete (it takes the pinned result); a failure is retried once in the same pinned copy; a
+ * second failure reopens the task with the output in its log. A run whose process died is started
+ * again. Until a verdict the task stays deferred, so whatever depends on it stays gated.
+ */
+export async function judgeSlowChecks(db: Surreal): Promise<void> {
+  if (judging) return;
+  judging = true;
+  const saved = currentRawStep;
+  try {
+    const root = stepProjectRoot();
+    for (const p of pendingSlowChecks(root)) {
+      if (p.status === 'running') continue;
+      if (p.status === 'lost') {
+        relaunchSlowCheck(p, false);
+        continue;
+      }
+      if (p.status === 'failed' && p.job.attempts < 2) {
+        relaunchSlowCheck(p, true);
+        continue;
+      }
+      const id = new RecordId('task', p.job.task.replace(/^task:/, ''));
+      const task = await getTask(db, id);
+      if (!task) {
+        settleSlowCheck(p, true);
+        continue;
+      }
+      if (p.status === 'passed') {
+        settleSlowCheck(p, false);
+        await updateTaskFields(db, id, {
+          state: 'in_progress',
+          deferred_until: undefined,
+          deferred_on: undefined,
+          deferred_reason: undefined,
+        });
+        await appendWorkLog(db, id, `[${new Date().toISOString()}] [slow check] passed in pinned snapshot: ${p.job.cmd}`);
+        currentRawStep = p.job.payload;
+        await runStep(db, p.job.payload);
+        continue;
+      }
+      settleSlowCheck(p, true);
+      await resumeTask(db, id, `slow check failed twice in pinned snapshot: ${p.job.cmd}`);
+      await appendWorkLog(
+        db,
+        id,
+        `[${new Date().toISOString()}] [slow check] FAILED twice (exit ${p.run?.exitCode ?? '?'}): ${p.job.cmd}\noutput:\n${clampOutput(p.run?.output ?? '')}`,
+      );
+    }
+  } finally {
+    currentRawStep = saved;
+    judging = false;
+  }
+}
+
 export async function runStep(
   db: Surreal,
   rawArg: string | undefined,
@@ -17974,6 +18040,8 @@ export async function runStep(
 ): Promise<number> {
   routedAllClear = false;
   obstaclePromptPrinted = false;
+  await judgeSlowChecks(db);
+  currentRawStep = rawArg;
   let state: StepState;
   try {
     state = rawArg === undefined || rawArg.trim() === '' ? {} : (JSON.parse(rawArg) as StepState);

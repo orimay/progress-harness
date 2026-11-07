@@ -720,7 +720,8 @@ export function isSlowCheck(root: string, cmd: string): boolean {
 
 /** The deferral condition a queued check holds its task on. */
 export const SLOW_CHECK_CONDITION = 'check:';
-setConditionCleared(on => on.startsWith(SLOW_CHECK_CONDITION) && existsSync(on.slice(SLOW_CHECK_CONDITION.length)));
+// The wait clears only on a final failed verdict (the judge writes it); a pass completes the task.
+setConditionCleared(on => on.startsWith(SLOW_CHECK_CONDITION) && existsSync(`${on.slice(SLOW_CHECK_CONDITION.length)}.verdict`));
 
 function pinnedDir(root: string, cmd: string, footprint: string): string {
   const key = createHash('sha256').update(`${cmd.trim()}\0${footprint}`).digest('hex').slice(0, 16);
@@ -729,7 +730,10 @@ function pinnedDir(root: string, cmd: string, footprint: string): string {
 
 /** The finished run for this command on this exact tree, or null when none has landed. */
 export function pinnedResult(root: string, cmd: string, footprint: string): CheckRun | null {
-  const dir = pinnedDir(root, cmd, footprint);
+  return readRun(root, cmd, pinnedDir(root, cmd, footprint));
+}
+
+function readRun(root: string, cmd: string, dir: string): CheckRun | null {
   try {
     const r = JSON.parse(readFileSync(`${dir}.result.json`, 'utf8')) as { exitCode: number; ms: number; output: string };
     recordCheckDuration(root, cmd, r.ms);
@@ -750,22 +754,33 @@ export function pinnedResult(root: string, cmd: string, footprint: string): Chec
   }
 }
 
-/**
- * Pin a copy of the tree and start the check there, detached. Returns the result file the task
- * waits on, or null when no copy could be made — the caller then runs the check inline.
- */
-export function queueSlowCheck(root: string, cmd: string, footprint: string): null | string {
-  if (safeMode()) return null;
-  const dir = pinnedDir(root, cmd, footprint);
-  const result = `${dir}.result.json`;
-  if (existsSync(`${dir}.running`)) return result;
-  makeSpaceRoot(root);
-  const found = syncCopy(root, dir, PIN_BUDGET_MS);
-  if (!found || generateFolders(root, dir, found)) {
-    rmSync(dir, { recursive: true, force: true });
-    return null;
+/** A queued check, persisted beside its pinned copy so it outlives the process that queued it. */
+export interface SlowCheckJob {
+  task: string;
+  payload: string;
+  cmd: string;
+  attempts: number;
+}
+
+/** What a queued check is doing now, as the judge sees it. */
+export interface PendingSlowCheck {
+  job: SlowCheckJob;
+  dir: string;
+  status: 'failed' | 'lost' | 'passed' | 'running';
+  run: CheckRun | null;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
   }
-  writeFileSync(`${dir}.running`, '');
+}
+
+function launch(dir: string, cmd: string): void {
+  const result = `${dir}.result.json`;
   const script = [
     "const { spawnSync } = require('node:child_process');",
     "const fs = require('node:fs');",
@@ -776,7 +791,6 @@ export function queueSlowCheck(root: string, cmd: string, footprint: string): nu
     "fs.writeFileSync(result + '.tmp', JSON.stringify(out));",
     "fs.renameSync(result + '.tmp', result);",
     "fs.rmSync(dir + '.running', { force: true });",
-    'fs.rmSync(dir, { recursive: true, force: true });',
   ].join('\n');
   const child = spawn(process.execPath, ['-e', script, dir, result, cmd], {
     cwd: dir,
@@ -784,16 +798,92 @@ export function queueSlowCheck(root: string, cmd: string, footprint: string): nu
     stdio: 'ignore',
   });
   child.unref();
+  writeFileSync(`${dir}.running`, String(child.pid ?? ''));
   // The harness ends every process a run started; this one is the task's own wait, so it is kept.
   const keep = process.env.GUIDE_KEEP_FILE;
   if (keep && child.pid) {
     try {
       appendFileSync(keep, `${child.pid}\n`);
     } catch {
-      // Killed at run end, the result never lands; the next complete queues it again.
+      // Killed at run end: the judge sees it lost and starts it again.
     }
   }
+}
+
+/**
+ * Pin a copy of the tree and start the check there, detached. Returns the result file the task
+ * waits on, or null when no copy could be made — the caller then runs the check inline. With a
+ * job, the queue entry is persisted so the judge can finish the task without the worker.
+ */
+export function queueSlowCheck(
+  root: string,
+  cmd: string,
+  footprint: string,
+  job?: { task: string; payload: string },
+): null | string {
+  if (safeMode()) return null;
+  const dir = pinnedDir(root, cmd, footprint);
+  const result = `${dir}.result.json`;
+  if (existsSync(`${dir}.running`)) return result;
+  makeSpaceRoot(root);
+  const found = syncCopy(root, dir, PIN_BUDGET_MS);
+  if (!found || generateFolders(root, dir, found)) {
+    rmSync(dir, { recursive: true, force: true });
+    return null;
+  }
+  rmSync(`${dir}.verdict`, { force: true });
+  if (job) writeFileSync(`${dir}.job.json`, JSON.stringify({ ...job, cmd, attempts: 1 } satisfies SlowCheckJob));
+  launch(dir, cmd);
   return result;
+}
+
+/** Every persisted queued check under this root, with where it stands. */
+export function pendingSlowChecks(root: string): PendingSlowCheck[] {
+  const base = join(spaceRoot(root), 'pinned');
+  let names: string[];
+  try {
+    names = readdirSync(base).filter(n => n.endsWith('.job.json'));
+  } catch {
+    return [];
+  }
+  const out: PendingSlowCheck[] = [];
+  for (const name of names) {
+    const dir = join(base, name.slice(0, -'.job.json'.length));
+    let job: SlowCheckJob;
+    try {
+      job = JSON.parse(readFileSync(`${dir}.job.json`, 'utf8')) as SlowCheckJob;
+    } catch {
+      continue;
+    }
+    const raw = existsSync(`${dir}.result.json`);
+    if (!raw) {
+      let pid = NaN;
+      try {
+        pid = Number(readFileSync(`${dir}.running`, 'utf8'));
+      } catch {
+        // No marker: nothing runs it.
+      }
+      out.push({ job, dir, status: pid > 0 && alive(pid) ? 'running' : 'lost', run: null });
+      continue;
+    }
+    const run = readRun(root, job.cmd, dir);
+    out.push({ job, dir, status: run?.ok ? 'passed' : 'failed', run });
+  }
+  return out;
+}
+
+/** Start a queued check again in its own pinned copy; `retry` counts it as a new attempt. */
+export function relaunchSlowCheck(p: PendingSlowCheck, retry: boolean): void {
+  rmSync(`${p.dir}.result.json`, { force: true });
+  if (retry) writeFileSync(`${p.dir}.job.json`, JSON.stringify({ ...p.job, attempts: p.job.attempts + 1 }));
+  launch(p.dir, p.job.cmd);
+}
+
+/** The judge is done with a queued check: drop its entry and copy; a failure releases the wait. */
+export function settleSlowCheck(p: PendingSlowCheck, failed: boolean): void {
+  rmSync(`${p.dir}.job.json`, { force: true });
+  rmSync(p.dir, { recursive: true, force: true });
+  if (failed) writeFileSync(`${p.dir}.verdict`, 'failed');
 }
 
 /** A full first copy of a large tree, generously. */
