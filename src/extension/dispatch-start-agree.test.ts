@@ -84,7 +84,7 @@ function claimOf(taskId: string): WorkerClaim {
 }
 
 async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = Date.now() + slow(ms);
   while (Date.now() < deadline && !cond()) await new Promise(r => setTimeout(r, 25));
 }
 

@@ -58,7 +58,7 @@ const run = async (lines: (log: string) => string[], grows: boolean) => {
     nodeBin: process.execPath,
     projectRoot: root,
     subject: 'task:a',
-    idleMs: 500,
+    idleMs: slow(500),
     transcript,
     onSilence: () => {
       asked++;

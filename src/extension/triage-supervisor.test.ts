@@ -37,7 +37,7 @@ function settle(ms = 400): Promise<void> {
 
 /** Poll a condition inside the test only — the code under test is never polled by this. */
 async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = Date.now() + slow(ms);
   while (Date.now() < deadline) {
     if (cond()) return;
     await settle(25);

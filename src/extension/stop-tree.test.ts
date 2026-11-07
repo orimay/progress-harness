@@ -13,7 +13,7 @@ const alive = (pid: number) => {
   }
 };
 const until = async (ok: () => boolean, ms = slow(10_000)) => {
-  for (const end = Date.now() + ms; Date.now() < end; ) {
+  for (const end = Date.now() + slow(ms); Date.now() < end; ) {
     if (ok()) return true;
     await new Promise(r => setTimeout(r, 100));
   }

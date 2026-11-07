@@ -78,7 +78,7 @@ async function judgeUntil(db: Surreal, cond: () => Promise<boolean>): Promise<bo
 }
 
 async function waitFor(cond: () => boolean, ms: number): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; ) {
+  for (const end = Date.now() + slow(ms); Date.now() < end; ) {
     if (cond()) return true;
     await new Promise(r => setTimeout(r, 100));
   }

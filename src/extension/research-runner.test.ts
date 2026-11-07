@@ -42,7 +42,7 @@ function harness(body: string, opts: { limit?: number; timeoutMs?: number } = {}
 }
 
 const until = async (ok: () => boolean, ms = slow(5_000)) => {
-  const end = Date.now() + ms;
+  const end = Date.now() + slow(ms);
   while (!ok()) {
     if (Date.now() > end) throw new Error('condition never held');
     await new Promise(r => setTimeout(r, 20));

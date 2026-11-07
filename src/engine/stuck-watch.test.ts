@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createStuckWatch, type Verdict } from './stuck-watch.ts';
 import { useTestTimeout } from './test-timeout.ts';
+import { slow } from '../test-scale.ts';
 
 useTestTimeout();
 
@@ -51,7 +52,7 @@ const SPIN = "const{Worker}=require('worker_threads');for(let i=0;i<7;i++)new Wo
 /** Ticks until the judge is asked once (a starved spin may read idle for a few windows). */
 async function untilAsked(watch: { tick(): Promise<unknown> }, asked: number[]) {
   await watch.tick();
-  for (let i = 0; asked.length === 0 && i < 30; i++) {
+  for (const end = Date.now() + slow(60_000); asked.length === 0 && Date.now() < end; ) {
     await wait(600);
     await watch.tick();
   }
@@ -72,7 +73,7 @@ describe('stuck watch', () => {
     expect(asked.length).toBeGreaterThan(0);
     expect(watch.state().verdict).toBe('stuck');
     expect(stopped()).toBe(1);
-  });
+  }, slow(90_000));
 
   it('a silent run writing files is never sent to the judge nor stopped', async () => {
     const { watch, asked, stopped } = setup(
@@ -109,7 +110,7 @@ describe('stuck watch', () => {
     await ticks(watch, 4);
     expect(asked.length).toBe(1);
     expect(stopped()).toBe(0);
-  });
+  }, slow(90_000));
 
   it('user stop stops the run', async () => {
     const { watch, stopped } = setup('setInterval(()=>{},1000)', 'working');

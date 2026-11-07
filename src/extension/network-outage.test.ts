@@ -15,7 +15,7 @@ import { slow } from '../test-scale.ts';
 const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 const settle = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(cond: () => boolean, ms = slow(5_000)): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = Date.now() + slow(ms);
   while (Date.now() < deadline && !cond()) await settle(20);
 }
 

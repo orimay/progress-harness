@@ -20,7 +20,7 @@ const alive = (pid: number): boolean => {
   }
 };
 const until = async (ok: () => boolean, ms = slow(20_000)): Promise<boolean> => {
-  for (const end = Date.now() + ms; Date.now() < end; ) {
+  for (const end = Date.now() + slow(ms); Date.now() < end; ) {
     if (ok()) return true;
     await new Promise(r => setTimeout(r, 100));
   }

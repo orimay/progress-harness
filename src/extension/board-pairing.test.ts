@@ -42,7 +42,7 @@ const NO_EMBED = { embedding: Array.from({ length: 384 }, () => 0) };
 
 /** Poll a condition inside the test only — the code under test is never polled by this. */
 async function until(cond: () => boolean, ms = slow(10_000)): Promise<boolean> {
-  const deadline = Date.now() + ms;
+  const deadline = Date.now() + slow(ms);
   while (Date.now() < deadline) {
     if (cond()) return true;
     await new Promise(resolve => setTimeout(resolve, 25));

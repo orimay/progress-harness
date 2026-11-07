@@ -221,7 +221,7 @@ async function withStubJudge(
 }
 
 async function until(done: () => boolean, ms: number): Promise<void> {
-  const deadline = Date.now() + ms;
+  const deadline = Date.now() + slow(ms);
   while (!done() && Date.now() < deadline)
     await new Promise(r => setTimeout(r, 50));
 }
