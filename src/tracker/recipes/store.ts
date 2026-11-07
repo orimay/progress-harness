@@ -1,4 +1,6 @@
-import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { RecordId, type Surreal } from 'surrealdb';
 import { type Recipes, SEED } from './seed.ts';
 
@@ -26,6 +28,8 @@ export interface RecipeHead {
   pinned: boolean;
   reason: string;
   source: string;
+  /** Source fingerprint at last verification, null when none was given. */
+  fingerprint?: null | string;
 }
 
 export interface RecipeRevision {
@@ -130,7 +134,7 @@ export async function reviseRecipe(db: Surreal, rev: RecipeRevision): Promise<Re
        IF $auto AND $cur.pinned = true { THROW "recipe-pinned" };
        UPSERT $id CONTENT {
          op: $op, scope: $scope, version: $version, body: $body, uses: $uses,
-         pinned: $cur.pinned ?? false, reason: $reason, source: $source, lastVerified: $cur.lastVerified ?? NONE
+         pinned: $cur.pinned ?? false, reason: $reason, source: $source, lastVerified: $cur.lastVerified ?? NONE, fingerprint: $cur.fingerprint ?? NONE
        };
        CREATE $vid CONTENT {
          op: $op, scope: $scope, version: $version, body: $body, uses: $uses,
@@ -211,12 +215,13 @@ export function safeMode(): boolean {
   return !!v && v !== '0';
 }
 
-export async function loadRecipes(db: Surreal, folder: string): Promise<Recipes> {
+export async function loadRecipes(db: Surreal, folder: string, fingerprint?: string): Promise<Recipes> {
   if (safeMode()) return SEED;
   const out: Record<string, unknown> = { ...SEED };
   for (const op of Object.keys(SEED)) {
     const found = await resolveRecipe(db, op, folder);
-    if (found) out[op] = found.body;
+    // A stale op is skipped: the seed runs until a re-trial stamps the new fingerprint.
+    if (found && !isStale(found, fingerprint)) out[op] = found.body;
   }
   return out as unknown as Recipes;
 }
@@ -234,13 +239,46 @@ export interface RecipeListing extends RecipeHead {
   history: RecipeVersion[];
 }
 
-/** Stamp an op at one scope as verified now (a passed trial or check run). */
-export async function markRecipeVerified(db: Surreal, op: string, scope: string): Promise<boolean> {
+/**
+ * Stamp an op at one scope as verified now (a passed trial or check run), against `fingerprint`
+ * — the source facts it was verified on (see `sourceFingerprint`).
+ */
+export async function markRecipeVerified(
+  db: Surreal,
+  op: string,
+  scope: string,
+  fingerprint?: string,
+): Promise<boolean> {
   await ensureTables(db);
-  const [rows] = await db.query<[unknown[]]>('UPDATE $id SET lastVerified = time::now()', {
-    id: new RecordId('recipe', [scope, op]),
-  });
+  const [rows] = await db.query<[unknown[]]>(
+    'UPDATE $id SET lastVerified = time::now(), fingerprint = $fingerprint',
+    { id: new RecordId('recipe', [scope, op]), fingerprint: fingerprint ?? null },
+  );
   return rows.length > 0;
+}
+
+/** Hash of the facts a recipe rests on: named files under `folder` (missing = empty) and extra strings such as tool versions. */
+export function sourceFingerprint(folder: string, files: string[], extra: string[] = []): string {
+  const h = createHash('sha256');
+  for (const f of files) {
+    let body = '';
+    try {
+      body = readFileSync(join(folder, f), 'utf8');
+    } catch {}
+    h.update(`${f}\0${body}\0`);
+  }
+  for (const e of extra) h.update(`${e}\0`);
+  return h.digest('hex');
+}
+
+function isStale(h: { fingerprint?: null | string }, fingerprint: string | undefined): boolean {
+  return !!fingerprint && !!h.fingerprint && h.fingerprint !== fingerprint;
+}
+
+/** The op was verified against other source facts than `fingerprint`: re-trial before use. */
+export async function recipeStale(db: Surreal, op: string, scope: string, fingerprint: string): Promise<boolean> {
+  const found = await head(db, op, scope);
+  return !!found && isStale(found, fingerprint);
 }
 
 /** Every op stored at the scopes `folder` sees, nearest scope first, ops by name. */

@@ -4,7 +4,7 @@ import { createMemDb } from '../db/engine.ts';
 import { activeRecipes, needsRealTree, useRecipes } from '../checkspace.ts';
 import { SEED } from './seed.ts';
 import { trialRecipe } from './trial.ts';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,6 +15,8 @@ import {
   MACHINE,
   pinRecipe,
   recipeHistory,
+  recipeStale,
+  sourceFingerprint,
   resolveRecipe,
   reviseRecipe,
 } from './store.ts';
@@ -177,5 +179,40 @@ describe('recent auto revisions', () => {
     for (let i = 0; i < 5; i++) {
       expect((await recentAutoRevisions(db, 10)).map(v => v.version)).toEqual([3, 2, 1]);
     }
+  });
+});
+
+describe('staleness', () => {
+  const learned = [{ re: 'faketool', why: 'learned' }];
+  async function trialled(fingerprint: string) {
+    const dir = mkdtempSync(join(tmpdir(), 'stale-'));
+    const rev = { op: 'realTree', scope: '/w', body: learned, expect: 0, reason: 'r', source: 'task:x' };
+    const r = await trialRecipe(db, { rev, folder: dir, probe: ['true'], trusted: false, consent: true, fingerprint });
+    expect(r.adopted).toBe(true);
+  }
+
+  it('fingerprint change flags the recipe stale and loadRecipes falls back to the seed until re-trialled', async () => {
+    await trialled('fp-1');
+    expect(await recipeStale(db, 'realTree', '/w', 'fp-2')).toBe(true);
+    expect((await loadRecipes(db, '/w', 'fp-2')).realTree).toEqual(SEED.realTree);
+    await markRecipeVerified(db, 'realTree', '/w', 'fp-2');
+    expect(await recipeStale(db, 'realTree', '/w', 'fp-2')).toBe(false);
+    expect((await loadRecipes(db, '/w', 'fp-2')).realTree).toEqual(learned);
+  });
+
+  it('unchanged fingerprint is not flagged', async () => {
+    await trialled('fp-1');
+    expect(await recipeStale(db, 'realTree', '/w', 'fp-1')).toBe(false);
+    expect((await loadRecipes(db, '/w', 'fp-1')).realTree).toEqual(learned);
+  });
+
+  it('sourceFingerprint changes with a source file or tool version, not otherwise', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fp-'));
+    writeFileSync(join(dir, 'lock'), 'a');
+    const a = sourceFingerprint(dir, ['lock', 'missing'], ['tool 1']);
+    expect(sourceFingerprint(dir, ['lock', 'missing'], ['tool 1'])).toBe(a);
+    expect(sourceFingerprint(dir, ['lock', 'missing'], ['tool 2'])).not.toBe(a);
+    writeFileSync(join(dir, 'lock'), 'b');
+    expect(sourceFingerprint(dir, ['lock', 'missing'], ['tool 1'])).not.toBe(a);
   });
 });

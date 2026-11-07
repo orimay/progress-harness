@@ -30,6 +30,8 @@ export interface TrialInput {
   trusted: boolean;
   /** User agreed to run an untrusted recipe. */
   consent?: boolean;
+  /** Source fingerprint the trial ran against; stamped on adoption. */
+  fingerprint?: string;
   trialRoot?: string;
 }
 
@@ -111,7 +113,7 @@ export async function trialRecipe(db: Surreal, t: TrialInput): Promise<TrialResu
     const w = await reviseRecipe(db, { ...t.rev, body });
     if ("version" in w) {
       Object.assign(result, { adopted: true, version: w.version });
-      await markRecipeVerified(db, t.rev.op, t.rev.scope);
+      await markRecipeVerified(db, t.rev.op, t.rev.scope, t.fingerprint);
     }
     else result.refused = 'refused' in w ? w.refused : `version conflict: now ${w.conflict.current}`;
   }
