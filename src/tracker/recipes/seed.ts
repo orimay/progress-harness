@@ -52,6 +52,11 @@ export interface Recipes {
   testRunners: string[];
   /** Command basenames that are a test runner only in front of `test`. */
   testSubcommandRunners: string[];
+  /** Command basenames that make a check heavy (tracker/heavy-slot.ts), beside the test runners. */
+  heavyTools: string[];
+  /** Package managers whose `heavySubcommands` make a check heavy. */
+  packageManagers: string[];
+  heavySubcommands: string[];
   /** CLI names whose backticked use in a note is a command the reader can re-run. */
   cliTools: string[];
   /** Project-root marker files, by tier: the first tier that finds one walking up wins. */
@@ -114,6 +119,9 @@ export const SEED: Recipes = {
   generated: [{ folder: '.nuxt', cmd: ['nuxt', 'prepare'], binDir: 'node_modules/.bin' }],
   testRunners: ['vitest'],
   testSubcommandRunners: ['bun', 'vp'],
+  heavyTools: ['tsc', 'vue-tsc', 'playwright', 'jest'],
+  packageManagers: ['npm', 'pnpm', 'yarn', 'bun', 'vp', 'vpx', 'vpr'],
+  heavySubcommands: ['test', 'run', 'build', 'exec', 'x'],
   cliTools: ['npm', 'pnpm', 'yarn', 'npx', 'bun', 'vp', 'vpx', 'vpr', 'tsc', 'git', 'grep', 'node', 'python3?', 'curl'],
   rootMarkers: [['pnpm-workspace.yaml'], ['.git']],
   installBuild: 'npm run build',

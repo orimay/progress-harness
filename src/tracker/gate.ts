@@ -1,6 +1,7 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { spawnSync } from '../shared/low-priority.ts';
 import { activeRecipes } from './checkspace.ts';
+import { isHeavyCheck, takeHeavySlot } from './heavy-slot.ts';
 
 /**
  * Completion gate — the model-proof guardrail (spec direction 2026-07-08, msg g26av6u0:
@@ -242,12 +243,18 @@ export function runCheck(
   cwd: string,
   spawn: CheckSpawn = spawnSync,
 ): CheckResult {
-  const r = spawn(cmd, {
-    shell: true,
-    cwd,
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  const release = isHeavyCheck(cmd) ? takeHeavySlot() : () => {};
+  let r: SpawnSyncReturns<string>;
+  try {
+    r = spawn(cmd, {
+      shell: true,
+      cwd,
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } finally {
+    release();
+  }
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
   const timedOut = r.error !== undefined && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
   const exitCode = timedOut ? 124 : (r.status ?? 1);
