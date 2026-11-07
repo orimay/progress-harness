@@ -15,6 +15,7 @@ import type {
 import { ArgvKind, concatenatedJsonCount, echoReceived } from './argv.ts';
 import { runCheckSomewhere, useRecipes } from './checkspace.ts';
 import { loadRecipes } from './recipes/store.ts';
+import { runLearnPage, runRecipePage } from './recipes/pages.ts';
 import { CLI } from './cli-env.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
@@ -444,6 +445,14 @@ interface StepState {
    * one-line heading sends it and destroys a multi-paragraph body — so revise warns whenever it
    * is used. Prefer `body`. */
   title?: string;
+  /** `recipe` / `learn` only: operation name, new body, version read, trial argv, pin, version to revert to. */
+  op?: string;
+  recipe?: unknown;
+  expect?: number;
+  trial?: string[];
+  pin?: boolean;
+  revert?: number;
+  uses?: string[];
   /** `revise` only: replacement task BODY — the multi-paragraph text every page prints as the
    * task's identity (stored as `TaskRecord.title`). Every OTHER page that writes it does so
    * through `ask`/`template`/`parts`; this is the one deliberate exception, for correcting it
@@ -823,6 +832,13 @@ const StepSchema = Type.Object(
     message: Type.Optional(Type.String()),
     title: Type.Optional(Type.String()),
     body: Type.Optional(Type.String()),
+    op: Type.Optional(Type.String()),
+    recipe: Type.Optional(Type.Unknown()),
+    expect: Type.Optional(Type.Integer({ minimum: 0 })),
+    trial: Type.Optional(Type.Array(Type.String())),
+    pin: Type.Optional(Type.Boolean()),
+    revert: Type.Optional(Type.Integer({ minimum: 1 })),
+    uses: Type.Optional(Type.Array(Type.String())),
     acs: Type.Optional(Type.Array(Type.String())),
     finding: Type.Optional(Type.Boolean()),
     acDrops: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
@@ -1425,6 +1441,8 @@ const PAGE_FIELDS = {
   'moment': ['task', 'at'],
   'lane-rules': ['role'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
+  'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'revert', 'reason', 'uses'],
+  'learn': ['task', 'op', 'recipe', 'trial', 'reason', 'uses'],
   'research': ['task', 'question', 'context', 'skills', 'id', 'answer', 'failed', 'timedOut'],
   'park': ['task', 'text', 'kind'],
   'findings': ['approve', 'dismiss', 'disapprove', 'hold', 'unhold', 'edit', 'text', 'note', 'reason', 'autoaccept', 'policy', 'fromUser'],
@@ -7988,6 +8006,10 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       );
       console.log(longCheckWait('guide step - <<\'JSON\''));
     }
+    console.log(
+      'Failed for TOOL reason (wrong place, missing generated folder, needs real tree), not code? ' +
+        'Teach check how: {"page":"learn"} new op, {"page":"recipe"} fix existing one. {"help":"learn"}.',
+    );
     console.log('Do actual work, then re-send complete with check that passes.');
     return 0;
   }
@@ -16330,6 +16352,24 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z.","files":["src/a.ts:120-260"]}\n' +
     'JSON',
 
+  'recipe':
+    'RECIPES = how and where checks run (which files copied, what runs in real tree, what failure\n' +
+    'means wrong place). Stored per folder, versioned, every write passes trial first.\n' +
+    'READ: {"page":"recipe","op":"<op>"} → current body, version, history.\n' +
+    'REVISE: {"page":"recipe","op":"<op>","recipe":<body>,"expect":<version you read>,"reason":"<why>","trial":["<argv>"]}\n' +
+    '  No "expect" or stale one → refused; read again, decide again.\n' +
+    '  "trial" argv runs in throwaway copy of folder; exit 0 = adopted, else nothing written.\n' +
+    'REVERT: same, "revert":<old version> instead of "recipe".\n' +
+    'PIN: {"page":"recipe","op":"<op>","pin":true|false} — pinned op refuses automatic revision.\n' +
+    'New op, none stored yet → {"page":"learn"}.',
+
+  'learn':
+    'LEARN = record NEW check operation from finding. Use when check failed for TOOL reason, not\n' +
+    'code: copy lacked generated folder, command needs real tree, output means wrong place.\n' +
+    '{"page":"learn","op":"<op>","recipe":<body>,"reason":"<finding it comes from>","trial":["<argv>"]}\n' +
+    'Trial runs in throwaway copy; exit 0 = adopted at this folder, else nothing written.\n' +
+    'Op already stored here → refused; change it with {"page":"recipe"} instead.',
+
   'defer':
     'WAIT WITHOUT WAITING. Task blocked until time (service out of tokens until reset) or until\n' +
     'user acts (account signed out) → defer, return. Never sleep, poll or loop: run holds lane,\n' +
@@ -17056,6 +17096,8 @@ function runHelp(state: StepState): number {
       ['moment', 'Read-only: user rules for task start, progress log, task end (their pages print them)'],
       ['lane-rules', 'Read-only: rules every run of one lane reads alike (harness puts them in its system prompt)'],
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
+      ['recipe', 'Read, revise, pin or revert one check operation (how/where checks run); writes pass a trial first'],
+      ['learn', 'Record NEW check operation from a finding (e.g. check failed for tool reason); passes a trial first'],
       ['research', 'Spawn research run beside your task (only context you hand it), read its answer'],
       ['discovery', 'Log finding'],
       ['delete', 'Remove task + subtree'],
@@ -17782,6 +17824,8 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'moment': runMoment,
   'lane-rules': runLaneRules,
   'defer': runDefer,
+  'recipe': (db: Surreal, st: StepState) => runRecipePage(db, stepProjectRoot(), st),
+  'learn': (db: Surreal, st: StepState) => runLearnPage(db, stepProjectRoot(), st),
   'research': runResearch,
   'ac': runAc,
   'revise': runRevise,
