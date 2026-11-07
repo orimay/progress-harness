@@ -649,6 +649,8 @@ export type WebviewIntentBody =
   /** A new body, adopted only when `probe` (argv run in a copy of the folder) passes its trial.
    *  A failed or refused trial fails the intent with its reason. Answered by `recipes`. */
   | { type: 'editRecipe'; op: string; scope: string; body: unknown; probe: string[] }
+  /** The activity feed wants the latest automatic recipe revisions. Answered by `autoRevisions`. */
+  | { type: 'loadAutoRevisions' }
   /** The user's own words, filed as a guidance message: triage splits them into index entries
    *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. `scope` =
    *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry.
@@ -902,6 +904,8 @@ export type HostMessage =
   | { type: 'guidance'; entries: BoardGuidanceEntry[]; root: string }
   /** Every stored recipe the folder sees, nearest scope first, answering any recipe intent. */
   | { type: 'recipes'; recipes: BoardRecipe[]; root: string }
+  /** Latest automatic recipe revisions, newest first, answering `loadAutoRevisions`. */
+  | { type: 'autoRevisions'; revisions: BoardAutoRevision[]; root: string }
   /**
    * THE SELECTION THE TOGGLE WOULD ATTACH — pushed whenever it changes, and on `boot`. `null` when
    * no text editor holds a non-empty selection.
@@ -1541,6 +1545,18 @@ export interface BoardTask {
  * `finishedTasks` frame the tab asks for, never on the snapshot: the done history grows without
  * bound and the snapshot is re-read on every tracker write.
  */
+/** One automatic recipe revision, as the activity feed shows it. `failed` = a failing check drove it. */
+export interface BoardAutoRevision {
+  op: string;
+  scope: string;
+  version: number;
+  reason: string;
+  source: string;
+  failed: boolean;
+  /** ISO. */
+  at: string;
+}
+
 /** One stored recipe (an operation the checks run), as the Recipes tab shows it. */
 export interface BoardRecipe {
   op: string;
@@ -1769,7 +1785,7 @@ export interface SpawnRecord {
  * WORKERS' own words (the three things the brief asks them to log); `worker`, `lane` and `system`
  * are the host's observations about the run itself.
  */
-export type ActivityKind = 'decision' | 'finding' | 'lane' | 'progress' | 'system' | 'worker';
+export type ActivityKind = 'decision' | 'finding' | 'lane' | 'progress' | 'recipe' | 'system' | 'worker';
 
 /** Who an activity line came from: a worker lane, or the supervisor judging a run. */
 export type ActivityLane = WorkerRole | 'supervisor';
@@ -1792,6 +1808,8 @@ export interface ActivityEvent {
    * task nobody here is working came to look like the lane's current work.
    */
   external?: boolean;
+  /** Painted louder: an automatic recipe revision a failing check drove. */
+  loud?: boolean;
   text: string;
 }
 

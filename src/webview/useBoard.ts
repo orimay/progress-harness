@@ -1366,6 +1366,12 @@ export const ACTIVITY_KIND_COPY: Record<
       'A lane changing what it is doing — taking work, handing a task to the validate lane, or being unable to start a worker.',
     tone: 'done',
   },
+  recipe: {
+    label: 'recipe',
+    title:
+      'An automatic revision of a learned recipe (how a check is run), with the reason it changed. Loud when a failing check drove it.',
+    tone: 'question',
+  },
   system: {
     label: 'harness',
     title:

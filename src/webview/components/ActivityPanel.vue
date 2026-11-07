@@ -1,7 +1,8 @@
 <script setup lang="ts">
   import { tv } from 'tailwind-variants';
   import { STATUS_PILL } from '../status-palette';
-  import { computed, ref } from 'vue';
+  import { computed, onMounted, ref } from 'vue';
+  import { autoRevisionEvents, loadAutoRevisions } from '../auto-revisions';
   import type { ActivityEvent, ActivityKind, ActivityLane } from '../../shared/protocol.ts';
   import { boardReady } from '../boot';
   import { renderMarkdown } from '../md';
@@ -38,6 +39,14 @@
    */
   const props = defineProps<{ events: ActivityEvent[] }>();
 
+  /** The caller's lines plus automatic recipe revisions, newest first. */
+  const allEvents = computed(() =>
+    autoRevisionEvents.value.length
+      ? [...props.events, ...autoRevisionEvents.value].sort((a, b) => b.at.localeCompare(a.at))
+      : props.events,
+  );
+  onMounted(loadAutoRevisions);
+
   /** Kinds the reader has switched OFF. Everything is shown until one is pressed. */
   const muted = ref(new Set<ActivityKind>());
   const toggle = (kind: ActivityKind): void => {
@@ -71,7 +80,7 @@
 
   const lanes = computed(() => {
     const counts = new Map<LaneKey, number>();
-    for (const e of props.events) counts.set(laneOf(e), (counts.get(laneOf(e)) ?? 0) + 1);
+    for (const e of allEvents.value) counts.set(laneOf(e), (counts.get(laneOf(e)) ?? 0) + 1);
     return LANE_ORDER.filter(key => counts.has(key)).map(key => ({
       key,
       count: counts.get(key) ?? 0,
@@ -80,13 +89,13 @@
   });
 
   const visible = computed(() =>
-    props.events.filter(e => !muted.value.has(e.kind) && (lane.value === null || laneOf(e) === lane.value)),
+    allEvents.value.filter(e => !muted.value.has(e.kind) && (lane.value === null || laneOf(e) === lane.value)),
   );
 
   /** One filter chip per kind that is actually present, with how many lines it holds. */
   const kinds = computed(() => {
     const counts = new Map<ActivityKind, number>();
-    for (const e of props.events) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1);
+    for (const e of allEvents.value) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1);
     return [...counts.entries()].map(([kind, count]) => ({
       kind,
       count,
@@ -106,6 +115,7 @@
         'shrink-0 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-mono border border-zinc-700 text-zinc-300 whitespace-nowrap',
       list: 'space-y-2',
       row: 'flex flex-col gap-1 min-w-0 rounded-lg px-2 py-1.5 hover:bg-zinc-950/50',
+      loudRow: 'activity-loud border-l-2 border-amber-500 bg-amber-950/40',
       meta: 'flex items-center gap-2 min-w-0 flex-wrap',
       time: 'shrink-0 font-mono text-[11px] text-zinc-450 tabular-nums',
       pill: 'shrink-0 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium border whitespace-nowrap',
@@ -217,7 +227,7 @@
       <div
         v-for="e in visible"
         :key="e.id"
-        :class="ui.row()"
+        :class="[ui.row(), e.loud && ui.loudRow()]"
         role="listitem"
       >
         <!-- WHO AND WHEN, ON ITS OWN LINE. Stamp, lane and task id used to sit BESIDE the

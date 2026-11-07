@@ -25,6 +25,7 @@
   import { acceptFinishedTasks } from './finished-tasks';
   import { acceptGuidance } from './guidance';
   import { acceptRecipes } from './recipes';
+  import { acceptAutoRevisions } from './auto-revisions';
   import { busySubject } from './in-flight';
   import { acceptLinkedTask } from './linked-task';
   import { activeTab, focusedTaskId, openTab, showFolder, type TabName } from './nav';
@@ -132,6 +133,8 @@
       acceptGuidance(ev.data);
       // The recipes, answering any Recipes tab intent.
       acceptRecipes(ev.data);
+      // Automatic recipe revisions, for the activity feed.
+      acceptAutoRevisions(ev.data);
       // One task a link opened that the snapshot does not carry (done or archived).
       acceptLinkedTask(ev.data);
       // Both board frames go through one door: a whole snapshot, or a patch on top of the last one

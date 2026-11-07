@@ -1,8 +1,9 @@
 import type { Surreal } from 'surrealdb';
-import type { BoardRecipe } from '../shared/protocol.ts';
+import type { BoardAutoRevision, BoardRecipe } from '../shared/protocol.ts';
 import {
   listRecipes,
   pinRecipe,
+  recentAutoRevisions,
   recipeHistory,
   resolveRecipe,
   reviseRecipe,
@@ -27,6 +28,13 @@ export async function readRecipes(db: Surreal, folder: string): Promise<BoardRec
     history: r.history.map(h => ({
       version: h.version, body: h.body, reason: h.reason, source: h.source, auto: h.auto, at: iso(h.at),
     })),
+  }));
+}
+
+/** Latest automatic revisions across all ops, newest first, shaped for the activity feed. */
+export async function readAutoRevisions(db: Surreal): Promise<BoardAutoRevision[]> {
+  return (await recentAutoRevisions(db)).map(r => ({
+    op: r.op, scope: r.scope, version: r.version, reason: r.reason, source: r.source, failed: r.failed, at: iso(r.at),
   }));
 }
 

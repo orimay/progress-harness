@@ -343,7 +343,7 @@ import {
 import { loadHold, readLoad } from './load-gate.ts';
 import { recordedSession } from './worker-sessions.ts';
 import type { Surreal } from 'surrealdb';
-import { editRecipeByTrial, readRecipes, revertRecipeTo, setRecipePin } from './recipes-intent.ts';
+import { editRecipeByTrial, readAutoRevisions, readRecipes, revertRecipeTo, setRecipePin } from './recipes-intent.ts';
 
 /** The single webview board. Only one at a time; reusing a panel avoids a fresh Vue boot each open. */
 let panel: undefined | vscode.WebviewPanel;
@@ -1609,6 +1609,8 @@ async function runIntent(
       return sendGuidance(sender);
     case 'loadRecipes':
       return sendRecipes(sender);
+    case 'loadAutoRevisions':
+      return sendAutoRevisions(sender);
     case 'pinRecipe':
       return recipeChange(sender, `you ${msg.pinned ? 'pinned' : 'unpinned'} recipe ${msg.op}`, db =>
         setRecipePin(db, msg.op, msg.scope, msg.pinned));
@@ -1836,6 +1838,10 @@ async function sendTask(sender: vscode.Webview, taskId: string): Promise<void> {
 async function sendRecipes(sender: vscode.Webview): Promise<void> {
   const root = projectRootDir();
   post(sender, { type: 'recipes', recipes: await readRecipes(await connectGuide(), root), root });
+}
+
+async function sendAutoRevisions(sender: vscode.Webview): Promise<void> {
+  post(sender, { type: 'autoRevisions', revisions: await readAutoRevisions(await connectGuide()), root: projectRootDir() });
 }
 
 /** One recipe write, logged to activity, answered by a fresh `recipes` frame — also when it fails,
