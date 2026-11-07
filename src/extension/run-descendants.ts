@@ -15,7 +15,9 @@
  * lives and dies between two samples is missed, which costs nothing: it is already gone.
  */
 import { execFile } from '../shared/low-priority.ts';
+import { mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
+import { join } from 'path';
 
 /** How often the process table is read while a worker runs. */
 export const DESCENDANT_POLL_MS = 3_000;
@@ -170,6 +172,11 @@ export class RunDescendants {
         queue.push(child.pid);
       }
     }
+  }
+
+  /** Every process seen so far, alive or not. */
+  public seenProcs(): ProcRow[] {
+    return [...this.seen.values()];
   }
 
   /** The seen processes still alive in `rows` (same pid, same start time) that do not outlive the run. */
@@ -333,4 +340,78 @@ export function spareKept(procs: ProcRow[], kept: number[], rows: ProcRow[]): Pr
       }
   }
   return procs.filter(proc => !spared.has(proc.pid));
+}
+
+/**
+ * ── WHAT A DEAD WORKER STARTED, STOPPED AT THE NEXT ACTIVATION ───────────────────────────────────
+ *
+ * The run-end reap lives in the host. A host that dies (window reload, crash) before its worker
+ * ends never reaps, and the worker's orphans — an `npm exec vitest` re-parented to init — ran on.
+ * So each sample is also written to a ledger file per worker, `<dir>/<worker pid>.json`, and the
+ * next activation SIGTERMs, for every ledger whose worker is gone (pid absent, or the pid now
+ * carries another start time), the seen processes still alive with the same pid AND start time.
+ */
+interface RunLedger {
+  worker: { pid: number; started?: string };
+  procs: ProcRow[];
+}
+
+export function runLedgerPath(dir: string, root: number): string {
+  return join(dir, `${root}.json`);
+}
+
+/** Write the worker's seen descendants to its ledger. Advisory: a failed write is ignored. */
+export async function recordRunDescendants(
+  dir: string,
+  root: number,
+  descendants: RunDescendants,
+  rows: ProcRow[],
+): Promise<void> {
+  const ledger: RunLedger = {
+    worker: { pid: root, started: rows.find(row => row.pid === root)?.started },
+    procs: descendants.seenProcs(),
+  };
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(runLedgerPath(dir, root), JSON.stringify(ledger));
+  } catch {
+    /* advisory */
+  }
+}
+
+export async function dropRunLedger(dir: string, root: number): Promise<void> {
+  await rm(runLedgerPath(dir, root), { force: true }).catch(() => undefined);
+}
+
+/** SIGTERM the live leftovers of every ledger whose worker is gone, and drop those ledgers. */
+export async function reapDeadRunLedgers(dir: string): Promise<number[]> {
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const ledgers = names.filter(name => /^\d+\.json$/.test(name));
+  if (!ledgers.length) return [];
+  const rows = await readProcessTable();
+  if (!rows) return [];
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  const stopped: number[] = [];
+  for (const name of ledgers) {
+    const path = join(dir, name);
+    let ledger: RunLedger;
+    try {
+      ledger = JSON.parse(await readFile(path, 'utf8')) as RunLedger;
+    } catch {
+      await rm(path, { force: true }).catch(() => undefined);
+      continue;
+    }
+    const live = byPid.get(ledger.worker.pid);
+    if (live && (ledger.worker.started === undefined || live.started === ledger.worker.started)) continue;
+    const left = ledger.procs.filter(
+      proc =>
+        proc.pid !== process.pid &&
+        proc.pid !== ledger.worker.pid &&
+        sameProc(byPid.get(proc.pid), proc) &&
+        !outlivesRun(proc.command),
+    );
+    stopped.push(...stopLeftovers(left));
+    await rm(path, { force: true }).catch(() => undefined);
+  }
+  return stopped;
 }

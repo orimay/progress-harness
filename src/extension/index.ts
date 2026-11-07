@@ -278,7 +278,7 @@ import { createSnapshotPusher } from './snapshot-pusher.ts';
 import { staleSpawnEnvHold } from './stale-window.ts';
 import { ownTime, startupBegin, startupEnd, startupMark } from './startup-timing.ts';
 import { type ParkRepeat, releaseStrandedTasks } from './stranded-tasks.ts';
-import { reapStrandedScratchDaemons } from './run-descendants.ts';
+import { reapDeadRunLedgers, reapStrandedScratchDaemons } from './run-descendants.ts';
 import {
   descendantsOf,
   type ExitFacts,
@@ -338,6 +338,7 @@ import {
   stopWorkersFor,
   type WorkerClaim,
   workersElsewhere,
+  runLedgerDir,
 } from './worker-registry.ts';
 import { loadHold, readLoad } from './load-gate.ts';
 import { recordedSession } from './worker-sessions.ts';
@@ -1018,6 +1019,10 @@ function activateOwn(context: vscode.ExtensionContext): void {
   // The `ps` behind it runs off the host thread; until the sweep lands no folder's lanes start
   // (`opensRunning` is still false), so none spawns beside a worker it should take over.
   const sweep = processSnapshot([registryPath(), judgeRegistryPath()]);
+  // What a worker that died with its host started: its sampled descendants, from the ledger.
+  void reapDeadRunLedgers(runLedgerDir()).then(pids => {
+    if (pids.length) log(`stopped ${pids.length} process(es) dead workers left running: ${pids.join(', ')}`);
+  });
   void reapStrandedScratchDaemons().then(pids => {
     if (pids.length) log(`stopped ${pids.length} stranded scratch tracker daemon(s): ${pids.join(', ')}`);
   });

@@ -121,6 +121,11 @@ export function hostStateDir(): string {
   return process.env.PROGRESS_HARNESS_STATE_DIR || sharedStateDir();
 }
 
+/** Where each worker's sampled descendants are kept until its reap — see `recordRunDescendants`. */
+export function runLedgerDir(): string {
+  return join(hostStateDir(), 'run-descendants');
+}
+
 /** Where the registry lives — see `hostStateDir()`. */
 export function registryPath(): string {
   return join(hostStateDir(), 'workers.json');

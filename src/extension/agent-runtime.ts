@@ -53,6 +53,8 @@ import {
   parseShellRecords,
   readProcessTable,
   RunDescendants,
+  recordRunDescendants,
+  dropRunLedger,
   SHELLS_FILE,
   type ShellRecord,
   shellGroupLeftovers,
@@ -73,6 +75,7 @@ import {
   releaseWorker,
   signal,
   type WorkerClaim,
+  runLedgerDir,
 } from './worker-registry.ts';
 
 export interface WorkerBrief {
@@ -882,7 +885,9 @@ function watchRun(
     if (!root || sampling) return;
     sampling = readProcessTable()
       .then(rows => {
-        if (rows) descendants.observe(root, rows);
+        if (!rows) return;
+        descendants.observe(root, rows);
+        return recordRunDescendants(runLedgerDir(), root, descendants, rows);
       })
       .finally(() => {
         sampling = undefined;
@@ -917,7 +922,9 @@ function watchRun(
     const kept = await readKept(run.dir);
     if (pid)
       void Promise.resolve(sampling).then(() =>
-        reapLeftovers(pid, descendants, [{ pid, at: run.started }, ...shells], kept),
+        reapLeftovers(pid, descendants, [{ pid, at: run.started }, ...shells], kept).finally(() =>
+          dropRunLedger(runLedgerDir(), pid),
+        ),
       );
     const { stepOut, workedTaskId, footprint } = await readStepLog(stepLog);
     cleanup(run.dir);
