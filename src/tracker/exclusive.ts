@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stampGuideIgnore } from './db/guide-dir.ts';
-import { CHECK_TIMEOUT_MS } from './gate.ts';
 
 /**
  * THE WINDOW A CHECK THAT CANNOT BE ISOLATED GETS.
@@ -33,9 +32,6 @@ export interface ExclusiveHold {
   ageMs: number;
 }
 
-/** A note older than a check could possibly still be running is not a hold, it is litter. */
-const STALE_MS = CHECK_TIMEOUT_MS + 60_000;
-
 function noteFile(root: string): string {
   return join(root, '.guide', 'exclusive-check');
 }
@@ -62,7 +58,7 @@ export function holdExclusive(root: string, cmd: string): () => void {
     try {
       rmSync(file, { force: true });
     } catch {
-      // Left behind, it expires — see STALE_MS and the liveness check below.
+      // Left behind, it expires with its owner — see the liveness check below.
     }
   };
 }
@@ -92,7 +88,8 @@ export function exclusiveHold(root: string, now = Date.now()): ExclusiveHold | n
   const cmd = typeof note.cmd === 'string' ? note.cmd : null;
   if (at === null || pid === null || cmd === null) return null;
   const ageMs = now - at;
-  if (ageMs < 0 || ageMs > STALE_MS) return null;
+  // No age bound: a check has no time cap, so only a dead owner makes the note litter.
+  if (ageMs < 0) return null;
   if (!alive(pid)) return null;
   return { ageMs, cmd, pid };
 }

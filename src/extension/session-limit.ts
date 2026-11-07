@@ -153,7 +153,7 @@ const RESET_RELATIVE = /\bresets?\s+in\s+(\d{1,4})\s*(second|minute|hour)s?\b/i;
  * EACH PROVIDER'S OWN WAY OF NAMING THE WAIT, as its API or CLI prints it into the error:
  *  - `retry-after: 42` (seconds; Anthropic, OpenAI, OpenRouter, any HTTP 429) / `retry-after-ms: 1500`
  *  - `anthropic-ratelimit-tokens-reset: 2026-10-28T12:30:00Z` (Anthropic API, RFC 3339)
- *  - `x-ratelimit-reset-requests: 1m30s` (OpenAI header) / `X-RateLimit-Reset: 1761654600000` (OpenRouter, epoch)
+ *  - `x-ratelimit-reset-requests: 1m30s` (OpenAI header) / `X-RateLimit-Reset: 1761654700000` (OpenRouter, epoch)
  *  - `Please try again in 6m0s` (OpenAI), `try again in 2 hours 5 minutes` (Codex CLI)
  *  - `"retryDelay":"37s"` / `Please retry in 37.5s` (Gemini), `retrying in 7206s` (opencode)
  */

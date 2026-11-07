@@ -295,7 +295,7 @@ import {
 } from './dx-notes.ts';
 import { formatFootprint, freshnessLine, parseFootprint, treeFootprint } from './footprint.ts';
 import { filesNotUnderRoot, normalizeFiles, premiseLines, premiseMoved } from './premise.ts';
-import { CHECK_TIMEOUT_MS, clampOutput, isNoOpCheck } from './gate.ts';
+import { clampOutput, isNoOpCheck } from './gate.ts';
 import { acProof, correctedCheck, READ_EXCEPTIONS, readsWrittenFile, unprovableAcs, workerWrittenFiles } from './skip-validation.ts';
 import { declaresTypecheck, typecheckFailure, uncommittedFiles } from './tree-gate.ts';
 import { parseUserEffect, userEffectStamp } from './user-effect.ts';
@@ -535,16 +535,6 @@ interface StepState {
   parts?: PartDraft[];
   evidence?: string;
   check?: string;
-  /** `complete` only: how long the `check` may run, in ms. Omitted, the check gets
-   * `CHECK_TIMEOUT_MS` — sized against this repo's own whole-package suite, measured (see that
-   * constant), because the 120s default it replaced made an honest whole-suite check
-   * UNREPRESENTABLE: it came back 124/timedOut every time and the gate pushed workers toward a
-   * narrower check than they wanted, the opposite of its purpose. Bounded (1s…10min) so a wedged
-   * check cannot hold the tracker open forever; state it to cap a check LOWER (fail fast) or to
-   * buy the last minute above the default. A suite too slow for even the 10min ceiling — guide-cli's
-   * own now is — does NOT get a bigger number: run it off the clock and point the check at the
-   * captured log instead (`CHECK_TIMEOUT_MS` names the command). */
-  timeoutMs?: number;
   /** RETIRED on `complete` — kept only so the gate can name it and teach the replacement. It was
    * a bulk self-attestation (1-based indices of "fulfilled" ACs) that never said what was checked
    * or what it showed, so echoing `[1,2,3]` was the cheapest passing move. Use `acChecks`. */
@@ -884,7 +874,6 @@ const StepSchema = Type.Object(
     parts: Type.Optional(Type.Array($PartDraft)),
     evidence: Type.Optional(Type.String()),
     check: Type.Optional(Type.String()),
-    timeoutMs: Type.Optional(Type.Integer({ minimum: 1000, maximum: 600_000 })),
     acDecisions: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }))),
     acChecks: Type.Optional(Type.Array($AcCheck)),
     acGaps: Type.Optional(Type.Array($AcGapDraft)),
@@ -1412,7 +1401,6 @@ const PAGE_FIELDS = {
     'task',
     'evidence',
     'check',
-    'timeoutMs',
     'acChecks',
     'acCoverage',
     'acDecisions',
@@ -7513,7 +7501,6 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     page: 'complete',
     task: sid,
     ...(state.evidence ? { evidence: state.evidence } : {}),
-    ...(state.timeoutMs ? { timeoutMs: state.timeoutMs } : {}),
     ...(state.acChecks ? { acChecks: state.acChecks } : {}),
     ...(state.acCoverage ? { acCoverage: state.acCoverage } : {}),
     ...(state.subtreeOwned === undefined ? {} : { subtreeOwned: state.subtreeOwned }),
@@ -7845,7 +7832,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       // to re-send `fixed`. Every entry a command it covers? Run it here; exit 0 takes the verdict.
       let failedRun: ReturnType<typeof runCheckSomewhere> | undefined;
       if (absent.length === unproven.length && !isNoOpCheck(fixed) && unproven.every(v => acProof(v.checked, fixed, true) === undefined)) {
-        const run = runCheckSomewhere(fixed, stepProjectRoot(), state.timeoutMs);
+        const run = runCheckSomewhere(fixed, stepProjectRoot());
         if (run.ok) {
           state.check = fixed;
           assembledRun = run;
@@ -7973,7 +7960,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
     }
-    const typecheck = typecheckFailure(root, CHECK_TIMEOUT_MS);
+    const typecheck = typecheckFailure(root);
     if (typecheck) {
       return promptError(
         { ...acEcho, check: state.check },
@@ -8009,7 +7996,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     }
   }
   const startedAt = Date.now();
-  const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root, state.timeoutMs);
+  const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root);
   if (!assembledRun && !pinned) recordCheckDuration(root, state.check, Date.now() - startedAt);
   if (!result.ok) {
     console.log(stepLine({ ...acEcho, evidence: state.evidence }));
@@ -8032,14 +8019,6 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     if (result.unreported) console.log(`  ${result.unreported}`);
     if (result.output) console.log(`  output:\n${clampOutput(result.output)}`);
     console.log('');
-    // A slow check is not a failed one: say how to buy it more time, or the worker narrows the
-    // check to fit the ceiling and verifies less than it meant to.
-    if (result.timedOut) {
-      console.log(
-        `Check just needs longer? re-send with "timeoutMs": <ms> (${state.timeoutMs ?? CHECK_TIMEOUT_MS} used; max 600000).`,
-      );
-      console.log(longCheckWait('guide step - <<\'JSON\''));
-    }
     console.log(
       'Failed for TOOL reason (wrong place, missing generated folder, needs real tree), not code? ' +
         'Teach check how: {"page":"learn"} new op, {"page":"recipe"} fix existing one. {"help":"learn"}.',
@@ -15787,11 +15766,10 @@ const HELP_TOPICS: Record<string, string> = {
     'path; prefix absolute `cd <dir> && ` when check needs one. It may run in copy of\n' +
     'tree that has NO build output (`dist/`) and nothing gitignored: check that runs\n' +
     'built bundle must name real tree by absolute path.\n' +
-    'Slow check? Default budget is ' +
-    `${CHECK_TIMEOUT_MS}ms and hard ceiling is 600000ms; "timeoutMs": <ms> moves it either\n` +
-    'way inside that. Narrowing check to fit clock verifies less than you meant.\n' +
+    'Slow check? No time cap: check runs until it ends, is judged stuck, or user stops\n' +
+    'it. Never narrow check to fit clock — that verifies less than you meant.\n' +
     `${longCheckWait('guide step - <<\'JSON\'')}\n` +
-    'Suite too slow for even ceiling is NOT reason to check less. Run it YOURSELF,\n' +
+    'Suite too slow to wait on is NOT reason to check less. Or run it YOURSELF,\n' +
     'off clock, keep log, and let check judge log in milliseconds, with\n' +
     "log judge project's CLAUDE.md / AGENTS.md names. That route is only worth anything if\n" +
     'judge refuses two logs that would otherwise pass for whole green run: one that\n' +

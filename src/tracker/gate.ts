@@ -216,32 +216,6 @@ export interface CheckResult {
   unreported?: string;
 }
 
-/** How long a `check` may run when the caller declares no budget of its own. A timeout stays a
- * REFUSAL (see `runCheck`), so this default has to be wide enough for the honest whole-suite check
- * of the package the gate itself lives in — otherwise the cheapest way past the gate is to narrow
- * the check with `-t <filter>` until it fits, i.e. the gate teaches a worker to verify LESS than it
- * ran. Derived from measurement, not taste: the old 120_000 killed exactly that check, because the
- * bun-based fork this tree came from took 261.7s for its whole suite (2026-09-05, 888 tests / 25
- * files) and ~156s for its largest file alone. 540_000 is twice the slowest run measured then,
- * rounded up to the minute, which leaves the 600_000 ceiling `complete` accepts as declarable
- * headroom above it.
- *
- * A budget is the WRONG lever for a suite that outgrows it, and raising the number is not the
- * answer (8mtljl5n0rwrb8h09h6n): that same fork went on to measure 733s (2026-09-20, 1336 tests /
- * 54 files), past even the 600_000 ceiling, so no live whole-suite check could be declared at any
- * budget — and a check able to hold a lane for a quarter of an hour is its own problem anyway. The
- * supported route for a whole-suite gate is to run the suite OFF the clock and have the check
- * judge the captured log in milliseconds:
- *   `scripts/test-strict.sh --verdict-only <log> --full`
- * which refuses a log older than any source file and a log covering fewer files than the suite
- * has, so neither a stale log nor a quietly narrowed run can pass for the whole run.
- *
- * THIS package is not such a suite today: the whole vitest run measured 26.75s on 2026-09-22
- * (1748 tests / 127 files), so its honest whole-suite check fits the default budget many times
- * over. The headroom above stays anyway — the budget serves every project the tracker is run in,
- * not just this one. */
-export const CHECK_TIMEOUT_MS = 540_000;
-
 /** The child-process seam `runCheck` spawns through. It exists so a test can hand `runCheck` a
  * stand-in and observe the DEADLINE it passes down without spending that deadline's wall clock —
  * module-level mocking is NOT available in this package (see `AGENTS.md`, "Mocking convention"):
@@ -255,8 +229,8 @@ export type CheckSpawn = (
 /** Run `cmd` in a shell at `cwd`, capturing exit code + combined output. A non-zero exit means the
  * work is NOT verified and completion must be refused. A TIMEOUT is refused the same way — it is
  * reported as exit 124 with `timedOut` set, because a check that never finished measured nothing —
- * so the budget it runs against (`CHECK_TIMEOUT_MS` unless the caller states one) must admit this
- * repo's own suite; see that constant.
+ * and a deadline is applied only when the caller states one. By default there is none: a check stops
+ * only on a stuck verdict or a user stop.
  *
  * `shell: true` is /bin/sh, deliberately — NOT the user's `$SHELL`. Checks routinely carry an
  * unquoted glob that matches nothing (`grep -rn --include=*.ts foo src`); sh passes such a pattern
@@ -266,7 +240,7 @@ export type CheckSpawn = (
 export function runCheck(
   cmd: string,
   cwd: string,
-  timeoutMs = CHECK_TIMEOUT_MS,
+  timeoutMs: number | undefined = undefined,
   spawn: CheckSpawn = spawnSync,
 ): CheckResult {
   const r = spawn(cmd, {

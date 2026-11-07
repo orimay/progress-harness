@@ -42,7 +42,7 @@ describe('skill and plugin choice', () => {
   });
 
   it('gives opencode shell commands 10 minutes, not its 120s default', () => {
-    expect(opencodeSpawnEnv().OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS).toBe('600000');
+    expect(opencodeSpawnEnv().OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS).toBe(String(10 * 60_000));
   });
 
   it('keeps a claude.ai skill off when it was switched off by its bare name', () => {

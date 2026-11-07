@@ -52,7 +52,7 @@ describe('each provider names its reset its own way', () => {
   });
 
   it('OpenRouter: X-RateLimit-Reset epoch milliseconds', () => {
-    expect(wait('429 Too Many Requests X-RateLimit-Reset: 1761654600000')).toBe(1761654600000);
+    expect(wait('429 Too Many Requests X-RateLimit-Reset: 1761654700000')).toBe(1761654700000);
   });
 
   it('a provider "model unavailable" error that names a retry-after is held to it', () => {

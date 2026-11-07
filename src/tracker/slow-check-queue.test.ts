@@ -182,7 +182,7 @@ describe('slow check queued on pinned snapshot', () => {
     git(root, 'commit', '-m', 'ready');
     const task = await insertTask(db, { title: 'r', summary: 'r', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
     await step(db, { page: 'start', task: shortId(task.id) });
-    process.env.GUIDE_SLOW_CHECK_MS = '600000';
+    process.env.GUIDE_SLOW_CHECK_MS = String(600_000);
     rmSync(join(root, 'ready'));
     git(root, 'commit', '-am', 'unready');
     expect((await complete(db, task)).out).toContain('NOT completed');
@@ -215,7 +215,7 @@ describe('slow check queued on pinned snapshot', () => {
     writeFileSync(join(root, 'ready'), '');
     git(root, 'add', '.');
     git(root, 'commit', '-m', 'ready');
-    process.env.GUIDE_SLOW_CHECK_MS = '600000';
+    process.env.GUIDE_SLOW_CHECK_MS = String(600_000);
     const task = await insertTask(db, { title: 'fast', summary: 'fast', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
     await step(db, { page: 'start', task: shortId(task.id) });
     const again = await complete(db, task);

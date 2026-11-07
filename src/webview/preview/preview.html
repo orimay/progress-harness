@@ -83,7 +83,7 @@
         id: `done${String(i).padStart(2, '0')}xxxxxxxxxxxxx`,
         ask: `Finished piece of work number ${i + 1}, with the words a search can find.`,
         summary: i % 3 === 0 ? `Umbrella task ${i + 1}` : `Finished task ${i + 1}`,
-        completedAt: new Date(Date.parse('2026-09-25T18:00:00.000Z') - i * 9 * 3600000).toISOString(),
+        completedAt: new Date(Date.parse('2026-09-25T18:00:00.000Z') - i * 9 * 3_600_000).toISOString(),
         origin: i % 2 === 0 ? 'user' : 'claude',
         ...(i % 3 === 0 ? {} : { parent: `done${String(i - (i % 3)).padStart(2, '0')}xxxxxxxxxxxxx` }),
       }));
@@ -93,7 +93,7 @@
         id: `arch${String(i).padStart(2, '0')}xxxxxxxxxxxxx`,
         ask: `Archived piece of work number ${i + 1}.`,
         summary: `Archived task ${i + 1}`,
-        completedAt: new Date(Date.parse('2026-09-10T18:00:00.000Z') - i * 24 * 3600000).toISOString(),
+        completedAt: new Date(Date.parse('2026-09-10T18:00:00.000Z') - i * 24 * 3_600_000).toISOString(),
         origin: i % 2 === 0 ? 'user' : 'claude',
         archived: true,
       }));

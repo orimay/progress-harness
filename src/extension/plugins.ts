@@ -132,7 +132,7 @@ export function opencodeSpawnEnv(): Record<string, string> {
   const permission = { external_directory: 'allow', skill: { '*': 'deny' } };
   return {
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ permission, experimental: { continue_loop_on_deny: true } }),
-    OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS: '600000',
+    OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS: String(10 * 60_000),
   };
 }
 

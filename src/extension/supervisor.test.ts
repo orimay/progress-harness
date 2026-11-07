@@ -291,7 +291,7 @@ describe('the case file and the judge’s own command line', () => {
       expect(prompt).toContain('wait on it in Bash calls of at most 4 min');
       expect(prompt).toContain('background job does not outlive run');
       expect(prompt).toContain('cache lives 5 min');
-      expect(prompt).not.toContain('600000');
+      expect(prompt).not.toContain(String(600_000));
       expect(prompt).not.toContain('run_in_background');
     }
   });

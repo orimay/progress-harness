@@ -53,10 +53,10 @@ describe('the exclusive-check window', () => {
     expect(exclusiveHold(r)).toBeNull();
   });
 
-  it('is free when the note is older than any check could still be running', () => {
+  it('stays held past any old cap while its owner lives — checks have no time cap', () => {
     const r = root();
     writeNote(r, { at: Date.now() - 7_200_000, cmd: 'npm test', pid: process.pid });
-    expect(exclusiveHold(r)).toBeNull();
+    expect(exclusiveHold(r)?.cmd).toBe('npm test');
   });
 
   it('is free when the note cannot be read as one — every doubt resolves to "not held"', () => {

@@ -51,7 +51,7 @@ export function declaresTypecheck(folder: string): boolean {
  * Runs the folder's declared typecheck (`declaresTypecheck`) and returns the failure, or `null`
  * when it passes or the folder declares none.
  */
-export function typecheckFailure(folder: string, timeoutMs: number): null | TypecheckFailure {
+export function typecheckFailure(folder: string, timeoutMs?: number): null | TypecheckFailure {
   if (!declaresTypecheck(folder)) return null;
   const r = spawnSync('npm', ['run', '--silent', 'typecheck'], {
     cwd: folder,

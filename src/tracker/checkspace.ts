@@ -12,6 +12,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  writeSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -19,7 +20,7 @@ import { basename, delimiter, join, relative } from 'node:path';
 import { stampGuideIgnore } from './db/guide-dir.ts';
 import { setConditionCleared } from './db/tasks.ts';
 import { holdExclusive } from './exclusive.ts';
-import { CHECK_TIMEOUT_MS, type CheckResult, type CheckSpawn, runCheck, unreportedTestRun } from './gate.ts';
+import { type CheckResult, type CheckSpawn, runCheck, unreportedTestRun } from './gate.ts';
 import { type Marker, type Recipes, SEED } from './recipes/seed.ts';
 import { safeMode } from './recipes/store.ts';
 
@@ -543,8 +544,21 @@ function walkTree(root: string): TreeWalk {
 /** How many copies the pool holds. Two: one lane completing while another validates is the whole
  *  concurrency this harness has, and a third would buy nothing but disk. */
 const POOL = ['a', 'b'];
-/** A lock older than this is not held by anyone — its owner died. Wider than the check ceiling. */
-const STALE_LOCK_MS = CHECK_TIMEOUT_MS + 60_000;
+/** A lock is held while the pid written in it lives. Checks have no time cap, so age says nothing;
+ *  an unreadable or pid-less lock is litter from a crash. */
+function lockOwnerAlive(lock: string): boolean {
+  const text = readFileSync(lock, 'utf8').trim();
+  // Claimed but pid not yet written: the claimer is between `open` and `write`.
+  if (text === '') return Date.now() - statSync(lock).mtimeMs < 5_000;
+  const pid = Number(text);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
 
 /** Take one copy out of the pool, or null when both are busy. `O_EXCL` is the whole mutual
  *  exclusion: creating the lock file IS the claim, and it cannot half-succeed. */
@@ -553,14 +567,15 @@ function claimCopy(root: string): null | { dir: string; lock: string } {
     const dir = join(spaceRoot(root), name);
     const lock = `${dir}.lock`;
     try {
-      const age = Date.now() - statSync(lock).mtimeMs;
-      if (age > STALE_LOCK_MS) rmSync(lock, { force: true });
+      if (!lockOwnerAlive(lock)) rmSync(lock, { force: true });
     } catch {
       // No lock file at all — the copy is free, which is what the claim below finds out.
     }
     try {
       makeSpaceRoot(root);
-      closeSync(openSync(lock, 'wx'));
+      const fd = openSync(lock, 'wx');
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
       return { dir, lock };
     } catch {
       continue;
@@ -589,7 +604,7 @@ export interface CheckRun extends CheckResult {
 export function runCheckSomewhere(
   cmd: string,
   given: string,
-  timeoutMs = CHECK_TIMEOUT_MS,
+  timeoutMs?: number,
   spawn?: CheckSpawn,
 ): CheckRun {
   // THE PATH AS THE SHELL WILL SEE IT. On macOS a tmpdir root arrives as `/var/folders/…` while

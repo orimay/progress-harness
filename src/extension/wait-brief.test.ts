@@ -36,7 +36,7 @@ describe('the task worker brief says what to do instead of sleeping', () => {
     expect(rule).toContain('timeout 240 sh -c "while kill -0 <pid> 2>/dev/null; do sleep 5; done"; tail -5 /tmp/<name>.log');
     expect(rule).toContain('ONE Bash call per slice');
     expect(rule).not.toMatch(/timeout (2[5-9]\d|[3-9]\d\d)\b/);
-    expect(rule).not.toContain('600000');
+    expect(rule).not.toContain(String(600_000));
   });
 
   it('says the harness logs a growing background log, so a slice needs no progress call', () => {
