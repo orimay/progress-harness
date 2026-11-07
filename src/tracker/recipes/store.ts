@@ -327,3 +327,13 @@ export async function recentAutoRevisions(db: Surreal, limit = 20): Promise<Auto
   );
   return rows.map(r => ({ ...r, failed: r.failed ?? false }));
 }
+
+/** The op as stored in other projects (folders `folder` does not see), most recently verified first. */
+export async function recipesElsewhere(db: Surreal, op: string, folder: string): Promise<RecipeHead[]> {
+  await ensureTables(db);
+  const [rows] = await db.query<[RecipeHead[]]>(
+    'SELECT * OMIT id FROM recipe WHERE op = $op AND scope NOT IN $seen ORDER BY lastVerified DESC',
+    { op, seen: scopesOf(folder) },
+  );
+  return rows;
+}

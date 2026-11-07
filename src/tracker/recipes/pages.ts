@@ -1,6 +1,6 @@
 import type { Surreal } from 'surrealdb';
-import { pinRecipe, recipeHistory, resolveRecipe } from './store.ts';
-import { trialRecipe } from './trial.ts';
+import { pinRecipe, recipeHistory, recipesElsewhere, resolveRecipe } from './store.ts';
+import { reuseRecipe, trialRecipe } from './trial.ts';
 
 /**
  * `recipe` and `learn` step pages. Every write goes through a trial in a throwaway copy of the
@@ -17,6 +17,8 @@ export interface RecipePageInput {
   reason?: string;
   uses?: string[];
   task?: string;
+  /** Project folder whose recipe to reuse here (adopted at machine level after a passing trial). */
+  reuse?: string;
 }
 
 const show = (v: unknown) => JSON.stringify(v);
@@ -93,7 +95,20 @@ export async function runRecipePage(db: Surreal, root: string, s: RecipePageInpu
     return write(db, root, s, op, body, s.expect);
   }
 
+  if (s.reuse !== undefined) {
+    if (!Array.isArray(s.trial) || s.trial.length === 0 || !s.trial.every(a => typeof a === 'string'))
+      return refuse('"trial" missing: argv that proves the recipe works here, run in a throwaway copy.', `Send: {"page":"recipe","op":"${op}","reuse":"${s.reuse}","trial":["<argv>"]}`);
+    const r = await reuseRecipe(db, { op, folder: root, probe: s.trial, from: s.reuse });
+    if (r.adopted) {
+      console.log(`✓ recipe "${op}" from ${s.reuse} reused at machine level, version ${r.version} (trial exit 0). A recipe at this folder still overrides it.`);
+      return 0;
+    }
+    return refuse(r.blocked ?? r.refused ?? `trial failed (exit ${r.exitCode ?? 'none'}): nothing written.\n${r.output}`, 'Fix the trial argv, or learn a recipe for this folder.');
+  }
+
   if (!cur) {
+    for (const h of await recipesElsewhere(db, op, root))
+      console.log(`Learned in ${h.scope} (v${h.version}): ${show(h.body)} — reuse: {"page":"recipe","op":"${op}","reuse":"${h.scope}","trial":["<argv>"]}`);
     console.log(`No recipe "${op}" stored for this folder; seed (built-in) applies if it has one.`);
     console.log(`New op from a finding: {"page":"learn","op":"${op}","recipe":<body>,"reason":"<finding>","trial":["<argv>"]}`);
     return 0;

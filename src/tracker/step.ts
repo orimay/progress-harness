@@ -464,6 +464,8 @@ interface StepState {
   trial?: string[];
   pin?: boolean;
   revert?: number;
+  /** `recipe` only: project folder whose recipe to reuse here. */
+  reuse?: string;
   uses?: string[];
   /** `ingest` only: docs link or pasted note, and the recipe proposals read from it. */
   source?: string;
@@ -844,6 +846,7 @@ const StepSchema = Type.Object(
     pin: Type.Optional(Type.Boolean()),
     revert: Type.Optional(Type.Integer({ minimum: 1 })),
     uses: Type.Optional(Type.Array(Type.String())),
+    reuse: Type.Optional(Type.String()),
     source: Type.Optional(Type.String()),
     proposals: Type.Optional(Type.Unknown()),
     acs: Type.Optional(Type.Array(Type.String())),
@@ -1446,7 +1449,7 @@ const PAGE_FIELDS = {
   'moment': ['task', 'at'],
   'lane-rules': ['role'],
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
-  'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'revert', 'reason', 'uses'],
+  'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'revert', 'reason', 'uses', 'reuse'],
   'learn': ['task', 'op', 'recipe', 'trial', 'reason', 'uses'],
   'ingest': ['task', 'source', 'proposals', 'approve', 'dismiss', 'fromUser'],
   'research': ['task', 'question', 'context', 'skills', 'id', 'answer', 'failed', 'timedOut'],
@@ -16377,6 +16380,7 @@ const HELP_TOPICS: Record<string, string> = {
     'READ: {"page":"recipe","op":"<op>"} → current body, version, history.\n' +
     'REVISE: {"page":"recipe","op":"<op>","recipe":<body>,"expect":<version you read>,"reason":"<why>","trial":["<argv>"]}\n' +
     '  No "expect" or stale one → refused; read again, decide again.\n' +
+    'REUSE: op learned in other project → read page lists it; {"page":"recipe","op":"<op>","reuse":"<that folder>","trial":["<argv>"]} trials it here, adopts at machine level. Folder recipe here still wins.\n' +
     '  "trial" argv runs in throwaway copy of folder; exit 0 = adopted, else nothing written.\n' +
     'REVERT: same, "revert":<old version> instead of "recipe".\n' +
     'PIN: {"page":"recipe","op":"<op>","pin":true|false} — pinned op refuses automatic revision.\n' +

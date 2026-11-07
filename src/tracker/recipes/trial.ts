@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Surreal } from 'surrealdb';
-import { markRecipeVerified, type RecipeRevision, reviseRecipe } from './store.ts';
+import { MACHINE, markRecipeVerified, type RecipeRevision, recipesElsewhere, resolveRecipe, reviseRecipe } from './store.ts';
 
 /**
  * RECIPE TRIALS — no new or changed recipe is adopted until it passed a trial.
@@ -164,4 +164,24 @@ export function reapTrials(root = TRIAL_ROOT): number {
     reaped++;
   }
   return reaped;
+}
+
+/**
+ * Offer an op learned in another project to `folder`: trial it in a copy of `folder` and, on
+ * pass, adopt it at machine level. A folder-level recipe still overrides it (nearest first).
+ */
+export async function reuseRecipe(
+  db: Surreal,
+  r: { op: string; folder: string; probe: string[]; from?: string; trialRoot?: string },
+): Promise<TrialResult> {
+  const found = (await recipesElsewhere(db, r.op, r.folder)).find(h => r.from === undefined || h.scope === r.from);
+  if (!found) return { adopted: false, output: '', blocked: `no recipe "${r.op}" in another project to reuse` };
+  const machine = await resolveRecipe(db, r.op, MACHINE);
+  return trialRecipe(db, {
+    rev: {
+      op: r.op, scope: MACHINE, body: found.body, uses: found.uses, expect: machine?.version ?? 0,
+      reason: `reused from ${found.scope} v${found.version}`, source: 'harness',
+    },
+    folder: r.folder, probe: r.probe, trusted: true, trialRoot: r.trialRoot,
+  });
 }
