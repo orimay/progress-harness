@@ -41,7 +41,7 @@ const run = async (lines: (log: string) => string[], grows: boolean) => {
   const stub = join(bin, 'claude');
   const body = grows
     ? ['i=0', 'while [ $i -lt 26 ]; do', `  printf 'test %s of 100\\n %s%% done\\n' $i $i >> ${log}`, '  i=$((i+1))', '  sleep 0.3', 'done']
-    : ['sleep 8'];
+    : [`sleep ${slow(8000) / 1000}`];
   writeFileSync(
     stub,
     ['#!/bin/sh', 'cat > /dev/null', ...lines(log).map(l => `echo '${l}' >> ${transcript}`), ...body].join('\n'),
