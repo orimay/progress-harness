@@ -7,7 +7,7 @@
  * shape of a spin, not of work.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../shared/low-priority.ts';
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 

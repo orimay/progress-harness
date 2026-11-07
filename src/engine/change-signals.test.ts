@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSampler, type SignalSnapshot } from './change-signals.ts';
+import { useTestTimeout } from './test-timeout.ts';
+
+useTestTimeout();
 
 const kids: ChildProcess[] = [];
 const dirs: string[] = [];

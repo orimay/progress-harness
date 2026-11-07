@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createStuckWatch, type Verdict } from './stuck-watch.ts';
+import { useTestTimeout } from './test-timeout.ts';
+
+useTestTimeout();
 
 const kids: ChildProcess[] = [];
 const dirs: string[] = [];
