@@ -10,6 +10,7 @@ import { createMemDb } from './db/engine.ts';
 import { getTask, insertTask, nextLeaf } from './db/tasks.ts';
 import { shortId } from './display.ts';
 import { judgeSlowChecks, runStep } from './step.ts';
+import { slowCheckRows } from './checkspace.ts';
 
 /**
  * A check learnt slow from its history is queued on a pinned snapshot of the tree: the task waits
@@ -53,11 +54,22 @@ const complete = (db: Surreal, task: TaskRecord) =>
     acChecks: [{ ac: 1, checked: CHECK, result: 'exited 0 after sleeping, ready file found' }],
   });
 
+/** Every distinct `state: reason` the board row showed, in order. */
+let seen: string[] = [];
+function look(root: string): void {
+  for (const r of slowCheckRows(root)) {
+    const line = `${r.state}: ${r.reason}`;
+    if (seen.at(-1) !== line) seen.push(line);
+  }
+}
+
 async function judgeUntil(db: Surreal, cond: () => Promise<boolean>): Promise<boolean> {
   for (let i = 0; i < 200; i++) {
+    look(process.env.GUIDE_PROJECT_ROOT!);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await judgeSlowChecks(db);
     log.mockRestore();
+    look(process.env.GUIDE_PROJECT_ROOT!);
     if (await cond()) return true;
     await new Promise(r => setTimeout(r, 100));
   }
@@ -86,6 +98,7 @@ describe('slow check queued on pinned snapshot', () => {
     process.env.HOME_MARK = mark;
     delete process.env.GUIDE_KEEP_FILE;
     ({ db } = await createMemDb());
+    seen = [];
   });
 
   afterEach(async () => {
@@ -123,6 +136,13 @@ describe('slow check queued on pinned snapshot', () => {
 
     // The harness judges the landed result: the task completes with no worker re-sending.
     expect(await judgeUntil(db, async () => (await getTask(db, slow.id))?.state === 'validating')).toBe(true);
+    // The board row: one per check, reason renewed at each decision, verdict kept after settling.
+    expect(seen[0]).toMatch(/^running: marked slow \(last run \d+(\.\d)?s ≥ 1s\), queued on pinned snapshot$/);
+    expect(seen.at(-1)).toMatch(/^passed: passed in pinned snapshot after \d+(\.\d)?s$/);
+    const rows = slowCheckRows(root);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ task: slow.id.toString(), cmd: CHECK, state: 'passed' });
+    expect(Date.parse(rows[0]!.queuedAt)).toBeLessThanOrEqual(Date.parse(rows[0]!.at));
   }, 60_000);
 
   async function queueFailing(): Promise<TaskRecord> {
@@ -149,6 +169,10 @@ describe('slow check queued on pinned snapshot', () => {
     expect(log).toContain('FAILED twice');
     expect(log).toContain('tool-said-no-ready');
     expect(runs()).toBe(3); // one inline, two queued
+    expect(seen.map(l => l.split(':')[0])).toEqual(['running', 'retrying', 'reopened']);
+    expect(seen[1]).toMatch(/^retrying: failed \(exit 1\), retrying once$/);
+    expect(seen[2]).toMatch(/^reopened: failed twice \(exit 1\), task reopened with output$/);
+    expect(slowCheckRows(root)).toHaveLength(1);
     expect(shortId((await nextLeaf(db))!.id)).toBe(shortId(task.id));
   }, 60_000);
 
@@ -184,6 +208,7 @@ describe('slow check queued on pinned snapshot', () => {
     }
     await new Promise(r => setTimeout(r, 300));
     expect(await judgeUntil(db, async () => (await getTask(db, task.id))?.state === 'validating')).toBe(true);
+    expect(seen).toContain('running: run was lost (process gone), started again');
   }, 60_000);
 
   it('a fast check runs inline and the task moves on', async () => {
@@ -196,5 +221,6 @@ describe('slow check queued on pinned snapshot', () => {
     const again = await complete(db, task);
     expect(again.out).not.toContain('queued');
     expect((await getTask(db, task.id))?.state).toBe('validating');
+    expect(slowCheckRows(root)).toEqual([]);
   }, 60_000);
 });

@@ -651,6 +651,8 @@ export type WebviewIntentBody =
   | { type: 'editRecipe'; op: string; scope: string; body: unknown; probe: string[] }
   /** The activity feed wants the latest automatic recipe revisions. Answered by `autoRevisions`. */
   | { type: 'loadAutoRevisions' }
+  /** The board wants every queued slow check (live and lately settled). Answered by `slowChecks`. */
+  | { type: 'loadSlowChecks' }
   /** The user's own words, filed as a guidance message: triage splits them into index entries
    *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. `scope` =
    *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry.
@@ -906,6 +908,8 @@ export type HostMessage =
   | { type: 'recipes'; recipes: BoardRecipe[]; root: string }
   /** Latest automatic recipe revisions, newest first, answering `loadAutoRevisions`. */
   | { type: 'autoRevisions'; revisions: BoardAutoRevision[]; root: string }
+  /** Queued slow checks, oldest first, answering `loadSlowChecks`. */
+  | { type: 'slowChecks'; checks: BoardSlowCheck[]; root: string }
   /**
    * THE SELECTION THE TOGGLE WOULD ATTACH — pushed whenever it changes, and on `boot`. `null` when
    * no text editor holds a non-empty selection.
@@ -1545,6 +1549,20 @@ export interface BoardTask {
  * `finishedTasks` frame the tab asks for, never on the snapshot: the done history grows without
  * bound and the snapshot is re-read on every tracker write.
  */
+/**
+ * One check queued as slow on a pinned snapshot, as its board row shows it. `reason` = one line
+ * on the last decision (marked slow and queued, retried, restarted, passed, reopened).
+ */
+export interface BoardSlowCheck {
+  task: string;
+  cmd: string;
+  state: 'passed' | 'reopened' | 'retrying' | 'running';
+  reason: string;
+  /** ISO: when it was queued; when the last decision was taken (elapsed stops there once settled). */
+  queuedAt: string;
+  at: string;
+}
+
 /** One automatic recipe revision, as the activity feed shows it. `failed` = a failing check drove it. */
 export interface BoardAutoRevision {
   op: string;

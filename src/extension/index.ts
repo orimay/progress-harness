@@ -44,6 +44,7 @@ import {
   describeAttachment,
 } from '../tracker/db/attachments.ts';
 import { openedConnection } from '../tracker/db/daemon.ts';
+import { slowCheckRows } from '../tracker/checkspace.ts';
 import {
   clearStopRequest,
   createGuideDir,
@@ -1611,6 +1612,8 @@ async function runIntent(
       return sendRecipes(sender);
     case 'loadAutoRevisions':
       return sendAutoRevisions(sender);
+    case 'loadSlowChecks':
+      return post(sender, { type: 'slowChecks', checks: slowCheckRows(projectRootDir()), root: projectRootDir() });
     case 'pinRecipe':
       return recipeChange(sender, `you ${msg.pinned ? 'pinned' : 'unpinned'} recipe ${msg.op}`, db =>
         setRecipePin(db, msg.op, msg.scope, msg.pinned));

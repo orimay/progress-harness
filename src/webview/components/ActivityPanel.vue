@@ -3,6 +3,7 @@
   import { STATUS_PILL } from '../status-palette';
   import { computed, onMounted, ref } from 'vue';
   import { autoRevisionEvents, loadAutoRevisions } from '../auto-revisions';
+  import SlowCheckRows from './SlowCheckRows.vue';
   import type { ActivityEvent, ActivityKind, ActivityLane } from '../../shared/protocol.ts';
   import { boardReady } from '../boot';
   import { renderMarkdown } from '../md';
@@ -203,6 +204,8 @@
         clear
       </button>
     </div>
+
+    <SlowCheckRows />
 
     <!-- "Empty" is the normal state of a fresh window — but only once the board has actually read
          one. Before that it is unknown, like every other list. -->

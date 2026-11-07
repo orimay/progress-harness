@@ -760,6 +760,28 @@ export interface SlowCheckJob {
   payload: string;
   cmd: string;
   attempts: number;
+  /** What the board row shows: where it stands and the one-line reason of the last decision. */
+  state: SlowCheckState;
+  reason: string;
+  /** ISO: when it was queued, and when the last decision was taken. */
+  queuedAt: string;
+  at: string;
+}
+
+export type SlowCheckState = 'passed' | 'reopened' | 'retrying' | 'running';
+
+/** One queued check as the board shows it. */
+export type SlowCheckRow = Pick<SlowCheckJob, 'at' | 'cmd' | 'queuedAt' | 'reason' | 'state' | 'task'>;
+
+/** A settled row stays on the board this long, so its verdict is seen. */
+const SETTLED_ROW_MS = 3_600_000;
+
+const secs = (ms: number): string => `${Math.round(ms / 100) / 10}s`;
+
+function decide(dir: string, job: SlowCheckJob, state: SlowCheckState, reason: string): SlowCheckJob {
+  const next = { ...job, state, reason, at: new Date().toISOString() };
+  writeFileSync(`${dir}.job.json`, JSON.stringify(next));
+  return next;
 }
 
 /** What a queued check is doing now, as the judge sees it. */
@@ -832,13 +854,27 @@ export function queueSlowCheck(
     return null;
   }
   rmSync(`${dir}.verdict`, { force: true });
-  if (job) writeFileSync(`${dir}.job.json`, JSON.stringify({ ...job, cmd, attempts: 1 } satisfies SlowCheckJob));
+  if (job) {
+    const now = new Date().toISOString();
+    const last = readDurations(root)[cmd.trim()] ?? 0;
+    writeFileSync(
+      `${dir}.job.json`,
+      JSON.stringify({
+        ...job,
+        cmd,
+        attempts: 1,
+        state: 'running',
+        reason: `marked slow (last run ${secs(last)} ≥ ${secs(slowCheckMs())}), queued on pinned snapshot`,
+        queuedAt: now,
+        at: now,
+      } satisfies SlowCheckJob),
+    );
+  }
   launch(dir, cmd);
   return result;
 }
 
-/** Every persisted queued check under this root, with where it stands. */
-export function pendingSlowChecks(root: string): PendingSlowCheck[] {
+function readJobs(root: string): { dir: string; job: SlowCheckJob }[] {
   const base = join(spaceRoot(root), 'pinned');
   let names: string[];
   try {
@@ -846,15 +882,37 @@ export function pendingSlowChecks(root: string): PendingSlowCheck[] {
   } catch {
     return [];
   }
-  const out: PendingSlowCheck[] = [];
+  const out: { dir: string; job: SlowCheckJob }[] = [];
   for (const name of names) {
     const dir = join(base, name.slice(0, -'.job.json'.length));
-    let job: SlowCheckJob;
     try {
-      job = JSON.parse(readFileSync(`${dir}.job.json`, 'utf8')) as SlowCheckJob;
+      out.push({ dir, job: JSON.parse(readFileSync(`${dir}.job.json`, 'utf8')) as SlowCheckJob });
     } catch {
-      continue;
+      // Half-written or foreign: not a row.
     }
+  }
+  return out;
+}
+
+/** Every queued check the board shows: live ones, and settled ones for an hour after. */
+export function slowCheckRows(root: string): SlowCheckRow[] {
+  const cutoff = Date.now() - SETTLED_ROW_MS;
+  return readJobs(root)
+    .filter(({ dir, job }) => {
+      if (job.state !== 'passed' && job.state !== 'reopened') return true;
+      if (Date.parse(job.at) >= cutoff) return true;
+      rmSync(`${dir}.job.json`, { force: true });
+      return false;
+    })
+    .map(({ job }) => ({ task: job.task, cmd: job.cmd, state: job.state, reason: job.reason, queuedAt: job.queuedAt, at: job.at }))
+    .sort((a, b) => a.queuedAt.localeCompare(b.queuedAt));
+}
+
+/** Every persisted queued check under this root still awaiting a verdict, with where it stands. */
+export function pendingSlowChecks(root: string): PendingSlowCheck[] {
+  const out: PendingSlowCheck[] = [];
+  for (const { dir, job } of readJobs(root)) {
+    if (job.state === 'passed' || job.state === 'reopened') continue;
     const raw = existsSync(`${dir}.result.json`);
     if (!raw) {
       let pid = NaN;
@@ -875,13 +933,20 @@ export function pendingSlowChecks(root: string): PendingSlowCheck[] {
 /** Start a queued check again in its own pinned copy; `retry` counts it as a new attempt. */
 export function relaunchSlowCheck(p: PendingSlowCheck, retry: boolean): void {
   rmSync(`${p.dir}.result.json`, { force: true });
-  if (retry) writeFileSync(`${p.dir}.job.json`, JSON.stringify({ ...p.job, attempts: p.job.attempts + 1 }));
+  if (retry)
+    decide(p.dir, { ...p.job, attempts: p.job.attempts + 1 }, 'retrying', `failed (exit ${p.run?.exitCode ?? '?'}), retrying once`);
+  else decide(p.dir, p.job, 'running', 'run was lost (process gone), started again');
   launch(p.dir, p.job.cmd);
 }
 
-/** The judge is done with a queued check: drop its entry and copy; a failure releases the wait. */
+/**
+ * The judge is done with a queued check: drop its copy, keep its entry as a settled board row
+ * with the verdict's reason; a failure releases the wait.
+ */
 export function settleSlowCheck(p: PendingSlowCheck, failed: boolean): void {
-  rmSync(`${p.dir}.job.json`, { force: true });
+  if (failed)
+    decide(p.dir, p.job, 'reopened', p.run ? `failed twice (exit ${p.run.exitCode}), task reopened with output` : 'task is gone, check dropped');
+  else decide(p.dir, p.job, 'passed', `passed in pinned snapshot after ${secs(Date.now() - Date.parse(p.job.queuedAt))}`);
   rmSync(p.dir, { recursive: true, force: true });
   if (failed) writeFileSync(`${p.dir}.verdict`, 'failed');
 }
