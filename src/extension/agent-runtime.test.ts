@@ -647,7 +647,7 @@ describe('what a worker DID, read from the calls it made', () => {
 
 describe('what a worker started does not outlive its run', () => {
   it('stops a process the worker left running in its own process group', async () => {
-    // A stub `claude` that starts what `playwright-cli open` starts — a daemon leading its OWN
+    // A stub `claude` that starts what `browsebot-cli open` starts — a daemon leading its OWN
     // group, so the worker-group SIGTERM cannot reach it — and then exits normally.
     const dir = mkdtempSync(join(tmpdir(), 'ph-leftover-'));
     const pidFile = join(dir, 'daemon.pid');
@@ -897,7 +897,7 @@ describe('what a worker started does not outlive its run', () => {
   }, 45_000);
 
   it('stops a watch-mode server a Bash call backgrounded and returned from at once', async () => {
-    // MEASURED 2026-10-03: a worker's `vp run storybook &` outlived the run. The Bash-tool shell
+    // MEASURED 2026-10-03: a worker's `vp run storydeck &` outlived the run. The Bash-tool shell
     // exited before the first 3 s sample, so no sample ever saw the server under the worker. The
     // stub runs its tool command the way claude does — through the shell it is handed, as the
     // leader of a new process group — starts `node --watch` in the background, and ends at once.

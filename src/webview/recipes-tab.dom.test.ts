@@ -76,11 +76,11 @@ describe('the Recipes tab', () => {
 
   it('edits through a trial with the probe command', async () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Edit test' }));
-    await fireEvent.update(screen.getByLabelText('Body of test'), '{"argv":["vitest"]}');
+    await fireEvent.update(screen.getByLabelText('Body of test'), '{"argv":["faketest"]}');
     await fireEvent.update(screen.getByLabelText('Trial command for test'), 'npm  run check');
     await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
     expect(last()).toMatchObject({
-      type: 'editRecipe', op: 'test', scope: ROOT, body: { argv: ['vitest'] }, probe: ['npm', 'run', 'check'],
+      type: 'editRecipe', op: 'test', scope: ROOT, body: { argv: ['faketest'] }, probe: ['npm', 'run', 'check'],
     });
   });
 

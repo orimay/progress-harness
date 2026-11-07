@@ -22,7 +22,7 @@ import {
  * `q9ia45k`) and was listed only by `guide attachment list` in a terminal, so a task whose whole
  * point was an image read on the board as a task with no image at all.
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`). What this pins is the seam a browser run cannot fail on
  * later without somebody noticing — every place the attachments have to be named for them to reach
  * the screen, and the one rule that keeps the board cheap: the BYTES never travel.

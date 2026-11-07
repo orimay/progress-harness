@@ -7,8 +7,8 @@ import { canTakeOver, isBlocked, OWNERSHIP_COPY, TAKE_OVER_TITLE } from './owner
 /**
  * WHAT A SECOND WINDOW IS TOLD, and which of the four states may press anything.
  *
- * The component is not mounted (this tree has no component renderer under vitest — see
- * `vitest.config.ts`), so what is proven here is the vocabulary the component paints from, plus a
+ * The component is not mounted (this tree has no component renderer under the test runner — see
+ * the test config), so what is proven here is the vocabulary the component paints from, plus a
  * source read of the one template, the same division `in-flight.test.ts` and `board-controls.test.ts`
  * use.
  */

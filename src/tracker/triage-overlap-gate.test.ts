@@ -51,18 +51,18 @@ afterEach(async () => {
 
 const FIVE = {
   message:
-    'Five Storybook story tests fail under npx vp test run app/pages/task/ in apps/shop, the same with and without this task\'s vitest.auto-imports.ts change: details.tpl.stories.ts:89 Postponing, and relations.tpl.stories.ts:185/193/201/209 Picker Query Plain, Picker Query Tag, Picker Query Exact, Picker No Matches.',
+    'Five Storydeck story tests fail under npx vp test run app/pages/task/ in apps/shop, the same with and without this task\'s faketest.auto-imports.ts change: details.tpl.stories.ts:89 Postponing, and relations.tpl.stories.ts:185/193/201/209 Picker Query Plain, Picker Query Tag, Picker Query Exact, Picker No Matches.',
   ac: "Running npx vp test run app/pages/task/ in apps/shop passes the story tests details.tpl.stories.ts Postponing and relations.tpl.stories.ts Picker Query Plain, Picker Query Tag, Picker Query Exact and Picker No Matches (0 failed for these five), proven by that command's output.",
-  ask: 'Fix the five failing Storybook story tests under app/pages/task/ in apps/shop: details.tpl.stories.ts:89 Postponing, and relations.tpl.stories.ts:185/193/201/209 Picker Query Plain, Picker Query Tag, Picker Query Exact, Picker No Matches. They fail with and without the vitest.auto-imports.ts change from task yiwyafn2np1ja929rc0s, so the cause is elsewhere. Find the root cause and fix it (story or component, whichever is wrong).',
+  ask: 'Fix the five failing Storydeck story tests under app/pages/task/ in apps/shop: details.tpl.stories.ts:89 Postponing, and relations.tpl.stories.ts:185/193/201/209 Picker Query Plain, Picker Query Tag, Picker Query Exact, Picker No Matches. They fail with and without the faketest.auto-imports.ts change from task yiwyafn2np1ja929rc0s, so the cause is elsewhere. Find the root cause and fix it (story or component, whichever is wrong).',
   verify: 'npx vp test run app/pages/task/ in apps/shop shows 0 failures for those five stories.',
   summary: 'Fix five failing task-page story tests',
 };
 
 const SIX = {
   message:
-    "8 tests fail on the current tree with or without this task's change (checked by reverting it and rerunning): app/features/task/mocks.test.ts:40 pays rent on the 1st of the month, app/features/task/ui/a-swipe-undoes-a-done-subtask.test.ts:347, and storybook stories TaskDetailShell.stories.ts:112 Premium Hidden, pages/task/[taskId]/details.tpl.stories.ts:89 Postponing, pages/task/[taskId]/relations.tpl.stories.ts:185/193/201/209 Picker Query Plain/Tag/Exact, Picker No Matches. See: npx vp test run <those files> in apps/shop.",
+    "8 tests fail on the current tree with or without this task's change (checked by reverting it and rerunning): app/features/task/mocks.test.ts:40 pays rent on the 1st of the month, app/features/task/ui/a-swipe-undoes-a-done-subtask.test.ts:347, and storydeck stories TaskDetailShell.stories.ts:112 Premium Hidden, pages/task/[taskId]/details.tpl.stories.ts:89 Postponing, pages/task/[taskId]/relations.tpl.stories.ts:185/193/201/209 Picker Query Plain/Tag/Exact, Picker No Matches. See: npx vp test run <those files> in apps/shop.",
   ac: 'pages/task/[taskId]/relations.tpl.stories.ts stories Picker Query Plain, Picker Query Tag, Picker Query Exact and Picker No Matches pass in apps/shop (exit 0, 0 failed)',
-  ask: "Fix the 6 failing storybook story tests in apps/shop: TaskDetailShell.stories.ts:112 Premium Hidden, pages/task/[taskId]/details.tpl.stories.ts:89 Postponing, and pages/task/[taskId]/relations.tpl.stories.ts:185/193/201/209 Picker Query Plain/Tag/Exact and Picker No Matches. They fail on the current tree independent of task 4fh6r8tj9qq15ztwssm8's change. Find the root cause(s) (shared or per file) and fix them.",
+  ask: "Fix the 6 failing storydeck story tests in apps/shop: TaskDetailShell.stories.ts:112 Premium Hidden, pages/task/[taskId]/details.tpl.stories.ts:89 Postponing, and pages/task/[taskId]/relations.tpl.stories.ts:185/193/201/209 Picker Query Plain/Tag/Exact and Picker No Matches. They fail on the current tree independent of task 4fh6r8tj9qq15ztwssm8's change. Find the root cause(s) (shared or per file) and fix them.",
   verify: 'npx vp test run on the three story files in apps/shop exits 0, 0 failed',
   summary: 'Fix 6 failing task-page story tests',
 };

@@ -6,7 +6,7 @@ import { controlKeyFor } from './in-flight.ts';
 
 /**
  * THE NOTIFICATION SWITCHES ON THE PROFILES TAB. A source walk, as in `role-switched-off.test.ts`:
- * this tree has no component renderer (see `vitest.config.ts`). What fires is pinned host-side in
+ * this tree has no component renderer (see the test config). What fires is pinned host-side in
  * `extension/notifications.test.ts`.
  */
 const dir = import.meta.dirname;

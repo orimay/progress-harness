@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Profile } from '../shared/protocol.ts';
 import { resetAgents } from './agents.ts';
 import { type HarnessContext, runWorker } from './harness.ts';
+import { KNOWN_TOOLS } from '../tracker/recipes/seed.ts';
 
 /**
  * THE BRIEF'S STANDING RULES RIDE THE SYSTEM PROMPT, THE TASK RIDES THE PROMPT. MEASURED
@@ -228,7 +229,7 @@ describe('the per-criterion proof rule', () => {
       const line = stdin.split('\n').find(l => l.startsWith('EVERY CRITERION PROVEN ON ITS OWN'));
       expect(line).toBeDefined();
       expect(line).toContain('"exception"');
-      expect(line).not.toMatch(/vitest|jest|playwright|storybook|npm/i);
+      expect(line).not.toMatch(new RegExp(`\\b(${[...KNOWN_TOOLS, 'npm'].join('|')})\\b`, 'i'));
     }
   });
 });

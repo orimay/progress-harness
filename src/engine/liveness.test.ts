@@ -11,8 +11,8 @@ import { runCliOperation } from './cli.ts';
 import { pidAlive, readAgentWaits, readLiveAgents } from './liveness.ts';
 import { useTestTimeout } from './test-timeout.ts';
 
-// bun reads no config that carries a timeout — `vite.config.ts` is vitest's and this suite is
-// not run by vitest — so the file sets its own. See shared/test-timeout.ts.
+// bun reads no config that carries a timeout — `vite.config.ts` is the test runner's and this suite is
+// not run by the test runner — so the file sets its own. See shared/test-timeout.ts.
 useTestTimeout();
 
 function projectDir(): string {

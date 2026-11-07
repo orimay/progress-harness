@@ -13,7 +13,7 @@
  * so the blindness refusal in the capture box is scoped to images too.
  *
  * Split out of the component for the same reason `textbox.ts` is: the webview's Vue components are
- * not rendered under vitest (see `vitest.config.ts`), so anything with a rule in it lives in a pure
+ * not rendered under the test runner (see the test config), so anything with a rule in it lives in a pure
  * module that CAN be tested — what counts as an image, what a nameless screenshot is called, and
  * what is too big to carry.
  *

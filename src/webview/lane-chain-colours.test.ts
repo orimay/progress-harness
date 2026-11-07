@@ -16,7 +16,7 @@ import { STATUS_PILL } from './status-palette.ts';
  * the three states the ruling names have three distinguishable colours, and that a capped step
  * carries its clock rather than a bare "capped".
  *
- * A SOURCE WALK, because this tree has no renderer configured (see `vitest.config.ts`).
+ * A SOURCE WALK, because this tree has no renderer configured (see the test config).
  */
 const panel = readFileSync(
   resolve(import.meta.dirname, 'components', 'RightNowPanel.vue'),

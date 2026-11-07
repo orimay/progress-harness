@@ -10,7 +10,7 @@ import { decidedSince, NAV_TABS, tabBadge } from './useBoard.ts';
  * THE FINDINGS TAB: every finding a worker parked is listed with Approve, Hold and Dismiss, the waiting
  * count rides on the tab, and the autoaccept switch and policy box send their intents.
  *
- * The components are not mounted (see vitest.config.ts); what is pinned is the vocabulary the tab
+ * The components are not mounted (see the test config); what is pinned is the vocabulary the tab
  * paints from, the optimistic paint of each intent, and that each control sends the intent the
  * host routes to the `findings` page (`src/extension/findings-intent.test.ts` runs that half
  * against the real page).

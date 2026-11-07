@@ -216,7 +216,7 @@ describe('a whole paste', () => {
 
 /**
  * SOURCE-SHAPE GUARD: the capture box must keep a paste handler. The Vue components are not
- * rendered under vitest, so the only way to hold this is to read the source — the same technique
+ * rendered under the test runner, so the only way to hold this is to read the source — the same technique
  * `textbox.test.ts` uses for "no text box submits on a bare Enter".
  */
 describe('the capture box itself', () => {

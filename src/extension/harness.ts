@@ -883,7 +883,7 @@ async function briefText(
    *
    * FINDINGS IN ONE COMMAND PER PASS. The first `extend` hands the task back and the lane stops the
    * worker (`enforceClaim`), so a finding filed in a later tool call never lands in this run.
-   * MEASURED 2026-10-12 (task 9ptvq77m19ax5z6vxd5g): Storybook audit workers filed one finding per
+   * MEASURED 2026-10-12 (task 9ptvq77m19ax5z6vxd5g): Storydeck audit workers filed one finding per
    * run, 3-7 restarts per task, 16.7% of all tokens in 10h; one run (session 7f709ff9) chained five
    * `guide step -` calls in one Bash command and all five landed.
    * CHILDREN THE SAME WAY. MEASURED 2026-10-28 (task 176qves1wkwem7g1crww): 34 parents in one

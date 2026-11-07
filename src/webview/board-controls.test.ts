@@ -27,7 +27,7 @@ import {
  *      icon added without being marked as decoration, fails on the next run.
  *
  * WHAT IT CANNOT DECIDE, said plainly: this is source, not paint. The rendered proof is a
- * playwright run against `dist/web/preview.html` enumerating the painted DOM element by element —
+ * browsebot run against `dist/web/preview.html` enumerating the painted DOM element by element —
  * this file only keeps the shape from rotting between those runs.
  */
 

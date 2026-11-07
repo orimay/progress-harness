@@ -112,7 +112,7 @@ const done = async (id: TaskRecord['id']): Promise<void> => {
   await updateTaskFields(db, id, { state: 'done' }, NO_EMBED);
 };
 /** Stopped in teardown as well as in the case: a supervisor left running by a FAILING assertion
- *  holds the live subscription open and vitest never exits, which reads as a wedged suite rather
+ *  holds the live subscription open and faketest never exits, which reads as a wedged suite rather
  *  than as the one red case it is. */
 let sup: undefined | ReturnType<typeof createTaskSupervisor>;
 

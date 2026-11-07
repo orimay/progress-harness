@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 /**
- * Spec for `test-timeout.ts` — in the vendored copy the module is a no-op because vitest reads
+ * Spec for `test-timeout.ts` — in the vendored copy the module is a no-op because faketest reads
  * `testTimeout` from its config, so the upstream bun `setDefaultTimeout` proof does not apply.
  * What still matters here is the structural guard: every vendored engine suite calls
  * `useTestTimeout()`, found rather than listed so a new one cannot slip in.

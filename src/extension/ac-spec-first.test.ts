@@ -45,7 +45,7 @@ describe('the doctrine itself', () => {
   });
 
   it('makes an ordering criterion check the named tasks\' state before demanding edges', () => {
-    // The Storybook audit ACs demanded depends-edges over a whole planned graph without looking
+    // The Storydeck audit ACs demanded depends-edges over a whole planned graph without looking
     // at which nodes had already finished, so the tracker refused half of them.
     expect(step).toContain('AN AC THAT ORDERS WORK');
     expect(step).toContain('name the already-done ones as satisfied up front');

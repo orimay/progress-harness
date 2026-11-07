@@ -62,6 +62,9 @@ export interface Recipes {
   homeBinDirs: string[];
 }
 
+/** Tool names harness code, prompts and tests must never carry; the audit test greps src/ for them. */
+export const KNOWN_TOOLS = ['rsync', 'nuxt', 'orbstack', 'virtualbox', 'storybook', 'vitest', 'jest', 'playwright'];
+
 export const SEED: Recipes = {
   realTree: [
     { re: String.raw`\bdocker\b|\bdocker-compose\b|\bpodman\b`, why: 'it drives containers' },

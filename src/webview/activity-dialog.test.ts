@@ -12,7 +12,7 @@ import type { ActivityEvent, WebviewIntentBody } from '../shared/protocol.ts';
  * and each is proven here against the thing that can break it:
  *
  *   1. ON THE BOARD — a SOURCE walk of `BoardTab.vue`, because the tab is a template this tree has
- *      no renderer for (see `vitest.config.ts`) and "is the feed painted" is a question about what
+ *      no renderer for (see the test config) and "is the feed painted" is a question about what
  *      the template contains.
  *   2. REACHING THE PAST — the real store, driven through the real bridge: what it asks the host
  *      for, what it does with a page that comes back, and when it stops asking. That is the half a

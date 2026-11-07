@@ -59,14 +59,14 @@ describe('the heuristics rule only where the evidence is unambiguous', () => {
         // `busy: true` is the "consumed CPU between the two samples" reading — what a live build
         // or test run looks like from the process table.
         descendants: [
-          { pid: 2, command: 'node /repo/node_modules/.bin/vitest run', busy: true, cpu: '0:04.17' },
+          { pid: 2, command: 'node /repo/node_modules/.bin/faketest run', busy: true, cpu: '0:04.17' },
         ],
       }),
     );
     expect(verdict?.action).toBe('wait');
-    // The command is IN the sentence: "quiet for 12 minutes" and "vitest is running" are the same
+    // The command is IN the sentence: "quiet for 12 minutes" and "faketest is running" are the same
     // fact read two ways, and only one of them is worth showing a person.
-    expect(verdict?.reason).toContain('vitest');
+    expect(verdict?.reason).toContain('faketest');
     // And the reason names the proof of life, not just the silence: a clock saying nothing against
     // a process that is consuming CPU.
     expect(verdict?.reason).toContain('consuming CPU');
@@ -106,7 +106,7 @@ describe('the heuristics rule only where the evidence is unambiguous', () => {
     const atAnHour = heuristicVerdict(
       factsOf({
         quietMs: 3_600_000,
-        descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '12:04.17' }],
+        descendants: [{ pid: 2, command: 'npx faketest run', busy: true, cpu: '12:04.17' }],
       }),
     );
     expect(atAnHour?.action).toBe('wait');
@@ -117,7 +117,7 @@ describe('the heuristics rule only where the evidence is unambiguous', () => {
       heuristicVerdict(
         factsOf({
           quietMs: 9_000_000,
-          descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '12:04.17' }],
+          descendants: [{ pid: 2, command: 'npx faketest run', busy: true, cpu: '12:04.17' }],
         }),
       ),
     ).toBeNull();
@@ -231,11 +231,11 @@ describe('the case file and the judge’s own command line', () => {
     const prompt = judgePrompt(
       factsOf({
         steps: [{ page: 'progress', task: 'task:a', at: '2026-09-17T15:00:00Z' }],
-        descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '0:04.17' }],
+        descendants: [{ pid: 2, command: 'npx faketest run', busy: true, cpu: '0:04.17' }],
         stdoutTail: 'running the suite',
       }),
     );
-    expect(prompt).toContain('npx vitest run');
+    expect(prompt).toContain('npx faketest run');
     expect(prompt).toContain('CONSUMING CPU (0:04.17)');
     expect(prompt).toContain('progress');
     expect(prompt).toContain('running the suite');
@@ -278,7 +278,7 @@ describe('the case file and the judge’s own command line', () => {
     expect(VALIDATOR_DENIED_TOOLS).not.toContain('Bash');
     for (const prompt of [judgePrompt(factsOf({})), exitPrompt(exitOf())]) {
       expect(prompt).toContain('No builds, no tests');
-      expect(prompt).not.toMatch(/`(tsc|npm test|vitest)`/);
+      expect(prompt).not.toMatch(/`(tsc|npm test|faketest)`/);
       expect(prompt).toContain('write output into tree worker uses');
       expect(prompt).toContain('Rule "release", exact command');
       expect(prompt).not.toContain('run the check it was supposed to make pass');
@@ -401,7 +401,7 @@ describe('the judge decides instead of asking', () => {
           action: 'split',
           reason: 'the task names three separate migrations and the run died in the first',
           parts: [
-            { title: 'migrate the schema', verify: 'npx vitest run src/db' },
+            { title: 'migrate the schema', verify: 'npx faketest run src/db' },
             { title: 'backfill the rows', verify: 'select count(*) = 0 where done_at is none' },
           ],
         }),
@@ -1089,7 +1089,7 @@ describe('a triage run doing task work', () => {
         { page: 'start', task: 'task:x', at: 't1' },
         { page: 'progress', task: 'task:x', at: 't2' },
       ],
-      { descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '0:09.00' }] },
+      { descendants: [{ pid: 2, command: 'npx faketest run', busy: true, cpu: '0:09.00' }] },
     );
     const verdict = await superviseSilence(facts, { judge: async () => '{"action":"wait","reason":"busy"}' });
     expect(verdict.action).not.toBe('wait');
@@ -1109,7 +1109,7 @@ describe('a triage run doing task work', () => {
     const verdict = heuristicVerdict(
       factsOf({
         steps: [{ page: 'start', task: 'task:a', at: 't1' }],
-        descendants: [{ pid: 2, command: 'npx vitest run', busy: true, cpu: '0:09.00' }],
+        descendants: [{ pid: 2, command: 'npx faketest run', busy: true, cpu: '0:09.00' }],
       }),
     );
     expect(verdict?.action).toBe('wait');

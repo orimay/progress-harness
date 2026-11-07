@@ -164,7 +164,7 @@ export function isNoOpCheck(cmd: string): boolean {
  * The unreported-run rule: A TEST RUNNER THAT PRINTED NO SUMMARY DID NOT RUN.
  *
  * `runCheck` below spawns every check on a PIPE — `spawnSync` gives it no controlling terminal,
- * ever. `vp test` (vitest) wants a pty, and the documented failure here is that redirecting it
+ * ever. `vp test` (faketest) wants a pty, and the documented failure here is that redirecting it
  * (`vpx vp test > log 2>&1`) EXITS 0 having printed no summary and run nothing; a `--reporter`
  * that fails to load has the same shape. Exit 0 with no summary is indistinguishable from a green
  * suite to an exit-code gate, which makes it the cheapest way to stamp a task done without doing

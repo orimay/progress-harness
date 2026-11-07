@@ -285,7 +285,7 @@ describe('subtasks are drawn as a tree under their parent', () => {
 
   /**
    * USER REPORT, 2026-10-05: `Reset --leading-*` sits under FD3, which is done
-   * and so not in the Open list, under FOUNDATIONS, under the Storybook audit. It painted flat
+   * and so not in the Open list, under FOUNDATIONS, under the Storydeck audit. It painted flat
    * beside FOUNDATIONS because the walk up stopped at the absent FD3.
    */
   it('draws every row at its true depth when levels between it and a shown ancestor are absent', () => {

@@ -6,7 +6,7 @@ import { STATUS_BORDER, STATUS_DOT, STATUS_PILL, STATUS_TEXT, type Status } from
 /**
  * ONE COLOUR PER STATUS, ON EVERY SURFACE — user ruling 2026-09-25, quoted in `status-palette.ts`.
  * A SOURCE WALK for the surfaces, because this tree has no renderer configured (see
- * `vitest.config.ts`).
+ * the test config).
  */
 const webview = resolve(import.meta.dirname);
 const read = (file: string) => readFileSync(resolve(webview, file), 'utf8');

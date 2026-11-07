@@ -33,7 +33,7 @@ function resolve(chains: LaneChain[]) {
 }
 
 describe('a profile switch leaves the model unset', () => {
-  // The card holds the draft, so this is a source walk — the webview has no renderer under vitest.
+  // The card holds the draft, so this is a source walk — the webview has no renderer under the test runner.
   const card = readFileSync(
     join(__dirname, '..', 'webview', 'components', 'LaneChainCard.vue'),
     'utf8',

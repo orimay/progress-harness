@@ -12,7 +12,7 @@ import { QUESTION_PREVIEW_TITLE } from './useBoard.ts';
  * answering is the only reader the file will ever have, so a question that offers them a filename
  * asks for a description of something they are not looking at.
  *
- * The component is not mounted here (vitest.config.ts: the webview is proven in a browser against
+ * The component is not mounted here (the test config: the webview is proven in a browser against
  * `dist/web/preview.html`); what is pinned is the seam — one marker both ends agree on, carried to
  * the board, and read back by the card.
  */

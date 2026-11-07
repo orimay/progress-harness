@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
  * bottom of the content.
  *
  * A source-shape guard rather than a mounted test for the same reason `textbox.test.ts` is one:
- * the webview's Vue components are not rendered under vitest (see `vitest.config.ts`).
+ * the webview's Vue components are not rendered under the test runner (see the test config).
  */
 
 const source = readFileSync(resolve(import.meta.dirname, 'components/TasksTab.vue'), 'utf8');

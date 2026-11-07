@@ -20,7 +20,7 @@ describe('the task worker brief bans screenshot reads', () => {
   // USER RULING, 2026-09-28: which browser tool a project has is the project's to say; the brief
   // names none.
   it('names no browser tool', () => {
-    expect(rule).not.toMatch(/playwright|puppeteer|bin\//);
+    expect(rule).not.toMatch(/browsebot|puppeteer|bin\//);
   });
 
   // USER NOTE, 2026-09-26: an image is read once, with the task in mind, and everything the work

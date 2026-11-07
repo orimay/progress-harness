@@ -17,7 +17,7 @@ import { blockedByLabel, blockedByTitle, childrenLabel, childrenSpoken, children
  *   1pqhc8  … 1 linked | part of Model and effort must be one-click and switchable while workers
  *             run | waiting on Task view leads with the long description; rework the layout
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`). What this pins is what a browser run cannot lose later
  * without somebody noticing: the chips are fed from the fields the host sends, they survive the
  * card being expanded, and they reach a screen reader as well as an eye.

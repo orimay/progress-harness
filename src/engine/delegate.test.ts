@@ -25,8 +25,8 @@ import { onStop } from './engine.ts';
 import { TRIAGE_ONE_ITEM_RULE } from './messages.ts';
 import { useTestTimeout } from './test-timeout.ts';
 
-// bun reads no config that carries a timeout — `vite.config.ts` is vitest's and this suite is
-// not run by vitest — so the file sets its own. See shared/test-timeout.ts.
+// bun reads no config that carries a timeout — `vite.config.ts` is the test runner's and this suite is
+// not run by the test runner — so the file sets its own. See shared/test-timeout.ts.
 useTestTimeout();
 
 const done: GuideCounts = {
@@ -962,7 +962,7 @@ describe('onSubagentAskAttempt', () => {
 // be logged as a task to work on") names BOTH lanes, so BOTH agent docs carry the rule — asserted
 // by PRESENCE, in the section each worker reads on its way out. Measured cost of not having it:
 // four obstacles were reported in prose this session and had to be filed retroactively by hand
-// (playwright-cli dropping a negative wheel delta, playwright-cli eval dying at exit 137 on long
+// (browsebot-cli dropping a negative wheel delta, browsebot-cli eval dying at exit 137 on long
 // arguments, guide-cli having no dx_notes edit affordance, unmeasured type errors in guide-cli).
 describe('an obstacle is FILED as a task before the agent returns, in BOTH lanes', () => {
   const laneDoc = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -994,8 +994,8 @@ describe('an obstacle is FILED as a task before the agent returns, in BOTH lanes
 // The scratchpad directory is SHARED by every worker in one session — the harness assigns it, this
 // plugin does not hand it out — so a log a previous worker wrote is still on disk under the next
 // worker's feet. Measured cost of not having the rule, task bhv855nlsz3zij0kvpus: `cd <wrong dir>
-// && bunx nuxt prepare > scratchpad/prepare.log 2>&1; tail prepare.log` failed the `cd`, so
-// `nuxt prepare` never ran, yet `tail` printed a healthy "Types generated in .nuxt" from an EARLIER
+// && bunx fakegen prepare > scratchpad/prepare.log 2>&1; tail prepare.log` failed the `cd`, so
+// `fakegen prepare` never ran, yet `tail` printed a healthy "Types generated in .fakegen" from an EARLIER
 // worker's file at the same path — only a separately echoed exit=1 gave it away. Asserted by
 // PRESENCE in BOTH lane docs.
 describe('a redirect read back needs a UNIQUE path, in BOTH lanes', () => {

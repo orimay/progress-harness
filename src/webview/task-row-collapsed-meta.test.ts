@@ -21,7 +21,7 @@ import {
  * one of those was rendered inside the `v-if="open"` half of the card. So finding which work was
  * nearly done, or which carried context nobody had read, meant opening every row in turn.
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`, and it was — the collapsed row's innerText now carries
  * `2/3`, `ui`, `workers`, `2 linked`, `4 files`, `3 notes`, `2 messages`, `3 attachments`). What
  * this pins is what a browser run cannot lose later without somebody noticing: the strip is fed

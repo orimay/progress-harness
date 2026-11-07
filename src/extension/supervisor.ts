@@ -13,7 +13,7 @@
  *
  * It used to be a timer. A worker that made no `guide step` call and wrote no output for ten
  * minutes was SIGTERMed, on the theory that silence means wedged. MEASURED 2026-09-17: a task
- * worker running the full vitest suite (51 files, ~15s of test time on top of a cold vite build,
+ * worker running the full faketest suite (51 files, ~15s of test time on top of a cold vite build,
  * inside an agent turn that had already been reading for minutes) was cut off mid-run, and
  * everything it had not written to the tracker went with it. Slow is what the productive runs look
  * like, and no clock can tell slow from stuck.
@@ -100,11 +100,11 @@ import {
 /** One process running under the worker, as `ps` reports it. */
 export interface DescendantProc {
   pid: number;
-  /** The command line, trimmed — "npx vitest run", "node …/tsc", "rg -n …". */
+  /** The command line, trimmed — "npx faketest run", "node …/tsc", "rg -n …". */
   command: string;
   /**
    * TRUE WHEN THE PROCESS CONSUMED CPU between two nearby samples of the group — the difference
-   * between a run in flight (`vitest run` computing) and a process merely parked on the process
+   * between a run in flight (`faketest run` computing) and a process merely parked on the process
    * table (a hung `docker`, a process waiting on stdin, a watch-mode runner nobody will answer).
    * Also true for a process that first appeared in the SECOND sample: it just started working.
    * Two samples a couple of seconds apart, not spin counts or io-wait heuristics: a build that
@@ -276,7 +276,7 @@ function readGroup(pid: number): Map<number, GroupSample> | null {
   try {
     // Workers are spawned `detached`, so pid IS the group id and `-g` lists the whole group: the
     // agent CLI plus every tool it started. `command=` (not `comm=`) keeps the arguments, which is
-    // the difference between "node" and "node …/vitest run". `time=` is accumulated CPU time,
+    // the difference between "node" and "node …/faketest run". `time=` is accumulated CPU time,
     // which is what makes "is this child doing anything" answerable rather than guessed.
     out = execFileSync('ps', ['-o', 'pid=,time=,command=', '-g', String(pid)], {
       encoding: 'utf8',

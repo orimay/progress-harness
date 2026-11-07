@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isWeakCheck } from './skip-validation.ts';
 
-const CMD = 'npx vitest run src/tracker/skip-validation.test.ts';
+const CMD = 'npx faketest run src/tracker/skip-validation.test.ts';
 
 describe('what counts as a weak check', () => {
   it('flags commands that only search, print, count or read history', () => {
@@ -20,7 +20,7 @@ describe('what counts as a weak check', () => {
     for (const c of [
       CMD,
       'npm run build',
-      'cd /x && npx vitest run a.test.ts | grep -q passed',
+      'cd /x && npx faketest run a.test.ts | grep -q passed',
       'node scripts/check.mjs',
       'git commit -m x',
     ])

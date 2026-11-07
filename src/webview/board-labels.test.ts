@@ -24,7 +24,7 @@ import {
  * fails by name.
  *
  * WHAT THIS FILE CANNOT DECIDE, said plainly so nobody mistakes it for the whole proof: a `title`
- * in source is not a tooltip the user sees. The rendered proof is a playwright run against the
+ * in source is not a tooltip the user sees. The rendered proof is a browsebot run against the
  * built preview (`dist/web/preview.html`), which enumerates the painted DOM. This file only
  * guarantees the words exist and are not placeholders.
  */

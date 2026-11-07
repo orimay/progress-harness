@@ -82,7 +82,7 @@ describe('what a task is part of', () => {
   /** USER REPORT, 2026-10-05: the Tasks tab needs every level up to place a row whose parent it
    *  does not show. */
   it('carries the whole parent chain, parent first', async () => {
-    const audit = await mk({ title: 'Storybook UI audit', state: 'open' });
+    const audit = await mk({ title: 'Storydeck UI audit', state: 'open' });
     const foundations = await mk({ title: 'FOUNDATIONS', state: 'open', parent: audit.id });
     const fd3 = await mk({ title: 'FD3', state: 'open', parent: foundations.id });
     const reset = await mk({ title: 'Reset --leading-*', state: 'open', parent: fd3.id });

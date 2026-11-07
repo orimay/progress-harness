@@ -88,7 +88,7 @@ describe('a command the worker left running in the background', () => {
 
   it('is found from a shell `&` that sends output to a file', async () => {
     const { asked, reports, log } = await run(
-      l => bash('t1', `npx vitest run > ${l} 2>&1 & echo $!`, '4242'),
+      l => bash('t1', `npx faketest run > ${l} 2>&1 & echo $!`, '4242'),
       true,
     );
     expect(asked).toBe(0);

@@ -16,7 +16,7 @@ import { attachmentOpenTitle } from './useBoard.ts';
  * the card (that is what `task-attachments-surface.test.ts` pins) and the click opens the SAME
  * bytes at full size.
  *
- * The Vue components are not mounted here — see `vitest.config.ts`, the webview is proven in a real
+ * The Vue components are not mounted here — see the test config, the webview is proven in a real
  * browser against `dist/web/preview.html`. The module below is real code and is tested as such;
  * everything else is the seam a browser run cannot fail on later without somebody noticing.
  */

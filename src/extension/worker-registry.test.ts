@@ -375,7 +375,7 @@ describe('the signal the reaper sends', () => {
   /** Catch the pid argument instead of signalling anything on the machine running the tests. */
   const killSpy = () => vi.spyOn(process, 'kill').mockImplementation(() => true);
   // Restore between cases: a second `vi.spyOn` on a method that is already spied hands back the
-  // SAME spy under vitest 4, so without this each case reads the previous one's call history and
+  // SAME spy under the test runner (v 4), so without this each case reads the previous one's call history and
   // "was kill called with -4242?" answers for a test that ran earlier.
   afterEach(() => vi.restoreAllMocks());
 

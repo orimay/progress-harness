@@ -13,8 +13,8 @@ import { EMPTY_BOARD } from '../shared/empty-board.ts';
  *   2. where the outcome is predictable the value is ALREADY on screen, before any snapshot, and
  *      goes back to what the host says when the host refuses.
  *
- * The board webview is not mounted here: this tree has no component renderer under vitest (see
- * `vitest.config.ts`), so the behaviour half drives the real modules a click handler calls, and the
+ * The board webview is not mounted here: this tree has no component renderer under the test runner (see
+ * the test config), so the behaviour half drives the real modules a click handler calls, and the
  * painted half is a SOURCE walk over every `.vue` template — the same division `board-controls.test.ts`
  * uses, and for the same reason. The walk is what makes this about EVERY control rather than the
  * ones that happened to be wired today: a control added later with no busy binding fails it.

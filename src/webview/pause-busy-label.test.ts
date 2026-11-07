@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
  * until the host answers. The rendered button is therefore the one for the NEXT act, and its busy
  * text has to name the act in flight — the one that just flipped the flag — not its own.
  *
- * Asserted on the source: this is a `.vue` template, and the rendered proof is the playwright run
+ * Asserted on the source: this is a `.vue` template, and the rendered proof is the browsebot run
  * against `dist/web/preview.html` (same division as `board-controls.test.ts`).
  */
 const panel = readFileSync(join(__dirname, 'components', 'RightNowPanel.vue'), 'utf8');

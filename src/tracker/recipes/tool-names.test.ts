@@ -7,8 +7,8 @@ import { SEED } from './seed.ts';
 afterEach(() => useRecipes(SEED));
 
 describe('tool names come from recipe data', () => {
-  it('seed: vitest and `bun test` are runners, a silent run is refused', () => {
-    expect(unreportedTestRun('npx vitest run a.test.ts', '')).toBeDefined();
+  it('seed: its runner and `bun test` are runners, a silent run is refused', () => {
+    expect(unreportedTestRun(`npx ${SEED.testRunners[0]} run a.test.ts`, '')).toBeDefined();
     expect(unreportedTestRun('bun test a', '')).toBeDefined();
     expect(unreportedTestRun('bun run a', '')).toBeUndefined();
     expect(unreportedTestRun('faketest a', '')).toBeUndefined();
@@ -18,7 +18,7 @@ describe('tool names come from recipe data', () => {
     useRecipes({ ...SEED, testRunners: ['faketest'], testSubcommandRunners: ['fk'] });
     expect(unreportedTestRun('faketest a', '')).toBeDefined();
     expect(unreportedTestRun('fk test a', '')).toBeDefined();
-    expect(unreportedTestRun('npx vitest run a', '')).toBeUndefined();
+    expect(unreportedTestRun(`npx ${SEED.testRunners[0]} run a`, '')).toBeUndefined();
     expect(unreportedTestRun('bun test a', '')).toBeUndefined();
   });
 

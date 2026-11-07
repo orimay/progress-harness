@@ -363,13 +363,13 @@ describe('a validator verdict naming commands absent from its check', () => {
   });
 
   // Audit 6guqongt, 2026-10-22: 17 of 46 validator runs needed 2-3 completes. The suggested check
-  // carried prose ('... and storybook X.stories.ts in app/web'), and the retry wrote paths
+  // carried prose ('... and storydeck X.stories.ts in app/web'), and the retry wrote paths
   // relative to the shell's cwd (app/web) when the check runs from the project root.
   it('names the project root as the check cwd and leaves prose out of the suggested check', async () => {
     const { sid } = await validatingTask(db);
-    const refused = await step(db, absent(sid, CHECK, `${TEST} and storybook Row.stories.ts in app/web`));
+    const refused = await step(db, absent(sid, CHECK, `${TEST} and storydeck Row.stories.ts in app/web`));
     expect(refused.out).toContain(`runs from project root ${ROOT}`);
-    expect(refused.out).not.toContain(`"check":${JSON.stringify(`${CHECK} && ${TEST} and storybook`).slice(0, -1)}`);
+    expect(refused.out).not.toContain(`"check":${JSON.stringify(`${CHECK} && ${TEST} and storydeck`).slice(0, -1)}`);
     expect(refused.out).toContain(`"check":${JSON.stringify(CHECK)}`);
   });
 
@@ -472,7 +472,7 @@ describe('a validator verdict whose commands the check did not chain', () => {
 
   it('is refused as judgement when a checked entry is prose', async () => {
     const { task, sid } = await validatingTask(db);
-    const refused = await step(db, unchained(sid, `${TEST} and storybook Row.stories.ts in app/web`));
+    const refused = await step(db, unchained(sid, `${TEST} and storydeck Row.stories.ts in app/web`));
     expect(refused.out).toContain('verdict rests on judgement for AC 2');
     expect((await readTask(db, task)).state).toBe('validating');
   });

@@ -8,7 +8,7 @@ let dbCounter = 0;
 
 // Pre-load the WASM binary so `connect('mem://')` does not hang on a `fetch()` Node cannot
 // answer. Upstream resolved the package via bun's `import.meta.resolve`; under Node neithere
-// `import.meta.resolve` (not supported by vitest's module runner) nor `require.resolve` (the
+// `import.meta.resolve` (not supported by the test runner's module runner) nor `require.resolve` (the
 // package ships an ESM-only exports map) are reliable, so the installed file is located by
 // walking `node_modules` upward from the cwd. Best effort: could not find it → `fetch` is left
 // untouched and the mem engine (test-only here) simply fails at connect.

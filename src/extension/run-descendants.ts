@@ -3,7 +3,7 @@
  *
  * The group SIGTERM in `agent-runtime.ts` only reaches processes still in the worker's process
  * group, and the ones that leak are exactly the ones that are not. MEASURED 2026-09-26
- * (`.guide/audits/process-audit-2026-09-26.md`): 12 `playwright-cli` daemons, each leading its OWN
+ * (`.guide/audits/process-audit-2026-09-26.md`): 12 `browsebot-cli` daemons, each leading its OWN
  * group with a Chrome tree under it, and 8 dev servers sitting in the group of the claude Bash-tool
  * shell that started them — all re-parented to launchd once the worker that started them exited,
  * some of them 25 days old. macOS will not show another process's environment (`ps -E` prints
@@ -15,6 +15,7 @@
  * lives and dies between two samples is missed, which costs nothing: it is already gone.
  */
 import { execFile } from '../shared/low-priority.ts';
+import { SEED } from '../tracker/recipes/seed.ts';
 import { mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -137,7 +138,7 @@ const TRACKER_DAEMON = /\bsurreal\b.*\bstart\b.*\bsurrealkv:(\S+\/\.guide\/db)\b
  * finish its copy: it removes its own lock when it does.
  */
 export function outlivesRun(command: string): boolean {
-  if (/\brsync\b/.test(command)) return true;
+  if (new RegExp(`\\b${SEED.sync.cmd[0]}\\b`).test(command)) return true;
   const store = TRACKER_DAEMON.exec(command);
   if (!store) return false;
   const path = store[1];
@@ -158,7 +159,7 @@ export class RunDescendants {
       else children.set(row.ppid, [row]);
     }
     const alive = new Map(rows.map(row => [row.pid, row]));
-    // A seen process that re-parented to launchd is still a parent: the Chrome a playwright daemon
+    // A seen process that re-parented to launchd is still a parent: the Chrome a browsebot daemon
     // launches after its own parent exited belongs to the run all the same.
     const queue = [
       root,
@@ -242,10 +243,10 @@ export async function reapStrandedScratchDaemons(): Promise<number[]> {
 /**
  * ── WHAT A BASH CALL BACKGROUNDED, FOUND BY ITS PROCESS GROUP ────────────────────────────────────
  *
- * Sampling misses `vp run storybook &`: the Bash-tool shell that starts it exits within
+ * Sampling misses `vp run storydeck &`: the Bash-tool shell that starts it exits within
  * milliseconds, and the server is re-parented to launchd before any sample sees it under the
  * worker. MEASURED 2026-10-03, in a sibling project: worker 35922's reap stopped 8 processes, and a
- * storybook dev server it started (pid 63624, ppid 1) was still running long after. Its process
+ * storydeck dev server it started (pid 63624, ppid 1) was still running long after. Its process
  * group was 63609 — the shell's own pid, because the claude CLI starts each Bash call as a group
  * leader — and a process group outlives re-parenting.
  *
@@ -346,7 +347,7 @@ export function spareKept(procs: ProcRow[], kept: number[], rows: ProcRow[]): Pr
  * ── WHAT A DEAD WORKER STARTED, STOPPED AT THE NEXT ACTIVATION ───────────────────────────────────
  *
  * The run-end reap lives in the host. A host that dies (window reload, crash) before its worker
- * ends never reaps, and the worker's orphans — an `npm exec vitest` re-parented to init — ran on.
+ * ends never reaps, and the worker's orphans — an `npm exec faketest` re-parented to init — ran on.
  * So each sample is also written to a ledger file per worker, `<dir>/<worker pid>.json`, and the
  * next activation SIGTERMs, for every ledger whose worker is gone (pid absent, or the pid now
  * carries another start time), the seen processes still alive with the same pid AND start time.

@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  * scrolled under.
  *
  * Source-shape for the same reason `capture-at-panel-floor.test.ts` is: the webview's Vue
- * components are not rendered under vitest.
+ * components are not rendered under the test runner.
  */
 
 const dir = import.meta.dirname;

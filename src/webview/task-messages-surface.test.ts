@@ -22,7 +22,7 @@ import {
  * only the restatement, so the one thing that can tell a faithful restatement from a drifted one
  * was readable nowhere but a terminal.
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`). What this pins is every seam the sentence has to cross
  * to reach the screen, and the two rules that keep the board and a terminal from disagreeing about
  * one message: the text travels WHOLE, and each message says its OWN lifecycle state in words.

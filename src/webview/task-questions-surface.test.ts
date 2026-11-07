@@ -21,7 +21,7 @@ import {
  * the user — the open set across every task, and a capped feed of resolutions not yet acknowledged
  * — so a question the user answered and then acknowledged was readable nowhere but a terminal.
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`). What this pins is the seam a browser run cannot fail
  * on later without somebody noticing — the projection, and the fact that the card keeps the four
  * states apart the way the tracker does.

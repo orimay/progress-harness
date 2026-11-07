@@ -93,12 +93,12 @@ describe('handoff page', () => {
   it('refuses a handoff that repeats the previous one, and says to finish or file what is left', async () => {
     const task = await seed();
     const sid = shortId(task.id);
-    await step(db, { page: 'handoff', task: sid, text: 'wired X. Next: Storybook build, tests, commit' });
+    await step(db, { page: 'handoff', task: sid, text: 'wired X. Next: Storydeck build, tests, commit' });
     await step(db, { page: 'progress', task: sid, text: 'read files again' });
     const { out } = await step(db, {
       page: 'handoff',
       task: sid,
-      text: 'read code again. next: run Storybook build, then tests, commit',
+      text: 'read code again. next: run Storydeck build, then tests, commit',
     });
     expect(out).toContain('repeats previous handoff');
     expect(out).toContain('"page":"extend"');
@@ -111,7 +111,7 @@ describe('handoff page', () => {
     const task = await seed();
     const sid = shortId(task.id);
     await step(db, { page: 'handoff', task: sid, text: 'next: wire the parser into step.ts' });
-    const { out } = await step(db, { page: 'handoff', task: sid, text: 'parser wired. next: Storybook build, tests, commit' });
+    const { out } = await step(db, { page: 'handoff', task: sid, text: 'parser wired. next: Storydeck build, tests, commit' });
     expect(out).toContain('RETURN NOW');
     expect((await getTask(db, task.id))?.work_log?.filter(e => e.includes('[handoff]'))).toHaveLength(2);
   });

@@ -66,7 +66,7 @@ describe('no file names the machine it was written on', () => {
 const MACHINE_TOOLS: [RegExp, string][] = [
   [/\bjj (?:log|diff|show|status|file|op|evolog|commit|squash|root|describe)\b|ask\('jj'/, 'jj'],
   [/jj-show/, 'the jj-show helper'],
-  [/playwright-cli/, 'playwright-cli'],
+  [/browsebot-cli/, 'browsebot-cli'],
   // vp / vpx / vpr are a public toolchain and may be named; the monorepo's own wrapper may not.
   [/vp-test/, 'the vp-test wrapper'],
   [/test-strict\.sh/, 'test-strict.sh'],

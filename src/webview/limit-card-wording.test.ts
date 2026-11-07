@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
  * MEASURED 2026-09-24, 21:43: reading assignments only, a lane that had already stepped past the
  * cap was announced as waiting. The host half is pinned in `session-limit.test.ts`.
  *
- * A SOURCE WALK, because this tree has no renderer for templates (see `vitest.config.ts`).
+ * A SOURCE WALK, because this tree has no renderer for templates (see the test config).
  */
 const panel = readFileSync(
   resolve(import.meta.dirname, 'components', 'RightNowPanel.vue'),

@@ -30,9 +30,9 @@ import { ANSWERED_PAGE_SIZE, answeredNewestFirst, NAV_TABS, pageOf, tabBadge } f
  * and terminal surfaces; the user only stopped wanting the list on the board. That half is pinned
  * below, and proved for real by `src/tracker/acknowledge-question.test.ts`.
  *
- * The Vue components are not mounted here on purpose (see vitest.config.ts: the webview is built by
+ * The Vue components are not mounted here on purpose (see the test config: the webview is built by
  * the vite config and proven in a real browser). The rendered proof — the Answers tab painted, an
- * Acknowledge click, the card gone afterwards — is a playwright run against
+ * Acknowledge click, the card gone afterwards — is a browsebot run against
  * `dist/web/preview.html`.
  */
 

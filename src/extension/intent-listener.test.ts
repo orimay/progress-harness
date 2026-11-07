@@ -13,7 +13,7 @@ import { intentListener } from './intent-listener.ts';
  * view produced a visible line. Found while verifying task tmmhvmhc5ply524j9wp2: the discarded
  * promise is also why an end-to-end probe that awaited the listener saw an empty tracker.
  *
- * `index.ts` imports `vscode` and so is not loadable here (see `vitest.config.ts`), which is why
+ * `index.ts` imports `vscode` and so is not loadable here (see the test config), which is why
  * the listener is its own module: these cases drive the real thing, and the last one pins that
  * both wirings go through it.
  */

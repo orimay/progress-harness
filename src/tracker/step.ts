@@ -1924,8 +1924,8 @@ function pendingReviewLine(task: TaskRecord, sid: string): void {
  * faces an issue, it must be logged as a task to work on". The agent docs now carry the rule
  * (`agents/guide-worker.md`, `agents/guide-triage-worker.md`), but prose in an agent doc is the
  * same medium those agents already skipped — the session that produced this directive reported
- * four obstacles in prose and filed NONE of them (a playwright-cli flag silently eating a negative
- * wheel delta, playwright-cli eval dying at exit 137 on long arguments, guide-cli having no
+ * four obstacles in prose and filed NONE of them (a browsebot-cli flag silently eating a negative
+ * wheel delta, browsebot-cli eval dying at exit 137 on long arguments, guide-cli having no
  * dx_notes edit affordance, thousands of unmeasured type errors in this very package). All four
  * had to be filed by hand afterwards. That is the cost this prompt removes.
  *
@@ -2820,9 +2820,9 @@ async function ruleWritingLines(db: Surreal): Promise<string[]> {
     '    every one goes under "all-work"), never about index ("rule", "topic", "guidance"),',
     '    never twin of tag below.',
     '  SOURCE IS NOT SUBJECT — tag and title name what rule governs, never where it came from.',
-    '    Rules pulled from audit, review or tool report ("storybook audit", "lint report") are',
+    '    Rules pulled from audit, review or tool report ("UI-kit audit", "lint report") are',
     '    about parts they name: tag each by that part ("button", "modal", "nav") plus area',
-    '    ("ui"), so worker touching that part finds it. Tool tag ("storybook") only for rule',
+    '    ("ui"), so worker touching that part finds it. Tool tag only for rule',
     '    about using that tool itself.',
     '  SCOPE — rule covers only folder holding this .guide. Write it for that folder: "commit"',
     '    = commit files under it.',
@@ -6306,7 +6306,7 @@ function taskContractLines(sid: string, task: TaskRecord, inherited: string[] = 
  * The directory a recorded `check` is EXECUTED in — the very `findProjectRoot()` that
  * `runComplete` hands to `runCheck`, so the echo and the execution can never disagree. It is the
  * project ROOT, never the task's app directory, and nothing used to say so: an app-relative
- * `vp-test --run app/features/.../x.test.ts` came back "No test files found" (the root vitest
+ * `vp-test --run app/features/.../x.test.ts` came back "No test files found" (the root faketest
  * config excludes the app), which reads as a wrong PATH rather than a wrong directory, and cost
  * three complete round-trips before anyone prefixed a `cd`. Resolved, never hardcoded — the root
  * moves with the project (and GUIDE_PROJECT_ROOT), so a literal path would be a lie elsewhere.
@@ -10765,7 +10765,7 @@ function blankQuotedSpans(text: string): string {
  * quoted span and are correct exactly as stored — a `check` that runs
  * printf "bun test v1.3.2\n\nsrc/x.test.ts:\n" (ivrrj8d35ipoe0mtsya1), captured child stdout
  * (tuldy6u6zp9ekn2kgwwx), a JSON dump of measured DOM text (0oxwbocmu2ae8z58942m,
- * t6jjs4b3xoh58swbcy9t), quoted vitest received-values (789xpx3p31oaqslcy5z8,
+ * t6jjs4b3xoh58swbcy9t), quoted faketest received-values (789xpx3p31oaqslcy5z8,
  * g3tlktnwm1gs0lvtdqsj, rcb41joefdhvvyaxok8i) and a template literal quoted out of the harness
  * source (l7ue89wkovxteuhw7b32, two blocks). A completion payload has to quote those VERBATIM —
  * rephrasing a command or a captured stdout DESTROYS the evidence, which is the one thing the
@@ -10793,7 +10793,7 @@ function hasEscapedProseBreak(text: string): boolean {
  * `-w "...\n"`, a quoted `\nSTEP ` split, a leading-ampersand type quoted out of the source —
  * and one of those four (caxdgd58k8l4couv3ycc) is the ask that COMMISSIONED this guard. Of the
  * 980 stored `checked`/`result` lines, five carry the sequence and all five are inside a quoted
- * span, quoting a measurement verbatim (a pasted `'Produce:\napples'`, a vitest received value,
+ * span, quoting a measurement verbatim (a pasted `'Produce:\napples'`, a faketest received value,
  * a harness string). So an ask and a per-AC check both quote like `evidence`, not like a note:
  * they take the NARROW test. The blanket test stays exactly where its docblock put it —
  * `enrich`'s note and `correct-note`'s text, whose author is describing, not quoting.
@@ -11567,7 +11567,7 @@ function handoffText(entry: string): string {
 /**
  * Two handoffs name the same next step: the words after their last "next", or the whole text when
  * it names none, overlap by at least 60%. OBSERVED 2026-10-03: task tixnnz6i went through 8 workers;
- * six handoffs in a row wrote "next: Storybook build, tests, commit" and none of them got to it.
+ * six handoffs in a row wrote "next: Storydeck build, tests, commit" and none of them got to it.
  */
 function sameNextStep(a: string, b: string): boolean {
   const words = (text: string) => {

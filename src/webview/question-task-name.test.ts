@@ -7,7 +7,7 @@
  * route from "decide this" to "what is this about" was matching a hex string against the Tasks tab
  * by eye. In the design proto every row that asks for an action names the thing it acts on.
  *
- * The Vue components are not mounted here (see vitest.config.ts: they are built by the vite webview
+ * The Vue components are not mounted here (see the test config: they are built by the vite webview
  * config and proven in a browser against `dist/web/preview.html`). What this pins is the seam a
  * browser run cannot fail on later without somebody noticing: the title reaching the card at all,
  * the one rule for what a task is called, and a preview fixture that can actually show it.

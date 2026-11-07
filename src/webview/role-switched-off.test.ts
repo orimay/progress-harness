@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  * here is the row, because a picker that offers an account without saying the lane will not
  * actually run as it is the confusing half of the same promise.
  *
- * A SOURCE WALK, because these are templates this tree has no renderer for (see `vitest.config.ts`)
+ * A SOURCE WALK, because these are templates this tree has no renderer for (see the test config)
  * and every question below is about what the template contains.
  */
 

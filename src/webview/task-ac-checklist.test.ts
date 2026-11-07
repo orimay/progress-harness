@@ -20,7 +20,7 @@ import {
  * in `TaskRecord.ac_checks` since the `ac` page existed, and the terminal prints it. Only the board
  * dropped it.
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`). What this pins is the chain a browser run cannot lose
  * later without somebody noticing — tracker record → host mapping → protocol → card — and the two
  * rules that removal was right about, which the mark must not re-break: it is not a control, and it

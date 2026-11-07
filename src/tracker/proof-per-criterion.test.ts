@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
+import { KNOWN_TOOLS } from './recipes/seed.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertMessage } from './db/messages.ts';
 import { insertTask } from './db/tasks.ts';
@@ -146,6 +147,6 @@ describe('each criterion needs its own proof', () => {
     expect(rule).toContain('"exception":2');
     const criteria = (await step(db, { help: 'criteria' })).out;
     expect(criteria).toContain('PROOF KIND');
-    for (const text of [rule, criteria]) expect(text).not.toMatch(/vitest|jest|playwright|storybook|npm/i);
+    for (const text of [rule, criteria]) expect(text).not.toMatch(new RegExp(`\\b(${[...KNOWN_TOOLS, 'npm'].join('|')})\\b`, 'i'));
   });
 });

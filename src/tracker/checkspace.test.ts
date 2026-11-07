@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   clearCheckspace,
   fileListFallback,
@@ -27,8 +27,21 @@ import {
   needsRealTree,
   runCheckSomewhere,
   trackedFiles,
+  useRecipes,
   warmInBackground,
 } from './checkspace.ts';
+import { SEED } from './recipes/seed.ts';
+
+// Fake tools only: a browser driver and a generated folder the copy must build for itself.
+beforeEach(() =>
+  useRecipes({
+    ...SEED,
+    realTree: [...SEED.realTree, { re: String.raw`\bbrowsebot\b`, why: 'it drives browser' }],
+    neverCopied: [...SEED.neverCopied, '.fakegen'],
+    generated: [{ folder: '.fakegen', cmd: ['fakegen', 'prepare'], binDir: 'node_modules/.bin' }],
+  }),
+);
+afterEach(() => useRecipes(SEED));
 
 const made: string[] = [];
 function tree(): string {
@@ -49,7 +62,7 @@ describe('needsRealTree', () => {
     expect(needsRealTree('docker compose up -d && npm test')).toContain('containers');
     expect(needsRealTree('psql -c "select 1"')).toContain('database');
     expect(needsRealTree('curl http://localhost:3000/health')).toContain('port');
-    expect(needsRealTree('npx playwright test')).toContain('browser');
+    expect(needsRealTree('npx browsebot test')).toContain('browser');
   });
 
   it('lets an ordinary check run in a copy', () => {
@@ -249,19 +262,19 @@ describe('runCheckSomewhere', () => {
     expect(existsSync(join(outside, 'node_modules'))).toBe(false);
   });
 
-  // `.nuxt` is generated and ignored, and the app's tsconfig extends it. Copying it does not work:
-  // Nuxt writes import paths relative to it that climb out of the tree, so from inside the deeper
-  // copy they land in the wrong folder. The copy generates its own with the app's `nuxt prepare`.
-  function treeWithNuxtApp(prepare = 'mkdir -p .nuxt && pwd -P > .nuxt/where'): string {
+  // `.fakegen` is generated and ignored, and the app's tsconfig extends it. Copying it does not work:
+  // Fakegen writes import paths relative to it that climb out of the tree, so from inside the deeper
+  // copy they land in the wrong folder. The copy generates its own with the app's `fakegen prepare`.
+  function treeWithNuxtApp(prepare = 'mkdir -p .fakegen && pwd -P > .fakegen/where'): string {
     const root = tree();
     const app = join(root, 'apps', 'web');
     execFileSync('git', ['init', '-q'], { cwd: root });
-    writeFileSync(join(root, '.gitignore'), 'node_modules/\n.nuxt\n');
-    mkdirSync(join(app, '.nuxt'), { recursive: true });
-    writeFileSync(join(app, '.nuxt', 'where'), 'the real tree\n');
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n.fakegen\n');
+    mkdirSync(join(app, '.fakegen'), { recursive: true });
+    writeFileSync(join(app, '.fakegen', 'where'), 'the real tree\n');
     writeFileSync(join(app, 'package.json'), '{}\n');
     mkdirSync(join(app, 'node_modules', '.bin'), { recursive: true });
-    const bin = join(app, 'node_modules', '.bin', 'nuxt');
+    const bin = join(app, 'node_modules', '.bin', 'fakegen');
     writeFileSync(
       bin,
       `#!/bin/sh\necho prepared >> ${JSON.stringify(join(root, 'prepared.log'))}\n${prepare}\n`,
@@ -274,39 +287,39 @@ describe('runCheckSomewhere', () => {
       ? readFileSync(join(root, 'prepared.log'), 'utf8').trim().split('\n').length
       : 0;
 
-  it('generates `.nuxt` in the copy for the copy, and leaves the real one alone', () => {
+  it('generates `.fakegen` in the copy for the copy, and leaves the real one alone', () => {
     const root = treeWithNuxtApp();
-    const run = runCheckSomewhere('cat apps/web/.nuxt/where', root, 30_000);
+    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
     expect(run.place).toBe('copy');
     expect(run.output).toBe(join(run.cwd, 'apps', 'web'));
-    expect(readFileSync(join(root, 'apps', 'web', '.nuxt', 'where'), 'utf8')).toBe(
+    expect(readFileSync(join(root, 'apps', 'web', '.fakegen', 'where'), 'utf8')).toBe(
       'the real tree\n',
     );
   });
 
-  it('keeps the generated `.nuxt` between syncs, and regenerates it when the real one moves', () => {
+  it('keeps the generated `.fakegen` between syncs, and regenerates it when the real one moves', () => {
     const root = treeWithNuxtApp();
     runCheckSomewhere('true', root, 30_000);
-    const second = runCheckSomewhere('cat apps/web/.nuxt/where', root, 30_000);
+    const second = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
     expect(second.output).toBe(join(second.cwd, 'apps', 'web'));
     expect(preparedCount(root)).toBe(1);
     const later = new Date(Date.now() + 60_000);
-    writeFileSync(join(root, 'apps', 'web', '.nuxt', 'where'), 'regenerated\n');
-    utimesSync(join(root, 'apps', 'web', '.nuxt', 'where'), later, later);
+    writeFileSync(join(root, 'apps', 'web', '.fakegen', 'where'), 'regenerated\n');
+    utimesSync(join(root, 'apps', 'web', '.fakegen', 'where'), later, later);
     runCheckSomewhere('true', root, 30_000);
     expect(preparedCount(root)).toBe(2);
   });
 
-  it('runs in the real tree when the copy cannot generate its `.nuxt`', () => {
+  it('runs in the real tree when the copy cannot generate its `.fakegen`', () => {
     const root = treeWithNuxtApp('exit 1');
-    const run = runCheckSomewhere('cat apps/web/.nuxt/where', root, 30_000);
+    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
     expect(run.place).toBe('real');
     expect(run.output).toBe('the real tree');
   });
 
   it('leaves `.guide/` ignored from the inside, in a root that had no tracker', () => {
     // The hole this closes: `tree()` builds a root with no `.guide/`, and the copy pool creates
-    // one on the way to `checkspace/`. Without the stamp the folder is plain, so the rsynced copy
+    // one on the way to `checkspace/`. Without the stamp the folder is plain, so the synced copy
     // of every tracked file below it is offered to the repo as new — thousands of them, which is
     // exactly what happened in one app (task yr6lagahaxf3ejmzinq4).
     const root = tree();
@@ -336,7 +349,7 @@ describe('a copy that is still being made', () => {
     expect(existsSync(`${run.cwd}.warming`)).toBe(false);
   });
 
-  // macOS rsync (openrsync) gives up on the whole copy at the first listed path it cannot stat.
+  // macOS fakesync (openrsync) gives up on the whole copy at the first listed path it cannot stat.
   // git lists two such paths: a tracked file deleted from the working tree, and a tracked symlink
   // whose target is gone. One dangling link left this app's copies empty for weeks (2026-10-17).
   function treeGitListsMissingPathsOf(): string {

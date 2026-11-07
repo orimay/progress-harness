@@ -2,7 +2,7 @@ import { type BoardOwnership, Ownership } from '../shared/protocol.ts';
 
 /**
  * WHAT A BLOCKED BOARD SAYS — the words, kept out of the component so they can be read and proven
- * without a renderer (this tree has no component renderer under vitest; see `vitest.config.ts`).
+ * without a renderer (this tree has no component renderer under the test runner; see the test config).
  *
  * Four states, three of which block the board, and each of them is a different thing that happened
  * to the person reading it:

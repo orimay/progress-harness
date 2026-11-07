@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SEED } from '../tracker/recipes/seed.ts';
 import {
   outlivesRun,
   parseKeptPids,
@@ -52,7 +53,7 @@ describe('a worker’s descendants are tracked past the moment they re-parent', 
 
   it('keeps a daemon and the browser it launches after its own parent has exited', () => {
     const run = new RunDescendants();
-    // worker 10 → Bash shell 11 → playwright-cli 12 → daemon 13
+    // worker 10 → Bash shell 11 → browsebot-cli 12 → daemon 13
     run.observe(10, [row(10, 1), row(11, 10), row(12, 11), row(13, 12)]);
     // the cli and shell exit, the daemon is re-parented to launchd, then starts Chrome 14
     run.observe(10, [row(10, 1), row(13, 1), row(14, 13, 'Google Chrome')]);
@@ -79,10 +80,10 @@ describe('a worker’s descendants are tracked past the moment they re-parent', 
     const fixture = `surreal start --bind 127.0.0.1:2 surrealkv:${join(tmpdir(), 'ph-ws-abc')}/.guide/db`;
     const slashTmp = 'surreal start --bind 127.0.0.1:3 surrealkv:/tmp/topic-verify-Wbic/.guide/db';
     expect(outlivesRun(tracker)).toBe(true);
-    expect(outlivesRun('sh -c rsync "$@" && touch x')).toBe(true);
+    expect(outlivesRun(`sh -c ${SEED.sync.cmd[0]} "$@" && touch x`)).toBe(true);
     expect(outlivesRun(fixture)).toBe(false);
     expect(outlivesRun(slashTmp)).toBe(false);
-    expect(outlivesRun('node nuxt.mjs dev --port 3199')).toBe(false);
+    expect(outlivesRun('node fakegen.mjs dev --port 3199')).toBe(false);
 
     const run = new RunDescendants();
     const rows = [row(10, 1), row(40, 10, tracker), row(41, 10, fixture)];
@@ -131,8 +132,8 @@ describe('what a Bash call backgrounded is found by its process group', () => {
 
   it('names a re-parented server in a recorded shell’s group once the shell is gone', () => {
     const rows = [
-      member(600, 500, 'node vite-plus run storybook'),
-      member(601, 500, 'node storybook dev -p 6006'),
+      member(600, 500, 'node vite-plus run storydeck'),
+      member(601, 500, 'node storydeck dev -p 6006'),
       member(700, 700, 'Safari'),
     ];
     expect(shellGroupLeftovers([{ pid: 500, at }], rows, -1).map(r => r.pid)).toEqual([600, 601]);
@@ -147,7 +148,7 @@ describe('what a Bash call backgrounded is found by its process group', () => {
 
   it('names the shell itself while it is still running, and spares the tracker daemon', () => {
     const tracker = 'surreal start --bind 127.0.0.1:1 surrealkv:/Users/me/p/.guide/db';
-    const rows = [member(500, 500, '/bin/zsh -c vitest', SHELL_AT), member(501, 500, tracker)];
+    const rows = [member(500, 500, '/bin/zsh -c faketest', SHELL_AT), member(501, 500, tracker)];
     expect(shellGroupLeftovers([{ pid: 500, at }], rows, -1).map(r => r.pid)).toEqual([500]);
   });
 });
@@ -188,7 +189,7 @@ describe('a process the task declared kept outlives the reap', () => {
       expect(rows).not.toBeNull();
       const run = new RunDescendants();
       run.observe(process.pid, rows as ProcRow[]);
-      // Only the two this test started: the vitest worker's other children are not ours to stop.
+      // Only the two this test started: the faketest worker's other children are not ours to stop.
       const left = run.leftovers(process.pid, rows as ProcRow[]).filter(r => pids.includes(r.pid));
       expect(left.map(r => r.pid).sort()).toEqual([...pids].sort());
       const declared = parseKeptPids(`${kept.pid}\n`);

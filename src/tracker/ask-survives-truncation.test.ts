@@ -65,7 +65,7 @@ async function seedBuriedAsk(db: Surreal): Promise<TaskRecord> {
     {
       title: 'Run an automated accessibility (axe) pass across the web app and fix what it finds',
       summary: 'Run automated axe accessibility audit, fix findings',
-      verify: 'Storybook axe run reports zero critical or serious violations',
+      verify: 'Storydeck axe run reports zero critical or serious violations',
       acs: ['axe reports no critical or serious violation, or each one is documented as accepted'],
       // 60 entries of 800 characters — ~48 KB, comfortably past the 44 entries of the real case.
       work_log: Array.from(
@@ -99,7 +99,7 @@ describe('the ask survives a truncated page', () => {
 
     const head = preview(out);
     expect(head).toContain('Run automated axe accessibility audit, fix findings');
-    expect(head).toContain('Storybook axe run reports zero critical or serious violations');
+    expect(head).toContain('Storydeck axe run reports zero critical or serious violations');
     expect(head).toContain('Acceptance criteria (1):');
     expect(head).toContain(
       'axe reports no critical or serious violation, or each one is documented as accepted',

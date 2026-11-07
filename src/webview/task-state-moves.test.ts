@@ -22,7 +22,7 @@ import { stateLabel, stateTitle } from './useBoard';
  * sends the intent, the host opens a modal, and only its confirm writes — and the webview paints
  * the move optimistically only when the host's `confirmed` frame arrives, never on the press, so
  * a dismissal changes nothing on screen.
- * The component is not mounted (this tree has no renderer under vitest — see `vitest.config.ts`),
+ * The component is not mounted (this tree has no renderer under the test runner — see the test config),
  * so this is the same division the sibling suites use: the pure modules are DRIVEN, and the parts
  * that only exist in a template or in the host are read out of the source.
  */

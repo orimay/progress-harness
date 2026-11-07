@@ -12,13 +12,13 @@ describe('the validate lane log says what each validator decided', () => {
     const line = describeVerdict({
       state: 'done',
       validated_acs: [
-        { ac: 1, checked: 'npx vitest run a.test.ts', result: '3 passed' },
+        { ac: 1, checked: 'npx faketest run a.test.ts', result: '3 passed' },
         { ac: 2, checked: 'read src/a.ts:10-20', result: 'footer present' },
       ],
     });
     expect(line).toContain('approved');
     expect(line).toContain('AC1');
-    expect(line).toContain('npx vitest run a.test.ts');
+    expect(line).toContain('npx faketest run a.test.ts');
     expect(line).toContain('3 passed');
     expect(line).toContain('AC2');
   });

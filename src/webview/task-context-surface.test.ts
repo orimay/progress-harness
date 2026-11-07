@@ -18,7 +18,7 @@ import {
  * everything added to a task after it was filed lives in one append-only `dx_notes` blob, and the
  * only reader was `console.log` — a person reading a task on the board saw none of it.
  *
- * The Vue component is not mounted here (see vitest.config.ts: the webview is proven in a real
+ * The Vue component is not mounted here (see the test config: the webview is proven in a real
  * browser against `dist/web/preview.html`). What this pins is the seam a browser run cannot fail on
  * later without somebody noticing — the ONE fold, and the four places the notes have to be named
  * for them to reach the screen at all.

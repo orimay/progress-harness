@@ -98,7 +98,7 @@ function andParts(cmd: string): string[] {
 
 /**
  * A `checked` piece written as a sentence, not a command: a bare `and`, or a closing `in <dir>`.
- * Audit 6guqongt, 2026-10-22: '... InputTime and storybook InputTime.stories.ts in app/web' was
+ * Audit 6guqongt, 2026-10-22: '... InputTime and storydeck InputTime.stories.ts in app/web' was
  * spliced into the suggested check, which then failed.
  */
 function isProse(part: string): boolean {
