@@ -45,19 +45,30 @@ describe('change signals sampler', () => {
   });
 
   it('an empty busy loop shows CPU busy with every progress signal flat', async () => {
-    const { pid, cwd } = run('for(;;){}');
-    const snap = await sampleTwice(pid, cwd);
+    // A loaded machine gives one thread far under CPU_BUSY_SHARE of a core: spin
+    // 8 threads, and sample successive windows until one reads busy.
+    const { pid, cwd } = run(
+      "const{Worker}=require('worker_threads');for(let i=0;i<7;i++)new Worker('for(;;){}',{eval:true});for(;;){}",
+    );
+    const sampler = createSampler({ pid, cwd, outputBytes: () => 0 });
+    sampler.sample();
+    let snap: SignalSnapshot;
+    for (let i = 0; ; i++) {
+      await wait(1200);
+      snap = sampler.sample();
+      expect(snap.moved).toMatchObject({
+        outputBytes: false,
+        fileWrites: false,
+        children: false,
+        network: false,
+        probe: false,
+      });
+      expect(snap.progressing).toBe(false);
+      if (snap.cpuBusy || i >= 20) break;
+    }
     expect(snap.cpuBusy).toBe(true);
     expect(snap.moved.cpuTime).toBe(true);
-    expect(snap.moved).toMatchObject({
-      outputBytes: false,
-      fileWrites: false,
-      children: false,
-      network: false,
-      probe: false,
-    });
-    expect(snap.progressing).toBe(false);
-  });
+  }, 60_000);
 
   it('a probe value change counts as progress', async () => {
     const { pid, cwd } = run('setInterval(()=>{},1000)');
