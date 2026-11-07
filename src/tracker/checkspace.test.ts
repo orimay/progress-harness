@@ -125,7 +125,7 @@ describe('what the copy is made of', () => {
 describe('runCheckSomewhere', () => {
   it('runs an ordinary check in a copy, where an edit to the real tree cannot reach it', () => {
     const root = tree();
-    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const run = runCheckSomewhere('cat src/a.txt', root);
     expect(run.place).toBe('copy');
     expect(run.ok).toBe(true);
     expect(run.output).toBe('original');
@@ -137,7 +137,7 @@ describe('runCheckSomewhere', () => {
 
   it('links node_modules rather than copying it — a copied pnpm farm resolves nothing', () => {
     const root = tree();
-    const run = runCheckSomewhere('node -e "require(\'left-pad\')" && echo linked', root, 30_000);
+    const run = runCheckSomewhere('node -e "require(\'left-pad\')" && echo linked', root);
     expect(run.place).toBe('copy');
     expect(run.output).toContain('linked');
   });
@@ -151,7 +151,7 @@ describe('runCheckSomewhere', () => {
     mkdirSync(join(pkg, 'node_modules', 'right-pad'), { recursive: true });
     writeFileSync(join(pkg, 'index.js'), 'require("right-pad");\n');
     writeFileSync(join(pkg, 'node_modules', 'right-pad', 'index.js'), 'module.exports = 2;\n');
-    const run = runCheckSomewhere('node apps/web/app/deep/index.js && echo linked', root, 30_000);
+    const run = runCheckSomewhere('node apps/web/app/deep/index.js && echo linked', root);
     expect(run.place).toBe('copy');
     expect(run.output).toContain('linked');
   });
@@ -161,7 +161,7 @@ describe('runCheckSomewhere', () => {
     // ignore files — Tailwind's source scanner, eslint, ripgrep — would find every file in the
     // copy ignored and walk an empty tree; an empty `.git` is where they stop climbing.
     const root = tree();
-    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const run = runCheckSomewhere('cat src/a.txt', root);
     expect(run.place).toBe('copy');
     expect(existsSync(join(run.cwd, '.git'))).toBe(true);
   });
@@ -172,7 +172,7 @@ describe('runCheckSomewhere', () => {
     // The routing decision is made from the command TEXT (`checkspace.ts`), and running the real
     // binary only made this test hang for 30 s on a machine whose docker daemon is not up — a
     // machine this project has no business needing. Measured 2026-09-21.
-    const run = runCheckSomewhere(': docker ps; cat src/a.txt', root, 30_000);
+    const run = runCheckSomewhere(': docker ps; cat src/a.txt', root);
     expect(run.place).toBe('real');
     // The path as the SHELL sees it, which on macOS is the resolved `/private/var/…` spelling of
     // the `/var/…` tmpdir handed in. Both name one directory; the echo has to match what a worker's
@@ -188,20 +188,20 @@ describe('runCheckSomewhere', () => {
     const cmd = 'test -f .guide/only-here.txt || { echo "listen EADDRINUSE" >&2; exit 1; }';
     mkdirSync(join(root, '.guide'), { recursive: true });
     writeFileSync(join(root, '.guide', 'only-here.txt'), 'in the tree\n');
-    const run = runCheckSomewhere(cmd, root, 30_000);
+    const run = runCheckSomewhere(cmd, root);
     expect(run.place).toBe('real');
     expect(run.why).toContain('port');
     expect(run.ok).toBe(true);
     expect(learntRealTree(root, cmd)).toBe(true);
     // And it is not tried in a copy a second time.
-    expect(runCheckSomewhere(cmd, root, 30_000).why).toContain('needed it before');
+    expect(runCheckSomewhere(cmd, root).why).toContain('needed it before');
   });
 
   it('keeps the copy between runs — it is synced, not made and thrown away', () => {
     const root = tree();
-    const first = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const first = runCheckSomewhere('cat src/a.txt', root);
     writeFileSync(join(root, 'src', 'a.txt'), 'second\n');
-    const second = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const second = runCheckSomewhere('cat src/a.txt', root);
     expect(second.cwd).toBe(first.cwd);
     expect(second.output).toBe('second');
   });
@@ -215,11 +215,11 @@ describe('runCheckSomewhere', () => {
     mkdirSync(join(root, 'src', 'gone'), { recursive: true });
     writeFileSync(join(root, 'src', 'gone', 'old.test.ts'), 'x');
     writeFileSync(join(root, 'src', 'old.ts'), 'x');
-    const first = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const first = runCheckSomewhere('cat src/a.txt', root);
     expect(existsSync(join(first.cwd, 'src', 'old.ts'))).toBe(true);
     rmSync(join(root, 'src', 'old.ts'));
     rmSync(join(root, 'src', 'gone'), { recursive: true });
-    const second = runCheckSomewhere('ls -A src && node -e "require(\'left-pad\')"', root, 30_000);
+    const second = runCheckSomewhere('ls -A src && node -e "require(\'left-pad\')"', root);
     expect(second.cwd).toBe(first.cwd);
     expect(second.ok).toBe(true);
     expect(second.output).toBe('a.txt');
@@ -247,7 +247,6 @@ describe('runCheckSomewhere', () => {
     const run = runCheckSomewhere(
       'cat packages/linked/tsconfig.json packages/nested/tsconfig.json',
       root,
-      30_000,
     );
     expect(run.place).toBe('copy');
     expect(run.ok).toBe(true);
@@ -256,8 +255,8 @@ describe('runCheckSomewhere', () => {
 
   it('keeps those links through the next sync, and never writes through them', () => {
     const { outside, root } = treeWithUnownedPackages();
-    const first = runCheckSomewhere('true', root, 30_000);
-    const second = runCheckSomewhere('cat packages/nested/tsconfig.json', root, 30_000);
+    const first = runCheckSomewhere('true', root);
+    const second = runCheckSomewhere('cat packages/nested/tsconfig.json', root);
     expect(second.cwd).toBe(first.cwd);
     expect(second.output).toBe('{"nested":true}');
     // Nothing of the copy's own (its `.git` stamp, a `node_modules` link) lands in a linked package.
@@ -292,7 +291,7 @@ describe('runCheckSomewhere', () => {
 
   it('generates `.fakegen` in the copy for the copy, and leaves the real one alone', () => {
     const root = treeWithNuxtApp();
-    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
+    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root);
     expect(run.place).toBe('copy');
     expect(run.output).toBe(join(run.cwd, 'apps', 'web'));
     expect(readFileSync(join(root, 'apps', 'web', '.fakegen', 'where'), 'utf8')).toBe(
@@ -302,20 +301,20 @@ describe('runCheckSomewhere', () => {
 
   it('keeps the generated `.fakegen` between syncs, and regenerates it when the real one moves', () => {
     const root = treeWithNuxtApp();
-    runCheckSomewhere('true', root, 30_000);
-    const second = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
+    runCheckSomewhere('true', root);
+    const second = runCheckSomewhere('cat apps/web/.fakegen/where', root);
     expect(second.output).toBe(join(second.cwd, 'apps', 'web'));
     expect(preparedCount(root)).toBe(1);
     const later = new Date(Date.now() + 60_000);
     writeFileSync(join(root, 'apps', 'web', '.fakegen', 'where'), 'regenerated\n');
     utimesSync(join(root, 'apps', 'web', '.fakegen', 'where'), later, later);
-    runCheckSomewhere('true', root, 30_000);
+    runCheckSomewhere('true', root);
     expect(preparedCount(root)).toBe(2);
   });
 
   it('runs in the real tree when the copy cannot generate its `.fakegen`', () => {
     const root = treeWithNuxtApp('exit 1');
-    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root, 30_000);
+    const run = runCheckSomewhere('cat apps/web/.fakegen/where', root);
     expect(run.place).toBe('real');
     expect(run.output).toBe('the real tree');
   });
@@ -353,13 +352,13 @@ describe('runCheckSomewhere', () => {
     // exactly what happened in one app (task yr6lagahaxf3ejmzinq4).
     const root = tree();
     expect(existsSync(join(root, '.guide'))).toBe(false);
-    runCheckSomewhere('true', root, 30_000);
+    runCheckSomewhere('true', root);
     expect(readFileSync(join(root, '.guide', '.gitignore'), 'utf8')).toBe('*\n');
   });
 
   it('clears the whole pool, and nothing outside it', () => {
     const root = tree();
-    runCheckSomewhere('true', root, 30_000);
+    runCheckSomewhere('true', root);
     expect(existsSync(join(root, '.guide', 'checkspace'))).toBe(true);
     clearCheckspace(root);
     expect(existsSync(join(root, '.guide', 'checkspace'))).toBe(false);
@@ -370,7 +369,7 @@ describe('runCheckSomewhere', () => {
 describe('a copy that is still being made', () => {
   it('marks itself warm once the first sync has finished, and lets go of its lock', async () => {
     const root = tree();
-    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const run = runCheckSomewhere('cat src/a.txt', root);
     // A small tree syncs inside the first budget, so it is warm straight away — that marker is
     // what tells the NEXT check it may take the generous budget instead of the short one.
     expect(run.place).toBe('copy');
@@ -409,7 +408,7 @@ describe('a copy that is still being made', () => {
 
   it('runs the check in the copy when git lists paths that are not there', () => {
     const root = treeGitListsMissingPathsOf();
-    const run = runCheckSomewhere('cat src/a.txt', root, 30_000);
+    const run = runCheckSomewhere('cat src/a.txt', root);
     expect(run.why).toBe('in private copy of tree, so nobody editing real one could affect it');
     expect(run.output).toBe('original');
   });
@@ -429,7 +428,7 @@ describe('the memory of checks that need the real tree', () => {
 describe('a check that names the tree by absolute path', () => {
   it('runs where it says, because a copy could not have isolated it anyway', () => {
     const root = tree();
-    const run = runCheckSomewhere(`cat ${root}/src/a.txt`, root, 30_000);
+    const run = runCheckSomewhere(`cat ${root}/src/a.txt`, root);
     expect(run.place).toBe('real');
     expect(run.why).toContain('absolute path');
   });

@@ -230,8 +230,7 @@ export type CheckSpawn = (
 /** Run `cmd` in a shell at `cwd`, capturing exit code + combined output. A non-zero exit means the
  * work is NOT verified and completion must be refused. A TIMEOUT is refused the same way — it is
  * reported as exit 124 with `timedOut` set, because a check that never finished measured nothing —
- * and a deadline is applied only when the caller states one. By default there is none: a check stops
- * only on a stuck verdict or a user stop.
+ * though no deadline is ever applied here: a check stops only on a stuck verdict or a user stop.
  *
  * `shell: true` is /bin/sh, deliberately — NOT the user's `$SHELL`. Checks routinely carry an
  * unquoted glob that matches nothing (`grep -rn --include=*.ts foo src`); sh passes such a pattern
@@ -241,14 +240,12 @@ export type CheckSpawn = (
 export function runCheck(
   cmd: string,
   cwd: string,
-  timeoutMs: number | undefined = undefined,
   spawn: CheckSpawn = spawnSync,
 ): CheckResult {
   const r = spawn(cmd, {
     shell: true,
     cwd,
     encoding: 'utf8',
-    timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
   });
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();

@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from '../shared/low-priority.ts';
+import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
@@ -61,7 +62,11 @@ let MISFIRE = compile(R.misfire);
 let GENERATED = new Map(R.generated.map(g => [g.folder, g]));
 
 /** How the copy runs its own tools (sync, generator). Swappable so a test can stand in a slow one. */
-export type ToolSpawn = typeof spawnSync;
+export type ToolSpawn = (
+  cmd: string,
+  args: string[],
+  opts: SpawnSyncOptionsWithStringEncoding,
+) => SpawnSyncReturns<string>;
 let toolSpawn: ToolSpawn = spawnSync;
 export function useToolSpawn(next: ToolSpawn | undefined): void {
   toolSpawn = next ?? spawnSync;
@@ -212,8 +217,11 @@ export function fileListFallback(): string[] {
  * the background while this check runs in the real tree — today's behaviour, at today's speed.
  * The next check finds the copy warm.
  */
+// The ONE surviving clock on this path, deliberately: overrunning it stops nothing anyone waits on.
+// The sync goes on uncapped in the background warmer and the check runs, uncapped, in the real
+// tree. A warm sync, a generator and a pin sync have no cap: they stop only on a stuck verdict or
+// a user stop.
 const FIRST_SYNC_BUDGET_MS = 5000;
-const SYNC_BUDGET_MS = 30_000;
 
 /** The copy is warm once a full sync has finished for it. Kept BESIDE the copy, never inside it:
  *  the sync deletes anything in the destination that the file list does not name. */
@@ -244,7 +252,7 @@ function syncCommand(
  * the budget ran out or the sync refused — both mean "run in the real tree this time", and neither
  * loses anything already copied.
  */
-function syncCopy(root: string, dir: string, budgetMs: number): null | TreeWalk {
+function syncCopy(root: string, dir: string, budgetMs?: number): null | TreeWalk {
   mkdirSync(dir, { recursive: true });
   const { argv, files, input } = syncCommand(root, dir);
   const [cmd, ...args] = argv;
@@ -428,8 +436,6 @@ function linkUnowned(dir: string, found: TreeWalk): void {
  * paths relative to it that climb out of the tree, so from inside the deeper copy they land in the
  * wrong folder. The copy runs the generator itself, from the app's own bin folder.
  */
-/** One generator run, generously: one took 11s on a client app. */
-const GENERATE_BUDGET_MS = 120_000;
 /** Kept in the copy's generated folder: when the real one last moved, as of the copy's run. */
 const GENERATED_FROM = '.checkspace-source';
 
@@ -462,7 +468,6 @@ function generateFolders(root: string, dir: string, found: TreeWalk): null | str
         ...process.env,
         PATH: [...bins, process.env.PATH].join(delimiter),
       },
-      timeout: GENERATE_BUDGET_MS,
     });
     if (r.error || r.status !== 0) return rel;
     writeFileSync(stamp, source);
@@ -611,7 +616,6 @@ export interface CheckRun extends CheckResult {
 export function runCheckSomewhere(
   cmd: string,
   given: string,
-  timeoutMs?: number,
   spawn?: CheckSpawn,
 ): CheckRun {
   // THE PATH AS THE SHELL WILL SEE IT. On macOS a tmpdir root arrives as `/var/folders/…` while
@@ -634,7 +638,7 @@ export function runCheckSomewhere(
     const release = holdExclusive(root, cmd);
     try {
       return {
-        ...runCheck(cmd, root, timeoutMs, spawn),
+        ...runCheck(cmd, root, spawn),
         cwd: root,
         place: 'real',
         why,
@@ -661,7 +665,7 @@ export function runCheckSomewhere(
   if (!claimed) return real('in project root — both copies of tree were busy');
   try {
     const warm = existsSync(warmMarker(claimed.dir));
-    const found = syncCopy(root, claimed.dir, warm ? SYNC_BUDGET_MS : FIRST_SYNC_BUDGET_MS);
+    const found = syncCopy(root, claimed.dir, warm ? undefined : FIRST_SYNC_BUDGET_MS);
     if (!found) {
       if (!warm) {
         warmInBackground(root, claimed.dir);
@@ -673,7 +677,7 @@ export function runCheckSomewhere(
     const failed = generateFolders(root, claimed.dir, found);
     if (failed)
       return real(`in project root — copy could not generate its framework folder (\`${failed}\`)`);
-    const result = runCheck(cmd, claimed.dir, timeoutMs, spawn);
+    const result = runCheck(cmd, claimed.dir, spawn);
     const misfire = result.ok ? null : isolationMisfire(result.output);
     if (misfire) {
       // NOT a failed check — a check run in the wrong place. Thrown away, learnt from, re-run.
@@ -870,7 +874,7 @@ export function queueSlowCheck(
   const result = `${dir}.result.json`;
   if (existsSync(`${dir}.running`)) return result;
   makeSpaceRoot(root);
-  const found = syncCopy(root, dir, PIN_BUDGET_MS);
+  const found = syncCopy(root, dir);
   if (!found || generateFolders(root, dir, found)) {
     rmSync(dir, { recursive: true, force: true });
     return null;
@@ -973,5 +977,3 @@ export function settleSlowCheck(p: PendingSlowCheck, failed: boolean): void {
   if (failed) writeFileSync(`${p.dir}.verdict`, 'failed');
 }
 
-/** A full first copy of a large tree, generously. */
-const PIN_BUDGET_MS = 300_000;

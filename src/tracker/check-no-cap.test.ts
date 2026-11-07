@@ -15,7 +15,7 @@ describe('check has no fixed time cap', () => {
         error: cut ? Object.assign(new Error('t'), { code: 'ETIMEDOUT' }) : undefined,
       };
     };
-    const r = runCheck('slow-tool', '/', undefined, slow);
+    const r = runCheck('slow-tool', '/', slow);
     expect(deadline).toBeUndefined();
     expect(r.timedOut).toBe(false);
     expect(r.exitCode).toBe(0);
@@ -24,7 +24,7 @@ describe('check has no fixed time cap', () => {
 
   it('a failing slow check still fails', () => {
     const slow: CheckSpawn = () => ({ pid: 1, output: [], stdout: 'boom', stderr: '', status: 2, signal: null });
-    const r = runCheck('slow-tool', '/', undefined, slow);
+    const r = runCheck('slow-tool', '/', slow);
     expect(r.ok).toBe(false);
     expect(r.exitCode).toBe(2);
   });
