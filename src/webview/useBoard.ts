@@ -179,6 +179,13 @@ export const NAV_TABS: NavTab[] = [
     badgeTitle: '',
   },
   {
+    name: 'recipes',
+    label: 'Recipes',
+    title:
+      'The commands checks run, learnt per folder: each with its history, trust and when it last passed. Pin one to stop automatic changes, revert to an older version, or edit it through a trial run.',
+    badgeTitle: '',
+  },
+  {
     name: 'skills',
     label: 'Skills',
     title:

@@ -1,92 +1,98 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/vue';
-import { afterEach, expect, it } from 'vitest';
-import RecipesTab from './components/RecipesTab.vue';
-import type { RecipeOp, RecipesStore } from './recipes-store.ts';
+import { cleanup, fireEvent, render, screen } from '@testing-library/vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
+import type { BoardRecipe, BoardSnapshot } from '../shared/protocol.ts';
+import { EMPTY_BOARD as BLANK } from '../shared/empty-board.ts';
 
-afterEach(cleanup);
+const posted: { type: string; id: string; [key: string]: unknown }[] = [];
+vi.stubGlobal('acquireVsCodeApi', () => ({
+  postMessage: (msg: { type: string; id: string }) => posted.push(msg),
+}));
 
-function fakeStore() {
-  const ops: RecipeOp[] = [
-    {
-      op: 'test',
-      scope: '/work/a',
-      commands: ['npm test'],
-      sources: ['/work/a'],
-      lastVerified: '2026-11-01',
-      trust: 'trusted',
-      pinned: false,
-      history: [
-        { version: 1, body: 'npm test', reason: 'seed', source: 'seed', auto: false, at: '2026-10-01' },
-        { version: 2, body: 'npm test -- --run', reason: 'failed: watch mode hung', source: 'harness', auto: true, at: '2026-10-20' },
-      ],
-    },
-    {
-      op: 'lint',
-      scope: '',
-      commands: ['eslint .'],
-      sources: ['machine'],
-      lastVerified: null,
-      trust: 'trial',
-      pinned: true,
-      history: [{ version: 1, body: 'eslint .', reason: 'seed', source: 'seed', auto: false, at: '2026-10-01' }],
-    },
-  ];
-  const calls: string[] = [];
-  const store: RecipesStore = {
-    list: async () => structuredClone(ops),
-    pin: async (op, scope, pinned) => {
-      calls.push(`pin ${op} ${pinned}`);
-      ops.find(o => o.op === op && o.scope === scope)!.pinned = pinned;
-    },
-    revert: async (op, scope, version) => {
-      calls.push(`revert ${op} ${version}`);
-      const o = ops.find(x => x.op === op && x.scope === scope)!;
-      const body = o.history.find(h => h.version === version)!.body;
-      o.history.push({ version: o.history.length + 1, body, reason: `revert to v${version}`, source: 'user', auto: false, at: 'now' });
-      o.commands = [String(body)];
-    },
-    edit: async (op, scope, body) => {
-      calls.push(`edit ${op} ${body}`);
-      const o = ops.find(x => x.op === op && x.scope === scope)!;
-      o.history.push({ version: o.history.length + 1, body, reason: 'edited', source: 'user', auto: false, at: 'now' });
-      o.commands = [String(body)];
-    },
-  };
-  return { store, calls };
-}
+const { acceptRecipes, resetRecipes } = await import('./recipes');
+const { default: RecipesTab } = await import('./components/RecipesTab.vue');
 
-const card = (op: string) => screen.getByRole('region', { name: `Recipe ${op}` });
+const ROOT = '/work/a';
+const snapshot: BoardSnapshot = { ...BLANK, root: ROOT };
+const recipes: BoardRecipe[] = [
+  {
+    op: 'test', scope: ROOT, version: 2, body: { argv: ['npm', 'test'] }, pinned: false,
+    reason: 'faster', source: 'task:x', trust: 'trialled', lastVerified: '2026-11-01T10:00:00.000Z',
+    history: [
+      { version: 1, body: { argv: ['npm', 'run', 'test'] }, reason: 'seeded', source: 'seed', auto: false, at: '2026-10-01T00:00:00.000Z' },
+      { version: 2, body: { argv: ['npm', 'test'] }, reason: 'faster', source: 'task:x', auto: true, at: '2026-11-01T00:00:00.000Z' },
+    ],
+  },
+  {
+    op: 'lint', scope: '', version: 1, body: 'eslint .', pinned: true, reason: 'seeded',
+    source: 'seed', trust: 'untrusted', lastVerified: null, history: [],
+  },
+];
 
-it('shows each operation with commands, sources, trust, last verified and history with diff', async () => {
-  render(RecipesTab, { props: { store: fakeStore().store } });
-  const t = await screen.findByRole('region', { name: 'Recipe test' });
-  expect(within(t).getAllByText('npm test').length).toBeGreaterThan(0);
-  expect(within(t).getByText(/trusted/)).toBeTruthy();
-  expect(within(t).getByText(/2026-11-01/)).toBeTruthy();
-  expect(within(t).getByText(/failed: watch mode hung/)).toBeTruthy();
-  expect(within(t).getByText('- npm test')).toBeTruthy();
-  expect(within(t).getByText('+ npm test -- --run')).toBeTruthy();
-  const l = card('lint');
-  expect(within(l).getByText(/trial/)).toBeTruthy();
-  expect(within(l).getByText(/never verified/i)).toBeTruthy();
-  expect(within(l).getByText('Sources: machine')).toBeTruthy();
+const row = (op: string) => document.querySelector(`[data-recipe="${op}"]`) as HTMLElement;
+const last = () => posted.at(-1)!;
+
+beforeEach(async () => {
+  render(RecipesTab, { props: { snapshot, send: () => undefined } });
+  expect(last().type).toBe('loadRecipes');
+  acceptRecipes({ type: 'recipes', root: ROOT, recipes });
+  await nextTick();
+});
+afterEach(() => {
+  cleanup();
+  resetRecipes();
+  posted.length = 0;
 });
 
-it('pin, revert and edit call the store and the list updates', async () => {
-  const { store, calls } = fakeStore();
-  render(RecipesTab, { props: { store } });
-  const t = await screen.findByRole('region', { name: 'Recipe test' });
-  await fireEvent.click(within(t).getByRole('button', { name: 'Pin' }));
-  expect(await within(card('test')).findByRole('button', { name: 'Unpin' })).toBeTruthy();
+describe('the Recipes tab', () => {
+  it('lists every recipe with trust, last verified and history', () => {
+    expect(row('test').textContent).toContain('trialled');
+    expect(row('test').textContent).toContain('2026-11-01');
+    expect(row('lint').textContent).toContain('untrusted');
+    expect(row('lint').textContent).toContain('never verified');
+    expect(row('lint').textContent).toContain('machine');
+    expect(row('test').querySelectorAll('[data-version]').length).toBe(2);
+  });
 
-  await fireEvent.click(within(card('test')).getByRole('button', { name: 'Revert to v1' }));
-  expect(await within(card('test')).findByText(/revert to v1/)).toBeTruthy();
+  it('ignores a frame read for another folder', async () => {
+    acceptRecipes({ type: 'recipes', root: '/other', recipes: [] });
+    await nextTick();
+    expect(row('test')).not.toBeNull();
+  });
 
-  await fireEvent.click(within(card('test')).getByRole('button', { name: 'Edit' }));
-  await fireEvent.update(within(card('test')).getByRole('textbox', { name: 'Command' }), 'vitest run');
-  await fireEvent.click(within(card('test')).getByRole('button', { name: 'Save' }));
-  expect(await within(card('test')).findByText('+ vitest run')).toBeTruthy();
+  it('pins and unpins', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Pin test' }));
+    expect(last()).toMatchObject({ type: 'pinRecipe', op: 'test', scope: ROOT, pinned: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Unpin lint' }));
+    expect(last()).toMatchObject({ type: 'pinRecipe', op: 'lint', scope: '', pinned: false });
+  });
 
-  expect(calls).toEqual(['pin test true', 'revert test 1', 'edit test vitest run']);
+  it('reverts to an older version, never to the current one', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Revert test to v1' }));
+    expect(last()).toMatchObject({ type: 'revertRecipe', op: 'test', scope: ROOT, version: 1 });
+    expect(screen.queryByRole('button', { name: 'Revert test to v2' })).toBeNull();
+  });
+
+  it('edits through a trial with the probe command', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit test' }));
+    await fireEvent.update(screen.getByLabelText('Body of test'), '{"argv":["vitest"]}');
+    await fireEvent.update(screen.getByLabelText('Trial command for test'), 'npm  run check');
+    await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
+    expect(last()).toMatchObject({
+      type: 'editRecipe', op: 'test', scope: ROOT, body: { argv: ['vitest'] }, probe: ['npm', 'run', 'check'],
+    });
+  });
+
+  it('refuses to send an edit with bad JSON or no trial command', async () => {
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit test' }));
+    await fireEvent.update(screen.getByLabelText('Body of test'), '{bad');
+    await fireEvent.update(screen.getByLabelText('Trial command for test'), 'true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
+    expect(last().type).toBe('loadRecipes');
+    await fireEvent.update(screen.getByLabelText('Body of test'), '{}');
+    await fireEvent.update(screen.getByLabelText('Trial command for test'), '   ');
+    await fireEvent.click(screen.getByRole('button', { name: 'Trial and save test' }));
+    expect(last().type).toBe('loadRecipes');
+  });
 });

@@ -342,6 +342,8 @@ import {
 } from './worker-registry.ts';
 import { loadHold, readLoad } from './load-gate.ts';
 import { recordedSession } from './worker-sessions.ts';
+import type { Surreal } from 'surrealdb';
+import { editRecipeByTrial, readRecipes, revertRecipeTo, setRecipePin } from './recipes-intent.ts';
 
 /** The single webview board. Only one at a time; reusing a panel avoids a fresh Vue boot each open. */
 let panel: undefined | vscode.WebviewPanel;
@@ -1605,6 +1607,17 @@ async function runIntent(
       return sendTask(sender, msg.taskId);
     case 'loadGuidance':
       return sendGuidance(sender);
+    case 'loadRecipes':
+      return sendRecipes(sender);
+    case 'pinRecipe':
+      return recipeChange(sender, `you ${msg.pinned ? 'pinned' : 'unpinned'} recipe ${msg.op}`, db =>
+        setRecipePin(db, msg.op, msg.scope, msg.pinned));
+    case 'revertRecipe':
+      return recipeChange(sender, `you reverted recipe ${msg.op} to v${msg.version}`, db =>
+        revertRecipeTo(db, msg.op, msg.scope, msg.version));
+    case 'editRecipe':
+      return recipeChange(sender, `you edited recipe ${msg.op}; its trial passed`, db =>
+        editRecipeByTrial(db, projectRootDir(), msg.op, msg.scope, msg.body, msg.probe));
     case 'addGuidance':
       return addGuidance(s, msg.text, msg.scope, msg.agentPlaces === true).then(queueSnapshotPush);
     case 'removeGuidance':
@@ -1818,6 +1831,24 @@ async function sendTask(sender: vscode.Webview, taskId: string): Promise<void> {
   const task = await getBoardTask(taskId);
   if (!task) throw new TaskNotFound(taskId);
   post(sender, { type: 'task', task });
+}
+
+async function sendRecipes(sender: vscode.Webview): Promise<void> {
+  const root = projectRootDir();
+  post(sender, { type: 'recipes', recipes: await readRecipes(await connectGuide(), root), root });
+}
+
+/** One recipe write, logged to activity, answered by a fresh `recipes` frame — also when it fails,
+ *  so the tab shows what is stored now. */
+async function recipeChange(
+  sender: vscode.Webview, text: string, write: (db: Surreal) => Promise<void>,
+): Promise<void> {
+  try {
+    await write(await connectGuide());
+    activeSession().activity.record({ kind: 'system', text });
+  } finally {
+    await sendRecipes(sender);
+  }
 }
 
 async function sendGuidance(sender: vscode.Webview): Promise<void> {

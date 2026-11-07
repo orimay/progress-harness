@@ -1,141 +1,98 @@
 <script setup lang="ts">
-  /** The Recipes tab: every learned operation with its commands, sources, trust and history, and
-   *  the pin, revert and edit actions on it. */
-  import { onMounted, ref } from 'vue';
-  import type { RecipeOp, RecipesStore } from '../recipes-store.ts';
+  import { computed, onActivated, onMounted, reactive, watch } from 'vue';
+  import type { BoardRecipe, BoardSnapshot, WebviewIntent } from '../../shared/protocol';
+  import {
+    editIntent,
+    editRecipe,
+    loadRecipes,
+    pinRecipe,
+    recipeBusy,
+    recipeKey,
+    recipeList,
+    recipesFailure,
+    recipesStatus,
+    revertRecipe,
+  } from '../recipes';
 
-  const props = defineProps<{ store: RecipesStore }>();
+  const props = defineProps<{ snapshot: BoardSnapshot; send: (i: WebviewIntent) => void }>();
+  const root = computed(() => props.snapshot.root ?? null);
+  const load = () => loadRecipes(root.value);
+  onMounted(load);
+  onActivated(load);
+  watch(root, load);
 
-  const ops = ref<RecipeOp[] | null>(null);
-  const editing = ref<string | null>(null);
-  const draft = ref('');
-
-  const key = (o: RecipeOp) => `${o.scope}\u0000${o.op}`;
-  const text = (b: unknown) => (typeof b === 'string' ? b : JSON.stringify(b, null, 2));
-
-  /** Lines removed and added from the previous version to this one. */
-  function diff(o: RecipeOp, i: number): string[] {
-    if (i === 0) return [];
-    const before = text(o.history[i - 1]!.body).split('\n');
-    const after = text(o.history[i]!.body).split('\n');
-    return [
-      ...before.filter(l => !after.includes(l)).map(l => `- ${l}`),
-      ...after.filter(l => !before.includes(l)).map(l => `+ ${l}`),
-    ];
-  }
-
-  async function reload() {
-    ops.value = await props.store.list();
-  }
-  const busy = ref(false);
-  async function act(run: () => Promise<void>) {
-    busy.value = true;
-    try {
-      await run();
-      await reload();
-    } finally {
-      busy.value = false;
-    }
-  }
-  function startEdit(o: RecipeOp) {
-    editing.value = key(o);
-    draft.value = text(o.history.at(-1)?.body ?? o.commands.join('\n'));
-  }
-  async function save(o: RecipeOp) {
-    editing.value = null;
-    await act(() => props.store.edit(o.op, o.scope, draft.value));
-  }
-
-  onMounted(reload);
+  const key = recipeKey;
+  const busy = (r: BoardRecipe) => recipeBusy.value === key(r);
+  const editing = reactive<Record<string, { body: string; probe: string; bad: boolean }>>({});
+  const startEdit = (r: BoardRecipe) => {
+    editing[key(r)] = { body: JSON.stringify(r.body, null, 2), probe: '', bad: false };
+  };
+  const save = (r: BoardRecipe) => {
+    const form = editing[key(r)];
+    if (!form) return;
+    form.bad = !editIntent(r, form.body, form.probe);
+    if (editRecipe(r, form.body, form.probe)) delete editing[key(r)];
+  };
+  const scopeName = (scope: string) => (scope === '' ? 'machine' : scope);
+  const verified = (at: null | string) => (at ? `verified ${at.slice(0, 16).replace('T', ' ')}` : 'never verified');
 </script>
 
 <template>
-  <p
-    v-if="!ops"
-    class="text-[13px] text-zinc-450"
-  >
-    Reading recipes…
-  </p>
-  <p
-    v-else-if="!ops.length"
-    class="text-[13px] text-zinc-450"
-  >
-    No recipes yet.
-  </p>
-  <section
-    v-for="o in ops ?? []"
-    :key="key(o)"
-    :aria-label="`Recipe ${o.op}`"
-    class="mb-3 rounded border border-zinc-700 p-2 text-[13px]"
-  >
-    <header class="flex items-center gap-2">
-      <strong>{{ o.op }}</strong>
-      <span class="text-zinc-450">{{ o.scope || 'machine' }}</span>
-      <span>trust: {{ o.trust }}</span>
-      <span>{{ o.lastVerified ? `last verified ${o.lastVerified}` : 'never verified' }}</span>
-      <span class="ml-auto flex gap-1">
+  <section class="recipes-tab">
+    <p v-if="recipesFailure" role="alert">{{ recipesFailure }}</p>
+    <p v-if="recipesStatus === 'loading' && recipeList.length === 0">Loading recipes…</p>
+    <p v-else-if="recipesStatus === 'loaded' && recipeList.length === 0">
+      No learned recipes yet: checks run the built-in ones.
+    </p>
+    <ul aria-label="Recipes">
+      <li v-for="r in recipeList" :key="key(r)" :data-recipe="r.op">
+        <header>
+          <strong>{{ r.op }}</strong>
+          <span> · {{ scopeName(r.scope) }} · v{{ r.version }} · </span>
+          <span :data-trust="r.trust">{{ r.trust }}</span>
+          <span> · {{ verified(r.lastVerified) }}</span>
+          <span v-if="r.pinned"> · pinned</span>
+        </header>
+        <p>{{ r.reason }} ({{ r.source }})</p>
         <button
           type="button"
-          :title="o.pinned ? 'Let the harness revise this recipe again' : 'Stop the harness revising this recipe on its own'"
-          :disabled="busy"
-          :aria-busy="busy"
-          @click="act(() => store.pin(o.op, o.scope, !o.pinned))"
-        >{{ o.pinned ? 'Unpin' : 'Pin' }}</button>
-        <button
-          type="button"
-          title="Change the command; it runs through the trial before it lands"
-          :disabled="busy"
-          :aria-busy="busy"
-          @click="startEdit(o)"
-        >Edit</button>
-      </span>
-    </header>
-    <form
-      v-if="editing === key(o)"
-      @submit.prevent="save(o)"
-    >
-      <textarea
-        v-model="draft"
-        aria-label="Command"
-        class="w-full font-mono"
-      />
-      <button
-        type="submit"
-        title="Save the change and run it through the trial"
-        :disabled="busy"
-        :aria-busy="busy"
-      >Save</button>
-      <button
-        type="button"
-        title="Drop the edit"
-        :disabled="busy"
-        :aria-busy="busy"
-        @click="editing = null"
-      >Cancel</button>
-    </form>
-    <div>Commands: <code v-for="c in o.commands" :key="c" class="mr-2">{{ c }}</code></div>
-    <div>Sources: {{ o.sources.join(', ') }}</div>
-    <ol class="mt-1">
-      <li
-        v-for="(h, i) in [...o.history].reverse()"
-        :key="h.version"
-        :class="h.auto ? 'text-amber-400' : ''"
-      >
-        v{{ h.version }} · {{ h.at }} · {{ h.source }}{{ h.auto ? ' (auto)' : '' }} — {{ h.reason }}
-        <button
-          v-if="h.version !== o.history.at(-1)!.version"
-          type="button"
-          :title="`Make version ${h.version} the current recipe again`"
-          :disabled="busy"
-          :aria-busy="busy"
-          @click="act(() => store.revert(o.op, o.scope, h.version))"
-        >Revert to v{{ h.version }}</button>
-        <pre
-          v-for="l in diff(o, o.history.length - 1 - i)"
-          :key="l"
-          class="font-mono"
-        >{{ l }}</pre>
+          :disabled="busy(r)"
+          :aria-busy="busy(r)"
+          :aria-label="`${r.pinned ? 'Unpin' : 'Pin'} ${r.op}`" @click="pinRecipe(r, !r.pinned)">
+          {{ r.pinned ? 'Unpin' : 'Pin' }}
+        </button>
+        <button type="button" :aria-label="`Edit ${r.op}`" @click="startEdit(r)">Edit</button>
+        <form v-if="editing[key(r)]" @submit.prevent="save(r)">
+          <label>
+            Body
+            <textarea v-model="editing[key(r)]!.body" :aria-label="`Body of ${r.op}`" />
+          </label>
+          <label>
+            Trial command
+            <input v-model="editing[key(r)]!.probe" :aria-label="`Trial command for ${r.op}`" />
+          </label>
+          <p v-if="editing[key(r)]!.bad" role="alert">Body must be JSON and the trial command must not be empty.</p>
+          <button type="submit" :disabled="busy(r)" :aria-busy="busy(r)" :aria-label="`Trial and save ${r.op}`">Trial and save</button>
+        </form>
+        <details>
+          <summary>History ({{ r.history.length }})</summary>
+          <ol>
+            <li v-for="h in r.history" :key="h.version" :data-version="h.version">
+              v{{ h.version }} · {{ h.at.slice(0, 10) }} · {{ h.source }}{{ h.auto ? ' (auto)' : '' }} — {{ h.reason }}
+              <button
+                v-if="h.version !== r.version"
+                type="button"
+                :disabled="busy(r)"
+                :aria-busy="busy(r)"
+                :aria-label="`Revert ${r.op} to v${h.version}`"
+                @click="revertRecipe(r, h.version)"
+              >
+                Revert
+              </button>
+            </li>
+          </ol>
+        </details>
       </li>
-    </ol>
+    </ul>
   </section>
 </template>

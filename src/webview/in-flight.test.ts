@@ -468,6 +468,8 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   'AnswerFiles.vue': ['handlePicked', 'inputRef?.click()', 'show(a, i)', 'remove(i)'],
   // Paging the answered questions: a local ref over the list already on screen, nothing is sent.
   'QuestionsTab.vue': ['turnPage(-1)', 'turnPage(1)'],
+  // Opening the edit form: local, the edit reaches the host only from its submit button.
+  'RecipesTab.vue': ['startEdit(r)'],
 };
 
 /**

@@ -640,6 +640,15 @@ export type WebviewIntentBody =
   /** The Guidance tab opened: every entry of the tracker's topic index, answered by the `guidance`
    *  frame below. */
   | { type: 'loadGuidance' }
+  /** The Recipes tab opened: every stored recipe the folder sees, answered by the `recipes` frame. */
+  | { type: 'loadRecipes' }
+  /** Pin or unpin one recipe: a pinned one refuses automatic revisions. Answered by `recipes`. */
+  | { type: 'pinRecipe'; op: string; scope: string; pinned: boolean }
+  /** Write an older version's body back as a new version. Answered by `recipes`. */
+  | { type: 'revertRecipe'; op: string; scope: string; version: number }
+  /** A new body, adopted only when `probe` (argv run in a copy of the folder) passes its trial.
+   *  A failed or refused trial fails the intent with its reason. Answered by `recipes`. */
+  | { type: 'editRecipe'; op: string; scope: string; body: unknown; probe: string[] }
   /** The user's own words, filed as a guidance message: triage splits them into index entries
    *  (tag, title, rule) itself. Shows up in `inbox` with `guidance` until it is filed. `scope` =
    *  the scope tags the user picked (`all-work`, `question`, `lane/*`), added to every entry.
@@ -891,6 +900,8 @@ export type HostMessage =
   /** Every entry of the topic index, oldest first, answering `loadGuidance` or `removeGuidance`.
    *  `root` is the folder it was read for. */
   | { type: 'guidance'; entries: BoardGuidanceEntry[]; root: string }
+  /** Every stored recipe the folder sees, nearest scope first, answering any recipe intent. */
+  | { type: 'recipes'; recipes: BoardRecipe[]; root: string }
   /**
    * THE SELECTION THE TOGGLE WOULD ATTACH — pushed whenever it changes, and on `boot`. `null` when
    * no text editor holds a non-empty selection.
@@ -1530,6 +1541,23 @@ export interface BoardTask {
  * `finishedTasks` frame the tab asks for, never on the snapshot: the done history grows without
  * bound and the snapshot is re-read on every tracker write.
  */
+/** One stored recipe (an operation the checks run), as the Recipes tab shows it. */
+export interface BoardRecipe {
+  op: string;
+  /** "" = machine level, else an absolute folder. */
+  scope: string;
+  version: number;
+  body: unknown;
+  pinned: boolean;
+  reason: string;
+  source: string;
+  trust: 'trusted' | 'trialled' | 'untrusted';
+  /** ISO time of the last passed trial or check run; null when never verified. */
+  lastVerified: null | string;
+  /** Every version, oldest first. `at` is ISO. */
+  history: { version: number; body: unknown; reason: string; source: string; auto: boolean; at: string }[];
+}
+
 /** One entry of the topic index — a standing rule for agents, filed under one or more tags. */
 export interface BoardGuidanceEntry {
   /** Short id, `t` + 6 chars — what `removeGuidance` names. */

@@ -18,11 +18,13 @@
   import GuidanceTab from './components/GuidanceTab.vue';
   import ProfilesTab from './components/ProfilesTab.vue';
   import QuestionsTab from './components/QuestionsTab.vue';
+  import RecipesTab from './components/RecipesTab.vue';
   import SkillsTab from './components/SkillsTab.vue';
   import TasksTab from './components/TasksTab.vue';
   import { acceptEditorSelection } from './editor-selection';
   import { acceptFinishedTasks } from './finished-tasks';
   import { acceptGuidance } from './guidance';
+  import { acceptRecipes } from './recipes';
   import { busySubject } from './in-flight';
   import { acceptLinkedTask } from './linked-task';
   import { activeTab, focusedTaskId, openTab, showFolder, type TabName } from './nav';
@@ -42,6 +44,7 @@
     answers: AnswersTab,
     findings: FindingsTab,
     guidance: GuidanceTab,
+    recipes: RecipesTab,
     skills: SkillsTab,
     profiles: ProfilesTab,
   };
@@ -127,6 +130,8 @@
       acceptFinishedTasks(ev.data);
       // The guidance index, answering the Guidance tab's request or a removal.
       acceptGuidance(ev.data);
+      // The recipes, answering any Recipes tab intent.
+      acceptRecipes(ev.data);
       // One task a link opened that the snapshot does not carry (done or archived).
       acceptLinkedTask(ev.data);
       // Both board frames go through one door: a whole snapshot, or a patch on top of the last one
