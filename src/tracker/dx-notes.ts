@@ -10,6 +10,7 @@
  * (ymfjmfk6nwmx6961tflm). One definition, every surface.
  */
 import { createHash } from 'node:crypto';
+import { activeRecipes } from './checkspace.ts';
 
 /**
  * The `dx_notes` blob split back into the units `enrich` appends: newline-delimited blocks, in
@@ -54,8 +55,13 @@ const NOTE_MEASUREMENT_ASSERTION =
 /** A way for the READER to re-take the measurement: a backticked command, or an explicit
  * instruction to re-measure. This is the half that makes a measuring note survive its own
  * expiry, so a note carrying it is never marked. */
-const NOTE_REMEASURE_RECIPE =
-  /`[^`]*\b(?:npm|pnpm|yarn|npx|bun|vp|vpx|vpr|tsc|git|grep|node|python3?|curl)\b[^`]*`|\bre-?measure\b|\bre-?run\b|\bgate on\b|\bverify (?:with|by)\b/i;
+function noteRemeasureRecipe(): RegExp {
+  const tools = activeRecipes().cliTools.join('|');
+  return new RegExp(
+    '`[^`]*\\b(?:' + tools + ')\\b[^`]*`|\\bre-?measure\\b|\\bre-?run\\b|\\bgate on\\b|\\bverify (?:with|by)\\b',
+    'i',
+  );
+}
 
 /** Completion receipts — `Verified: `, `Criteria verified (`, `complete`'s indented
  * checked/result lines — are full of counts BY CONSTRUCTION and already read as a dated stamp.
@@ -96,7 +102,7 @@ const NOTE_RECEIPT_PREFIX =
  */
 export function noteMeasuredThen(text: string): boolean {
   if (NOTE_RECEIPT_PREFIX.test(text)) return false;
-  return NOTE_MEASUREMENT_ASSERTION.test(text) && !NOTE_REMEASURE_RECIPE.test(text);
+  return NOTE_MEASUREMENT_ASSERTION.test(text) && !noteRemeasureRecipe().test(text);
 }
 
 /** The phrasings of a note that has already done the checking and leaves the reader nothing but

@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { Surreal } from 'surrealdb';
+import { SEED } from '../recipes/seed.ts';
 import { retryOnConflict } from './conflict.ts';
 import { ensureGuideDir } from './guide-dir.ts';
 import { readOrCreateNamespace, readRecordedPort, writeRecordedPort } from './project-registry.ts';
@@ -45,8 +46,8 @@ const DEFAULT_START_TIMEOUT_MS = 120_000;
 
 /**
  * Walk up from `start` looking for a project root marker.
- * Tier 1: `pnpm-workspace.yaml` (monorepo root wins over any nested repo).
- * Tier 2: `.git` (repo root).
+ * Markers come by tier from the seed recipe `rootMarkers` (the store is not open yet): today
+ * tier 1 is the monorepo marker (wins over any nested repo), tier 2 the repo marker.
  * Undefined when neither tier finds a marker by the time it reaches $HOME or the filesystem root.
  */
 function searchRoot(from: string): string | undefined {
@@ -62,10 +63,11 @@ function searchRoot(from: string): string | undefined {
     }
   };
 
-  return (
-    walkUp(dir => existsSync(join(dir, 'pnpm-workspace.yaml'))) ??
-    walkUp(dir => existsSync(join(dir, '.git')))
-  );
+  for (const tier of SEED.rootMarkers) {
+    const found = walkUp(dir => tier.some(m => existsSync(join(dir, m))));
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /**
@@ -98,7 +100,7 @@ export function findProjectRoot(
   if (fromEntry) return fromEntry;
 
   throw new Error(
-    `Could not find project root (pnpm-workspace.yaml or .git) walking up from ${cwd}` +
+    `Could not find project root (${SEED.rootMarkers.flat().join(' or ')}) walking up from ${cwd}` +
       (entry ? ` or from the entry script ${entry}` : ''),
   );
 }

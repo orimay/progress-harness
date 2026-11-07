@@ -2,6 +2,7 @@ import type { Surreal } from 'surrealdb';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { join, sep } from 'node:path';
+import { SEED } from '../recipes/seed.ts';
 import { connectDb } from './daemon.ts';
 import { ensureGuideDir } from './guide-dir.ts';
 import { countUnprocessedMessages } from './messages.ts';
@@ -55,7 +56,7 @@ const SKIPPED_DIRS = new Set([
   'spike',
 ]);
 
-const ROOT_MARKERS = ['pnpm-workspace.yaml', '.git'] as const;
+const ROOT_MARKERS = SEED.rootMarkers.flat();
 
 function hasRootMarker(dir: string): boolean {
   return ROOT_MARKERS.some(m => existsSync(join(dir, m)));

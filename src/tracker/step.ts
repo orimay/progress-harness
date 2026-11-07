@@ -7607,7 +7607,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       'Add "check": "<shell cmd, exit 0 = done>" (runs from project root — use absolute or repo-relative paths) and re-send.',
     );
     console.log(
-      '  Examples: grep -q "counts(db)" src/step.ts · npm test -- <file> · npx tsc --noEmit',
+      '  Examples: grep -q "counts(db)" src/step.ts · <folder test command> <file> · <folder typecheck command>',
     );
     // Some runners want a tty and this check runs on a pipe: redirected, one has been measured
     // exiting 0 having printed no summary and run nothing, which an exit-code gate reads as a green
@@ -7654,7 +7654,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       { ...acEcho, evidence: state.evidence, check: state.check },
       `${sid}: "userEffect": "${state.userEffect}" is neither form.`,
       'Add "userEffect", one of:\n' +
-        '  "reload: <what user sees after Developer: Reload Window>" — bundle is rebuilt (npm run build) and change shows once they reload;\n' +
+        '  "reload: <what user sees after Developer: Reload Window>" — bundle is rebuilt (folder build command) and change shows once they reload;\n' +
         '  "none: <why nothing user-visible changed>" — explicit decision, e.g. test-only change.\n' +
         'It is stamped into verification record fulfillment board quotes, so fix user never saw cannot pass as delivered.',
       '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
@@ -7964,7 +7964,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     if (typecheck) {
       return promptError(
         { ...acEcho, check: state.check },
-        `${sid}: folder's typecheck (\`npm run typecheck\`) exited ${typecheck.exitCode ?? 'without code'}:\n  ${typecheck.firstError}`,
+        `${sid}: folder's typecheck script exited ${typecheck.exitCode ?? 'without code'}:\n  ${typecheck.firstError}`,
         'Fix it, commit, then re-send complete.',
         '{"help":"complete"} = finish task with evidence + check + per-AC verification.',
       );
@@ -16850,7 +16850,7 @@ const HELP_TOPICS: Record<string, string> = {
     'needs doing for many items (e.g. "add tests to every component").\n' +
     '  1. Capture high-level task.\n' +
     '  2. Set template: {"page":"batch","task":"<id>","template":[\n' +
-    '       {"title":"Add tests for {target}","verify":"npm test -- {target}"}\n' +
+    '       {"title":"Add tests for {target}","verify":"<test command> {target}"}\n' +
     '     ]}\n' +
     '  3. Add targets: {"page":"batch","task":"<id>","targets":["A","B"]}\n' +
     '  4. Confirm to generate per-target group tasks with templated subtasks.\n' +

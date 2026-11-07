@@ -48,6 +48,14 @@ export interface Recipes {
   /** Empty folders made at the copy's top, so file walkers treat it as a tree of its own. */
   boundary: string[];
   generated: Generated[];
+  /** Command basenames that ARE a test runner. */
+  testRunners: string[];
+  /** Command basenames that are a test runner only in front of `test`. */
+  testSubcommandRunners: string[];
+  /** CLI names whose backticked use in a note is a command the reader can re-run. */
+  cliTools: string[];
+  /** Project-root marker files, by tier: the first tier that finds one walking up wins. */
+  rootMarkers: string[][];
 }
 
 export const SEED: Recipes = {
@@ -97,4 +105,8 @@ export const SEED: Recipes = {
   repoMarkers: ['.git'],
   boundary: ['.git'],
   generated: [{ folder: '.nuxt', cmd: ['nuxt', 'prepare'], binDir: 'node_modules/.bin' }],
+  testRunners: ['vitest'],
+  testSubcommandRunners: ['bun', 'vp'],
+  cliTools: ['npm', 'pnpm', 'yarn', 'npx', 'bun', 'vp', 'vpx', 'vpr', 'tsc', 'git', 'grep', 'node', 'python3?', 'curl'],
+  rootMarkers: [['pnpm-workspace.yaml'], ['.git']],
 };

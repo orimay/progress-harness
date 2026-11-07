@@ -1,5 +1,6 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { spawnSync } from '../shared/low-priority.ts';
+import { activeRecipes } from './checkspace.ts';
 
 /**
  * Completion gate — the model-proof guardrail (spec direction 2026-07-08, msg g26av6u0:
@@ -175,10 +176,9 @@ export function isNoOpCheck(cmd: string): boolean {
  * or `out=$(bun test x); … | grep -q pass` already fail on an empty run by themselves, and must
  * not be second-guessed.
  */
-/** Basenames that ARE the runner. */
-const TEST_RUNNERS = new Set(['vitest']);
-/** Basenames that are a runner only in front of `test` — `vp test`, `bun test`, `vpx bun test`. */
-const TEST_SUBCOMMAND_RUNNERS = new Set(['bun', 'vp']);
+/* Runner names come from the recipe data (`recipes/seed.ts` `testRunners`,
+ * `testSubcommandRunners`): basenames that ARE the runner, and ones that are a runner only in
+ * front of `test` — `vp test`, `bun test`, `vpx bun test`. */
 /** What every one of those prints when it really ran (or really found nothing to run). */
 const TEST_RUN_REPORTED =
   /\bTest Files\b|\bRan \d+ tests?\b|\bNo test files? found\b|^\s*\d+ (?:pass|fail)\b/m;
@@ -188,8 +188,9 @@ function endsInTestRunner(cmd: string): boolean {
   const last = branches.at(-1);
   if (last === undefined) return false;
   const words = last.map(t => t.split('/').pop() ?? t);
+  const { testRunners, testSubcommandRunners } = activeRecipes();
   return words.some(
-    (w, i) => TEST_RUNNERS.has(w) || (TEST_SUBCOMMAND_RUNNERS.has(w) && words[i + 1] === 'test'),
+    (w, i) => testRunners.includes(w) || (testSubcommandRunners.includes(w) && words[i + 1] === 'test'),
   );
 }
 
