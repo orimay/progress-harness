@@ -15743,7 +15743,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete':
     'YOU, THE WORKER, CALL IT once every criterion is checked. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"New test failed before fix and passes after it.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"New test failed before fix and passes after it.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"3 passed, 0 failed"}]}\n' +
     'JSON\n' +
     'Finish task. Requires BOTH "evidence" (prose: what you verified, against NAMED\n' +
     'artifact, fresh after last change) AND "check" (shell command that exits 0 only\n' +
@@ -15780,7 +15780,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-check':
     'YOU, THE WORKER, CALL IT with check that inspects change. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"foo.ts handles empty input; its test passes.","check":"grep -q emptyInput src/foo.ts && npm test -- src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"foo.ts handles empty input; its test passes.","check":"grep -q emptyInput src/foo.ts && <test-cmd> src/foo.test.ts"}\n' +
     'JSON\n' +
     'WHAT CHECK MUST DO. It is shell command that exits 0 only when truly done. Check\n' +
     'that REFERENCES NOTHING is rejected — "true", "echo done", "# all tests pass",\n' +
@@ -15798,7 +15798,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-evidence':
     'YOU, THE WORKER, CALL IT with evidence that names artifact and test. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced crash (1 failed), then passed after fix (4 passed).","check":"npm test -- src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts reproduced crash (1 failed), then passed after fix (4 passed).","check":"<test-cmd> src/foo.test.ts"}\n' +
     'JSON\n' +
     'WHAT EVIDENCE IS WORTH ANYTHING. "evidence" is prose: what you verified, against\n' +
     'NAMED artifact, fresh after last change. Fix nothing failed for proves nothing:\n' +
@@ -15809,7 +15809,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-acs':
     'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"npm test -- src/foo.test.ts","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2}]}\n' +
     'JSON\n' +
     'WHAT COUNTS AS VERIFIED CRITERION. ACs are task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
@@ -16173,7 +16173,7 @@ const HELP_TOPICS: Record<string, string> = {
   'evidence':
     'YOU, THE WORKER, CALL IT by labelling every claim you write into task. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran npm test -- src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips guard; re-derive from fresh run."}\n' +
+    '{"page":"enrich","task":"<id>","note":"OBSERVED: ran <test-cmd> src/foo.test.ts, 1 failed. HYPOTHESIS: empty input skips guard; re-derive from fresh run."}\n' +
     'JSON\n' +
     'EPISTEMIC STATUS of anything triage writes into task. FOUR kinds of claim; say which.\n' +
     'OBSERVED — say HOW it was observed: command run, file+lines read, URL rendered.\n' +
@@ -16512,7 +16512,7 @@ const HELP_TOPICS: Record<string, string> = {
   'ac':
     'YOU, THE WORKER, CALL IT as soon as criterion is checked. Copy this — record check, or void one:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"ac","task":"<id>","acChecks":[{"ac":1,"checked":"npm test -- src/foo.test.ts","result":"4 passed, 0 failed"}]}\n' +
+    '{"page":"ac","task":"<id>","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed"}]}\n' +
     'JSON\n' +
     'guide step \'{"page":"ac","task":"<id>","acChecks":[{"ac":1,"unverify":true}]}\'\n' +
     'Record or VOID per-criterion verification DURING work, so partial progress survives\n' +
@@ -16884,7 +16884,7 @@ const HELP_TOPICS: Record<string, string> = {
   'contract-worker':
     'YOU, THE WORKER, CALL IT to complete against named artifact. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before fix and passes after it.","check":"npm test -- src/foo.test.ts"}\n' +
+    '{"page":"complete","task":"<id>","evidence":"src/foo.test.ts failed before fix and passes after it.","check":"<test-cmd> src/foo.test.ts"}\n' +
     'JSON\n' +
     'ONE TASK, ONE SUBAGENT, ONE AT TIME. Started task is executed by FRESH\n' +
     'subagent, never in main thread — main thread only drives step protocol.\n' +
