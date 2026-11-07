@@ -65,6 +65,7 @@ export function resolveArgvRequests(tokens: string[]): ArgvResolution {
 const SUBCOMMANDS = new Set([
   'capture-message',
   'counts',
+  'edit-guard',
   'mcp',
   'next',
   'push-notice',

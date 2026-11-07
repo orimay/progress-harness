@@ -1,6 +1,6 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DateTime, RecordId, type Surreal } from 'surrealdb';
 import type {
   ClaudeNoteRecord,
@@ -18,6 +18,7 @@ import {
   resolveArgvRequests,
   shellDamagePrompt,
 } from './argv.ts';
+import { onEditGuard } from '../engine/engine.ts';
 import { CLI, ExitSignal } from './cli-env.ts';
 import {
   attachmentBySid,
@@ -722,6 +723,64 @@ function argValue(flag: string): string | undefined {
 }
 
 /** The whole of stdin, for `step -`. Trimmed so a trailing heredoc newline is not part of the JSON. */
+/** Nearest ancestor of `filePath` holding a `.guide` folder, or undefined. */
+function trackerRootOf(filePath: string): string | undefined {
+  let dir = dirname(resolve(filePath));
+  for (;;) {
+    if (existsSync(join(dir, '.guide'))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return undefined;
+    dir = up;
+  }
+}
+
+/**
+ * `guide edit-guard` — PreToolUse hook for file-modifying tools. Reads the hook payload on stdin
+ * and asks the tracker of the EDITED FILE's project (each project has its own `.guide` store and
+ * daemon port, see AGENTS.md "One tracker per project"), never the session's. A file under no
+ * `.guide` is not policed. Fails open: any error allows the edit. Always exits 0; a block is the
+ * `permissionDecision: deny` JSON on stdout.
+ */
+async function editGuardHook(): Promise<never> {
+  try {
+    const payload = JSON.parse(await readStdin()) as {
+      tool_name?: string;
+      tool_input?: { file_path?: string; notebook_path?: string };
+    };
+    const filePath = payload.tool_input?.file_path ?? payload.tool_input?.notebook_path;
+    const root = filePath ? trackerRootOf(filePath) : undefined;
+    if (filePath && root) {
+      process.env.GUIDE_DB_DIR = root;
+      process.env.GUIDE_PROJECT_ROOT = root;
+      const db = await connectForCli();
+      const c = await counts(db);
+      const unprocessed = await countUnprocessedMessages(db);
+      await db.close();
+      const result = onEditGuard({
+        counts: { ...c, unprocessed },
+        tool: payload.tool_name ?? 'Edit',
+        channel: { guideCmd: 'guide', askTool: 'AskUserQuestion' },
+        trackerRoot: root,
+        filePath,
+      });
+      if (result.action === 'block') {
+        console.log(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: result.message,
+            },
+          }),
+        );
+      }
+    }
+  } catch {
+    // fail open
+  }
+  throw new ExitSignal(0);
+}
+
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of CLI.stdin as AsyncIterable<Buffer | string>)
@@ -1309,6 +1368,8 @@ async function main(): Promise<void> {
     await db.close();
     throw new ExitSignal(0);
   }
+
+  if (cmd === 'edit-guard') await editGuardHook();
 
   if (cmd !== 'step') {
     console.error(`Unknown command: ${cmd} (use 'step' or 'counts')`);

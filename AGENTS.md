@@ -19,6 +19,8 @@ Investigated 2026-11-05 so nobody re-investigates. Several guide-cli trackers co
 
 So the edit guard (`onEditGuard`, `src/engine/engine.ts`) takes the edited `filePath` beside `trackerRoot` and blocks only files that tracker owns: the nearest ancestor folder holding `.guide` must be `trackerRoot`. A file in a folder with no tracker, or in a nested project with its own `.guide`, is allowed. A block still names the tracker it counted from.
 
+The live hook is `guide edit-guard` (`editGuardHook` in `src/tracker/index.ts`), registered as a `PreToolUse` hook on `Edit|Write|MultiEdit|NotebookEdit` in the parent workspace's `.claude/settings.json`, which replaced the archived `progress-guide@focus-tools` plugin (user answer, 2026-11). It reads the hook payload on stdin, opens the tracker of the edited file's own project (never the session's), and denies via `permissionDecision: "deny"`; a file under no `.guide` passes silently, any error fails open.
+
 ## Completing a task here: `userEffect` is required
 
 A change here does nothing the user sees until the bundle is rebuilt and the window reloaded. So every `complete` of work in this tree carries `"userEffect"`: `"reload: <what the user sees after Developer: Reload Window>"`, or `"none: <why nothing user-visible changed>"`. The tracker stamps it into the verification record; it no longer enforces it (it knows no project's layout), so this file does.
