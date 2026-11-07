@@ -284,7 +284,7 @@ export interface AutoRevision extends RecipeVersion {
 export async function recentAutoRevisions(db: Surreal, limit = 20): Promise<AutoRevision[]> {
   await ensureTables(db);
   const [rows] = await db.query<[AutoRevision[]]>(
-    'SELECT * OMIT id FROM recipe_version WHERE auto = true ORDER BY at DESC LIMIT $limit',
+    'SELECT * OMIT id FROM recipe_version WHERE auto = true ORDER BY at DESC, version DESC LIMIT $limit',
     { limit },
   );
   return rows.map(r => ({ ...r, failed: r.failed ?? false }));

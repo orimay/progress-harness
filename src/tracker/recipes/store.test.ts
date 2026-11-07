@@ -168,4 +168,14 @@ describe('recent auto revisions', () => {
     ]);
     expect(await recentAutoRevisions(db, 1)).toHaveLength(1);
   });
+
+  it('orders same-tick versions of one op newest first', async () => {
+    await reviseRecipe(db, { op: 'a', scope: '/w', body: 1, expect: 0, reason: 'one', source: 'harness', auto: true });
+    await reviseRecipe(db, { op: 'a', scope: '/w', body: 2, expect: 1, reason: 'two', source: 'harness', auto: true });
+    await reviseRecipe(db, { op: 'a', scope: '/w', body: 3, expect: 2, reason: 'three', source: 'harness', auto: true });
+    await db.query("UPDATE recipe_version SET at = d'2026-01-01T00:00:00Z'");
+    for (let i = 0; i < 5; i++) {
+      expect((await recentAutoRevisions(db, 10)).map(v => v.version)).toEqual([3, 2, 1]);
+    }
+  });
 });
