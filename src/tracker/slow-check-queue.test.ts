@@ -65,7 +65,7 @@ function look(root: string): void {
 }
 
 async function judgeUntil(db: Surreal, cond: () => Promise<boolean>): Promise<boolean> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0, end = Date.now() + slow(20_000); i < 200 || Date.now() < end; i++) {
     look(process.env.GUIDE_PROJECT_ROOT!);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await judgeSlowChecks(db);
