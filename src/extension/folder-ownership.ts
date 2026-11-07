@@ -50,6 +50,9 @@ export interface WindowId {
   instance: string;
   /** The extension host's pid — what makes "is that window still there" answerable. */
   host: number;
+  /** The editor process that spawned the host — the same across a window reload, different for
+   *  another window. Absent on records written before it existed. */
+  editor?: number;
 }
 
 /** The folder-ownership record both windows read and one of them holds. */
@@ -216,7 +219,14 @@ export function claim(record: null | OwnerRecord, self: WindowId, now = Date.now
 
 /** This window, as ownership identifies it. */
 export function thisWindow(): WindowId {
-  return { instance: INSTANCE_ID, host: process.pid };
+  return { instance: INSTANCE_ID, host: process.pid, editor: process.ppid };
+}
+
+/** True when the record's owner is an earlier host of THIS editor window — a reload, whose workers
+ *  are this window's own work and may be adopted. Another window's (or an unknown) owner is not. */
+export function isReloadOf(record: null | OwnerRecord, self: WindowId): boolean {
+  const owner = record?.owner;
+  return !!owner && owner.instance !== self.instance && owner.editor !== undefined && owner.editor === self.editor;
 }
 
 /** Where a folder's record lives. Hashed, because a path is not a filename and two folders with

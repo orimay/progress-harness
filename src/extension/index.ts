@@ -129,6 +129,7 @@ import {
   hostIsAlive,
   liveWorkersOfHost,
   step as ownershipStep,
+  isReloadOf,
   readOwner,
   release as releaseOwnership,
   thisWindow,
@@ -603,7 +604,8 @@ async function turnOwnership(s: FolderSession): Promise<void> {
     // A reload starts this window while the old one is still shutting down, so activation's sweep
     // skips its workers as hosted elsewhere. Once that window is gone, take them over here: waiting
     // for them to exit idles the folder for as long as their tasks take.
-    if (decision.state === Ownership.waiting && (await adoptLeftovers()) > 0) {
+    // Only a reload of THIS editor adopts: another window's leftovers keep the wait.
+    if (decision.state === Ownership.waiting && isReloadOf(readOwner(s.root), thisWindow()) && (await adoptLeftovers()) > 0) {
       await loadClaims();
       decision = ownershipStep(s.root, thisWindow(), OWNERSHIP_PROBES);
     }

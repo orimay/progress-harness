@@ -7,6 +7,7 @@ import { adoptForeignWorkers, INSTANCE_ID, loadClaims } from './worker-registry.
 import {
   claim,
   decide,
+  isReloadOf,
   liveWorkersOfHost,
   ownerPath,
   type OwnerRecord,
@@ -299,5 +300,23 @@ describe('the rule itself', () => {
     });
     expect(blocked.state).toBe(Ownership.blocked);
     expect(blocked.write).toBeNull();
+  });
+});
+
+describe('a reload versus another editor window', () => {
+  const old: WindowId = { instance: 'hOld', host: 5001, editor: 900 };
+  const rec = (owner: WindowId): OwnerRecord => ({ owner, since: 1 });
+  it('treats a dead owner from this same editor as a reload', () => {
+    expect(isReloadOf(rec(old), { instance: 'hNew', host: 5002, editor: 900 })).toBe(true);
+  });
+  it('does not treat a dead owner from a different editor as a reload', () => {
+    expect(isReloadOf(rec(old), { instance: 'hNew', host: 5002, editor: 901 })).toBe(false);
+  });
+  it('does not treat a record without an editor pid as a reload', () => {
+    expect(isReloadOf(rec({ instance: 'hOld', host: 5001 }), { instance: 'hNew', host: 5002, editor: 900 })).toBe(false);
+  });
+  it('does not treat its own record as a reload', () => {
+    expect(isReloadOf(rec(old), old)).toBe(false);
+    expect(isReloadOf(null, old)).toBe(false);
   });
 });
