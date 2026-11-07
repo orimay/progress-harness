@@ -3,8 +3,15 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createMemDb } from '../db/engine.ts';
 import { activeRecipes, needsRealTree, useRecipes } from '../checkspace.ts';
 import { SEED } from './seed.ts';
+import { trialRecipe } from './trial.ts';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  listRecipes,
   loadRecipes,
+  markRecipeVerified,
+  recentAutoRevisions,
   MACHINE,
   pinRecipe,
   recipeHistory,
@@ -117,5 +124,48 @@ describe('checkspace resolves through the store', () => {
     } finally {
       useRecipes(SEED);
     }
+  });
+});
+
+describe('list', () => {
+  it('lists every op at the folder scopes with history, trust and lastVerified', async () => {
+    await reviseRecipe(db, { op: 'a', scope: MACHINE, body: 1, expect: 0, reason: 'r', source: 'seed' });
+    await reviseRecipe(db, { op: 'b', scope: '/w', body: 1, expect: 0, reason: 'r', source: 'task:x' });
+    await reviseRecipe(db, { op: 'b', scope: '/w', body: 2, expect: 1, reason: 'r2', source: 'task:x' });
+    await reviseRecipe(db, { op: 'c', scope: '/other', body: 1, expect: 0, ...human });
+    const list = await listRecipes(db, '/w/sub');
+    expect(list.map(r => [r.op, r.scope, r.trust, r.lastVerified, r.history.length])).toEqual([
+      ['b', '/w', 'untrusted', null, 2],
+      ['a', MACHINE, 'trusted', null, 1],
+    ]);
+    expect(await markRecipeVerified(db, 'b', '/w')).toBe(true);
+    expect(await markRecipeVerified(db, 'none', '/w')).toBe(false);
+    const b = (await listRecipes(db, '/w')).find(r => r.op === 'b');
+    expect(b?.lastVerified).toBeInstanceOf(Date);
+  });
+
+  it('a passed trial makes an untrusted op trialled and stamps lastVerified; a failed one does not', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'list-trial-'));
+    const rev = { op: 'd', scope: '/w', body: 1, expect: 0, reason: 'r', source: 'task:x' };
+    await trialRecipe(db, { rev, folder: dir, probe: ['false'], trusted: false, consent: true });
+    expect(await listRecipes(db, '/w')).toEqual([]);
+    await trialRecipe(db, { rev, folder: dir, probe: ['true'], trusted: false, consent: true });
+    const [d] = await listRecipes(db, '/w');
+    expect(d.trust).toBe('trialled');
+    expect(d.lastVerified).toBeInstanceOf(Date);
+  });
+});
+
+describe('recent auto revisions', () => {
+  it('returns only auto versions, newest first, with reason and failure flag', async () => {
+    await reviseRecipe(db, { op: 'a', scope: '/w', body: 1, expect: 0, ...human });
+    await reviseRecipe(db, { op: 'a', scope: '/w', body: 2, expect: 1, reason: 'tidy', source: 'harness', auto: true });
+    await reviseRecipe(db, { op: 'a', scope: '/w', body: 3, expect: 2, reason: 'check broke', source: 'harness', auto: true, failed: true });
+    const r = await recentAutoRevisions(db, 10);
+    expect(r.map(v => [v.op, v.version, v.reason, v.failed])).toEqual([
+      ['a', 3, 'check broke', true],
+      ['a', 2, 'tidy', false],
+    ]);
+    expect(await recentAutoRevisions(db, 1)).toHaveLength(1);
   });
 });

@@ -41,6 +41,8 @@ export interface RecipeRevision {
   source: string;
   /** Written by the harness on its own, not by a person — pinned ops refuse it. */
   auto?: boolean;
+  /** A failed check drove this revision. */
+  failed?: boolean;
 }
 
 export type ReviseResult =
@@ -128,11 +130,11 @@ export async function reviseRecipe(db: Surreal, rev: RecipeRevision): Promise<Re
        IF $auto AND $cur.pinned = true { THROW "recipe-pinned" };
        UPSERT $id CONTENT {
          op: $op, scope: $scope, version: $version, body: $body, uses: $uses,
-         pinned: $cur.pinned ?? false, reason: $reason, source: $source
+         pinned: $cur.pinned ?? false, reason: $reason, source: $source, lastVerified: $cur.lastVerified ?? NONE
        };
        CREATE $vid CONTENT {
          op: $op, scope: $scope, version: $version, body: $body, uses: $uses,
-         reason: $reason, source: $source, auto: $auto, at: time::now()
+         reason: $reason, source: $source, auto: $auto, failed: $failed, at: time::now()
        };
        COMMIT TRANSACTION;`,
       {
@@ -140,6 +142,7 @@ export async function reviseRecipe(db: Surreal, rev: RecipeRevision): Promise<Re
         vid: new RecordId('recipe_version', [rev.scope, rev.op, version]),
         expect: rev.expect,
         auto: rev.auto ?? false,
+        failed: rev.failed ?? false,
         op: rev.op,
         scope: rev.scope,
         version,
@@ -216,4 +219,73 @@ export async function loadRecipes(db: Surreal, folder: string): Promise<Recipes>
     if (found) out[op] = found.body;
   }
   return out as unknown as Recipes;
+}
+
+/** Sources whose recipes run without a trial vouching for them. */
+export const TRUSTED_SOURCES = new Set(['seed', 'user', 'harness']);
+
+/** trusted = trusted source; trialled = a passed trial adopted it; untrusted = neither. */
+export type RecipeTrust = 'trusted' | 'trialled' | 'untrusted';
+
+export interface RecipeListing extends RecipeHead {
+  trust: RecipeTrust;
+  /** Last passed trial or check run, null when never verified. */
+  lastVerified: Date | null;
+  history: RecipeVersion[];
+}
+
+/** Stamp an op at one scope as verified now (a passed trial or check run). */
+export async function markRecipeVerified(db: Surreal, op: string, scope: string): Promise<boolean> {
+  await ensureTables(db);
+  const [rows] = await db.query<[unknown[]]>('UPDATE $id SET lastVerified = time::now()', {
+    id: new RecordId('recipe', [scope, op]),
+  });
+  return rows.length > 0;
+}
+
+/** Every op stored at the scopes `folder` sees, nearest scope first, ops by name. */
+export async function listRecipes(db: Surreal, folder: string): Promise<RecipeListing[]> {
+  await ensureTables(db);
+  await db.query('DEFINE TABLE IF NOT EXISTS recipe_trial SCHEMALESS');
+  const scopes = folder === MACHINE ? [MACHINE] : scopesOf(folder);
+  const [heads] = await db.query<[(RecipeHead & { lastVerified?: unknown })[]]>(
+    'SELECT * OMIT id FROM recipe WHERE scope IN $scopes ORDER BY op',
+    { scopes },
+  );
+  heads.sort((a, b) => scopes.indexOf(a.scope) - scopes.indexOf(b.scope));
+  const out: RecipeListing[] = [];
+  for (const h of heads) {
+    const [trials] = await db.query<[unknown[]]>(
+      'SELECT at FROM recipe_trial WHERE op = $op AND scope = $scope AND adopted = true LIMIT 1',
+      { op: h.op, scope: h.scope },
+    );
+    const trust: RecipeTrust = TRUSTED_SOURCES.has(h.source)
+      ? 'trusted'
+      : trials.length
+        ? 'trialled'
+        : 'untrusted';
+    out.push({
+      ...h,
+      trust,
+      lastVerified: h.lastVerified ? new Date(String(h.lastVerified)) : null,
+      history: await recipeHistory(db, h.op, h.scope),
+    });
+  }
+  return out;
+}
+
+export interface AutoRevision extends RecipeVersion {
+  op: string;
+  scope: string;
+  failed: boolean;
+}
+
+/** Latest automatic revisions across all ops, newest first. */
+export async function recentAutoRevisions(db: Surreal, limit = 20): Promise<AutoRevision[]> {
+  await ensureTables(db);
+  const [rows] = await db.query<[AutoRevision[]]>(
+    'SELECT * OMIT id FROM recipe_version WHERE auto = true ORDER BY at DESC LIMIT $limit',
+    { limit },
+  );
+  return rows.map(r => ({ ...r, failed: r.failed ?? false }));
 }
