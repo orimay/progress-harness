@@ -6050,6 +6050,28 @@ function acceptanceCriteria(task: TaskRecord, indent = '    '): string[] {
 const WORK_LOG_WINDOW = 8;
 const WORK_LOG_BUDGET = 4_000;
 
+/** Per-row cap for linked shared-context text in a worker brief; the `context` page has the rest. */
+const LINKED_CONTEXT_ROW_CAP = 800;
+
+/**
+ * Text of every shared-context row linked to the task, for the start/work brief. A bare
+ * `[+N ctx]` count was measured to go unread — the rows exist to brief exactly this worker.
+ */
+async function linkedContextLines(db: Surreal, task: TaskRecord, sid: string): Promise<string[]> {
+  const entries = await getContexts(db, task.context_refs ?? []);
+  if (entries.length === 0) return [];
+  const lines = [`Linked shared context: ${entries.length} row(s)`];
+  let clipped = false;
+  for (const e of entries) {
+    const text = e.text.trim();
+    const shown = text.length > LINKED_CONTEXT_ROW_CAP ? `${text.slice(0, LINKED_CONTEXT_ROW_CAP)}…` : text;
+    if (shown !== text) clipped = true;
+    lines.push(`  [${shortId(e.id)}] ${shown.replace(/\n/g, '\n    ')}`);
+  }
+  if (clipped) lines.push(`  Row(s) cut at ${LINKED_CONTEXT_ROW_CAP} chars — full text: {"page":"context","task":"${sid}"}`);
+  return lines;
+}
+
 function workLogLines(task: TaskRecord, sid: string): string[] {
   const { kept: log, hidden } = usefulLog(task.work_log ?? []);
   if (log.length === 0) return [];
@@ -6816,6 +6838,7 @@ async function runStart(db: Surreal, state: StepState): Promise<number> {
   if (msgs.length > 0) console.log(linkedMessages(msgs, state.allMessages === true));
   const questionLines = questionsBlock(task, { compact: true });
   if (questionLines) console.log(questionLines);
+  for (const line of await linkedContextLines(db, task, sid)) console.log(line);
   // Handoff log: real work already logged on THIS task, in its own words — never reconstructed or
   // fabricated by whoever resumes it. Shown unconditionally (not gated behind the quality-review
   // branch below) so it surfaces on every start, including a plain resume of an already-started
@@ -15261,6 +15284,7 @@ async function renderWorkPage(
   for (const line of acceptanceCriteria(task, '')) console.log(line);
   for (const line of mergeCheckLines(sid, task, '')) console.log(line);
   for (const line of await completionReceiptLines(db, task)) console.log(line);
+  for (const line of await linkedContextLines(db, task, sid)) console.log(line);
   // Handoff log — see the same block on `start`. The WORK page is the resume surface (a worker
   // re-entering with a bare `{"role":"task"}` lands here, not on `start`), and this is the ONLY
   // place an in-progress task's own record of what was already done is available to a resumed
