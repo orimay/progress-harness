@@ -17,9 +17,15 @@ describe('task worker running tools to debug', () => {
     expect(harness).toContain('work from file, no re-run to see next error');
   });
 
-  it('may stop at first error while fixing, but runs in full before complete', () => {
+  it('may stop at first error while fixing', () => {
     expect(harness).toContain('stop at first error');
-    expect(harness).toContain('FULL run before complete');
+  });
+
+  it('iterates on affected tests only and leaves the full suite to the complete check', () => {
+    expect(harness).toContain('AFFECTED TESTS ONLY');
+    expect(harness).toContain('vp test --changed');
+    expect(harness).toContain('full suite = complete check');
+    expect(harness).not.toContain('FULL run before complete');
   });
 
   it('reaches BOTH task briefs', () => {

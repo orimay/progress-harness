@@ -1021,11 +1021,14 @@ async function briefText(
   /**
    * ONE FULL RUN PER ROUND. User message, 2026-10-21 (msg ydf5asqn), tokens over time: a run per
    * error re-reads the suite's cost for each one. The validator half lists every failure in its
-   * reject, so the next worker does not re-run to find the next one.
+   * reject, so the next worker does not re-run to find the next one. Affected tests only: every
+   * lane starting the full suite pushed machine load to 45; the complete check runs it detached.
    */
   const debugRule =
     'DEBUG RUN IN FULL ONCE: test/lint/typecheck run to see what breaks = whole run, output saved to file (`> /tmp/<task id>-<name>.log 2>&1`), all errors in it. ' +
-    'Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. FULL run before complete.';
+    'Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. ' +
+    'TESTS: AFFECTED TESTS ONLY while iterating — `vp test --changed` or the test files next to what you touched; never whole suite or broad browser run. ' +
+    'full suite = complete check: it runs slow checks detached, so your run never starts it.';
   /**
    * KEEP A PROCESS ON PURPOSE, OR SEE IT KILLED. User message, 2026-10-03 (msg akfrdnzix84sughamnkf):
    * a task may leave a process running past its run only if it waits on that result and no other

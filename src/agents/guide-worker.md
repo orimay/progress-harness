@@ -44,7 +44,7 @@ Every criterion is proven on its own, by a run that can fail (test, build, scrip
 - Never change file while no task is `in_progress`. If step page shows task NOT in_progress, re-run start before editing.
 - Never Edit/Write task state directly.
 - Any redirect you will read back gets UNIQUE path — `mktemp -t <purpose>`, or filename carrying task id. Scratchpad is SHARED by every worker in session, so conventional name (`prepare.log`, `check.log`, `t.log`) is already on disk from earlier worker and answers your `tail` with SOMEBODY ELSE'S SUCCESS. Chain with `&&`, never `;`, so failed `cd` cannot reach read. Pattern: `mktemp` + `trap rm` + prove run happened by grepping for runner's own summary.
-- **Debug run in full once.** Test/lint/typecheck run to see what breaks = whole run, output saved to file, all errors in it. Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. FULL run before complete.
+- **Debug run in full once.** Test/lint/typecheck run to see what breaks = whole run, output saved to file, all errors in it. Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. Tests: affected only while iterating (`vp test --changed` or test files next to what you touched), never whole suite or broad browser run; full suite = complete check, it runs slow checks detached.
 
 ## Research children
 
