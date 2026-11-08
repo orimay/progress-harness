@@ -619,6 +619,8 @@ interface StepState {
    * own machine, product or priorities — those are still theirs to answer. */
   settled?: string;
   text?: string;
+  /** `discovery`: the text is a standing ruling — refused toward the topic page. */
+  ruling?: boolean;
   note?: string;
   /** `ClaudeNoteRecord.id` — the ONLY selector the `note` page accepts to answer a previously
    * pending note (mirrors `question`'s id-not-position rule). */
@@ -906,6 +908,7 @@ const StepSchema = Type.Object(
     unclear: Type.Optional(Type.String()),
     settled: Type.Optional(Type.String()),
     text: Type.Optional(Type.String()),
+    ruling: Type.Optional(Type.Boolean()),
     note: Type.Optional(Type.String()),
     noteId: Type.Optional(Type.String()),
     topicId: Type.Optional(Type.String()),
@@ -1438,7 +1441,7 @@ const PAGE_FIELDS = {
     'escalate',
   ],
   'note': ['task', 'ask', 'answer', 'noteId', 'acknowledge', 'confirm'],
-  'discovery': ['task', 'text'],
+  'discovery': ['task', 'text', 'ruling'],
   'state': ['task', 'to', 'fromUser'],
   'reject': ['task', 'acGaps', 'reason'],
   'session-status': [],
@@ -9507,6 +9510,9 @@ async function runNote(db: Surreal, state: StepState): Promise<number> {
   return 0;
 }
 
+/** Wording that marks a ruling, not a finding: "user ruling", "standing rule", "user rule". */
+const RULING_WORDING = /\b(user[- ]rul(ing|e)|standing[- ]rul(ing|e))\b/i;
+
 /** `discovery` — log a finding: onto a task's dx_notes, or standalone into the context table. */
 async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
   if (!state.text || state.text.trim() === '') {
@@ -9545,7 +9551,20 @@ async function runDiscovery(db: Surreal, state: StepState): Promise<number> {
     console.log(clampVerdict(`✓ discovery noted on ${shortId(task.id)} "${orderText(task)}".`));
     return 0;
   }
-  const ctx = await insertContext(db, { text: state.text });
+  // A standing ruling filed here became a context row linked task by task and expired once
+  // uncited. Rulings belong in the per-tag topic index, read by every worker on that subject.
+  if (state.ruling === true || RULING_WORDING.test(state.text))
+    return promptError(
+      { page: 'discovery' },
+      'this reads as a standing ruling, not a finding — nothing stored.',
+      'File it as a standing topic rule: {"page":"topic","tag":"all-work","text":"<title>\\n<detail>","rule":"<one line>"} (or a lane/subject tag).',
+      '{"page":"topic"} lists every tag. A plain finding: drop "ruling" / the ruling wording.',
+    );
+  const ctx = await insertContext(
+    db,
+    { text: state.text },
+    CLI.caller === 'user' ? { author: 'user' } : {},
+  );
   console.log(`✓ discovery saved to shared context (${shortId(ctx.id)}).`);
   // The id used to be printed here and NOWHERE else, so a scrolled-away receipt made the row
   // unreachable. It is now findable by its own words — say so at the one moment a writer is

@@ -49,6 +49,8 @@ async function contextsByIds(
 export interface InsertContextOptions {
   /** Pre-computed embedding — lets tests skip loading the real model. */
   embedding?: number[];
+  /** `user` = written by the user; such a row never starts an orphan countdown. */
+  author?: 'user';
 }
 
 /** Insert a context entry. Embedding computed from `text + tags` unless `options.embedding` is given. */
@@ -61,8 +63,8 @@ export async function insertContext(
   const embedding =
     options.embedding ?? (await embed(contextEmbeddingText({ text: fields.text, tags })));
   const [rows] = await db.query<[ContextRecord[]]>(
-    'CREATE context SET text = $text, tags = fn::tag_refs($tags), embedding = $embedding',
-    { text: fields.text, tags, embedding },
+    'CREATE context SET text = $text, tags = fn::tag_refs($tags), embedding = $embedding, author = $author',
+    { text: fields.text, tags, embedding, author: options.author },
   );
   const row = rows?.[0];
   if (!row) throw new Error('insertContext: CREATE returned no row');

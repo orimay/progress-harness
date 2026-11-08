@@ -799,6 +799,8 @@ export interface ContextRecord {
   supersedes?: RecordId<'context'>;
   corrects?: RecordId<'context'>[];
   counter?: number;
+  /** `user` when the user wrote it — never orphan-expired. */
+  author?: 'user';
   /**
    * The 384-d semantic vector (`context_embedding`, HNSW). ALWAYS stored, but OPTIONAL here for
    * the same reason as `TaskRecord.embedding`: every context reader except
@@ -1370,6 +1372,7 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS corrects    ON context TYPE option<array<record<context>>>
     REFERENCE ON DELETE THEN { UPDATE $this SET corrects -= $reference; };
 
+  DEFINE FIELD IF NOT EXISTS author      ON context TYPE option<string>;  -- 'user' = exempt from orphan expiry
   DEFINE FIELD IF NOT EXISTS counter     ON context TYPE option<int> DEFAULT NONE;
     -- NONE  = still referenced by ≥1 task
     -- 1000→1 = counting down (no tasks reference it)

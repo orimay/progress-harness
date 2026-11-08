@@ -3263,14 +3263,20 @@ async function orphanCountdownExemptions(db: Surreal): Promise<Set<string>> {
         id: RecordId<'context'>;
         supersedes?: RecordId<'context'>;
         corrects?: RecordId<'context'>[];
+        author?: string | null;
       }[],
     ]
   >(
-    'SELECT id, supersedes, corrects FROM context ' +
-      'WHERE supersedes != NONE OR (corrects != [] AND corrects != NONE)',
+    'SELECT id, supersedes, corrects, author FROM context ' +
+      "WHERE supersedes != NONE OR (corrects != [] AND corrects != NONE) OR author = 'user'",
   );
   const exempt = new Set<string>();
   for (const c of rows ?? []) {
+    // The user's own row is their word, kept until they remove it — no countdown.
+    if (c.author === 'user') {
+      exempt.add(c.id.toString());
+      continue;
+    }
     // A NARROWED projection materializes an absent field as `null` where `SELECT *` omits it, so
     // the guard has to be truthiness, not `!== undefined`.
     const relatives = [c.supersedes, ...(c.corrects ?? [])].filter(r => !!r);
