@@ -1166,7 +1166,7 @@ async function briefText(
           'ANY criterion unmet: task BACK to worker, not question to user. ONE call: {"page":"reject","task":"<id>","acGaps":[{"ac":N,"gap":"<what is STILL MISSING>"}],"reason":"<one line>"} — records each gap on its criterion, returns task to "open". One entry per distinct gap; several may share "ac".',
           // msg ydf5asqn, 2026-10-21: a reject naming only the first failure makes the worker re-run
           // the suite to find the next one, then the validator again. One full run, every failure.
-          'CHECK RUN IN FULL ONCE: no stop at first error (no `--bail`). Output to file, read whole. EVERY failure in reject, one "acGaps" entry each — worker fixes all in one round, no re-run to find next.',
+          'CHECK RUN IN FULL ONCE: no stop at first error. Output to file, read whole. EVERY failure in reject, one "acGaps" entry each — worker fixes all in one round, no re-run to find next.',
           validateWaitRule,
           'Each "gap" = missing THING, not failed check ("write-log.test.ts has no test for the triage extract/link flow", not "AC2 failed"): next worker acts on those words under that criterion, cannot re-run check you did not describe.',
           'QUESTION ONLY for decision USER must make — preference, priority, trade-off not settled by repo, task, log. "Work not finished" never is. About to ask whether task stays open? Answer known: reject.',

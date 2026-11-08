@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -39,4 +40,38 @@ describe('validator running the check', () => {
     expect(harness).toContain('CHECK RUN IN FULL ONCE');
     expect(harness).toContain('EVERY failure in reject');
   });
+});
+
+/**
+ * USER RULING 2026-11-08: brief text names no real tool — runner, flag or VCS command. Sources
+ * change; the brief must hold for any project. Scans every string of the worker/validator brief
+ * (comments stripped) and the worker agent file.
+ */
+const TOOL_NAMES = /\bvitest\b|\bvpx?\s+(test|check|run)\b|\bjest\b|\bnpx\b|\bnpm (run|test)\b|--bail\b|--changed\b|\bjj (commit|squash|describe|status|new|log)\b|\bgit (commit|status|add|diff|log)\b/;
+const briefSource = harness
+  .slice(harness.indexOf('  const roleLine ='), harness.indexOf('  const taskPart ='))
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^\s*\/\/.*$/gm, '');
+const workerMd = readFileSync(join(__dirname, '..', 'agents', 'guide-worker.md'), 'utf8');
+
+describe('brief names no real tool', () => {
+  it('worker and validator brief strings', () => {
+    expect(briefSource.length).toBeGreaterThan(5000);
+    expect(briefSource.match(TOOL_NAMES)?.[0]).toBeUndefined();
+  });
+  it('worker agent file', () => {
+    expect(workerMd.match(TOOL_NAMES)?.[0]).toBeUndefined();
+  });
+});
+
+describe('step help names no real tool', () => {
+  const cli = join(__dirname, '..', 'tracker', 'cli-main.ts');
+  for (const page of ['complete', 'complete-acs', 'criteria', 'defer', 'contract', 'writing']) {
+    it(page, () => {
+      const r = spawnSync(process.execPath, [cli, 'step', JSON.stringify({ help: page })], { encoding: 'utf8', timeout: 60_000 });
+      const out = r.stdout + r.stderr;
+      expect(out.length).toBeGreaterThan(200);
+      expect(out.match(TOOL_NAMES)?.[0]).toBeUndefined();
+    }, 70_000);
+  }
 });
