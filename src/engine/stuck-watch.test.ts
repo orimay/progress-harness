@@ -105,12 +105,19 @@ describe('stuck watch', () => {
   });
 
   it('a not-stuck verdict backs off before the judge is asked again', async () => {
-    const { watch, asked, stopped } = setup(SPIN, 'working');
-    await untilAsked(watch, asked);
-    await ticks(watch, 4);
+    // Idle and far past its median: suspect from the second sample on, whatever the CPU share.
+    const { watch, asked, stopped } = setup('setInterval(()=>{},1000)', 'working', {
+      etaMs: 100,
+      startedAt: Date.now() - 10_000,
+    });
+    // No sleeps between ticks: the far-past path needs no CPU window, only sample count.
+    await watch.tick();
+    await watch.tick();
+    expect(asked.length).toBe(1);
+    for (let i = 0; i < 4; i++) await watch.tick();
     expect(asked.length).toBe(1);
     expect(stopped()).toBe(0);
-  }, slow(90_000));
+  }, slow(30_000));
 
   it('user stop stops the run', async () => {
     const { watch, stopped } = setup('setInterval(()=>{},1000)', 'working');
