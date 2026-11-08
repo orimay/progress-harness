@@ -15926,11 +15926,11 @@ const HELP_TOPICS: Record<string, string> = {
 
   'question':
     'YOU, THE WORKER, CALL IT to park decision only user can make. Copy this:\n' +
-    'NOT for a blocker you can remove yourself (broken repo state, hung process, missing\n' +
-    'dependency, stale build, wrong config): repair it, log how to undo it, and continue.\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"question","task":"<id>","role":"task","ask":"Should export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"User picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
     'JSON\n' +
+    'NOT for a blocker you can remove yourself (broken repo state, hung process, missing\n' +
+    'dependency, stale build, wrong config): repair it, log how to undo it, and continue.\n' +
     'Park / move / revise / settle decision USER has to make — page hinges on\n' +
     'whose call it is. Question hangs on task it is about, so it can never be\n' +
     'lost or detached from work it belongs to. Parked question makes task\n' +
