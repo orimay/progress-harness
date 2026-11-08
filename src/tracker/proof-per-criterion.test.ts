@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRecord } from './db/schema.ts';
 import { ArgvKind } from './argv.ts';
-import { KNOWN_TOOLS } from './recipes/seed.ts';
+import { KNOWN_TOOLS, SEED } from './recipes/seed.ts';
 import { createMemDb } from './db/engine.ts';
 import { insertMessage } from './db/messages.ts';
 import { insertTask } from './db/tasks.ts';
@@ -21,8 +21,8 @@ import { runStep } from './step.ts';
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-proof-per-ac-'));
 writeFileSync(join(ROOT, 'fact.md'), 'old fact\n');
-const GIT = 'git -c user.email=t@t -c user.name=t';
-execSync(`git init -q && git add fact.md && GIT_COMMITTER_DATE=2020-01-01T00:00:00 ${GIT} commit -qm base --date=2020-01-01T00:00:00`, { cwd: ROOT });
+const VCS_CMD = `${SEED.vcs.name} -c user.email=t@t -c user.name=t`;
+execSync(`${SEED.vcs.name} init -q && ${SEED.vcs.name} add fact.md && GIT_COMMITTER_DATE=2020-01-01T00:00:00 ${VCS_CMD} commit -qm base --date=2020-01-01T00:00:00`, { cwd: ROOT });
 const RUNS = 'node -e "process.exit(0)"';
 const READ_OWN = 'grep -q "x" leads.md';
 const READ_FACT = 'grep -q "old fact" fact.md';
@@ -121,7 +121,7 @@ describe('each criterion needs its own proof', () => {
     // The work wrote and committed leads.md after the task started.
     await db.query('UPDATE $id SET started_at = time::now() - 1m', { id: task.id });
     writeFileSync(join(ROOT, 'leads.md'), 'x\n');
-    execSync(`git add leads.md && ${GIT} commit -qm leads`, { cwd: ROOT });
+    execSync(`${SEED.vcs.name} add leads.md && ${VCS_CMD} commit -qm leads`, { cwd: ROOT });
     await toValidating();
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'approve', check: `${RUNS} && ${READ_OWN}`,

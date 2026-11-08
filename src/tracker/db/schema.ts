@@ -1,3 +1,4 @@
+import { SEED } from '../recipes/seed.ts';
 import { createHash } from 'node:crypto';
 import type { DateTime, RecordId, Surreal } from 'surrealdb';
 
@@ -412,7 +413,7 @@ export interface TaskRecord {
    * The tree as it stood when the BUILDER stamped this task complete — `<digest>/<file count>`,
    * see tracker/footprint.ts. Read by the validator, which takes its own and prints the two side
    * by side, so a verdict on a tree that moved in between is visible as one. ABSENT on every row
-   * completed before the field existed and on every tree with no git file list; both are
+   * completed before the field existed and on every tree with no VCS file list; both are
    * reported as "not established", never as "unchanged".
    */
   footprint?: string;
@@ -1731,7 +1732,7 @@ const SCHEMA_DDL = `
   -- tag-alias page owns them, and an alias the user removed must stay removed on the next apply.
   IF array::len((SELECT VALUE id FROM migration:tag_alias_seed)) = 0 {
     UPSERT tag SET name = 'ui', aliases = array::union(aliases ?? [], ['ux']) WHERE name = 'ui';
-    UPSERT tag SET name = 'vcs', aliases = array::union(aliases ?? [], ['git', 'version-control']) WHERE name = 'vcs';
+    UPSERT tag SET name = 'vcs', aliases = array::union(aliases ?? [], ['${SEED.vcs.name}', 'version-control']) WHERE name = 'vcs';
     UPSERT tag SET name = 'test', aliases = array::union(aliases ?? [], ['tdd']) WHERE name = 'test';
     UPSERT migration:tag_alias_seed SET ran_at = time::now();
   };

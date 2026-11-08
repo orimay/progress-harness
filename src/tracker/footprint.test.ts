@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,10 +18,10 @@ const roots: string[] = [];
 function gitRepo(): string {
   const root = mkdtempSync(join(tmpdir(), 'footprint-'));
   roots.push(root);
-  execFileSync('git', ['init', '-q'], { cwd: root });
+  execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
   writeFileSync(join(root, 'a.txt'), 'one\n');
   writeFileSync(join(root, 'b.txt'), 'two\n');
-  execFileSync('git', ['add', '.'], { cwd: root });
+  execFileSync(SEED.vcs.name, ['add', '.'], { cwd: root });
   return root;
 }
 

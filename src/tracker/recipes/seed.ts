@@ -65,10 +65,30 @@ export interface Recipes {
   installBuild: string;
   /** Home-relative bin folders searched for an executable after PATH. */
   homeBinDirs: string[];
+  /** Version-control reads. An empty argv means no VCS here: what is built on it reports itself unrun. */
+  vcs: Vcs;
+}
+
+export interface Vcs {
+  /** CLI name, for commands a worker re-runs (`<name> show <c>^:<path>`) and read-only research. */
+  name: string;
+  /** Read-only subcommands research may run. */
+  reads: string[];
+  /** argv printing changed files under cwd, one status line each: 2-char status, space, path. */
+  dirtyFiles: string[];
+  /** argvs whose output lines are paths under cwd, relative to it, not yet committed. */
+  uncommitted: string[][];
+  /** argv printing files named by commits since `{since}` (unix seconds), one per line. */
+  changedSince: string[];
+  /** Environment added to every call: no prompts, no locks. */
+  env: Record<string, string>;
 }
 
 /** Tool names harness code, prompts and tests must never carry; the audit test greps src/ for them. */
-export const KNOWN_TOOLS = ['rsync', 'nuxt', 'orbstack', 'virtualbox', 'storybook', 'vitest', 'jest', 'playwright'];
+/** Tools only the author's machine has: no shipped file names them (shared/portability.test.ts). */
+export const LOCAL_ONLY_TOOLS = ['jj'];
+
+export const KNOWN_TOOLS = ['git', ...LOCAL_ONLY_TOOLS, 'svn', 'rsync', 'nuxt', 'orbstack', 'virtualbox', 'storybook', 'vitest', 'jest', 'playwright'];
 
 export const SEED: Recipes = {
   realTree: [
@@ -126,4 +146,15 @@ export const SEED: Recipes = {
   rootMarkers: [['pnpm-workspace.yaml'], ['.git']],
   installBuild: 'npm run build',
   homeBinDirs: ['.opencode/bin', '.local/bin', '.bun/bin', '.npm-global/bin', 'bin', '.opencode/node_modules/.bin'],
+  vcs: {
+    name: 'git',
+    reads: ['log', 'show', 'diff'],
+    dirtyFiles: ['git', 'status', '--porcelain', '--untracked-files=all', '--', '.'],
+    uncommitted: [
+      ['git', 'diff', '--name-only', '--relative', 'HEAD'],
+      ['git', 'ls-files', '--others', '--exclude-standard'],
+    ],
+    changedSince: ['git', 'log', '--since=@{since}', '--name-only', '--format='],
+    env: { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+  },
 };

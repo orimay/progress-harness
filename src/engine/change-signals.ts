@@ -7,6 +7,7 @@
  * shape of a spin, not of work.
  */
 
+import { SEED } from '../tracker/recipes/seed.ts';
 import { execFileSync } from '../shared/low-priority.ts';
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -47,7 +48,7 @@ export interface SignalSnapshot {
 }
 
 const CPU_BUSY_SHARE = 0.2;
-const SKIP_DIRS = new Set(['.git', 'node_modules']);
+const SKIP_DIRS = new Set([...SEED.repoMarkers, 'node_modules']);
 
 /** "M:SS.ss", "H:MM:SS.ss" or "D-HH:MM:SS" → seconds. */
 function parseCpu(text: string): number {

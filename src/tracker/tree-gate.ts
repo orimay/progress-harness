@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from '../shared/low-priority.ts';
+import { SEED, type Vcs } from './recipes/seed.ts';
 
 /**
  * Two mechanical gaps a builder's `complete` is refused for, so they are fixed in the same run
@@ -10,20 +11,21 @@ import { spawnSync } from '../shared/low-priority.ts';
  */
 
 /**
- * Files changed or added under `folder` and not committed, relative to it. Asked of git: no
- * code path may lean on a tool only this machine has (user ruling 2026-09-28,
- * shared/portability.test.ts), and a tool layered on git keeps git's view of the tree. `null` when git does not answer: nothing to commit with, nothing to
- * refuse.
+ * Files changed or added under `folder` and not committed, relative to it, by the recipe's
+ * `vcs.uncommitted` operation. `null` when the recipe names no command or one fails: nothing to
+ * commit with, nothing to refuse.
  */
-export function uncommittedFiles(folder: string): null | string[] {
-  const git = (args: string[]) => {
-    const r = spawnSync('git', args, { cwd: folder, encoding: 'utf8' });
-    return r.error || r.status !== 0 ? null : r.stdout;
-  };
-  const tracked = git(['diff', '--name-only', '--relative', 'HEAD']);
-  const untracked = git(['ls-files', '--others', '--exclude-standard']);
-  if (tracked === null || untracked === null) return null;
-  return `${tracked}\n${untracked}`
+export function uncommittedFiles(folder: string, vcs: Vcs = SEED.vcs): null | string[] {
+  if (vcs.uncommitted.length === 0) return null;
+  const outs: string[] = [];
+  for (const [cmd, ...args] of vcs.uncommitted) {
+    if (!cmd) return null;
+    const r = spawnSync(cmd, args, { cwd: folder, encoding: 'utf8', env: { ...process.env, ...vcs.env } });
+    if (r.error || r.status !== 0) return null;
+    outs.push(r.stdout);
+  }
+  return outs
+    .join('\n')
     .split('\n')
     .map(l => l.trim())
     .filter(l => l !== '' && !l.startsWith('.guide/'));

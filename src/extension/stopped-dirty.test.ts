@@ -8,6 +8,7 @@ import { ArgvKind } from '../tracker/argv.ts';
 import { createMemDb } from '../tracker/db/engine.ts';
 import { insertTask } from '../tracker/db/tasks.ts';
 import { shortId } from '../tracker/display.ts';
+import { SEED } from '../tracker/recipes/seed.ts';
 import { runStep } from '../tracker/step.ts';
 import { stoppedDirtyEntry } from './stopped-dirty.ts';
 
@@ -17,7 +18,7 @@ const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 
 function repo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'harness-stopped-dirty-'));
-  execFileSync('git', ['init', '--quiet'], { cwd: dir });
+  execFileSync(SEED.vcs.name, ['init', '--quiet'], { cwd: dir });
   return dir;
 }
 
@@ -63,6 +64,18 @@ describe('a stopped worker leaves its dirty files in the work log', () => {
   it('not a repository: no entry, no throw', async () => {
     const plain = mkdtempSync(join(tmpdir(), 'harness-stopped-plain-'));
     expect(await stoppedDirtyEntry(plain, 'stopped')).toBeUndefined();
+  });
+
+  it('reads dirty files through the VCS recipe, naming its command', async () => {
+    const fake = { ...SEED.vcs, dirtyFiles: ['sh', '-c', 'echo " M from-fake-vcs.ts"'] };
+    const text = await stoppedDirtyEntry(root, 'stopped', fake);
+    expect(text).toContain('`from-fake-vcs.ts`');
+    expect(text).toContain('sh -c');
+  });
+
+  it('no VCS recipe: no entry, no throw, even with files on disk', async () => {
+    writeFileSync(join(root, 'a.ts'), 'x');
+    expect(await stoppedDirtyEntry(root, 'stopped', { ...SEED.vcs, dirtyFiles: [] })).toBeUndefined();
   });
 
   it('dirty files are logged and the next start prints them before the rest of the page', async () => {

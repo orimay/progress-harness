@@ -162,7 +162,7 @@ describe('a claude run', () => {
     expect(max).toBeLessThan(300_000);
   });
 
-  it('switches off the memory section and git status in the first message', () => {
+  it('switches off the memory section and VCS status in the first message', () => {
     const { env } = claudeBackend.command(
       {
         profile: { name: 'claude:x', backend: 'claude', models: [] },

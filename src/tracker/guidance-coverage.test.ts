@@ -17,8 +17,8 @@ const GUIDANCE = `# Rules and memory to load first
 
 Read these before starting. They override defaults, and later files win over earlier ones where they conflict.
 
-1. \`~/.claude/CLAUDE.md\`: global rules (no AI attribution, copy-pasteable output, terse writing, jj never interactive, never idle on a wait).
-2. \`~/.claude/rules/jj-aliases.md\`: the jj aliases to use (\`jj\`, \`jj rb\`, \`jj on\`, \`jj base\`, ...) and which raw commands are banned. The aliases themselves live in \`~/.config/jj/config.toml\`.
+1. \`~/.claude/CLAUDE.md\`: global rules (no AI attribution, copy-pasteable output, terse writing, fossil never interactive, never idle on a wait).
+2. \`~/.claude/rules/fossil-aliases.md\`: the fossil aliases to use (\`fossil\`, \`fossil rb\`, \`fossil on\`, \`fossil base\`, ...) and which raw commands are banned. The aliases themselves live in \`~/.config/fossil/config.toml\`.
 3. \`~/Projects/core/CLAUDE.md\`: project overview, testing and commit conventions.
 4. \`~/Projects/core/.claude/rules/*.md\`: area rules. Read \`frontend.md\`, \`frontend-components.md\` and \`frontend-testing.md\` for this task.
 5. \`~/Projects/core/.claude/references/frontend/\`: on-demand references. \`testing/\` is relevant here.
@@ -27,9 +27,9 @@ Read these before starting. They override defaults, and later files win over ear
    - test helpers and mounting;
    - what a spec may and may not assert;
    - client commands;
-   - the jj workflow and re-checking \`@\`.
+   - the fossil workflow and re-checking \`@\`.
 7. Memory: \`~/.claude/projects/-Users-me-Projects-core/memory/\`.
-   - Start from \`MEMORY.md\`, an index with one line per memory, and open the entries it points to that touch the task: specs, tests, client commands, jj, lint, pushing.
+   - Start from \`MEMORY.md\`, an index with one line per memory, and open the entries it points to that touch the task: specs, tests, client commands, fossil, lint, pushing.
    - Treat memories as background from when they were written: verify any file, flag or command they name before relying on it.
 
 Skip \`~/review-rules.md\` and the \`core-review\` memory directories: they are for MR reviews only.

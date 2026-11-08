@@ -1,4 +1,5 @@
-import { execSync } from '../shared/low-priority.ts';
+import { spawnSync } from '../shared/low-priority.ts';
+import { SEED, type Vcs } from './recipes/seed.ts';
 import { isNoOpCheck, parseBranches } from './gate.ts';
 
 /**
@@ -26,8 +27,8 @@ const INSPECTION = new Set([
   ...['uniq', 'wc', 'xargs', 'test', '[', '[['],
   ...[':', 'cd', 'echo', 'printf', 'pwd', 'true', 'exit', 'date', 'sleep'],
 ]);
-/** VCS reads: `git diff`, `git log` — they show text, they run nothing. */
-const VCS = new Set(['git']);
+/** VCS reads (`<vcs> diff`, `<vcs> log`) — they show text, they run nothing. */
+const VCS = new Set([SEED.vcs.name]);
 const VCS_READS = new Set(['blame', 'diff', 'grep', 'log', 'ls-files', 'show', 'st', 'status']);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const PREFIXES = new Set(['builtin', 'command', 'env']);
@@ -144,21 +145,21 @@ export function unprovableAcs(acs: string[]): number[] {
   return acs.flatMap((a, i) => (VAGUE.test(a) && !PROOF_KIND.test(a) ? [i + 1] : []));
 }
 
-/** Files under `root` the work wrote: uncommitted changes plus commits since `sinceMs`. Not a repo → none. */
-export function workerWrittenFiles(root: string, sinceMs: number | undefined): Set<string> {
+/** Files under `root` the work wrote: uncommitted changes plus commits since `sinceMs`, by the VCS recipe. Not a repo → none. */
+export function workerWrittenFiles(root: string, sinceMs: number | undefined, vcs: Vcs = SEED.vcs): Set<string> {
   const out = new Set<string>();
-  const git = (args: string): string => {
-    try {
-      return execSync(`git ${args}`, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch {
-      return '';
-    }
+  const lines = ([cmd, ...args]: string[]): string[] => {
+    if (!cmd) return [];
+    const r = spawnSync(cmd, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...vcs.env } });
+    return r.error || r.status !== 0 ? [] : r.stdout.split('\n');
   };
-  for (const line of git('status --porcelain --untracked-files=all').split('\n'))
+  for (const line of lines(vcs.dirtyFiles))
     if (line.length > 3) out.add(line.slice(3).split(' -> ').pop()!.trim());
-  if (sinceMs !== undefined)
-    for (const line of git(`log --since=@${Math.floor(sinceMs / 1000)} --name-only --format=`).split('\n'))
+  if (sinceMs !== undefined) {
+    const since = String(Math.floor(sinceMs / 1000));
+    for (const line of lines(vcs.changedSince.map(a => a.replaceAll('{since}', since))))
       if (line.trim()) out.add(line.trim());
+  }
   return out;
 }
 

@@ -6507,7 +6507,7 @@ function post(webview: undefined | vscode.Webview, msg: HostMessage): void {
 /** The last non-empty selection in a text editor; see `editor-selection.ts`. */
 let editorSelection: EditorSelection | null = null;
 
-/** Only documents a worker could open — not the output channel, a terminal, a diff's git side. */
+/** Only documents a worker could open — not the output channel, a terminal, a diff's VCS side. */
 const SELECTABLE_SCHEMES = new Set(['file', 'untitled', 'vscode-remote']);
 
 /**

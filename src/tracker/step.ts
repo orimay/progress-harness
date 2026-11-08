@@ -23,6 +23,7 @@ import {
   recordCheckDuration,
   runCheckSomewhere,
   SLOW_CHECK_CONDITION,
+  activeRecipes,
   useRecipes,
 } from './checkspace.ts';
 import { loadRecipes } from './recipes/store.ts';
@@ -6327,7 +6328,7 @@ function checkCwdNote(): string {
     `checks run in ${checkCwd()} — PROJECT ROOT, not task's app directory ` +
     '(or in file-for-file copy of it, which tracker makes so that nobody editing real ' +
     'tree can turn your check red; path relative to root works in both). ' +
-    'Copy holds only files git tracks or would track: NO build output (`dist/`) and nothing ' +
+    'Copy holds only files the VCS tracks or would track: NO build output (`dist/`) and nothing ' +
     'gitignored, so check that runs built bundle fails there with MODULE_NOT_FOUND. ' +
     'Check that needs another directory must carry it: prefix `cd <absolute dir> && ` — an ' +
     'absolute path pins check to real tree, which is exactly right when it needs one.'
@@ -7867,7 +7868,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
 ` +
           `Fact on disk the work did not write (log line, file holds/lacks X, bundle newer than source)? Read that fails when false IS proof, entry carries "exception":2 (removal: "exception":5): \`grep -q\`, \`! grep -q\`, \`test <a> -nt <b>\`, \`cmp\` — in "check", never question. File the worker wrote is never proof.
 ` +
-          `Past red step ("test seen failing first")? Entry carries "exception":4, read fix commit <c>'s parent: \`git show <c>^:<path> | grep -q '<old line>'\`, \`! git show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
+          `Past red step ("test seen failing first")? Entry carries "exception":4, read fix commit <c>'s parent: \`${activeRecipes().vcs.name} show <c>^:<path> | grep -q '<old line>'\`, \`! ${activeRecipes().vcs.name} show <c>^:<test> | grep -q '<test name>'\` — never put pre-fix file back in working copy.
 ` +
           `Not met? {"page":"reject","task":"${sid}","acGaps":[{"ac":N,"gap":"<what is missing>"}],"reason":"<one line>"}.
 ` +
@@ -7902,7 +7903,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
       if (task.state === 'validating' ? v.judged?.trim() : v.exception === 1) continue;
       if (v.exception !== undefined && READ_EXCEPTIONS.has(v.exception) && acProof(v.checked, check, true) === undefined) {
         if (v.exception !== 2) continue;
-        written ??= workerWrittenFiles(stepProjectRoot(), task.started_at ? msOf(task.started_at) : undefined);
+        written ??= workerWrittenFiles(stepProjectRoot(), task.started_at ? msOf(task.started_at) : undefined, activeRecipes().vcs);
         const own = readsWrittenFile(v.checked!, written);
         if (own === undefined) continue;
         gaps.push(`AC ${v.ac} reads ${own}, a file the work wrote — never proof`);
@@ -7954,12 +7955,12 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // ─── Uncommitted work and a failing typecheck stop a builder here ──────────────────────────
   // Both are mechanical, so a validator run spent finding them is wasted (validate lane audit,
   // chwmwb8o86nc9tgm7x0n): the builder fixes them now, in the same run. See tracker/tree-gate.ts.
-  // A floor whose tool is absent (no git, no typecheck script) is not passed, it is UNRUN: named
+  // A floor whose tool is absent (no VCS, no typecheck script) is not passed, it is UNRUN: named
   // in the stamp, for the validator to cover itself.
   const unrunFloors: string[] = [];
   if (task.state !== 'validating') {
-    const uncommitted = uncommittedFiles(root);
-    if (uncommitted === null) unrunFloors.push('no git, so uncommitted work was not checked');
+    const uncommitted = uncommittedFiles(root, activeRecipes().vcs);
+    if (uncommitted === null) unrunFloors.push('no VCS, so uncommitted work was not checked');
     if (!declaresTypecheck(root)) unrunFloors.push('no `typecheck` script in package.json, so types were not checked');
     if (uncommitted && uncommitted.length > 0) {
       return promptError(

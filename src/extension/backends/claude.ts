@@ -176,7 +176,7 @@ export const claudeBackend: AgentBackend = {
     if (run.denied?.length) args.push('--disallowedTools', run.denied.join(','));
     if (run.maxTurns !== undefined) args.push('--max-turns', String(run.maxTurns));
     // --exclude-dynamic-system-prompt-sections keeps the system prompt byte-identical across
-    // runs so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/git)
+    // runs so Anthropic's prefix cache hits on it every turn. Per-machine bits (cwd/env/VCS state)
     // move to the first user message instead. Only applies with the DEFAULT system prompt — so
     // never add --system-prompt to this command line, or the caching benefit (and the flag)
     // silently stop applying. `--append-system-prompt` keeps the default prompt: MEASURED
@@ -216,7 +216,7 @@ export const claudeBackend: AgentBackend = {
     // the cache fresh every run. Workers keep memory in the tracker and ask the repo themselves, so
     // both are off.
     // MEASURED 2026-10-25, claude 2.1.305, `claude -p` with a unique appended system prompt:
-    // first-turn cache write 11,538 -> 6,170 tokens (memory alone 6,452, git alone 11,109).
+    // first-turn cache write 11,538 -> 6,170 tokens (memory alone 6,452, VCS state alone 11,109).
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
     env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS = '1';
     return { cmd: bin, args, env };

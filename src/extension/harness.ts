@@ -1118,7 +1118,7 @@ async function briefText(
             'Receipt lists "Criteria taken from subtasks": one marked (validated) = its subtask\'s own validator passed it — trusted, no re-check, no entry. Marked NOT validated = check it yourself, own entry. ' +
             'Other criterion carried by subtask its own validator passed? record whose, no re-check: "acCoverage":[{"ac":N,"subtask":"<subtask id>"}]. Re-check only what no validated subtask covers.',
           // Receipt marks each criterion "proof: judgement only" and lists floors that could not
-          // run (no git, no typecheck script). Nothing machine stood behind those; the validator is.
+          // run (no VCS, no typecheck script). Nothing machine stood behind those; the validator is.
           'Receipt says "judgement only" on criterion, or "Not checked by machine: ..."? No machine proved it — check that one hardest, by running the work, not by reading it.',
           // msg flxnk7bcrb63stgncy27: a validator wrote "lint not re-run by me", "CI gain unmeasured"
           // and approved. The user: the validator can judge the real result, so it does.
@@ -1132,7 +1132,7 @@ async function briefText(
           // Task rvy9n157h0s72mfustkg, 2026-10-16: validators could not re-run a past red step and
           // asked the user (one task: 7 questions). A pre-fix file swapped into the
           // shared tree was committed by another lane as a leftover.
-          'Past red step ("test seen failing first")? Fact in history — read fix commit <c>\'s parent: target line in pre-fix source `git show <c>^:<path> | grep -q \'<old line>\'`; test absent before, present now `! git show <c>^:<test> | grep -q \'<test name>\'` and `grep -q \'<test name>\' <test>`; run test for green. Never put pre-fix file back in working copy to re-run red — other lanes commit it.',
+          `Past red step ("test seen failing first")? Fact in history — read fix commit <c>'s parent: target line in pre-fix source \`${SEED.vcs.name} show <c>^:<path> | grep -q '<old line>'\`; test absent before, present now \`! ${SEED.vcs.name} show <c>^:<test> | grep -q '<test name>'\` and \`grep -q '<test name>' <test>\`; run test for green. Never put pre-fix file back in working copy to re-run red — other lanes commit it.`,
           // msg 1jutbo5j: no command can prove it (look on screen, wording, audit)? The validator
           // checks it itself, not trusting the worker record; the user is asked only when the requirement is unclear.
           'No command can exist (look on screen, wording, audit)? YOU check it yourself — re-read, re-measure, look on screen, read subtask states; worker record is a lead, never proof (worker may be wrong, or a later fix broke it): met → that acChecks entry carries "judged":"<why it holds>"; worker did not show it done → reject. confirmAcs question ONLY when requirement itself is unclear: {"page":"question","task":"<id>","confirmAcs":[N],"unclear":"<what in the requirement is unclear>","ask":"<reading you need settled>",...}. Never "confirm?" — you are judge: pass or reject.',

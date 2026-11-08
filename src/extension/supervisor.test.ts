@@ -3,6 +3,7 @@
 // `judge`, `taskState`, `query` all return promises — not because it has anything to await. The
 // rule reads the body and cannot see the contract; a forgotten await is still caught by
 // `no-floating-promises`, which stays on.
+import { SEED } from '../tracker/recipes/seed.ts';
 import { chmodSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -305,7 +306,7 @@ describe('the case file and the judge’s own command line', () => {
       expect(prompt).toContain('its commit carries your change as its own');
       expect(prompt).toContain('evicts worker from its task');
       expect(prompt).toContain('Change still worth that cost');
-      expect(prompt).not.toMatch(/\bgit\b/);
+      expect(prompt).not.toMatch(new RegExp(`\\b${SEED.vcs.name}\\b`));
       expect(prompt).toContain('guide-show <task-id>');
     }
   });

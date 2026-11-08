@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { ArgvKind } from './argv.ts';
@@ -8,7 +9,7 @@ import { runStep } from './step.ts';
 
 /**
  * TAG ALIASES ARE DATA (`b8c7b8yrf6p6qfn60hcr`): the words topics.ts once hardcoded as one subject
- * (`ux` → `ui`, `git`/`version-control` → `vcs`, `tdd` → `test`) are seeded once onto `tag.aliases`,
+ * (`ux` → `ui`, the VCS name/`version-control` → `vcs`, `tdd` → `test`) are seeded once onto `tag.aliases`,
  * and the `tag-alias` page edits them — topic filing reads them with no code change.
  */
 
@@ -32,7 +33,7 @@ beforeEach(async () => {
 });
 
 test('the seed aliases are tag rows, read by the page', async () => {
-  expect((await step({ page: 'tag-alias', tag: 'vcs' })).out).toContain('"vcs" aliases: "git", "version-control".');
+  expect((await step({ page: 'tag-alias', tag: 'vcs' })).out).toContain(`"vcs" aliases: "${SEED.vcs.name}", "version-control".`);
   expect((await step({ page: 'tag-alias', tag: 'ui' })).out).toContain('"ui" aliases: "ux".');
   expect((await step({ page: 'tag-alias', tag: 'test' })).out).toContain('"test" aliases: "tdd".');
 });
@@ -72,7 +73,7 @@ test('the page refuses an unknown tag, a scope tag, a tag as alias, and an alias
     [{ tag: 'nope', add: ['x'] }, 'no tag "nope".'],
     [{ tag: 'all-work', add: ['x'] }, '"all-work" is a scope tag'],
     [{ tag: 'test', add: ['perf'] }, '"perf" is a tag itself'],
-    [{ tag: 'test', add: ['git'] }, '"git" is already an alias of "vcs"'],
+    [{ tag: 'test', add: [SEED.vcs.name] }, `"${SEED.vcs.name}" is already an alias of "vcs"`],
   ];
   for (const [payload, refusal] of cases) {
     const res = await step({ page: 'tag-alias', ...payload });

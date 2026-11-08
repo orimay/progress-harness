@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,7 +13,7 @@ import { shortId } from './display.ts';
 import { runStep } from './step.ts';
 
 /**
- * A PROJECT WITH NO TOOLCHAIN (msg 0yup6sxm6f4gr8atqbvs): no git, no typecheck script, no lint.
+ * A PROJECT WITH NO TOOLCHAIN (msg 0yup6sxm6f4gr8atqbvs): no VCS, no typecheck script, no lint.
  * Nothing may pass because a tool was missing. Each criterion is proven by a command that ran in
  * this `complete`, or it is marked judgement only; either gap, or a floor that could not run,
  * keeps the task off done until a validator answers every criterion.
@@ -50,7 +51,7 @@ function complete(sid: string, acChecks: unknown[]) {
   return { page: 'complete', task: sid, evidence: 'did the work and ran the check', check: CHECK, acChecks };
 }
 
-describe('completing in a project with no git, no typecheck script and no lint', () => {
+describe('completing in a project with no VCS, no typecheck script and no lint', () => {
   let db: Surreal;
   let task: TaskRecord;
   let sid: string;
@@ -76,7 +77,7 @@ describe('completing in a project with no git, no typecheck script and no lint',
   });
 
   it('is a fixture with none of those tools', () => {
-    expect(spawnSync('git', ['rev-parse', '--git-dir'], { cwd: ROOT }).status).not.toBe(0);
+    expect(spawnSync(SEED.vcs.name, ['rev-parse', `--${SEED.vcs.name}-dir`], { cwd: ROOT }).status).not.toBe(0);
     expect(existsSync(join(ROOT, 'package.json'))).toBe(false);
   });
 
@@ -106,8 +107,8 @@ describe('completing in a project with no git, no typecheck script and no lint',
     const { out } = await step(db, complete(sid, [proven(1, 'exit 0, printed nothing'), proven(2, 'exit 0, file is there')]));
     const row = await readTask(db, task);
     expect(row.state).toBe('validating');
-    expect(out).toContain('Not checked by machine: no git, so uncommitted work was not checked; no `typecheck` script');
-    expect(row.dx_notes).toContain('Not checked by machine: no git');
+    expect(out).toContain('Not checked by machine: no VCS, so uncommitted work was not checked; no `typecheck` script');
+    expect(row.dx_notes).toContain('Not checked by machine: no VCS');
     expect(row.ac_checks?.every(c => c.judgement === undefined)).toBe(true);
   });
 

@@ -3,6 +3,9 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { LOCAL_ONLY_TOOLS, SEED } from '../tracker/recipes/seed.ts';
+
+const [LOCAL_VCS] = LOCAL_ONLY_TOOLS;
 
 /**
  * THE EXTENSION IS PORTABLE. USER RULING, 2026-09-28: no file in this repo names the machine it
@@ -14,7 +17,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SKIP = new Set(['node_modules', 'dist', '.jj', '.git', '.guide', '.tmp-fmtfix', '.vsix']);
+const SKIP = new Set(['node_modules', 'dist', `.${LOCAL_VCS}`, ...SEED.repoMarkers, '.guide', '.tmp-fmtfix', '.vsix']);
 const TEXT = /\.(ts|mts|mjs|js|vue|json|md|sh|css|html)$|^[^.]+$/;
 
 function files(dir: string): string[] {
@@ -64,8 +67,8 @@ describe('no file names the machine it was written on', () => {
  * calls these tools and no text an agent reads recommends them. Comments may still record history.
  */
 const MACHINE_TOOLS: [RegExp, string][] = [
-  [/\bjj (?:log|diff|show|status|file|op|evolog|commit|squash|root|describe)\b|ask\('jj'/, 'jj'],
-  [/jj-show/, 'the jj-show helper'],
+  [new RegExp(String.raw`\b${LOCAL_VCS} (?:log|diff|show|status|file|op|evolog|commit|squash|root|describe)\b|ask\('${LOCAL_VCS}'`), LOCAL_VCS],
+  [new RegExp(`${LOCAL_VCS}-show`), `the ${LOCAL_VCS}-show helper`],
   [/browsebot-cli/, 'browsebot-cli'],
   // vp / vpx / vpr are a public toolchain and may be named; the monorepo's own wrapper may not.
   [/vp-test/, 'the vp-test wrapper'],
@@ -112,22 +115,24 @@ describe('no code path or agent-facing text leans on a tool of this machine', ()
 });
 
 /**
- * JJ IS NAMED NOWHERE IN THE HARNESS. USER RULING, 2026-10-27: jj is the author's local tool, so
+ * THE AUTHOR'S LOCAL VCS (LOCAL_ONLY_TOOLS) IS NAMED NOWHERE IN THE HARNESS. USER RULING, 2026-10-27: it is the author's local tool, so
  * shipped code, prompts, scripts and AGENTS.md never name it — not even in a comment. A project
- * that uses it says so in its own guidance. Tests may keep fixtures.
+ * that uses it says so in its own guidance. Tests may keep fixtures; the seed recipe data names it once, as
+ * the tool the audit (recipes/tool-audit.test.ts) keeps out of everything else.
  */
-describe('no shipped file names jj', () => {
-  it('holds no jj or jujutsu outside tests', () => {
+describe('no shipped file names the local VCS', () => {
+  it('holds no local VCS name or jujutsu outside tests', () => {
     const shipped = [...repoTexts().keys()].filter(
       p =>
         (p.startsWith(join(REPO, 'src', '/')) || p.startsWith(join(REPO, 'scripts', '/')) || p === join(REPO, 'AGENTS.md')) &&
-        !/\.test\.ts$|_test\.py$/.test(p),
+        !/\.test\.ts$|_test\.py$/.test(p) &&
+        p !== join(REPO, 'src', 'tracker', 'recipes', 'seed.ts'),
     );
     const hits = shipped.flatMap(path =>
       repoTexts()
         .get(path)!
         .split('\n')
-        .filter(line => /\b(?:jj|jujutsu)\b/i.test(line))
+        .filter(line => new RegExp(`\\b(?:${LOCAL_VCS}|jujutsu)\\b`, 'i').test(line))
         .map(line => `${relative(REPO, path)}: ${line.trim().slice(0, 100)}`),
     );
     expect(hits).toEqual([]);

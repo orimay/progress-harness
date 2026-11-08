@@ -42,7 +42,7 @@ const MAX_TAKEOVERS = 3;
 
 /** Directories never walked during child-root discovery. */
 const SKIPPED_DIRS = new Set([
-  '.git',
+  ...SEED.repoMarkers,
   '.guide',
   '.next',
   '.turbo',

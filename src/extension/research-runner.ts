@@ -18,6 +18,7 @@
 import { type ChildProcess, spawn } from '../shared/low-priority.ts';
 import type { Profile } from '../shared/protocol.ts';
 import type { ResearchRecord } from '../tracker/db/schema.ts';
+import { SEED } from '../tracker/recipes/seed.ts';
 import { runCommand } from './backends/index.ts';
 import type { SpawnCommand } from './backends/types.ts';
 
@@ -26,8 +27,8 @@ export const RESEARCH_TIMEOUT_MS = 15 * 60_000;
 export const RESEARCH_MAX_TURNS = 60;
 
 const READ_BASH = ['ls', 'cat', 'head', 'tail', 'wc', 'find', 'grep', 'rg', 'sed -n',
-  ...['git', ...(process.env.GUIDE_VCS_TOOLS ?? '').split(',').map(s => s.trim()).filter(Boolean)]
-    .flatMap(vcs => ['log', 'show', 'diff'].map(sub => `${vcs} ${sub}`)),
+  ...[SEED.vcs.name, ...(process.env.GUIDE_VCS_TOOLS ?? '').split(',').map(s => s.trim()).filter(Boolean)]
+    .flatMap(vcs => SEED.vcs.reads.map(sub => `${vcs} ${sub}`)),
 ];
 export const RESEARCH_ALLOWED = ['Read', 'Grep', 'Glob', ...READ_BASH.map(c => `Bash(${c}:*)`)];
 export const RESEARCH_DENIED = ['Edit', 'Write', 'NotebookEdit', 'Agent', 'Task', 'WebFetch', 'WebSearch'];

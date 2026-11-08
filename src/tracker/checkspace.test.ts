@@ -97,25 +97,25 @@ describe('isolationMisfire', () => {
 describe('what the copy is made of', () => {
   it('never copies the folders that define no work', () => {
     const args = fileListFallback().join(' ');
-    for (const name of ['node_modules', '.git', '.guide', 'dist', 'target'])
+    for (const name of ['node_modules', ...SEED.repoMarkers, '.guide', 'dist', 'target'])
       expect(args).toContain(name);
   });
 
   it('reads the tree from its VCS, and leaves the tracker out of it', () => {
     const root = tree();
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
     mkdirSync(join(root, '.guide'), { recursive: true });
     writeFileSync(join(root, '.guide', 'db.sqlite'), 'x');
-    execFileSync('git', ['add', '-A', '-f'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['add', '-A', '-f'], { cwd: root });
     const files = trackedFiles(root);
     expect(files).toContain('src/a.txt');
     expect(files?.some(f => f.startsWith('.guide/'))).toBe(false);
   });
-  // A file the worker just wrote and never added is part of the tree it is checking. git alone is
+  // A file the worker just wrote and never added is part of the tree it is checking. The VCS alone is
   // asked (user ruling, 2026-09-28: the harness leans on no tool another machine may not have).
   it('lists a file nobody has added yet, and leaves out what is ignored', () => {
     const root = tree();
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
     writeFileSync(join(root, '.gitignore'), 'out/\n');
     mkdirSync(join(root, 'out'), { recursive: true });
     writeFileSync(join(root, 'out', 'bundle.js'), 'x');
@@ -163,11 +163,11 @@ describe('runCheckSomewhere', () => {
   it('tells a file walker in the copy that the tree stops there, not two folders up', () => {
     // The copy lives under `.guide/`, whose `.gitignore` is `*`. A tool that reads ancestor
     // ignore files — Tailwind's source scanner, eslint, ripgrep — would find every file in the
-    // copy ignored and walk an empty tree; an empty `.git` is where they stop climbing.
+    // copy ignored and walk an empty tree; an empty repo marker is where they stop climbing.
     const root = tree();
     const run = runCheckSomewhere('cat src/a.txt', root);
     expect(run.place).toBe('copy');
-    expect(existsSync(join(run.cwd, '.git'))).toBe(true);
+    expect(existsSync(join(run.cwd, SEED.repoMarkers[0]))).toBe(true);
   });
 
   it('runs a check that reaches outside in the real tree, and says why', () => {
@@ -210,11 +210,11 @@ describe('runCheckSomewhere', () => {
     expect(second.output).toBe('second');
   });
 
-  it('drops a file deleted from a git tree on the next sync, keeping its links and boundary', () => {
-    // A copy synced from git's file list kept every file ever deleted from the tree, so a check
+  it('drops a file deleted from a VCS tree on the next sync, keeping its links and boundary', () => {
+    // A copy synced from the VCS file list kept every file ever deleted from the tree, so a check
     // ran a test file that no longer existed and failed on it (stale-host.test.ts, 2026-10-02).
     const root = tree();
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
     writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
     mkdirSync(join(root, 'src', 'gone'), { recursive: true });
     writeFileSync(join(root, 'src', 'gone', 'old.test.ts'), 'x');
@@ -227,20 +227,20 @@ describe('runCheckSomewhere', () => {
     expect(second.cwd).toBe(first.cwd);
     expect(second.ok).toBe(true);
     expect(second.output).toBe('a.txt');
-    expect(existsSync(join(second.cwd, '.git'))).toBe(true);
+    expect(existsSync(join(second.cwd, SEED.repoMarkers[0]))).toBe(true);
   });
 
   // A workspace can hold packages its own VCS ignores: a symlink to a package that lives outside the
-  // tree, or a nested repo with its own `.git`. git lists neither, so the copy had neither, and a
+  // tree, or a nested repo with its own repo marker. The VCS lists neither, so the copy had neither, and a
   // tsconfig reference to one failed with ENOENT before a single test ran (task jjvuba4wvd6gzwl09c9g).
   function treeWithUnownedPackages(): { outside: string; root: string } {
     const root = tree();
     const outside = mkdtempSync(join(tmpdir(), 'checkspace-outside-'));
     made.push(outside);
     writeFileSync(join(outside, 'tsconfig.json'), '{"linked":true}\n');
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
     writeFileSync(join(root, '.gitignore'), 'node_modules/\npackages/**\n');
-    mkdirSync(join(root, 'packages', 'nested', '.git'), { recursive: true });
+    mkdirSync(join(root, 'packages', 'nested', SEED.repoMarkers[0]), { recursive: true });
     writeFileSync(join(root, 'packages', 'nested', 'tsconfig.json'), '{"nested":true}\n');
     symlinkSync(outside, join(root, 'packages', 'linked'));
     return { outside, root };
@@ -263,8 +263,8 @@ describe('runCheckSomewhere', () => {
     const second = runCheckSomewhere('cat packages/nested/tsconfig.json', root);
     expect(second.cwd).toBe(first.cwd);
     expect(second.output).toBe('{"nested":true}');
-    // Nothing of the copy's own (its `.git` stamp, a `node_modules` link) lands in a linked package.
-    expect(existsSync(join(outside, '.git'))).toBe(false);
+    // Nothing of the copy's own (its repo-marker stamp, a `node_modules` link) lands in a linked package.
+    expect(existsSync(join(outside, SEED.repoMarkers[0]))).toBe(false);
     expect(existsSync(join(outside, 'node_modules'))).toBe(false);
   });
 
@@ -274,7 +274,7 @@ describe('runCheckSomewhere', () => {
   function treeWithNuxtApp(prepare = 'mkdir -p .fakegen && pwd -P > .fakegen/where'): string {
     const root = tree();
     const app = join(root, 'apps', 'web');
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
     writeFileSync(join(root, '.gitignore'), 'node_modules/\n.fakegen\n');
     mkdirSync(join(app, '.fakegen'), { recursive: true });
     writeFileSync(join(app, '.fakegen', 'where'), 'the real tree\n');
@@ -404,23 +404,23 @@ describe('a copy that is still being made', () => {
   });
 
   // macOS fakesync (openrsync) gives up on the whole copy at the first listed path it cannot stat.
-  // git lists two such paths: a tracked file deleted from the working tree, and a tracked symlink
+  // The VCS lists two such paths: a tracked file deleted from the working tree, and a tracked symlink
   // whose target is gone. One dangling link left this app's copies empty for weeks (2026-10-17).
   function treeGitListsMissingPathsOf(): string {
     const root = tree();
-    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
     writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
     writeFileSync(join(root, 'src', 'deleted.ts'), 'x');
     symlinkSync(join(root, 'nowhere'), join(root, 'src', 'dangling'));
-    execFileSync('git', ['add', '-A'], { cwd: root });
-    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x'], {
+    execFileSync(SEED.vcs.name, ['add', '-A'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x'], {
       cwd: root,
     });
     rmSync(join(root, 'src', 'deleted.ts'));
     return root;
   }
 
-  it('finishes its sync and marks the copy warm when git lists paths that are not there', async () => {
+  it('finishes its sync and marks the copy warm when the VCS lists paths that are not there', async () => {
     const root = treeGitListsMissingPathsOf();
     const dir = join(realpathSync(root), '.guide', 'checkspace', 'a');
     mkdirSync(dir, { recursive: true });
@@ -432,7 +432,7 @@ describe('a copy that is still being made', () => {
     expect(readFileSync(join(dir, 'src', 'a.txt'), 'utf8')).toBe('original\n');
   });
 
-  it('runs the check in the copy when git lists paths that are not there', () => {
+  it('runs the check in the copy when the VCS lists paths that are not there', () => {
     const root = treeGitListsMissingPathsOf();
     const run = runCheckSomewhere('cat src/a.txt', root);
     expect(run.why).toBe('in private copy of tree, so nobody editing real one could affect it');

@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,13 +8,13 @@ import { runReadOnly } from './held-readonly.ts';
 
 const roots: string[] = [];
 
-function tree(git = true): string {
+function tree(repo = true): string {
   const root = mkdtempSync(join(tmpdir(), 'held-ro-'));
   roots.push(root);
   writeFileSync(join(root, 'a.txt'), 'one\n');
-  if (git) {
-    execFileSync('git', ['init', '-q'], { cwd: root });
-    execFileSync('git', ['add', '.'], { cwd: root });
+  if (repo) {
+    execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: root });
+    execFileSync(SEED.vcs.name, ['add', '.'], { cwd: root });
   }
   return root;
 }

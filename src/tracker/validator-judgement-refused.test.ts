@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -300,7 +301,7 @@ describe('a refused validator verdict on a past red step', () => {
   it('names the pre-fix revision read, not a question', async () => {
     const { sid } = await validatingTask(db);
     const refused = await step(db, verdict(sid));
-    expect(refused.out).toContain('git show <c>^:');
+    expect(refused.out).toContain(`${SEED.vcs.name} show <c>^:`);
   });
 });
 
@@ -312,7 +313,7 @@ describe('a refused validator verdict on a past red step', () => {
 describe('a validator verdict naming commands absent from its check', () => {
   let db: Surreal;
   let savedRoot: string | undefined;
-  const COUNT = 'git show HEAD --stat';
+  const COUNT = `${SEED.vcs.name} show HEAD --stat`;
   const TEST = 'node -e "process.exit(0)" -- second';
 
   beforeEach(async () => {

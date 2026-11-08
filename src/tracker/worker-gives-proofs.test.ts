@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,19 +20,19 @@ import { runStep } from './step.ts';
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-skip-root-'));
-execFileSync('git', ['init', '-q'], { cwd: ROOT });
-execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: ROOT });
-execFileSync('git', ['config', 'user.name', 'test'], { cwd: ROOT });
+execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: ROOT });
+execFileSync(SEED.vcs.name, ['config', 'user.email', 't@example.com'], { cwd: ROOT });
+execFileSync(SEED.vcs.name, ['config', 'user.name', 'test'], { cwd: ROOT });
 writeFileSync(join(ROOT, 'thing.ts'), 'export const a = 1;\n');
 // A declared typecheck that passes: a floor that cannot run keeps the validator.
 writeFileSync(join(ROOT, 'package.json'), JSON.stringify({ scripts: { typecheck: 'node -e "process.exit(0)"' } }));
-execFileSync('git', ['add', '.'], { cwd: ROOT });
-execFileSync('git', ['commit', '-qm', 'base'], { cwd: ROOT });
-const BASE = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+execFileSync(SEED.vcs.name, ['add', '.'], { cwd: ROOT });
+execFileSync(SEED.vcs.name, ['commit', '-qm', 'base'], { cwd: ROOT });
+const BASE = execFileSync(SEED.vcs.name, ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
 
 function commit(): void {
-  execFileSync('git', ['add', '.'], { cwd: ROOT });
-  execFileSync('git', ['commit', '-qm', 'work'], { cwd: ROOT });
+  execFileSync(SEED.vcs.name, ['add', '.'], { cwd: ROOT });
+  execFileSync(SEED.vcs.name, ['commit', '-qm', 'work'], { cwd: ROOT });
 }
 
 afterAll(() => {
@@ -83,8 +84,8 @@ describe("a worker's completion", () => {
   beforeEach(async () => {
     process.env.GUIDE_PROJECT_ROOT = ROOT;
     ({ db } = await createMemDb());
-    execFileSync('git', ['reset', '-q', '--hard', BASE], { cwd: ROOT });
-    execFileSync('git', ['clean', '-qfd'], { cwd: ROOT });
+    execFileSync(SEED.vcs.name, ['reset', '-q', '--hard', BASE], { cwd: ROOT });
+    execFileSync(SEED.vcs.name, ['clean', '-qfd'], { cwd: ROOT });
   });
 
   afterEach(async () => {

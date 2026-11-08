@@ -17,7 +17,7 @@ useTestTimeout();
  * The bug this pins: the user compared `SELECT count() FROM task WHERE state NOT IN
  * ['archived','done'] GROUP ALL` (35) against the plugin's own status line, which read
  * "2 open" — no pool total anywhere — and asked "how come we have way more open than you
- * report". guide-cli's own surfaces already carry `remaining`/`parked` (jj `06fdf1af`); this
+ * report". guide-cli's own surfaces already carry `remaining`/`parked` (commit `06fdf1af`); this
  * pins that the PLUGIN surfaces the user and every agent actually read now show the same
  * honest pool total beside `open`, and that an old guide-cli build (no `remaining`/`parked` in
  * its `counts --json`) still renders the old line, with no `NaN` anywhere.
@@ -139,7 +139,7 @@ describe('workerAskGuardBlock reason text tracks only the actionable fields', ()
 });
 
 // ── Prose the SHELL suites grep for, pinned here so a rewording goes red in the fast lane ──
-// Measured (jj xwnwmptnsmkr → nlskwnuqxwrs): condensing one sentence of `workerAskGuardBlock`
+// Measured (change xwnwmptnsmkr → nlskwnuqxwrs): condensing one sentence of `workerAskGuardBlock`
 // left hooks/ask-guard.test.sh red for DAYS, and its failure line read "want block, got block"
 // — a lost-behaviour-branch shape — costing two workers a full reader pass over engine.ts. The
 // shell suites cannot import TS, so they assert these strings as `grep -qF` literals via their

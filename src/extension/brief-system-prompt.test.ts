@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Profile } from '../shared/protocol.ts';
 import { resetAgents } from './agents.ts';
 import { type HarnessContext, runWorker } from './harness.ts';
-import { KNOWN_TOOLS } from '../tracker/recipes/seed.ts';
+import { KNOWN_TOOLS, SEED } from '../tracker/recipes/seed.ts';
 
 /**
  * THE BRIEF'S STANDING RULES RIDE THE SYSTEM PROMPT, THE TASK RIDES THE PROMPT. MEASURED
@@ -158,14 +158,14 @@ describe('every complete sample in the worker brief is a completion the tracker 
 describe('a validator proves a past red step by reading the pre-fix revision', () => {
   it('names reads of <c>^ that fail when false, and forbids swapping the old file back', async () => {
     const { system } = await spawn(claude, 'validate', 'task:eee555');
-    expect(system).toContain("git show <c>^:<path> | grep -q");
-    expect(system).toContain("! git show <c>^:<test> | grep -q");
+    expect(system).toContain(`${SEED.vcs.name} show <c>^:<path> | grep -q`);
+    expect(system).toContain(`! ${SEED.vcs.name} show <c>^:<test> | grep -q`);
     expect(system).toMatch(/never .*pre-fix file.*working/i);
   });
 
   it('stays out of the task worker brief', async () => {
     const { system } = await spawn(claude, 'task', 'task:fff666');
-    expect(system).not.toContain('git show <c>^');
+    expect(system).not.toContain(`${SEED.vcs.name} show <c>^`);
   });
 });
 

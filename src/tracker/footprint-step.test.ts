@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -19,9 +20,9 @@ import { runStep } from './step.ts';
 
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-footprint-root-'));
-execFileSync('git', ['init', '-q'], { cwd: ROOT });
+execFileSync(SEED.vcs.name, ['init', '-q'], { cwd: ROOT });
 writeFileSync(join(ROOT, 'a.txt'), 'one\n');
-execFileSync('git', ['add', '.'], { cwd: ROOT });
+execFileSync(SEED.vcs.name, ['add', '.'], { cwd: ROOT });
 
 afterAll(() => {
   rmSync(ROOT, { recursive: true, force: true });

@@ -24,7 +24,7 @@ const SUBJECT = 'mobile-app';
 
 const AT_START = 'Read the design doc first';
 const AT_PROGRESS = 'Name the files you touched';
-const AT_END = 'Make sure all work is jj committed';
+const AT_END = 'Make sure all work is fossil committed';
 const BACKEND_END = 'Run the migration check';
 const SUBJECT_END = 'Check the screen on a phone';
 const SUBJECT_END_BODY = 'Both iOS and Android, portrait and landscape.';

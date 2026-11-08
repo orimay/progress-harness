@@ -316,10 +316,10 @@ describe('moment scopes on the Guidance tab', () => {
     acceptGuidance({
       type: 'guidance',
       root: ROOT,
-      entries: [...index, { id: 'tend001', tags: ['moment/end'], text: 'Commit all work with jj' }],
+      entries: [...index, { id: 'tend001', tags: ['moment/end'], text: 'Commit all work with fossil' }],
     });
     await nextTick();
-    expect(scopeOf('Commit all work with jj')).toEqual(['At task end']);
+    expect(scopeOf('Commit all work with fossil')).toEqual(['At task end']);
 
     await fireEvent.click(showFilter('At task end'));
     expect(shownIds()).toEqual(['tend001']);
@@ -328,12 +328,12 @@ describe('moment scopes on the Guidance tab', () => {
     const picker = within(add).getByRole('group', { name: 'When agents are told' });
     for (const label of ['At task start', 'At each progress log', 'At task end'])
       expect(within(picker).getByLabelText(label)).toBeTruthy();
-    await fireEvent.update(screen.getByLabelText('Guidance for agents'), 'make sure all work is jj committed');
+    await fireEvent.update(screen.getByLabelText('Guidance for agents'), 'make sure all work is fossil committed');
     await fireEvent.click(within(picker).getByLabelText('At task end'));
     await fireEvent.click(within(add).getByRole('button', { name: 'Send to agents' }));
     expect(posted.at(-1)).toMatchObject({
       type: 'addGuidance',
-      text: 'make sure all work is jj committed',
+      text: 'make sure all work is fossil committed',
       scope: ['moment/end'],
     });
   });

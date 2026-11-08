@@ -1,3 +1,4 @@
+import { SEED } from '../tracker/recipes/seed.ts';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +34,7 @@ const fakeIo = (tree: Record<string, string[]>, trackers: string[]): RootScanIo 
 
 describe('enumerateRoots', () => {
   const tree: Record<string, string[]> = {
-    '/w': ['apps', 'packages', 'node_modules', '.git'],
+    '/w': ['apps', 'packages', 'node_modules', ...SEED.repoMarkers],
     '/w/apps': ['web'],
     '/w/apps/web': ['app'],
     '/w/packages': ['core', 'server'],
@@ -103,7 +104,7 @@ describe('enumerateRoots', () => {
     await enumerateRoots('/w', io);
     expect(visited).toContain('/w/apps');
     expect(visited.some(v => v.includes('node_modules'))).toBe(false);
-    expect(visited.some(v => v.includes('/.git'))).toBe(false);
+    expect(visited.some(v => v.includes(`/${SEED.repoMarkers[0]}`))).toBe(false);
     expect(SKIP_CHILD_DIRS.has('node_modules')).toBe(true);
   });
 

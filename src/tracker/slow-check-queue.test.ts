@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -32,17 +33,17 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
   return { code, out: out.join('\n') };
 }
 
-function git(root: string, ...args: string[]): void {
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, stdio: 'ignore' });
+function vcs(root: string, ...args: string[]): void {
+  execFileSync(SEED.vcs.name, ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, stdio: 'ignore' });
 }
 
 /** Fake slow tool: sleeps, then passes only when `ready` is in the tree it runs in. */
 function folder(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'harness-slow-check-')));
-  git(root, 'init');
+  vcs(root, 'init');
   writeFileSync(join(root, 'slowtool.sh'), 'echo run >> "$HOME_MARK.count"\nwhile [ -f "$HOME_MARK.hold" ]; do sleep 0.1; done\nsleep 1.5\npwd > "$HOME_MARK"\necho tool-said-no-ready\ntest -f ready\n');
-  git(root, 'add', '.');
-  git(root, 'commit', '-m', 'tool');
+  vcs(root, 'add', '.');
+  vcs(root, 'commit', '-m', 'tool');
   return root;
 }
 
@@ -119,8 +120,8 @@ describe('slow check queued on pinned snapshot', () => {
     expect((await getTask(db, slow.id))?.state).toBe('in_progress');
 
     writeFileSync(join(root, 'ready'), '');
-    git(root, 'add', '.');
-    git(root, 'commit', '-m', 'ready');
+    vcs(root, 'add', '.');
+    vcs(root, 'commit', '-m', 'ready');
 
     const queued = await complete(db, slow);
     expect(queued.code).toBe(0);
@@ -179,18 +180,18 @@ describe('slow check queued on pinned snapshot', () => {
 
   it('a queued check whose process died is run again by the next judge, and the queue is kept on disk', async () => {
     writeFileSync(join(root, 'ready'), '');
-    git(root, 'add', '.');
-    git(root, 'commit', '-m', 'ready');
+    vcs(root, 'add', '.');
+    vcs(root, 'commit', '-m', 'ready');
     const task = await insertTask(db, { title: 'r', summary: 'r', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
     await step(db, { page: 'start', task: shortId(task.id) });
     process.env.GUIDE_SLOW_CHECK_MS = String(600_000);
     rmSync(join(root, 'ready'));
-    git(root, 'commit', '-am', 'unready');
+    vcs(root, 'commit', '-am', 'unready');
     expect((await complete(db, task)).out).toContain('NOT completed');
     process.env.GUIDE_SLOW_CHECK_MS = '1000';
     writeFileSync(join(root, 'ready'), '');
-    git(root, 'add', '.');
-    git(root, 'commit', '-m', 'ready again');
+    vcs(root, 'add', '.');
+    vcs(root, 'commit', '-m', 'ready again');
     // Held until killed, so a starved machine cannot let it finish first.
     writeFileSync(`${process.env.HOME_MARK}.hold`, '');
     expect((await complete(db, task)).out).toContain('queued on pinned snapshot');
@@ -217,8 +218,8 @@ describe('slow check queued on pinned snapshot', () => {
 
   it('a fast check runs inline and the task moves on', async () => {
     writeFileSync(join(root, 'ready'), '');
-    git(root, 'add', '.');
-    git(root, 'commit', '-m', 'ready');
+    vcs(root, 'add', '.');
+    vcs(root, 'commit', '-m', 'ready');
     process.env.GUIDE_SLOW_CHECK_MS = String(600_000);
     const task = await insertTask(db, { title: 'fast', summary: 'fast', verify: 'tool passes', acs: ['tool passes'] }, { embedding: ZERO_EMBEDDING });
     await step(db, { page: 'start', task: shortId(task.id) });

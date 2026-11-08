@@ -117,7 +117,7 @@ test('the moment fold strips the word tags from tasks once and deletes their row
   await addTopicEntry(db, { tags: ['moment', 'start'], text: 'Commit leftover work before starting' });
   await addTopicEntry(db, { tags: ['moment', 'end'], text: 'Commit all work before completing' });
   const task = await insertTask(db, { title: 'T', summary: 's', tags: ['start', 'end', 'ui'] }, { embedding: ZERO_EMBEDDING });
-  await db.query(`UPSERT tag SET name = 'vcs', aliases = ['jj'] WHERE name = 'vcs'`);
+  await db.query(`UPSERT tag SET name = 'vcs', aliases = ['fossil'] WHERE name = 'vcs'`);
   const [before] = await rawRows('task');
 
   await db.query('DELETE schema_version:current; DELETE migration:moment_word_tags');
@@ -126,7 +126,7 @@ test('the moment fold strips the word tags from tasks once and deletes their row
   expect(await aliasesOf(db, 'moment')).toBeUndefined();
   expect(await aliasesOf(db, 'start')).toBeUndefined();
   expect(await aliasesOf(db, 'end')).toBeUndefined();
-  expect(await aliasesOf(db, 'vcs')).toEqual(['jj']);
+  expect(await aliasesOf(db, 'vcs')).toEqual(['fossil']);
   expect((await getTask(db, task.id as RecordId<'task'>))?.tags).toEqual(['ui']);
   expect((await rawRows('task'))[0]?.updated).toBe(before?.updated);
   expect((await listTopicEntries(db, 'moment/end')).map(e => e.text)).toEqual(['Commit all work before completing']);

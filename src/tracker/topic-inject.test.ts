@@ -334,9 +334,9 @@ describe('a rule filed under the all-work trigger tag (heczd4c1ch7s5a7hnla7)', (
 });
 
 describe('picking a tag the task lacks, mid-task (`k3n5xw2zy2w9p9aaj57t`)', () => {
-  const JJ_TAG = 'jj';
-  const JJ_TEXT = 'Commit with jj, never git\n\nGit commands race the jj working copy.';
-  const JJ_RULE = 'Commit with `jj commit -m`, never with git.';
+  const JJ_TAG = 'fossil';
+  const JJ_TEXT = 'Commit with fossil, never darcs\n\nGit commands race the fossil working copy.';
+  const JJ_RULE = 'Commit with `fossil commit -m`, never with darcs.';
 
   it('reads the entries of a tag the task does not carry, without setting it', async () => {
     await addTopicEntry(db, { tags: [JJ_TAG], text: JJ_TEXT, rule: JJ_RULE });
@@ -348,9 +348,9 @@ describe('picking a tag the task lacks, mid-task (`k3n5xw2zy2w9p9aaj57t`)', () =
 
     const read = await step({ page: 'topic', tag: JJ_TAG });
     expect(read.code).toBe(0);
-    expect(read.out).toContain('Commit with jj, never git  · tags: jj');
+    expect(read.out).toContain('Commit with fossil, never darcs  · tags: fossil');
     expect(read.out).toContain(`    ${JJ_RULE}`);
-    expect(read.out).not.toContain('Git commands race');
+    expect(read.out).not.toContain('Darcs commands race');
 
     const shown = await step({ page: 'show', task: sid });
     expect(shown.out).not.toContain(`tags: ${UI_TAG}, ${JJ_TAG}`);

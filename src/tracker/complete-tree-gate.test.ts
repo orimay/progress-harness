@@ -1,3 +1,4 @@
+import { SEED } from './recipes/seed.ts';
 import type { Surreal } from 'surrealdb';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -36,20 +37,20 @@ async function stateOf(db: Surreal, task: TaskRecord): Promise<string> {
   return rows?.[0]?.state ?? '(gone)';
 }
 
-function git(root: string, ...args: string[]): void {
-  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, stdio: 'ignore' });
+function vcs(root: string, ...args: string[]): void {
+  execFileSync(SEED.vcs.name, ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: root, stdio: 'ignore' });
 }
 
-/** A git repo holding a package.json whose typecheck prints `TS_ERROR` and exits 2 when `fails`. */
+/** A VCS repo holding a package.json whose typecheck prints `TS_ERROR` and exits 2 when `fails`. */
 function folder(fails: boolean): string {
   const root = mkdtempSync(join(tmpdir(), 'harness-complete-tree-gate-'));
-  git(root, 'init');
+  vcs(root, 'init');
   const script = fails
     ? `node -e "console.log('noise first'); console.error(\\"${TS_ERROR}\\"); process.exit(2)"`
     : 'node -e "process.exit(0)"';
   writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { typecheck: script } }));
-  git(root, 'add', '.');
-  git(root, 'commit', '-m', 'package.json');
+  vcs(root, 'add', '.');
+  vcs(root, 'commit', '-m', 'package.json');
   return root;
 }
 

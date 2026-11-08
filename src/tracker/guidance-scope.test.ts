@@ -205,11 +205,11 @@ describe('scope picked on the Guidance tab', () => {
   // Message 8jk03w4gd5ukhzf606km: guidance that reads like work got a task and
   // no entry, so no validator was ever told. Closing it now needs the entry, and validators get it.
   it('reaches the validator brief even when triage also files the work it reads into it', async () => {
-    const REVIEW = 'Review with the code-review skill\nRun the code-review skill, its git commands translated to jj.';
-    const message = await captureGuidance(db, 'use the code-review skill adapted for jj', ['lane/validate']);
+    const REVIEW = 'Review with the code-review skill\nRun the code-review skill, its darcs commands translated to fossil.';
+    const message = await captureGuidance(db, 'use the code-review skill adapted for fossil', ['lane/validate']);
     const sid = shortId(message.id);
-    await step({ page: 'triage', message: sid, role: 'triage', acs: ['A jj review skill exists'] });
-    await step({ page: 'triage', message: sid, role: 'triage', ac: 1, triage: 'extract', ask: 'Build a jj review skill', verify: 'skill file exists', summary: 'Build a jj review skill', confirm: true });
+    await step({ page: 'triage', message: sid, role: 'triage', acs: ['A fossil review skill exists'] });
+    await step({ page: 'triage', message: sid, role: 'triage', ac: 1, triage: 'extract', ask: 'Build a fossil review skill', verify: 'skill file exists', summary: 'Build a fossil review skill', confirm: true });
     expect((await step({ page: 'triage', message: sid, role: 'triage', triage: 'done' })).code).not.toBe(0);
     const done = await step({ page: 'triage', message: sid, role: 'triage', triage: 'done', rule: { tags: ['code-review'], text: REVIEW, rule: 'Review with the code-review skill.' } });
     expect(done.code, done.out).toBe(0);

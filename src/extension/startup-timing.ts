@@ -9,7 +9,7 @@
  * cold path, silent for the rest of the window.
  *
  * The event-loop delay is the WHOLE host's: every extension in the window shares that loop, and on
- * 2026-10-01 a 4.5 s block in it fell while `vscode.git`/`vscode.github` activated, not in our code.
+ * 2026-10-01 a 4.5 s block in it fell while the built-in source-control extensions activated, not in our code.
  * So the last line also reports OUR blocks: each callback that runs in our async context (begun in
  * `ownTime` — activation, view resolve, webview messages — and every timer, promise and I/O
  * callback descending from it) is timed from start to return. Callbacks VS Code calls on us that
