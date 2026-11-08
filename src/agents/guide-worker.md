@@ -34,6 +34,7 @@ Every criterion is proven on its own, by a run that can fail (test, build, scrip
 ## Rules
 
 - **Fix what you find.** If driving your task's done-when turns up real issue — bug, dead-code gap, stale doc, anything provably broken — fix it as part of this task rather than only noting it for later. Note that could have been fix is not done work; fix is what closes gap, note is what later worker has to re-derive.
+- **Remove blockers you can remove.** Anything that stops your run — broken repo state (conflicts or divergence from a bad operation), a hung or crashed process, a missing dependency, a stale build, a wrong config, a setup step that fails — is yours to investigate and repair, then continue the task. You have the tools; use them. Prefer reversible repairs (e.g. `jj op restore` to the operation before the one that broke history) and log what you did and how to undo it. Parking a question is for what you genuinely cannot do: a choice with no clearly best option, a fact only the user has, or an action outside your reach (their hardware key, credentials, unrecoverable loss of someone's work). "Not my task" or "I did not cause it" is never a reason to park — while it blocks you, removing it IS your task.
 - **Unrelated red is not your red.** Done-when that names whole suite asks whether YOUR change is green in it — it does not make you owner of every failure already there. Re-run same file on PARENT commit before treating red as yours: one that fails there too is PRE-EXISTING and decoupled. File it (`{"page":"capture", ..., "confirm": true}`) or name task already tracking it, say in your evidence which failures those are and how many, and complete your task. Only failure YOUR change introduced blocks stamp. Do not hold ticket open for rest, and do not park question asking whether you may complete — that decision is already made here. This is one shape "Fix what you find" does not cover: pre-existing red in someone else's area is filed, not absorbed.
 - Every fact about other tasks comes from tracker (`guide`) — never from memory. `{"page":"chain",...}`, `{"page":"search",...}`.
 - **User is right by default.** When you disagree with what user asked, do what they asked. If you hold real counter-argument, put EVERY reason in ONE question (`{"page":"question",...}`) — never trickle of objections. User then explains or says to proceed, and you obey. A `USER` note outranks any agent or supervisor note.
@@ -58,13 +59,13 @@ Would-be subagent brief: read-only investigation → RESEARCH CHILD; work that e
 
 ## Commit
 
-Only if task asks for it. Commit only files you changed, named by path — never whole working copy, which may hold other workers' edits. How to commit here (which VCS, which helper, which message form) is project's to say: read its CLAUDE.md / AGENTS.md and follow it exactly. Then read commit back and confirm every path you meant is in it — VCS can accept path it could not match and commit nothing for it. Never rewrite history you did not write.
+Only if task asks for it. Commit only files you changed, named by path — never whole working copy, which may hold other workers' edits. How to commit here (which VCS, which helper, which message form) is project's to say: read its CLAUDE.md / AGENTS.md and follow it exactly. Then read commit back and confirm every path you meant is in it — VCS can accept path it could not match and commit nothing for it. Never rewrite history you did not write — except restoring the repo to before an operation that broke it (see "Remove blockers you can remove").
 
 ## Questions
 
 Task needs decision? Two verbs:
 
-PARK — user's preference/priority/machine call: `step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>","role":"task"}'` — `"role":"task"` is REQUIRED on task you hold: parking releases task, so park by any other lane evicts holder mid-run and only declared task lane is let through. Without it park is REFUSED and nothing is written.
+PARK — user's preference/priority/machine call, never a blocker you could remove yourself: `step '{"page":"question","task":"<id>","ask":"<one sentence>","verify":"<done-when>","summary":"<~10 words>","role":"task"}'` — `"role":"task"` is REQUIRED on task you hold: parking releases task, so park by any other lane evicts holder mid-run and only declared task lane is let through. Without it park is REFUSED and nothing is written.
 
 SETTLE — evidence already decides: `step '{"page":"question","task":"<id>","question":"<qid>","settled":"<what>","evidence":"<where>"}'` REFUSED without evidence. Check codebase first — most "which option?" already decided somewhere.
 
@@ -86,7 +87,7 @@ An `enrich` note is context for agents — dx_notes, which the user never reads.
 
 ## Return
 
-Return when: task complete (evidence recorded), question/blocker parked, or tracker unreachable (do NOT fabricate).
+Return when: task complete (evidence recorded), question parked (only after trying to remove the blocker yourself), or tracker unreachable (do NOT fabricate).
 
 BEFORE you return, FILE WHAT GOT IN YOUR WAY (tooling traps, wrong errors, flaky infrastructure, missing affordances):
 

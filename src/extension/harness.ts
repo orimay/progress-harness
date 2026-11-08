@@ -751,6 +751,11 @@ async function briefText(
     role === 'task' || role === 'validate'
       ? '\nEVERY CRITERION PROVEN ON ITS OWN, BY A RUN: test, build, script or measurement that can fail, as that criterion\'s "checked", chained into "check". One proven criterion never carries another. A read stands only as named "exception" on its entry: 2 = fact on disk the work did not write, read that fails when false; 4 = red step of test-first, read from fix commit\'s parent; 5 = removal, negated read. 1 = no command can exist (look, wording, audit): validator judges it or asks user. File the worker wrote is never proof. Green test may encode the bug; story with no assertions shows presence, not behaviour. {"help":"complete-acs"}.'
       : '';
+  /** USER, 2026-11-08: twelve workers each parked "repo is conflicted, how to recover?" on a history one `jj op restore` repaired in minutes. */
+  const blockerRule =
+    role === 'task' || role === 'triage'
+      ? "\nREMOVE BLOCKERS YOU CAN REMOVE, THEN CONTINUE. Broken repo state (conflicts or divergence from one bad operation), hung or crashed process, missing dependency, stale build, wrong config, failing setup step: investigate and repair it yourself. Prefer reversible repairs (e.g. restore VCS to the operation before the one that broke it) and log what you did and how to undo it. \"Not my task\" or \"I did not cause it\" is never a reason to stop: while it blocks you, removing it IS your task. Question is only for what you truly cannot do or decide: choice with no clearly best option, fact only user has, action outside your reach (their hardware key, credentials, unrecoverable loss of someone's work)."
+      : '';
   /** The progress-log mandate — the ONLY record a later resume or the validator has of this run. */
   const progressRule =
     'LOG PROGRESS AFTER EACH REAL CHUNK — resume starts from it, not zero: ' +
@@ -1267,7 +1272,7 @@ async function briefText(
   ]
     .filter(line => line !== '')
     .join('\n');
-  const prompt = ['[progress-guide harness brief]', roleLine + proofRule, mcpLine(accounts, role), skills, ...taskPart]
+  const prompt = ['[progress-guide harness brief]', roleLine + proofRule + blockerRule, mcpLine(accounts, role), skills, ...taskPart]
     .filter(line => line !== '')
     .join('\n');
   return { system, prompt, laneRules: laneRules !== '' };

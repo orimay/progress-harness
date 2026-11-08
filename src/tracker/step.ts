@@ -15919,6 +15919,8 @@ const HELP_TOPICS: Record<string, string> = {
 
   'question':
     'YOU, THE WORKER, CALL IT to park decision only user can make. Copy this:\n' +
+    'NOT for a blocker you can remove yourself (broken repo state, hung process, missing\n' +
+    'dependency, stale build, wrong config): repair it, log how to undo it, and continue.\n' +
     "guide step - <<'JSON'\n" +
     '{"page":"question","task":"<id>","role":"task","ask":"Should export keep old rows? Keeping them is safe but slower; dropping them is fast but loses history.","verify":"User picks keep or drop.","summary":"Keep or drop old rows on export"}\n' +
     'JSON\n' +
