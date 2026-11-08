@@ -1,5 +1,5 @@
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
-import { spawnSync } from '../shared/low-priority.ts';
+import { probedSpawnSync } from './stuck-probe.ts';
 import { activeRecipes } from './checkspace.ts';
 import { isHeavyCheck, takeHeavySlot } from './heavy-slot.ts';
 
@@ -241,7 +241,7 @@ export type CheckSpawn = (
 export function runCheck(
   cmd: string,
   cwd: string,
-  spawn: CheckSpawn = spawnSync,
+  spawn: CheckSpawn = (c, o) => probedSpawnSync(c, [], o),
 ): CheckResult {
   const release = isHeavyCheck(cmd) ? takeHeavySlot() : () => {};
   let r: SpawnSyncReturns<string>;
@@ -256,7 +256,8 @@ export function runCheck(
     release();
   }
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
-  const timedOut = r.error !== undefined && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
+  const code = r.error && (r.error as NodeJS.ErrnoException).code;
+  const timedOut = code === 'ETIMEDOUT' || code === 'ESTUCK';
   const exitCode = timedOut ? 124 : (r.status ?? 1);
   // The exit code stays what the process really returned — only `ok` is withdrawn, so the caller
   // reports "exited 0 but ran nothing" rather than inventing a failure the command never had.

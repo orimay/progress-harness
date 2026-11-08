@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from '../shared/low-priority.ts';
+import { PROBE, probeArg, probedSpawnSync } from './stuck-probe.ts';
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -67,9 +68,9 @@ export type ToolSpawn = (
   args: string[],
   opts: SpawnSyncOptionsWithStringEncoding,
 ) => SpawnSyncReturns<string>;
-let toolSpawn: ToolSpawn = spawnSync;
+let toolSpawn: ToolSpawn = probedSpawnSync;
 export function useToolSpawn(next: ToolSpawn | undefined): void {
-  toolSpawn = next ?? spawnSync;
+  toolSpawn = next ?? probedSpawnSync;
 }
 
 /**
@@ -820,15 +821,15 @@ function launch(dir: string, cmd: string): void {
   const script = [
     "const { spawnSync } = require('node:child_process');",
     "const fs = require('node:fs');",
-    'const [dir, result, cmd] = process.argv.slice(1);',
+    'const [dir, result, cmd, probe, arg] = process.argv.slice(1);',
     'const t = Date.now();',
-    "const r = spawnSync(cmd, { shell: true, cwd: dir, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });",
+    "const r = spawnSync(process.execPath, ['-e', probe, arg], { cwd: dir, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });",
     "const out = { exitCode: r.status ?? 1, ms: Date.now() - t, output: (r.stdout ?? '') + (r.stderr ?? '') };",
     "fs.writeFileSync(result + '.tmp', JSON.stringify(out));",
     "fs.renameSync(result + '.tmp', result);",
     "fs.rmSync(dir + '.running', { force: true });",
   ].join('\n');
-  const child = spawn(process.execPath, ['-e', script, dir, result, cmd], {
+  const child = spawn(process.execPath, ['-e', script, dir, result, cmd, PROBE, probeArg(cmd, [], dir, true)], {
     cwd: dir,
     detached: true,
     stdio: 'ignore',
