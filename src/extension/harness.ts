@@ -1026,8 +1026,8 @@ async function briefText(
    */
   const debugRule =
     'DEBUG RUN IN FULL ONCE: test/lint/typecheck run to see what breaks = whole run, output saved to file (`> /tmp/<task id>-<name>.log 2>&1`), all errors in it. ' +
-    'Then work from file, no re-run to see next error. While fixing one error, may stop at first error (`--bail`, one test file) for quick feedback. ' +
-    'TESTS: AFFECTED TESTS ONLY while iterating — `vp test --changed` or the test files next to what you touched; never whole suite or broad browser run. ' +
+    'Then work from file, no re-run to see next error. While fixing one error, may stop at first error (one test file) for quick feedback. ' +
+    'TESTS: AFFECTED TESTS ONLY while iterating — only the tests covering files you changed; never whole suite or broad browser run. ' +
     'full suite = complete check: it runs slow checks detached, so your run never starts it.';
   /**
    * KEEP A PROCESS ON PURPOSE, OR SEE IT KILLED. User message, 2026-10-03 (msg akfrdnzix84sughamnkf):

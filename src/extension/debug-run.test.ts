@@ -23,7 +23,8 @@ describe('task worker running tools to debug', () => {
 
   it('iterates on affected tests only and leaves the full suite to the complete check', () => {
     expect(harness).toContain('AFFECTED TESTS ONLY');
-    expect(harness).toContain('vp test --changed');
+    const rule = harness.slice(harness.indexOf('const debugRule ='), harness.indexOf("full suite = complete check"));
+    for (const tool of ['vp ', 'vitest', '--changed', '--bail', 'npm ', 'jest']) expect(rule).not.toContain(tool);
     expect(harness).toContain('full suite = complete check');
     expect(harness).not.toContain('FULL run before complete');
   });
