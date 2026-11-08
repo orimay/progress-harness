@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -43,7 +43,7 @@ function setup(script: string, judgeSays: Verdict, extra: { etaMs?: number; star
       child.kill('SIGKILL');
     },
   });
-  return { watch, asked, stopped: () => stopped };
+  return { watch, asked, stopped: () => stopped, cwd };
 }
 
 /** A loaded machine gives one thread far under the busy share of a core: spin 8 threads. */
@@ -76,12 +76,23 @@ describe('stuck watch', () => {
   }, slow(90_000));
 
   it('a silent run writing files is never sent to the judge nor stopped', async () => {
-    const { watch, asked, stopped } = setup(
+    const { watch, asked, stopped, cwd } = setup(
       "const fs=require('fs');let i=0;setInterval(()=>{fs.writeFileSync('f'+(i++)+'.txt','x');for(const t=Date.now();Date.now()-t<80;);},100)",
       'stuck',
       { etaMs: 10, startedAt: Date.now() - 60_000 },
     );
-    await ticks(watch, 3);
+    // Each tick follows a file the run really wrote: a starved child that wrote nothing between
+    // two samples IS silent, so the test waits on the write, not on a fixed 600ms.
+    const wrote = async (n: number) => {
+      while (readdirSync(cwd).length <= n) await wait(50);
+      return readdirSync(cwd).length;
+    };
+    let seen = await wrote(0);
+    await watch.tick();
+    for (let i = 0; i < 3; i++) {
+      seen = await wrote(seen);
+      await watch.tick();
+    }
     expect(asked).toEqual([]);
     expect(stopped()).toBe(0);
     expect(watch.state().verdict).not.toBe('stuck');

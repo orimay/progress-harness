@@ -2,10 +2,12 @@ import vue from '@vitejs/plugin-vue';
 import { availableParallelism, loadavg } from 'node:os';
 import { defineConfig } from 'vitest/config';
 
-// Load per core, once at start, clamped 1..6: every test cap is multiplied by it (see
+// Load per core, once at start, clamped 1..12: every test cap is multiplied by it (see
 // src/test-scale.ts). Forks inherit the env, so the config and the tests agree.
+// Measured 2026-11-08: at load 420-620 (scale clamped to 6) three cheap, synchronous tests hit the
+// 180s cap at once, their timers firing ~94s late — forks frozen by the machine, not slow tests.
 process.env.TEST_TIME_SCALE ??= String(
-  Math.min(6, Math.max(1, Math.round((loadavg()[0] / availableParallelism()) * 10) / 10)),
+  Math.min(12, Math.max(1, Math.round((loadavg()[0] / availableParallelism()) * 10) / 10)),
 );
 const scale = Number(process.env.TEST_TIME_SCALE);
 
@@ -38,7 +40,8 @@ export default defineConfig({
     // CPU until a 2s file hits the 30s timeout and new forks time out starting. Half the cores
     // keeps a single run fast and two parallel runs inside the machine.
     // Under heavy load forks can miss vitest's fixed 60s start timeout; fewer forks start faster.
-    maxWorkers: scale >= 4 ? '25%' : '50%',
+    // Past scale 8 the machine is the bottleneck: one fork in ten cores competes least with it.
+    maxWorkers: scale >= 8 ? '10%' : scale >= 4 ? '25%' : '50%',
     testTimeout: 30_000 * scale,
     hookTimeout: 60_000 * scale,
   },

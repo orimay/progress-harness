@@ -249,7 +249,8 @@ describe('a run ends on a RULING, never on a clock', () => {
 
   it('stops a silent worker ONLY when the supervisor rules that it should, and carries its words', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ph-idle-wedged-'));
-    stubWorker(dir, 30_000, 0);
+    // Lives far past the test's own cap: only the ruling can end it in time.
+    stubWorker(dir, 3_600_000, 0);
     const out = await withStubbedPath(dir, () =>
       planWorker(
         briefOf({
@@ -273,8 +274,8 @@ describe('a run ends on a RULING, never on a clock', () => {
       reason: 'nothing is running under it',
       release: true,
     });
-    // Stopped on the ruling, not on some fixed run length: far short of the 30s it wanted.
-    expect(out.durationMs).toBeLessThan(15_000);
+    // Stopped on the ruling, not on its own exit: far short of the hour it wanted.
+    expect(out.durationMs).toBeLessThan(3_600_000);
   }, slow(40_000));
 
   it('asks the judge about a triage run past its bound even while it keeps making tracker calls, and acts on its stop', async () => {
