@@ -75,3 +75,46 @@ describe('known tool names audit', () => {
     expect(found).toEqual([]);
   });
 });
+
+// Third audit, by SHAPE, not by name (user ruling 2026-11-08: prompts name no real tool; sources
+// change, so a hand-kept list always lags). Prompt text = the worker/validator brief strings in
+// harness.ts (comments stripped) and the worker agent file. Flagged: a code span holding a command
+// line (word, then a `-x` / `--flag` argument) and any `--flag` anywhere. KNOWN_TOOLS stays second.
+const HARNESS = readFileSync(join(SRC, 'extension/harness.ts'), 'utf8');
+const BRIEF = HARNESS.slice(HARNESS.indexOf('  const roleLine ='), HARNESS.indexOf('  const taskPart ='))
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^\s*\/\/.*$/gm, '');
+const WORKER_MD = readFileSync(join(SRC, 'agents/guide-worker.md'), 'utf8');
+// Allowed command words: the harness's own CLI and POSIX shell utilities — same on every project.
+const OWN_OR_POSIX = /^`(guide|timeout|sh|kill|sleep|tail|grep|sed|mktemp|test)\b/;
+const CMD_SPAN = /`[a-z][\w.-]*(?: [^`]*)? --?[a-z][\w-]*[^`]*`/g;
+const LONG_FLAG = /(?:^|[\s(`])--[a-z][\w-]+/;
+
+function shapes(text: string): string[] {
+  // Template literals escape their backticks; unescape so code spans pair up.
+  return text.replaceAll('\\`', '`').split('\n').flatMap(line => {
+    const spans = (line.match(CMD_SPAN) ?? []).filter(span => !OWN_OR_POSIX.test(span));
+    const bare = line.replace(/`[^`]*`/g, '').replace(new RegExp(`\\b${OWN_OR_POSIX.source.slice(2)}[^\`'"]*`, 'g'), '');
+    const flag = bare.match(LONG_FLAG)?.[0].trim();
+    const name = line.match(NAMED)?.[0];
+    return [...spans, ...(flag ? [flag] : []), ...(name ? [name] : [])];
+  });
+}
+
+describe('command shapes in prompt text', () => {
+  it('detector flags an unknown tool by shape alone, and leaves prose alone', () => {
+    expect(shapes("'iterate with `zork check --touched` while fixing'")).toHaveLength(1);
+    expect(shapes("'wait: `timeout 240 sh -c \"sleep 5\"`'")).toEqual([]);
+    expect(shapes("'never pass --fast to it'")).toHaveLength(1);
+    expect(shapes("'run only the tests covering files you changed; re-run once, e.g. after a fix'")).toEqual([]);
+  });
+
+  it('brief strings hold no command shape', () => {
+    expect(BRIEF.length).toBeGreaterThan(5000);
+    expect(shapes(BRIEF)).toEqual([]);
+  });
+
+  it('worker agent file holds no command shape', () => {
+    expect(shapes(WORKER_MD)).toEqual([]);
+  });
+});
