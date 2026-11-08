@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type AgentSession, type BrokerSpec, NOT_HERE } from '../tracker/mcp-broker.ts';
 import { DESCRIBE_PROMPT, type HubStep, McpHub } from './mcp-hub.ts';
 
@@ -144,14 +144,22 @@ describe('MCP hub routing', () => {
     expect(asked).toEqual(['home']);
   });
 
-  it('says when only a held account has the service, and hands over the defer call', async () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['now', undefined],
+    ['23:00Z', new Date('2026-11-08T23:00:00Z')],
+    ['just before local midnight', new Date(2026, 10, 8, 23, 59, 30)],
+    ['local midnight', new Date(2026, 10, 9, 0, 0, 0)],
+  ])('says when only a held account has the service, and hands over the defer call (clock: %s)', async (_, at) => {
+    if (at) vi.useFakeTimers({ toFake: ['Date'], now: at });
     const { h, holds } = hub({ work: { services: ['Jira'] }, home: { services: ['Notion'] } });
     await h.refresh();
     const until = Date.now() + 60_000;
     holds.set('work', until);
     const reply = await h.route({ ask: 'x', service: 'jira', task: 'abc123' });
     expect(reply).toMatchObject({ ok: false, retryAt: until });
-    expect(reply.text).toMatch(/^FAILED: "jira" accounts out of tokens: work until \d/);
+    expect(reply.text).toMatch(/^FAILED: "jira" accounts out of tokens: work until (\w{3} )?\d{2}:\d{2}\b/);
     expect(reply.text).toContain(
       `guide step '{"page":"defer","task":"abc123","until":"${new Date(until).toISOString()}","reason":"needs jira","next":"<redo this mcp ask; then what follows>"}'`,
     );
