@@ -16,7 +16,7 @@
    *
    * Every move goes up as `@act` with the intent it sends; the tab sends it, like `NoteCard`'s.
    *
-   * An undecided finding can also be EDITED: Edit text and Add context open one form holding the
+   * An undecided finding can also be EDITED: Edit text and Add note open one form holding the
    * worker's words and the user's own context, saved together as `@edit`. The context stays apart
    * from the worker's words, on the card and for triage. The decision buttons hide while the form
    * is open, so the old words are never approved by a click meant for the new ones.
@@ -333,7 +333,7 @@
           "
           @click="openEditor('note')"
         >
-          {{ finding.note ? 'Edit context' : 'Add context' }}
+          {{ finding.note ? 'Edit note' : 'Add note' }}
         </button>
       </template>
     </div>

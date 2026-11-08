@@ -92,7 +92,7 @@ describe('the host projects the notes onto the snapshot', () => {
     const guide = read('src/extension/guide.ts');
     expect(guide).toContain("import { taskNotes } from '../tracker/dx-notes.ts';");
     expect(guide).toContain('notes: notesOf(t),');
-    // Absent, never `[]`: the card must not paint a "Context added (0)" heading on the thousands
+    // Absent, never `[]`: the card must not paint a "Notes added (0)" heading on the thousands
     // of tasks nobody has enriched.
     expect(guide).toContain('return notes.length > 0 ? notes : undefined;');
   });
@@ -110,7 +110,7 @@ describe('the task card paints them', () => {
   const row = read('src/webview/components/TaskRow.vue');
 
   it('gives the context its own counted section', () => {
-    expect(row).toContain(':label="`Context added (${props.task.notes.length})`"');
+    expect(row).toContain(':label="`Notes added (${props.task.notes.length})`"');
     expect(row).toContain('v-if="props.task.notes?.length"');
   });
 
@@ -136,7 +136,7 @@ describe('the task card paints them', () => {
   });
 
   it('explains every label it paints', () => {
-    explains('Context added', NOTES_TITLE);
+    explains('Notes added', NOTES_TITLE);
     explains('1', noteIndexTitle(0, 3));
     explains('dx45af07', noteHandleTitle('dx45af07'));
     explains('retired', noteRetiredTitle('dx45af07'));

@@ -184,7 +184,7 @@ describe('the help pages a worker reaches for when it has prose to write', () =>
       await runStep(db, JSON.stringify({ help: 'enrich' }), ArgvKind.requests);
       log.mockRestore();
       const text = out.join('\n');
-      expect(text).toContain('AGENT CONTEXT, NEVER DELIVERY TO THE USER');
+      expect(text).toContain('AGENT NOTE, NEVER DELIVERY TO THE USER');
       expect(text).toContain('their Answers tab');
       expect(text).toContain('their\nQuestions tab');
       expect(text).toContain('An answer left here is one they never receive');

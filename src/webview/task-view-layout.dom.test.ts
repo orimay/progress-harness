@@ -62,7 +62,7 @@ describe('the open task card', () => {
     for (const later of [
       screen.getByText('Done when'),
       toggle(/^▸\s*Acceptance criteria/),
-      toggle(/^▸\s*Context added/),
+      toggle(/^▸\s*Notes added/),
       toggle(/^▸\s*Attachments/),
     ]) {
       expect(later).toBeTruthy();
@@ -87,7 +87,7 @@ describe('the open task card', () => {
     [/Parent and 2 subtasks/, 'The first subtask'],
     [/Acceptance criteria/, 'First criterion'],
     [/Questions/, 'A question for the user'],
-    [/Context added/, 'A note somebody added'],
+    [/Notes added/, 'A note somebody added'],
     [/Originating message/, 'The message that filed it'],
     [/Attachments/, 'shot.txt'],
     [/Work log/i, 'A line a worker logged'],

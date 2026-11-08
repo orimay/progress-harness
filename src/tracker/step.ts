@@ -15769,7 +15769,7 @@ const HELP_TOPICS: Record<string, string> = {
     'nothing else is accepted; bug/defect is "task"), "tags" (["tag-a"]), "constraints").\n' +
     "Use when you spot work that user didn't directly ask for, or when splitting large task.\n" +
     'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
-    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
+    'finding = task NOTE: "ask" body or {"page":"enrich"} — never AC.\n' +
     'FOLLOW-UP WORK for task you are on? Add "followUpOf":"<that task id>": new task is\n' +
     'its subtask (root when that task is already done), linked to every message it carries, so\n' +
     'each message\'s fulfillment board lists it and waits for it. Complete your own task with\n' +
@@ -16176,7 +16176,7 @@ const HELP_TOPICS: Record<string, string> = {
     'One criterion per independently checkable outcome: send them as "acs", or separate them\n' +
     'in "verify" with ";" and each clause is recorded as its own criterion.\n' +
     'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
-    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
+    'finding = task NOTE: "ask" body or {"page":"enrich"} — never AC.\n' +
     'It is NOT standalone filing: new task is CHILD, and its parent cannot complete\n' +
     'while it is unfinished. Use extend only for work parent genuinely owns. Follow-up work\n' +
     'user\'s request still needs, but that must not hold up parent, goes to\n' +
@@ -16200,16 +16200,16 @@ const HELP_TOPICS: Record<string, string> = {
     'before anyone executes it. Criteria first, then work — {"help":"criteria"}.',
 
   'enrich':
-    "Append freeform CONTEXT to task's dx_notes — background, nuance, findings; never something\n" +
+    "Append freeform NOTE to task's dx_notes — background, nuance, findings; never something\n" +
     'task is verified against. "task": "<short-id>", "note": "<text>".\n' +
-    'AGENT CONTEXT, NEVER DELIVERY TO THE USER: dx_notes is read by agents, never shown to the\n' +
+    'AGENT NOTE, NEVER DELIVERY TO THE USER: dx_notes is read by agents, never shown to the\n' +
     'user. A reply they must see is {"page":"note","ask":"<what they asked>","answer":"<the\n' +
     'reply>"} (their Answers tab); a decision only they can make is {"page":"question"} (their\n' +
     'Questions tab). An answer left here is one they never receive.\n' +
     'Add "premise": "holds" when note records that you checked task\'s problem against current\n' +
     'code and it is still there — it stamps task, so start stops asking until one of its files\n' +
     'moves. "files": [...] adds files you read for it to that watched list.\n' +
-    'Context is NOT AC: AC (acs[], set via triage/capture/extend) is demand task must\n' +
+    'Note is NOT AC: AC (acs[], set via triage/capture/extend) is demand task must\n' +
     'satisfy and is what "complete" is checked against; enrich never changes acs and adding AC\n' +
     "is never done through enrich. If new context also means task's TITLE/SUMMARY/TAGS no\n" +
     'longer describe it, enrich does not touch those either — use {"page":"revise"}. See\n' +
@@ -16560,7 +16560,7 @@ const HELP_TOPICS: Record<string, string> = {
     'criterion: rewrite it until it says how it would be SEEN to be met. Wording that only\n' +
     'claims quality ("works properly", "cleaner") is refused at triage, revise and extend.\n' +
     'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
-    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
+    'finding = task NOTE: "ask" body or {"page":"enrich"} — never AC.\n' +
     'AN AC THAT ORDERS WORK — a wait, a {"page":"depends"} edge — must read the state of\n' +
     'every task it names FIRST: a wait on an already-finished task is no wait at all. The\n' +
     'page writes it and flags it, but it holds nothing until that task is reopened\n' +
@@ -16946,7 +16946,7 @@ const HELP_TOPICS: Record<string, string> = {
     '    {"help":"contract-extract"}.\n' +
     '  OVERLAP: overlapping asks, extend, respawning umbrella, merge-then-split:\n' +
     '    {"help":"contract-merge"}.\n' +
-    '  ACs vs CONTEXT: two different things, never conflated:\n' +
+    '  ACs vs NOTES: two different things, never conflated:\n' +
     '    {"help":"contract-context"}.\n' +
     '  EDITING: adding AC never rewrites title/summary/tags:\n' +
     '    {"help":"contract-edit"}.\n' +
@@ -16999,10 +16999,10 @@ const HELP_TOPICS: Record<string, string> = {
     "guide step - <<'JSON'\n" +
     '{"page":"enrich","task":"<id>","note":"Background: foo.ts was split from bar.ts in 2026-08."}\n' +
     'JSON\n' +
-    'ACs vs CONTEXT — two different things, never conflate them:\n' +
+    'ACs vs NOTES — two different things, never conflate them:\n' +
     '  · acs[] (triage/capture/extend/link) = what task is VERIFIED against — demand\n' +
     "    from user's message. Cold worker reads acs to know what to build/prove.\n" +
-    '  · dx_notes ("enrich") = freeform CONTEXT that enriches understanding — background,\n' +
+    '  · dx_notes ("enrich") = freeform NOTE that enriches understanding — background,\n' +
     '    nuance, prior findings. Never checked at completion; never mistaken for AC.',
 
   'contract-edit':
@@ -17046,7 +17046,7 @@ const HELP_TOPICS: Record<string, string> = {
     'triaged out of message for survive addition. {"page":"show"} lists them and\n' +
     '{"page":"complete"} checks each one.\n' +
     'AC = ONLY what task is VERIFIED against. Background, how-to-run note (dev server, port),\n' +
-    'finding = task CONTEXT: "ask" body or {"page":"enrich"} — never AC.\n' +
+    'finding = task NOTE: "ask" body or {"page":"enrich"} — never AC.\n' +
     'Removing one is SEPARATE field, because append-only left wrongly-merged scope\n' +
     'unrecoverable by any supported call: "acDrops": [2,3] drops criteria by 1-based number\n' +
     '{"page":"show"} prints, and is REFUSED until you add "confirm": true — refusal quotes\n' +

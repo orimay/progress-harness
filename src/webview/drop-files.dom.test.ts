@@ -69,12 +69,12 @@ describe('dropping a file', () => {
     expect(sent.attachments.map(f => f.name)).toEqual(['run.log']);
   });
 
-  /** USER, 2026-10-05: _"can't add files to context"_ — the task card's Add context box takes files too. */
-  it('on the Add context box attaches it, and the note carries it', async () => {
+  /** USER, 2026-10-05: _"can't add files to context"_ — the task card's Add note box takes files too. */
+  it('on the Add note box attaches it, and the note carries it', async () => {
     render(TaskRow, {
       props: { task: { id: 't1', ask: 'Fix it', summary: 'Fix it', state: 'open' }, focused: true, send: () => {} },
     });
-    await dropOn(screen.getByRole('textbox', { name: 'Add context to this task' }));
+    await dropOn(screen.getByRole('textbox', { name: 'Add a note to this task' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Remove run.log from this note' })).toBeTruthy());
     posted.length = 0;
     await fireEvent.click(screen.getByRole('button', { name: 'Add this context to the task' }));

@@ -73,7 +73,7 @@ describe('what the strip does not do', () => {
     // on one card.
     expect(row).toContain('v-if="!open && hasFacets"');
     expect(row).toContain('acsHeading(props.task.acsTotal ?? props.task.acs.length, acChecks.size)');
-    expect(row).toContain(':label="`Context added (${props.task.notes.length})`"');
+    expect(row).toContain(':label="`Notes added (${props.task.notes.length})`"');
     expect(row).toContain(':label="`Attachments (${props.task.attachments.length})`"');
   });
 

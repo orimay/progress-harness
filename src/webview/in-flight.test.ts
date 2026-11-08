@@ -399,7 +399,7 @@ const LOCAL_HANDLERS: Record<string, string[]> = {
   'FlowStopPanel.vue': ['openTask(t.id)', "openTab('questions')"],
   // "Open that answer" only moves the view to the answer card on the Answers tab.
   'FollowUpMessage.vue': ['openNote(followUp.noteId)'],
-  // The source-task link only moves the view to that task on the Tasks tab. Edit text, Add context
+  // The source-task link only moves the view to that task on the Tasks tab. Edit text, Add note
   // and Cancel only open or close the card's edit form; its Save is the write, and reports it.
   'FindingCard.vue': [
     'openTask(finding.taskId)',

@@ -518,8 +518,8 @@
   /** Said on the box, because WHERE the note goes depends on whether the task is being worked. */
   const noteTitle = computed(() =>
     (props.task.stateRaw ?? props.task.state) === 'in_progress'
-      ? `Add context to this task. It is being worked right now, so the note is pushed to the agent executing it as well as recorded on the task. ${chord} sends it.`
-      : `Add context to this task. It is recorded on the task and read by whichever agent picks it up. ${chord} sends it.`,
+      ? `Add a note to this task. It is being worked right now, so the note is pushed to the agent executing it as well as recorded on the task. ${chord} sends it.`
+      : `Add a note to this task. It is recorded on the task and read by whichever agent picks it up. ${chord} sends it.`,
   );
 
   /**
@@ -2105,7 +2105,7 @@
 
            USER, 2026-09-22: _"attached images could live closer to input"_. This section used to
            sit above the folded body and the tag row, so on a card of any size the picture and the
-           "Add context" box below were never on screen together — and describing an image into a
+           "Add note" box below were never on screen together — and describing an image into a
            box you cannot see beside it is exactly the thing that made the files unusable. It is
            the LAST section of the card now, against the input, which is also what the held-question
            preview above does for the answer box it belongs to. Its old neighbour, the originating
@@ -2222,7 +2222,7 @@
           :class="ui.sectionLabel()"
           title="Background, a correction, something you just learned — anything the agent working this task should know. It never changes the acceptance criteria."
         >
-          Add context
+          Add note
         </div>
         <div :class="ui.noteRow()">
           <textarea
@@ -2232,7 +2232,7 @@
             placeholder="Tell the agent something about this task…"
             rows="1"
             style="min-height: 34px; max-height: 160px"
-            aria-label="Add context to this task"
+            aria-label="Add a note to this task"
             :title="noteTitle"
             @input="autoGrow(noteBox, true)"
             @keydown="onNoteKeydown"
@@ -2273,7 +2273,7 @@
            terminal, so a number means the same thing in both places. -->
       <template v-if="props.task.notes?.length">
         <CollapsibleSection
-          :label="`Context added (${props.task.notes.length})`"
+          :label="`Notes added (${props.task.notes.length})`"
           :title="NOTES_TITLE"
         >
           <ol :class="ui.noteList()">
@@ -2315,7 +2315,7 @@
                     :disabled="noteEditBusy(entry.id)"
                     :aria-busy="noteEditBusy(entry.id)"
                     :title="noteEditBusy(entry.id) ? BUSY_TITLE : 'Rewrite this note'"
-                    :aria-label="`Edit context note ${i + 1}`"
+                    :aria-label="`Edit note ${i + 1}`"
                     @click="startEdit(entry.id, entry.text)"
                   >
                     {{ noteEditBusy(entry.id) ? 'Saving…' : 'Edit' }}
@@ -2347,7 +2347,7 @@
                   :class="ui.noteBox()"
                   rows="1"
                   style="min-height: 34px; max-height: 160px"
-                  :aria-label="`Edit context note ${i + 1}`"
+                  :aria-label="`Edit note ${i + 1}`"
                   :title="`${chord} saves, Escape cancels.`"
                   @input="growEditBox"
                   @keydown="onEditKeydown($event, entry.id, entry.text)"

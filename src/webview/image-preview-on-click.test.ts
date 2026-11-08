@@ -8,7 +8,7 @@ import { attachmentOpenTitle } from './useBoard.ts';
  *
  * USER, 2026-09-22, verbatim: _"attached images could live closer to input, with preview on
  * click"_. Two demands, and the first is the one a later refactor loses silently: the attachments
- * section is the LAST thing on a task card, against the "Add context" box, and not back above the
+ * section is the LAST thing on a task card, against the "Add note" box, and not back above the
  * folded body where it used to sit — a picture and the box you describe it into have to be on
  * screen at the same time or neither is usable.
  *
@@ -43,7 +43,7 @@ describe('the files on a task sit against the box you write in', () => {
   it('paints them DIRECTLY above the Add-context box, with no section in between', () => {
     const attachments = template.indexOf(':label="`Attachments (${props.task.attachments.length})`"');
     expect(attachments).toBeGreaterThan(-1);
-    const input = template.indexOf('aria-label="Add context to this task"');
+    const input = template.indexOf('aria-label="Add a note to this task"');
     expect(input).toBeGreaterThan(attachments);
     // Nothing else may be introduced between the two: the only section label allowed after the
     // files is the input's own.
