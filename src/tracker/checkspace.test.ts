@@ -36,8 +36,8 @@ import {
 import { SEED } from './recipes/seed.ts';
 import { slow } from '../test-scale.ts';
 
-// A loaded machine overruns the 5s first-sync budget on even a tiny tree; tests want the copy.
-process.env.GUIDE_FIRST_SYNC_BUDGET_MS = String(slow(5000));
+// No leftover cap from the shell may shorten a sync under test.
+delete process.env.GUIDE_FIRST_SYNC_BUDGET_MS;
 
 // Fake tools only: a browser driver and a generated folder the copy must build for itself.
 beforeEach(() =>
@@ -381,11 +381,23 @@ describe('runCheckSomewhere', () => {
 });
 
 describe('a copy that is still being made', () => {
+  it('waits out a first sync that runs past the old 5s cap while it shows progress', () => {
+    const root = tree();
+    useRecipes({
+      ...SEED,
+      sync: {
+        ...SEED.sync,
+        cmd: ['sh', '-c', 'for i in 1 2 3 4 5 6; do echo .; sleep 1; done; exec rsync -a --delete "$@"', 'sync'],
+      },
+    });
+    const run = runCheckSomewhere('cat src/a.txt', root);
+    expect(run.place).toBe('copy');
+    expect(run.output).toBe('original');
+  }, slow(30_000));
+
   it('marks itself warm once the first sync has finished, and lets go of its lock', async () => {
     const root = tree();
     const run = runCheckSomewhere('cat src/a.txt', root);
-    // A small tree syncs inside the first budget, so it is warm straight away — that marker is
-    // what tells the NEXT check it may take the generous budget instead of the short one.
     expect(run.place).toBe('copy');
     expect(existsSync(`${run.cwd}.warm`)).toBe(true);
     expect(existsSync(`${run.cwd}.warming`)).toBe(false);

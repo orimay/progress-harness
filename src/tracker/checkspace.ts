@@ -206,26 +206,11 @@ export function fileListFallback(): string[] {
 }
 
 /**
- * NOBODY WAITS FOR THE FIRST COPY.
- *
- * The first sync of a big tree is not cheap — measured on this monorepo: 53s for 133M, and every
- * sync after it under a second, because the sync only moves what moved. Paying those 53s inside a
- * worker's first `complete` is not acceptable (it read as a hung check: two guide-cli tests timed
- * out at 25s on exactly this), and it is not necessary either. So a sync gets a BUDGET. If the
- * copy is already warm the budget is generous and the sync is the incremental one; if it is not,
- * the budget is short, and a sync that overruns it is handed to a detached warmer that finishes in
- * the background while this check runs in the real tree — today's behaviour, at today's speed.
- * The next check finds the copy warm.
+ * NO CLOCK ON THE COPY. A first sync of a big tree is slow (53s for 133M on this monorepo) and
+ * every later one is incremental. Neither is capped: a sync stops only on a stuck verdict or a
+ * user stop. A sync that fails hands the copy to a background warmer and the check runs in the
+ * real tree this time.
  */
-// The ONE surviving clock on this path, deliberately: overrunning it stops nothing anyone waits on.
-// The sync goes on uncapped in the background warmer and the check runs, uncapped, in the real
-// tree. A warm sync, a generator and a pin sync have no cap: they stop only on a stuck verdict or
-// a user stop.
-const FIRST_SYNC_BUDGET_MS = 5000;
-function firstSyncBudgetMs(): number {
-  const env = Number(process.env.GUIDE_FIRST_SYNC_BUDGET_MS);
-  return Number.isFinite(env) && env > 0 ? env : FIRST_SYNC_BUDGET_MS;
-}
 
 /** The copy is warm once a full sync has finished for it. Kept BESIDE the copy, never inside it:
  *  the sync deletes anything in the destination that the file list does not name. */
@@ -251,12 +236,12 @@ function syncCommand(
 }
 
 /**
- * Bring `dir` up to date with `root` within the budget. NOT a fresh copy: the copy is kept between
+ * Bring `dir` up to date with `root`. NOT a fresh copy: the copy is kept between
  * runs and only what moved is moved. Returns what the walk found, for `generateFolders`; null when
- * the budget ran out or the sync refused — both mean "run in the real tree this time", and neither
- * loses anything already copied.
+ * the sync refused — that means "run in the real tree this time", and it loses nothing already
+ * copied.
  */
-function syncCopy(root: string, dir: string, budgetMs?: number): null | TreeWalk {
+function syncCopy(root: string, dir: string): null | TreeWalk {
   mkdirSync(dir, { recursive: true });
   const { argv, files, input } = syncCommand(root, dir);
   const [cmd, ...args] = argv;
@@ -264,7 +249,6 @@ function syncCopy(root: string, dir: string, budgetMs?: number): null | TreeWalk
     cwd: root,
     encoding: 'utf8',
     input,
-    timeout: budgetMs,
     maxBuffer: 32 * 1024 * 1024,
   });
   if (r.error || r.status !== 0) return null;
@@ -669,7 +653,7 @@ export function runCheckSomewhere(
   if (!claimed) return real('in project root — both copies of tree were busy');
   try {
     const warm = existsSync(warmMarker(claimed.dir));
-    const found = syncCopy(root, claimed.dir, warm ? undefined : firstSyncBudgetMs());
+    const found = syncCopy(root, claimed.dir);
     if (!found) {
       if (!warm) {
         warmInBackground(root, claimed.dir);
