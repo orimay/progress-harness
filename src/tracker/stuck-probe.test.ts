@@ -39,10 +39,15 @@ describe('stuck verdict', () => {
   }, 30_000);
 
   it('a check that keeps printing runs past the threshold and keeps its exit code', () => {
-    const cmd = `node -e "let i=0;const t=setInterval(()=>{console.log(i);if(++i>8){clearInterval(t);process.exitCode=3}},500)"`;
+    // Load-proof: threshold 3s leaves room for slow node startup; prints every 250ms (12x margin)
+    // for ~4s, so the run still outlasts the threshold.
+    process.env.GUIDE_STUCK_MS = '3000';
+    const cmd = `node -e "let i=0;console.log('start');const t=setInterval(()=>{console.log('tick'+i);if(++i>15){clearInterval(t);process.exitCode=3}},250)"`;
+    const t0 = Date.now();
     const r = runCheck(cmd, dir());
+    expect(Date.now() - t0).toBeGreaterThan(3000);
     expect(r.timedOut).toBe(false);
     expect(r.exitCode).toBe(3);
-    expect(r.output).toContain('8');
+    expect(r.output).toContain('tick15');
   }, 30_000);
 });
