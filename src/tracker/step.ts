@@ -7493,7 +7493,8 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   // The validator's own mid-run records (`validated_acs`) seed its verdict instead, and still pass
   // its proof gate below.
   if (task.state === 'validating') for (const c of task.validated_acs ?? []) verified.set(c.ac, { ...c });
-  for (const c of task.ac_checks ?? []) {
+  // Stored proofs for criteria since rewritten away are stale, not the caller's error.
+  for (const c of (task.ac_checks ?? []).filter(c => c.ac >= 1 && c.ac <= criteria.length)) {
     if (!c.subtask) {
       if (task.state !== 'validating') verified.set(c.ac, { ...c });
     } else {
