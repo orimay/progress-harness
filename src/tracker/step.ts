@@ -21,6 +21,8 @@ import {
   relaunchSlowCheck,
   settleSlowCheck,
   recordCheckDuration,
+  checkDuration,
+  slowCheckMs,
   runCheckSomewhere,
   SLOW_CHECK_CONDITION,
   activeRecipes,
@@ -8007,6 +8009,11 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
     }
   }
   const startedAt = Date.now();
+  // Presumed slow until it finishes: an inline run killed by the caller's shell limit (Claude Code's
+  // is 10 minutes) never reached the record below, so the check stayed unknown and ran inline, and
+  // was killed, forever. Now the next `complete` queues it detached. USER, 2026-11-08.
+  if (!assembledRun && !pinned)
+    recordCheckDuration(root, state.check, Math.max(slowCheckMs(), checkDuration(root, state.check)));
   const result = assembledRun ?? pinned ?? runCheckSomewhere(state.check, root);
   if (!assembledRun && !pinned) recordCheckDuration(root, state.check, Date.now() - startedAt);
   if (!result.ok) {

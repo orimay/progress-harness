@@ -701,7 +701,7 @@ export function clearCheckspace(root: string): void {
  * command AND tree footprint: a re-sent `complete` reuses it only for the very tree it judged.
  */
 const DEFAULT_SLOW_CHECK_MS = 120_000;
-function slowCheckMs(): number {
+export function slowCheckMs(): number {
   const env = Number(process.env.GUIDE_SLOW_CHECK_MS);
   return Number.isFinite(env) && env > 0 ? env : DEFAULT_SLOW_CHECK_MS;
 }
@@ -726,6 +726,11 @@ export function recordCheckDuration(root: string, cmd: string, ms: number): void
   } catch {
     // See above.
   }
+}
+
+/** Last recorded duration of this command, 0 when never run. */
+export function checkDuration(root: string, cmd: string): number {
+  return readDurations(root)[cmd.trim()] ?? 0;
 }
 
 /** Did this command's last run take the slow threshold or longer? */
