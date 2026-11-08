@@ -387,7 +387,7 @@ describe('a copy that is still being made', () => {
       ...SEED,
       sync: {
         ...SEED.sync,
-        cmd: ['sh', '-c', 'for i in 1 2 3 4 5 6; do echo .; sleep 1; done; exec rsync -a --delete "$@"', 'sync'],
+        cmd: ['sh', '-c', 'for i in 1 2 3 4 5 6; do echo .; sleep 1; done; exec "$@"', 'sync', ...SEED.sync.cmd],
       },
     });
     const run = runCheckSomewhere('cat src/a.txt', root);
