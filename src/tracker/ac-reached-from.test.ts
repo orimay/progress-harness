@@ -76,7 +76,7 @@ describe('each criterion names where the product reaches it', () => {
 
   it('refuses a reachedFrom that names no file', async () => {
     const r = await complete({ reachedFrom: 'createTaskSupervisor -> spawnInLane -> runLanes' });
-    expect(r.out).toContain('names no file');
+    expect(r.out).toContain('names nothing that can be opened');
     expect(await stateOf(db, task.id)).toBe('open');
   });
 

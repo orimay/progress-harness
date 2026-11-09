@@ -408,7 +408,7 @@ interface AcCheck {
   /** Where the RUNNING product reaches the code this criterion is about: the entry point a user or
    * the product runs (command, page, screen, process) and the call path to the new code. */
   reachedFrom?: string;
-  /** Instead of `reachedFrom`: why this criterion is not about what the product does (wording,
+  /** Instead of `reachedFrom`: why nothing reaches this criterion's work by nature (a removal,
    * docs, a removal, the tests themselves). */
   noEntryPoint?: string;
   /** Validator verdict only: what the validator exercised from the user's seat and what it saw. */
@@ -2346,16 +2346,18 @@ function wiringProblem(entry: AcCheck): string | undefined {
   const reached = (entry.reachedFrom ?? '').trim();
   const none = (entry.noEntryPoint ?? '').trim();
   const ask =
-    '"reachedFrom":"<product entry point a user or the product runs (command, page, screen, process) → call path to the new code>", ' +
-    'or "noEntryPoint":"<why nothing runs it — a doc, research, decision, removal: say where it is used instead>".';
-  if (reached === '' && none === '') return `no "reachedFrom" — code only its own tests call is not done. Add ${ask}`;
+    '"reachedFrom":"<where the user meets the delivered thing, openable: path, URL, `command` or page → how it gets to the new work>" ' +
+    '(code: entry point the product runs → call path; doc: where readers find it; finding/decision: where it is recorded and applied), ' +
+    'or "noEntryPoint":"<why nothing reaches it: a removal, the tests themselves>".';
+  if (reached === '' && none === '') return `no "reachedFrom" — work nothing reaches (code only its tests call, a doc nobody links) is not done. Add ${ask}`;
   if (reached !== '') {
     if (reached.length < 15 || vacuous(reached)) return `"reachedFrom": "${reached}" names no entry point. Add ${ask}`;
     const paths = reached.match(PATH_TOKEN) ?? [];
     // 2026-11-10: function names alone ("a -> b -> c") cannot be opened and followed.
-    if (paths.length === 0) return `"reachedFrom": "${reached}" names no file — give file(:line) of the entry point so it can be opened and followed. ${ask}`;
+    if (paths.length === 0 && !/`[^`]+`/.test(reached))
+      return `"reachedFrom": "${reached}" names nothing that can be opened — give the path, URL or \`command\` it starts at, so it can be followed. ${ask}`;
     if (paths.length > 0 && paths.every(p => TEST_PATH.test(p)))
-      return `"reachedFrom": "${reached}" names only tests — test calling code is not product calling it. Wire it in, then name the product caller. ${ask}`;
+      return `"reachedFrom": "${reached}" names only tests — a test reaching the work is not the user reaching it. Wire it in, then name where the user meets it. ${ask}`;
     return undefined;
   }
   if (none.length < 15 || vacuous(none)) return `"noEntryPoint": "${none}" gives no reason. Add ${ask}`;
@@ -16014,7 +16016,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-acs':
     'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed","reachedFrom":"src/cli.ts:40 export command → runExport() in src/foo.ts"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2,"noEntryPoint":"criterion is doc wording, nothing runs it"}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed","reachedFrom":"src/cli.ts:40 export command → runExport() in src/foo.ts"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2,"reachedFrom":"README.md:30 links docs/cli.md, where readers look up --x"}]}\n' +
     'JSON\n' +
     'WHAT COUNTS AS VERIFIED CRITERION. ACs are task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
@@ -16032,11 +16034,12 @@ const HELP_TOPICS: Record<string, string> = {
     '(look, wording, audit) — validator judges it or asks user. File you wrote is never\n' +
     'proof; green test may encode the bug; story with no assertions shows presence only.\n' +
     'Validator verdict holds to same rule: reads only as exception 2, 4 or 5, own\n' +
-    'judgement ("judged") only where no command can exist.\n' +    'WIRED, NOT MODELLED: every entry also says where the RUNNING product reaches the\n' +
-    'code — "reachedFrom": entry point a user or the product runs (command, page, screen,\n' +
-    'process) → call path to the new code. Code only its own tests call is not done, so an\n' +
-    'entry naming only test files is refused. Criterion not about what product does\n' +
-    '(wording, docs, removal, the tests themselves)? "noEntryPoint":"<why>" instead.\n' +
+    'judgement ("judged") only where no command can exist.\n' +    'REACHED, NOT STRANDED: every entry also says where the user meets the delivered\n' +
+    'thing — "reachedFrom": something openable (path, URL, `command`, page) → how it gets\n' +
+    'to the new work. Code: entry point the product runs → call path. Doc: where readers\n' +
+    'find it. Finding or decision: where it is recorded and applied. Work only its own\n' +
+    'tests reach is not done, so an entry naming only test files is refused. Nothing\n' +
+    'reaches it by nature (a removal, the tests themselves)? "noEntryPoint":"<why>".\n' +
     'VALIDATOR TRIES TO PROVE IT NOT DONE, for any deliverable (code, doc, research,\n' +
     'decision): each criterion it answers itself also carries "accepted":"<what it did to\n' +
     'catch it not done → what it saw>" and "acceptedBy": "run" (used the delivered thing\n' +

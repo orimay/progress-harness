@@ -115,8 +115,8 @@ describe('a criterion about the product is proven in the running product', () =>
   it('both the task worker and the validator are told so', async () => {
     for (const role of ['task', 'validate'] as const) {
       const w = await spawn(claude, role, 'task:ddd444');
-      expect(w.system).toContain('WIRED, NOT MODELLED');
-      expect(w.system).toContain('New code reachable only from its own tests = not done');
+      expect(w.system).toContain('REACHED, NOT STRANDED');
+      expect(w.system).toContain('Work only its own tests reach = not done');
     }
   });
 
@@ -124,10 +124,10 @@ describe('a criterion about the product is proven in the running product', () =>
     for (const role of ['task', 'validate'] as const) {
       const w = await spawn(claude, role, 'task:ddd444');
       expect(w.system).toContain('"reachedFrom"');
-      expect(w.system).toContain('needs a sibling that wires it');
+      expect(w.system).toContain('needs a sibling that connects it');
     }
     const v = await spawn(claude, 'validate', 'task:ddd444');
-    expect(v.system).toContain('OPEN the file+line each "reachedFrom" names');
+    expect(v.system).toContain('OPEN what each "reachedFrom" names');
   });
 
   it('the validator is briefed as the user\'s manual tester, the worker is not', async () => {

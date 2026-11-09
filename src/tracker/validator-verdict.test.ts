@@ -89,7 +89,7 @@ describe("a validator's verdict", () => {
       .replace('<what it showed>', 'exit 0, nothing printed')
       .replace('<asked → what delivery does for it>', 'the user asked for this change; ran the product and saw it do exactly that')
       .replace('<did from user seat → saw>', 'ran it from the product entry point and saw it work')
-      .replace('<entry point → call path>', 'src/extension/index.ts activate → code under test');
+      .replace('<openable start → path to the new work>', 'src/extension/index.ts activate → code under test');
     const verdict = await step(db, JSON.parse(filled));
     expect(verdict.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
