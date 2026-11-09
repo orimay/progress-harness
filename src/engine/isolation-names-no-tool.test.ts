@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 const SRC = join(__dirname, '..');
 const TOOL = /\b(jj|git|hg|svn|fossil|rsync|cp|ditto|tar|ln|worktree|clonefile|reflink)\b/;
 /** Whole files that are the feature. */
-const FEATURE = ['engine/isolation-recipe.ts', 'engine/lane-pool.ts', 'engine/parallel-guard.ts', 'engine/parallel-brief.ts'];
+const FEATURE = ['engine/isolation-recipe.ts', 'engine/lane-pool.ts', 'engine/parallel-guard.ts', 'engine/parallel-brief.ts', 'tracker/parallel-page.ts'];
 /** Lines anywhere else that talk about the feature (prompts, docs strings). */
 const MENTION = /weav|parallel lane|isolation[ -]recipe|GUIDE_SPACE|GUIDE_SOURCE|recipe space/i;
 

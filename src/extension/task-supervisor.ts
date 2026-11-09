@@ -75,6 +75,7 @@ import {
   getTask,
   hasOpenQuestion,
   IN_PROGRESS_QUERY,
+  insertTask,
   isBlocked,
   listActiveTasks,
   nextLeaf,
@@ -934,6 +935,11 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
       projectDir: deps.projectDir,
       wanted: lanes,
       tasks: [areaOf(task)],
+      // Hand-back broke: parallel is switched off and the evidence goes into a task on the board.
+      fileRepairTask: async t => {
+        const row = await insertTask(await deps.connect(), { title: t.ask, summary: t.summary, verify: 'Recipe self-test passes and parallel is on again, or an impossible-verdict is recorded.' });
+        return String(row.id);
+      },
       spawn: async (_, cwd) => {
         outcome = await deps.spawn(task, cwd);
       },

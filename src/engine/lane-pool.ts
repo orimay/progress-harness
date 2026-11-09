@@ -104,7 +104,7 @@ export interface RunLanesOptions {
   /** Where a verdict's `ask` is filed. */
   questions?: QuestionStore;
   /** Files the repair task after a hand-back failure; returns its id. */
-  fileRepairTask?: (t: { summary: string; ask: string }) => string;
+  fileRepairTask?: (t: { summary: string; ask: string }) => string | Promise<string>;
   /** Shared landing queue and landed list; default: one private to this call. */
   weaveLane?: WeaveLane;
   /** Told when a resolution review reopens a task (only the one it marked incompatible). */

@@ -60,16 +60,24 @@ export function recordSetupCost(dir: string, ms: number): void {
 }
 
 /** Parallel off; files one repair task (none while one is open). */
-export function reportHandBackFailure(dir: string, evidence: string, fileTask?: (t: { summary: string; ask: string }) => string): void {
+export function reportHandBackFailure(
+  dir: string,
+  evidence: string,
+  fileTask?: (t: { summary: string; ask: string }) => string | Promise<string>,
+): void {
   const s = load(dir);
   s.parallel = false;
   s.evidence = evidence;
-  if (!s.repairTask && fileTask)
-    s.repairTask = fileTask({
+  const filed = !s.repairTask && fileTask
+    ? fileTask({
       summary: 'Repair isolation recipe: hand-back failed, parallel is off',
-      ask: `A lane's hand-back failed without naming a conflict, so parallel lanes were switched off.\n\nEvidence:\n\n${evidence}\n\nMake the recipe self-test pass to switch parallel back on, or record why it cannot work here.`,
-    });
+      ask: `A lane's hand-back failed without naming a conflict, so parallel lanes were switched off.\n\nEvidence:\n\n${evidence}\n\nMake the recipe self-test pass to switch parallel back on, or record why it cannot work here: see {"help":"parallel"}.`,
+      })
+    : undefined;
+  if (typeof filed === 'string') s.repairTask = filed;
   save(dir, s);
+  // The tracker files tasks asynchronously; its id lands in state once the write returns.
+  if (filed instanceof Promise) void filed.then(id => save(dir, { ...load(dir), repairTask: id }), () => {});
 }
 
 /** Runs self-test unless a live impossible-verdict holds. */

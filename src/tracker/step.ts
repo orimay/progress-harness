@@ -31,6 +31,7 @@ import {
 import { loadRecipes } from './recipes/store.ts';
 import { runIngestPage } from './recipes/ingest.ts';
 import { runLearnPage, runRecipePage } from './recipes/pages.ts';
+import { PARALLEL_HELP, type ParallelPageInput, runParallelPage } from './parallel-page.ts';
 import { CLI } from './cli-env.ts';
 import { attachmentListing, attachmentsForMessage, attachmentsForTask } from './db/attachments.ts';
 import {
@@ -462,6 +463,12 @@ type ContextView = (typeof ContextView)[keyof typeof ContextView];
 
 /** Everything a step request may carry. */
 interface StepState {
+  /** `parallel` only: re-run recipe self-test to switch parallel back on. */
+  repair?: boolean;
+  /** `parallel` only: why parallel cannot work here (impossible-verdict). */
+  impossible?: string;
+  /** `parallel` only: what the verdict was judged on. */
+  project?: string;
   /** `research` only: skills the parent teaches the research run. */
   skills?: string[];
   /** `research` only: one record's id, to read it or record its outcome. */
@@ -1049,6 +1056,9 @@ const StepSchema = Type.Object(
     release: Type.Optional(Type.String()),
     delete: Type.Optional(Type.String()),
     probe: Type.Optional(Type.Boolean()),
+    repair: Type.Optional(Type.Boolean()),
+    impossible: Type.Optional(Type.String()),
+    project: Type.Optional(Type.String()),
     actor: Type.Optional(Type.String()),
     limit: Type.Optional(Type.Integer({ minimum: 1 })),
   },
@@ -1483,6 +1493,7 @@ const PAGE_FIELDS = {
   'defer': ['task', 'until', 'on', 'reason', 'next', 'clear'],
   'recipe': ['task', 'op', 'recipe', 'expect', 'trial', 'pin', 'revert', 'reason', 'uses', 'reuse'],
   'learn': ['task', 'op', 'recipe', 'trial', 'reason', 'uses'],
+  'parallel': ['task', 'repair', 'impossible', 'recipe', 'reason', 'project'],
   'ingest': ['task', 'source', 'proposals', 'approve', 'dismiss', 'fromUser'],
   'research': ['task', 'question', 'context', 'skills', 'id', 'answer', 'failed', 'timedOut'],
   'park': ['task', 'text', 'kind'],
@@ -16586,6 +16597,8 @@ const HELP_TOPICS: Record<string, string> = {
     '{"page":"handoff","task":"<id>","text":"Did X. Found Y. Next: run Z.","files":["src/a.ts:120-260"]}\n' +
     'JSON',
 
+  'parallel': PARALLEL_HELP,
+
   'recipe':
     'RECIPES = how and where checks run (which files copied, what runs in real tree, what failure\n' +
     'means wrong place). Stored per folder, versioned, every write passes trial first.\n' +
@@ -17345,6 +17358,7 @@ function runHelp(state: StepState): number {
       ['defer', 'Wait for a time or a service: task leaves queue until then, you return'],
       ['recipe', 'Read, revise, pin or revert one check operation (how/where checks run); writes pass a trial first'],
       ['learn', 'Record NEW check operation from a finding (e.g. check failed for tool reason); passes a trial first'],
+      ['parallel', 'Parallel lanes: read on/off, repair after broken hand-back, record impossible-verdict, edit isolation recipe'],
       ['ingest', 'Pasted docs link or note → trialled recipe proposals; user approves before any is applied'],
       ['research', 'Spawn research run beside your task (only context you hand it), read its answer'],
       ['discovery', 'Log finding'],
@@ -18074,6 +18088,7 @@ const PAGE_HANDLERS: Record<string, (db: Surreal, state: StepState) => Promise<n
   'defer': runDefer,
   'recipe': (db: Surreal, st: StepState) => runRecipePage(db, stepProjectRoot(), st),
   'learn': (db: Surreal, st: StepState) => runLearnPage(db, stepProjectRoot(), st),
+  'parallel': (_db: Surreal, st: StepState) => Promise.resolve(runParallelPage(stepProjectRoot(), st as ParallelPageInput)),
   'ingest': (db: Surreal, st: StepState) => runIngestPage(db, stepProjectRoot(), st),
   'research': runResearch,
   'ac': runAc,
