@@ -2,7 +2,7 @@
  * `parallel` page: the repair task's entry to the parallel guard. Read mode, re-run self-test to
  * switch it back on, record why it cannot work here, or edit the isolation recipe under self-test.
  */
-import type { IsolationRecipe } from '../engine/isolation-recipe.ts';
+import { type IsolationRecipe, loadRecipe } from '../engine/isolation-recipe.ts';
 import { editRecipe, parallelStatus, recordImpossible, tryRepair } from '../engine/parallel-guard.ts';
 
 export interface ParallelPageInput {
@@ -39,12 +39,17 @@ export function runParallelPage(root: string, s: ParallelPageInput): number {
   if (s.repair) {
     const r = tryRepair(root, project);
     if (!r.retried) return fail(`not retried: impossible-verdict holds — ${r.impossible}`);
-    if (!r.parallel) return fail(`self-test failed, parallel stays off — ${r.failure}`);
+    if (r.failure) return fail(`self-test failed, parallel stays off — ${r.failure}`);
     console.log('✓ self-test passed: parallel is on.');
     return 0;
   }
   const st = parallelStatus(root, s.project);
-  const lines = [`parallel: ${st.parallel ? 'on' : 'off'}`];
+  // On only after a passing self-test on a readable recipe; guard off or verdict keeps it off.
+  const recipe = loadRecipe(root);
+  const on = st.parallel && !st.impossible && typeof recipe !== 'string' && st.setupCostMs !== undefined;
+  const lines = [`parallel: ${on ? 'on' : 'off'}`];
+  if (typeof recipe === 'string') lines.push(`recipe: ${recipe}`);
+  if (st.setupCostMs !== undefined) lines.push(`setup cost per space: ${Math.round(st.setupCostMs)} ms (measured ${st.setupCostAt})`);
   if (st.impossible) lines.push(`impossible here: ${st.impossible}`);
   if (st.repairTask) lines.push(`repair task: ${st.repairTask}`);
   if (st.evidence) lines.push(`evidence:\n${st.evidence}`);

@@ -93,7 +93,7 @@ export function tryRepair(dir: string, projectKey: string): { parallel: boolean;
   }
   const t = selfTest(recipe);
   if (!t.ok) return { parallel: s.parallel, retried: true, failure: t.failure };
-  save(dir, { history: s.history, parallel: true });
+  save(dir, { history: s.history, parallel: true, setupCostMs: t.setupCostMs, setupCostAt: new Date().toISOString() });
   return { parallel: true, retried: true };
 }
 
@@ -111,7 +111,8 @@ export function editRecipe(dir: string, recipe: IsolationRecipe, reason: string)
   mkdirSync(dirname(f), { recursive: true });
   writeFileSync(f, JSON.stringify(recipe));
   const s = load(dir);
-  s.history.push({ at: new Date().toISOString(), reason, recipe });
-  save(dir, s);
+  const at = new Date().toISOString();
+  s.history.push({ at, reason, recipe });
+  save(dir, { ...s, setupCostMs: t.setupCostMs, setupCostAt: at });
   return { ok: true };
 }
