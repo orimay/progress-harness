@@ -2088,6 +2088,117 @@ describe('task supervisor — finished lane change lands in source', () => {
   });
 });
 
+describe('task supervisor — the weaver resolves a landing conflict', () => {
+  const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
+  const RECIPE = {
+    setup: 'mkdir -p "$GUIDE_SPACE" "$GUIDE_SPACE.base" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE" && cp -R "$GUIDE_SOURCE/." "$GUIDE_SPACE.base"',
+    conflict: `${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done`,
+    contribute: `bad=$(${changed} | while read f; do cmp -s "$GUIDE_SOURCE/$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done); [ -z "$bad" ] || exit 1; ${changed} | while read f; do cp "$GUIDE_SPACE/$f" "$GUIDE_SOURCE/$f"; done`,
+    teardown: 'rm -rf "$GUIDE_SPACE" "$GUIDE_SPACE.base"',
+  };
+  type Verdict = { accept: boolean; gaps?: string[]; incompatible?: string };
+  /** Two lanes both edit shared.txt; `verdicts(ids)` scripts the review lane, one verdict per review. */
+  const run = async (verdicts: (ids: Record<'A' | 'B', string>) => Verdict[]) => {
+    const dir = mkdtempSync(join(tmpdir(), 'task-sup-weaver-'));
+    for (const f of ['a.txt', 'b.txt', 'shared.txt']) writeFileSync(join(dir, f), 'seed\n');
+    mkdirSync(join(dir, '.guide'), { recursive: true });
+    writeFileSync(join(dir, RECIPE_PATH), JSON.stringify(RECIPE));
+    const ids = {} as Record<'A' | 'B', string>;
+    for (const k of ['A', 'B'] as const) {
+      const t = await insertTask(db, { title: `weaver ${k}`, summary: `weaver ${k}`, tags: [`area-${k}`], acs: [`${k} line kept`] }, NO_EMBED);
+      ids[k] = String(t.id);
+    }
+    const script = verdicts(ids);
+    const spawns: string[] = [];
+    let live = 0;
+    let maxLive = 0;
+    const spawn = async (task: { id: unknown; title?: string }, cwd?: string): Promise<TaskSpawn> => {
+      const k = String(task.title).slice(-1);
+      spawns.push(k);
+      maxLive = Math.max(maxLive, ++live);
+      try {
+        await settle(k === 'A' ? 300 : 900);
+        writeFileSync(join(cwd!, 'shared.txt'), `seed\n${k}\n`);
+        await updateTaskFields(db, task.id as never, { state: 'done' }, NO_EMBED);
+        return TaskSpawn.worked;
+      } finally {
+        live--;
+      }
+    };
+    const weaves: { tasks: string[]; gaps?: string[] }[] = [];
+    const reviews: { tasks: string[]; acs: string[] }[] = [];
+    // The weaver merges both lines in the space and takes the source's file as its new base.
+    const weave = async (req: { tasks: { id: string }[]; space: string; gaps?: string[] }) => {
+      weaves.push({ tasks: req.tasks.map(t => t.id), ...(req.gaps && { gaps: req.gaps }) });
+      writeFileSync(join(`${req.space}.base`, 'shared.txt'), readFileSync(join(dir, 'shared.txt')));
+      writeFileSync(join(req.space, 'shared.txt'), 'seed\nA\nB\n');
+    };
+    const reviewResolution = async (req: { tasks: { id: string; acs?: string[] }[] }) => {
+      reviews.push({ tasks: req.tasks.map(t => t.id), acs: req.tasks.flatMap(t => t.acs ?? []) });
+      return script[reviews.length - 1] ?? { accept: false };
+    };
+    const state = async (id: string) => (await db.query<[{ state: string }[]]>(`SELECT state FROM ${id}`))[0][0].state;
+    // States each task passed through once both workers had run: a reopen shows as `open`.
+    const after = { A: new Set<string>(), B: new Set<string>() };
+    let watching = true;
+    const watch = (async () => {
+      while (watching) {
+        if (spawns.length >= 2) for (const k of ['A', 'B'] as const) after[k].add(await state(ids[k]));
+        await settle(20);
+      }
+    })();
+    const sup = createTaskSupervisor({ connect: () => Promise.resolve(db), spawn, weave, reviewResolution, projectDir: dir, lanes: 2 });
+    sup.start();
+    await until(() => spawns.length >= 2 && live === 0 && sup.state() === TaskState.idle, 15_000);
+    await settle(500);
+    await sup.stop();
+    watching = false;
+    await watch;
+    const out = {
+      ids,
+      spawns,
+      maxLive,
+      weaves,
+      reviews,
+      states: { A: await state(ids.A), B: await state(ids.B) },
+      after,
+      files: ['a.txt', 'b.txt', 'shared.txt'].map(f => readFileSync(join(dir, f), 'utf8')),
+    };
+    rmSync(dir, { recursive: true, force: true });
+    return out;
+  };
+
+  it('one review names both tasks and their ACs; accepted resolution lands, tree whole, parallel on, nobody reopened', async () => {
+    const r = await run(() => [{ accept: true }]);
+    expect(r.maxLive).toBe(2);
+    expect(r.reviews).toHaveLength(1);
+    expect([...r.reviews[0].tasks].sort()).toEqual([r.ids.A, r.ids.B].sort());
+    expect([...r.reviews[0].acs].sort()).toEqual(['A line kept', 'B line kept']);
+    expect(r.files).toEqual(['seed\n', 'seed\n', 'seed\nA\nB\n']);
+    expect(r.states).toEqual({ A: 'done', B: 'done' });
+    expect([...r.after.A, ...r.after.B]).not.toContain('open');
+    // Resolved, not requeued: each task's worker ran once.
+    expect([...r.spawns].sort()).toEqual(['A', 'B']);
+  });
+
+  it('a rejected resolution goes back to the weaver with the gaps, then lands', async () => {
+    const r = await run(() => [{ accept: false, gaps: ['B lost its line'] }, { accept: true }]);
+    expect(r.weaves.map(w => w.gaps)).toEqual([undefined, ['B lost its line']]);
+    expect(r.reviews).toHaveLength(2);
+    expect(r.files[2]).toBe('seed\nA\nB\n');
+    expect(r.states).toEqual({ A: 'done', B: 'done' });
+  });
+
+  it('a rejection marking one task incompatible reopens that task only', async () => {
+    const r = await run(ids => [{ accept: false, incompatible: ids.A }]);
+    expect(r.reviews).toHaveLength(1);
+    // A went back to work (reopened, served again); B was never reopened.
+    expect(r.spawns.filter(k => k === 'A')).toHaveLength(2);
+    expect(r.after.B.has('open')).toBe(false);
+    expect(r.spawns.filter(k => k === 'B')).toHaveLength(1);
+  });
+});
+
 describe('task supervisor — validated lane changes land through the weave lane', () => {
   const changed = 'cd "$GUIDE_SPACE" && for f in *; do cmp -s "$f" "$GUIDE_SPACE.base/$f" || echo "$f"; done';
   const RECIPE = {

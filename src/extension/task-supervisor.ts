@@ -67,7 +67,7 @@
  * `held`. If the tracker is not up when the supervisor starts, the lane reports that and waits for
  * one of those events rather than burning a tick a second on it.
  */
-import type { Surreal } from 'surrealdb';
+import { RecordId, type Surreal } from 'surrealdb';
 import type { WorkerFootprint } from './agent-runtime.ts';
 import type { AdoptedRun, WorkerClaim } from './worker-registry.ts';
 import { msOf, type TaskRecord } from '../tracker/db/schema.ts';
@@ -88,7 +88,14 @@ import { NO_RULING_WAIT_MS, UNATTENDED_HOLD_MS, waitInWords } from './retry-wait
 import { SERVER_ERROR_WAIT_MS } from './server-error.ts';
 import { laneCapacity } from '../engine/isolation-recipe.ts';
 import { recordSetupCost } from '../engine/parallel-guard.ts';
-import { type LaneTask, overlaps, runLanes } from '../engine/lane-pool.ts';
+import {
+  type LaneTask,
+  overlaps,
+  type ResolutionVerdict,
+  runLanes,
+  WeaveLane,
+  type WeaveRequest,
+} from '../engine/lane-pool.ts';
 
 /** What one spawn attempt did. `skipped` stops the drain: retrying instantly would spin. */
 export const TaskSpawn = {
@@ -187,6 +194,13 @@ export interface TaskSupervisorDeps {
    * weave lane; a rejected one never lands.
    */
   awaitVerdict?: (task: TaskRecord, cwd: string) => Promise<boolean>;
+  /**
+   * Weaver: resolves a landing the source refused, in the lane's space, from the records of every
+   * involved task. With `reviewResolution` a conflict no longer requeues the task.
+   */
+  weave?: (req: WeaveRequest) => Promise<void>;
+  /** Validate lane for a resolution: ONE review judged against the ACs of every involved task. */
+  reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
   /**
    * WHY the last spawn was skipped, when the host knows something the lane does not. `skipped` used
    * to be painted with one hardcoded guess — "the lane has no profile bound" — which is the right
@@ -387,7 +401,7 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
   let lanes = 1;
   /** A worker that could not start holds the lane until then (or `retry`), so its unclaim write does not spin it. */
   let heldUntil = 0;
-  const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [] });
+  const areaOf = (t: TaskRecord): LaneTask => ({ id: String(t.id), tags: t.tags ?? [], acs: t.acs ?? [] });
   /** A task already running, or one whose area overlaps a running one, is not dispatched now. */
   const laneBusy = (t: TaskRecord): boolean =>
     running.has(String(t.id)) || [...running.values()].some(r => overlaps(areaOf(t), areaOf(r)));
@@ -906,10 +920,17 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
 
   /** Runs `deps.spawn` for one task — in a recipe space through `runLanes` when the project has
    *  more than one lane — and reads what the worker did. */
+  /** One weave lane for every lane this supervisor runs: one landing at a time, across tasks. */
+  const weaveLane = new WeaveLane();
+  const reopen = async (id: string): Promise<void> => {
+    const db = await deps.connect();
+    await setTaskState(db, new RecordId('task', id.replace(/^task:/, '')), 'open');
+  };
   const spawnInLane = async (task: TaskRecord): Promise<TaskSpawn> => {
     if (!deps.projectDir) return deps.spawn(task);
     let outcome = TaskSpawn.skipped as TaskSpawn;
     const [result] = await runLanes({
+      weaveLane,
       projectDir: deps.projectDir,
       wanted: lanes,
       tasks: [areaOf(task)],
@@ -923,7 +944,14 @@ export function createTaskSupervisor(deps: TaskSupervisorDeps): TaskSupervisor {
           return row?.state === 'validating' ? deps.awaitVerdict!(row, cwd) : undefined;
         },
       }),
+      ...(deps.weave && deps.reviewResolution && {
+        weave: deps.weave,
+        reviewResolution: deps.reviewResolution,
+        // Only the task the review marked incompatible goes back to work; the others stay approved.
+        onReopen: (id: string) => void reopen(id),
+      }),
     });
+    if (result?.reopened || result?.held) return outcome;
     // Its change could not land even on a fresh source: the source is untouched, and the task goes
     // back to the queue, uncounted, to run again on whatever the source holds by then.
     if (result?.conflict !== undefined && outcome !== TaskSpawn.crashed && outcome !== TaskSpawn.serverDown)

@@ -105,6 +105,20 @@ export interface RunLanesOptions {
   questions?: QuestionStore;
   /** Files the repair task after a hand-back failure; returns its id. */
   fileRepairTask?: (t: { summary: string; ask: string }) => string;
+  /** Shared landing queue and landed list; default: one private to this call. */
+  weaveLane?: WeaveLane;
+  /** Told when a resolution review reopens a task (only the one it marked incompatible). */
+  onReopen?: (id: string) => void;
+}
+
+/**
+ * The weave lane one supervisor shares across its lanes: the single landing queue, and the tasks
+ * landed through it in order. Without it each `runLanes` call has its own, which only serializes
+ * the landings of that call.
+ */
+export class WeaveLane {
+  tail: Promise<unknown> = Promise.resolve();
+  readonly landed: LaneTask[] = [];
 }
 
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
@@ -134,20 +148,20 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
   const verdict = (r: LaneResult, approved: boolean | undefined): LaneResult =>
     approved === undefined ? r : { ...r, approved, validations: validations.get(r.id) };
   // Weave lane: one landing at a time; it only writes the source, never another lane's space.
-  let weave: Promise<unknown> = Promise.resolve();
+  const lane = opts.weaveLane ?? new WeaveLane();
   const serial = <T>(fn: () => T): Promise<T> => {
-    const next = weave.then(fn);
-    weave = next.catch(() => undefined);
+    const next = lane.tail.then(fn);
+    lane.tail = next.catch(() => undefined);
     return next;
   };
 
-  // Tasks whose change landed this run. The recipe names no changed paths, so they are the only
-  // possible other side of a conflict.
-  const landed: LaneTask[] = [];
+  // Tasks landed since a space was made are the only possible other side of its conflict: the
+  // recipe names no changed paths, and anything older is already in the space's base.
+  const landed = lane.landed;
   /** Runs inside the weave lane: weaver resolves, ONE review per try against every involved task. */
-  const weaveConflict = async (task: LaneTask, space: string) => {
+  const weaveConflict = async (task: LaneTask, space: string, since: number) => {
     const src = opts.projectDir;
-    const tasks = [...landed, task];
+    const tasks = [...landed.slice(since), task];
     const paths = runStep(isolated!.conflict, space, src).out.trim();
     let gaps: string[] | undefined;
     for (let reviews = 1; ; reviews++) {
@@ -173,6 +187,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
           const peer = results.find(x => x.id === v.incompatible);
           if (peer) peer.reopened = true;
         }
+        opts.onReopen?.(v.incompatible);
         return { ok: false, out: '', resolution, reopened: v.incompatible === task.id };
       }
       if (reviews >= maxAttempts) return { ok: false, out: '', resolution, reopened: false };
@@ -190,6 +205,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     }
     const root = mkdtempSync(join(tmpdir(), 'guide-lane-'));
     const space = join(root, 'space');
+    const since = landed.length;
     try {
       const s = runStep(isolated.setup, space, opts.projectDir);
       if (!s.ok) throw new Error(`lane setup failed for ${task.id}: ${s.out.trim()}`);
@@ -213,7 +229,7 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
           emit('weave', task.id, 'end');
           return Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined, broken: true });
         }
-        const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space) : undefined;
+        const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space, since) : undefined;
         emit('weave', task.id, 'end');
         return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined });
       });
