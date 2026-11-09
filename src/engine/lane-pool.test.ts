@@ -299,3 +299,83 @@ describe('runLanes weave lane', () => {
     });
   }
 });
+
+describe('runLanes weaver resolves conflicts', () => {
+  const pair = (): LaneTask[] => [
+    { id: 'a', tags: ['ui'], acs: ['f.txt says a'] },
+    { id: 'b', tags: ['db'], acs: ['f.txt says b'] },
+  ];
+  const writeF = async (task: LaneTask, cwd: string) => {
+    await new Promise(r => setTimeout(r, 40));
+    writeFileSync(join(cwd, 'f.txt'), `${task.id}\n`);
+  };
+  const setup = () => {
+    const dir = project({ ...PASSING });
+    writeFileSync(join(dir, 'f.txt'), 'base\n');
+    return dir;
+  };
+  /** Weaver step: takes the source's current f.txt as the space's base so the recipe can land. */
+  const baseSync = (dir: string) => async (c: { space: string }) => {
+    writeFileSync(`${c.space}.base/f.txt`, readFileSync(join(dir, 'f.txt'), 'utf8'));
+  };
+
+  it('one review names both tasks and their ACs; accept lands, tree intact, parallel on, nobody reopened', async () => {
+    const dir = setup();
+    const reviews: { ids: string[]; acs: string[] }[] = [];
+    const runs: string[] = [];
+    let live = 0;
+    let maxLive = 0;
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: pair(),
+      spawn: async (t, cwd) => { runs.push(t.id); maxLive = Math.max(maxLive, ++live); await writeF(t, cwd); live--; },
+      validate: async () => true,
+      weave: async c => { await baseSync(dir)(c); writeFileSync(join(c.space, 'f.txt'), 'a\nb\n'); },
+      reviewResolution: async r => {
+        reviews.push({ ids: r.tasks.map(t => t.id).sort(), acs: r.tasks.flatMap(t => t.acs ?? []).sort() });
+        return { accept: true };
+      },
+    });
+    expect(reviews).toEqual([{ ids: ['a', 'b'], acs: ['f.txt says a', 'f.txt says b'] }]);
+    expect(runs.sort()).toEqual(['a', 'b']);
+    expect(maxLive).toBe(2);
+    expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe('a\nb\n');
+    expect(readdirSync(dir).sort()).toEqual(['.guide', 'f.txt', 'seed.txt']);
+    expect(res.every(r => r.approved === true && !r.conflict && !r.reopened && !r.requeued)).toBe(true);
+    expect(res.find(r => r.resolution)?.resolution?.involved.sort()).toEqual(['a', 'b']);
+  });
+
+  it('rejected resolution goes back to the weaver with the gaps, then lands', async () => {
+    const dir = setup();
+    const weaves: (string[] | undefined)[] = [];
+    let n = 0;
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: pair(),
+      spawn: writeF,
+      weave: async c => { weaves.push(c.gaps); await baseSync(dir)(c); writeFileSync(join(c.space, 'f.txt'), 'a\nb\n'); },
+      reviewResolution: async () => (n++ === 0 ? { accept: false, gaps: ['b lost its line'] } : { accept: true }),
+    });
+    expect(weaves).toEqual([undefined, ['b lost its line']]);
+    expect(readFileSync(join(dir, 'f.txt'), 'utf8')).toBe('a\nb\n');
+    expect(res.every(r => !r.reopened && !r.conflict)).toBe(true);
+  });
+
+  it('rejection marking one task incompatible reopens that task only', async () => {
+    const dir = setup();
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 2,
+      tasks: pair(),
+      spawn: writeF,
+      weave: baseSync(dir),
+      reviewResolution: async r => ({ accept: false, gaps: ['cannot coexist'], incompatible: r.tasks[r.tasks.length - 1].id }),
+    });
+    const reopened = res.filter(r => r.reopened).map(r => r.id);
+    expect(reopened).toHaveLength(1);
+    expect(res.filter(r => !r.reopened).every(r => r.approved !== false)).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual(['.guide', 'f.txt', 'seed.txt']);
+  });
+});

@@ -15,6 +15,25 @@ import { laneCapacity, loadRecipe, runStep } from './isolation-recipe.ts';
 export interface LaneTask {
   id: string;
   tags: string[];
+  /** The task's acceptance criteria; a resolution review is judged against these. */
+  acs?: string[];
+}
+
+/** What the weaver is handed: every task whose change meets in the conflict, and the space to resolve in. */
+export interface WeaveRequest {
+  tasks: LaneTask[];
+  space: string;
+  /** Paths `conflict` printed. */
+  paths: string;
+  /** Gaps the last review found; absent on the first try. */
+  gaps?: string[];
+}
+
+export interface ResolutionVerdict {
+  accept: boolean;
+  gaps?: string[];
+  /** Id of a task whose own approved change cannot coexist as specified: only it reopens. */
+  incompatible?: string;
 }
 
 export interface LaneResult {
@@ -28,6 +47,10 @@ export interface LaneResult {
   approved?: boolean;
   /** Times the validate lane judged this task (a clean landing adds none). */
   validations?: number;
+  /** Set when a weaver resolved this task's conflict: who was involved and how many reviews it took. */
+  resolution?: { involved: string[]; reviews: number };
+  /** The resolution review found this task's approved change cannot coexist: it goes back to work. */
+  reopened?: boolean;
 }
 
 /** Order of lanes: task -> validate -> weave. Weave exists only with a passing recipe. */
@@ -48,6 +71,13 @@ export interface RunLanesOptions {
   /** Validate lane: judges a finished change in its space. Rejected changes never land. */
   validate?: (task: LaneTask, cwd: string) => Promise<boolean>;
   onEvent?: (e: LaneEvent) => void;
+  /**
+   * Weaver: resolves a refused landing in the space. With it (and `reviewResolution`) a conflict no
+   * longer requeues the task; the resolution alone is reviewed once against every involved task.
+   */
+  weave?: (req: WeaveRequest) => Promise<void>;
+  /** Validate lane for a resolution: one review, judged against the ACs of all `tasks`. Never the weaver. */
+  reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
 }
 
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
@@ -84,6 +114,39 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
     return next;
   };
 
+  // Tasks whose change landed this run. The recipe names no changed paths, so they are the only
+  // possible other side of a conflict.
+  const landed: LaneTask[] = [];
+  /** Runs inside the weave lane: weaver resolves, ONE review per try against every involved task. */
+  const weaveConflict = async (task: LaneTask, space: string) => {
+    const src = opts.projectDir;
+    const tasks = [...landed, task];
+    const paths = runStep(isolated!.conflict, space, src).out.trim();
+    let gaps: string[] | undefined;
+    for (let reviews = 1; ; reviews++) {
+      await opts.weave!({ tasks, space, paths, ...(gaps ? { gaps } : {}) });
+      emit('validate', task.id, 'start');
+      const v = await opts.reviewResolution!({ tasks, space });
+      emit('validate', task.id, 'end');
+      const resolution = { involved: tasks.map(t => t.id), reviews };
+      if (v.accept) {
+        const r = runStep(isolated!.contribute, space, src);
+        if (r.ok || reviews >= maxAttempts) return { ...r, resolution, reopened: false };
+        gaps = [`resolution did not land: ${runStep(isolated!.conflict, space, src).out.trim()}`];
+        continue;
+      }
+      if (v.incompatible) {
+        if (v.incompatible !== task.id) {
+          const peer = results.find(x => x.id === v.incompatible);
+          if (peer) peer.reopened = true;
+        }
+        return { ok: false, out: '', resolution, reopened: v.incompatible === task.id };
+      }
+      if (reviews >= maxAttempts) return { ok: false, out: '', resolution, reopened: false };
+      gaps = v.gaps ?? [];
+    }
+  };
+
   const runOne = async (task: LaneTask): Promise<void> => {
     if (!isolated) {
       emit('task', task.id, 'start');
@@ -112,11 +175,23 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
         let r = runStep(isolated.contribute, space, opts.projectDir);
         if (!r.ok && isolated.resolve && runStep(isolated.resolve, space, opts.projectDir).ok)
           r = runStep(isolated.contribute, space, opts.projectDir);
+        const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space) : undefined;
         emit('weave', task.id, 'end');
-        return r;
+        return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined });
       });
+      if (c.resolution) {
+        const result = verdict({ id: task.id, cwd: space }, approved);
+        result.resolution = c.resolution;
+        if (c.reopened) result.reopened = true;
+        else if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
+        else landed.push(task);
+        results.push(result);
+        runStep(isolated.teardown, space, opts.projectDir);
+        return;
+      }
       const n = (attempts.get(task.id) ?? 0) + 1;
       attempts.set(task.id, n);
+      if (c.ok) landed.push(task);
       if (!c.ok && n < maxAttempts) queue.unshift(task);
       else {
         const result = verdict({ id: task.id, cwd: space }, approved);
