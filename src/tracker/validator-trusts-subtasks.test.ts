@@ -61,7 +61,7 @@ async function parentWithSubtask(
     { embedding: ZERO_EMBEDDING },
   );
   const kid = shortId(child.id);
-  const childAc = { acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, child part runs' }] };
+  const childAc = { acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, child part runs', reachedFrom: 'src/extension/index.ts activate → code under test' }] };
   expect((await step(db, complete(kid, 'built the child part', childAc))).code).toBe(0);
   if (childValidated) expect((await step(db, complete(kid, 're-ran the child check', childAc))).code).toBe(0);
   else await db.query("UPDATE $id SET state = 'done'", { id: child.id });
@@ -70,7 +70,7 @@ async function parentWithSubtask(
   const built = await step(
     db,
     complete(sid, 'glued the parts', {
-      acChecks: [{ ac: 2, checked: CHECK, result: 'exit 0, glue runs' }],
+      acChecks: [{ ac: 2, checked: CHECK, result: 'exit 0, glue runs', reachedFrom: 'src/extension/index.ts activate → code under test' }],
       acCoverage: [{ ac: 1, subtask: kid }],
     }),
   );
@@ -79,7 +79,7 @@ async function parentWithSubtask(
   return { parent, sid, kid };
 }
 
-const ownGlueOnly = { acChecks: [{ ac: 2, checked: CHECK, result: 'exit 0, glue re-ran' }] };
+const ownGlueOnly = { acChecks: [{ ac: 2, checked: CHECK, result: 'exit 0, glue re-ran', reachedFrom: 'src/extension/index.ts activate → code under test' }] };
 
 describe("a parent's validator and its subtasks", () => {
   let db: Surreal;

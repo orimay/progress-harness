@@ -59,7 +59,7 @@ const complete = (sid: string, evidence: string): unknown => ({
     {
       ac: 1,
       checked: 'node -e "process.exit(0)"',
-      result: 'exit 0, the state round-tripped through the row',
+      result: 'exit 0, the state round-tripped through the row', reachedFrom: 'src/extension/index.ts activate → code under test',
     },
   ],
 });

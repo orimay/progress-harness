@@ -860,7 +860,8 @@ async function briefText(
   const wiredRule =
     'WIRED, NOT MODELLED. Criterion about what product DOES (a lane, a page, a screen, a stored record, a spawned process) is met only when the RUNNING product does it. ' +
     'New code reachable only from its own tests = not done, however green they are. Proof starts at a real entry point (the command, page, screen or process a user or the product runs) and shows the effect, not a model of it. ' +
-    'Name in evidence where the new code is called from in the product.';
+    'Every acChecks entry carries "reachedFrom":"<entry point → call path to the new code>" (tracker refuses one without it, or one naming only tests), or "noEntryPoint":"<why criterion is not about what product does>". ' +
+    'Splitting? each child\'s done-when names the entry point its piece is reached from; a piece no product path reaches yet needs a sibling that wires it — never leave wiring to "later" or "the caller".';
   const acHonestyRule =
     'CLAIM ONLY WHAT YOU SAW. Validator and human read each acChecks entry. ' +
     '"checked" = command you RAN or file+lines you READ, repeatable exactly; ' +
@@ -1114,6 +1115,7 @@ async function briefText(
           "Worker's completion says, per criterion, what it ran, what came back. Use that as a MAP, not as proof: RE-RUN the command it named — same one, seconds — compare with what it wrote. " +
             'Own thinking goes to criteria whose check cannot be repeated (screen it looked at, judgement call) and ones its log says it could NOT verify. ' +
             'No second way to check criterion whose named command still passes — double work. ' +
+            'Except wiring: OPEN the file+line each "reachedFrom" names and follow it to the new code. Path missing, or it reaches only a model/test helper = gap, reject. ' +
             '"result" not matching what command prints now = gap, most important one.',
           // USER, 2026-10-14 (note dx069cc8): a worker's record may pass and still not prove its
           // criterion — a whole-suite run, a happy-path test. Passing is not enough; fit is judged.
@@ -1142,7 +1144,7 @@ async function briefText(
           // for no "check", then for no per-criterion results — the brief never said either was
           // required, so each run learned it from the refusal.
           'Completion REQUIRES all three, else refused: "evidence" (prose), "check" (shell cmd, exit 0 = done; guide runs it), "acChecks" — ONE entry per criterion, own "checked" (what you ran/read) and own "result" (what came back; no two alike):\n' +
-            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>"}]}',
+            '  {"page":"complete","task":"<id>","evidence":"<what you verified>","check":"<cmd>","acChecks":[{"ac":1,"checked":"<cmd run / file+lines read>","result":"<what it showed>","reachedFrom":"<entry point → call path>"}]}',
           // Task upxvxm12, 2026-10-18: 13 of 15 opencode validator runs were refused on this rule
           // first, then retried and grepped the bundle to learn it.
           'Proof rule: each "checked" = one command copied verbatim from "check"; "check" chains them all with `&&`. File read = `grep -q`/`sed -n` command in "check", not "read X:10-20".',
@@ -1283,7 +1285,7 @@ async function briefText(
     // it writes its first evidence field — not only in the refusal it gets after losing one.
     'Payload whose prose (evidence/result/ask/note/answer) may hold apostrophe or backtick → STDIN instead; no shell quoting, no escaping:\n' +
       "  guide step - <<'JSON'\n" +
-      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met","check":"<command>","acChecks":[{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>"}]}\n' +
+      '  {"page":"complete","task":"<id>","evidence":"the task\'s single criterion is met","check":"<command>","acChecks":[{"ac":1,"checked":"<command run / file+lines read>","result":"<what it showed>","reachedFrom":"<entry point → call path>"}]}\n' +
       '  JSON\n' +
       "  Quoted <<'JSON' required (stops shell expanding $ and backticks); payload still ONE JSON object.",
     // NO `cd <root> &&` PREFIX. MEASURED 2026-09-26 on the work account's transcripts: 1,390 bare

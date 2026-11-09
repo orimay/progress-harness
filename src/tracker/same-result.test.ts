@@ -59,8 +59,8 @@ describe('identical per-criterion result text', () => {
       evidence: 'report written, check run',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'exit 0, all good' },
-        { ac: 2, checked: 'node -e "process.exit(0)"', result: 'Exit 0,  all good' },
+        { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'exit 0, all good', reachedFrom: 'src/extension/index.ts activate → code under test' },
+        { ac: 2, checked: 'node -e "process.exit(0)"', result: 'Exit 0,  all good', reachedFrom: 'src/extension/index.ts activate → code under test' },
       ],
     });
     expect(code).not.toBe(0);

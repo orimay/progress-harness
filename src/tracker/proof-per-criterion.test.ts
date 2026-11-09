@@ -66,7 +66,7 @@ describe('each criterion needs its own proof', () => {
   const toValidating = () =>
     step(db, {
       page: 'complete', task: sid, evidence: 'ran it', check: RUNS,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, 80s' }, { ac: 2, checked: RUNS, result: 'exit 0, 0 failed' }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: RUNS, result: 'exit 0, 0 failed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
 
   it('triage refuses a criterion that names no proof', async () => {
@@ -84,7 +84,7 @@ describe('each criterion needs its own proof', () => {
   it('builder: one run no longer carries a criterion proven by a read', async () => {
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'ran it', check: `${RUNS} && ${READ_FACT}`,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact' }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect(r.out).toContain('AC 2 has no run-based proof');
     expect(await stateOf(db, task.id)).not.toBe('validating');
@@ -93,7 +93,7 @@ describe('each criterion needs its own proof', () => {
   it('builder: a read passes when it names exception 2 on a file the work did not write', async () => {
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'ran it', check: `${RUNS} && ${READ_FACT}`,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', exception: 2 }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 2 }],
     });
     expect(r.code).toBe(0);
     expect(await stateOf(db, task.id)).toBe('validating');
@@ -102,7 +102,7 @@ describe('each criterion needs its own proof', () => {
   it('builder: exception 3 is never proof', async () => {
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'ran it', check: `${RUNS} && ${READ_OWN}`,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READ_OWN, result: 'line 1 holds x', exception: 3 }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: READ_OWN, result: 'line 1 holds x', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 3 }],
     });
     expect(r.out).toContain('AC 2 has no run-based proof');
   });
@@ -111,7 +111,7 @@ describe('each criterion needs its own proof', () => {
     await toValidating();
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'approve', check: `${RUNS} && ${READ_FACT}`,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact' }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect(r.out).toContain('AC 2 has no run-based proof');
     expect(await stateOf(db, task.id)).toBe('validating');
@@ -125,7 +125,7 @@ describe('each criterion needs its own proof', () => {
     await toValidating();
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'approve', check: `${RUNS} && ${READ_OWN}`,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READ_OWN, result: 'line 1 holds x', exception: 2 }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: READ_OWN, result: 'line 1 holds x', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 2 }],
     });
     expect(r.out).toContain('reads leads.md, a file the work wrote');
     expect(await stateOf(db, task.id)).toBe('validating');
@@ -135,7 +135,7 @@ describe('each criterion needs its own proof', () => {
     await toValidating();
     const r = await step(db, {
       page: 'complete', task: sid, evidence: 'approve', check: `${RUNS} && ${READ_FACT}`,
-      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', exception: 2 }],
+      acChecks: [{ ac: 1, checked: RUNS, result: 'exit 0, suite ran in 80s', reachedFrom: 'src/extension/index.ts activate → code under test' }, { ac: 2, checked: READ_FACT, result: 'line 1 holds old fact', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 2 }],
     });
     expect(r.code).toBe(0);
     expect(await stateOf(db, task.id)).toBe('done');

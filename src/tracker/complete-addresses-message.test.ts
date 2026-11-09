@@ -34,7 +34,7 @@ const complete = (task: string) => ({
   task,
   evidence: 'done',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed' }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
 });
 
 describe('completing the last task of a message', () => {

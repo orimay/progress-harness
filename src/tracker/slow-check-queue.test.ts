@@ -53,7 +53,7 @@ const complete = (db: Surreal, task: TaskRecord) =>
     task: shortId(task.id),
     evidence: 'the fake tool passed',
     check: CHECK,
-    acChecks: [{ ac: 1, checked: CHECK, result: 'exited 0 after sleeping, ready file found' }],
+    acChecks: [{ ac: 1, checked: CHECK, result: 'exited 0 after sleeping, ready file found', reachedFrom: 'src/extension/index.ts activate → code under test' }],
   });
 
 /** Every distinct `state: reason` the board row showed, in order. */

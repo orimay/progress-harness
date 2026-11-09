@@ -119,6 +119,16 @@ describe('a criterion about the product is proven in the running product', () =>
       expect(w.system).toContain('New code reachable only from its own tests = not done');
     }
   });
+
+  it('both are shown "reachedFrom", splits are told to wire, the validator to follow the path', async () => {
+    for (const role of ['task', 'validate'] as const) {
+      const w = await spawn(claude, role, 'task:ddd444');
+      expect(w.system).toContain('"reachedFrom"');
+      expect(w.system).toContain('needs a sibling that wires it');
+    }
+    const v = await spawn(claude, 'validate', 'task:ddd444');
+    expect(v.system).toContain('OPEN the file+line each "reachedFrom" names');
+  });
 });
 
 describe('an opencode worker, which has no system prompt flag', () => {

@@ -78,7 +78,7 @@ describe('a question parked in the validate lane’s name', () => {
       task: sid,
       evidence: 'built it and ran the check',
       check: 'node -e "process.exit(0)"',
-      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, printed nothing' }],
+      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, printed nothing', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect(completed.code).toBe(0);
     expect((await findTaskByShortId(db, sid))?.state).toBe('validating');

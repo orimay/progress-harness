@@ -57,7 +57,7 @@ const complete = (sid: string, extra: Record<string, unknown> = {}): unknown => 
   task: sid,
   evidence: 'did this task\'s own work',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the parent own work round-tripped' }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the parent own work round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' }],
   ...extra,
 });
 

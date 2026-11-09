@@ -53,8 +53,8 @@ async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: str
     evidence: 'built both',
     check: FIRST,
     acChecks: [
-      { ac: 1, checked: FIRST, result: 'exit 0, first runs' },
-      { ac: 2, checked: LOOKED, result: 'second is wired', exception: 1 },
+      { ac: 1, checked: FIRST, result: 'exit 0, first runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      { ac: 2, checked: LOOKED, result: 'second is wired', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 },
     ],
   });
   expect(built.code).toBe(0);
@@ -65,7 +65,7 @@ async function validatingTask(db: Surreal): Promise<{ task: TaskRecord; sid: str
 const recordFirst = (sid: string): unknown => ({
   page: 'ac',
   task: sid,
-  acChecks: [{ ac: 1, checked: FIRST, result: 'validator: exit 0, first runs' }],
+  acChecks: [{ ac: 1, checked: FIRST, result: 'validator: exit 0, first runs', reachedFrom: 'src/extension/index.ts activate → code under test' }],
 });
 
 describe("a validator's own criterion records", () => {
@@ -90,7 +90,7 @@ describe("a validator's own criterion records", () => {
     const builderChecks = (await readTask(db, task)).ac_checks;
     expect((await step(db, recordFirst(sid))).code).toBe(0);
     const recorded = await readTask(db, task);
-    expect(recorded.validated_acs).toEqual([{ ac: 1, checked: FIRST, result: 'validator: exit 0, first runs' }]);
+    expect(recorded.validated_acs).toEqual([{ ac: 1, checked: FIRST, result: 'validator: exit 0, first runs', reachedFrom: 'src/extension/index.ts activate → code under test' }]);
     expect(recorded.ac_checks).toEqual(builderChecks);
 
     // A restarted validator reads the record, then answers only what is left.
@@ -102,7 +102,7 @@ describe("a validator's own criterion records", () => {
       task: sid,
       evidence: 're-ran both',
       check: `${FIRST} && ${SECOND}`,
-      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
+      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect(passed.code).toBe(0);
     expect((await readTask(db, task)).state).toBe('done');
@@ -116,7 +116,7 @@ describe("a validator's own criterion records", () => {
       task: sid,
       evidence: 're-ran the second',
       check: SECOND,
-      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
+      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect(passed.code).toBe(0);
     expect(passed.out).toContain(`ran: ${SECOND} && ${FIRST}`);
@@ -146,7 +146,7 @@ describe("a validator's own criterion records", () => {
       task: sid,
       evidence: 're-ran both',
       check: `${FIRST} && ${SECOND}`,
-      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs' }],
+      acChecks: [{ ac: 2, checked: SECOND, result: 'exit 0, second runs', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect((await readTask(db, task)).validated_acs).toHaveLength(1);
     await db.query('UPDATE $id SET state = "open"', { id: task.id });

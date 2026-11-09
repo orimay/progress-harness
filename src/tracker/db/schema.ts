@@ -624,7 +624,10 @@ export interface PersistedAcCheck {
    * verification instead of checked here. `checked`/`result` then say whose and what it showed. */
   subtask?: string;
   /** The proof exception this entry named instead of a run (1, 2, 4 or 5 — see `READ_EXCEPTIONS`). */
-  exception?: number;
+  exception?: number;  /** Where the running product reaches the code this criterion is about (`complete`'s wiring gate). */
+  reachedFrom?: string;
+  /** Instead of `reachedFrom`: why the criterion is not about what the product does. */
+  noEntryPoint?: string;
 }
 
 /**
@@ -1194,6 +1197,8 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS ac_checks[*].judgement ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].subtask  ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS ac_checks[*].exception ON task TYPE option<number>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].reachedFrom ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS ac_checks[*].noEntryPoint ON task TYPE option<string>;
   DEFINE FIELD IF NOT EXISTS research      ON task TYPE option<array<object>>; -- research records the task spawned (see TaskRecord.research)
   DEFINE FIELD IF NOT EXISTS research[*].id       ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS research[*].question ON task TYPE string;
@@ -1208,6 +1213,8 @@ const SCHEMA_DDL = `
   DEFINE FIELD IF NOT EXISTS validated_acs[*].checked ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].result  ON task TYPE string;
   DEFINE FIELD IF NOT EXISTS validated_acs[*].exception ON task TYPE option<number>;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].reachedFrom ON task TYPE option<string>;
+  DEFINE FIELD IF NOT EXISTS validated_acs[*].noEntryPoint ON task TYPE option<string>;
 
   DEFINE INDEX IF NOT EXISTS task_state     ON task FIELDS state;
   DEFINE INDEX IF NOT EXISTS task_parent    ON task FIELDS parent;

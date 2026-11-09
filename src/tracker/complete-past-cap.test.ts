@@ -40,7 +40,7 @@ const complete = (sid: string) => ({
   task: sid,
   evidence: 'fixed every spec',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, 4 passed' }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, 4 passed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
 });
 
 describe('complete past the context cap', () => {
@@ -93,7 +93,7 @@ describe('complete past the context cap', () => {
     await step(db, {
       page: 'ac',
       task: sid,
-      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, 40 passed' }],
+      acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, 40 passed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     const { code } = await step(db, complete(sid));
     expect(code).toBe(0);

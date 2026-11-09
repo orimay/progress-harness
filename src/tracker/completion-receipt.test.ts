@@ -20,8 +20,8 @@ import { runStep } from './step.ts';
 const ZERO_EMBEDDING = new Array<number>(384).fill(0);
 const ROOT = mkdtempSync(join(tmpdir(), 'harness-completion-receipt-root-'));
 
-const AC1 = { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'line 4: the lead statement', exception: 1 };
-const AC2 = { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed' };
+const AC1 = { ac: 1, checked: 'grep -n "lead" src/report.md', result: 'line 4: the lead statement', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 };
+const AC2 = { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, nothing printed', reachedFrom: 'src/extension/index.ts activate → code under test' };
 
 async function step(db: Surreal, payload: unknown): Promise<{ code: number; out: string }> {
   const out: string[] = [];

@@ -63,7 +63,7 @@ function complete(db: Surreal, task: TaskRecord) {
     task: shortId(task.id),
     evidence: 'the check ran',
     check: CHECK,
-    acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, printed nothing' }],
+    acChecks: [{ ac: 1, checked: CHECK, result: 'exit 0, printed nothing', reachedFrom: 'src/extension/index.ts activate → code under test' }],
   });
 }
 

@@ -45,8 +45,8 @@ const verdict = (sid: string): unknown => ({
   evidence: 're-ran the command, looked at the label',
   check: CHECK,
   acChecks: [
-    { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
-    { ac: 2, checked: LOOKED, result: 'label reads "judgement only"' },
+    { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+    { ac: 2, checked: LOOKED, result: 'label reads "judgement only"', reachedFrom: 'src/extension/index.ts activate → code under test' },
   ],
 });
 
@@ -168,8 +168,8 @@ describe("a validator's own judgement on a no-command criterion", () => {
     evidence: 're-ran the command, read the recorded audit',
     check: CHECK,
     acChecks: [
-      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
-      { ac: 2, checked: LOOKED, result: 'label reads "judgement only"', judged },
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      { ac: 2, checked: LOOKED, result: 'label reads "judgement only"', reachedFrom: 'src/extension/index.ts activate → code under test', judged },
     ],
   });
 
@@ -247,8 +247,8 @@ describe("a validator's read-only proof", () => {
     evidence: 're-ran the command, grepped the startup log',
     check,
     acChecks: [
-      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
-      { ac: 2, checked: READ, result: 'exit 0, line found', exception: 2 },
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      { ac: 2, checked: READ, result: 'exit 0, line found', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 2 },
     ],
   });
 
@@ -335,8 +335,8 @@ describe('a validator verdict naming commands absent from its check', () => {
     evidence: 're-ran both',
     check,
     acChecks: [
-      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
-      { ac: 2, checked: ac2, result: 'exit 0, ran' },
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      { ac: 2, checked: ac2, result: 'exit 0, ran', reachedFrom: 'src/extension/index.ts activate → code under test' },
     ],
   });
 
@@ -354,8 +354,8 @@ describe('a validator verdict naming commands absent from its check', () => {
     const refused = await step(db, {
       ...(absent(sid, CHECK, `${CHECK} && ${COUNT}`) as object),
       acChecks: [
-        { ac: 1, checked: COUNT, result: 'lists one changed file' },
-        { ac: 2, checked: `${CHECK} && ${COUNT}`, result: 'exit 0, ran' },
+        { ac: 1, checked: COUNT, result: 'lists one changed file', reachedFrom: 'src/extension/index.ts activate → code under test' },
+        { ac: 2, checked: `${CHECK} && ${COUNT}`, result: 'exit 0, ran', reachedFrom: 'src/extension/index.ts activate → code under test' },
       ],
     });
     expect(refused.out).toContain(`"check":${JSON.stringify(`${CHECK} && ${COUNT}`)}`);
@@ -449,8 +449,8 @@ describe('a validator verdict whose commands the check did not chain', () => {
     evidence: 're-ran both',
     check: CHECK,
     acChecks: [
-      { ac: 1, checked: CHECK, result: 'exit 0, command runs' },
-      { ac: 2, checked: ac2, result: 'exit 0, ran' },
+      { ac: 1, checked: CHECK, result: 'exit 0, command runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      { ac: 2, checked: ac2, result: 'exit 0, ran', reachedFrom: 'src/extension/index.ts activate → code under test' },
     ],
   });
 
@@ -508,8 +508,8 @@ describe("a criterion saying every subtask is done", () => {
     evidence: 're-ran the suite, read the subtask list',
     check: CHECK,
     acChecks: [
-      { ac: 1, checked: CHECK, result: 'exit 0, checklist sweep green' },
-      { ac: 2, checked: 'read the start page subtask list', result: '16 subtasks, all shown done', exception: 1 },
+      { ac: 1, checked: CHECK, result: 'exit 0, checklist sweep green', reachedFrom: 'src/extension/index.ts activate → code under test' },
+      { ac: 2, checked: 'read the start page subtask list', result: '16 subtasks, all shown done', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 },
     ],
   });
 

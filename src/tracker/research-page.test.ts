@@ -35,7 +35,7 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
 const FINISH = {
   evidence: 'did it',
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, one test passed' }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, one test passed', reachedFrom: 'src/extension/index.ts activate → code under test' }],
 };
 const idOf = (out: string): string => /research (r\w+)/.exec(out)?.[1] ?? '';
 

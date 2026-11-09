@@ -69,7 +69,7 @@ const complete = (sid: string): unknown => ({
   evidence: 'changed the one export and re-ran the command that would fail without it',
   check: 'node -e "process.exit(0)"',
   acChecks: [
-    { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the export is there' },
+    { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the export is there', reachedFrom: 'src/extension/index.ts activate → code under test' },
   ],
 });
 

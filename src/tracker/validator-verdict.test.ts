@@ -45,7 +45,7 @@ const complete = (sid: string, evidence: string, result = 'exit 0, 12 passed'): 
   task: sid,
   evidence,
   check: 'node -e "process.exit(0)"',
-  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result }],
+  acChecks: [{ ac: 1, checked: 'node -e "process.exit(0)"', result, reachedFrom: 'src/extension/index.ts activate → code under test' }],
 });
 
 /** A task its worker has completed: it sits in `validating`, waiting on the validator's verdict. */
@@ -153,8 +153,8 @@ describe("a validator's verdict", () => {
         page: 'ac',
         task: sid,
         acChecks: [
-          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3', exception: 1 },
-          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds' },
+          { ac: 1, checked: 'grep first src/a.ts', result: 'one hit on line 3', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 },
+          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing builds', reachedFrom: 'src/extension/index.ts activate → code under test' },
         ],
       });
       expect(recorded.code).toBe(0);
@@ -190,8 +190,8 @@ describe("a validator's verdict", () => {
         evidence: 're-ran both checks',
         check: 'node -e "process.exit(0)"',
         acChecks: [
-          { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs' },
-          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing runs' },
+          { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, first thing runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
+          { ac: 2, checked: 'node -e "process.exit(0)"', result: 'exit 0, second thing runs', reachedFrom: 'src/extension/index.ts activate → code under test' },
         ],
       });
       expect(verdict.code).toBe(0);

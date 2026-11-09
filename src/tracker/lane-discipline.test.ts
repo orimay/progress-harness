@@ -192,7 +192,7 @@ describe('lane discipline for harness workers', () => {
       evidence: 'did the piece and ran its check',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped' },
+        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' },
       ],
     };
     await step(db, complete);
@@ -259,7 +259,7 @@ describe('lane discipline for harness workers', () => {
       evidence: 'built it and ran the check',
       check: 'node -e "process.exit(0)"',
       acChecks: [
-        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped' },
+        { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the row round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' },
       ],
     };
     const built = await step(db, complete);

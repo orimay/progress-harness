@@ -245,6 +245,7 @@ describe('reject sends a task back to a worker with the unmet criteria recorded'
         ac: i + 1,
         checked: `node -e "process.exit(0)" # ${criterion}`,
         result: `exit 0 — ${criterion} holds, checked on its own`,
+        reachedFrom: 'src/extension/index.ts activate → code under test',
       })),
     });
 

@@ -53,7 +53,7 @@ const complete = (sid: string, evidence: string): unknown => ({
   evidence,
   check: 'node -e "process.exit(0)"',
   acChecks: [
-    { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the footprint round-tripped' },
+    { ac: 1, checked: 'node -e "process.exit(0)"', result: 'exit 0, the footprint round-tripped', reachedFrom: 'src/extension/index.ts activate → code under test' },
   ],
 });
 

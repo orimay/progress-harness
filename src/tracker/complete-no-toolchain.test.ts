@@ -45,7 +45,7 @@ async function readTask(db: Surreal, task: TaskRecord): Promise<TaskRecord> {
   return row;
 }
 
-const proven = (ac: number, result: string) => ({ ac, checked: CHECK, result });
+const proven = (ac: number, result: string) => ({ ac, checked: CHECK, result, reachedFrom: 'src/extension/index.ts activate → code under test' });
 
 function complete(sid: string, acChecks: unknown[]) {
   return { page: 'complete', task: sid, evidence: 'did the work and ran the check', check: CHECK, acChecks };
@@ -84,7 +84,7 @@ describe('completing in a project with no VCS, no typecheck script and no lint',
   it('keeps a criterion no proof ran for off done, and names it judgement only', async () => {
     const { code, out } = await step(
       db,
-      complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'read thing.txt line 1', result: 'reads "the thing"', exception: 1 }]),
+      complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'read thing.txt line 1', result: 'reads "the thing"', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 }]),
     );
     expect(code).toBe(0);
     const row = await readTask(db, task);
@@ -97,7 +97,7 @@ describe('completing in a project with no VCS, no typecheck script and no lint',
   });
 
   it('marks a criterion that names a test the check never ran as judgement only', async () => {
-    await step(db, complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'npm test -- thing.test.ts', result: '4 passed, 0 failed', exception: 1 }]));
+    await step(db, complete(sid, [proven(1, 'exit 0, printed nothing'), { ac: 2, checked: 'npm test -- thing.test.ts', result: '4 passed, 0 failed', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 }]));
     const row = await readTask(db, task);
     expect(row.state).toBe('validating');
     expect(row.ac_checks?.find(c => c.ac === 2)?.judgement).toContain('not a command that ran in this check');
@@ -125,7 +125,7 @@ describe('completing in a project with no VCS, no typecheck script and no lint',
     });
 
     it('with a criterion that states no outcome is refused, and the task is not done', async () => {
-      const { out } = await step(db, complete(sid, [proven(1, 'exit 0, re-ran it myself'), { ac: 2, checked: CHECK, result: 'ok' }]));
+      const { out } = await step(db, complete(sid, [proven(1, 'exit 0, re-ran it myself'), { ac: 2, checked: CHECK, result: 'ok', reachedFrom: 'src/extension/index.ts activate → code under test' }]));
       expect(out).toContain('criterion 2');
       expect((await readTask(db, task)).state).toBe('validating');
     });

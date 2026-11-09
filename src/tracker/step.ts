@@ -405,6 +405,12 @@ interface AcCheck {
   /** Which proof exception this entry rests on instead of a run (`READ_EXCEPTIONS`; 1 = no command
    * can exist). */
   exception?: number;
+  /** Where the RUNNING product reaches the code this criterion is about: the entry point a user or
+   * the product runs (command, page, screen, process) and the call path to the new code. */
+  reachedFrom?: string;
+  /** Instead of `reachedFrom`: why this criterion is not about what the product does (wording,
+   * docs, a removal, the tests themselves). */
+  noEntryPoint?: string;
 }
 
 /**
@@ -806,6 +812,8 @@ const $AcCheck = Type.Object({
   unverify: Type.Optional(Type.Boolean()),
   judged: Type.Optional(Type.String()),
   exception: Type.Optional(Type.Integer()),
+  reachedFrom: Type.Optional(Type.String()),
+  noEntryPoint: Type.Optional(Type.String()),
 });
 // `gap` optional in the SCHEMA for the same reason as $AcCheck's fields — see `AcGapDraft`.
 /**
@@ -2269,6 +2277,42 @@ function acCheckProblem(entry: AcCheck): string | undefined {
     return `"result": "${result}" states no outcome — what did check actually show?`;
   if (vacuous(result.replace(/^(the |it |this )/, '')))
     return `"result": "${result}" states no outcome.`;
+  return wiringProblem(entry);
+}
+
+/** The wiring fields of an entry, only the ones set — for persisting beside checked/result. */
+function wiringOf(e: Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'>): Pick<AcCheck, 'reachedFrom' | 'noEntryPoint'> {
+  return {
+    ...(e.reachedFrom?.trim() ? { reachedFrom: e.reachedFrom.trim() } : {}),
+    ...(e.noEntryPoint?.trim() ? { noEntryPoint: e.noEntryPoint.trim() } : {}),
+  };
+}
+
+/** A path-like token: something with a slash or a file extension. */
+const PATH_TOKEN = /[\w.@-]*(?:\/[\w.@-]+)+|[\w@-]+\.[a-z]{1,5}\b/gi;
+/** A path that is a test, not product: test/spec files and test folders. */
+const TEST_PATH = /(?:\.(?:test|spec)\.|(?:^|\/)(?:__tests__|tests?|e2e)\/)/i;
+
+/**
+ * Wired, not modelled: the reason this entry does not say where the RUNNING product reaches the
+ * code, or undefined if it does. Nine tasks closed on an in-memory model only their own unit tests
+ * called; a proof now has to name the product entry point, or say why the criterion has none.
+ */
+function wiringProblem(entry: AcCheck): string | undefined {
+  const reached = (entry.reachedFrom ?? '').trim();
+  const none = (entry.noEntryPoint ?? '').trim();
+  const ask =
+    '"reachedFrom":"<product entry point a user or the product runs (command, page, screen, process) → call path to the new code>", ' +
+    'or "noEntryPoint":"<why this criterion is not about what the product does>".';
+  if (reached === '' && none === '') return `no "reachedFrom" — code only its own tests call is not done. Add ${ask}`;
+  if (reached !== '') {
+    if (reached.length < 15 || vacuous(reached)) return `"reachedFrom": "${reached}" names no entry point. Add ${ask}`;
+    const paths = reached.match(PATH_TOKEN) ?? [];
+    if (paths.length > 0 && paths.every(p => TEST_PATH.test(p)))
+      return `"reachedFrom": "${reached}" names only tests — test calling code is not product calling it. Wire it in, then name the product caller. ${ask}`;
+    return undefined;
+  }
+  if (none.length < 15 || vacuous(none)) return `"noEntryPoint": "${none}" gives no reason. Add ${ask}`;
   return undefined;
 }
 
@@ -7536,7 +7580,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
   const trackerSeen = subtasksDoneAcs(criteria, children);
   if (task.state === 'validating')
     for (const [n, read] of trackerSeen)
-      if (!verified.has(n) && !coveredBy.has(n)) verified.set(n, { ac: n, checked: 'tracker: subtask states of this task', result: read });
+      if (!verified.has(n) && !coveredBy.has(n)) verified.set(n, { ac: n, checked: 'tracker: subtask states of this task', result: read, noEntryPoint: 'read from the tracker: each subtask proved its own wiring' });
   const acEcho = {
     page: 'complete',
     task: sid,
@@ -8173,6 +8217,7 @@ async function runComplete(db: Surreal, state: StepState): Promise<number> {
         result: v.result!,
         ...(judgement.has(v.ac) ? { judgement: judgement.get(v.ac)! } : {}),
         ...(v.exception !== undefined ? { exception: v.exception } : {}),
+        ...wiringOf(v),
       })),
       ...[...coveredBy].map(([ac, sub]) => ({
         ac,
@@ -11898,18 +11943,19 @@ async function runAc(db: Surreal, state: StepState): Promise<number> {
         '{"help":"complete"} = per-AC verification.',
       );
     }
-    current.set(n, { ac: n, checked: c.checked, result: c.result, ...(c.exception !== undefined ? { exception: c.exception } : {}) });
+    current.set(n, { ac: n, checked: c.checked, result: c.result, ...(c.exception !== undefined ? { exception: c.exception } : {}), ...wiringOf(c) });
   }
   await updateTaskFields(db, task.id, {
     [field]:
       current.size === 0
         ? undefined
-        : [...current.values()].map(({ ac, checked, result, subtask, exception }) => ({
+        : [...current.values()].map(({ ac, checked, result, subtask, exception, reachedFrom, noEntryPoint }) => ({
             ac,
             checked: checked!,
             result: result!,
             ...(subtask ? { subtask } : {}),
             ...(exception !== undefined ? { exception } : {}),
+            ...wiringOf({ reachedFrom, noEntryPoint }),
           })),
   });
   for (const c of checks) {
@@ -15889,7 +15935,7 @@ const HELP_TOPICS: Record<string, string> = {
   'complete-acs':
     'YOU, THE WORKER, CALL IT with one acChecks entry per criterion. Copy this:\n' +
     "guide step - <<'JSON'\n" +
-    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2}]}\n' +
+    '{"page":"complete","task":"<id>","evidence":"Both criteria checked after last edit.","check":"<test-cmd> src/foo.test.ts","acChecks":[{"ac":1,"checked":"<test-cmd> src/foo.test.ts","result":"4 passed, 0 failed","reachedFrom":"src/cli.ts:40 export command → runExport() in src/foo.ts"},{"ac":2,"checked":"grep -q -- --x docs/cli.md","result":"exit 0, line 12 names --x","exception":2,"noEntryPoint":"criterion is doc wording, nothing runs it"}]}\n' +
     'JSON\n' +
     'WHAT COUNTS AS VERIFIED CRITERION. ACs are task\'s CONTRACT, not context, and none\n' +
     'of them may be assumed. Every criterion is verified INDIVIDUALLY: go check it, then\n' +
@@ -15907,7 +15953,11 @@ const HELP_TOPICS: Record<string, string> = {
     '(look, wording, audit) — validator judges it or asks user. File you wrote is never\n' +
     'proof; green test may encode the bug; story with no assertions shows presence only.\n' +
     'Validator verdict holds to same rule: reads only as exception 2, 4 or 5, own\n' +
-    'judgement ("judged") only where no command can exist.\n' +
+    'judgement ("judged") only where no command can exist.\n' +    'WIRED, NOT MODELLED: every entry also says where the RUNNING product reaches the\n' +
+    'code — "reachedFrom": entry point a user or the product runs (command, page, screen,\n' +
+    'process) → call path to the new code. Code only its own tests call is not done, so an\n' +
+    'entry naming only test files is refused. Criterion not about what product does\n' +
+    '(wording, docs, removal, the tests themselves)? "noEntryPoint":"<why>" instead.\n' +
     'BRANCH task (one with subtasks) is asked only about criteria its subtasks do not\n' +
     'cover: page prints parent ACs and subtask ACs side by side, and YOU make\n' +
     'coverage call — "acCoverage": [{"ac":N,"subtask":"<subtask short-id>"}] for each\n' +

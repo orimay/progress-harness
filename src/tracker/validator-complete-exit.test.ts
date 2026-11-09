@@ -26,7 +26,7 @@ async function step(db: Surreal, payload: unknown): Promise<{ code: number; out:
   return { code, out: out.join('\n') };
 }
 
-const proven = (ac: number) => ({ ac, checked: CHECK, result: `exit 0 for criterion ${ac}` });
+const proven = (ac: number) => ({ ac, checked: CHECK, result: `exit 0 for criterion ${ac}`, reachedFrom: 'src/extension/index.ts activate → code under test' });
 
 describe('a validator verdict', () => {
   let db: Surreal;
@@ -86,7 +86,7 @@ describe('a criterion the worker could only judge', () => {
     );
     sid = shortId(task.id);
     taskId = task.id;
-    const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"', exception: 1 };
+    const judged = { ac: 2, checked: 'looked at the label on screen', result: 'reads "Save"', reachedFrom: 'src/extension/index.ts activate → code under test', exception: 1 };
     const first = await step(db, { page: 'complete', task: sid, evidence: 'did it', check: CHECK, acChecks: [proven(1), judged] });
     expect(first.code, first.out).toBe(0);
     process.env.HARNESS_WORKER = 'validate';
@@ -122,7 +122,7 @@ describe('a criterion the worker could only judge', () => {
     expect((await step(db, { page: 'start', task: sid })).out).not.toContain('by judgement only');
     const verdict = await step(db, {
       page: 'complete', task: sid, evidence: 're-ran', check: CHECK,
-      acChecks: [proven(1), { ac: 2, checked: 'user confirmed the label on screen', result: 'user answered: it reads Save' }],
+      acChecks: [proven(1), { ac: 2, checked: 'user confirmed the label on screen', result: 'user answered: it reads Save', reachedFrom: 'src/extension/index.ts activate → code under test' }],
     });
     expect(verdict.out).toContain('task is DONE');
     expect(verdict.code).toBe(0);
