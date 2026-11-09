@@ -34,6 +34,24 @@ export interface ResolutionVerdict {
   gaps?: string[];
   /** Id of a task whose own approved change cannot coexist as specified: only it reopens. */
   incompatible?: string;
+  /** A call only the user can make: one question goes out, linked to every involved task, and holds them. */
+  ask?: string;
+}
+
+/** A question for the user, linked to 0..N tasks by id. */
+export interface LaneQuestion {
+  ask: string;
+  tasks: string[];
+}
+
+export class QuestionStore {
+  private readonly items: LaneQuestion[] = [];
+  add(q: LaneQuestion): void {
+    this.items.push({ ask: q.ask, tasks: [...q.tasks] });
+  }
+  list(): LaneQuestion[] {
+    return this.items.map(q => ({ ask: q.ask, tasks: [...q.tasks] }));
+  }
 }
 
 export interface LaneResult {
@@ -51,6 +69,8 @@ export interface LaneResult {
   resolution?: { involved: string[]; reviews: number };
   /** The resolution review found this task's approved change cannot coexist: it goes back to work. */
   reopened?: boolean;
+  /** Linked to an open user question: waits on the answer; other lanes keep landing. */
+  held?: boolean;
 }
 
 /** Order of lanes: task -> validate -> weave. Weave exists only with a passing recipe. */
@@ -78,6 +98,8 @@ export interface RunLanesOptions {
   weave?: (req: WeaveRequest) => Promise<void>;
   /** Validate lane for a resolution: one review, judged against the ACs of all `tasks`. Never the weaver. */
   reviewResolution?: (req: { tasks: LaneTask[]; space: string }) => Promise<ResolutionVerdict>;
+  /** Where a verdict's `ask` is filed. */
+  questions?: QuestionStore;
 }
 
 export function overlaps(a: LaneTask, b: LaneTask): boolean {
@@ -135,6 +157,12 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
         gaps = [`resolution did not land: ${runStep(isolated!.conflict, space, src).out.trim()}`];
         continue;
       }
+      if (v.ask) {
+        const ids = tasks.map(t => t.id);
+        opts.questions?.add({ ask: v.ask, tasks: ids });
+        for (const peer of results) if (ids.includes(peer.id)) peer.held = true;
+        return { ok: false, out: '', resolution, reopened: false, held: true };
+      }
       if (v.incompatible) {
         if (v.incompatible !== task.id) {
           const peer = results.find(x => x.id === v.incompatible);
@@ -177,12 +205,13 @@ export async function runLanes(opts: RunLanesOptions): Promise<LaneResult[]> {
           r = runStep(isolated.contribute, space, opts.projectDir);
         const woven = !r.ok && opts.weave && opts.reviewResolution ? weaveConflict(task, space) : undefined;
         emit('weave', task.id, 'end');
-        return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined });
+        return woven ?? Promise.resolve({ ...r, resolution: undefined, reopened: undefined, held: undefined });
       });
       if (c.resolution) {
         const result = verdict({ id: task.id, cwd: space }, approved);
         result.resolution = c.resolution;
-        if (c.reopened) result.reopened = true;
+        if (c.held) result.held = true;
+        else if (c.reopened) result.reopened = true;
         else if (!c.ok) result.conflict = runStep(isolated.conflict, space, opts.projectDir).out.trim();
         else landed.push(task);
         results.push(result);

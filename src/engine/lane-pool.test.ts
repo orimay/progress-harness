@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RECIPE_PATH } from './isolation-recipe.ts';
-import { type LaneTask, runLanes } from './lane-pool.ts';
+import { type LaneTask, QuestionStore, runLanes } from './lane-pool.ts';
 import { useTestTimeout } from './test-timeout.ts';
 
 useTestTimeout();
@@ -377,5 +377,62 @@ describe('runLanes weaver resolves conflicts', () => {
     expect(reopened).toHaveLength(1);
     expect(res.filter(r => !r.reopened).every(r => r.approved !== false)).toBe(true);
     expect(readdirSync(dir).sort()).toEqual(['.guide', 'f.txt', 'seed.txt']);
+  });
+});
+
+describe('runLanes questions link 0..N tasks', () => {
+  it('question with zero linked tasks is stored and listed', () => {
+    const book = new QuestionStore();
+    book.add({ ask: 'which style?', tasks: [] });
+    expect(book.list()).toEqual([{ ask: 'which style?', tasks: [] }]);
+  });
+
+  const threeWay = async () => {
+    const dir = project({ ...PASSING });
+    writeFileSync(join(dir, 'f.txt'), 'base\n');
+    const book = new QuestionStore();
+    const tasks: LaneTask[] = [
+      { id: 'a', tags: ['ui'] },
+      { id: 'b', tags: ['db'] },
+      { id: 'c', tags: ['api'] },
+      { id: 'd', tags: ['docs'] },
+    ];
+    const res = await runLanes({
+      projectDir: dir,
+      wanted: 4,
+      tasks,
+      questions: book,
+      spawn: async (t, cwd) => {
+        // d lands after the question is out: proves the hold does not stop other landings.
+        await new Promise(r => setTimeout(r, t.id === 'd' ? 600 : 40));
+        writeFileSync(join(cwd, t.id === 'd' ? 'seed.txt' : 'f.txt'), `${t.id}\n`);
+      },
+      weave: async c => {
+        writeFileSync(`${c.space}.base/f.txt`, readFileSync(join(dir, 'f.txt'), 'utf8'));
+        writeFileSync(join(c.space, 'f.txt'), `${c.tasks.map(t => t.id).sort().join('\n')}\n`);
+      },
+      reviewResolution: async r => (r.tasks.length >= 3 ? { accept: false, ask: 'whose f.txt wins?' } : { accept: true }),
+    });
+    return { dir, book, res };
+  };
+
+  it('three-way conflict yields exactly one question linked to all three', async () => {
+    const { book } = await threeWay();
+    expect(book.list()).toHaveLength(1);
+    const q = book.list()[0];
+    expect(q.ask).toBe('whose f.txt wins?');
+    expect([...q.tasks].sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('three-way conflict holds those three only', async () => {
+    const { dir, res } = await threeWay();
+    expect(res.filter(r => r.held).map(r => r.id).sort()).toEqual(['a', 'b', 'c']);
+    expect(res.find(r => r.id === 'd')?.held).toBeFalsy();
+    expect(readFileSync(join(dir, 'f.txt'), 'utf8')).not.toContain('c');
+  });
+
+  it('three-way conflict: an unrelated lane change still lands', async () => {
+    const { dir } = await threeWay();
+    expect(readFileSync(join(dir, 'seed.txt'), 'utf8')).toBe('d\n');
   });
 });
